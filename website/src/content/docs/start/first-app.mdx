@@ -1,0 +1,146 @@
+---
+title: Your first app
+description: Build a small weather app with two views, a theme and live data from the network, in about fifteen minutes.
+---
+
+import { Steps, Aside, FileTree } from '@astrojs/starlight/components';
+
+You will build **Sky**, a one-screen app that shows the current temperature
+and wind for a city, from [open-meteo](https://open-meteo.com), which needs no
+API key. On the way you will use state, a second view with parameters, a
+theme, a network request and its three states.
+
+<FileTree>
+- sky/
+  - byard.toml
+  - src/
+    - main.byd
+    - reading.byd
+</FileTree>
+
+<Steps>
+
+1. **The project.** Create the folder and `byard.toml`:
+
+   ```toml title="byard.toml"
+   [project]
+   name = "sky"
+   entry = "src/main.byd"
+
+   [theme]
+   scheme = "dark"
+   seed = "#3B82F6"
+
+   [http]
+   base_url = "https://api.open-meteo.com"
+   ```
+
+   `[theme]` derives a whole colour system from one seed colour, in light and
+   dark. `[http]` names the host your requests go to, so the views name only
+   paths.
+
+2. **A view with parameters.** Create `src/reading.byd`:
+
+   ```byld title="src/reading.byd"
+   // A label over a value, on a rounded card.
+   View Reading(label: Str, value: Str) {
+       inject Theme as t
+       Column #[bg: t.surfaceContainer, radius: 16, p: 16, gap: 4, grow: 1] {
+           Text(label) #[typo: t.caption, color: t.onSurfaceVariant]
+           Text(value) #[typo: t.title, color: t.onSurface]
+       }
+   }
+   ```
+
+   `inject Theme as t` gives the view the project's theme. `t.surfaceContainer`
+   and `t.onSurface` are colour tokens; `t.caption` and `t.title` are type
+   styles. Every `.byd` file in the project sees every other one, so no import
+   is needed.
+
+3. **The screen.** Create `src/main.byd`:
+
+   ```byld title="src/main.byd"
+   View Main() {
+       inject Theme as t
+       inject Http as http
+
+       var city = "Lisbon"
+       var state = "loading"
+       var temp = 0.0
+       var wind = 0.0
+
+       let load = () => {
+           state = "loading"
+           http.get("/v1/forecast?latitude=38.72&longitude=-9.14&current=temperature_2m,wind_speed_10m")
+               ok res => {
+                   temp = res.json.current.temperature_2m
+                   wind = res.json.current.wind_speed_10m
+                   state = "ok"
+               }
+               err e => { state = "error" }
+       }
+
+       on mount => load()
+
+       Column #[bg: t.background, p: 32, gap: 16, grow: 1] {
+           Text(city) #[typo: t.headline, color: t.onBackground]
+
+           when state == "loading" {
+               Text("Loading…") #[color: t.onSurfaceVariant]
+           }
+           when state == "error" {
+               Text("Could not reach the forecast") #[color: t.error]
+               Button("Try again") => load()
+           }
+           when state == "ok" {
+               Row #[gap: 12] {
+                   Reading(label: "Temperature", value: "{temp:.0}°")
+                   Reading(label: "Wind", value: "{wind:.0} km/h")
+               }
+           }
+       }
+   }
+   ```
+
+4. **Run it.**
+
+   ```sh
+   byard dev
+   ```
+
+   The window shows "Loading…" for a moment, then two cards with the
+   temperature and the wind.
+
+</Steps>
+
+## What each part does
+
+**The request.** `http.get(...)` does not block. It starts the request and
+returns; when the answer arrives, one of its two arms runs. `ok res` binds the
+response, and `res.json` reads its body as a record, so
+`res.json.current.temperature_2m` is just a field path. `err e` runs instead if
+the network, the server or the JSON fails.
+
+**The three states.** A request is loading, answered or failed, and the screen
+shows each one with a `when` block. There is no spinner flag to keep in sync:
+`state` is the only truth, and the screen follows it.
+
+**`let load = () => { ... }`** names the action once, so `on mount` and the
+retry button run the same request.
+
+**`{temp:.0}`** shows the number with no decimals: `20°`, not `20.4°`.
+
+<Aside type="tip" title="Try this">
+Turn off your network and press **Try again**: the error state appears instead
+of a spinner that never stops. Then change `seed = "#3B82F6"` to
+`seed = "#E11D48"` and save: the whole palette follows.
+</Aside>
+
+## Next
+
+- [Layout](/guides/layout/) explains `Column`, `Row`, `grow`, gaps and padding.
+- [Networking and storage](/guides/networking/) covers `post`, timers and
+  saving data between runs.
+- The repository's **Aura Weather** (`examples/aura_weather`) is this app
+  grown into four screens with a forecast, a ten-day outlook, air quality and
+  a gauge.

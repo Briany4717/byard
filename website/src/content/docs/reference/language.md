@@ -1,0 +1,249 @@
+---
+title: The byld language
+description: The complete syntax of byld, the language Byard views are written in.
+---
+
+byld is a small, statically checked language for interfaces. A file holds
+views; a view holds state, styles and elements. Everything outside the
+interface (I/O, business rules, algorithms) belongs in Rust.
+
+## Files and views
+
+```byld
+// A comment runs to the end of the line.
+View Card(title: Str, subtitle: Str = "", on_tap: Fn() = {}) {
+    // members: state, derived values, styles, lifecycle
+    // then the element tree
+    Column #[p: 16] {
+        Text(title)
+    }
+}
+```
+
+A view's parameters are typed, may have defaults, and are passed by name:
+`Card(title: "Hello")`. Every `.byd` file in a project sees every view in the
+project. A package's views are imported under a name, `use brand as b`, and
+called as `b.Badge()`.
+
+### The content slot
+
+A parameter named `content` receives the block written after the call:
+
+```byld
+View Panel(title: Str, content) {
+    Column #[p: 16, gap: 8] {
+        Text(title) #[weight: bold]
+        content
+    }
+}
+
+View Main() {
+    Panel(title: "Settings") {
+        Text("Everything below the title is the content.")
+    }
+}
+```
+
+## Types and literals
+
+| Type | Literals |
+|---|---|
+| `Int` | `42`, `-7` |
+| `Float` | `3.5`, `-0.25` |
+| `Str` | `"text"`, with `{expression}` interpolation and `\n`, `\"`, `\{` escapes |
+| `Bool` | `true`, `false` |
+| `List<T>` | `[1, 2, 3]`, `["a", "b"]` |
+| record | `{ name: "Ada", score: 3 }` |
+| tuple | `(12, 24)`, `(vertical: 8, horizontal: 16)` |
+| `Fn(...)` | a callback parameter: `{ count++ }`, or `{\|v\| total = v}` for one that passes a value |
+
+Numbers can carry units where an attribute expects them: `300ms`, `1.5s`,
+`5min` for durations, `90deg` or `1.5rad` for angles. Colours are hex:
+`0xRRGGBB`, or `0xAARRGGBB` with alpha.
+
+### Interpolation
+
+```byld
+View Main() {
+    let temp = 21.46
+    let name = "Ada"
+    Text("{name} sees {temp:.1}°")   // Ada sees 21.5°
+}
+```
+
+`{x:.N}` shows a number with exactly `N` decimals; a value that rounds to
+zero is written without a sign, so a temperature never reads `-0`.
+
+## State
+
+```byld
+View Main() {
+    var count = 0                  // mutable, reactive state
+    var items: List<Str> = []      // with an explicit type
+    let doubled = count * 2        // derived: recomputed when count changes
+    fn label(n: Int) -> Str => n == 1 ? "item" : "items"
+    let reset = () => { count = 0 } // a named action
+
+    Text("{count} {label(count)}, doubled {doubled}")
+}
+```
+
+- `var` is state. Writing it updates everything that reads it, and nothing
+  else.
+- `let` is a derived value, recomputed only when what it reads changes. A
+  `let` bound to a lambda (`() => { ... }`) is a function that can be called
+  from actions.
+- `fn` is a function of its parameters; with no parameters it behaves like a
+  `let`.
+
+`inject Theme as t` gives a view the theme; `inject Http as http` (and
+`Json`, `Store`, or any controller the app provides) gives it a capability.
+
+## Expressions
+
+| Kind | Syntax |
+|---|---|
+| Arithmetic | `+ - * /` (integer division between two `Int`s) |
+| Comparison | `== != < <= > >=` |
+| Logic | `&& \|\| !` (short-circuiting) |
+| Conditional | `cond ? a : b` |
+| String concatenation | `"n = " + n` |
+| Member and index | `user.name`, `xs[0]`, `res.json.current.temp` |
+| Record update | `{ ..user, score: user.score + 1 }` |
+| Lambda | `x => x * 2`, `(a, b) => a + b` |
+
+### Collection operations
+
+All return a new value; nothing is modified in place.
+
+| Operation | Result |
+|---|---|
+| `xs.len` | the length of a list or a string |
+| `xs.push(v)` | the list with `v` appended |
+| `xs.removeAt(i)` | the list without index `i` (out of range: unchanged) |
+| `xs.contains(v)` | whether `v` is in the list (structural equality) |
+| `xs.map(x => ...)` | a list of the results |
+| `xs.filter(x => ...)` | the elements the predicate keeps |
+| `xs.slice(start, end)` | a part of a list or string (`end` optional, bounds clamp) |
+
+Lambdas passed to `map` and `filter` must be pure: they cannot write state.
+
+## Actions
+
+An action is what runs in response to something: a tap, a reply, a timer.
+
+```byld
+View Main() {
+    var count = 0
+    var log: List<Str> = []
+
+    Column {
+        Button("Add") => {
+            count += 1
+            log = log.push("added {count}")
+        }
+        Button("Undo") => count--
+    }
+}
+```
+
+Statements: assignment (`=`, `+=`, `-=`), `++` and `--`, and calls (a named
+action, a callback parameter, a controller method).
+
+### Where actions go
+
+| Form | Runs |
+|---|---|
+| `Button("Save") => save()` | when the button is pressed |
+| `#[tap => open()]`, `#[hover => ...]` | on that element's event |
+| `on mount => load()` | when the view appears |
+| `on unmount => ...` | when it disappears |
+| `on measure => { w = it.w }` | when its laid-out size changes, with `it.w`, `it.h` |
+| `every 30s => refresh()` | repeatedly, while the view is mounted |
+| `after 400ms => hint = ""` | once, after a delay |
+
+### Asynchronous calls
+
+A call to a controller can have two arms, and exactly one of them runs when
+the answer arrives:
+
+```byld
+View Main() {
+    inject Http as http
+    var body = ""
+
+    on mount => {
+        http.get("https://example.com/data.json")
+            ok res => { body = "{res.status}" }
+            err e => { body = e.message }
+    }
+    Text(body)
+}
+```
+
+The call itself returns immediately; the window never waits.
+
+## The element tree
+
+```byld
+View Main() {
+    var loading = true
+    let items = ["one", "two", "three"]
+
+    Column #[gap: 8] {
+        when loading {
+            Text("Loading…")
+        } else {
+            for i, item in items {
+                Text("{i + 1}. {item}")
+            }
+        }
+    }
+}
+```
+
+- `Element(content) #[attributes] { children }`: every part but the name is
+  optional. The [element reference](/reference/elements/) lists what each one
+  accepts.
+- `when cond { } else { }` shows one branch or the other.
+- `for x in xs { }` repeats its body per element; `for i, x in xs` also names
+  the index.
+
+## Styles
+
+A `style` is a reusable set of attributes, spread into an element with `..`:
+
+```byld
+View Main() {
+    let card = style {
+        bg: 0x1E1E2A, radius: 12, p: 16
+        on hover { bg: 0x2A2A3A }
+        on width >= 640 { p: 24 }
+    }
+
+    Box #[..card, width: 200] {
+        Text("A card")
+    }
+}
+```
+
+`on hover`, `on pressed`, `on focused`, `on disabled`, `on selected`,
+`on checked` and `on invalid` apply while the element is in that state, and
+can be combined: `on selected+hover`. `on width >= 640` applies when the
+window is at least 640 logical pixels wide; with breakpoints declared in
+`byard.toml`, write `on width >= md`. See [Styling and states](/guides/styling/).
+
+## Animation
+
+`with` animates any paint attribute to its new value:
+
+```byld
+View Main() {
+    var open = false
+    Box #[bg: open ? 0x3B82F6 : 0x1E1E2A with anim.spring(),
+          radius: 16, width: 120, height: 120,
+          tap => open = !open] {}
+}
+```
+
+See [Animation](/guides/animation/) for springs, curves, loops and keyframes.

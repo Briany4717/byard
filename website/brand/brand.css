@@ -1,0 +1,75 @@
+/*
+ * The brand's colours and typefaces. PROVISIONAL until Byard 0.1.
+ *
+ * Starlight reads its whole palette from the `--sl-color-*` properties below,
+ * so changing the identity is changing these values. The accent is the one
+ * colour the brand really owns (links, the active page, buttons); the grays
+ * are tinted toward it so the page does not look like a stock theme.
+ *
+ * The typefaces are the two the Byard examples ship with (SIL Open Font
+ * License, in ./fonts), so the documentation is set in faces Byard itself
+ * renders. Swap the files and the two `--brand-font-*` values to change them.
+ */
+
+@font-face {
+	font-family: 'Brand Display';
+	src: url('./fonts/SpaceGrotesk-Variable.ttf') format('truetype');
+	font-weight: 300 700;
+	font-display: swap;
+}
+
+@font-face {
+	font-family: 'Brand Body';
+	src: url('./fonts/Manrope-Variable.ttf') format('truetype');
+	font-weight: 200 800;
+	font-display: swap;
+}
+
+:root {
+	--brand-font-display: 'Brand Display', ui-sans-serif, system-ui, sans-serif;
+	--brand-font-body: 'Brand Body', ui-sans-serif, system-ui, sans-serif;
+
+	--sl-font: var(--brand-font-body);
+	--sl-font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+}
+
+/* Dark scheme (Starlight's default). */
+:root {
+	--sl-color-accent-low: #0d2447;
+	--sl-color-accent: #3b82f6;
+	--sl-color-accent-high: #bcd6ff;
+	--sl-color-white: #ffffff;
+	--sl-color-gray-1: #e8eef9;
+	--sl-color-gray-2: #c3cddf;
+	--sl-color-gray-3: #9aa8c2;
+	--sl-color-gray-4: #5d6b87;
+	--sl-color-gray-5: #3a4866;
+	--sl-color-gray-6: #16203a;
+	--sl-color-black: #0a0f1e;
+}
+
+/* Light scheme. */
+:root[data-theme='light'] {
+	--sl-color-accent-low: #d9e6ff;
+	--sl-color-accent: #2563eb;
+	--sl-color-accent-high: #0d2a66;
+	--sl-color-white: #0a0f1e;
+	--sl-color-gray-1: #16203a;
+	--sl-color-gray-2: #2b3754;
+	--sl-color-gray-3: #4e5b78;
+	--sl-color-gray-4: #7d8aa6;
+	--sl-color-gray-5: #c3cddf;
+	--sl-color-gray-6: #eef2f9;
+	--sl-color-gray-7: #f7f9fc;
+	--sl-color-black: #ffffff;
+}
+
+/* Headings and the site title in the display face. */
+h1,
+h2,
+h3,
+.site-title,
+.hero h1 {
+	font-family: var(--brand-font-display);
+	letter-spacing: -0.01em;
+}

@@ -1,0 +1,93 @@
+{
+  "name": "byld",
+  "scopeName": "source.byld",
+  "fileTypes": ["byd"],
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#string" },
+    { "include": "#attributes" },
+    { "include": "#declaration" },
+    { "include": "#keyword" },
+    { "include": "#element" },
+    { "include": "#type" },
+    { "include": "#number" },
+    { "include": "#constant" },
+    { "include": "#operator" }
+  ],
+  "repository": {
+    "comment": {
+      "patterns": [
+        { "name": "comment.line.double-slash.byld", "match": "//.*$" },
+        { "name": "comment.block.byld", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "string": {
+      "name": "string.quoted.double.byld",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        { "name": "constant.character.escape.byld", "match": "\\\\." },
+        {
+          "name": "meta.interpolation.byld",
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.byld" } },
+          "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.byld" } },
+          "patterns": [{ "include": "$self" }]
+        }
+      ]
+    },
+    "attributes": {
+      "begin": "#\\[",
+      "end": "\\]",
+      "beginCaptures": { "0": { "name": "punctuation.definition.attribute.byld" } },
+      "endCaptures": { "0": { "name": "punctuation.definition.attribute.byld" } },
+      "patterns": [
+        { "match": "\\b([a-z_][a-z0-9_]*)\\s*(?=:)", "captures": { "1": { "name": "entity.other.attribute-name.byld" } } },
+        { "match": "\\.\\.[a-zA-Z_][a-zA-Z0-9_]*", "name": "variable.other.spread.byld" },
+        { "include": "$self" }
+      ]
+    },
+    "declaration": {
+      "patterns": [
+        {
+          "match": "\\b(View)\\s+([A-Z][A-Za-z0-9_]*)",
+          "captures": { "1": { "name": "keyword.declaration.view.byld" }, "2": { "name": "entity.name.type.view.byld" } }
+        },
+        {
+          "match": "\\b(fn)\\s+([a-z_][A-Za-z0-9_]*)",
+          "captures": { "1": { "name": "keyword.declaration.function.byld" }, "2": { "name": "entity.name.function.byld" } }
+        }
+      ]
+    },
+    "keyword": {
+      "patterns": [
+        { "name": "keyword.declaration.byld", "match": "\\b(var|let|fn|View|inject|use|style)\\b" },
+        { "name": "keyword.control.byld", "match": "\\b(when|for|in|if|else|on|with|ok|err|every|after|route|tab|as|merge)\\b" }
+      ]
+    },
+    "element": {
+      "name": "support.class.element.byld",
+      "match": "\\b(Box|Column|Row|Spacer|Text|Button|TextField|Toggle|Slider|Checkbox|RadioButton|Image|ScrollView|VectorIcon|Overlay|Canvas|Grid|Clip|ZStack|NavStack|NavHost)\\b"
+    },
+    "type": {
+      "name": "entity.name.type.byld",
+      "match": "\\b(Int|Float|Str|Bool|List|Fn|Theme|Http|Json|Store)\\b"
+    },
+    "number": {
+      "patterns": [
+        { "name": "constant.numeric.color.byld", "match": "\\b0x[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?\\b" },
+        { "name": "constant.numeric.unit.byld", "match": "\\b\\d+(\\.\\d+)?(ms|s|min|deg|rad)\\b" },
+        { "name": "constant.numeric.byld", "match": "\\b\\d+(\\.\\d+)?\\b" }
+      ]
+    },
+    "constant": {
+      "name": "constant.language.byld",
+      "match": "\\b(true|false|infinite)\\b"
+    },
+    "operator": {
+      "name": "keyword.operator.byld",
+      "match": "=>|==|!=|<=|>=|&&|\\|\\||\\+\\+|[-+*/<>=!?:]"
+    }
+  }
+}

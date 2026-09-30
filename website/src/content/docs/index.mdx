@@ -1,0 +1,51 @@
+---
+title: Byard
+description: A UI framework for native apps. A small typed language for views, Rust for everything else, and a renderer that goes straight to the GPU.
+template: splash
+hero:
+  tagline: Native apps, drawn straight to the GPU, written in a language made for interfaces.
+  actions:
+    - text: Quick start
+      link: /start/quick-start/
+      icon: right-arrow
+    - text: Why Byard
+      link: /start/introduction/
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+```byld
+View Counter() {
+    var count = 0
+
+    Column #[gap: 16, p: 32, align: center] {
+        Text("{count} taps") #[size: 28]
+        Button("Tap") => count++
+    }
+}
+```
+
+<CardGrid>
+	<Card title="A language for interfaces" icon="pencil">
+		Views, state and styles in **byld**: typed, checked before it runs, and short enough to read at a glance. Everything else is ordinary Rust.
+	</Card>
+	<Card title="Straight to the GPU" icon="rocket">
+		No web view and no platform widgets in between. Layout, text and paint go to the GPU through one renderer, the same on every desktop.
+	</Card>
+	<Card title="Save, and it is there" icon="seti:favicon">
+		`byard dev` reloads the window on every save and keeps your app's state, so the counter you were testing is still at 7.
+	</Card>
+	<Card title="Honest about cost" icon="approve-check">
+		Every attribute says whether it moves layout or only repaints. A still screen draws zero frames.
+	</Card>
+</CardGrid>
+
+## Where to go next
+
+<CardGrid>
+	<LinkCard title="Install" description="The toolchain and the first run, in a few minutes." href="/start/install/" />
+	<LinkCard title="Your first app" description="From an empty folder to a small app that talks to the network." href="/start/first-app/" />
+	<LinkCard title="Elements" description="Every built-in element, with every attribute it accepts." href="/reference/elements/" />
+	<LinkCard title="Byard compared" description="How it relates to Flutter, SwiftUI, Qt, React Native and .NET MAUI." href="/concepts/comparison/" />
+</CardGrid>

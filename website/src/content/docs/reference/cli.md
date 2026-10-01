@@ -39,7 +39,12 @@ byard dev [FILE] [--deep-link <URL>] [--trace <PATH>] [--profile]
 
 A reload keeps the state of every `var` whose declaration did not change. An
 error keeps the last good frame on screen under an overlay that names the
-problem. Keyboard shortcuts in the window:
+problem.
+
+The whole project directory is watched, except `target/`, `.byard/` and
+`.git/`. Saving a `.byd` file reloads the views; saving `byard.toml` applies
+it, theme included; replacing an image updates every `Image` drawn from it,
+and the theme if it is the seed image. The scheme you switched to stays. Keyboard shortcuts in the window:
 
 | Keys | Toggles |
 |---|---|
@@ -93,13 +98,18 @@ byard build [FILE]
 Adds a dependency to `byard.toml`, then fetches and locks it.
 
 ```sh
-byard add <NAME> (--path <PATH> | --git <URL> (--tag <TAG> | --rev <REV>))
+byard add <NAME> (--path <PATH> | --git <URL> (--tag <TAG> | --rev <REV>) | --registry <URL|DIR> [--version <REQ>])
 ```
+
+With `--registry` and no `--version`, the requirement is `^` the newest
+version published.
 
 ## `byard get`
 
-Fetches every dependency and writes `byard.lock`. It is the only command that
-writes the lock.
+Fetches every dependency, picks a version for every registry requirement, and
+writes `byard.lock`. It is the only command that writes the lock. A lock that
+still satisfies `byard.toml`, with every package already fetched, is kept as
+it is, and no registry is contacted.
 
 ```sh
 byard get

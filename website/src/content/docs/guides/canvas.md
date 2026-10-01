@@ -85,6 +85,31 @@ commands, and `fuse:` melts nearby shapes together like liquid. Both are
 paint attributes and animate with `with`. The `shape_morph` and
 `organic_fusion` examples in the repository show each.
 
+Two paths drawn differently (a heart of curves and a star of straight
+lines) morph too, when the canvas says `morph_mode: resample`: both outlines
+are spaced with the same number of points and lined up, so one shape turns
+into the other instead of twisting through itself.
+
+```byld
+View Main() {
+    Canvas #[width: 120, height: 120, morph_mode: resample,
+             morph: 1.0 with anim.ease_in_out(900ms, from: 0.0, repeat: infinite, reverse: true)] {
+        path(fill: 0xE8546A) {
+            move(60, 100) cubic(20, 72, 12, 40, 36, 30) cubic(48, 25, 58, 32, 60, 42)
+            cubic(62, 32, 72, 25, 84, 30) cubic(108, 40, 100, 72, 60, 100) close()
+        }
+        path(fill: 0xE8B54A) {
+            move(60, 18) line(71.2, 46.6) line(101.8, 48.4) line(78.1, 67.9) line(85.9, 97.6)
+            line(60, 81) line(34.1, 97.6) line(41.9, 67.9) line(18.2, 48.4) line(48.8, 46.6) close()
+        }
+    }
+}
+```
+
+Without `morph_mode`, paths that differ are a `byard check` error naming the
+first command that disagrees. With it, both paths still need the same number
+of subpaths (a shape with a hole cannot morph into one without).
+
 ## When to write a native widget instead
 
 A canvas redraws its commands from byld. For thousands of data points, or

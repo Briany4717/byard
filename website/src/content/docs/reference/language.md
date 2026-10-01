@@ -99,6 +99,31 @@ View Main() {
 `inject Theme as t` gives a view the theme; `inject Http as http` (and
 `Json`, `Store`, or any controller the app provides) gives it a capability.
 
+### Functions shared across views
+
+A `fn` written at file level, beside the views, is visible to every view of
+the project:
+
+```byld
+// weather_words.byd
+fn describe(code: Int) -> Str => code == 0 ? "Clear" : code <= 3 ? "Cloudy" : "Rain"
+
+View Main() {
+    var code = 2
+    Text(describe(code))
+}
+```
+
+- It is **pure**: it reads only its parameters. It cannot write state, call a
+  controller, or read a name from the view that calls it, so it means the
+  same thing in every view. Breaking that is a `byard check` error.
+- Its parameters and return type are written out.
+- A view's own `var`, `let` or `fn` of the same name wins inside that view.
+- Another project reaches it through the package's name: with `use weather
+  as w`, `w.describe(3)`.
+- Recursion and two functions of one name in a project are errors. There is
+  still no state at file level.
+
 ## Expressions
 
 | Kind | Syntax |
@@ -125,8 +150,28 @@ All return a new value; nothing is modified in place.
 | `xs.map(x => ...)` | a list of the results |
 | `xs.filter(x => ...)` | the elements the predicate keeps |
 | `xs.slice(start, end)` | a part of a list or string (`end` optional, bounds clamp) |
+| `xs.sort()` | the list in ascending order (numbers by value, text alphabetically) |
+| `xs.sortBy(x => key)` | the list ordered by a key; equal keys keep their order |
+| `xs.reduce(start, (acc, x) => ...)` | one value folded from the list, beginning at `start` |
+| `xs.find(x => ...)` | the first element the predicate keeps, or nothing |
+| `xs.indexOf(v)` | the index of the first element equal to `v`, or `-1` |
+| `xs.min()`, `xs.max()` | the smallest or largest element, or nothing for an empty list |
 
-Lambdas passed to `map` and `filter` must be pure: they cannot write state.
+Lambdas passed to these operations must be pure: they cannot write state. A
+misspelt operation is a `byard check` error that suggests the right name.
+
+```byld
+View Main() {
+    let highs = [22.4, 19.0, 26.8, 17.2]
+    let days = [{ name: "Mon", high: 22 }, { name: "Tue", high: 27 }]
+
+    Column {
+        Text("range {highs.min()} to {highs.max()}")
+        Text("total {highs.reduce(0.0, (acc, h) => acc + h):.1}")
+        Text("warmest {days.sortBy(d => d.high)[1].name}")
+    }
+}
+```
 
 ## Actions
 
@@ -147,8 +192,28 @@ View Main() {
 }
 ```
 
-Statements: assignment (`=`, `+=`, `-=`), `++` and `--`, and calls (a named
-action, a callback parameter, a controller method).
+Statements: assignment (`=`, `+=`, `-=`), `++` and `--`, calls (a named
+action, a callback parameter, a controller method), and `if`:
+
+```byld
+View Main() {
+    var count = 0
+    let max = 5
+
+    Button("+1 (up to {max})") => {
+        if count < max {
+            count += 1
+        } else if count == max {
+            count = 0
+        } else {
+            count = max
+        }
+    }
+}
+```
+
+`if` works in any action: a button's, `on mount`, a named action, the `ok`
+and `err` arms of a call. Its condition must be a `Bool`.
 
 ### Where actions go
 

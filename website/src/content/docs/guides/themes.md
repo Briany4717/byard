@@ -35,6 +35,20 @@ tones are computed in OKLCH, and each colour's contrast with its `on` pair is
 checked. Any colour you also write under `[theme.color.light]` or
 `[theme.color.dark]` wins over the derived one.
 
+The seed can come from a picture instead, such as your logo or a photo:
+
+```toml
+[theme]
+seed = { image = "brand.png" }
+```
+
+The seed is the picture's dominant colour: the most common colour, weighted
+by how colourful it is, so a small orange logo on a large grey background
+still gives an orange theme. The same image gives the same theme on every
+machine. PNG and JPEG are read, relative to `byard.toml`, and a missing or
+broken file is an error naming it. While `byard dev` runs, replacing the file
+moves the palette at once.
+
 ## Your own values
 
 ```toml

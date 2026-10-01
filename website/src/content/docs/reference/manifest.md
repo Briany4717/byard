@@ -33,17 +33,28 @@ Each entry is one package, from one of three sources:
 [dependencies]
 brand   = { path = "../brand" }
 widgets = { git = "https://example.com/widgets.git", tag = "v1.2.0" }
-charts  = { registry = "../registry", version = "0.3.0" }
+charts  = { registry = "https://registry.example", version = "0.3" }
 ```
 
 | Source | Keys |
 |---|---|
 | Local folder | `path` |
 | Git | `git`, and exactly one of `tag` or `rev` (an unpinned git source is an error) |
-| Registry | `registry` (a directory), `version` |
+| Registry | `registry` (a directory, or an `http://` or `https://` URL), `version` (a requirement) |
 
-`byard get` resolves them and writes `byard.lock`; `byard add` does both for
-one dependency.
+A registry `version` is a requirement, with Cargo's rules:
+
+| Requirement | Accepts |
+|---|---|
+| `"0.3"`, `"^0.3"`, `"0.3.0"` | any `0.3.x` |
+| `"^1.2"` | `1.2.0` up to, not including, `2.0.0` |
+| `"~1.2"` | any `1.2.x` |
+| `"=1.2.3"` | only `1.2.3` |
+| `">=1.2, <1.5"` | comparators, combined |
+
+`byard get` picks the highest versions that satisfy every requirement and
+writes `byard.lock`; `byard add` does both for one dependency. `byard check`
+and `byard dev` build from the lock and never contact a registry.
 
 ## `[assets.fonts]`
 
@@ -73,7 +84,7 @@ every weight on their axis. A package's fonts are addressed as
 | `extends` | string | A dependency whose theme this one starts from, or `"byard-base"` (the built-in theme, the default). |
 | `scheme` | `"light"` or `"dark"` | The scheme the app starts in. |
 | `transition` | number (ms) | How long a scheme change cross-fades. `0` switches instantly. |
-| `seed` | `"#RRGGBB"` | Derives the full light and dark colour systems from one colour. Explicit `[theme.color.*]` values still win. |
+| `seed` | `"#RRGGBB"`, or `{ image = "path" }` | Derives the full light and dark colour systems from one colour, or from the dominant colour of a PNG or JPEG (relative to `byard.toml`). Explicit `[theme.color.*]` values still win. |
 
 ### `[theme.color.light]`, `[theme.color.dark]`
 

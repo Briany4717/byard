@@ -93,3 +93,27 @@ A style block can change layout above a width. See
 
 `translate`, `scale`, `rotate` and `opacity` are paint attributes: they move
 or fade an element without moving anything else, and they animate cheaply.
+
+A transform carries everything inside the element with it: a rotated card
+turns its labels, and a button inside it is pressed where it is drawn.
+`Text` takes the same attributes. Scaled text is shaped at the size it is
+drawn, so it stays sharp; rotated text is drawn upright and the picture
+turned, which costs one offscreen pass for that frame.
+
+```byld
+View Main() {
+    var angle = 0
+    Column #[p: 40, gap: 30] {
+        Button("Tilt") => angle = angle + 15
+        Box #[width: 220, height: 90, bg: 0x1C2430, radius: 14, p: 16,
+              rotate: angle * 1deg, origin: center] {
+            Text("Turns with its card") #[color: 0xE7ECF2]
+        }
+        Text("Turned on its own") #[width: 160, rotate: -8deg, origin: center]
+    }
+}
+```
+
+`origin: center` is the middle of the element's box. A `Text` is as wide as
+its parent offers, so give it a `width` when it should turn about the middle
+of its words.

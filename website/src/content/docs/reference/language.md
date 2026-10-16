@@ -156,9 +156,12 @@ All return a new value; nothing is modified in place.
 | `xs.find(x => ...)` | the first element the predicate keeps, or nothing |
 | `xs.indexOf(v)` | the index of the first element equal to `v`, or `-1` |
 | `xs.min()`, `xs.max()` | the smallest or largest element, or nothing for an empty list |
+| `text.urlEncoded()` | the text made safe as one value of a URL (`a&b c` → `a%26b%20c`) |
 
 Lambdas passed to these operations must be pure: they cannot write state. A
-misspelt operation is a `byard check` error that suggests the right name.
+misspelt operation is a `byard check` error that suggests the right name, and
+so is a misspelt name read as a value (`Text("{cuont}")`: `did you mean
+count?`).
 
 ```byld
 View Main() {
@@ -224,8 +227,31 @@ and `err` arms of a call. Its condition must be a `Bool`.
 | `on mount => load()` | when the view appears |
 | `on unmount => ...` | when it disappears |
 | `on measure => { w = it.w }` | when its laid-out size changes, with `it.w`, `it.h` |
+| `on change(lat, lon) => load()` | when one of the values changes (not on mount) |
 | `every 30s => refresh()` | repeatedly, while the view is mounted |
 | `after 400ms => hint = ""` | once, after a delay |
+
+### Running again when something changes
+
+A screen that loads in `on mount` loads once. `on change` runs again when what
+it was asked for changes:
+
+```byld
+View Forecast(lat: Float, lon: Float) {
+    var loads = 0
+    let load = () => { loads++ }
+
+    on mount => load()
+    on change(lat, lon) => load()
+
+    Text("loaded {loads} times")
+}
+```
+
+It runs once per change, even when both values change in one action, not when
+a value is written to what it already was, and not while the view is off
+screen. Coming back on screen is a mount, not a change. The values go in
+parentheses.
 
 ### Asynchronous calls
 

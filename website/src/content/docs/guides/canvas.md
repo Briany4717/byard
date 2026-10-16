@@ -57,6 +57,28 @@ View Main() {
 This is how an area chart is drawn: a curve closed along the bottom edge,
 filled with a gradient that fades downward.
 
+### A path from data
+
+`for` and `when` work inside a `path` body, so a chart's curve comes straight
+from a list:
+
+```byld
+View Main() {
+    var temps: List<Float> = [20.0, 60.0, 35.0, 80.0, 10.0]
+    Canvas #[width: 200, height: 100] {
+        path(fill: 0xFF5B8DEF) {
+            move(0, 100)
+            for i, t in temps { line(i * 50, 100 - t) }
+            line(200, 100)
+            close()
+        }
+    }
+}
+```
+
+The commands inside are checked like written ones, and the mesh is rebuilt
+only when the numbers change.
+
 ## A canvas that fits its card
 
 A canvas needs a size, and a card in a real layout does not know its own

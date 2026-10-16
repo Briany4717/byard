@@ -59,6 +59,48 @@ air = "https://air-quality-api.open-meteo.com"
 goes to the host named `air`. Switching to a staging server, or pointing a
 test at a local one, changes one file and no view.
 
+A value typed by the user goes into a URL through `urlEncoded()`, so a `&` or
+a `#` in it stays part of the value:
+
+```byld
+View Main() {
+    inject Http as http
+    var query = "Tom & Jerry"
+    Button("Search") => {
+        http.get("/v1/search?name={query.urlEncoded()}&count=5")
+            ok res => {}
+            err e => {}
+    }
+}
+```
+
+## Asking again
+
+A screen that fetches in `on mount` should fetch again when its inputs
+change; `on change(lat, lon) => load()` does that (see
+[Actions](/reference/language/#running-again-when-something-changes)). A
+reply's arms see the arguments their function was called with, so a late
+answer to an older question can be told apart:
+
+```byld
+View Main() {
+    inject Http as http
+    var query = ""
+    var found = 0
+    let search = (asked) => {
+        http.get("/v1/search?name={asked.urlEncoded()}")
+            ok res => {
+                if asked == query {
+                    found = res.json.results.len
+                }
+            }
+            err e => {}
+    }
+    on change(query) => search(query)
+    TextField #[bind: query, placeholder: "Search"]
+}
+```
+
 ## Timers
 
 ```byld

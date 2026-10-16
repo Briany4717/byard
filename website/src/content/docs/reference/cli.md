@@ -62,7 +62,8 @@ byard check [FILE] [--short]
 ```
 
 Exits with a non-zero status if there is any error. `--short` prints one line
-per diagnostic, for scripts.
+per diagnostic, for scripts. It checks a library package too (a `[package]`
+with no `[project]`), so a package is checked before it is published.
 
 ## `byard shot`
 
@@ -82,7 +83,10 @@ byard shot [PATH] [-o <PNG>] [--size <WxH>] [--scale <N>] [--at <MS>] [--dark | 
 | `--tap <X,Y>` | | Tap a logical point before the picture. Repeatable. |
 
 `shot` runs no network or storage requests: a screen waiting for data is
-drawn in its loading state.
+drawn in its loading state. An element the app draws in Rust is drawn as a
+plain panel, since `shot` cannot link that Rust; for the real picture of an
+app with a Rust half, see `App::shot` in
+[Native widgets](/guides/native-widgets/#seeing-it-without-a-window).
 
 ## `byard build`
 

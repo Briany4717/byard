@@ -145,6 +145,25 @@ air = "https://air-quality-api.open-meteo.com"
 A request to a name that is not declared fails with `unknown_host` in the
 view's `err` arm, rather than going anywhere.
 
+## `[native_views]`
+
+The elements the app draws in Rust (see [Native widgets](/guides/native-widgets/)).
+`byard check`, `byard dev` and the editor cannot link the app's Rust, so the
+manifest tells them what each element takes:
+
+```toml
+[native_views.Map]
+lat = "float"
+lon = "float"
+zoom = { type = "float", layout = true }
+pin = "color"
+```
+
+Types: `int`, `float`, `bool`, `str`, `color`, `vec2`, `floats`. `layout = true`
+marks a property that can change the element's size. The tools check the
+properties and draw a faint panel where the element would be; the app refuses
+to start if a declaration stops matching the view it registers.
+
 ## `[dev]`
 
 Settings for `byard dev` only; a shipped app ignores them.

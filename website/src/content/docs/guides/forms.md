@@ -49,8 +49,34 @@ deselects the others.
 ```byld
 View Main() {
     var query = ""
-    var results = 0
-    TextField #[bind: query, placeholder: "Search", submit => results = query.len]
+    var edits = 0
+    var sent = ""
+    TextField #[bind: query, placeholder: "Search",
+                input => edits++, submit(text) => sent = text]
+}
+```
+
+`input` and `change` run after every edit (typed text, Backspace, Delete, a
+committed composition) and see the value already written; `submit` runs on
+Enter. A handler can name what it is told: `input(text) => search(text)`.
+
+## How a field looks
+
+A field takes the layout and decoration attributes of any element, and its
+own text style: `color:` for what is typed (the placeholder is the same colour,
+fainter), `p:` for where the text starts, and `typo:` or `size:` for its type.
+`grow: 1` fills its row.
+
+```byld
+View Main() {
+    inject Theme as t
+    var city = ""
+    Row #[p: 20, gap: 8] {
+        TextField #[bind: city, placeholder: "Search for a city", grow: 1, height: 44,
+                    bg: t.surfaceContainer, radius: 22, p: (horizontal: 18),
+                    color: t.onSurface, typo: t.body]
+        Button("Go")
+    }
 }
 ```
 

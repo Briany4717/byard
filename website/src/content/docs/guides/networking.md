@@ -87,11 +87,11 @@ View Main() {
     inject Http as http
     var query = ""
     var found = 0
-    let search = (asked) => {
+    let search = (asked: Str) => {
         http.get("/v1/search?name={asked.urlEncoded()}")
             ok res => {
                 if asked == query {
-                    found = res.json.results.len
+                    found = (res.json.results ?? []).len
                 }
             }
             err e => {}

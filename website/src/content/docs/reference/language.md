@@ -74,6 +74,27 @@ View Main() {
 `{x:.N}` shows a number with exactly `N` decimals; a value that rounds to
 zero is written without a sign, so a temperature never reads `-0`.
 
+### Record types
+
+Data that arrives as records (a JSON reply) can be given a type, at file
+level, beside the views:
+
+```byld
+type Place = { name: Str, country: Str, latitude: Float, longitude: Float }
+
+View Results() {
+    var found: List<Place> = []
+    for hit in found {
+        Text("{hit.name}, {hit.country}")
+    }
+}
+```
+
+`byard check` then knows the fields: `hit.nmae` is an error (`did you mean
+name?`), and a field's own type is checked further. A type is the program's,
+usable in any file; two of one name are an error. `type` is an ordinary name
+everywhere else.
+
 ## State
 
 ```byld
@@ -132,10 +153,11 @@ View Main() {
 | Comparison | `== != < <= > >=` |
 | Logic | `&& \|\| !` (short-circuiting) |
 | Conditional | `cond ? a : b` |
+| Or else | `a ?? b`: `a`, or `b` when `a` is nothing (a missing field, an empty `find`) |
 | String concatenation | `"n = " + n` |
 | Member and index | `user.name`, `xs[0]`, `res.json.current.temp` |
 | Record update | `{ ..user, score: user.score + 1 }` |
-| Lambda | `x => x * 2`, `(a, b) => a + b` |
+| Lambda | `x => x * 2`, `(a, b) => a + b`, `(asked: Str) => …` with typed parameters |
 
 ### Collection operations
 

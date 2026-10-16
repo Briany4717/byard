@@ -97,9 +97,9 @@ and never keyboard or text input: those go to the focused element.
 
 ## Input, and what is drawn over it
 
-A widget is offered a pointer press before the elements drawn over it. A
-widget that sits under buttons (a map under its zoom buttons) should answer
-`Handled::No` to the press and claim only what it acts on, such as a drag.
+What is on top gets the press: an element drawn over a widget that takes
+presses there (a button over a map) gets the event first, and the widget is
+offered it only where nothing over it does.
 
 ## A shader of your own
 
@@ -225,6 +225,23 @@ fn on_result(&mut self, key: RequestKey, value: &HostValue) {
 binary, so they do not know an element written in Rust. Declare it in
 `byard.toml` under [`[native_views]`](/reference/manifest/#native_views) and
 they check its properties and draw a panel in its place.
+
+## Developing it live
+
+`byard dev` cannot link the app's Rust, so it draws a panel where the widget
+is. The app itself can follow its project instead, with its Rust linked in:
+
+```rust
+let dev = std::env::args().any(|a| a == "--dev");
+byard::App::new(env!("CARGO_MANIFEST_DIR"))
+    .native_view::<Map>()
+    .hot_reload(dev)
+    .run()
+```
+
+With `--dev`, an edit to a `.byd`, the manifest or the theme applies to the
+open window, and state survives an edit that only changes how it is shown.
+An edit to the Rust still needs a rebuild.
 
 ## Seeing it without a window
 

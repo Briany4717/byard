@@ -14,6 +14,18 @@ key is an error, so a typo there is never silently ignored.
 |---|---|---|---|
 | `name` | string | the folder's name | The project's name. It also decides where persistent storage lives. |
 | `entry` | string | `"main.byd"` | The `.byd` file the program starts from, relative to `byard.toml`. |
+| `icon` | string | none | A picture for the window, the taskbar and, once bundled, the Dock: `"assets/icon.png"`. It has to exist. |
+
+## `[bundle]`
+
+How the app is named once packaged with [`byard bundle`](/reference/cli/#byard-bundle).
+Every key is optional; an unknown key is an error.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `name` | string | the project's name | The name the system shows for the app. |
+| `id` | string | `local.byard.<name>` | The reverse-DNS identifier the system keeps the app's settings under, like `"com.example.sky"`. Set it before shipping. |
+| `version` | string | `"0.1.0"` | The version the package reports. |
 
 ## `[package]`
 
@@ -82,7 +94,7 @@ every weight on their axis. A package's fonts are addressed as
 |---|---|---|
 | `name` | string | The theme's name. |
 | `extends` | string | A dependency whose theme this one starts from, or `"byard-base"` (the built-in theme, the default). |
-| `scheme` | `"light"` or `"dark"` | The scheme the app starts in. |
+| `scheme` | `"light"`, `"dark"` or `"system"` | The scheme the app starts in; `"system"` follows the operating system's appearance. |
 | `transition` | number (ms) | How long a scheme change cross-fades. `0` switches instantly. |
 | `seed` | `"#RRGGBB"`, or `{ image = "path" }` | Derives the full light and dark colour systems from one colour, or from the dominant colour of a PNG or JPEG (relative to `byard.toml`). Explicit `[theme.color.*]` values still win. |
 

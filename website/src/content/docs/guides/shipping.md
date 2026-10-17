@@ -43,5 +43,31 @@ app does not generate them on first use.
 A shipped app draws only when something changed: input, a reply, a timer, an
 animation in progress. A still window uses no CPU and no GPU.
 
-<!-- TODO(docs): packaging (app bundles, installers, code signing) once the
+## Packaging
+
+`App::new(env!("CARGO_MANIFEST_DIR"))` points at the directory the app was
+built in, which another machine does not have. `byard bundle` puts a copy of
+the project beside the binary, and an app whose build path is gone looks for
+it there.
+
+```sh
+cargo build --release
+byard bundle --bin target/release/sky
+```
+
+On macOS this writes `.byard/bundle/Sky.app`: an `Info.plist`, an icon made
+from `[project] icon` at every size, the binary, and the project. Elsewhere,
+or with `--layout dir`, it writes a directory with `project/` beside the
+binary. Name it in the manifest:
+
+```toml
+[bundle]
+name = "Sky"
+id = "com.example.sky"
+version = "1.0.0"
+```
+
+Code signing, notarisation and installers are not done by Byard yet.
+
+<!-- TODO(docs): signing, installers, Windows and Linux icons once the
 tooling exists. -->

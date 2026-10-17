@@ -97,6 +97,21 @@ icons at startup.
 byard build [FILE]
 ```
 
+## `byard bundle`
+
+Packages a built app with its project, to run on a machine that has neither
+its sources nor Byard: a `.app` on macOS, a directory elsewhere.
+
+```sh
+byard bundle [PATH] --bin <EXE> [-o DIR] [--layout app|dir]
+```
+
+The project is copied without what is not read at run time (hidden entries,
+`target/`, Rust sources and `Cargo.toml`, `byard.lock`); its packages travel
+inside it. The copy is loaded before the command succeeds, so a file named
+from outside the project is an error here. Output goes to `.byard/bundle/`
+unless `-o` says otherwise. See [Shipping](/guides/shipping/#packaging).
+
 ## `byard add`
 
 Adds a dependency to `byard.toml`, then fetches and locks it.

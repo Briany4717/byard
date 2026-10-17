@@ -68,8 +68,9 @@ cornerLg = 22
 
 ## Light and dark
 
-`scheme` picks the starting scheme. A view switches it by assigning
-`t.dark`:
+`scheme` picks the starting scheme: `"light"`, `"dark"`, or `"system"` to
+follow the operating system's appearance, as it is when the app opens and
+whenever the user changes it. A view switches it by assigning `t.dark`:
 
 ```byld
 View Main() {
@@ -86,3 +87,12 @@ instead of switching at once.
 A package can ship a theme (and its fonts); a project adopts it with
 `[theme] extends = "brand"`, then overrides what it needs. See
 [Packages](/guides/packages/).
+
+## Tints of a token
+
+A translucent version of a theme colour follows the theme, where a hex of its
+own would not:
+
+```byld
+Box #[bg: t.primary.alpha(0.16), border: t.primary, border_width: 1]
+```

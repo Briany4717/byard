@@ -95,6 +95,14 @@ name?`), and a field's own type is checked further. A type is the program's,
 usable in any file; two of one name are an error. `type` is an ordinary name
 everywhere else.
 
+A field the data may leave out is written with `?`: `country: Str?`. Read it
+with a default, `hit.country ?? ""`.
+
+A value written into a `var` of a record type at run time (a JSON reply) is
+compared with the type, and the first difference is reported once, where the
+assignment is written: `the value written into found is not a List<Place>:
+item 3 has no country`.
+
 ## State
 
 ```byld
@@ -179,6 +187,12 @@ All return a new value; nothing is modified in place.
 | `xs.indexOf(v)` | the index of the first element equal to `v`, or `-1` |
 | `xs.min()`, `xs.max()` | the smallest or largest element, or nothing for an empty list |
 | `text.urlEncoded()` | the text made safe as one value of a URL (`a&b c` → `a%26b%20c`) |
+| `text.formatDate(pattern)` | an ISO date or date-time written out: `"2026-10-16".formatDate("ddd D MMM")` → `Fri 16 Oct`; nothing when the text is not a date |
+| `color.alpha(a)` | the colour at opacity `a` (0–1): `t.primary.alpha(0.16)` |
+
+`formatDate` reads `YYYY`, `MMMM` (October), `MMM` (Oct), `MM`, `M`, `DD`,
+`D`, `dddd` (Friday), `ddd` (Fri), `HH`, `H` and `mm`, and keeps anything else
+as written. Names are English.
 
 Lambdas passed to these operations must be pure: they cannot write state. A
 misspelt operation is a `byard check` error that suggests the right name, and

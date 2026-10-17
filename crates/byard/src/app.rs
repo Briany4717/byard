@@ -518,6 +518,7 @@ impl PlatformHost for Host {
                 reloads,
                 reloaded: std::cell::Cell::new(false),
                 errors_told,
+                laid_out_at: (0, 0),
             })
         })?;
 
@@ -664,9 +665,20 @@ struct AppRuntime {
     reloaded: std::cell::Cell<bool>,
     /// How many of the interpreter's errors have been printed.
     errors_told: usize,
+    /// The window size the last frame was laid out at, as stored bits, so an
+    /// idle loop can tell a resize happened.
+    laid_out_at: (u32, u32),
 }
 
 impl AppRuntime {
+    /// The window's logical size, as the host stored it.
+    fn size_bits(&self) -> (u32, u32) {
+        (
+            self.width_bits.load(Ordering::Relaxed),
+            self.height_bits.load(Ordering::Relaxed),
+        )
+    }
+
     /// Prints what the program reported since the last frame: a reply that
     /// did not match its record type, a reload's lowering errors. A shipped
     /// app has no overlay, so standard error is where it can be read.
@@ -720,8 +732,11 @@ impl LogicRuntime for AppRuntime {
         self.interp.tick();
         let elapsed = u32::try_from(self.start.elapsed().as_millis()).unwrap_or(u32::MAX);
         self.interp.set_now_ms(elapsed);
-        let w = f32::from_bits(self.width_bits.load(Ordering::Relaxed));
-        let h = f32::from_bits(self.height_bits.load(Ordering::Relaxed));
+        self.laid_out_at = self.size_bits();
+        let (w, h) = (
+            f32::from_bits(self.laid_out_at.0),
+            f32::from_bits(self.laid_out_at.1),
+        );
         self.interp.render(&self.tree, frame, w, h);
         self.tell_new_errors();
     }
@@ -732,6 +747,11 @@ impl LogicRuntime for AppRuntime {
 
     fn wants_another_frame(&self) -> bool {
         self.interp.needs_another_frame() || self.reloaded.take()
+    }
+
+    fn has_pending_work(&self) -> bool {
+        self.size_bits() != self.laid_out_at
+            || self.reloads.as_ref().is_some_and(|r| r.is_pending())
     }
 }
 
@@ -868,7 +888,30 @@ mod tests {
             reloads: Some(Arc::clone(reloads)),
             reloaded: std::cell::Cell::new(false),
             errors_told: 0,
+            laid_out_at: (0, 0),
         }
+    }
+
+    /// An idle app has nothing to tick for until its window is resized or a
+    /// reloaded program arrives.
+    #[test]
+    fn a_resize_or_a_reload_is_pending_work_and_nothing_else_is() {
+        let dir = hot_project("pending", "View Main() { Text(\"x\") }");
+        let reloads: Reloads = Arc::default();
+        let mut app = runtime(&dir, &reloads);
+        assert!(app.has_pending_work(), "before its first frame");
+        texts(&mut app);
+        assert!(!app.has_pending_work(), "after it");
+
+        app.width_bits.store(500.0_f32.to_bits(), Ordering::Relaxed);
+        assert!(app.has_pending_work(), "a resize");
+        texts(&mut app);
+        assert!(!app.has_pending_work());
+
+        reloads.publish(byard_project::live::reresolve(Some(&dir)));
+        assert!(app.has_pending_work(), "a reload");
+        texts(&mut app);
+        assert!(!app.has_pending_work());
     }
 
     fn texts(app: &mut AppRuntime) -> Vec<String> {

@@ -202,6 +202,12 @@ impl<T> LatestWins<T> {
     pub fn take(&self) -> Option<T> {
         self.rx.try_recv().ok()
     }
+
+    /// Whether a value is waiting to be taken.
+    #[must_use]
+    pub fn is_pending(&self) -> bool {
+        !self.rx.is_empty()
+    }
 }
 
 // ── Notify file watcher ──────────────────────────────────────────────────

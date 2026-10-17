@@ -404,6 +404,12 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An idle app computes nothing.** The logic thread woke every 6 ms and
+  computed the same frame again, so a still window used about 7% of a core.
+  Now a tick that changed nothing is not repeated until input, a reply, a
+  resize or a reloaded program arrives (`LogicRuntime::has_pending_work`).
+  Aura Weather at rest went from 0.74 s to 0.02 s of CPU in ten seconds.
+
 - **An animation ticks once per frame drawn.** With an animation in flight
   the logic thread ticked as fast as it could, computing frames the display
   never showed, and a hidden or minimised window kept spinning a core. It now

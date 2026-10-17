@@ -81,6 +81,22 @@ pub trait LogicRuntime {
     fn wants_another_frame(&self) -> bool {
         false
     }
+
+    /// Whether something reached the runtime since its last tick by a route
+    /// other than input and replies: a resized window it reads the size of, a
+    /// reloaded program waiting to be applied.
+    ///
+    /// An idle logic thread wakes on a short backstop. When the last tick
+    /// changed nothing and no input, reply or pending work has arrived since,
+    /// it goes back to sleep without computing the same frame again. A
+    /// runtime that answers `false` here must therefore be sure: what it
+    /// leaves out waits until the next input.
+    ///
+    /// Defaulted to `true`, so a runtime that does not say is ticked on
+    /// every wake, as before.
+    fn has_pending_work(&self) -> bool {
+        true
+    }
 }
 
 use std::fmt;

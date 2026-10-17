@@ -695,8 +695,9 @@ impl Relay {
                 let mut runtime = build(&arena);
                 // Whether the last frame an animation asked for was drawn.
                 let mut seen = true;
+                // Whether the last tick changed nothing anyone asked about.
+                let mut settled = false;
                 while !relay.is_shutdown() {
-                    let mut frame = relay.acquire_recycled();
                     // Tick step 0 (RFC-0028 §6): apply everything the async
                     // pool completed *before* input is processed and before
                     // the pull, so a reply and a same-tick input mark together
@@ -708,11 +709,21 @@ impl Relay {
                     while let Some(result) = relay.try_recv_io_result() {
                         results.push(result);
                     }
-                    let applied = !results.is_empty() && runtime.apply_io_results(results);
+                    let had_results = !results.is_empty();
+                    let applied = had_results && runtime.apply_io_results(results);
                     let mut inputs = Vec::new();
                     while let Ok(ev) = relay.input_rx.try_recv() {
                         inputs.push(ev);
                     }
+                    if settled && !had_results && inputs.is_empty() && !runtime.has_pending_work() {
+                        // Woken by the backstop, and nothing has reached the
+                        // runtime since a tick that changed nothing: the
+                        // frame it would compute is the one already
+                        // published.
+                        relay.idle.park(IDLE_PARK);
+                        continue;
+                    }
+                    let mut frame = relay.acquire_recycled();
                     // The reactive interpreter computes its own dirty set; the
                     // engine-level dirty-target plumbing is wired in a later
                     // phase, so pass an empty slice for now.
@@ -745,6 +756,9 @@ impl Relay {
                         // event behind it at all: an animation in flight, or
                         // an `on measure` whose write only the next tick shows.
                         relay.wake_renderer();
+                        // Input and replies are applied within their tick;
+                        // only an animation needs the next one.
+                        settled = !more;
                         if had_input || applied {
                             // A burst of input or replies drains at full
                             // speed.
@@ -757,6 +771,7 @@ impl Relay {
                         }
                     } else {
                         seen = true;
+                        settled = true;
                         // Edge-triggered, with a timeout only as a lost-signal
                         // backstop (RFC-0029 §2): a result queued by the pool
                         // opens this gate immediately instead of waiting out
@@ -1741,6 +1756,69 @@ mod tests {
         relay.wake_logic();
         handle.join().unwrap();
         ticks.load(Ordering::SeqCst)
+    }
+
+    /// A runtime that never animates, counting its ticks, with a say in
+    /// whether it has pending work.
+    struct Idle {
+        ticks: Arc<AtomicUsize>,
+        pending: bool,
+    }
+
+    impl LogicRuntime for Idle {
+        fn evaluate_tick(
+            &mut self,
+            _frame: &mut RenderFrame,
+            _input_events: &[InputEvent],
+            _dirty: &[crate::frame::TargetId],
+        ) {
+            self.ticks.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn has_pending_work(&self) -> bool {
+            self.pending
+        }
+    }
+
+    /// Ticks an idle runtime makes in 120 ms, and how many after an input.
+    fn idle_ticks(pending: bool) -> (usize, usize) {
+        let relay = Arc::new(Relay::new().unwrap());
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&ticks);
+        let handle = Relay::spawn_logic_from_view(&relay, move |_arena| {
+            Box::new(Idle {
+                ticks: counted,
+                pending,
+            })
+        })
+        .unwrap();
+        thread::sleep(IDLE_PARK * 20);
+        let idle = ticks.load(Ordering::SeqCst);
+        relay.push_input(InputEvent {
+            kind: crate::platform::EventKind::PointerMove,
+            pos: (1.0, 1.0),
+            delta: (0.0, 0.0),
+            payload: None,
+            time_ms: 0,
+        });
+        thread::sleep(IDLE_PARK * 4);
+        let after = ticks.load(Ordering::SeqCst);
+        relay.request_shutdown();
+        relay.wake_logic();
+        handle.join().unwrap();
+        (idle, after)
+    }
+
+    /// An idle runtime with nothing pending is ticked once and then left
+    /// alone until input arrives; one that does not say is ticked on every
+    /// wake, as before.
+    #[test]
+    fn an_idle_runtime_is_not_ticked_for_nothing() {
+        let (idle, after) = idle_ticks(false);
+        assert_eq!(idle, 1, "one tick, then nothing to compute");
+        assert_eq!(after, 2, "an input is a tick");
+        let (idle, _) = idle_ticks(true);
+        assert!(idle > 5, "{idle}: ticked on every wake");
     }
 
     /// An animation ticks once per frame drawn, not as fast as the thread can

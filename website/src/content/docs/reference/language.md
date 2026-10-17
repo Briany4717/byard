@@ -95,7 +95,8 @@ name?`), and a field's own type is checked further. A type is the program's,
 usable in any file; two of one name are an error. `type` is an ordinary name
 everywhere else.
 
-A field the data may leave out is written with `?`: `country: Str?`. Read it
+A field the data may leave out is written with `?`: `country: Str?`.
+A [`let` in an action](#naming-a-value) can carry a record type too. Read it
 with a default, `hit.country ?? ""`.
 
 A value written into a `var` of a record type at run time (a JSON reply) is
@@ -254,6 +255,22 @@ View Main() {
 `if` works in any action: a button's, `on mount`, a named action, the `ok`
 and `err` arms of a call. Its condition must be a `Bool`.
 
+### Naming a value
+
+`let` inside an action names a value for the statements after it in the same
+block. It is computed once, when the statement runs:
+
+```byld
+Button("+") => {
+    let next = count + 1
+    count = next
+    history = history.push(next)
+}
+```
+
+A call's arm reads the `let`s written before the call, as they were when the
+call was placed.
+
 ### Where actions go
 
 | Form | Runs |
@@ -309,6 +326,19 @@ View Main() {
 ```
 
 The call itself returns immediately; the window never waits.
+
+A reply's JSON can be given a [record type](#record-types) where it lands.
+`byard check` then knows its fields, and what the server sent is compared
+with the type when it arrives:
+
+```byld
+type Reply = { results: List<Place>? }
+
+http.get(url) ok res => {
+    let reply: Reply = res.json
+    found = reply.results ?? []
+}
+```
 
 ## The element tree
 

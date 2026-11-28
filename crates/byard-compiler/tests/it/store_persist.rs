@@ -40,6 +40,21 @@ impl Dir {
     fn file(&self) -> std::path::PathBuf {
         self.0.join("store.json")
     }
+
+    /// Waits until the store's file holds `what`. A save that has no `ok` or
+    /// `err` arm leaves the program nothing to wait for, so a run can end
+    /// while the write is still on the IO thread, and the next run would
+    /// read the file from before it.
+    fn wait_for(&self, what: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if std::fs::read_to_string(self.file()).is_ok_and(|s| s.contains(what)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("the store's file never held {what:?}");
+    }
 }
 
 impl Drop for Dir {
@@ -198,6 +213,7 @@ fn what_a_run_writes_is_what_the_next_run_starts_with() {
         "{:?}",
         first.texts()
     );
+    dir.wait_for("Ada");
     drop(first);
 
     let second = Run::start(APP, &dir.file());
@@ -221,6 +237,7 @@ View Main() {
 }
 "#;
     drop(Run::start(writer, &dir.file()));
+    dir.wait_for("big");
     let run = Run::start(APP, &dir.file());
     assert!(
         run.texts().contains(&"true 14 nobody".to_string()),

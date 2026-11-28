@@ -278,7 +278,8 @@ format has a width, a fill, an alignment and a percentage. What stays open:
 
 - ~~`///` is still a comment.~~ Done after 1.0's plan: the language server shows a doc
   comment on hover under the signature, and `byard doc` writes a package's page.
-- A format cannot fill with a character other than a zero (`{x:*>8}`), and `%` is for numbers only.
+- ~~A format cannot fill with a character other than a zero (`{x:*>8}`).~~ Done after 1.0's
+  plan: any character before the alignment fills. `%` is for numbers only.
 - A text over lines is not checked for a closing line that is less indented than a line above it:
   that line keeps the whole of what it has.
 

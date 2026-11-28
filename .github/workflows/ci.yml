@@ -83,19 +83,25 @@ jobs:
       # again with their output shown, which a passing test does not give:
       # each prints what it measured next to its ceiling, so the margin is in
       # this log before it is gone. They already ran, and passed or failed,
-      # in `test` above, and reuse what it built, so this adds the numbers and
-      # takes seconds. The first-frame and Stockroom times are only held on
+      # in `test` above. The first-frame and Stockroom times are only held on
       # Linux, where their ceilings were measured.
       # Stockroom's timed test is `#[ignore]`d in the run above (a time flakes
       # while the suite loads every core), so this is the only place it runs:
       # `--ignored` selects it alone.
+      #
+      # Each command is `--workspace`, with the test picked by its target and
+      # its module, never `-p`. A `-p` build resolves the features of that
+      # package alone, which are not the workspace's, so it compiled close to
+      # 500 crates again, four minutes, instead of reusing what `test` built.
+      # Only aura-weather has a `budgets` module and a `first_frame` target,
+      # only Stockroom a `budgets` target, and only byard-cli `check_scales`.
       - name: budgets (measured against their ceilings)
         if: runner.os == 'Linux'
         run: |
-          cargo test --locked -p aura-weather --test it budgets -- --nocapture
-          cargo test --locked -p aura-weather --test first_frame -- --nocapture
-          cargo test --locked -p stockroom --test budgets -- --ignored --nocapture
-          cargo test --locked -p byard-cli --test it check_scales -- --ignored --nocapture
+          cargo test --locked --workspace --test it budgets:: -- --nocapture
+          cargo test --locked --workspace --test first_frame -- --nocapture
+          cargo test --locked --workspace --test budgets -- --ignored --nocapture
+          cargo test --locked --workspace --test it check_scales:: -- --ignored --nocapture
 
   # Formatting, clippy, the a11y feature and the documentation. Clippy runs
   # on every platform because byard-platform and the encoder have code for

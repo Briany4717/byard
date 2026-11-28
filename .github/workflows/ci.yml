@@ -89,19 +89,33 @@ jobs:
       # while the suite loads every core), so this is the only place it runs:
       # `--ignored` selects it alone.
       #
-      # Each command is `--workspace`, with the test picked by its target and
-      # its module, never `-p`. A `-p` build resolves the features of that
-      # package alone, which are not the workspace's, so it compiled close to
-      # 500 crates again, four minutes, instead of reusing what `test` built.
-      # Only aura-weather has a `budgets` module and a `first_frame` target,
-      # only Stockroom a `budgets` target, and only byard-cli `check_scales`.
+      # Both commands are exactly the `cargo test` above, with the tests
+      # picked by their full names after `--`. On Linux, a cargo command that
+      # selects other packages or targets (`-p aura-weather`, `--test
+      # first_frame`) builds the dependencies a second time, close to 500
+      # crates and three or four minutes, though the Mac reuses them. The
+      # same command cannot build anything new, so the step takes seconds:
+      # each test binary starts, and runs only the test named. A name that
+      # matches nothing would pass while measuring nothing, so each command
+      # must have run both of its tests.
       - name: budgets (measured against their ceilings)
         if: runner.os == 'Linux'
         run: |
-          cargo test --locked --workspace --test it budgets:: -- --nocapture
-          cargo test --locked --workspace --test first_frame -- --nocapture
-          cargo test --locked --workspace --test budgets -- --ignored --nocapture
-          cargo test --locked --workspace --test it check_scales:: -- --ignored --nocapture
+          set -o pipefail
+          run() {
+            cargo test --locked --workspace -- --nocapture --exact "$@" 2>&1 | tee budgets.log
+            # What the tests print lands between a test's name and its `ok`,
+            # so the passes are counted from each binary's summary line.
+            ran="$(grep -oE 'test result: ok\. [0-9]+ passed' budgets.log | awk '{s += $4} END {print s + 0}')"
+            if [ "$ran" -ne 2 ]; then
+              echo "::error title=Budgets::ran $ran of the 2 budget tests named; one was renamed or moved, so name it again here"
+              exit 1
+            fi
+          }
+          run budgets::an_idle_app_does_not_wake_the_logic_thread \
+            a_headless_start_reaches_its_first_frame_within_budget
+          run --ignored two_thousand_products_open_and_search_within_time_budget \
+            check_scales::a_thousand_calls_cost_little_more_than_ten
 
   # Formatting, clippy, the a11y feature and the documentation. Clippy runs
   # on every platform because byard-platform and the encoder have code for

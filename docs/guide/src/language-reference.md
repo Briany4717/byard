@@ -39,7 +39,26 @@ A comment starts at `//` and runs to the end of the line.
 comments it holds. One that is never closed is `UnterminatedComment`. A byte order mark at the
 start of a file is skipped.
 
-> **Not yet.** `///` is an ordinary comment that no tool reads.
+A *doc comment* is the run of `///` lines right above a declaration, a view, a function, a
+`type`, an `enum`, a `context`, a `store` or a constant, with no blank line between it and the
+declaration. Each line loses its `///` and one space, and what is left is Markdown. The
+language server shows it when the declaration's name is hovered, under its signature, and
+[`byard doc`](cli-reference.md#byard-doc) writes it into the page of the package. A `///`
+anywhere else is an ordinary comment, and so is a line of `////…`. To the program, a doc
+comment is a comment: it changes nothing about what the program does.
+
+```byld
+/// A card with a title.
+///
+/// `label` is drawn in the card's own colour.
+View Card(label: Str) {
+    Text(label)
+}
+
+View Main() {
+    Card("Oslo")
+}
+```
 
 ## Words
 
@@ -72,6 +91,7 @@ Text("{on} {key} {type}")
 |------|---------|-------|
 | Whole number | `42`, `007`, `1_000`, `0xFF`, `0b101` | An `Int`. Decimal, hexadecimal or binary; `_` may separate digits. |
 | Fraction | `0.5`, `12.25`, `1e3`, `1.5e-3` | A `Float`. Digits on both sides of the point: `.5` and `5.` are errors. With an exponent it is a `Float` even when it is whole. |
+| Colour | `#3B82F6`, `#F00`, `#3B82F680` | The same `Int` as `0x3B82F6`: `#RGB` is `#RRGGBB` with each digit twice, and `#RRGGBBAA` has its alpha last, as CSS writes it. Any other run after a `#` is an error. From edition 2027 a `Color` where one is wanted. |
 | Truth | `true`, `false` | A `Bool`. |
 | Text | `"hello"` | A `Str`. |
 | Angle | `90deg`, `1.5rad` | A `Float`, in radians. From edition 2027 an `Angle`. |
@@ -161,9 +181,6 @@ always `.`.
 What follows the expression inside the braces is `UnexpectedToken`: `"{1 2 3}"` is an error, a
 `{ }` holds one expression. So is more than nine decimals.
 
-> **Not yet.** A `///` comment is a comment: the language server does not show it on hover and
-> there is no `byard doc` that writes it into a page. (`14_syntax_and_recovery.byd`)
-
 ## Types
 
 | Type | Holds |
@@ -238,15 +255,13 @@ An `Int` may be given where a `Float` is wanted, and is converted: `var w: Float
 `3.0`, so `w / 2` is `1.5`, and so does a `Float` `var` that is later written an `Int`. Nothing
 else converts.
 
-> **Not yet.** A number of things a typed language checks are not checked, and each is a
-> gap in the suite (`12_state.byd`, `08_functions.byd`, `05_records.byd`,
-> `07_operators.byd`). The types judged so far are the scalars and lists of them; a record,
-> an enum or an optional is let through until its own step:
+> **Not yet.** A few things a typed language checks are let through:
 >
-> - two `var`s of one name in a view.
+> - the items of a list field in a record literal: `{ items: ["a"] }` where the type says
+>   `items: List<Int>`;
+> - a cast to an enum, a `Map` or a `Set`: `"c" as Size` is not compared with the cases.
 >
-> Until they are, such a program runs, and what it draws is whatever the values happen to
-> give.
+> Such a program runs, and what it draws is whatever the values happen to give.
 
 ## Values as text
 
@@ -424,6 +439,13 @@ Every method returns a new value and leaves the list as it was.
 | `sum()` | The items added up, `0` for none. A list of anything but numbers is `TypeMismatch`. |
 | `insertAt(i, x)` | With `x` put before the item at `i`; `i` may be the length, to put it last. Unchanged for a position the list does not have. |
 | `updateAt(i, x)` | With `x` in the place of the item at `i`. Unchanged when there is none. |
+| `take(n)`, `skip(n)` | The first `n` items, or all but them. All, or none, when `n` is past the end; none, or all, for an `n` under one. |
+| `unique()` | Each item once, where it was first: items are the same as `==` says |
+| `chunk(n)` | The items in lists of `n`, the last one shorter when they do not divide: a `List<List<T>>`. None for an `n` under one. |
+| `enumerate()` | Each item with its place, `{ index, item }`, from `0` |
+| `zip(ys)` | The items of both side by side, `{ first, second }`, as many as the shorter list has |
+| `flatMap(f)` | The lists `f(item)` gives, one after another (an item `f` gives that is no list is put in as it is) |
+| `groupBy(f)` | A `Map` of each key `f(item)` gives to the list of the items it gave it for, the keys in the order they were first given |
 
 A function given to one of these must be *pure*: it computes and returns, and assigns
 nothing (`EffectInPureLambda`).
@@ -493,7 +515,8 @@ and so are the values; a pair that does not fit the type written is `TypeMismatc
 pair. A key written twice keeps its place and the last value. `m[k]` is the value, or nothing
 when the key is not there: a `V?`, which `??` defaults. `m.len` is how many there are,
 `m.set(k, v)` is the map with `k` set (its place kept if it was there, last if not), and
-`m.remove(k)` is the map without it. A `Set<T>` is made by `Set(["a", "b"])`, with each item
+`m.remove(k)` is the map without it, and `m.keys()` and `m.values()` are its keys and its
+values as lists, in its order. A `Set<T>` is made by `Set(["a", "b"])`, with each item
 once (`Set()` has none), and has `s.len`, `s.add(x)`, `s.remove(x)` and `s.contains(x)`.
 
 Both keep the order things were added in, so `for sku, qty in stock { … }` and
@@ -502,8 +525,11 @@ Methods return a new value and leave the old one, as a list's do. Two maps are e
 have the same keys with equal values, and two sets when they have the same items, in any order.
 To a controller a set is the list of its items and a map the list of its `{ key, value }`.
 
-> **Not yet.** A lookup in a map or a set is a search through what was added, not a hash, so
-> it is as slow as `find`. (`04_lists.byd`)
+A lookup in a map or a set, `m[key]`, `has` and `contains`, takes the same time however many
+keys it holds: the keys are hashed. (Keys are equal as `==` says, so `1` and `1.0` are one key;
+a `Float` with a fraction is compared with the other such keys rather than hashed.) A map or a
+set is shared when it is copied, so passing one on or reading it from a `var` costs nothing;
+`set`, `add` and `remove` make a new one, at the cost of its size.
 
 ### Colours, durations and angles
 
@@ -522,13 +548,17 @@ That draws `#3B82F6 #3B82F680 600ms 1300ms 180deg`. A `Duration` adds to and sub
 `Duration` and is multiplied and divided by a number (`200ms * n`, `n * 200ms`, `200ms / 2`),
 and a `Duration` divided by a `Duration` is a `Float`; it compares with a `Duration`. An
 `Angle` does the same. A `Color` has no arithmetic and is compared with `==` and `!=`, to a
-`Color` or to its number. `300ms + 1` and `0xFF0000 + 200ms` are errors, and a `Duration`
+`Color` or to its number. It has `alpha(a)`, the colour at that opacity, `mix(other, t)`, the
+colour `t` of the way to `other` (`0` is itself, `1` is `other`), and `lighten(t)` and
+`darken(t)`, `t` of the way to white or to black. The mix is in OKLab, the space a colour
+animation runs through, so a mix is the colour the animation passes and half of the way to
+white looks half as light; an opaque result is written as an opaque colour is. `300ms + 1` and `0xFF0000 + 200ms` are errors, and a `Duration`
 does not go where an `Int` is wanted (`ArgumentTypeMismatch`). A `Color` does go where an
 `Int` does, as a number written for one does. A duration still means milliseconds everywhere
 that reads one (`every 1s`, `after 300ms`, `anim.easeInOut(300ms)`).
 
-Before edition 2027, `Color` is another name for `Int` and `Duration` and `Angle` are not
-types (`UnknownType`).
+Before edition 2027, `Color` is another name for `Int`, whose methods these are too, and
+`Duration` and `Angle` are not types (`UnknownType`).
 
 ### A value or a default: `??`
 
@@ -803,7 +833,11 @@ use := "use" NAME ( "as" NAME | "." "{" NAME ("," NAME)* "}" )?
 
 `use kit` makes a package's views, functions, types and constants reachable as `kit.Name`,
 `use kit as k` as `k.Name`, and `use kit.{Card, Badge}` by their own names. The package has
-to be in `[dependencies]` (`UnknownPackage`). See [packages](packages.md).
+to be in `[dependencies]` (`UnknownPackage`, told once, at the `use`: what the file reaches
+through it is not told again). A name the package does not have is `UnknownImportSymbol`, one
+it keeps `private` is `PrivateName`, a `use` after the first `View` is `ImportAfterView`, and a
+name in braces that is a built-in element's, `use kit.{Button}`, is `ImportShadowsBuiltin`:
+the package's is reached as `kit.Button`. See [packages](packages.md).
 
 ## Views
 
@@ -958,6 +992,11 @@ State. Its first value is evaluated once, when the instance is made; if that val
 another `var`, it does not follow it afterwards. A `var` is written in an
 [action](#actions) and nowhere else. Writing the value it already holds is not a change.
 
+A `var` is declared at the top of a view. One in the body of a `when`, a `for`, a `match` arm
+or a route, or in an element's braces, is `LetInElementBody`: it would be no variable. State
+that each item of a `for`, or each time a `when` comes back, starts again with goes in a view
+of its own, whose instances keep their own `var`s.
+
 Every use of a view is an *instance* with `var`s of its own, which live while it is on
 screen. An instance inside a `when` that turns false is gone, and starts again from its
 first values when it comes back.
@@ -984,8 +1023,9 @@ That draws `22`.
 Two declarations of one name in one body, or one over a parameter, are `NameCollision`: the
 second would hide the first. A body inside a `when`, a `for` or a `route` is a scope of its
 own, and may reuse a name of the view's. `let`s of a view that read each other in a circle are
-`ConstantCycle`, once one of them is read. A `var` or `let` that nothing in its view mentions is
-the warning `UnusedVariable`, a parameter its view never mentions `UnusedParam`, and a
+`ConstantCycle`, once one of them is read. A `var` or `let` that nothing in its view reads is
+the warning `UnusedVariable`, a `var` that is only ever written (`n++` and nothing else)
+included, a parameter its view never mentions `UnusedParam`, and a
 `private View` no view draws `UnusedView`, and a field read of what a controller replied, with
 nothing saying its shape, is `UntypedReply` (see [a reply with a type](data-and-io.md#a-reply-with-a-type)). A name that starts with `_` says it is meant to be
 unused, and `[lints]` in `byard.toml` switches a lint off, by its name:
@@ -998,8 +1038,8 @@ unused-view      = "allow"
 untyped-reply    = "allow"
 ```
 
-> **Not yet.** A `var` that is only ever written, `n++` and nothing else, counts as used, and
-> so does a name another view of a package never reads. (`12_state.byd`)
+> **Not yet.** A name another view of a package never reads counts as used, and so does a
+> `var` read only to work out its own next value (`n = n + 1`). (`12_state.byd`)
 
 ### Functions in a view
 

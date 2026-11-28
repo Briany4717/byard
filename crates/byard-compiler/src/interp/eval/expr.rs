@@ -63,10 +63,12 @@ fn shown_angle(radians: f64) -> String {
 /// entries, each a `{ key, value }`. `None` for anything else.
 pub(super) fn rows_of(value: Value) -> Option<Vec<Value>> {
     match value {
-        Value::List(items) | Value::Set(items) => Some(items),
-        Value::Map(pairs) => Some(
-            pairs
-                .into_iter()
+        Value::List(items) => Some(items),
+        Value::Set(set) => Some(set.items().to_vec()),
+        Value::Map(map) => Some(
+            map.pairs()
+                .iter()
+                .cloned()
                 .map(|(key, value)| {
                     Value::Record(vec![
                         (Symbol::intern("key"), key),
@@ -265,45 +267,7 @@ pub(super) fn eval_compare(op: BinOp, a: &Value, b: &Value) -> Value {
     })
 }
 
-/// Structural (element/field-wise) equality for lists and records (RFC-0027
-/// §1), with numeric Int↔Float promotion at the leaves.
-pub(super) fn structural_eq(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Int(x), Value::Int(y)) => x == y,
-        (Value::Float(x), Value::Float(y)) => (x - y).abs() < f64::EPSILON,
-        (Value::Int(x), Value::Float(y)) | (Value::Float(y), Value::Int(x)) => {
-            (*x as f64 - *y).abs() < f64::EPSILON
-        }
-        (Value::Bool(x), Value::Bool(y)) => x == y,
-        (Value::Str(x), Value::Str(y)) => x == y,
-        (Value::Unit, Value::Unit) => true,
-        // A set is the same set in any order, and a map the same map.
-        (Value::Set(xs), Value::Set(ys)) => {
-            xs.len() == ys.len() && xs.iter().all(|x| ys.iter().any(|y| structural_eq(x, y)))
-        }
-        (Value::Map(xs), Value::Map(ys)) => {
-            xs.len() == ys.len()
-                && xs.iter().all(|(kx, vx)| {
-                    ys.iter()
-                        .find(|(ky, _)| structural_eq(kx, ky))
-                        .is_some_and(|(_, vy)| structural_eq(vx, vy))
-                })
-        }
-        (Value::List(xs), Value::List(ys)) => {
-            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| structural_eq(x, y))
-        }
-        // Fields are compared by name, in whatever order they were written.
-        (Value::Record(xs), Value::Record(ys)) => {
-            xs.len() == ys.len()
-                && xs.iter().all(|(kx, vx)| {
-                    ys.iter()
-                        .find(|(ky, _)| ky == kx)
-                        .is_some_and(|(_, vy)| structural_eq(vx, vy))
-                })
-        }
-        _ => false,
-    }
-}
+pub(super) use crate::interp::collections::structural_eq;
 
 /// `color` with its alpha set to `amount` (0 to 1, clamped), as an
 /// alpha-first `0xAARRGGBB` carrying the has-alpha tag, so even a fully
@@ -344,12 +308,9 @@ fn target_name(target: &Expr) -> String {
 fn data_member(base: &Value, field: &Symbol, graphemes: bool) -> Value {
     let f = field.as_str();
     match base {
-        Value::List(xs) | Value::Set(xs) if f == "len" => {
-            Value::Int(i64::try_from(xs.len()).unwrap_or(i64::MAX))
-        }
-        Value::Map(pairs) if f == "len" => {
-            Value::Int(i64::try_from(pairs.len()).unwrap_or(i64::MAX))
-        }
+        Value::List(xs) if f == "len" => Value::Int(i64::try_from(xs.len()).unwrap_or(i64::MAX)),
+        Value::Set(set) if f == "len" => Value::Int(i64::try_from(set.len()).unwrap_or(i64::MAX)),
+        Value::Map(map) if f == "len" => Value::Int(i64::try_from(map.len()).unwrap_or(i64::MAX)),
         Value::Str(s) if f == "len" => {
             Value::Int(i64::try_from(text_len(s, graphemes)).unwrap_or(i64::MAX))
         }
@@ -436,10 +397,7 @@ pub(super) fn index_value(base: &Value, index: &Value, graphemes: bool) -> Value
             .cloned()
             .unwrap_or(Value::Unit),
         // The value of a key, or nothing.
-        (Value::Map(pairs), key) => pairs
-            .iter()
-            .find(|(k, _)| structural_eq(k, key))
-            .map_or(Value::Unit, |(_, v)| v.clone()),
+        (Value::Map(map), key) => map.get(key).cloned().unwrap_or(Value::Unit),
         _ => Value::Unit,
     }
 }
@@ -717,7 +675,9 @@ impl Interpreter {
                     let Some((path, why)) =
                         super::super::shape::difference_at(&found, &ty, &records)
                     else {
-                        return found;
+                        // What JSON gave as a record or a list is, from here,
+                        // the `Map` or the `Set` the type says.
+                        return super::super::shape::converted(found, &ty, &records);
                     };
                     if IN_ARM.with(std::cell::Cell::get) > 0 {
                         SHAPE_FAILURE.with(|f| *f.borrow_mut() = Some((path, why)));
@@ -1165,15 +1125,9 @@ impl Interpreter {
                     })
                     .collect();
                 Box::new(move |ctx| {
-                    let mut out: Vec<(Value, Value)> = Vec::with_capacity(lowered.len());
-                    for (k, v) in &mut lowered {
-                        let (k, v) = (k(ctx), v(ctx));
-                        match out.iter_mut().find(|(have, _)| structural_eq(have, &k)) {
-                            Some(pair) => pair.1 = v,
-                            None => out.push((k, v)),
-                        }
-                    }
-                    Value::Map(out)
+                    let pairs: Vec<(Value, Value)> =
+                        lowered.iter_mut().map(|(k, v)| (k(ctx), v(ctx))).collect();
+                    Value::Map(crate::interp::collections::MapData::from_pairs(pairs))
                 })
             }
             Expr::ForEach {
@@ -1824,13 +1778,7 @@ impl Interpreter {
                         Some(Value::List(xs)) => xs,
                         _ => Vec::new(),
                     };
-                    let mut out: Vec<Value> = Vec::with_capacity(items.len());
-                    for item in items {
-                        if !out.iter().any(|x| structural_eq(x, &item)) {
-                            out.push(item);
-                        }
-                    }
-                    Value::Set(out)
+                    Value::Set(crate::interp::collections::SetData::from_items(items))
                 });
             }
         }
@@ -2364,6 +2312,38 @@ impl Interpreter {
                     }
                 }))
             }
+            // `color.mix(other, 0.3)`, `color.lighten(0.2)`, `color.darken(0.2)`:
+            // a colour that far towards another, towards white or towards black.
+            "mix" | "lighten" | "darken" => {
+                let kind = name.as_str().to_string();
+                let mut other = if kind == "mix" {
+                    Some(self.lower_expr(&args.first()?.value, payload_name))
+                } else {
+                    None
+                };
+                let at = usize::from(kind == "mix");
+                let mut amount = self.lower_expr(&args.get(at)?.value, payload_name);
+                Some(Box::new(move |ctx| {
+                    let towards = match (kind.as_str(), other.as_mut().map(|o| o(ctx))) {
+                        ("lighten", _) => 0xFF_FFFF,
+                        ("darken", _) => 0,
+                        (_, Some(Value::Int(c))) => c,
+                        _ => return Value::Unit,
+                    };
+                    let amount = match amount(ctx) {
+                        Value::Float(f) => f,
+                        #[allow(clippy::cast_precision_loss)]
+                        Value::Int(n) => n as f64,
+                        _ => return Value::Unit,
+                    };
+                    match base_c(ctx) {
+                        Value::Int(color) => {
+                            Value::Int(super::animation::mix_colors(color, towards, amount))
+                        }
+                        _ => Value::Unit,
+                    }
+                }))
+            }
             "urlEncoded" => Some(Box::new(move |ctx| match base_c(ctx) {
                 Value::Str(s) => Value::Str(url_encoded(&s)),
                 other => other,
@@ -2436,6 +2416,140 @@ impl Interpreter {
                     }
                 }))
             }
+            // The first `n` items, or all but them.
+            "take" | "skip" => {
+                let take = name.as_str() == "take";
+                let mut n = self.lower_expr(&args.first()?.value, payload_name);
+                Some(Box::new(move |ctx| {
+                    let n = match n(ctx) {
+                        Value::Int(n) => usize::try_from(n.max(0)).unwrap_or(usize::MAX),
+                        _ => 0,
+                    };
+                    match base_c(ctx) {
+                        Value::List(xs) => Value::List(if take {
+                            xs.into_iter().take(n).collect()
+                        } else {
+                            xs.into_iter().skip(n).collect()
+                        }),
+                        other => other,
+                    }
+                }))
+            }
+            // Each item once, where it was first.
+            "unique" if args.is_empty() => Some(Box::new(move |ctx| match base_c(ctx) {
+                Value::List(xs) => Value::List(
+                    crate::interp::collections::SetData::from_items(xs)
+                        .items()
+                        .to_vec(),
+                ),
+                other => other,
+            })),
+            // Each item with its place: `{ index, item }`.
+            "enumerate" if args.is_empty() => Some(Box::new(move |ctx| match base_c(ctx) {
+                Value::List(xs) => Value::List(
+                    xs.into_iter()
+                        .enumerate()
+                        .map(|(i, item)| {
+                            Value::Record(vec![
+                                (
+                                    Symbol::intern("index"),
+                                    Value::Int(i64::try_from(i).unwrap_or(i64::MAX)),
+                                ),
+                                (Symbol::intern("item"), item),
+                            ])
+                        })
+                        .collect(),
+                ),
+                other => other,
+            })),
+            // The items of two lists side by side, `{ first, second }`, as
+            // many as the shorter has.
+            "zip" => {
+                let mut other = self.lower_expr(&args.first()?.value, payload_name);
+                Some(Box::new(move |ctx| {
+                    let ys = match other(ctx) {
+                        Value::List(ys) => ys,
+                        _ => Vec::new(),
+                    };
+                    match base_c(ctx) {
+                        Value::List(xs) => Value::List(
+                            xs.into_iter()
+                                .zip(ys)
+                                .map(|(a, b)| {
+                                    Value::Record(vec![
+                                        (Symbol::intern("first"), a),
+                                        (Symbol::intern("second"), b),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                        other => other,
+                    }
+                }))
+            }
+            // The items in lists of `n`, the last one shorter when they do not
+            // divide; none for an `n` under one.
+            "chunk" => {
+                let mut n = self.lower_expr(&args.first()?.value, payload_name);
+                Some(Box::new(move |ctx| {
+                    let n = match n(ctx) {
+                        Value::Int(n) if n > 0 => usize::try_from(n).unwrap_or(usize::MAX),
+                        _ => return Value::List(Vec::new()),
+                    };
+                    match base_c(ctx) {
+                        Value::List(xs) => {
+                            Value::List(xs.chunks(n).map(|c| Value::List(c.to_vec())).collect())
+                        }
+                        other => other,
+                    }
+                }))
+            }
+            // Each item to a list, and the lists one after another.
+            "flatMap" | "groupBy" => {
+                let (param, body) = match &args.first()?.value {
+                    Expr::Lambda { params, body, .. } => (params.first().cloned(), body.clone()),
+                    _ => return None,
+                };
+                let (mut body_c, named) = self.lower_item_body(param, &body, payload_name);
+                let group = name.as_str() == "groupBy";
+                Some(Box::new(move |ctx| {
+                    let Value::List(xs) = base_c(ctx) else {
+                        return if group {
+                            Value::Map(crate::interp::collections::MapData::default())
+                        } else {
+                            Value::List(Vec::new())
+                        };
+                    };
+                    if group {
+                        let keyed: Vec<(Value, Value)> = xs
+                            .into_iter()
+                            .map(|x| (with_item(named.as_ref(), x.clone(), || body_c(ctx)), x))
+                            .collect();
+                        return Value::Map(crate::interp::collections::MapData::grouped(keyed));
+                    }
+                    let mut out = Vec::new();
+                    for x in xs {
+                        match with_item(named.as_ref(), x, || body_c(ctx)) {
+                            Value::List(ys) => out.extend(ys),
+                            other => out.push(other),
+                        }
+                    }
+                    Value::List(out)
+                }))
+            }
+            // A map's keys, or its values, in its order.
+            "keys" | "values" if args.is_empty() => {
+                let keys = name.as_str() == "keys";
+                Some(Box::new(move |ctx| match base_c(ctx) {
+                    Value::Map(map) => Value::List(
+                        map.pairs()
+                            .iter()
+                            .map(|(k, v)| if keys { k.clone() } else { v.clone() })
+                            .collect(),
+                    ),
+                    _ => Value::List(Vec::new()),
+                }))
+            }
             "reverse" => Some(Box::new(move |ctx| match base_c(ctx) {
                 Value::List(mut xs) => {
                     xs.reverse();
@@ -2464,9 +2578,10 @@ impl Interpreter {
                 Some(Box::new(move |ctx| {
                     let needle = arg(ctx);
                     match base_c(ctx) {
-                        Value::List(xs) | Value::Set(xs) => {
+                        Value::List(xs) => {
                             Value::Bool(xs.iter().any(|x| structural_eq(x, &needle)))
                         }
+                        Value::Set(set) => Value::Bool(set.contains(&needle)),
                         Value::Str(s) => match needle {
                             Value::Str(part) => Value::Bool(s.contains(&part)),
                             _ => Value::Bool(false),
@@ -2580,13 +2695,7 @@ impl Interpreter {
                 Some(Box::new(move |ctx| {
                     let (key, value) = (key(ctx), value(ctx));
                     match base_c(ctx) {
-                        Value::Map(mut pairs) => {
-                            match pairs.iter_mut().find(|(k, _)| structural_eq(k, &key)) {
-                                Some(pair) => pair.1 = value,
-                                None => pairs.push((key, value)),
-                            }
-                            Value::Map(pairs)
-                        }
+                        Value::Map(map) => Value::Map(map.set(key, value)),
                         other => other,
                     }
                 }))
@@ -2596,14 +2705,8 @@ impl Interpreter {
                 Some(Box::new(move |ctx| {
                     let item = item(ctx);
                     match base_c(ctx) {
-                        Value::Map(mut pairs) => {
-                            pairs.retain(|(k, _)| !structural_eq(k, &item));
-                            Value::Map(pairs)
-                        }
-                        Value::Set(mut xs) => {
-                            xs.retain(|x| !structural_eq(x, &item));
-                            Value::Set(xs)
-                        }
+                        Value::Map(map) => Value::Map(map.remove(&item)),
+                        Value::Set(set) => Value::Set(set.remove(&item)),
                         other => other,
                     }
                 }))
@@ -2613,12 +2716,7 @@ impl Interpreter {
                 Some(Box::new(move |ctx| {
                     let item = item(ctx);
                     match base_c(ctx) {
-                        Value::Set(mut xs) => {
-                            if !xs.iter().any(|x| structural_eq(x, &item)) {
-                                xs.push(item);
-                            }
-                            Value::Set(xs)
-                        }
+                        Value::Set(set) => Value::Set(set.add(item)),
                         other => other,
                     }
                 }))

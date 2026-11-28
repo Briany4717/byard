@@ -255,14 +255,6 @@ An `Int` may be given where a `Float` is wanted, and is converted: `var w: Float
 `3.0`, so `w / 2` is `1.5`, and so does a `Float` `var` that is later written an `Int`. Nothing
 else converts.
 
-> **Not yet.** A few things a typed language checks are let through:
->
-> - the items of a list field in a record literal: `{ items: ["a"] }` where the type says
->   `items: List<Int>`;
-> - a cast to an enum, a `Map` or a `Set`: `"c" as Size` is not compared with the cases.
->
-> Such a program runs, and what it draws is whatever the values happen to give.
-
 ## Values as text
 
 What a value looks like in a text, `"{x}"`, and joined to one with `+`:

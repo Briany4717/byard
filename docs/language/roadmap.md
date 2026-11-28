@@ -166,7 +166,7 @@ for either. A `Map` has no text form yet, since there is no `Map` (step 17).
 `untrack`, `slot-passed-on`, `ternary-after-or-means-or-of-a-ternary`), and so do the fifteen
 added with them. `? :` is looser than `||` from edition `2027` and tighter in `2026`, so
 `MixedTernaryPrecedence` is still told in `2026` and never in `2027`; it goes when `2026` does.
-`///` is still an ordinary comment.
+`///` is a doc comment the language server and `byard doc` read (see step 21).
 
 ## Part 3: what a 1.0 language has
 
@@ -220,13 +220,11 @@ so do the twenty-two cases added with them. What stays open:
 *Done.* `map-type`, `list-helpers` and `list-insert-and-update` hold, and so does
 `index-assignment`, left from step 9, with the forty-one cases added with them. What stays open:
 
-- The other list methods the proposal names: `take`, `skip`, `flatMap`, `groupBy`, `unique`,
-  `zip`, `chunk` and `enumerate`.
-- A lookup in a `Map` or a `Set` searches what was added, as `find` does. The order they keep
-  is what the reference promises; a hash for the keys that can be hashed would make the lookup
-  fast without changing it.
-- `m.keys()`, `m.values()` and a `Set` operation such as `union` do not exist. A `for` goes over
-  a map for its keys.
+- ~~The other list methods the proposal names: `take`, `skip`, `flatMap`, `groupBy`, `unique`,
+  `zip`, `chunk` and `enumerate`.~~ Done after 1.0's plan, with `m.keys()` and `m.values()`.
+- ~~A lookup in a `Map` or a `Set` searches what was added, as `find` does.~~ Done after 1.0's
+  plan: the keys are hashed, the order is kept, and a copy is shared.
+- A `Set` operation such as `union` does not exist. (`m.keys()` and `m.values()` do.)
 - `var-map-type-does-not-exist` said `Map` was not a type; it is one now, so it asks the same of
   `Dict`.
 
@@ -236,8 +234,12 @@ so do the twenty-two cases added with them. What stays open:
 with `//# edition: 2027`, and so do the twenty-one cases added with them; the baseline edition
 is as it was (`colour-is-still-a-number-before-2027`). What stays open:
 
-- `Color.mix`, `Color.lighten` and `Color.rgb(r, g, b)` from the proposal, and a colour
-  written as `#3B82F6`. `alpha` is the one method a `Color` has.
+- ~~`Color.mix`, `Color.lighten` and a colour written as `#3B82F6`.~~ Done after 1.0's plan:
+  `#RGB`, `#RRGGBB`, `#RRGGBBAA`, and `mix`, `lighten` and `darken` in OKLab. `Color.rgb(r, g,
+  b)` is not done: a colour of three channels is written `#RRGGBB`.
+- *Decided:* a `Color` keeps going where an `Int` does in 2027. It has no arithmetic, which is
+  the error that mattered, and refusing the rest would make `byard fix` write a conversion into
+  every program of 2026 that passes one, for no case that asks for it.
 - A colour is still told apart from an `Int` only by the type written for it: `0xFF0000` is
   a number until it is given to a `Color`. A text shows it as a colour only where the checker
   knows the type, so a colour that went through a function or a list of `Unknown` shows as a
@@ -274,8 +276,8 @@ an `inject` is a write of that field. What stays open:
 cases added with them. A text between `"""` drops the indentation of its closing quotes, and a
 format has a width, a fill, an alignment and a percentage. What stays open:
 
-- `///` is still a comment. The language server does not show it on hover and there is no
-  `byard doc`: that is a command and a page format of its own, and no case asks for it.
+- ~~`///` is still a comment.~~ Done after 1.0's plan: the language server shows a doc
+  comment on hover under the signature, and `byard doc` writes a package's page.
 - ~~A format cannot fill with a character other than a zero (`{x:*>8}`).~~ Done after 1.0's
   plan: any character before the alignment fills. `%` is for numbers only.
 - A text over lines is not checked for a closing line that is less indented than a line above it:
@@ -289,9 +291,9 @@ format has a width, a fill, an alignment and a percentage. What stays open:
     *Prepared, and needing the author to finish it.* The reference says it is the
     specification. Every file of cases says which sections it is the cases of
     (`//# covers:`), and `every_section_of_the_reference_has_cases` fails for a section with
-    none that is not in `uncovered.txt`, a list that can only shrink: 49 of 51 sections have
-    cases, and `use` and `built-in-names` have none (`use` needs a package the harness does not
-    have). What the test cannot say is whether each *rule* in a section has a case, or which
+    none that is not in `uncovered.txt`, a list that can only shrink, and is now empty: all 51
+    sections have cases. (`use` and `built-in-names` were the last two; a case writes the
+    packages it uses under `//# package:`.) What the test cannot say is whether each *rule* in a section has a case, or which
     rule a case is the case of: that is a reading of the whole reference, and the suite does
     not tie a case to a sentence. The last gap, `only-a-comment`, closed here: a program with
     no `View` is a `Project` error that says so.

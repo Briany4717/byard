@@ -413,6 +413,7 @@ View Main() {
         on focus_visible { border: 0xB69DF8, border_width: 3 }
     }
     Button("Save") #[..ring, bg: 0x3B82F6, radius: 8, width: 120, height: 40] => n += 1
+    Text("Saved {n} times")
 }
 ```
 

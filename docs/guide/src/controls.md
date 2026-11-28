@@ -130,6 +130,7 @@ still takes a value and a callback. `examples/reusable_field` does.
 ```byld,fragment
 var count = 0
 Button("Tap me") #[bg: 0x3B82F6, color: 0xFFFFFF, radius: 8] => count++
+Text("Tapped {count} times")
 ```
 
 A `Button` takes its label as content. With no `p`, it pads the label by 10 above and

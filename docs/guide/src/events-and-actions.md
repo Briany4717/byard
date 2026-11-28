@@ -36,6 +36,7 @@ There are two spellings, and they mean the same:
 var count = 0
 Button("Add") => count++
 Button("Add") #[tap => count++]
+Text("{count}")
 ```
 
 The first, `=>` after the element, is a shorthand for `tap`. The second names any

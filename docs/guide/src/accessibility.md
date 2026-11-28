@@ -59,6 +59,7 @@ Box #[a11y_label: "Close", width: 36, height: 36, bg: 0x2A2A36, radius: 8,
       align: center, justify: center, tap => closed = true] {
     Text("x") #[color: 0xFFFFFF, size: 16, a11y_hidden: true]
 }
+when closed { Text("Closed") }
 ```
 
 `a11y_label` is a string expression, so `a11y_label: "{count} unread"` is read out as the

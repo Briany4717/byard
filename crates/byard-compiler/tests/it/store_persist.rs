@@ -43,8 +43,8 @@ impl Dir {
 
     /// Waits until the store's file holds `what`. A save that has no `ok` or
     /// `err` arm leaves the program nothing to wait for, so a run can end
-    /// while the write is still on the IO thread, and the next run would
-    /// read the file from before it.
+    /// while the write is still on the IO thread, and ending the run drops
+    /// that write. Call it while the run that saves is still alive.
     fn wait_for(&self, what: &str) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
@@ -236,8 +236,11 @@ View Main() {
     Text("x")
 }
 "#;
-    drop(Run::start(writer, &dir.file()));
+    // Waited for while the run is alive: ending it drops the write still
+    // on the IO thread.
+    let older = Run::start(writer, &dir.file());
     dir.wait_for("big");
+    drop(older);
     let run = Run::start(APP, &dir.file());
     assert!(
         run.texts().contains(&"true 14 nobody".to_string()),

@@ -33,6 +33,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **One run tells attribute errors too.** A misspelt attribute, or two that do not go together, was only reported once every name and type error of its view, and every error outside the views, had been fixed. It is told in the same run now.
 - **A `none` written as an argument is nothing.** `orZero(none)` and `pick(none)` handed over the text `"none"`, so `n ?? 0` did not take its default. A `none` that is an argument, a parameter's default or what a `fn` or a lambda gives is now nothing, and a `fn` may write it where a `T?` is wanted.
 - **`none` is only a value of a `T?`.** `var count: Int = none`, a list of `Int` with a `none` in it, `name = none` where `name` is a text and `Pill(n: none)` for an `n: Int` were all accepted. From edition 2027 each is the new `NoneForValue`.
 - **What is written into a `T?` is checked.** `var picked: Int? = "x"`, `let name: Str? = 4` and `picked = "y"` were accepted. From edition 2027 what is written into a `T?`, a list or a map of one included, has to be a `T` or nothing; a field a record literal writes that its type does not have is `UnknownField` in every edition. And handing an optional on to another is no longer taken for a read: `var other: Int? = picked`, `other = picked` and a field a record may lack take one as it is, where each was `NoneNotHandled`.

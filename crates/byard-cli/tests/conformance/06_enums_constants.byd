@@ -351,3 +351,51 @@ View Main() {
 //# diagnostics: 1
 fn double(amount: Int) -> Int => amout * 2
 View Main() { Text("{double(1)}") }
+
+//# case: a-short-case-for-a-var-of-the-enum
+//# error: EnumShorthand
+//# diagnostics: 1
+enum Size { small, large }
+View Main() {
+    var size: Size = .large
+    Text("{size}")
+}
+
+//# case: a-short-case-in-a-list-and-a-record
+//# error: EnumShorthand
+//# diagnostics: 2
+enum Size { small, large }
+type Box = { size: Size }
+View Main() {
+    let sizes: List<Size> = [.large]
+    let box: Box = { size: .small }
+    Text("{sizes} {box.size}")
+}
+
+//# case: a-short-case-given-to-a-function
+//# error: EnumShorthand
+//# diagnostics: 1
+enum Size { small, large }
+fn name(s: Size) -> Str => match s { .small => "s", .large => "l" }
+View Main() { Text(name(.small)) }
+
+//# case: a-short-case-as-what-a-function-gives
+//# error: EnumShorthand
+//# diagnostics: 1
+enum Size { small, large }
+fn biggest() -> Size => .large
+View Main() { Text("{biggest()}") }
+
+//# case: a-short-case-written-with-its-values
+//# error: EnumShorthand
+//# diagnostics: 1
+enum Load { idle, failed(message: Str) }
+View Main() {
+    var state: Load = .failed("boom")
+    Text(match state { .idle => "", .failed(message) => message })
+}
+
+//# case: a-short-case-of-no-enum-in-a-text
+//# error: EnumShorthand
+//# diagnostics: 1
+View Main() { Text("{.nothing}") }

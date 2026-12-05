@@ -33,6 +33,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A case written short where nothing resolves it is an error.** `var size: Size = .large`, `[.small]`, a record field, a `fn`'s argument or result and a case with values written `.failed("x")` passed `byard check`, and ran as a text that no case is equal to: a `match` drew nothing. Each is `EnumShorthand`, in every edition, since it never meant anything.
 - **A `fn` and a constant can use what their `match` binds.** `fn line(l: Load) -> Str => match l { .failed(message) => message, … }` was rejected as `ImpureFunction`, a constant as `ImpureConstant`, and a `let` or a constant whose pattern bound its own name (`let message = match l { .failed(message) => message, … }`) as a circle (`ConstantCycle`). A name bound by a lambda or a block is now also only bound where it reaches.
 - **A function that reads out of its reach is told once.** It was `UnknownName` and `ImpureFunction` (or `ImpureConstant`) at the same place.
 - **One run tells attribute errors too.** A misspelt attribute, or two that do not go together, was only reported once every name and type error of its view, and every error outside the views, had been fixed. It is told in the same run now.

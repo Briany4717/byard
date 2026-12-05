@@ -784,7 +784,9 @@ An enum has at least one case: `enum Size { }` is a syntax error.
 A case is written `Size.large`. Cases are compared with `==` and `!=` and are not ordered.
 A case is a different type from text and from the cases of another enum. In a text, to a
 controller and in JSON it is its name. Where a view's parameter is declared with the enum,
-a call may write the case alone, `.large`; anywhere else that is `EnumShorthand`.
+a call may write the case alone, `.large`; anywhere else that is `EnumShorthand`, also
+where a type is written beside it: `var size: Size = Size.large`, `[Size.small]`,
+`name(Size.large)`.
 
 `match` says what to do for each case (see [`match`](#match)).
 

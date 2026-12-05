@@ -71,6 +71,14 @@ pub enum CompileError {
         /// Source range at the point the limit was exceeded.
         span: Span,
     },
+    /// Expressions or members nested deeper than
+    /// [`crate::parser::MAX_NESTING`]. The parser reads them by recursion, so
+    /// without a bound a deep enough file overflowed its stack and crashed
+    /// whatever was reading it, `byard check` and the editor included.
+    NestingTooDeep {
+        /// The first token past the limit.
+        span: Span,
+    },
     /// A `/*` comment was opened but never closed before end of input.
     UnterminatedComment {
         /// Source range of the `/*` and everything after it.
@@ -1699,6 +1707,7 @@ impl CompileError {
             Self::UnexpectedChar { span }
             | Self::UnexpectedToken { span, .. }
             | Self::StringNestingTooDeep { span }
+            | Self::NestingTooDeep { span }
             | Self::UnterminatedString { span }
             | Self::UnterminatedComment { span }
             | Self::MissingAnnotation { span, .. }
@@ -1865,6 +1874,7 @@ impl CompileError {
             Self::UnexpectedChar { span }
             | Self::UnexpectedToken { span, .. }
             | Self::StringNestingTooDeep { span }
+            | Self::NestingTooDeep { span }
             | Self::UnterminatedString { span }
             | Self::UnterminatedComment { span }
             | Self::MissingAnnotation { span, .. }
@@ -2025,6 +2035,12 @@ impl CompileError {
         }
     }
 
+    /// True for [`Self::NestingTooDeep`], which a file reports once.
+    #[must_use]
+    pub fn is_too_deep(&self) -> bool {
+        matches!(self, Self::NestingTooDeep { .. })
+    }
+
     /// A short, stable slug naming this error class, used for the rustc-style
     /// `error[kind]:` prefix in `byard check` output (RFC-0006 §5, C7).
     #[must_use]
@@ -2033,6 +2049,7 @@ impl CompileError {
             Self::UnexpectedChar { .. } => "UnexpectedChar",
             Self::UnexpectedToken { .. } => "UnexpectedToken",
             Self::StringNestingTooDeep { .. } => "StringNestingTooDeep",
+            Self::NestingTooDeep { .. } => "NestingTooDeep",
             Self::UnterminatedString { .. } => "UnterminatedString",
             Self::UnterminatedComment { .. } => "UnterminatedComment",
             Self::MissingAnnotation { .. } => "MissingAnnotation",
@@ -2236,6 +2253,10 @@ impl CompileError {
             Self::StringNestingTooDeep { .. } => {
                 "string interpolation nested deeper than 3 levels".to_string()
             }
+            Self::NestingTooDeep { .. } => format!(
+                "nested more than {} levels deep: move the inner part into a `let`, a `fn` or a view of its own",
+                crate::parser::MAX_NESTING
+            ),
             Self::UnterminatedString { .. } => "unterminated string literal".to_string(),
             Self::UnterminatedComment { .. } => {
                 "this `/*` comment is never closed: end it with `*/`".to_string()

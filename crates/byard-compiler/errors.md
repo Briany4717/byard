@@ -1179,6 +1179,20 @@ View Main() {
 error[NavCaseRequired]: a `NavStack` holds `route` blocks only; found the element `Text`
 ```
 
+## NestingTooDeep
+
+Expressions or elements nest more than 256 levels deep, each counted as it is read: a parenthesis, a call, a block, an element inside another. The compiler and the runtime read a program by recursion, and a bound on depth is what keeps every one of them inside its stack, so a file nested thousands deep is an error and not a crash of `byard check`, the editor or the app. Nothing a person writes comes near it; move the inner part into a `let`, a `fn` or a view of its own. The file has the error once, however much deeper it goes.
+
+```byld,fails
+View Main() {
+    Text(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+}
+```
+
+```diagnostic
+error[NestingTooDeep]: nested more than 256 levels deep: move the inner part into a `let`, a `fn` or a view of its own
+```
+
 ## NonDataControllerArg
 
 A controller call is passed something that is not data: a `Signal`, a memo, a callback, a theme or another controller handle. A controller runs on another thread and receives values only; pass the value the signal holds.

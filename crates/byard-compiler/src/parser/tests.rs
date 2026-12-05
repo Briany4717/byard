@@ -1,7 +1,7 @@
 //! Golden parses and targeted parser unit tests (RFC-0002 §"Grammar").
 
 use super::ast::*;
-use super::parse;
+use super::{MAX_NESTING, ParsedFile, parse};
 use crate::symbol::Symbol;
 
 fn sym(s: &str) -> Symbol {
@@ -1206,4 +1206,100 @@ fn a_binding_parameter_and_a_binding_argument_are_parsed() {
     assert!(!call.content[0].bind && call.content[0].name == Some(sym("bind")));
     assert!(call.content[1].bind && call.content[1].name == Some(sym("on")));
     assert!(!call.content[2].bind);
+}
+
+/// Parses `src` on a thread of its own and fails, instead of hanging the
+/// suite, if that takes more than ten seconds.
+fn parse_within_ten_seconds(src: String, what: &str) -> ParsedFile {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(parse(&src));
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("{what} did not parse within 10 seconds"))
+}
+
+/// A `{` argument outside actions is read twice, as actions and as elements,
+/// and each reading reads the blocks nested in it. A nesting that neither
+/// reading accepted was read `2^depth` times, and a nesting both accepted
+/// kept both readings at every level, so its tree was `2^depth` nodes: the
+/// fuzzer's 1.4 KB inputs took seconds. Inside actions, a block is only ever
+/// actions, so each block is read as many times as it has enclosing blocks
+/// outside actions, and the tree grows with the depth, not its power.
+#[test]
+fn a_nesting_of_block_arguments_is_read_once_per_block() {
+    for open in ["({ b(", "b({ ", "f(x: { "] {
+        let close: String = open
+            .chars()
+            .rev()
+            .filter_map(|c| match c {
+                '(' => Some(')'),
+                '{' => Some('}'),
+                _ => None,
+            })
+            .collect();
+        let depth = MAX_NESTING / 4;
+        let left_open = format!("View Main() {{\n    Text({}\n}}\n", open.repeat(depth));
+        parse_within_ten_seconds(left_open, &format!("`{open}` nested and left open"));
+        let closed = format!(
+            "View Main() {{\n    Text({}{})\n}}\n",
+            open.repeat(depth),
+            close.repeat(depth)
+        );
+        let file = parse_within_ten_seconds(closed, &format!("`{open}` nested and closed"));
+        assert!(file.errors.is_empty(), "{open}: {:?}", file.errors);
+    }
+}
+
+/// Of the two readings of a block argument, only the elements reading reads
+/// the blocks inside it both ways: ten blocks nested in each other have ten
+/// elements readings, one per level, and not the `2^10 - 1` of a tree that
+/// kept both readings inside actions too.
+#[test]
+fn a_block_inside_actions_is_only_actions() {
+    let src = format!(
+        "View Main() {{\n    Text({}{})\n}}\n",
+        "b({ ".repeat(10),
+        "})".repeat(10)
+    );
+    let file = parse(&src);
+    assert!(file.errors.is_empty(), "{:?}", file.errors);
+    let tree = format!("{:?}", file.views);
+    assert_eq!(tree.matches("slot: Some(").count(), 10, "{tree}");
+}
+
+/// Past [`MAX_NESTING`] levels the file has one error, however much deeper
+/// it goes, and the parse does not overflow its stack. It runs on the 8 MB
+/// stack of a main thread: the limit keeps every pass inside 1 MB in a release
+/// build, and a debug build's frames are several times larger.
+#[test]
+fn nesting_past_the_limit_is_one_error() {
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(nesting_past_the_limit_is_one_error_here)
+        .expect("a thread")
+        .join()
+        .expect("the parse kept inside its stack");
+}
+
+fn nesting_past_the_limit_is_one_error_here() {
+    for depth in [MAX_NESTING + 1, 4 * MAX_NESTING, 40 * MAX_NESTING] {
+        for (open, inner, close) in [("Text(", "1", ")"), ("Box { ", "", "}"), ("b({ ", "", "})")] {
+            let src = format!(
+                "View Main() {{\n    {}{inner}{}\n}}\n",
+                open.repeat(depth),
+                close.repeat(depth)
+            );
+            let file = parse(&src);
+            let deep: Vec<_> = file.errors.iter().filter(|e| e.is_too_deep()).collect();
+            assert_eq!(deep.len(), 1, "{open} x {depth}: {:?}", file.errors);
+        }
+    }
+    let src = format!(
+        "View Main() {{\n    Text({}1{})\n}}\n",
+        "(".repeat(MAX_NESTING - 8),
+        ")".repeat(MAX_NESTING - 8)
+    );
+    let errors = parse(&src).errors;
+    assert!(errors.is_empty(), "{errors:?}");
 }

@@ -1376,6 +1376,9 @@ What the parser does after a mistake is chosen so that nothing it reads next is 
 - A string that is never closed runs to the end of the file, as the language says a string
   may, and that is its one `UnterminatedString`. Nesting past three levels is one
   `StringNestingTooDeep`, however deep it goes.
+- Expressions and elements nested more than 256 levels deep are one `NestingTooDeep`, at the
+  first level past it; the parser skips to the bracket that closes that level, so what
+  surrounds it is still checked.
 - A call that is missing its `)`, or has something before it, skips to the `)` that closes
   it. A `type` with no braces skips to the next declaration. A lambda's `=>` followed, on the
   next line, by an element of the engine is one error, not that element taken for a

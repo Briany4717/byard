@@ -492,6 +492,7 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             map_loops: Vec::new(),
             decimal: Vec::new(),
             whole: Vec::new(),
+            given: HashMap::new(),
             shown: Vec::new(),
             stores: HashSet::new(),
         };
@@ -556,6 +557,7 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             map_loops: Vec::new(),
             decimal: Vec::new(),
             whole: Vec::new(),
+            given: HashMap::new(),
             shown: Vec::new(),
             stores: stores.clone(),
         };
@@ -715,6 +717,7 @@ fn check_top_fns(
         map_loops: Vec::new(),
         decimal: Vec::new(),
         whole: Vec::new(),
+        given: HashMap::new(),
         shown: Vec::new(),
         stores: HashSet::new(),
     };
@@ -944,6 +947,7 @@ fn check_consts(
                 map_loops: Vec::new(),
                 decimal: Vec::new(),
                 whole: Vec::new(),
+                given: HashMap::new(),
                 shown: Vec::new(),
                 stores: HashSet::new(),
             };
@@ -1146,6 +1150,9 @@ struct Checker<'a> {
     decimal: Vec<Span>,
     /// [`Inference::whole`], as found so far.
     whole: Vec<Span>,
+    /// What the `Fn(…)` a lambda is written for says it is given, by the
+    /// lambda's span, until the lambda is checked.
+    given: HashMap<(u32, u32), Vec<Ty>>,
     map_loops: Vec<Span>,
     /// The `{ }` of a text that hold a `Color`, a `Duration` or an `Angle`.
     shown: Vec<(Span, Shown)>,
@@ -1462,6 +1469,9 @@ impl Checker<'_> {
                 });
             }
         }
+        if let (Some(default), Some(ty)) = (&param.default, &param.ty) {
+            self.expect_lambda(default, &plain_ty(ty));
+        }
         if let Some(ty) = &param.ty {
             let mut resolved = self.resolve_written(ty);
             if param.optional {
@@ -1563,6 +1573,9 @@ impl Checker<'_> {
                 .name
                 .as_ref()
                 .and_then(|n| declared.iter().find(|(f, ..)| f == n));
+            if let Some((_, ty, _)) = found {
+                self.expect_lambda(&arg.value, &plain_ty(ty));
+            }
             let Some((field, field_ty, nullable)) = found else {
                 self.value(&arg.value);
                 let written = arg.name.as_ref().map_or("", Symbol::as_str);
@@ -2157,6 +2170,31 @@ impl Checker<'_> {
     /// parameters it declares: each one must be of the declared type, and a
     /// binding (RFC-0051) must be passed as one, a `var` of the caller's.
     /// `tys` holds the type of every `(...)` argument, then of every attribute.
+    /// Notes what each lambda given by name to a callback parameter of the
+    /// view `el` calls is given.
+    fn expect_callbacks(&mut self, el: &crate::parser::ast::ElementNode) {
+        let Some(&params) = self.view_params.get(&el.name) else {
+            return;
+        };
+        let attrs = el.attrs.iter().filter_map(|attr| match &attr.kind {
+            AttrKind::Prop { value } => Some((&attr.name, value)),
+            _ => None,
+        });
+        let named = el
+            .content
+            .iter()
+            .filter_map(|arg| Some((arg.name.as_ref()?, &arg.value)));
+        for (name, value) in named.chain(attrs) {
+            if let Some(ty) = params
+                .iter()
+                .find(|p| &p.name == name)
+                .and_then(|p| p.ty.as_ref())
+            {
+                self.expect_lambda(value, &plain_ty(ty));
+            }
+        }
+    }
+
     fn check_view_args(&mut self, el: &crate::parser::ast::ElementNode, tys: &[Ty]) {
         let Some(&params) = self.view_params.get(&el.name) else {
             return;
@@ -2542,6 +2580,9 @@ impl Checker<'_> {
                     None
                 };
                 let el = settled.as_ref().unwrap_or(el);
+                if is_view {
+                    self.expect_callbacks(el);
+                }
                 let mut tys = Vec::with_capacity(el.content.len() + el.attrs.len());
                 for arg in &el.content {
                     let takes_a_value = arg.name.as_ref().is_some_and(|name| {
@@ -2696,6 +2737,7 @@ impl Checker<'_> {
             // but the annotation, not inference, decides the binding type, so
             // an empty/heterogeneous array never trips `CannotInfer` here.
             let expected = self.resolve_written(ty);
+            self.expect_lambda(init, &expected);
             match (init, &expected) {
                 // A list is judged item by item, so the one that does not fit
                 // is the one the error points at.
@@ -3299,20 +3341,10 @@ impl Checker<'_> {
                 params,
                 types,
                 body,
+                span,
                 ..
             } => {
-                // A parameter with a written type is checked as one inside the
-                // body (`asked.uper()` on a `Str`); one without is unknown.
-                let mark = self.undo.len();
-                for (i, name) in params.iter().enumerate() {
-                    let ty = types
-                        .get(i)
-                        .and_then(Option::as_ref)
-                        .map_or(Ty::Unknown, |t| self.resolve_written(t));
-                    self.bind(name.clone(), ty);
-                }
-                self.value(body);
-                self.leave(mark);
+                self.check_lambda(params, types, body, *span);
                 Ty::Unknown
             }
             // A block's `let`s are in scope for the statements after them;
@@ -3957,6 +3989,33 @@ impl Checker<'_> {
         (!told).then_some(given)
     }
 
+    /// Notes what each lambda given to a `Fn(…)` parameter of the `fn` or
+    /// named action `name` is given.
+    fn expect_arguments(&mut self, name: &Symbol, args: &[crate::parser::ast::Arg]) {
+        let sig = self.local_sigs.get(name).or_else(|| {
+            (!self.env.contains_key(name))
+                .then(|| self.top_sigs.get(name))
+                .flatten()
+        });
+        let Some(sig) = sig else {
+            return;
+        };
+        let expected: Vec<(&Expr, Ty)> = args
+            .iter()
+            .enumerate()
+            .filter_map(|(i, arg)| {
+                let param = match &arg.name {
+                    Some(name) => sig.iter().find(|(p, ..)| p == name),
+                    None => sig.get(i),
+                };
+                Some((&arg.value, param?.1.clone()))
+            })
+            .collect();
+        for (value, ty) in expected {
+            self.expect_lambda(value, &ty);
+        }
+    }
+
     /// Checks a call to a name against what the name is: a `fn` or a named
     /// action takes the arguments it declares, each of the type it declares; a
     /// callback takes what its `Fn(…)` type says; a value that is none of those
@@ -4091,6 +4150,9 @@ impl Checker<'_> {
         // A named argument may be a word of the function it is passed to
         // (`repeat: infinite`); a positional one is a value wherever a value
         // is expected.
+        if let Expr::Ident(name, _) = callee {
+            self.expect_arguments(name, args);
+        }
         let arg_tys: Vec<Ty> = args
             .iter()
             .map(|arg| {
@@ -4566,6 +4628,73 @@ impl Checker<'_> {
             Ty::Optional(_) if is_concrete(&value) => Ty::Optional(Box::new(value)),
             _ => value,
         }
+    }
+
+    /// Notes what `value`, written where `declared` is wanted, is given when
+    /// it is a lambda and `declared` an `Fn(…)`.
+    fn expect_lambda(&mut self, value: &Expr, declared: &Ty) {
+        let declared = match declared {
+            Ty::Optional(inner) => inner,
+            other => other,
+        };
+        if let (Expr::Lambda { span, .. }, Ty::Fn(params, _)) = (value, declared) {
+            self.given.insert((span.start, span.end), params.clone());
+        }
+    }
+
+    /// Checks a lambda written where nothing says more about it than its own
+    /// parameters, or the `Fn(…)` noted by [`Self::expect_lambda`]. A
+    /// parameter with a written type is of it inside the body, and one without
+    /// takes the one the `Fn(…)` gives it.
+    fn check_lambda(&mut self, params: &[Symbol], types: &[Option<Type>], body: &Expr, span: Span) {
+        let given = self.given.remove(&(span.start, span.end));
+        let bound: Vec<(Ty, Ty)> = (0..params.len())
+            .map(|i| {
+                if let Some(written) = types.get(i).and_then(Option::as_ref) {
+                    let ty = self.resolve_written(written);
+                    return (ty.clone(), ty);
+                }
+                let ty = given
+                    .as_ref()
+                    .and_then(|given| given.get(i))
+                    .filter(|ty| !self.is_type_var(ty))
+                    .map_or(Ty::Unknown, |ty| seen_at(ty.clone(), span));
+                (Ty::Unknown, ty)
+            })
+            .collect();
+        let within = |s: &mut Self, typed: bool| {
+            let mark = s.undo.len();
+            for (name, (written, full)) in params.iter().zip(&bound) {
+                s.bind(name.clone(), if typed { full } else { written }.clone());
+            }
+            s.value(body);
+            s.leave(mark);
+        };
+        if fields_judged(span) || bound.iter().all(|(written, full)| written == full) {
+            within(self, true);
+            return;
+        }
+        // Before 2027 what an `Fn(…)` says of a parameter only tells of a field
+        // its record does not have, which never had a value.
+        let before = self.errors.len();
+        within(self, true);
+        let unknown: Vec<CompileError> = self
+            .errors
+            .split_off(before)
+            .into_iter()
+            .filter(|e| matches!(e, CompileError::UnknownField { .. }))
+            .collect();
+        within(self, false);
+        for error in unknown {
+            if !self.errors.contains(&error) {
+                self.errors.push(error);
+            }
+        }
+    }
+
+    /// Whether `ty` names a type parameter of a generic `fn`.
+    fn is_type_var(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Named(name) if self.generics.values().any(|vars| vars.contains(name)))
     }
 
     fn infer_array(&mut self, elems: &[Expr], span: Span) -> Ty {

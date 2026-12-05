@@ -212,7 +212,10 @@ another, and the only thing that changes is which value a `var` holds.
   may be written after the name, and has to be when the value says nothing: an empty list,
   or a list of mixed things, is `CannotInfer`.
 - A **lambda's parameters** may be typed, and otherwise take their types from where the
-  lambda is used.
+  lambda is used: the item of the list whose method it is given to, or what the `Fn(…)` it is
+  written for says (a view's callback given by name, a `context`'s field, a parameter of a
+  `fn`, a binding with that type). Before edition 2027 the `Fn(…)` only tells of a field its
+  record does not have (`UnknownField`).
 
 ### What the checker checks
 

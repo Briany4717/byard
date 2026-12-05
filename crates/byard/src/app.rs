@@ -45,9 +45,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use byard_compiler::interp::eval::Interpreter;
 use byard_compiler::parser::ast::ViewDecl;
+use byard_core::RegistrationError;
 use byard_core::bridge::{Controller, ControllerRegistry};
 use byard_core::frame::{RenderFrame, TargetId};
 use byard_core::relay::IoResult;
+use byard_core::telemetry::trace::TraceWriter;
 use byard_project::ProjectError;
 
 use crate::report::{ByardErrorExt as _, CompileReport, Fault, FaultHook, FaultLog};
@@ -380,30 +382,18 @@ impl App {
             let mut reserved = self.reserved.clone();
             reserved.sort_unstable();
             reserved.dedup();
-            // The advice is only "rename". An earlier draft also offered
-            // `without_default_capabilities()`, which does not help: it clears
-            // the built-ins but `provide` still refuses a reserved name, by
-            // design, so `inject Http as http` means the same thing in every
-            // app. Pointing at a door that does not open is worse than not
-            // mentioning one.
-            return Err(ByardError::Platform(format!(
-                "these controllers use names the framework reserves for its own \
-                 capabilities (RFC-0029 §7): {}. A reserved name cannot be provided \
-                 by an app, whatever the capability set; give yours a name of its \
-                 own (`MyHttp`) and `inject` that.",
-                reserved.join(", ")
-            )));
+            return Err(ByardError::Registration(
+                RegistrationError::ReservedControllers(
+                    reserved.into_iter().map(str::to_string).collect(),
+                ),
+            ));
         }
         if !self.duplicate_views.is_empty() {
             let mut names = self.duplicate_views.clone();
             names.sort_unstable();
             names.dedup();
-            return Err(ByardError::Platform(format!(
-                "these native views were registered under a name another view already \
-                 has (RFC-0039): {}. An element name resolves to exactly one view, so \
-                 rename one of them rather than letting link order decide which widget \
-                 the app draws.",
-                names.join(", ")
+            return Err(ByardError::Registration(RegistrationError::DuplicateViews(
+                names.into_iter().map(str::to_string).collect(),
             )));
         }
         Ok(())
@@ -419,6 +409,9 @@ impl App {
     ///   are printed to stderr first, as `byard check` prints them, with the
     ///   source line and the suggestion, and the error is the one-line
     ///   summary under them.
+    /// - [`ByardError::Registration`] if a controller or a native view was
+    ///   registered under a name it may not have.
+    /// - [`ByardError::Io`] if the trace file cannot be created.
     /// - Whatever engine/platform error initialisation or the event loop
     ///   produces; [`ByardError::Platform`] means the window, the surface or
     ///   the event loop failed, and little else.
@@ -439,12 +432,7 @@ impl App {
         };
         let mut registry = self.registry();
         byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
-        let trace = self
-            .trace
-            .as_deref()
-            .map(byard_core::telemetry::trace::TraceWriter::create)
-            .transpose()
-            .map_err(ByardError::Platform)?;
+        let trace = self.trace.as_deref().map(trace_to).transpose()?;
 
         let (width, height) = self.size;
         // Wait mode: a shipped app redraws when something changed, and the
@@ -518,6 +506,14 @@ impl App {
         std::mem::forget(watcher);
         Ok(reloads)
     }
+}
+
+/// The trace file at `path`, or which file could not be made and why.
+pub(crate) fn trace_to(path: &Path) -> Result<TraceWriter, ByardError> {
+    TraceWriter::create(path).map_err(|source| ByardError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 /// The id the app's window carries, which a Linux desktop matches to the
@@ -1995,10 +1991,16 @@ mod tests {
         http_impostor!(A);
         http_impostor!(B);
         let app = App::new("src/main.byd").provide(A).provide(B);
-        let message = app
-            .run()
-            .expect_err("a reserved name fails the run")
-            .to_string();
+        let error = app.run().expect_err("a reserved name fails the run");
+        assert!(
+            matches!(
+                &error,
+                ByardError::Registration(RegistrationError::ReservedControllers(names))
+                    if names == &["Http"]
+            ),
+            "{error:?}"
+        );
+        let message = error.to_string();
         // Count within the list itself: the advice that follows names
         // `MyHttp`, which contains `Http` and would make a whole-message count
         // meaningless.

@@ -1,7 +1,9 @@
 # RFC-0043: Errors an app can read
 
-- **Status:** Active, implemented 2026-10-25 (#339). Three errors are still
-  reported as platform errors (#355).
+- **Status:** Active, implemented 2026-10-25 (#339). A registration the app may
+  not have is `Registration` and a trace file that cannot be made `Io` (#355).
+  A project failure found by a reload stays a diagnostic in the overlay: its
+  text names the file and the line, and nothing reads it as a value.
 - **Author(s):** Briany4717
 - **Created:** 2026-10-24
 - **Last updated:** 2026-10-26

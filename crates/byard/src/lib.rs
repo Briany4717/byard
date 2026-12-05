@@ -41,6 +41,9 @@ pub use byard_project::{ProjectError, ResolveError};
 /// Re-exported so an app's `main` can name the error `App::run` returns
 /// without depending on `byard-core` directly.
 pub use byard_core::ByardError;
+/// Which names an app registered that it may not, in a
+/// [`ByardError::Registration`].
+pub use byard_core::RegistrationError;
 
 /// The controller boundary: [`HostValue`](bridge::HostValue), the
 /// [`Controller`](bridge::Controller) trait, [`ControllerRegistry`](bridge::ControllerRegistry),

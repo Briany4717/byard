@@ -93,10 +93,9 @@ Eleven older cases that declare a name and never use it (the `…-does-not-panic
 two that test scope) now name the warning they get, `//# warning: UnusedVariable`, and
 nothing else of them changed.
 
-- A name that is only written, `n++` and nothing else, counts as used. "Never read" is the
-  stricter test the lint is called for, and the suite's `timer-of-zero` and `timers-are-accepted`
-  both keep such a `var` and expect no warning, so it wants those cases to say what they mean
-  first.
+- ~~A name that is only written, `n++` and nothing else, counts as used.~~ Done: a `var` that
+  is only written or read only to compute its own next value (`n++`, `n = n + 1`,
+  `u.x = u.x + 1`, `xs[0] = 1`) is reported as `UnusedVariable` (`12_state.byd`).
 - A circle of `let`s is an error only when something reads it (`let-cycle-does-not-hang`
   pins that a circle nobody reads draws), and only in the view's own body: in a `when` or a
   `for` a name below is `UnknownName`, once, which is the right error for it.
@@ -324,11 +323,12 @@ format has a width, a fill, an alignment and a percentage. What stays open:
 As of the last step:
 
 - `cargo test -p byard-cli --test it conformance` prints `0 gaps open`. **Done.**
-- No `Not yet` is left in the language reference. **Not done:** there are seven, each a thing
-  a step left out on purpose, listed in "What stays open" under that step: `///` doc comments
-  (twice), that `T?` and enums are let through in a few places, a hash for `Map` and `Set`, a
-  store kept between runs, a `var` only ever written counting as used, and attribute errors
-  reported only after the others.
+- No `Not yet` is left in the language reference. **Nearly done:** only two narrow notes
+  remain in the reference (an unreferenced name in a sibling view of a package, and attribute
+  checks waiting on syntax errors in a malformed view). All the earlier gaps (`///` doc
+  comments, `T?` and declared record/enum checking, `when let`, hashed `Map`/`Set` and set
+  operations, `as` validation on enum cases with data and `T?`, `store persist`, and `var`s
+  only written or self-updated) are closed.
 - Every example in the repository and every sample in the guide checks under the newest
   edition with no warning. **Mostly:** every project moves to `2027` and checks clean
   (`migration.rs`), and every guide sample checks; the one warning left is `inventory`'s

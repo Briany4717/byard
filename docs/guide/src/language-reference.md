@@ -1339,6 +1339,7 @@ A manifest with no `edition` is the first edition, `2026`, the language as it wa
 editions, and it keeps that behaviour for as long as the edition exists: a program that
 checked and drew `3` yesterday draws `3` tomorrow. An edition the compiler does not know is an
 error that lists the ones it does. A library package names its edition under `[package]`.
+[`byard new`](cli-reference.md#byard-new) writes the newest edition into the manifest it makes.
 
 [`byard fix`](cli-reference.md#byard-fix) moves a project to the next edition. It rewrites the
 sources so they mean what they meant, through the formatter, and then writes the new edition

@@ -85,9 +85,8 @@ parentheses that keep `a || b ? x : y` meaning what it meant, and a unit test pa
 file in 2026 and the new one in 2027 and finds the same program. What `2027` changes that no
 rewrite can keep (step 10's saturation, step 11's graphemes and what a list shows in a text)
 changes no source, as step 6's `equality-ignores-field-order` shipped in every edition for the
-same reason. Left: a package is parsed in `2026` whatever the app that uses it says, since a
-provider does not tell its edition yet, and `byard new` writes no edition, so a project
-without one stays on `2026`.
+same reason. `byard new` writes the newest edition. Left: a package is parsed in `2026` whatever the app
+that uses it says, since a provider does not tell its edition yet.
 
 ### 8. Names
 

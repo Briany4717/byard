@@ -9,10 +9,8 @@
 //! and then names the new edition in the manifest.
 //!
 //! A change that needs an edition is marked **(edition)** in
-//! `docs/language/roadmap.md`. Today the two editions differ by nothing: 2027
-//! is the one those changes will land in, and the machinery is here first so
-//! that the first of them does not have to be written as a patch release that
-//! breaks programs in the wild.
+//! `docs/language/roadmap.md`. What 2027 differs in is listed in the language
+//! reference, under Editions. `byard new` writes the newest edition.
 
 use std::fmt;
 
@@ -25,7 +23,7 @@ pub enum Edition {
     /// `edition` key is.
     #[default]
     E2026,
-    /// The edition the changes marked **(edition)** in the roadmap land in.
+    /// The edition the changes marked **(edition)** in the roadmap are in.
     E2027,
 }
 

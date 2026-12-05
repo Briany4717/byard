@@ -40,7 +40,7 @@ byard new <NAME>
 ```
 
 Scaffolds a project in a new directory called `NAME`: a `byard.toml`, a starter `main.byd` and a
-`.gitignore`.
+`.gitignore`. The manifest names the newest [edition](language-reference.md#editions).
 
 | Argument | |
 |----------|-|

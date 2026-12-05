@@ -97,7 +97,7 @@ Text("{on} {key} {type}")
 | Angle | `90deg`, `1.5rad` | A `Float`, in radians. From edition 2027 an `Angle`. |
 | Duration | `200ms`, `1.4s`, `5min` | An `Int`, in milliseconds: `1.4s` is `1400`. From edition 2027 a `Duration`. |
 | Percentage | `50%` | Only as a step of `anim.keyframes`. |
-| Nothing | `none` | Only for an optional parameter. See [optional values](#optional-values). |
+| Nothing | `none` | A value of every `T?`. See [optional values](#optional-values). |
 
 An `Int` is a 64-bit signed whole number, from -9223372036854775808 to
 9223372036854775807. A literal larger than that is an error. A `Float` is a 64-bit IEEE 754
@@ -1014,7 +1014,9 @@ written to a `var` as to any: `picked = none`, `picked = 3`, and writing is not 
 
 From edition 2027 what is written into a `T?` has to be a `T` or nothing:
 `var picked: Int? = "x"` is `TypeMismatch`. Before, it was not looked at, except for a field
-that a record written there does not have.
+that a record written there does not have. Nor is `none` a value of a type without the `?`:
+`var count: Int = none`, `[1, none]` as a `List<Int>`, or `count = none` where `count` began
+as a number, is `NoneForValue`.
 
 Three forms make it pleasant:
 

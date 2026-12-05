@@ -411,3 +411,58 @@ var picked: Int? = 3
 on mount => { if picked != none { picked += 1 } }
 Text("{picked ?? 0}")
 
+//# case: none-is-not-a-value-of-a-plain-type
+//# edition: 2027
+//# fragment
+//# error: NoneForValue
+//# diagnostics: 1
+var count: Int = none
+Text("{count}")
+
+//# case: none-is-not-an-item-of-a-list-of-values
+//# edition: 2027
+//# fragment
+//# error: NoneForValue
+//# diagnostics: 1
+var counts: List<Int> = [1, none]
+Text("{counts}")
+
+//# case: none-is-not-written-to-a-var-that-began-with-a-value
+//# edition: 2027
+//# fragment
+//# error: NoneForValue
+//# diagnostics: 1
+var count = 3
+Button("a") #[tap => count = none]
+Text("{count}")
+
+//# case: none-is-not-passed-where-a-value-is-wanted
+//# edition: 2027
+//# error: NoneForValue
+//# diagnostics: 1
+View Pill(n: Int) { Text("{n}") }
+View Main() { Pill(n: none) }
+
+//# case: none-is-not-the-result-of-a-fn-of-a-plain-type
+//# edition: 2027
+//# error: NoneForValue
+//# diagnostics: 1
+fn first(xs: List<Int>) -> Int => xs.len > 0 ? xs[0] : none
+View Main() { Text("{first([1])}") }
+
+//# case: none-where-a-value-is-wanted-was-let-through-before-2027
+//# fragment
+//# text: 1
+var count: Int = none
+on mount => { count = 1 }
+Text("{count}")
+
+//# case: none-is-a-field-a-record-may-lack
+//# edition: 2027
+//# text: a 0
+type User = { name: Str, age: Int? }
+View Main() {
+    var user: User = { name: "a", age: none }
+    Text("{user.name} {user.age ?? 0}")
+}
+

@@ -1269,6 +1269,21 @@ View Main() {
 error[NonExhaustive]: this `match` leaves out `.b`: write an arm for each, or end with `else => …` for the rest
 ```
 
+## NoneForValue
+
+`none` written where the type has no `?`: in a `var`, a `let`, a field, an item of a list, an argument or the result of a `fn`. Only a `T?` may be nothing. Give it a value, or write the type `T?` and read it where there is one. From edition 2027; before, it was accepted and was nothing.
+
+```byld,fails,edition2027
+View Main() {
+    var count: Int = none
+    Text("{count}")
+}
+```
+
+```diagnostic
+error[NoneForValue]: `none` is not a `Int`: write a value, or write the type `Int?` if there may be none
+```
+
 ## NoneNeedsOptional
 
 `none` compared with something that did not declare it: only a parameter written `= none`, or `content`, can be absent.

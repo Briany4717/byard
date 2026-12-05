@@ -3636,6 +3636,11 @@ impl Checker<'_> {
                         });
                     }
                 }
+                let (l, r) = if *op == BinOp::Add && typed_units(*span) {
+                    self.joined_records(lhs, l, rhs, r)
+                } else {
+                    (l, r)
+                };
                 let mut result = self.check_binary(*op, &l, &r, *span);
                 // `x ?? none` is as likely to be nothing as `x` is.
                 if *op == BinOp::Otherwise && is_none(rhs) {
@@ -5373,8 +5378,23 @@ impl Checker<'_> {
                         mismatch(self);
                     }
                     Ty::Str
-                } else if matches!(l, Ty::List(_)) && matches!(r, Ty::List(_)) {
-                    l.clone()
+                } else if let (Ty::List(first), Ty::List(second)) = (l, r) {
+                    // Before 2027 the items of the second list were not looked
+                    // at, and the result was said to be of the first one's type.
+                    if !typed_units(span) {
+                        l.clone()
+                    } else if !is_concrete(first) {
+                        r.clone()
+                    } else if self.assignable_ty(first, second, span) {
+                        l.clone()
+                    } else if self.assignable_ty(second, first, span) {
+                        r.clone()
+                    } else {
+                        if self.is_judged(first, span) && self.is_judged(second, span) {
+                            mismatch(self);
+                        }
+                        Ty::Unknown
+                    }
                 } else {
                     if both_concrete {
                         mismatch(self);
@@ -5395,6 +5415,21 @@ impl Checker<'_> {
                 }
                 Ty::List(Box::new(Ty::Int))
             }
+        }
+    }
+
+    /// The types of the two sides of a `+`, where one is a list that holds
+    /// records and the other writes some in a literal: those are judged field
+    /// by field against the type the first has, and then are of it.
+    fn joined_records(&mut self, lhs: &Expr, l: Ty, rhs: &Expr, r: Ty) -> (Ty, Ty) {
+        if matches!(l, Ty::List(_)) && self.writes_records(&l, rhs) {
+            self.fit_quietly(&l, rhs);
+            (l.clone(), l)
+        } else if matches!(r, Ty::List(_)) && self.writes_records(&r, lhs) {
+            self.fit_quietly(&r, lhs);
+            (r.clone(), r)
+        } else {
+            (l, r)
         }
     }
 

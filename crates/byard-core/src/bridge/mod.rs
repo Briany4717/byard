@@ -300,6 +300,14 @@ pub trait Controller: Send + Sync {
         method: &str,
         args: Vec<HostValue>,
     ) -> BoxFuture<'static, Result<HostValue, HostValue>>;
+
+    /// Whether a call of `method` still running as the app quits may be cut
+    /// off. By default it may not: the app waits for it, for a couple of
+    /// seconds at most, since the call may be saving something. Answer `true`
+    /// for one that only reads, whose answer nobody would see.
+    fn abandoned_on_exit(&self, _method: &str) -> bool {
+        false
+    }
 }
 
 /// A `Copy` index into the [`ControllerRegistry`]. Read only on the logic thread
@@ -549,8 +557,12 @@ impl Dispatcher {
             return;
         };
         let tx = self.tx.clone();
+        // Counted here, not in the task: a task the pool has not started yet
+        // is asked for all the same.
+        let held = (!controller.abandoned_on_exit(&method)).then(|| tx.hold_exit());
         self.handle.spawn(async move {
             let result = controller.invoke(&method, args).await;
+            drop(held);
             // The relay may already be gone on shutdown; a dropped send is
             // correct then, there is no logic thread left to apply it.
             let _ = tx.send(Box::new(ControllerReply {
@@ -564,6 +576,49 @@ impl Dispatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers after a while, and notes that it did.
+    struct Slow(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Controller for Slow {
+        fn type_name(&self) -> &'static str {
+            "Slow"
+        }
+
+        fn invoke(
+            &self,
+            method: &str,
+            _args: Vec<HostValue>,
+        ) -> BoxFuture<'static, Result<HostValue, HostValue>> {
+            let ended = Arc::clone(&self.0);
+            let wait = if method == "read" { 60_000 } else { 50 };
+            Box::pin(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                ended.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(HostValue::Unit)
+            })
+        }
+
+        fn abandoned_on_exit(&self, method: &str) -> bool {
+            method == "read"
+        }
+    }
+
+    #[cfg(feature = "runtime-io")]
+    #[test]
+    fn quitting_waits_for_a_write_and_not_for_a_read() {
+        let ended = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut registry = ControllerRegistry::new();
+        let slow = registry.insert(Arc::new(Slow(Arc::clone(&ended))));
+        let relay = crate::relay::Relay::new().expect("relay");
+        let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+        dispatcher.spawn_call(slow, "read".to_string(), Vec::new(), 1);
+        dispatcher.spawn_call(slow, "write".to_string(), Vec::new(), 2);
+        let asked = std::time::Instant::now();
+        drop(relay);
+        assert_eq!(ended.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(asked.elapsed() < std::time::Duration::from_secs(2));
+    }
 
     #[test]
     fn nothing_is_none_and_the_empty_string() {

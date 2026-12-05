@@ -415,7 +415,8 @@ View Main() {
 
 Writes are atomic: a crash halfway through leaves the old file or the new one, not half
 of each. A file that has been damaged loads empty, the failure is reported, and the next
-write replaces it.
+write replaces it. Quitting waits for a write that is still running, so one asked for as
+the app closes is kept.
 
 The file belongs to the app by its *identity*. Under `byard dev` that is the project's
 name. In a shipped app it is the executable's name, or the `app_id` you set in Rust, never

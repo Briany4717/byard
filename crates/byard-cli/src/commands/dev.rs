@@ -1664,6 +1664,10 @@ impl App {
 }
 
 impl PlatformHost for App {
+    fn on_exit(&mut self) {
+        self.engine = None;
+    }
+
     fn is_multi_surface(&self) -> bool {
         self.multi
     }

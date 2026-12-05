@@ -292,6 +292,9 @@ identity to `app_id` and to `data_dir`, a constant being the simplest way to do 
   with `tokio::time::sleep`, never `std::thread::sleep`, and keep long synchronous work out
   of it. Blocking a worker
   is a smaller version of the mistake of blocking the window.
+- **Quitting waits.** A call still running when the app quits is given up to two seconds to
+  end, since it may be saving something. A controller written by hand can answer
+  `abandoned_on_exit` for the methods that only read.
 - **A reply belongs to the logic thread.** The `ok` and `err` arms run there, so they may
   write any `var` of the view that made the call.
 - **Calling an unknown method is an error reply**, never a panic. Calling a method by its

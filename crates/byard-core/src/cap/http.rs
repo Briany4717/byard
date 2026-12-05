@@ -359,6 +359,11 @@ impl Controller for Http {
         "Http"
     }
 
+    fn abandoned_on_exit(&self, method: &str) -> bool {
+        // The others may change something on the server.
+        method == "get"
+    }
+
     fn invoke(
         &self,
         method: &str,

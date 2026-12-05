@@ -96,6 +96,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     // and caches. A lone `.byd` is not a project: only its directory.
     let watch_paths = byard_project::live::watch_paths(&manifest, &provider);
 
+    let asset_root = manifest.project_root.clone();
     let initial_views = program.views;
     let initial_errors = program.errors;
     let vector_cache_dir = manifest
@@ -148,6 +149,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         watch_paths,
         watch_files: manifest.watch_files.clone(),
         vector_cache_dir,
+        asset_root,
         initial_views,
         initial_errors,
         initial_source_map: program.source_map,
@@ -1066,6 +1068,8 @@ struct App {
     /// Persistent MSDF field cache (`.byard/cache/vectors/`, RFC-0009 §5),
     /// installed on the interpreter so cold starts skip regeneration.
     vector_cache_dir: PathBuf,
+    /// The project's directory, where pictures and icons are looked for.
+    asset_root: PathBuf,
     initial_views: Vec<ViewDecl>,
     initial_errors: Vec<CompileError>,
     /// The resolved design-token theme (RFC-0022), installed on the interpreter
@@ -1247,6 +1251,7 @@ impl App {
         let (vector_ack_tx, vector_ack_rx) = crossbeam_channel::unbounded();
         engine.set_vector_ack_sender(vector_ack_tx);
         let vector_cache_dir = self.vector_cache_dir.clone();
+        let asset_root = self.asset_root.clone();
         let deep_link = self.deep_link.clone();
         // RFC-0028 §3: the capabilities a `.byd` file may `inject`, bundled
         // with the pool that runs them and the channel their replies come back
@@ -1292,6 +1297,7 @@ impl App {
             interp.set_clipboard(Box::new(byard_platform::SystemClipboard::new()));
             interp.set_vector_ack_receiver(vector_ack_rx);
             interp.set_vector_cache_dir(vector_cache_dir);
+            interp.set_asset_root(asset_root);
 
             Box::new(ByldRuntime {
                 interp,

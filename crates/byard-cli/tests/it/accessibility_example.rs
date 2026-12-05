@@ -92,6 +92,9 @@ fn asking_only_for_the_tree_writes_no_picture() {
         .output()
         .expect("run `byard shot --a11y`");
     assert!(run.status.success());
+    // Run from elsewhere, the project's icons are still the project's.
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(!said.contains("failed to"), "{said}");
     assert!(tree.exists());
     assert!(!dir.join("shot.png").exists(), "no picture was asked for");
     let _ = std::fs::remove_dir_all(&dir);

@@ -124,7 +124,7 @@ pub fn collect_static_vector_refs(
 
 /// Generates, dedups, and MaxRects-packs `refs` into a [`BakedVectorAtlas`].
 /// Handles are resolved relative to `base` (the project directory) for reading,
-/// exactly as the dev runner resolves them relative to the working directory.
+/// as a running program resolves them.
 /// Every generation/read failure is collected, the whole set is reported at
 /// once rather than aborting on the first bad icon.
 ///

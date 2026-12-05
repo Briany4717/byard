@@ -334,6 +334,7 @@ impl App {
             views,
             theme,
             http,
+            assets,
             source_map,
             ..
         } = load_program(&self.entry).map_err(announced)?;
@@ -344,6 +345,7 @@ impl App {
         let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
         let mut interp = Interpreter::new();
         interp.set_dispatcher(dispatcher);
+        interp.set_asset_root(assets);
         // `after` and `every` count the shot's own frames, not the real time
         // they take to draw.
         interp.use_virtual_timers();

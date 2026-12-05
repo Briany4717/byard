@@ -112,7 +112,7 @@ Some elements add their own:
 | Element | Events |
 |---------|--------|
 | `Button`, `TextField`, `Toggle`, `Slider`, `Checkbox`, `RadioButton`, and any element the keyboard can reach | `key_down`, `key_up` |
-| `TextField` | `input`, `change`, `submit` |
+| `TextField` | `input`, `change`, `submit`, `text_input` |
 | `Toggle`, `Slider`, `Checkbox`, `RadioButton` | `change` |
 | `ScrollView` | `scroll`, `end_reached`, `page_change`, `scroll_end`, `refresh` |
 | An overlay or its anchored child | `dismiss` (its action reads and writes the state of the view it is written in) |
@@ -194,6 +194,10 @@ View Main() {
 `input(text) => …` names the value `text` for that handler. `submit` runs on Enter.
 The edits of a composition, such as an input method building a character, count
 once the character is committed.
+
+`text_input(typed) => …` is for what was typed, and is given only that: the characters of a
+key press, or what an input method committed, after the value has them. A paste, a deletion
+and an undo do not run it, since nothing was typed; `input` runs for those too.
 
 ## Two-way attributes
 

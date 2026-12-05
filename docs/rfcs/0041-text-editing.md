@@ -1,8 +1,6 @@
 # RFC-0041: Text editing, caret, selection, clipboard and undo
 
-- **Status:** Active, implemented 2026-10-25 (#340). Still open: the
-  `text_input =>` handler the RFC describes is rejected on a `TextField`
-  (#354).
+- **Status:** Active, implemented 2026-10-25 (#340).
 - **Author(s):** Briany4717
 - **Created:** 2026-10-24
 - **Last updated:** 2026-10-26

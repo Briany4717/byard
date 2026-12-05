@@ -547,6 +547,39 @@ fn an_edit_that_changes_nothing_fires_nothing() {
 }
 
 #[test]
+fn text_input_is_given_what_was_typed_and_nothing_else_fires_it() {
+    let mut app = App::from_src(
+        r#"
+View Main() {
+    var q: Str = ""
+    var typed: Str = ""
+    var seen: Str = ""
+    var edits: Int = 0
+    Column #[p: 20, gap: 10, width: 400, height: 300] {
+        TextField #[bind: q, width: 200, height: 40,
+                    text_input(t) => { typed = typed + t  seen = q },
+                    input => edits++]
+        Text("{q} {typed} {seen}")
+    }
+}
+"#,
+    );
+    app.tap(FIRST);
+    app.type_text("ab");
+    assert_eq!(app.var("typed"), Value::Str("ab".into()));
+    // It runs with the value already written.
+    assert_eq!(app.var("seen"), Value::Str("ab".into()));
+    let mut mine = MemoryClipboard::new();
+    mine.write_text("12");
+    app.interp.set_clipboard(Box::new(mine));
+    app.key("v", modk());
+    app.key("Backspace", none());
+    assert_eq!(app.q(), "ab1");
+    assert_eq!(app.var("typed"), Value::Str("ab".into()), "typing only");
+    assert!(app.count("edits") >= 3, "`input` runs for every edit");
+}
+
+#[test]
 fn key_down_still_sees_the_key_name_and_nothing_else() {
     let mut app = App::with("ab");
     app.key("ArrowLeft", shift());

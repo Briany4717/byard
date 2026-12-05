@@ -183,6 +183,11 @@ match byard::App::new(env!("CARGO_MANIFEST_DIR")).run() {
 `as_project()` the `ProjectError` behind a missing manifest or a dependency that cannot be
 fetched. A test can assert on either instead of matching on the message.
 
+A controller under a name the framework keeps for itself, or two native views under one name,
+is `ByardError::Registration`, whose `RegistrationError` lists the names. A trace file that
+cannot be created is `ByardError::Io`, with its path. `ByardError::Platform` is left for the
+window, the surface and the event loop.
+
 ## Packaging
 
 A built app reads its project from the path it was compiled at. To run it on another machine, bundle

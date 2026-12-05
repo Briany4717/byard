@@ -111,7 +111,10 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     let trace = match trace {
         Some(path) => {
             crate::style::fact("Trace", &path.display().to_string());
-            Some(byard_core::telemetry::trace::TraceWriter::create(path)?)
+            Some(
+                byard_core::telemetry::trace::TraceWriter::create(path)
+                    .map_err(|e| format!("{}: {e}", path.display()))?,
+            )
         }
         None => None,
     };

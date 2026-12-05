@@ -99,21 +99,18 @@ impl TraceWriter {
     ///
     /// # Errors
     ///
-    /// Returns the OS error message if the file cannot be created or the
-    /// initial array cannot be written.
-    pub fn create(path: &Path) -> Result<Self, String> {
-        let file = File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    /// Returns the OS error if the file cannot be created or the initial
+    /// array cannot be written.
+    pub fn create(path: &Path) -> std::io::Result<Self> {
+        let file = File::create(path)?;
         let mut this = Self {
             out: BufWriter::new(file),
             wrote_any: false,
             scratch: String::with_capacity(256),
             failed: false,
         };
-        this.out
-            .write_all(b"[\n")
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        this.terminate()
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        this.out.write_all(b"[\n")?;
+        this.terminate()?;
         Ok(this)
     }
 

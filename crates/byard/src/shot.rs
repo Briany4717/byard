@@ -257,9 +257,8 @@ impl App {
         let mut trace = plan
             .trace
             .as_deref()
-            .map(byard_core::telemetry::trace::TraceWriter::create)
-            .transpose()
-            .map_err(ByardError::Platform)?;
+            .map(crate::app::trace_to)
+            .transpose()?;
         let mut now = 0_u32;
         let mut still = 0_u32;
         let mut gestures = plan.gestures.iter();

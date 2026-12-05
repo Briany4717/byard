@@ -199,7 +199,57 @@ pub enum ByardError {
     /// the `byard::CompileReport`, which holds each diagnostic with its file
     /// and span.
     Compile(Box<dyn std::error::Error + Send + Sync>),
+
+    /// What the app registered before it ran cannot be honoured: a controller
+    /// or a native view under a name it may not have.
+    Registration(RegistrationError),
+
+    /// A file the app asked for, such as the one a trace is written to,
+    /// cannot be created or written.
+    Io {
+        /// The file.
+        path: std::path::PathBuf,
+        /// The operating system's answer.
+        source: std::io::Error,
+    },
 }
+
+/// Why a set of registrations cannot be honoured.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RegistrationError {
+    /// Controllers under names the framework keeps for its own capabilities
+    /// (RFC-0029 §7), sorted, each once.
+    ReservedControllers(Vec<String>),
+    /// Names more than one native view was registered under (RFC-0039),
+    /// sorted, each once.
+    DuplicateViews(Vec<String>),
+}
+
+impl fmt::Display for RegistrationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReservedControllers(names) => write!(
+                f,
+                "these controllers use names the framework reserves for its own \
+                 capabilities (RFC-0029 §7): {}. A reserved name cannot be provided \
+                 by an app, whatever the capability set; give yours a name of its \
+                 own (`MyHttp`) and `inject` that.",
+                names.join(", ")
+            ),
+            Self::DuplicateViews(names) => write!(
+                f,
+                "these native views were registered under a name another view already \
+                 has (RFC-0039): {}. An element name resolves to exactly one view, so \
+                 rename one of them rather than letting link order decide which widget \
+                 the app draws.",
+                names.join(", ")
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RegistrationError {}
 
 impl ByardError {
     /// A [`Project`](Self::Project) error holding `error`.
@@ -230,6 +280,8 @@ impl fmt::Display for ByardError {
             Self::RuntimeCreation(msg) => write!(f, "failed to create async runtime: {msg}"),
             Self::Platform(msg) => write!(f, "platform host error: {msg}"),
             Self::Project(e) | Self::Compile(e) => write!(f, "{e}"),
+            Self::Registration(e) => write!(f, "{e}"),
+            Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
         }
     }
 }
@@ -237,8 +289,9 @@ impl fmt::Display for ByardError {
 /// What `fn main() -> Result<(), ByardError>` prints: the runtime shows an
 /// error returned from `main` with `Debug`, not `Display`.
 ///
-/// The two variants that carry a message written for a person
-/// ([`Project`](ByardError::Project), [`Compile`](ByardError::Compile)) print
+/// The variants that carry a message written for a person
+/// ([`Project`](ByardError::Project), [`Compile`](ByardError::Compile),
+/// [`Registration`](ByardError::Registration), [`Io`](ByardError::Io)) print
 /// it as it reads, so `Error: 1 error in the project's views (shown above)`
 /// is what lands under the diagnostics `App::run` printed, rather than the
 /// enum's name wrapped round a boxed value. Every other variant is formatted
@@ -260,6 +313,7 @@ impl fmt::Debug for ByardError {
             Self::RuntimeCreation(m) => f.debug_tuple("RuntimeCreation").field(m).finish(),
             Self::Platform(m) => f.debug_tuple("Platform").field(m).finish(),
             Self::Project(e) | Self::Compile(e) => write!(f, "{e}"),
+            Self::Registration(_) | Self::Io { .. } => fmt::Display::fmt(self, f),
         }
     }
 }
@@ -278,6 +332,7 @@ impl std::error::Error for ByardError {
             // the chain continues from the inner error's own source, or a
             // reporter would print the same message twice.
             Self::Project(e) | Self::Compile(e) => e.source(),
+            Self::Io { source, .. } => std::error::Error::source(source),
             _ => None,
         }
     }
@@ -304,6 +359,20 @@ mod tests {
             byard_err.to_string(),
             "layout backend error: backend exploded"
         );
+    }
+
+    #[test]
+    fn a_file_error_names_the_file_and_a_registration_error_the_names() {
+        let io = ByardError::Io {
+            path: "out/trace.json".into(),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        };
+        assert!(io.to_string().starts_with("out/trace.json: "), "{io}");
+        assert_eq!(format!("{io:?}"), io.to_string());
+        let views =
+            ByardError::Registration(RegistrationError::DuplicateViews(vec!["Dial".into()]));
+        assert!(views.to_string().contains("Dial"), "{views}");
+        assert_eq!(format!("{views:?}"), views.to_string());
     }
 
     #[test]

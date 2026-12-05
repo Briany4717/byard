@@ -2219,9 +2219,11 @@ mod tests {
 
     /// Runs an animation for `run`, with a renderer that draws the latest
     /// frame every `draw_every` when there is one (`None`: no renderer, as
-    /// for a hidden window), and returns how many ticks the logic thread made
-    /// and how many frames the renderer drew.
-    fn animation_ticks(run: Duration, draw_every: Option<Duration>) -> (usize, usize) {
+    /// for a hidden window), and returns how many ticks the logic thread made,
+    /// how many frames the renderer drew, and how many whole `FRAME_PACE`s
+    /// went by between one drawing and the next, each of which the logic
+    /// thread may answer with a tick of its own.
+    fn animation_ticks(run: Duration, draw_every: Option<Duration>) -> (usize, usize, usize) {
         let relay = Arc::new(Relay::new().unwrap());
         let ticks = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&ticks);
@@ -2231,12 +2233,17 @@ mod tests {
         .unwrap();
         let start = Instant::now();
         let mut drawn = 0;
+        let mut overdue = 0;
+        let mut last_draw = start;
         while start.elapsed() < run {
             match draw_every {
                 Some(period) => {
                     thread::sleep(period);
                     if let Some(frame) = relay.current() {
                         drawn += 1;
+                        let waited = last_draw.elapsed().as_nanos() / FRAME_PACE.as_nanos();
+                        overdue += usize::try_from(waited).unwrap();
+                        last_draw = Instant::now();
                         relay.mark_rendered(frame.version());
                     }
                 }
@@ -2246,21 +2253,23 @@ mod tests {
         relay.request_shutdown();
         relay.wake_logic();
         handle.join().unwrap();
-        (ticks.load(Ordering::SeqCst), drawn)
+        (ticks.load(Ordering::SeqCst), drawn, overdue)
     }
 
     /// An animation ticks once per frame drawn, not as fast as the thread can
     /// go and not slower: about as many ticks as frames the display drew.
     /// Counted against the frames actually drawn, so a loaded machine that
     /// draws fewer is held to fewer. (A tick can miss a frame drawn the
-    /// instant before it published, hence half.)
+    /// instant before it published, hence half.) A machine that holds a draw
+    /// back past `FRAME_PACE` gets the tick the logic thread then makes
+    /// without it, which is why the overdue ones are allowed on top.
     #[test]
     fn an_animation_ticks_once_per_frame_drawn() {
-        let (ticks, drawn) =
+        let (ticks, drawn, overdue) =
             animation_ticks(Duration::from_millis(300), Some(Duration::from_millis(5)));
         assert!(
-            ticks <= drawn + 3 && ticks * 2 + 3 >= drawn,
-            "{ticks} ticks for {drawn} frames drawn"
+            ticks <= drawn + overdue + 3 && ticks * 2 + 3 >= drawn,
+            "{ticks} ticks for {drawn} frames drawn, {overdue} overdue"
         );
     }
 
@@ -2268,7 +2277,7 @@ mod tests {
     /// tick every `UNSEEN_PACE` instead of spinning.
     #[test]
     fn an_animation_nobody_sees_ticks_slowly() {
-        let (ticks, _) = animation_ticks(Duration::from_millis(500), None);
+        let (ticks, ..) = animation_ticks(Duration::from_millis(500), None);
         assert!((3..=8).contains(&ticks), "{ticks} ticks in 500 ms unseen");
     }
 
@@ -2276,7 +2285,7 @@ mod tests {
     /// the animation at its rate: a late frame is not an unseen one.
     #[test]
     fn a_slow_display_is_not_mistaken_for_a_hidden_window() {
-        let (ticks, drawn) =
+        let (ticks, drawn, _) =
             animation_ticks(Duration::from_millis(500), Some(Duration::from_millis(25)));
         assert!(
             ticks * 2 + 3 >= drawn,

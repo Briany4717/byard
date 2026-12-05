@@ -1005,6 +1005,10 @@ pub struct Interpreter {
     /// §2). Drained once per [`render`](Self::render) call, before the tree
     /// walk, so a freshly-resident glyph is visible the same tick it lands.
     vector_jit: crate::vector::VectorJit,
+    /// The directory a relative path given to `Image` or `VectorIcon` is
+    /// looked for in: the project's (see
+    /// [`set_asset_root`](Self::set_asset_root)).
+    asset_root: std::path::PathBuf,
     /// Wheel-scroll targets recorded during the last render (RFC-0005): one per
     /// `ScrollView` whose `offset.y` is a writable signal. `dispatch_events`
     /// reads this to convert a wheel into a clamped scroll, the same
@@ -1598,6 +1602,31 @@ impl Interpreter {
     /// never remounts. Returns `true` if a cached asset matched `path`.
     pub fn invalidate_vector_asset(&mut self, path: &std::path::Path) -> bool {
         self.vector_jit.invalidate_path(path)
+    }
+
+    /// Sets the project's directory, which a relative path given to `Image`
+    /// or `VectorIcon` is looked for in, so a program finds its pictures
+    /// wherever it is started from. Without one they are looked for in the
+    /// working directory.
+    pub fn set_asset_root(&mut self, dir: impl Into<std::path::PathBuf>) {
+        self.asset_root = dir.into();
+        self.vector_jit.set_asset_root(self.asset_root.clone());
+    }
+
+    /// Where the file an `Image` names is. An empty path names none.
+    fn asset_path(&self, written: String) -> String {
+        if written.is_empty() || self.asset_root.as_os_str().is_empty() {
+            return written;
+        }
+        match self
+            .asset_root
+            .join(&written)
+            .into_os_string()
+            .into_string()
+        {
+            Ok(path) => path,
+            Err(_) => written,
+        }
     }
 
     /// Points the vector JIT at a persistent on-disk field cache (RFC-0009 §5),

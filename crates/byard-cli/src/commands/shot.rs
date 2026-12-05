@@ -461,6 +461,7 @@ impl Scene {
         // that injects `Http` renders its not-yet-loaded state instead of failing.
         interp.declare_controllers(&byard_core::cap::provided_names());
         interp.set_theme(project.manifest.theme.clone());
+        interp.set_asset_root(project.root());
         if let Some(dark) = options.dark {
             interp.set_theme_dark(dark);
         }

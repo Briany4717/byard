@@ -110,6 +110,9 @@ pub struct VectorJit {
     /// disk cache (every generation runs); the dev runner points it at
     /// `.byard/cache/vectors/` so cold starts skip regeneration.
     cache_dir: Option<std::path::PathBuf>,
+    /// The directory a relative handle is read from; empty for the working
+    /// directory.
+    asset_root: std::path::PathBuf,
 }
 
 impl Default for VectorJit {
@@ -135,6 +138,7 @@ impl Default for VectorJit {
             tick: 0,
             ack_receiver: None,
             cache_dir: None,
+            asset_root: std::path::PathBuf::new(),
         }
     }
 }
@@ -144,6 +148,11 @@ impl VectorJit {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the directory a relative handle is read from.
+    pub fn set_asset_root(&mut self, dir: std::path::PathBuf) {
+        self.asset_root = dir;
     }
 
     /// Wires in the channel the render thread reports applied-upload ids
@@ -281,7 +290,7 @@ impl VectorJit {
         let matches: Vec<String> = self
             .entries
             .keys()
-            .filter(|h| std::fs::canonicalize(h).is_ok_and(|c| c == target))
+            .filter(|h| std::fs::canonicalize(self.asset_root.join(h)).is_ok_and(|c| c == target))
             .cloned()
             .collect();
         let mut any = false;
@@ -295,9 +304,10 @@ impl VectorJit {
         eprintln!("vector: dispatching generation for {handle:?}");
         let tx = self.sender.clone();
         let cache_dir = self.cache_dir.clone();
+        let file = self.asset_root.join(&handle);
         std::thread::spawn(move || {
-            let result = std::fs::read(&handle)
-                .map_err(|e| format!("failed to read {handle}: {e}"))
+            let result = std::fs::read(&file)
+                .map_err(|e| format!("failed to read {}: {e}", file.display()))
                 .and_then(|bytes| {
                     // RFC-0009 §5: a disk hit skips the field math entirely.
                     super::cache::generate_cached(
@@ -590,6 +600,7 @@ impl VectorJit {
             tick: 0,
             ack_receiver: None,
             cache_dir: None,
+            asset_root: std::path::PathBuf::new(),
         }
     }
 }

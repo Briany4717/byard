@@ -1707,7 +1707,7 @@ impl Interpreter {
                     }
                     frame.push_texture(byard_core::frame::TextureSampler {
                         rect: [tl[0], tl[1], tw, th],
-                        src: src_val,
+                        src: self.asset_path(src_val),
                         fit,
                         radii,
                         // RFC-0031 §S3: an image's rounded clip follows the same

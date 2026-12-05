@@ -452,7 +452,10 @@ accessibility tree. A tooltip is one.
 Image("assets/photo.png") #[width: 120, height: 80, fit: cover, radius: 12]
 ```
 
-`Image` shows a picture from a path. `fit` is `fill`, `contain` (the default),
+`Image` shows a picture from a path. A relative path, here and in `VectorIcon`, is looked for
+in the project's directory, the one with `byard.toml` (for a lone `.byd` file, the file's
+own), wherever the program is started from. That includes a path written in a package's view:
+a package ships fonts and theme, not pictures. `fit` is `fill`, `contain` (the default),
 `cover` or `none`. It takes `radius`, `smooth` and `opacity`, and the layout
 attributes. A changed file reloads under `byard dev`. `VectorIcon("path.svg")` shows
 a single-colour vector icon, tinted with `color` and sized with `size`.

@@ -423,6 +423,7 @@ impl App {
             http,
             icon,
             bundle_id,
+            assets,
             source_map,
         } = load_program(&self.entry).map_err(announced)?;
         let reloads = if self.hot_reload {
@@ -446,6 +447,7 @@ impl App {
             engine: None,
             views,
             theme: Some(theme),
+            assets,
             registry,
             width_bits: Arc::new(AtomicU32::new(w0.to_bits())),
             height_bits: Arc::new(AtomicU32::new(h0.to_bits())),
@@ -560,6 +562,9 @@ pub(crate) struct Program {
     pub(crate) http: byard_project::manifest::HttpConfig,
     /// `[bundle] id`, the id the app's window carries when it names one.
     pub(crate) bundle_id: Option<String>,
+    /// The project's directory, where a relative path to a picture or an icon
+    /// is looked for; a lone file's own directory.
+    pub(crate) assets: PathBuf,
     /// The files the program's spans point into, for a diagnostic found after
     /// loading (a view that lowers with errors) to be drawn with its source.
     pub(crate) source_map: byard_compiler::resolve::SourceMap,
@@ -627,6 +632,7 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
         icon,
         views: program.views,
         theme: manifest.theme,
+        assets: manifest.project_root,
         http: manifest.http,
         bundle_id: manifest.bundle.id,
         source_map: program.source_map,
@@ -654,6 +660,8 @@ struct Host {
     /// The project's theme, fonts included (RFC-0022, RFC-0034): taken by the
     /// logic thread when it starts.
     theme: Option<byard_compiler::interp::theme::Theme>,
+    /// The project's directory (see [`Program::assets`]).
+    assets: PathBuf,
     registry: ControllerRegistry,
     width_bits: Arc<AtomicU32>,
     height_bits: Arc<AtomicU32>,
@@ -990,6 +998,7 @@ impl Host {
         let dispatcher = engine.dispatcher(std::mem::take(&mut self.registry));
         let views = std::mem::take(&mut self.views);
         let theme = self.theme.take();
+        let assets = std::mem::take(&mut self.assets);
         let width_bits = Arc::clone(&self.width_bits);
         let height_bits = Arc::clone(&self.height_bits);
         let reloads = self.reloads.clone();
@@ -1000,6 +1009,7 @@ impl Host {
         engine.start_logic_from_view(move |_arena| {
             let mut interp = Interpreter::new();
             interp.set_dispatcher(dispatcher);
+            interp.set_asset_root(assets);
             // Copy, cut and paste in a `TextField` (RFC-0041 §3). Opens
             // nothing until the first of them is used.
             interp.set_clipboard(Box::new(byard_platform::SystemClipboard::new()));

@@ -10,6 +10,7 @@ mod accessibility_text;
 mod action_if;
 mod all_events;
 mod anchored_overlay;
+mod asset_paths;
 mod bindable_params;
 mod button_defaults;
 mod callback_props;

@@ -60,8 +60,15 @@ pub(super) enum SnapAlign {
 /// clamped write to whichever of `offset.x`/`offset.y` is a writable `var`.
 #[derive(Clone, Copy)]
 pub(super) struct ScrollTarget {
-    /// Viewport rect in logical screen px (the wheel/drag hit region).
+    /// Viewport rect in logical screen px (the wheel/drag hit region), as far
+    /// as the views around it show it.
     pub(super) rect: crate::interp::intrinsics::Rect,
+    /// The whole viewport, wherever the views around it have put it.
+    pub(super) view: crate::interp::intrinsics::Rect,
+    /// The offsets the content was drawn at.
+    pub(super) drawn_at: (f32, f32),
+    /// The target of the scroll view around this one.
+    pub(super) parent: Option<usize>,
     /// Horizontal axis, present when `offset.x` is a writable `var`.
     pub(super) x: Option<ScrollAxis>,
     /// Vertical axis, present when `offset.y` is a writable `var`.

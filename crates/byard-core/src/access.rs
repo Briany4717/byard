@@ -753,12 +753,32 @@ impl AccessRequest {
         };
         let allowed = |a: AccessActions| node.actions.contains(a);
         let b = node.bounds;
+        // What acts at a point is aimed at an element a scroll view may have out
+        // of sight: it is asked into view first, and by name.
+        let in_view = |mut events: Vec<InputEvent>| {
+            if allowed(AccessActions::SCROLL_INTO_VIEW)
+                && events
+                    .iter()
+                    .any(|e| matches!(e.kind, EventKind::Tap | EventKind::Change))
+            {
+                let first = InputEvent {
+                    delta: (b.width, b.height),
+                    ..event(
+                        EventKind::AccessScrollIntoView,
+                        (b.x, b.y),
+                        Some(InputPayload::Element(self.target.0)),
+                    )
+                };
+                events.insert(0, first);
+            }
+            events
+        };
         // Where the router looks for a handler: a press, and a value change,
         // both go to whatever is under the node's centre.
         let centre = (b.x + b.width / 2.0, b.y + b.height / 2.0);
         let change = |payload| vec![event(EventKind::Change, centre, Some(payload))];
         let number = |v: Option<f64>| v.map_or_else(Vec::new, |v| change(InputPayload::Number(v)));
-        match &self.action {
+        let events = match &self.action {
             AccessAction::Press if allowed(AccessActions::PRESS) => {
                 vec![event(EventKind::Tap, centre, None)]
             }
@@ -820,7 +840,8 @@ impl AccessRequest {
                 }]
             }
             _ => Vec::new(),
-        }
+        };
+        in_view(events)
     }
 }
 

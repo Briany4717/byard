@@ -54,6 +54,7 @@ mod overlay;
 mod paint;
 mod popups;
 mod props;
+mod reach;
 mod retire;
 mod scroll;
 mod states;
@@ -1008,6 +1009,11 @@ pub struct Interpreter {
     /// reads this to convert a wheel into a clamped scroll, the same
     /// render-then-dispatch handshake the router's hit rects use.
     scroll_targets: Vec<ScrollTarget>,
+    /// Where the elements inside those views were drawn, for focus and an
+    /// assistive technology to bring one into view.
+    placed: Vec<reach::Placed>,
+    /// The target of the innermost scroll view around the walk.
+    scroll_parent: Option<usize>,
     /// The multiline fields drawn last render and where the pointer reaches
     /// them (RFC-0064): a wheel over one scrolls its text first.
     wheel_fields: Vec<(crate::interp::intrinsics::Rect, editing::FieldHandle)>,
@@ -2167,6 +2173,8 @@ impl Interpreter {
         // router's hit rects. RFC-0021 `snap: item` boundaries follow the same
         // lifecycle (settle above read the previous frame's; emit rebuilds them).
         self.scroll_targets.clear();
+        self.placed.clear();
+        self.scroll_parent = None;
         self.wheel_fields.clear();
         self.scroll_item_bounds.clear();
         // RFC-0039: where each native view ended up is re-recorded every

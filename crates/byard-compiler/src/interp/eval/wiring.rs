@@ -726,12 +726,22 @@ impl Interpreter {
                 CoreKind::AccessFocus => {
                     consumed[i] = true;
                     if let Some(InputPayload::Element(elem)) = ev.payload {
-                        self.router.focus_element(&mut self.ctx, elem);
+                        if self.router.focus_element(&mut self.ctx, elem) {
+                            self.reveal(elem);
+                        }
                     }
                 }
                 CoreKind::AccessScrollIntoView => {
                     consumed[i] = true;
-                    self.scroll_into_view(ev.pos, ev.delta);
+                    if let Some(InputPayload::Element(elem)) = ev.payload {
+                        if self.reveal(elem) {
+                            // What follows was aimed at where it was, out of
+                            // sight, where no press finds anything.
+                            let (x, y) = ev.pos;
+                            let centre = (x + ev.delta.0 / 2.0, y + ev.delta.1 / 2.0);
+                            self.router.address(elem, centre, ev.time_ms);
+                        }
+                    }
                 }
                 // A surface's close request is the program's, not an
                 // element's (RFC-0068 §2).
@@ -1008,8 +1018,11 @@ impl Interpreter {
         // RFC-0026: a navigation that settled during this frame's render.
         self.fire_route_changes();
 
+        let focused = self.router.focused();
         self.router
             .dispatch_tick(&mut self.ctx, Some(&self.atlas), comp_events);
+        self.router.forget_address();
+        self.reveal_focus(focused);
         // RFC-0040 §6: routing may have moved focus away from a composition.
         self.drop_unfocused_preedit();
         // RFC-0041 §6: and from the field whose caret was blinking, or an edit

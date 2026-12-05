@@ -301,6 +301,13 @@ size the view ends up with, so `grow: 1` works as well as a `height`. Windowing 
 for a list that scrolls up and down: a `ScrollView` with `axis: horizontal` or
 `both` builds all of its content.
 
+The keyboard reaches everything in a `ScrollView`, in view or not: Tab and Shift+Tab
+go through the controls in order, and the view scrolls to show the one that takes focus.
+An element that asks for focus, with `autofocus` or by writing `true` to the `var` bound to
+`focused:`, is shown the same way. Only the views whose `offset` names a `var` can be moved.
+In a `windowed` list the rows near the view are the ones within reach, and moving to the last
+of them builds the next; Shift+Tab from the first control wraps to the last row built.
+
 A `ScrollView` also snaps to pages or items (`snap: page`, `snap: item`, with
 `snap_align`), reports `page` and `page_count`, calls `end_reached =>` near the
 end for infinite lists, and can pull to refresh (`pull_refresh: true` with

@@ -162,6 +162,20 @@ impl Interpreter {
         if leaving && self.access.on {
             self.access.hide();
         }
+        // What a scroll view could bring into view: where it was drawn.
+        if let (Some(view), Some(elem), Ok(Some(r))) = (
+            self.scroll_parent,
+            self.atlas.node_index(atlas_node),
+            self.atlas.resolved_rect(atlas_node),
+        ) {
+            let r = crate::interp::intrinsics::Rect::new(r.x, r.y, r.width, r.height);
+            self.placed.push(super::reach::Placed {
+                elem,
+                rect: scrolled_hit_rect(r, scroll_shift, None),
+                view,
+            });
+        }
+        let around = self.scroll_parent;
         self.render_node_with_atlas_inner(
             node,
             atlas_node,
@@ -176,6 +190,7 @@ impl Interpreter {
             window,
             pools,
         );
+        self.scroll_parent = around;
         if let Some(was) = was_inert {
             self.router.set_inert(was);
             if self.access.on {
@@ -1263,13 +1278,25 @@ impl Interpreter {
                             );
                             self.scroll_item_bounds.insert(elem, bounds);
                         }
+                        let view = crate::interp::intrinsics::Rect::new(
+                            clip.x,
+                            clip.y,
+                            clip.width,
+                            clip.height,
+                        );
+                        let drawn_at = (
+                            sig_x.map_or(0.0, |s| self.peek_scroll(s)),
+                            sig_y.map_or(0.0, |s| self.peek_scroll(s)),
+                        );
+                        let parent = self.scroll_parent;
+                        self.scroll_parent = Some(self.scroll_targets.len());
                         self.scroll_targets.push(ScrollTarget {
-                            rect: crate::interp::intrinsics::Rect::new(
-                                clip.x,
-                                clip.y,
-                                clip.width,
-                                clip.height,
-                            ),
+                            // A view that is itself scrolled away takes no
+                            // pointer where it is not shown.
+                            rect: scrolled_hit_rect(view, (0.0, 0.0), cull_clip),
+                            view,
+                            drawn_at,
+                            parent,
                             x: sig_x.map(|sig| ScrollAxis { sig, max: x_max }),
                             y: sig_y.map(|sig| ScrollAxis { sig, max: y_max }),
                             elem: sv_elem,
@@ -1308,6 +1335,7 @@ impl Interpreter {
                 };
                 let render_child = |this: &mut Self,
                                     child: Concrete<'_>,
+                                    left_out: bool,
                                     frame: &mut byard_core::frame::RenderFrame,
                                     flat_idx: &mut usize| {
                     // The instance this child belongs to, so every `with`
@@ -1319,19 +1347,12 @@ impl Interpreter {
                     // RFC-0005 emission culling (north star): a child the
                     // scroll has pushed entirely out of the viewport is never
                     // pushed to the frame, a long list costs only its visible
-                    // slice. Advance the cursor past the skipped subtree so the
-                    // remaining children stay aligned.
-                    if let Some(clip) = child_clip {
-                        // Where it is drawn, not only where it was laid out: its
-                        // own `translate` can bring it into view from a slot
-                        // that is off screen.
-                        let drawn = this.child_drawn_transform(child, child_id, child_transform);
-                        if this.child_fully_clipped(child_id, drawn, clip) {
-                            // RFC-0042: its words still name the button it is in.
-                            this.access_culled(child, pools);
-                            *flat_idx += this.flat_len(child, pools);
-                            return;
-                        }
+                    // slice, and the few clipped rows that have to stay
+                    // reachable. Advance the cursor past the skipped subtree so
+                    // the remaining children stay aligned.
+                    if left_out {
+                        *flat_idx += this.flat_len(child, pools);
+                        return;
                     }
                     this.render_node_with_atlas(
                         child,
@@ -1357,8 +1378,18 @@ impl Interpreter {
                     // RFC-0018: expand a reactive `for` (or literal rows) and
                     // paint only the windowed slice, mirroring the build pass.
                     let rows = self.expand_concrete(children, pools);
-                    for &row in &rows[win.start..win.end] {
-                        render_child(self, row, frame, flat_idx);
+                    let rows = &rows[win.start..win.end];
+                    let left_out = self.left_out(
+                        rows,
+                        *flat_idx,
+                        flat_ids,
+                        child_transform,
+                        child_clip,
+                        pools,
+                    );
+                    for (i, &row) in rows.iter().enumerate() {
+                        let out = left_out.get(i) == Some(&true);
+                        render_child(self, row, out, frame, flat_idx);
                     }
                     *flat_idx += 1;
                 } else if let Some(pin) = header_pin {
@@ -1373,8 +1404,17 @@ impl Interpreter {
                     if let Some((&header, rest)) = concrete.split_first() {
                         let header_start = *flat_idx;
                         *flat_idx += self.flat_len(header.node, pools);
-                        for &child in rest {
-                            render_child(self, child, frame, flat_idx);
+                        let left_out = self.left_out(
+                            rest,
+                            *flat_idx,
+                            flat_ids,
+                            child_transform,
+                            child_clip,
+                            pools,
+                        );
+                        for (i, &child) in rest.iter().enumerate() {
+                            let out = left_out.get(i) == Some(&true);
+                            render_child(self, child, out, frame, flat_idx);
                         }
                         let after = *flat_idx;
                         *flat_idx = header_start;
@@ -1415,8 +1455,18 @@ impl Interpreter {
                 } else {
                     // RFC-0018: expand reactive `when`/`for` into concrete children
                     // in the same order the layout pass did.
-                    for child in self.expand_concrete(children, pools) {
-                        render_child(self, child, frame, flat_idx);
+                    let concrete = self.expand_concrete(children, pools);
+                    let left_out = self.left_out(
+                        &concrete,
+                        *flat_idx,
+                        flat_ids,
+                        child_transform,
+                        child_clip,
+                        pools,
+                    );
+                    for (i, &child) in concrete.iter().enumerate() {
+                        let out = left_out.get(i) == Some(&true);
+                        render_child(self, child, out, frame, flat_idx);
                     }
                 }
                 if scroll_clip.is_some() {

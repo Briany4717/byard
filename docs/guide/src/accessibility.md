@@ -35,6 +35,9 @@ the tree. The reader's actions, such as press, focus, set a value, increment, de
 and scroll into view, come back as the events a pointer or a keyboard would have sent. Your
 handlers run as they do for a mouse.
 
+Content a `ScrollView` has scrolled out of view is in the tree too. A reader can move to it,
+bring it into view and press it.
+
 Most of this you do not write. The sample above has a `Button` named "Save" by its own
 text, a `Toggle` named "Wi-Fi" by the `Text` beside it, and one thing that needs help.
 

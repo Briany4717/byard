@@ -476,6 +476,9 @@ pub struct EventRouter {
     /// Whether the element that has focus got it by the keyboard (RFC-0052
     /// §4). Gesture state like `focused`, kept across the render rebuild.
     focus_visible: bool,
+    /// The element an assistive technology's next press or value is for, with
+    /// the point and time its events carry ([`address`](Self::address)).
+    addressed: Option<(u32, (f32, f32), u64)>,
     /// The element an activation key is held down on since it last fired. A held
     /// key delivers `KeyDown` again and again; it presses a button once, as a
     /// held mouse button does, and is armed again by the `KeyUp`. While it is
@@ -1181,6 +1184,24 @@ impl EventRouter {
         self.focused
     }
 
+    /// Has the positional events at `pos`, at `time_ms`, go to `elem` instead
+    /// of to what is under them: an assistive technology acting on an element
+    /// that was out of sight when it read where it was.
+    pub(crate) fn address(&mut self, elem: u32, pos: (f32, f32), time_ms: u64) {
+        self.addressed = Some((elem, pos, time_ms));
+    }
+
+    /// Ends an [`address`](Self::address).
+    pub(crate) fn forget_address(&mut self) {
+        self.addressed = None;
+    }
+
+    /// Whether the focus ring shows: focus got here by a key, a program or an
+    /// assistive technology.
+    pub(crate) const fn focus_visible(&self) -> bool {
+        self.focus_visible
+    }
+
     /// Sets the initially-focused element and its `var`.
     pub fn set_focus(&mut self, ctx: &mut ReactiveCtx, elem: u32) {
         self.steal_focus(ctx, Some(elem), true);
@@ -1636,6 +1657,10 @@ impl EventRouter {
         pos: (f32, f32),
         payload: Option<&Value>,
     ) {
+        if let Some((elem, ..)) = self.addressed.filter(|a| a.1 == pos) {
+            self.fire_on_elem(ctx, Some(elem), kind, pos, payload);
+            return;
+        }
         let Some(i) = self.hit(atlas, pos, kind) else {
             return;
         };

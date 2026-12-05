@@ -12,9 +12,9 @@
 //! plain `bool` and returns. The scratch state is `Vec`s that stay empty (and
 //! so unallocated) until a frame with a tree first pushes into them.
 //!
-//! What the walk does not visit is not in the tree: an element a `ScrollView`
-//! has scrolled entirely out of view is culled before it is painted
-//! (RFC-0005), and so before it is described.
+//! What the walk does not visit is not in the tree, so while a tree is wanted
+//! it visits what a `ScrollView` has scrolled out of view too (see
+//! `reach`): a reader moves through content, not through pixels.
 
 use super::animation::AnimSlot;
 use super::layout::Pools;
@@ -335,53 +335,6 @@ impl Interpreter {
         }
     }
 
-    /// Reads the text of a subtree the scroll culled, for the button it is in.
-    ///
-    /// A row scrolled half out of view is still a control the user can press,
-    /// and its label may be exactly the part that is out of view. The walk
-    /// skips what is entirely clipped, so without this the button would be
-    /// described as having no name. Nothing is emitted for the subtree; only
-    /// its words, and only when the button around it is named by its content.
-    pub(super) fn access_culled(&mut self, node: &RenderNode, pools: Pools<'_>) {
-        if !self.access.on || self.access.hidden > 0 {
-            return;
-        }
-        if !self.access.open.last().is_some_and(|o| o.from_content) {
-            return;
-        }
-        match node {
-            RenderNode::Text { attrs, content, .. } => {
-                if self.eval_bool_prop(attrs, "a11y_hidden") == Some(true) {
-                    return;
-                }
-                let text = match self.binding_value(*content) {
-                    Some(Value::Str(s)) => s,
-                    other => other.map_or_else(String::new, |v| v.to_text()),
-                };
-                if let Some(open) = self.access.open.last_mut() {
-                    if text.is_empty() {
-                        return;
-                    }
-                    if !open.text.is_empty() {
-                        open.text.push(' ');
-                    }
-                    open.text.push_str(&text);
-                }
-            }
-            RenderNode::Box {
-                attrs, children, ..
-            } => {
-                if self.eval_bool_prop(attrs, "a11y_hidden") == Some(true) {
-                    return;
-                }
-                for child in self.expand_concrete(children, pools) {
-                    self.access_culled(child.node, pools);
-                }
-            }
-            _ => {}
-        }
-    }
-
     /// Records a `Text`: as a word of its control's name when it is inside a
     /// button, otherwise as a label of its own.
     pub(super) fn access_text(
@@ -570,62 +523,6 @@ impl Interpreter {
                 node
             });
         self.open_scope(frame, node, false, false, false)
-    }
-
-    /// Scrolls the innermost scroll view under a node into the position that
-    /// shows the node, as far as it can (RFC-0042 `ScrollIntoView`).
-    ///
-    /// `at` and `size` are where the node is, in viewport space, as its last
-    /// tree said.
-    pub(super) fn scroll_into_view(&mut self, at: (f32, f32), size: (f32, f32)) {
-        let target = Rect::new(at.0, at.1, size.0, size.1);
-        let Some(view) = self
-            .scroll_targets
-            .iter()
-            .rev()
-            .find(|t| {
-                at.0 < t.rect.x + t.rect.w
-                    && at.0 + size.0 > t.rect.x
-                    && at.1 < t.rect.y + t.rect.h
-                    && at.1 + size.1 > t.rect.y
-            })
-            .copied()
-        else {
-            return;
-        };
-        // How far the node pokes out past each edge: a positive nudge shows
-        // earlier content, so a node below the view is a negative one.
-        let shift = |lo: f32, hi: f32, view_lo: f32, view_hi: f32| {
-            if lo < view_lo || hi - lo > view_hi - view_lo {
-                view_lo - lo
-            } else if hi > view_hi {
-                view_hi - hi
-            } else {
-                0.0
-            }
-        };
-        if let Some(axis) = view.x {
-            let by = shift(
-                target.x,
-                target.x + target.w,
-                view.rect.x,
-                view.rect.x + view.rect.w,
-            );
-            if by != 0.0 {
-                self.nudge_scroll(axis, by);
-            }
-        }
-        if let Some(axis) = view.y {
-            let by = shift(
-                target.y,
-                target.y + target.h,
-                view.rect.y,
-                view.rect.y + view.rect.h,
-            );
-            if by != 0.0 {
-                self.nudge_scroll(axis, by);
-            }
-        }
     }
 
     // ── internals ───────────────────────────────────────────────────────

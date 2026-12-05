@@ -3,11 +3,11 @@
 - **Status:** Active, implemented 2026-10-25 (#341), behind the opt-in `a11y`
   cargo feature (§Resolved questions, Q4). Still open: Tab reaching a
   `Button`, `Toggle` and `Slider` (#347), a text field's caret and selection
-  (#349), what a `ScrollView` culls and hidden overlays (#350), radio groups
-  (#351), and a checked run on real screen readers (#353).
+  (#349), radio groups (#351), and a checked run on real screen readers
+  (#353).
 - **Author(s):** Briany4717
 - **Created:** 2026-10-24
-- **Last updated:** 2026-10-26
+- **Last updated:** 2026-12-05
 - **Depends on:** RFC-0001 (§5 the logic/render split, `frame.rs` as the only
   boundary; §6 `PlatformHost`), RFC-0003 (events, focus, Tab order), RFC-0005
   and RFC-0018 (the intrinsic catalog), RFC-0041 (text field caret and
@@ -166,12 +166,20 @@ window hidden at creation and shown after. Its handlers:
 - action: translate to an `InputEvent` aimed at the node: `Click` is a `Tap`
   at the node's centre (so every existing handler runs unchanged), `Focus`
   focuses it through the router, `SetValue`, `Increment` and `Decrement` are a
-  `Change` with the new value, `ScrollIntoView` scrolls its `ScrollView`;
+  `Change` with the new value, `ScrollIntoView` scrolls its `ScrollView`, and
+  every one around that. A press or a value asked of a node inside a scroll view
+  is preceded by it, and goes to the element by name when it was out of sight;
 - deactivation: clear `access_active`.
 
 On each frame that carries a tree whose content differs from the last one sent
 (compared by a hash of the nodes), the platform maps it to an
 `accesskit::TreeUpdate` and sends it. An unchanged tree sends nothing.
+
+A `ScrollView` culls what it has scrolled out of view (RFC-0005), and what is
+culled registers nothing. While a tree is wanted nothing is culled: the tree
+holds all of the content, with bounds outside the viewport where that is where
+it is. A `windowed` list builds only the rows near the view, so its tree holds
+those, and moving to the last of them brings the next ones.
 
 ### 6. Headless
 

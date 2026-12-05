@@ -746,6 +746,7 @@ fn check_top_fns(
             None => checker.check_expr(&decl.body),
         };
         if let Some(Some(ret)) = top.get(&decl.name) {
+            checker.refuse_none(ret, &decl.body);
             checker.must_fit(ret, &found, decl.body.span());
             checker.check_returned(ret, &decl.body, true);
         }
@@ -781,7 +782,9 @@ fn check_top_fns(
             _ => {}
         });
         for (name, span) in used {
-            let keyword = matches!(name.as_str(), "true" | "false");
+            // From 2027 a `none` where it may not be is told as that.
+            let keyword = matches!(name.as_str(), "true" | "false")
+                || (name.as_str() == "none" && typed_units(span));
             if !keyword && !bound.contains(&name) && !names.contains(&name) {
                 checker.errors.push(impure(span));
                 break;
@@ -1640,6 +1643,9 @@ impl Checker<'_> {
             };
             let value_ty = self.check_value_for(&arg.value, *nullable);
             let wanted = seen_at(plain_ty(field_ty), arg.value.span());
+            if !*nullable {
+                self.refuse_none(&wanted, &arg.value);
+            }
             if !assignable(&wanted, &value_ty) && !is_none(&arg.value) {
                 self.errors.push(CompileError::ArgumentTypeMismatch {
                     span: arg.value.span(),
@@ -2431,6 +2437,9 @@ impl Checker<'_> {
             else {
                 continue;
             };
+            if !param.optional {
+                self.refuse_none(&declared, value);
+            }
             if !assignable(&declared, ty) {
                 self.errors.push(CompileError::ArgumentTypeMismatch {
                     span,
@@ -2634,6 +2643,7 @@ impl Checker<'_> {
                     None => self.value(body),
                 };
                 if let Some(Some(ret)) = self.fns.get(name).cloned() {
+                    self.refuse_none(&ret, body);
                     self.must_fit(&ret, &found, body.span());
                     self.check_returned(&ret, body, true);
                 }
@@ -3531,6 +3541,11 @@ impl Checker<'_> {
                 } else {
                     self.value_passed_on(value, wanted.as_ref())
                 };
+                if *op == AssignOp::Assign {
+                    if let Some(var) = self.assigned_ty(target) {
+                        self.refuse_none(&var, value);
+                    }
+                }
                 if let Some(var) = wanted {
                     self.check_assignment(&var, *op, value, &found, value.span());
                 }
@@ -3826,6 +3841,7 @@ impl Checker<'_> {
                 Some(Ty::Optional(held)) if lacking => {
                     self.must_fit(&expected, &held, value.span());
                 }
+                _ if lacking && is_none(value) => {}
                 _ => self.fit_quietly(&expected, value),
             }
         }
@@ -3882,6 +3898,7 @@ impl Checker<'_> {
             }
             _ => {
                 let found = self.infer_expr(value);
+                self.refuse_none(expected, value);
                 self.must_fit(expected, &found, value.span());
             }
         }
@@ -3902,9 +3919,47 @@ impl Checker<'_> {
         }
     }
 
+    /// Reports a `none` that `value` may give where `wanted` is a type that
+    /// has no `?`. Before 2027 it was accepted, and was nothing.
+    fn refuse_none(&mut self, wanted: &Ty, value: &Expr) {
+        let always_a_value = judged(wanted)
+            || matches!(wanted, Ty::Named(name)
+                if self.records.contains_key(name) || self.enums.contains_key(name));
+        if !always_a_value {
+            return;
+        }
+        let mut written = Vec::new();
+        nones_given(value, &mut written);
+        for span in written {
+            // A name the program calls `none` is that name.
+            if !typed_units(span) || self.env.contains_key(&Symbol::intern("none")) {
+                continue;
+            }
+            let told = CompileError::NoneForValue {
+                span,
+                expected: ty_name(&seen_at(wanted.clone(), span)),
+            };
+            if !self.errors.contains(&told) {
+                self.errors.push(told);
+            }
+        }
+    }
+
+    /// The type an assignment to `target` has to give, for [`Self::refuse_none`]:
+    /// a `var`'s, whatever it is, or a store's field's.
+    fn assigned_ty(&self, target: &Expr) -> Option<Ty> {
+        match target {
+            Expr::Ident(name, _) => matches!(self.origins.get(name), Some(Origin::Var))
+                .then(|| self.env.get(name).cloned())
+                .flatten(),
+            other => self.written_ty(other),
+        }
+    }
+
     /// [`Self::must_fit`] for the value an expression writes: a record literal
     /// given where a declared record is wanted is judged field by field.
     fn must_fit_expr(&mut self, expected: &Ty, init: &Expr, found: &Ty, span: Span) {
+        self.refuse_none(expected, init);
         match (init, expected) {
             (Expr::Record { .. }, Ty::Named(record)) if self.records.contains_key(record) => {
                 self.check_record_literal(record, init);
@@ -4188,6 +4243,7 @@ impl Checker<'_> {
             for ((param, expected, _), at) in sig.iter().zip(&given) {
                 let Some(i) = at else { continue };
                 let expected = &seen_at(expected.clone(), args[*i].value.span());
+                self.refuse_none(expected, &args[*i].value);
                 if !unify(expected, &found[*i], &vars, &mut subst) {
                     self.errors.push(CompileError::ArgumentTypeMismatch {
                         span: args[*i].value.span(),
@@ -4472,6 +4528,7 @@ impl Checker<'_> {
                 let found = self.check_expr(&arg.value);
                 // `push` adds an item, which has to be one the list holds.
                 if let (Ty::List(item), "push", 0) = (recv, name.as_str(), i) {
+                    self.refuse_none(item, &arg.value);
                     self.must_fit(item, &found, arg.value.span());
                 }
                 // A map is given keys and values of its types, a set items of
@@ -4481,6 +4538,7 @@ impl Checker<'_> {
                         self.must_fit(key, &found, arg.value.span());
                     }
                     (Ty::Map(_, value), "set", 1) => {
+                        self.refuse_none(value, &arg.value);
                         self.must_fit(value, &found, arg.value.span());
                     }
                     (Ty::Set(item), "add" | "remove" | "contains", 0) => {
@@ -4490,6 +4548,7 @@ impl Checker<'_> {
                 }
                 // `insertAt` and `updateAt` put an item the list holds.
                 if let (Ty::List(item), "insertAt" | "updateAt", 1) = (recv, name.as_str(), i) {
+                    self.refuse_none(item, &arg.value);
                     self.must_fit(item, &found, arg.value.span());
                 }
                 // An item is found, and a list cut, by a whole number.
@@ -5017,6 +5076,29 @@ impl Checker<'_> {
                 Ty::Fn(params, ret)
             }
         }
+    }
+}
+
+/// Where `value` may give the word `none`: itself, or an arm of the choice it
+/// is.
+fn nones_given(value: &Expr, out: &mut Vec<Span>) {
+    match value {
+        Expr::Ident(_, span) if is_none(value) => out.push(*span),
+        Expr::Ternary { then, els, .. } => {
+            nones_given(then, out);
+            nones_given(els, out);
+        }
+        Expr::Match { arms, .. } => {
+            for arm in arms {
+                nones_given(&arm.body, out);
+            }
+        }
+        Expr::Block(stmts, _) => {
+            if let Some(last) = stmts.last() {
+                nones_given(last, out);
+            }
+        }
+        _ => {}
     }
 }
 

@@ -1460,6 +1460,13 @@ pub enum CompileError {
         /// What it was compared to, as written.
         name: String,
     },
+    /// `none` written where the type has no `?`.
+    NoneForValue {
+        /// Source range of the `none`.
+        span: Span,
+        /// The type that was wanted there.
+        expected: String,
+    },
     /// A `let` written inside an element's braces, or a `var` written there or
     /// in the body of a `when`, a `for`, a `match` arm or a route. A `let`
     /// goes at the top of the view, or inside one of those bodies; a `var` at
@@ -1882,6 +1889,7 @@ impl CompileError {
             | Self::BadOptionalDefault { span, .. }
             | Self::SlotArgument { span, .. }
             | Self::NoneNeedsOptional { span, .. }
+            | Self::NoneForValue { span, .. }
             | Self::BlockFitsNeither { span, .. }
             | Self::LayoutInStateBlock { span, .. }
             | Self::LetInElementBody { span, .. }
@@ -2054,6 +2062,7 @@ impl CompileError {
             | Self::BadOptionalDefault { span, .. }
             | Self::SlotArgument { span, .. }
             | Self::NoneNeedsOptional { span, .. }
+            | Self::NoneForValue { span, .. }
             | Self::BlockFitsNeither { span, .. }
             | Self::LayoutInStateBlock { span, .. }
             | Self::LetInElementBody { span, .. }
@@ -2235,6 +2244,7 @@ impl CompileError {
             Self::BadOptionalDefault { .. } => "BadOptionalDefault",
             Self::SlotArgument { .. } => "SlotArgument",
             Self::NoneNeedsOptional { .. } => "NoneNeedsOptional",
+            Self::NoneForValue { .. } => "NoneForValue",
             Self::BlockFitsNeither { .. } => "BlockFitsNeither",
             Self::LayoutInStateBlock { .. } => "LayoutInStateBlock",
             Self::LetInElementBody { .. } => "LetInElementBody",
@@ -3068,6 +3078,10 @@ impl CompileError {
                 "`{name}` cannot be compared with `none`: only a parameter declared with \
                  `= none` (`on_tap: Fn() = none`, `icon: Slot = none`), or `content`, can be \
                  absent"
+            ),
+            Self::NoneForValue { expected, .. } => format!(
+                "`none` is not a `{expected}`: write a value, or write the type `{expected}?` if \
+                 there may be none"
             ),
             Self::UnknownStateTarget {
                 name,

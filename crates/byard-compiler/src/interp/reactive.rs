@@ -764,7 +764,17 @@ impl ReactiveCtx {
         if self.scopes[guard.index()].dirty {
             self.pull_binding(guard, epoch);
         }
-        (!shown.holds(self.binding_value(guard).as_ref())).then_some(guard)
+        // Read where it is: a copy of a long list for each binding of each of
+        // its rows would cost the square of its length.
+        (!shown.holds(self.projected(guard))).then_some(guard)
+    }
+
+    /// What the value binding `s` last projected.
+    fn projected(&self, s: ScopeId) -> Option<&Value> {
+        match &self.scope(s)?.kind {
+            ScopeKind::ValueBinding { last_written, .. } => last_written.as_ref(),
+            _ => None,
+        }
     }
 
     fn write_frame_field(&mut self, s: ScopeId, v: Value) {
@@ -1066,10 +1076,7 @@ impl ReactiveCtx {
     #[must_use]
     pub fn binding_value(&self, s: ScopeId) -> Option<Value> {
         self.note_scope_read(s);
-        match &self.scope(s)?.kind {
-            ScopeKind::ValueBinding { last_written, .. } => last_written.clone(),
-            _ => None,
-        }
+        self.projected(s).cloned()
     }
 
     /// The frame-field writes performed since the last

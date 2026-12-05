@@ -1927,6 +1927,59 @@ impl Checker<'_> {
         }
     }
 
+    /// [`Self::value`] for what is written where a type is wanted: an optional
+    /// name written into a `T?`, or into a field a record may lack, is passed
+    /// on, not read. With no `wanted`, the whole of `value` is.
+    fn value_passed_on(&mut self, value: &Expr, wanted: Option<&Ty>) -> Ty {
+        let mut passed_on = Vec::new();
+        match wanted {
+            Some(wanted) => self.passed_on(value, wanted, &mut passed_on),
+            None => passed_on.extend(self.optional_path(value)),
+        }
+        let mark = self.narrowed.len();
+        self.narrowed.extend(passed_on);
+        let ty = self.value(value);
+        self.narrowed.truncate(mark);
+        ty
+    }
+
+    /// The optional names `value`, written where `wanted` is, passes on.
+    fn passed_on(&self, value: &Expr, wanted: &Ty, out: &mut Vec<String>) {
+        let wanted = match wanted {
+            Ty::Optional(held) => {
+                out.extend(self.optional_path(value));
+                held
+            }
+            other => other,
+        };
+        match (value, wanted) {
+            (Expr::Array(items, _), Ty::List(item)) => {
+                for value in items {
+                    self.passed_on(value, item, out);
+                }
+            }
+            (Expr::Record { fields, .. }, Ty::Named(record)) => {
+                let Some(declared) = self.records.get(record) else {
+                    return;
+                };
+                for (name, value) in fields {
+                    let Some((_, ty)) = declared.iter().find(|(field, _)| field == name) else {
+                        continue;
+                    };
+                    let mut ty = plain_ty(ty);
+                    if self
+                        .optional_fields
+                        .contains(&(record.clone(), name.clone()))
+                    {
+                        ty = Ty::Optional(Box::new(ty));
+                    }
+                    self.passed_on(value, &ty, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Checks `value`, an argument that may take an optional value: when it
     /// may, a bare optional name passed on is not a read.
     fn check_value_for(&mut self, value: &Expr, takes_optional: bool) -> Ty {
@@ -2808,7 +2861,7 @@ impl Checker<'_> {
                     }
                 }
                 _ => {
-                    let found = self.value(init);
+                    let found = self.value_passed_on(init, Some(&expected));
                     self.must_fit_expr(&expected, init, &found, init.span());
                 }
             }
@@ -2850,7 +2903,16 @@ impl Checker<'_> {
     /// the first value of a `var` or `let`, one assigned to a `var`.
     fn must_fit(&mut self, expected: &Ty, found: &Ty, span: Span) {
         let expected = &seen_at(expected.clone(), span);
-        if !fits(expected, found) {
+        // A `T?` holds a `T` or nothing. Before 2027 what was written into one
+        // was not looked at.
+        let (wanted, given) = match (expected, found) {
+            (Ty::Optional(wanted), Ty::Optional(given)) if typed_units(span) => {
+                (wanted.as_ref(), given.as_ref())
+            }
+            (Ty::Optional(wanted), given) if typed_units(span) => (wanted.as_ref(), given),
+            other => other,
+        };
+        if !fits(wanted, given) {
             self.errors.push(CompileError::TypeMismatch {
                 span,
                 op: "=".to_string(),
@@ -2925,7 +2987,13 @@ impl Checker<'_> {
         matches!(self.origins.get(name), Some(Origin::Var | Origin::Param))
             .then(|| self.env.get(name).cloned())
             .flatten()
-            .filter(|ty| judged(ty) || matches!(ty, Ty::Shape(_)) || self.is_record(ty))
+            .filter(|ty| match ty {
+                // Before 2027 only a record written into a `T?` is looked at.
+                Ty::Optional(held) => {
+                    self.is_record(held) || (judged(held) && typed_units(target.span()))
+                }
+                ty => judged(ty) || matches!(ty, Ty::Shape(_)) || self.is_record(ty),
+            })
     }
 
     /// Whether `ty` is a record the program declares.
@@ -3449,11 +3517,21 @@ impl Checker<'_> {
                     self.narrowed.push(path.clone());
                 }
                 self.value(target);
-                if path.is_some() {
+                let into_optional = path.is_some();
+                if into_optional {
                     self.narrowed.pop();
                 }
-                let found = self.value(value);
-                if let Some(var) = self.written_ty(target) {
+                let wanted = match self.written_ty(target) {
+                    // What is added to is the value there is, where there is one.
+                    Some(Ty::Optional(held)) if *op != AssignOp::Assign => Some(*held),
+                    wanted => wanted,
+                };
+                let found = if into_optional && wanted.is_none() {
+                    self.value_passed_on(value, None)
+                } else {
+                    self.value_passed_on(value, wanted.as_ref())
+                };
+                if let Some(var) = wanted {
                     self.check_assignment(&var, *op, value, &found, value.span());
                 }
                 Ty::Unknown
@@ -3461,7 +3539,11 @@ impl Checker<'_> {
             Expr::Postfix { target, op, span } => {
                 self.check_write_target(target);
                 self.value(target);
-                if let Some(var) = self.written_ty(target) {
+                let wanted = match self.written_ty(target) {
+                    Some(Ty::Optional(held)) => Some(*held),
+                    wanted => wanted,
+                };
+                if let Some(var) = wanted {
                     if !matches!(var, Ty::Int | Ty::Float) {
                         self.errors.push(CompileError::TypeMismatch {
                             span: *span,
@@ -3737,7 +3819,15 @@ impl Checker<'_> {
                 continue;
             };
             let expected = plain_ty(ty);
-            self.fit_quietly(&expected, value);
+            let lacking = self
+                .optional_fields
+                .contains(&(record.clone(), name.clone()));
+            match self.optional_path(value).map(|_| self.infer_expr(value)) {
+                Some(Ty::Optional(held)) if lacking => {
+                    self.must_fit(&expected, &held, value.span());
+                }
+                _ => self.fit_quietly(&expected, value),
+            }
         }
         if spread.is_some() {
             return;
@@ -3818,6 +3908,16 @@ impl Checker<'_> {
         match (init, expected) {
             (Expr::Record { .. }, Ty::Named(record)) if self.records.contains_key(record) => {
                 self.check_record_literal(record, init);
+            }
+            // A literal written into a `T?` is judged as one written into a `T`.
+            (Expr::Record { .. } | Expr::Array(..) | Expr::MapLit(..), Ty::Optional(inner)) => {
+                if typed_units(span) {
+                    self.fit_quietly(inner, init);
+                } else {
+                    // Before 2027 only a field the record does not have is
+                    // told: it never held anything.
+                    self.check_returned(expected, init, true);
+                }
             }
             _ => self.must_fit(expected, found, span),
         }

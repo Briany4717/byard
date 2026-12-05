@@ -1009,7 +1009,12 @@ value that cannot be nothing is `NoneNeedsOptional`.
 Any value can be optional, not only a parameter (and a parameter's own `T?` is the same): `var picked: Int? = none`, a `let`, a record's
 field (`email: Str?`), a result. `none` is a value of every `T?` and of nothing else. It is
 written to a `var` as to any: `picked = none`, `picked = 3`, and writing is not reading, so
-`NoneNotHandled` is only for reads.
+`NoneNotHandled` is only for reads. Nor is handing an optional on to something written `T?`:
+`var other: Int? = picked`, `other = picked`, or a field a record may lack.
+
+From edition 2027 what is written into a `T?` has to be a `T` or nothing:
+`var picked: Int? = "x"` is `TypeMismatch`. Before, it was not looked at, except for a field
+that a record written there does not have.
 
 Three forms make it pleasant:
 

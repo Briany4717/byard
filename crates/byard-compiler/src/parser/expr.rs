@@ -1174,7 +1174,21 @@ impl Parser<'_> {
             }
             Some(Token::As) => {
                 self.advance();
-                let ty = self.parse_type();
+                let mut ty = self.parse_type();
+                // `v as T?` attaches `?` to the type when it immediately follows
+                // it, leaving `v as Bool ? a : b` (with space before `?`) as a
+                // ternary.
+                if matches!(self.cur(), Some(Token::Question))
+                    && self.cur_span().start == ty.span().end
+                {
+                    let q_span = self.cur_span();
+                    self.advance();
+                    let span = Span::new(ty.span().start, q_span.end);
+                    ty = super::ast::Type::Optional {
+                        inner: Box::new(ty),
+                        span,
+                    };
+                }
                 Expr::Cast {
                     value: Box::new(lhs),
                     ty,

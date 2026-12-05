@@ -93,10 +93,9 @@ Eleven older cases that declare a name and never use it (the `…-does-not-panic
 two that test scope) now name the warning they get, `//# warning: UnusedVariable`, and
 nothing else of them changed.
 
-- A name that is only written, `n++` and nothing else, counts as used. "Never read" is the
-  stricter test the lint is called for, and the suite's `timer-of-zero` and `timers-are-accepted`
-  both keep such a `var` and expect no warning, so it wants those cases to say what they mean
-  first.
+- ~~A name that is only written, `n++` and nothing else, counts as used.~~ Done: a `var` that
+  is only written or read only to compute its own next value (`n++`, `n = n + 1`,
+  `u.x = u.x + 1`, `xs[0] = 1`) is reported as `UnusedVariable` (`12_state.byd`).
 - A circle of `let`s is an error only when something reads it (`let-cycle-does-not-hang`
   pins that a circle nobody reads draws), and only in the view's own body: in a `when` or a
   `for` a name below is `UnknownName`, once, which is the right error for it.
@@ -160,16 +159,17 @@ is only the order.
 
 ### 13. `none` for any value
 
-*Left:* a few forms, with no case yet. `optional-var`, `if-let-on-an-optional`,
-`optional-chaining` and `list-get-is-optional` hold, and so do the cases added with them. `T?` is written on a `var`, a `let` and in a record; `a?.b` is a field read that is
-nothing when `a` is; `if let v = a { … } else { … }` in an action binds `v` to the value, in
-that block only; `xs.get(i)` is a `T?`. All of it is in every edition: none of it was written
-before. Passing an optional on to a `let` (`let v = n`) is not a read, and writing one is not
-either. A `fn` result and the parameter of a lambda or a callback are written `T?` too, and an
-optional is handed on to a parameter that is one. From 2027 a record's `T?` field and a `T?`
-that a call or a lookup gives are answered for like a name.
+*Done.* `optional-var`, `if-let-on-an-optional`, `optional-chaining` and `list-get-is-optional`
+hold, and so do the cases added with them. `T?` is written on a `var`, a `let` and in a record;
+`a?.b` is a field read that is nothing when `a` is; `if let v = a { … } else { … }` in an action
+and `when let v = a { … } else { … }` in a view bind `v` to the value, in that block only;
+`xs.get(i)` is a `T?`. All of it is in every edition: none of it was written before. Passing an
+optional on to a `let` (`let v = n`) is not a read, and writing one is not either. A `fn` result
+and the parameter of a lambda or a callback are written `T?` too, and an optional is handed on to
+a parameter that is one. From 2027 a record's `T?` field and a `T?` that a call or a lookup gives
+are answered for like a name.
 
-- `when let v = a { … }` in a view. `when a != none { … }` does it for a name today.
+- ~~`when let v = a { … }` in a view.~~ Done (`10_bind_context_optional.byd`).
 - `optional-var` was written with `picked ?? "none"` on an `Int?`, which the neighbouring
   `otherwise-default-of-the-wrong-type` refuses for the same shape; its default is `0` now,
   and `??` stays strict.
@@ -183,9 +183,12 @@ What stays open:
   unused `let` is (`UnusedVariable`).~~ Done after 1.0's plan, and with it the `let`s that
   were never told: those of a function's or an action's block, and of a body inside an
   element (`06_enums_constants.byd`).
-- A case with values is a record at run time, `{ case: "failed", message: … }`, and a reply from
+- ~~A case with values is a record at run time, `{ case: "failed", message: … }`, and a reply from
   a controller or JSON with that shape is taken as that case without being checked against the
-  fields it declares. Step 19, with the other data from outside, is where it is.
+  fields it declares. Step 19, with the other data from outside, is where it is.~~ Done
+  (`typed_reply.rs`, `06_enums_constants.byd`): `as` checks declared fields and their types on
+  data-carrying enum cases, rejects bare strings for cases that carry fields, and converts nested
+  `Map`/`Set` fields and tagged plain cases.
 
 ### 16. Functions that scale
 
@@ -212,7 +215,8 @@ so do the twenty-two cases added with them. What stays open:
   `zip`, `chunk` and `enumerate`.~~ Done after 1.0's plan, with `m.keys()` and `m.values()`.
 - ~~A lookup in a `Map` or a `Set` searches what was added, as `find` does.~~ Done after 1.0's
   plan: the keys are hashed, the order is kept, and a copy is shared.
-- A `Set` operation such as `union` does not exist. (`m.keys()` and `m.values()` do.)
+- ~~A `Set` operation such as `union` does not exist. (`m.keys()` and `m.values()` do.)~~
+  Done (`04_lists.byd`): `union`, `intersection` and `difference`, preserving insertion order.
 - `var-map-type-does-not-exist` said `Map` was not a type; it is one now, so it asks the same of
   `Dict`.
 
@@ -239,9 +243,10 @@ is as it was (`colour-is-still-a-number-before-2027`). What stays open:
 *Done.* `typed-json` holds, with the eight cases added with it and a Rust test file for the half the
 suite cannot run (`typed_reply.rs`: a call that waits for its reply). What stays open:
 
-- `as` checks a record, a list or a scalar, and a record's optional fields; it does not check an
+- ~~`as` checks a record, a list or a scalar, and a record's optional fields; it does not check an
   enum case or a `Map` against what arrives, and a number written as text is not told apart
-  from a number.
+  from a number.~~ Done for `Map`, `Set`, `T?`, and enum cases (including cases carrying values)
+  in `typed_reply.rs`. A number written as text is refused by `Int`/`Float` (no silent coercion).
 - `untyped-reply` is a lint of the field read: `res.json` and `res.status` are both reads of the
   reply and both told. A reply passed whole to a function is not a read.
 - The three examples that read replies, `aura_weather`, `weather` and `inventory`, now give
@@ -318,11 +323,12 @@ format has a width, a fill, an alignment and a percentage. What stays open:
 As of the last step:
 
 - `cargo test -p byard-cli --test it conformance` prints `0 gaps open`. **Done.**
-- No `Not yet` is left in the language reference. **Not done:** there are seven, each a thing
-  a step left out on purpose, listed in "What stays open" under that step: `///` doc comments
-  (twice), that `T?` and enums are let through in a few places, a hash for `Map` and `Set`, a
-  store kept between runs, a `var` only ever written counting as used, and attribute errors
-  reported only after the others.
+- No `Not yet` is left in the language reference. **Nearly done:** only two narrow notes
+  remain in the reference (an unreferenced name in a sibling view of a package, and attribute
+  checks waiting on syntax errors in a malformed view). All the earlier gaps (`///` doc
+  comments, `T?` and declared record/enum checking, `when let`, hashed `Map`/`Set` and set
+  operations, `as` validation on enum cases with data and `T?`, `store persist`, and `var`s
+  only written or self-updated) are closed.
 - Every example in the repository and every sample in the guide checks under the newest
   edition with no warning. **Mostly:** every project moves to `2027` and checks clean
   (`migration.rs`), and every guide sample checks; the one warning left is `inventory`'s

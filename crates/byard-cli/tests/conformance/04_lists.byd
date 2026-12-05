@@ -674,3 +674,50 @@ View Main() {
     on mount => { xs = [7] }
     Text("{xs[0]}")
 }
+
+//# case: set-union-intersection-and-difference
+//# fragment
+//# text: 3 | 1 | 2 | 4 | -- | 3 | 2 | -- | 1 | -- | 3
+let a = Set([3, 1, 2])
+let b = Set([2, 4, 3])
+Column {
+    for x in a.union(b) { Text("{x}") }
+    Text("--")
+    for x in a.intersection(b) { Text("{x}") }
+    Text("--")
+    for x in a.difference(b) { Text("{x}") }
+    Text("--")
+    Text("{a.len}")
+}
+
+//# case: set-operations-with-an-empty-set
+//# fragment
+//# text: true | true | true
+let a = Set(["x", "y"])
+let empty: Set<Str> = Set()
+Text("{a.union(empty) == a}")
+Text("{a.intersection(empty).len == 0}")
+Text("{a.difference(empty) == a}")
+
+//# case: set-operation-refuses-wrong-element-type
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 2
+let a = Set([1, 2])
+let b = Set(["x"])
+Text("{a.union(b).len} {a.difference([1]).len}")
+
+//# case: set-operation-requires-one-argument
+//# fragment
+//# error: ArityMismatch
+//# diagnostics: 1
+let a = Set([1, 2])
+Text("{a.union().len}")
+
+//# case: list-methods-check-their-argument-types-in-2027
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 5
+let xs = [1, 2, 3]
+Text("{xs.removeAt("a").len} {xs.slice("a", 1).len} {xs.join(3)} {xs.contains("a")} {xs.indexOf("a")}")

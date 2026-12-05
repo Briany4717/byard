@@ -140,7 +140,14 @@ fn methods_of(ty: &Ty) -> Option<&'static [&'static str]> {
 const MAP_METHODS: [&str; 4] = ["set", "remove", "keys", "values"];
 /// The methods of a `Color`.
 const COLOR_METHODS: [&str; 4] = ["alpha", "mix", "lighten", "darken"];
-const SET_METHODS: [&str; 3] = ["add", "remove", "contains"];
+const SET_METHODS: [&str; 6] = [
+    "add",
+    "remove",
+    "contains",
+    "union",
+    "intersection",
+    "difference",
+];
 
 /// The methods a `Str` has at runtime (`len` is a field). Any other call on a
 /// `Str` silently evaluates to nothing, which is exactly what this diagnostic
@@ -390,6 +397,15 @@ fn check_all(views: &[ViewDecl]) -> Inference {
                         .filter(|f| f.optional)
                         .map(|f| (r.name.clone(), f.name.clone()))
                 })
+                .chain(v.enums.iter().flat_map(|e| {
+                    e.fields.iter().flat_map(|(case, fields)| {
+                        let rec = case_record(&e.name, case);
+                        fields
+                            .iter()
+                            .filter(|(_, fty)| matches!(fty, Type::Optional { .. }))
+                            .map(move |(fname, _)| (rec.clone(), fname.clone()))
+                    })
+                }))
                 .collect()
         })
         .unwrap_or_default();
@@ -1985,7 +2001,13 @@ impl Checker<'_> {
         let mut enum_name: Option<Symbol> = None;
         let mut at = member;
         loop {
-            let Member::When { cond, els, .. } = at else {
+            let Member::When {
+                binding: None,
+                cond,
+                els,
+                ..
+            } = at
+            else {
                 return;
             };
             let Expr::Binary {
@@ -3034,7 +3056,56 @@ impl Checker<'_> {
                 self.check_scoped(body, &shadow);
             }
             Member::When {
-                cond, then, els, ..
+                binding: Some((name, _)),
+                cond,
+                then,
+                els,
+                ..
+            } => {
+                let was_optional_name = matches!(
+                    cond,
+                    Expr::Ident(n, _)
+                        if self.optional.contains(n)
+                            && matches!(self.origins.get(n), Some(Origin::Param | Origin::Var))
+                );
+                let opt_path = self.optional_path(cond);
+                let lacking = self.lacking_field(cond);
+                let found = self.value_passed_on(cond, None);
+                let inner = match &found {
+                    Ty::Optional(inner) => (**inner).clone(),
+                    _ if opt_path.is_some() || lacking.is_some() || was_optional_name => {
+                        found.clone()
+                    }
+                    _ => {
+                        if is_concrete(&found) {
+                            let subject = match cond {
+                                Expr::Ident(n, _) => n.as_str().to_string(),
+                                _ => "this value".to_string(),
+                            };
+                            self.errors.push(CompileError::NoneNeedsOptional {
+                                span: cond.span(),
+                                name: subject,
+                            });
+                        }
+                        found.clone()
+                    }
+                };
+                self.no_state_in(then, "when");
+                if let Some(els) = els {
+                    self.no_state_in(els, "when");
+                }
+                let when_true: Vec<String> = opt_path.into_iter().collect();
+                self.narrowed_in(when_true, |s| s.check_scoped(then, &[(name, inner)]));
+                if let Some(els) = els {
+                    self.narrowed_in(Vec::new(), |s| s.check_scoped(els, &[]));
+                }
+            }
+            Member::When {
+                binding: None,
+                cond,
+                then,
+                els,
+                ..
             } => {
                 // The head of a chain is told first, and the links inside it are
                 // then part of what was told.
@@ -5003,6 +5074,19 @@ impl Checker<'_> {
                 lambda_body_ty = Some(bt);
             }
         }
+        if matches!(
+            (recv, name.as_str()),
+            (Ty::Set(_), "union" | "intersection" | "difference")
+        ) && args.len() != 1
+        {
+            self.errors.push(CompileError::ArityMismatch {
+                span,
+                name: name.as_str().to_string(),
+                expected: 1,
+                found: args.len(),
+            });
+        }
+        let mut first_arg_ty: Option<Ty> = None;
         for (i, arg) in args.iter().enumerate() {
             if Some(i) == lambda_at && lambda_body_ty.is_some() {
                 continue;
@@ -5011,12 +5095,15 @@ impl Checker<'_> {
                 self.word(&arg.value);
             } else {
                 let found = self.check_expr(&arg.value);
+                if i == 0 {
+                    first_arg_ty = Some(found.clone());
+                }
                 // `push` adds an item, which has to be one the list holds.
                 if let (Ty::List(item), "push", 0) = (recv, name.as_str(), i) {
                     self.must_fit_expr(item, &arg.value, &found, arg.value.span());
                 }
                 // A map is given keys and values of its types, a set items of
-                // its own.
+                // its own (or another set of its type for set operations).
                 match (recv, name.as_str(), i) {
                     (Ty::Map(key, _), "set" | "remove", 0) => {
                         self.must_fit(key, &found, arg.value.span());
@@ -5027,31 +5114,72 @@ impl Checker<'_> {
                     (Ty::Set(item), "add" | "remove" | "contains", 0) => {
                         self.must_fit_expr(item, &arg.value, &found, arg.value.span());
                     }
+                    (Ty::Set(_), "union" | "intersection" | "difference", 0) => {
+                        self.must_fit_expr(recv, &arg.value, &found, arg.value.span());
+                    }
+                    (Ty::List(item), "contains" | "indexOf", 0)
+                        if typed_units(arg.value.span()) =>
+                    {
+                        self.must_fit_expr(item, &arg.value, &found, arg.value.span());
+                    }
+                    (Ty::List(_), "join", 0)
+                    | (Ty::Str, "contains" | "startsWith" | "endsWith" | "split" | "indexOf", 0)
+                    | (Ty::Str, "replace", 0 | 1)
+                        if typed_units(arg.value.span()) =>
+                    {
+                        self.must_fit_expr(&Ty::Str, &arg.value, &found, arg.value.span());
+                    }
+                    (Ty::Int | Ty::Float, "min" | "max" | "atan2", 0)
+                    | (Ty::Color | Ty::Int, "alpha" | "lighten" | "darken", 0)
+                    | (Ty::Color | Ty::Int, "mix", 1)
+                        if typed_units(arg.value.span()) =>
+                    {
+                        self.must_fit_expr(&Ty::Float, &arg.value, &found, arg.value.span());
+                    }
+                    (Ty::Color | Ty::Int, "mix", 0) if typed_units(arg.value.span()) => {
+                        self.must_fit_expr(&Ty::Color, &arg.value, &found, arg.value.span());
+                    }
                     _ => {}
                 }
                 // `insertAt` and `updateAt` put an item the list holds.
                 if let (Ty::List(item), "insertAt" | "updateAt", 1) = (recv, name.as_str(), i) {
                     self.must_fit_expr(item, &arg.value, &found, arg.value.span());
                 }
-                // An item is found, and a list cut, by a whole number.
-                if let (
-                    Ty::List(_),
-                    "get" | "insertAt" | "updateAt" | "take" | "skip" | "chunk",
-                    0,
-                ) = (recv, name.as_str(), i)
-                {
-                    if is_concrete(&found) && found != Ty::Int {
-                        self.errors.push(CompileError::TypeMismatch {
-                            span: arg.value.span(),
-                            op: "[]".to_string(),
-                            lhs_ty: ty_name(recv),
-                            rhs_ty: ty_name(&found),
-                        });
-                    }
+                // An item is found, and a list or text cut, by a whole number.
+                let needs_int = matches!(
+                    (recv, name.as_str(), i),
+                    (
+                        Ty::List(_),
+                        "get" | "insertAt" | "updateAt" | "take" | "skip" | "chunk",
+                        0
+                    )
+                ) || (typed_units(arg.value.span())
+                    && matches!(
+                        (recv, name.as_str(), i),
+                        (Ty::List(_), "removeAt", 0) | (Ty::List(_) | Ty::Str, "slice", 0 | 1)
+                    ));
+                if needs_int && is_concrete(&found) && found != Ty::Int {
+                    self.errors.push(CompileError::TypeMismatch {
+                        span: arg.value.span(),
+                        op: "[]".to_string(),
+                        lhs_ty: ty_name(recv),
+                        rhs_ty: ty_name(&found),
+                    });
                 }
             }
         }
         match (recv, name.as_str()) {
+            (Ty::Set(item), "union" | "intersection" | "difference") => {
+                if **item == Ty::Unknown {
+                    if let Some(Ty::Set(other)) = first_arg_ty {
+                        Ty::Set(other)
+                    } else {
+                        recv.clone()
+                    }
+                } else {
+                    recv.clone()
+                }
+            }
             (Ty::Map(..), "set" | "remove")
             | (Ty::Set(_), "add" | "remove")
             | (Ty::Color, "alpha" | "mix" | "lighten" | "darken")
@@ -5089,9 +5217,7 @@ impl Checker<'_> {
             (Ty::Str | Ty::Int, "toFloat")
             | (Ty::Int | Ty::Float, "sin" | "cos" | "sqrt" | "atan2") => Ty::Float,
             (Ty::Int | Ty::Float, "min" | "max") => {
-                let other = args
-                    .first()
-                    .map_or(Ty::Unknown, |a| self.infer_expr(&a.value));
+                let other = first_arg_ty.unwrap_or(Ty::Unknown);
                 if matches!(other, Ty::Int | Ty::Float) {
                     join_numeric(recv, &other)
                 } else {

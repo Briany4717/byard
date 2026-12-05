@@ -755,3 +755,176 @@ var xs: List<Int> = []
 on mount => { xs = [1, "a"] }
 Text("{xs.len}")
 
+//# case: when-let-renders-the-taken-branch-and-reacts-to-changes
+//# edition: 2027
+//# text: Ada | none
+type User = { name: Str }
+View Card(initial: User? = none) {
+    var user: User? = initial
+    on mount => {
+        if initial == none { user = none }
+    }
+    when let u = user {
+        Text(u.name)
+    } else {
+        Text("none")
+    }
+}
+View Main() {
+    var picked: User? = none
+    on mount => { picked = { name: "Ada" } }
+    Column {
+        when let u = picked {
+            Text(u.name)
+        } else {
+            Text("none")
+        }
+        Card()
+    }
+}
+
+//# case: when-let-switches-from-value-to-none-without-fault
+//# edition: 2027
+//# text: none
+type User = { name: Str }
+View Main() {
+    var user: User? = { name: "Ada" }
+    on mount => { user = none }
+    when let u = user {
+        Text(u.name)
+    } else {
+        Text("none")
+    }
+}
+
+//# case: when-let-on-a-call-lookup-and-optional-chain
+//# edition: 2027
+//# text: 10 | empty | Paris | Ada
+type Addr = { city: Str }
+type User = { name: Str, home: Addr? }
+View Main() {
+    let xs = [10]
+    let m: Map<Str, Str> = ["a": "Ada"]
+    let u: User = { name: "Ada", home: { city: "Paris" } }
+    Column {
+        when let first = xs.get(0) { Text("{first}") }
+        when let missing = xs.get(3) { Text("{missing}") } else { Text("empty") }
+        when let city = u.home?.city { Text(city) }
+        when let found = m["a"] { Text(found) }
+    }
+}
+
+//# case: when-let-else-when-let-chain
+//# edition: 2027
+//# text: 2 | none
+View Pick(a: Int? = none, b: Int? = none) {
+    when let x = a {
+        Text("{x}")
+    } else when let y = b {
+        Text("{y}")
+    } else {
+        Text("none")
+    }
+}
+View Main() {
+    Column {
+        Pick(b: 2)
+        Pick()
+    }
+}
+
+//# case: when-let-may-shadow-the-same-name
+//# edition: 2027
+//# text: Ada
+type User = { name: Str }
+View Main() {
+    var user: User? = { name: "Ada" }
+    when let user = user {
+        Text(user.name)
+    }
+}
+
+//# case: when-let-on-a-store-context-and-fn-optional
+//# edition: 2027
+//# text: 7 | hi | found | miss
+store App { picked: Int? = 7 }
+context Note { label: Str? = none }
+fn lookup(n: Int) -> Str? => n > 0 ? "found" : none
+View ShowNote() {
+    inject Note as note
+    when let text = note.label { Text(text) } else { Text("empty") }
+}
+View Main() {
+    inject App as app
+    provide Note(label: "hi")
+    Column {
+        when let p = app.picked { Text("{p}") } else { Text("none") }
+        ShowNote()
+        when let hit = lookup(1) { Text(hit) } else { Text("miss") }
+        when let hit = lookup(0) { Text(hit) } else { Text("miss") }
+    }
+}
+
+//# case: when-let-on-an-optional-record-field
+//# edition: 2027
+//# text: a | none
+type U = { email: Str? }
+View Main() {
+    let us: List<U> = [{ email: "a" }, {}]
+    Column {
+        for u in us {
+            when let email = u.email { Text(email) } else { Text("none") }
+        }
+    }
+}
+
+//# case: when-let-name-is-not-in-scope-in-else-or-after
+//# edition: 2027
+//# fragment
+//# error: UnknownName
+//# diagnostics: 2
+var picked: Int? = 1
+Column {
+    when let v = picked {
+        Text("{v}")
+    } else {
+        Text("{v}")
+    }
+    Text("{v}")
+}
+
+//# case: when-let-checks-record-fields-on-the-bound-name
+//# edition: 2027
+//# error: UnknownField
+//# diagnostics: 1
+type User = { name: Str }
+View Main() {
+    var user: User? = { name: "Ada" }
+    when let u = user {
+        Text("{u.age}")
+    }
+}
+
+//# case: when-let-on-a-non-optional-is-refused
+//# edition: 2027
+//# fragment
+//# error: NoneNeedsOptional
+//# diagnostics: 2
+let n = 1
+Column {
+    when let a = n { Text("{a}") }
+    when let b = 1 + 2 { Text("{b}") }
+}
+
+//# case: when-let-warns-when-its-binding-is-never-read
+//# edition: 2027
+//# fragment
+//# warning: UnusedVariable
+//# diagnostics: 1
+var picked: Int? = 1
+Column {
+    when let unused = picked { Text("yes") }
+    when let _ignored = picked { Text("ok") }
+}
+
+

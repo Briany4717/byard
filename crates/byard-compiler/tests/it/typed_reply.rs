@@ -335,3 +335,84 @@ View Main() {{
     let set = view("[1, 2, 2, 3]", "Set<Int>", "{x.len} {x.contains(2)}");
     assert_eq!(shown_by(&set, "set"), "3 true");
 }
+
+#[test]
+fn a_reply_cast_to_an_enum_with_values_checks_its_fields_and_converts() {
+    let view = |json: &str, cast: &str, body: &str| {
+        format!(
+            r#"
+enum Load {{
+    idle,
+    failed(message: Str, code: Int?),
+    loaded(tags: Set<Str>),
+}}
+View Main() {{
+    inject Json as json
+    var what = "waiting"
+    on mount => {{
+        json.parse("{json}")
+            ok v => {{
+                let x = v as {cast}
+                {body}
+            }}
+            err e => {{ what = "{{e.kind}} {{e.path}}" }}
+    }}
+    Text("{{what}}")
+}}
+"#
+        )
+    };
+    let ok_data = view(
+        r#"\{\"case\": \"failed\", \"message\": \"timeout\"\}"#,
+        "Load",
+        r#"what = match x { .idle => "idle", .failed(m, _) => m, .loaded(_) => "loaded" }"#,
+    );
+    assert_eq!(shown_by(&ok_data, "enum-ok-data"), "timeout");
+
+    let ok_plain = view(
+        r#"\"idle\""#,
+        "Load",
+        r#"what = match x { .idle => "idle", else => "other" }"#,
+    );
+    assert_eq!(shown_by(&ok_plain, "enum-ok-plain"), "idle");
+
+    let ok_tagged_plain = view(
+        r#"\{\"case\": \"idle\"\}"#,
+        "Load",
+        r#"what = match x { .idle => "idle", else => "other" }"#,
+    );
+    assert_eq!(shown_by(&ok_tagged_plain, "enum-ok-tagged-plain"), "idle");
+
+    let ok_converted = view(
+        r#"\{\"case\": \"loaded\", \"tags\": [\"a\", \"a\", \"b\"]\}"#,
+        "Load",
+        r#"what = match x { .loaded(tags) => "{tags.len} {tags.contains("b")}", else => "other" }"#,
+    );
+    assert_eq!(shown_by(&ok_converted, "enum-ok-set"), "2 true");
+
+    let bare_for_data = view(r#"\"failed\""#, "Load", r#"what = "ok""#);
+    assert_eq!(shown_by(&bare_for_data, "enum-bare-data"), "shape ");
+
+    let missing_field = view(r#"\{\"case\": \"failed\"\}"#, "Load", r#"what = "ok""#);
+    assert_eq!(shown_by(&missing_field, "enum-missing"), "shape message");
+
+    let wrong_field_ty = view(
+        r#"\{\"case\": \"failed\", \"message\": 42\}"#,
+        "Load",
+        r#"what = "ok""#,
+    );
+    assert_eq!(shown_by(&wrong_field_ty, "enum-wrong-ty"), "shape message");
+
+    let wrong_opt_field = view(
+        r#"\{\"case\": \"failed\", \"message\": \"err\", \"code\": \"bad\"\}"#,
+        "Load",
+        r#"what = "ok""#,
+    );
+    assert_eq!(shown_by(&wrong_opt_field, "enum-wrong-opt"), "shape code");
+
+    let opt_null = view("null", "Int?", r#"what = "{x ?? 9}""#);
+    assert_eq!(shown_by(&opt_null, "opt-null"), "9");
+
+    let opt_bad = view(r#"\"nope\""#, "Int?", r#"what = "ok""#);
+    assert_eq!(shown_by(&opt_bad, "opt-bad"), "shape ");
+}

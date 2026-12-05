@@ -332,6 +332,59 @@ impl SetData {
         let index = index_of(items.iter());
         Self(Arc::new((items, index)))
     }
+
+    /// Every item in `self` or in `other`, keeping `self`'s order then any
+    /// remaining items of `other` in `other`'s order.
+    #[must_use]
+    pub fn union(&self, other: &Self) -> Self {
+        if other.is_empty() {
+            return self.clone();
+        }
+        if self.is_empty() {
+            return other.clone();
+        }
+        let (mut items, mut index) = (*self.0).clone();
+        for item in other.items() {
+            let slot = index.entry(bucket(item)).or_default();
+            if !slot.iter().any(|&i| structural_eq(&items[i], item)) {
+                slot.push(items.len());
+                items.push(item.clone());
+            }
+        }
+        Self(Arc::new((items, index)))
+    }
+
+    /// The items of `self` that are also in `other`, in `self`'s order.
+    #[must_use]
+    pub fn intersection(&self, other: &Self) -> Self {
+        if self.is_empty() || other.is_empty() {
+            return Self::default();
+        }
+        let items: Vec<Value> = self
+            .items()
+            .iter()
+            .filter(|item| other.contains(item))
+            .cloned()
+            .collect();
+        let index = index_of(items.iter());
+        Self(Arc::new((items, index)))
+    }
+
+    /// The items of `self` that are not in `other`, in `self`'s order.
+    #[must_use]
+    pub fn difference(&self, other: &Self) -> Self {
+        if self.is_empty() || other.is_empty() {
+            return self.clone();
+        }
+        let items: Vec<Value> = self
+            .items()
+            .iter()
+            .filter(|item| !other.contains(item))
+            .cloned()
+            .collect();
+        let index = index_of(items.iter());
+        Self(Arc::new((items, index)))
+    }
 }
 
 impl std::fmt::Debug for SetData {
@@ -401,6 +454,22 @@ mod tests {
         assert_eq!(set.add(Value::Int(2)).len(), 2);
         assert_eq!(set.add(Value::Int(3)).len(), 3);
         assert!(!set.remove(&Value::Int(1)).contains(&Value::Float(1.0)));
+    }
+
+    #[test]
+    fn set_union_intersection_and_difference_keep_order() {
+        let a = SetData::from_items(vec![Value::Int(3), Value::Int(1), Value::Int(2)]);
+        let b = SetData::from_items(vec![Value::Int(2), Value::Int(4), Value::Int(3)]);
+        assert_eq!(
+            a.union(&b).items(),
+            &[Value::Int(3), Value::Int(1), Value::Int(2), Value::Int(4)]
+        );
+        assert_eq!(a.intersection(&b).items(), &[Value::Int(3), Value::Int(2)]);
+        assert_eq!(a.difference(&b).items(), &[Value::Int(1)]);
+        assert_eq!(b.difference(&a).items(), &[Value::Int(4)]);
+        assert_eq!(a.union(&SetData::default()).items(), a.items());
+        assert!(a.intersection(&SetData::default()).is_empty());
+        assert_eq!(a.difference(&SetData::default()).items(), a.items());
     }
 
     #[test]

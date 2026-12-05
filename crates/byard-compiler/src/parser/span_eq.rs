@@ -367,18 +367,25 @@ impl SpanEq for Member {
             }
             (
                 Self::When {
+                    binding,
                     cond,
                     then,
                     els,
                     span: _,
                 },
                 Self::When {
+                    binding: b2,
                     cond: c2,
                     then: t2,
                     els: e2,
                     span: _,
                 },
-            ) => cond.span_eq(c2) && then.span_eq(t2) && els.span_eq(e2),
+            ) => {
+                binding.as_ref().map(|(n, _)| n) == b2.as_ref().map(|(n, _)| n)
+                    && cond.span_eq(c2)
+                    && then.span_eq(t2)
+                    && els.span_eq(e2)
+            }
             (
                 Self::Route {
                     kind,

@@ -151,8 +151,14 @@ fn inside(member: &Member, out: &mut Vec<CompileError>) {
                 scope(&arm.body, HashMap::new(), true, out);
             }
         }
-        Member::When { then, els, .. } => {
-            scope(then, HashMap::new(), true, out);
+        Member::When {
+            binding, then, els, ..
+        } => {
+            let mut seen = HashMap::new();
+            if let Some((name, _)) = binding {
+                seen.insert(name.clone(), "a `when let`");
+            }
+            scope(then, seen, true, out);
             if let Some(els) = els {
                 scope(els, HashMap::new(), true, out);
             }
@@ -546,15 +552,43 @@ fn lint_view(view: &ViewDecl, drawn: &HashSet<Symbol>, out: &mut Vec<CompileErro
     }
 
     // A name is used where it is read. The name an assignment or a `++`
-    // writes to is not a read: a `var` that is only ever written, `n++` and
-    // nothing else, holds a value nothing shows or passes on.
+    // writes to is not a read, and neither is reading that same name only to
+    // compute its own next value (`n = n + 1`, `xs = xs.push(1)`, `u.x = u.x + 1`):
+    // a `var` that is only ever updated holds a value nothing shows or passes on.
     let mut written: HashSet<(u32, u32)> = HashSet::new();
-    let mut targets = |e: &mut Expr| {
-        if let Expr::Assign { target, .. } | Expr::Postfix { target, .. } = e {
-            if let Expr::Ident(_, span) = &**target {
-                written.insert((span.start, span.end));
+    let mut targets = |e: &mut Expr| match e {
+        Expr::Assign { target, value, .. } => {
+            if let Some((root, root_span)) = assign_root(target) {
+                let root = root.clone();
+                written.insert((root_span.start, root_span.end));
+                let mut mark_self = |inner: &mut Expr| {
+                    if let Expr::Ident(name, span) = inner {
+                        if *name == root {
+                            written.insert((span.start, span.end));
+                        }
+                    }
+                };
+                let mut t = (**target).clone();
+                walk::expr(&mut t, &mut mark_self);
+                let mut v = (**value).clone();
+                walk::expr(&mut v, &mut mark_self);
             }
         }
+        Expr::Postfix { target, .. } => {
+            if let Some((root, root_span)) = assign_root(target) {
+                let root = root.clone();
+                written.insert((root_span.start, root_span.end));
+                let mut t = (**target).clone();
+                walk::expr(&mut t, &mut |inner| {
+                    if let Expr::Ident(name, span) = inner {
+                        if *name == root {
+                            written.insert((span.start, span.end));
+                        }
+                    }
+                });
+            }
+        }
+        _ => {}
     };
     for member in &view.body {
         let mut copy = member.clone();
@@ -600,6 +634,18 @@ fn lint_view(view: &ViewDecl, drawn: &HashSet<Symbol>, out: &mut Vec<CompileErro
                     unread_in_members(arms, out);
                     continue;
                 }
+                Member::When {
+                    binding: Some((name, span)),
+                    then,
+                    ..
+                } => {
+                    if !name.as_str().starts_with('_')
+                        && !names_read_in_members(then).contains(name)
+                    {
+                        out.push(unread("let", name, *span));
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             if !name.as_str().starts_with('_') && !read(name) {
@@ -623,6 +669,18 @@ fn unread(keyword: &str, name: &Symbol, span: Span) -> CompileError {
         span,
         name: name.as_str().to_string(),
         keyword: keyword.to_string(),
+    }
+}
+
+/// The root variable named by an assignment or postfix target: `n` in `n = 1`,
+/// `u` in `u.x = 1`, `xs` in `xs[i] = 1`.
+fn assign_root(mut expr: &Expr) -> Option<(&Symbol, Span)> {
+    loop {
+        match expr {
+            Expr::Ident(name, span) => return Some((name, *span)),
+            Expr::Member { base, .. } | Expr::Index { base, .. } => expr = base,
+            _ => return None,
+        }
     }
 }
 
@@ -660,19 +718,27 @@ fn unread_here(expr: &Expr, out: &mut Vec<CompileError>) {
     }
 }
 
+/// Every name read inside a member list, including slot views drawn as
+/// elements.
+fn names_read_in_members(members: &[Member]) -> HashSet<Symbol> {
+    let mut read: HashSet<Symbol> = HashSet::new();
+    for member in members {
+        let mut copy = member.clone();
+        walk::member_exprs(&mut copy, &mut |e| {
+            if let Expr::Ident(name, _) = e {
+                read.insert(name.clone());
+            }
+        });
+    }
+    views_drawn_in(members, &mut read);
+    read
+}
+
 /// What the patterns of a `match` among a view's members bind and the arm
 /// never reads.
 fn unread_in_members(arms: &[Arm<Vec<Member>>], out: &mut Vec<CompileError>) {
     for arm in arms {
-        let mut read: HashSet<Symbol> = HashSet::new();
-        for member in &arm.body {
-            let mut copy = member.clone();
-            walk::member_exprs(&mut copy, &mut |e| {
-                if let Expr::Ident(name, _) = e {
-                    read.insert(name.clone());
-                }
-            });
-        }
+        let read = names_read_in_members(&arm.body);
         unread_binds(&arm.pattern, &|name| read.contains(name), out);
     }
 }

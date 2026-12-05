@@ -549,7 +549,8 @@ when the key is not there: a `V?`, which `??` defaults. `m.len` is how many ther
 `m.set(k, v)` is the map with `k` set (its place kept if it was there, last if not), and
 `m.remove(k)` is the map without it, and `m.keys()` and `m.values()` are its keys and its
 values as lists, in its order. A `Set<T>` is made by `Set(["a", "b"])`, with each item
-once (`Set()` has none), and has `s.len`, `s.add(x)`, `s.remove(x)` and `s.contains(x)`.
+once (`Set()` has none), and has `s.len`, `s.add(x)`, `s.remove(x)`, `s.contains(x)`,
+`s.union(other)`, `s.intersection(other)` and `s.difference(other)`.
 
 Both keep the order things were added in, so `for sku, qty in stock { … }` and
 `for tag in tags { … }` are the same every time; with one name over a map, it is the value.
@@ -1028,15 +1029,19 @@ From edition 2027 the same holds for a record's field written `T?`, `user.email`
 `T?` that no name holds: what a call gives, `xs.get(i)`, `xs.first()`, a value looked up in a
 map, `a?.b`. It is not shown, tested, gone over, indexed, asked for a field or a method, given
 to an element, or matched by a `match` without an `else`, until something has answered for the
-`none`. A field is ruled out by testing it, `when user.email != none { Text(user.email) }`;
-what a call gives is answered with `??`, or named with a `let` and tested. A choice with a
-`none` written in it, `#[width: wide ? 40 : none]`, may be given to an element. Before 2027
-all of these read as nothing.
+`none`. A field is ruled out by testing it, `when user.email != none { Text(user.email) }`, or
+with `when let`; what a call gives is answered with `??`, bound with `when let`, or named with
+a `let` and tested. A choice with a `none` written in it, `#[width: wide ? 40 : none]`, may be
+given to an element. Before 2027 all of these read as nothing.
 
-Three forms make it pleasant:
+Four forms make it pleasant:
 
 - `a?.b` is `b` of `a`, or nothing when `a` is, so `user.home?.city ?? "unknown"` follows a
   chain that may stop anywhere. Where `a` is optional it is the safe way to read a field of it.
+- `when let v = a { … } else { … }` in a view shows the first block with `v` holding what `a`
+  holds when there is something, and the `else` block (or `else when let …`) when there is not.
+  `v` is only in scope in the first block, and `a` may be any optional expression, including a
+  call, a lookup or an `a?.b` chain.
 - `if let v = a { … } else { … }` in an action runs the first block with `v` holding what `a`
   holds when there is something, and the second when there is not. `v` is not there after the
   block.
@@ -1047,8 +1052,6 @@ A `fn` result and a parameter of a lambda or of a callback are written `T?` the 
 `?` after `Fn(…) -> T` stays the parameter's: `pick: Fn() -> Int?` is a callback that may be
 left out, not one whose result may be nothing. From edition 2027 the type written for a
 parameter of a lambda given to a list method has to take what the list holds.
-
-There is no `when let v = a { … }` in a view yet (write `when a != none { … }`).
 
 ### Layout on a call
 
@@ -1111,10 +1114,12 @@ second would hide the first. A body inside a `when`, a `for` or a `route` is a s
 own, and may reuse a name of the view's. `let`s of a view that read each other in a circle are
 `ConstantCycle`, once one of them is read. A `var` or `let` that nothing in its view reads is
 the warning `UnusedVariable`, as are a `let` of a function's or an action's block that
-nothing after it reads and a name a pattern binds that its arm never reads, a `var` that is only ever written (`n++` and nothing else)
-included, a parameter its view never mentions `UnusedParam`, and a
-`private View` no view draws `UnusedView`, and a field read of what a controller replied, with
-nothing saying its shape, is `UntypedReply` (see [a reply with a type](data-and-io.md#a-reply-with-a-type)). A name that starts with `_` says it is meant to be
+nothing after it reads and a name a pattern or `when let` binds that its body never reads, a
+`var` that is only ever written or read to compute its own next value (`n++`, `n = n + 1`,
+`u.x = u.x + 1`, `xs[0] = 1` and nothing else) included, a parameter its view never mentions
+`UnusedParam`, and a `private View` no view draws `UnusedView`, and a field read of what a
+controller replied, with nothing saying its shape, is `UntypedReply` (see [a reply with a
+type](data-and-io.md#a-reply-with-a-type)). A name that starts with `_` says it is meant to be
 unused, and `[lints]` in `byard.toml` switches a lint off, by its name:
 
 ```text
@@ -1125,8 +1130,7 @@ unused-view      = "allow"
 untyped-reply    = "allow"
 ```
 
-> **Not yet.** A name another view of a package never reads counts as used, and so does a
-> `var` read only to work out its own next value (`n = n + 1`). (`12_state.byd`)
+> **Not yet.** A name another view of a package never reads counts as used. (`12_state.byd`)
 
 ### Functions in a view
 
@@ -1172,12 +1176,14 @@ same states, is `DuplicateStateBlock`. A `var` or a `let` in an element's braces
 ### `when`
 
 ```text
-when := "when" expr "{" member* "}" ("else" ( "{" member* "}" | when ))?
+when := "when" ("let" NAME "=")? expr "{" member* "}" ("else" ( "{" member* "}" | when ))?
 ```
 
-Shows its block while the condition holds, and the `else` block otherwise. Only the arm
-that holds exists: its instances are made when it starts to hold and gone when it stops.
-`byard check` checks every arm, shown or not.
+Shows its block while the condition holds, and the `else` block otherwise. With `when let v = a`,
+shows the block with `v` bound to the unwrapped value while `a` is not `none`, and the `else`
+block otherwise (`a` must be optional, or `NoneNeedsOptional`). Only the arm that holds exists:
+its instances are made when it starts to hold and gone when it stops. `byard check` checks every
+arm, shown or not.
 
 ### `match`
 

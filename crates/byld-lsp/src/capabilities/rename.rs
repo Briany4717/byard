@@ -166,8 +166,17 @@ fn collect_name_spans_in_members(members: &[Member], target_name: &str, out: &mu
                 }
             }
             Member::When {
-                cond, then, els, ..
+                binding,
+                cond,
+                then,
+                els,
+                ..
             } => {
+                if let Some((name, name_span)) = binding {
+                    if name.as_str() == target_name {
+                        out.push(*name_span);
+                    }
+                }
                 collect_name_spans_in_expr(cond, target_name, out);
                 collect_name_spans_in_members(then, target_name, out);
                 if let Some(els_members) = els {

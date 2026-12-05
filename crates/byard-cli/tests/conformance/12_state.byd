@@ -230,6 +230,39 @@ View Main() { Card("a") }
 var taps = 0
 Button("go") => { taps++ }
 
+//# case: var-read-only-to-update-itself-is-unused
+//# fragment
+//# warning: UnusedVariable
+//# diagnostics: 4
+var taps = 0
+var items: List<Int> = [0]
+var user = { x: 0 }
+var scores: List<Int> = [0]
+Button("go") => {
+    taps = taps + 1
+    items = items.push(1)
+    user.x = user.x + 1
+    scores[0] = 1
+}
+
+//# case: var-read-for-another-var-or-index-is-used
+//# fragment
+//# text: go | 1 | 5
+var step = 1
+var idx = 0
+var out = 0
+var xs = [0]
+Button("go") => {
+    out = out + step
+    xs[idx] = 5
+}
+on mount => {
+    out = out + step
+    xs[idx] = 5
+}
+Text("{out}")
+Text("{xs[0]}")
+
 //# case: var-written-and-read-is-used
 //# fragment
 //# text: go | 0

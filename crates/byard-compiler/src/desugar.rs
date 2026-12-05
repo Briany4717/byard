@@ -258,6 +258,35 @@ fn in_members(members: &mut Vec<Member>, enums: &Enums) {
                 arms,
                 span,
             } => chain_member(&scrutinee, arms, span, enums),
+            Member::When {
+                binding: Some((name, name_span)),
+                cond,
+                then,
+                els,
+                span,
+            } => {
+                let mut body = Vec::with_capacity(then.len() + 1);
+                body.push(Member::Let {
+                    name,
+                    ty: None,
+                    init: cond.clone(),
+                    span: name_span,
+                });
+                body.extend(then);
+                let check = Expr::Binary {
+                    op: BinOp::Ne,
+                    lhs: Box::new(cond),
+                    rhs: Box::new(Expr::Ident(Symbol::intern("none"), name_span)),
+                    span: name_span,
+                };
+                Member::When {
+                    binding: None,
+                    cond: check,
+                    then: body,
+                    els,
+                    span,
+                }
+            }
             other => other,
         });
     }
@@ -515,6 +544,7 @@ fn chain_member(
         out = Some(match test(scrutinee, &arm.pattern, enums) {
             None => body,
             Some(cond) => vec![Member::When {
+                binding: None,
                 cond,
                 then: body,
                 els: out,
@@ -526,12 +556,14 @@ fn chain_member(
     match out {
         Some(mut members) if members.len() == 1 => members.remove(0),
         Some(members) => Member::When {
+            binding: None,
             cond: Expr::Ident(Symbol::intern("true"), span),
             then: members,
             els: None,
             span,
         },
         None => Member::When {
+            binding: None,
             cond: Expr::Ident(Symbol::intern("false"), span),
             then: Vec::new(),
             els: None,

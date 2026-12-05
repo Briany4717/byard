@@ -133,8 +133,19 @@ pub fn collect_locals_in_members(
                 collect_locals_in_members(body, offset, locals);
             }
             Member::When {
-                then, els, span, ..
+                binding,
+                then,
+                els,
+                span,
+                ..
             } if span_contains(*span, offset) => {
+                if let Some((name, _)) = binding {
+                    locals.push((
+                        name.to_string(),
+                        lsp_types::CompletionItemKind::VARIABLE,
+                        "Bound Value".to_string(),
+                    ));
+                }
                 collect_locals_in_members(then, offset, locals);
                 if let Some(els_members) = els {
                     collect_locals_in_members(els_members, offset, locals);
@@ -316,6 +327,7 @@ pub fn find_in_members(
                 then,
                 els,
                 span,
+                ..
             } if span_contains(*span, offset) => {
                 if let Some(target) = find_in_expr(cond, offset) {
                     return Some(target);
@@ -523,8 +535,17 @@ pub fn find_local_declaration_span(
                 }
             }
             Member::When {
-                then, els, span, ..
+                binding,
+                then,
+                els,
+                span,
+                ..
             } if span_contains(*span, offset) => {
+                if let Some((name, name_span)) = binding {
+                    if name.as_str() == var_name {
+                        return Some(*name_span);
+                    }
+                }
                 if let Some(s) = find_local_declaration_span(then, var_name, offset) {
                     return Some(s);
                 }
@@ -625,6 +646,7 @@ pub fn find_class_ref_in_members(members: &[Member], offset: usize) -> Option<St
                 then,
                 els,
                 span,
+                ..
             } if span_contains(*span, offset) => {
                 if let Some(name) = find_class_ref_in_expr(cond, offset) {
                     return Some(name);

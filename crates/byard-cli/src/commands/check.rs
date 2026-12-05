@@ -230,6 +230,25 @@ mod tests {
         ResolvedProgram { errors, ..program }
     }
 
+    #[test]
+    fn only_the_views_asked_for_have_their_lints_told() {
+        // `resolve_one` leaves what the checker told as the errors, so the
+        // views are asked for again over a program with none.
+        let program = resolve_one("View A(a: Int) { Text(\"x\") }\nView B(b: Int) { Text(\"y\") }");
+        let program = ResolvedProgram {
+            errors: Vec::new(),
+            ..program
+        };
+        let found = byard_project::check::check_views_where(
+            &program,
+            byard_compiler::interp::theme::Theme::byard_base(),
+            |v| v.name.as_str() == "B",
+        );
+        let said: Vec<String> = found.iter().map(|e| format!("{e:?}")).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("name: \"b\""), "{said:?}");
+    }
+
     fn program_with_a_bad_attribute() -> ResolvedProgram {
         resolve_one(
             "View Main() {

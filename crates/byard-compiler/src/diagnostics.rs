@@ -3414,6 +3414,10 @@ impl CompileError {
                      use `{name}[i] ?? fallback`, or check `{name}.len` first"
                 )
             }
+            Self::UnusedVariable { name, keyword, .. } if keyword == "pattern" => format!(
+                "`{name}`, which this pattern binds, is never read: use it, or write `_{name}` to \
+                 say it is meant to be unused"
+            ),
             Self::UnusedVariable { name, keyword, .. } => format!(
                 "`{keyword} {name}` is never read: use it, delete it, or start its name with `_` \
                  to say it is meant to be unused"

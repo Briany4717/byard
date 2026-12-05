@@ -2168,7 +2168,7 @@ warning[UnusedParam]: parameter `label` of view `Card` is never read: use it, de
 
 *A warning* (lint `unused-variable`, set in `[lints]` of `byard.toml`).
 
-A `var` or `let` that nothing reads.
+A `var` or `let` that nothing reads, in a view, in a body inside it, or in the block of a function or an action; or a name that a pattern of a `match` binds and its arm never reads. A case with values can be matched without binding them (`.failed => …`).
 
 ```byld,fails
 View Main() {
@@ -2179,6 +2179,16 @@ View Main() {
 
 ```diagnostic
 warning[UnusedVariable]: `let spare` is never read: use it, delete it, or start its name with `_` to say it is meant to be unused
+```
+
+```byld,fails
+enum Load { idle, failed(message: Str) }
+fn label(load: Load) -> Str => match load { .idle => "", .failed(message) => "failed" }
+View Main() { Text(label(Load.idle)) }
+```
+
+```diagnostic
+warning[UnusedVariable]: `message`, which this pattern binds, is never read: use it, or write `_message` to say it is meant to be unused
 ```
 
 ## UnusedView

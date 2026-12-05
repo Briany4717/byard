@@ -399,3 +399,55 @@ View Main() {
 //# error: EnumShorthand
 //# diagnostics: 1
 View Main() { Text("{.nothing}") }
+
+//# case: a-name-a-pattern-binds-and-nothing-reads-is-told
+//# warning: UnusedVariable
+//# diagnostics: 2
+enum Load { idle, failed(message: Str) }
+fn label(load: Load) -> Str => match load { .idle => "", .failed(why) => "failed" }
+View Main() {
+    var state = Load.idle
+    Text(label(state))
+    Column {
+        match state {
+            .idle => Text("idle")
+            .failed(message) => Text("failed")
+        }
+    }
+}
+
+//# case: a-name-a-pattern-binds-may-be-left-unread-by-saying-so
+//# text: failed | failed
+//# diagnostics: 0
+enum Load { idle, failed(message: Str, code: Int) }
+fn label(load: Load) -> Str => match load { .idle => "", .failed(_, _code) => "failed" }
+View Main() {
+    var state = Load.failed(message: "x", code: 1)
+    Text(label(state))
+    match state {
+        .idle => Text("")
+        .failed => Text("failed")
+    }
+}
+
+//# case: a-let-nothing-reads-is-told-wherever-it-is
+//# warning: UnusedVariable
+//# diagnostics: 3
+fn double(n: Int) -> Int => {
+    let spare = n
+    n * 2
+}
+View Main() {
+    var count = 0
+    Column {
+        when count == 0 {
+            let nested = 1
+            Text("{double(count)}")
+        }
+        Button("go") #[tap => {
+            let unread = count
+            count = 1
+        }]
+    }
+}
+

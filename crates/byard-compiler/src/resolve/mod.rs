@@ -253,6 +253,10 @@ pub struct ResolvedProgram {
     pub views: Vec<ViewDecl>,
     /// All diagnostics, in deterministic order.
     pub errors: Vec<CompileError>,
+    /// The warnings about names nothing reads and the like, for a checker to
+    /// tell and `[lints]` to filter: they are no part of what makes a program
+    /// wrong, and are looked for only in one with no error.
+    pub lints: Vec<CompileError>,
     /// Maps program-wide spans back to files.
     pub source_map: SourceMap,
     /// Loaded packages in load order; [`ROOT_PACKAGE`] first.
@@ -576,12 +580,19 @@ fn resolve_root(
         checked = crate::infer::check_views(&views);
         r.errors.append(&mut checked.errors);
     }
+    // The lints are of what was written, so they are looked for now too.
+    let lints = if r.errors.iter().all(CompileError::is_warning) {
+        crate::names::lints(&views, &helpers, &consts)
+    } else {
+        Vec::new()
+    };
     // What was written has been checked; what runs is the chain it means.
     crate::desugar::matches(&mut views, &checked);
 
     ResolvedProgram {
         views,
         errors: r.errors,
+        lints,
         source_map: r.map,
         packages: r.order,
     }

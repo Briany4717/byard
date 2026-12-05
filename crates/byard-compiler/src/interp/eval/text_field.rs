@@ -208,7 +208,7 @@ impl Interpreter {
             let mut store = store.borrow_mut();
             let state = store.state(idx);
             state.multiline = true;
-            state.sync(paint.value);
+            state.sync_and_select(paint.value);
             state.seen = seq;
             let (lines, line, along, value_len) = if let Some((ptext, cursor)) = &paint.preedit {
                 let at = state.caret.min(paint.value.len());
@@ -615,7 +615,7 @@ impl Interpreter {
                 }
                 let mut store = store.borrow_mut();
                 let state = store.state(idx);
-                state.sync(value);
+                state.sync_and_select(value);
                 state.seen = seq;
                 caret_rel = state.x_of(value, &font, state.caret, &mut measure);
                 value_w = state.x_of(value, &font, value.len(), &mut measure);

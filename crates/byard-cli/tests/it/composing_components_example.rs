@@ -73,7 +73,7 @@ fn tab_reaches_the_field_after_the_switch_and_the_clickable_item() {
         ],
     );
     assert!(
-        tree.contains("TextInput (unnamed) = \"Ada\" [focusable focused]"),
+        tree.contains("TextInput (unnamed) = \"Ada\" caret 3 [focusable focused]"),
         "{tree}"
     );
 }

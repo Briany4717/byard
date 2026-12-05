@@ -731,6 +731,22 @@ impl Interpreter {
                         }
                     }
                 }
+                CoreKind::AccessSelect => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Selection {
+                        element,
+                        anchor,
+                        focus,
+                    }) = ev.payload
+                    {
+                        // Only the field focus has just moved to.
+                        if self.router.focused() == Some(element) {
+                            let mut store = self.edit.borrow_mut();
+                            store.state(element).requested = Some((anchor, focus));
+                            store.blink_reset = true;
+                        }
+                    }
+                }
                 CoreKind::AccessScrollIntoView => {
                     consumed[i] = true;
                     if let Some(InputPayload::Element(elem)) = ev.payload {
@@ -785,6 +801,7 @@ impl Interpreter {
                     | CoreKind::WindowFocus
                     | CoreKind::AccessFocus
                     | CoreKind::AccessScrollIntoView
+                    | CoreKind::AccessSelect
                     | CoreKind::CloseRequest
                     | CoreKind::SurfaceResized
                     | CoreKind::Screens
@@ -800,6 +817,8 @@ impl Interpreter {
                     InputPayload::Float(f) => Value::Float(f64::from(*f)),
                     InputPayload::Number(n) => Value::Float(*n),
                     InputPayload::Element(e) => Value::Int(i64::from(*e)),
+                    // Only an `AccessSelect` carries one, and it is consumed.
+                    InputPayload::Selection { element, .. } => Value::Int(i64::from(*element)),
                     InputPayload::Key(k) => Value::Str(k.clone()),
                     // Only a `Composition` carries one, and those are consumed.
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),

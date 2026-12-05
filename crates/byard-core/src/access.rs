@@ -289,6 +289,106 @@ pub enum AccessValue {
     },
 }
 
+/// The text of an editable field as a reader walks it: in runs, with the
+/// caret and the selection among them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct AccessText {
+    /// The runs, in order. Joined, they are the field's text. There is at least
+    /// one, which is empty in an empty field.
+    pub runs: Vec<AccessTextRun>,
+    /// The selection, once the field has had a caret.
+    pub selection: Option<AccessSelection>,
+}
+
+/// A piece of one visual line of a field's text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct AccessTextRun {
+    /// The text, with the line break that ends it when there is one.
+    pub text: String,
+    /// The length in bytes of each character a caret steps over, which add up
+    /// to the length of `text`. At most [`MAX_CHARACTERS`](Self::MAX_CHARACTERS).
+    pub characters: Vec<u8>,
+    /// The characters a word starts at, in order.
+    pub words: Vec<u8>,
+    /// Whether the line goes on in the next run.
+    pub continues: bool,
+}
+
+impl AccessTextRun {
+    /// The most characters one run holds, which is as far as the platforms
+    /// count the start of a word.
+    pub const MAX_CHARACTERS: usize = 255;
+}
+
+/// A place in an [`AccessText`]: before a character of a run, or after the last.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct AccessTextPoint {
+    /// Which run.
+    pub run: usize,
+    /// How many characters of that run come before it.
+    pub character: usize,
+}
+
+/// A selection, or a caret when both ends are the same.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct AccessSelection {
+    /// The end that stays as the selection is extended.
+    pub anchor: AccessTextPoint,
+    /// The end the caret is at.
+    pub focus: AccessTextPoint,
+}
+
+impl AccessText {
+    /// How many bytes of the text come before `point`, or `None` for a place
+    /// the text does not have.
+    #[must_use]
+    pub fn offset(&self, point: AccessTextPoint) -> Option<usize> {
+        let run = self.runs.get(point.run)?;
+        let within = run.characters.get(..point.character)?;
+        let before: usize = self.runs[..point.run].iter().map(|r| r.text.len()).sum();
+        Some(before + within.iter().map(|&n| usize::from(n)).sum::<usize>())
+    }
+
+    /// The place `offset` bytes into the text: the start of a run rather than
+    /// the end of the one before, and the end of the text for anything past it.
+    #[must_use]
+    pub fn point(&self, offset: usize) -> AccessTextPoint {
+        let mut at = 0;
+        for (index, run) in self.runs.iter().enumerate() {
+            if offset < at + run.text.len() {
+                let mut seen = at;
+                let character = run
+                    .characters
+                    .iter()
+                    .take_while(|&&n| {
+                        seen += usize::from(n);
+                        seen <= offset
+                    })
+                    .count();
+                return AccessTextPoint {
+                    run: index,
+                    character,
+                };
+            }
+            at += run.text.len();
+        }
+        AccessTextPoint {
+            run: self.runs.len().saturating_sub(1),
+            character: self.runs.last().map_or(0, |r| r.characters.len()),
+        }
+    }
+
+    /// How many characters of the whole text come before `point`.
+    fn characters_before(&self, point: AccessTextPoint) -> usize {
+        self.runs
+            .iter()
+            .take(point.run)
+            .map(|r| r.characters.len())
+            .sum::<usize>()
+            + point.character
+    }
+}
+
 /// How a node's changes are announced (RFC-0066 §4): a live region.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum AccessLive {
@@ -396,6 +496,8 @@ impl AccessActions {
     pub const DECREMENT: Self = Self(1 << 4);
     /// Scroll it into view.
     pub const SCROLL_INTO_VIEW: Self = Self(1 << 5);
+    /// Move a text field's caret and selection.
+    pub const SET_SELECTION: Self = Self(1 << 6);
 
     /// No actions.
     #[must_use]
@@ -438,6 +540,8 @@ pub struct AccessNode {
     pub description: Option<String>,
     /// Its value, for the controls that have one.
     pub value: Option<AccessValue>,
+    /// The text of an editable field, with its caret and selection.
+    pub text: Option<AccessText>,
     /// Where it is, in viewport space, after transforms and scroll.
     pub bounds: Rect,
     /// Its state.
@@ -510,6 +614,7 @@ impl AccessTree {
             n.name.hash(&mut h);
             n.description.hash(&mut h);
             hash_value(n.value.as_ref(), &mut h);
+            n.text.hash(&mut h);
             for v in [n.bounds.x, n.bounds.y, n.bounds.width, n.bounds.height] {
                 v.to_bits().hash(&mut h);
             }
@@ -559,6 +664,17 @@ impl AccessTree {
             if let Some(value) = &n.value {
                 out.push_str(" = ");
                 write_value(&mut out, value);
+            }
+            if let Some((text, selection)) =
+                n.text.as_ref().and_then(|t| t.selection.map(|s| (t, s)))
+            {
+                let anchor = text.characters_before(selection.anchor);
+                let focus = text.characters_before(selection.focus);
+                let _ = if anchor == focus {
+                    write!(out, " caret {focus}")
+                } else {
+                    write!(out, " selection {anchor}..{focus}")
+                };
             }
             if let Some(live) = n.live.name() {
                 let _ = write!(out, " live {live}");
@@ -706,6 +822,9 @@ pub enum AccessAction {
     Decrement,
     /// Scroll its `ScrollView` so it shows.
     ScrollIntoView,
+    /// Put a text field's caret and selection somewhere: focus moves to the
+    /// field, as it must for either to show.
+    SetSelection(AccessSelection),
 }
 
 /// An action and the node it is aimed at.
@@ -787,6 +906,9 @@ impl AccessRequest {
                 (0.0, 0.0),
                 Some(InputPayload::Element(self.target.0)),
             )],
+            AccessAction::SetSelection(selection) if allowed(AccessActions::SET_SELECTION) => {
+                selected(node, *selection, &event)
+            }
             AccessAction::SetText(text) if allowed(AccessActions::SET_VALUE) => {
                 change(InputPayload::Str(text.clone()))
             }
@@ -845,6 +967,41 @@ impl AccessRequest {
     }
 }
 
+/// The events that put a field's caret and selection where `selection` says, or
+/// none for places its text does not have.
+fn selected(
+    node: &AccessNode,
+    selection: AccessSelection,
+    event: &impl Fn(EventKind, (f32, f32), Option<InputPayload>) -> InputEvent,
+) -> Vec<InputEvent> {
+    let ends = node.text.as_ref().and_then(|text| {
+        Some((
+            text.offset(selection.anchor)?,
+            text.offset(selection.focus)?,
+        ))
+    });
+    let Some((anchor, focus)) = ends else {
+        return Vec::new();
+    };
+    let element = node.id.0;
+    vec![
+        event(
+            EventKind::AccessFocus,
+            (0.0, 0.0),
+            Some(InputPayload::Element(element)),
+        ),
+        event(
+            EventKind::AccessSelect,
+            (0.0, 0.0),
+            Some(InputPayload::Selection {
+                element,
+                anchor,
+                focus,
+            }),
+        ),
+    ]
+}
+
 /// `v` kept inside the range of a node's numeric value, or `None` for a node
 /// that has none.
 fn clamped(node: &AccessNode, v: f64) -> Option<f64> {
@@ -882,6 +1039,7 @@ mod tests {
             name: None,
             description: None,
             value: None,
+            text: None,
             bounds: Rect::new(10.0, 20.0, 30.0, 40.0),
             flags: AccessFlags::empty(),
             actions: AccessActions::empty(),

@@ -35,6 +35,9 @@ the tree. The reader's actions, such as press, focus, set a value, increment, de
 and scroll into view, come back as the events a pointer or a keyboard would have sent. Your
 handlers run as they do for a mouse.
 
+In a `TextField` a reader moves through the text by character, word and line, hears what is
+selected, and can place the caret or select text itself.
+
 Content a `ScrollView` has scrolled out of view is in the tree too. A reader can move to it,
 bring it into view and press it.
 

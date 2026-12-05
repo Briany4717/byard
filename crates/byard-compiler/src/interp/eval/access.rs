@@ -20,7 +20,8 @@ use super::animation::AnimSlot;
 use super::layout::Pools;
 use crate::Symbol;
 use byard_core::access::{
-    AccessActions, AccessFlags, AccessId, AccessLive, AccessNode, AccessRole, AccessValue,
+    AccessActions, AccessFlags, AccessId, AccessLive, AccessNode, AccessRole, AccessSelection,
+    AccessText, AccessValue,
 };
 use byard_core::frame::{Rect as FrameRect, RenderFrame, Transform};
 
@@ -561,6 +562,7 @@ impl Interpreter {
             name,
             description: None,
             value: None,
+            text: None,
             bounds,
             flags: AccessFlags::empty(),
             actions: if self.access.scrolled > 0 {
@@ -764,7 +766,50 @@ impl Interpreter {
             self.add_interaction(&mut node, elem);
         }
         self.apply_declared(&mut node, b.attrs, role_of(b.name, false).is_some());
+        // The text a reader walks is the field's own; one the program put
+        // another value on has none to walk.
+        if let (true, Some(AccessValue::Text(value))) = (b.name == "TextField", &node.value) {
+            if self.eval_str_prop(b.attrs, "a11y_value").is_none() {
+                let value = value.clone();
+                node.text = Some(self.field_text(b, elem, &value));
+                if node.actions.contains(AccessActions::SET_VALUE) {
+                    node.actions.insert(AccessActions::SET_SELECTION);
+                }
+            }
+        }
         node
+    }
+
+    /// The text of a `TextField` in the visual lines it is drawn in, with the
+    /// caret and the selection of one that has had them.
+    fn field_text(&mut self, b: &BoxFacts<'_>, elem: u32, value: &str) -> AccessText {
+        let starts: Vec<usize> =
+            if self.field_lines(b.paint_attrs) == super::text_field::FieldLines::Single {
+                vec![0]
+            } else {
+                let size = self.field_font_size(b.paint_attrs);
+                let weight = self.resolve_weight(b.paint_attrs);
+                let family = self.resolve_family(b.paint_attrs);
+                let (pad_x, _, _) = self.field_pads(b.paint_attrs);
+                let width = (b.rect.w - pad_x * 2.0).max(1.0);
+                self.text_measurer
+                    .borrow_mut()
+                    .get_or_insert_with(byard_core::text::TextMeasurer::new)
+                    .wrap_lines(value, size, width, weight, family.as_deref())
+                    .into_iter()
+                    .map(|(start, _)| start)
+                    .collect()
+            };
+        let mut text = AccessText {
+            runs: crate::interp::edit::access_runs(value, &starts),
+            selection: None,
+        };
+        let ends = self.edit.borrow().get(elem).map(|s| s.ends_in(value));
+        text.selection = ends.map(|(anchor, caret)| AccessSelection {
+            anchor: text.point(anchor),
+            focus: text.point(caret),
+        });
+        text
     }
 
     /// What the author wrote about the element for a reader (RFC-0052 §1):

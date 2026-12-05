@@ -1,9 +1,8 @@
 # RFC-0042: The accessibility tree
 
 - **Status:** Active, implemented 2026-10-25 (#341), behind the opt-in `a11y`
-  cargo feature (§Resolved questions, Q4). Still open: Tab reaching a
-  `Button`, `Toggle` and `Slider` (#347), a text field's caret and selection
-  (#349), and a checked run on real screen readers (#353).
+  cargo feature (§Resolved questions, Q4). Still open: a checked
+  run on real screen readers (#353).
 - **Author(s):** Briany4717
 - **Created:** 2026-10-24
 - **Last updated:** 2026-12-05
@@ -111,7 +110,7 @@ can produce the same tree without any AT.
 | Intrinsic | Role | Value / state |
 |---|---|---|
 | `Button` | Button | |
-| `TextField` | TextInput | text, caret and selection (RFC-0041), placeholder as description |
+| `TextField` | TextInput | text, caret and selection (RFC-0041, below), placeholder as description |
 | `Toggle` | Switch | toggled |
 | `Checkbox` | CheckBox | checked |
 | `RadioButton` | RadioButton | checked; its group is the parent `RadioGroup` |
@@ -123,6 +122,15 @@ can produce the same tree without any AT.
 | `Overlay` (modal) | Dialog | |
 | a user `View`, `Row`, `Column`, `Box`, `Grid`, `ZStack` | none: flattened | |
 | a native view (RFC-0039) | what it declares in its catalog entry, default Group | |
+
+A field's text is told in runs: one for each visual line, with the line break
+that ends it, split further where a line is longer than a run holds (255
+characters). A character is what the caret steps over, and a word starts where
+the editor's word movement finds one. A field that has had a caret says where it
+and the selection are, and a reader may move them (`SetTextSelection`): focus
+goes to the field and its editing state takes both ends, so the keys carry on
+from there. Without per-character positions a reader cannot draw its own
+highlight over the text; the field's caret and selection are what show.
 
 The `RadioGroup` is not written: two or more `RadioButton`s that bind one `var`
 are in one. Its node goes inside the nearest ancestor that has a role and holds

@@ -6,6 +6,7 @@
 //! could run.
 
 mod accessibility;
+mod accessibility_text;
 mod action_if;
 mod all_events;
 mod anchored_overlay;

@@ -12,6 +12,7 @@ mod all_events;
 mod anchored_overlay;
 mod asset_paths;
 mod bindable_params;
+mod button_children;
 mod button_defaults;
 mod callback_props;
 mod canvas_filled_paths;

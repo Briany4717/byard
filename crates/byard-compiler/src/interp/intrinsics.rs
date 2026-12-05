@@ -345,6 +345,10 @@ const EFFECTS: &[(&str, PropDef)] = &[
     ("blur_saturation", pnt(PropType::Float)),
     ("blur_quality", pnt(PropType::Enum(BLUR_QUALITY))),
 ];
+/// The text properties that reach nothing but a `Button`'s label. `align` and
+/// `wrap` arrange the button's own content as well.
+const LABEL_PROPS: &[&str] = &["typo", "color", "size", "weight", "font", "variations"];
+
 const TEXT_PROPS: &[(&str, PropDef)] = &[
     ("typo", lay(PropType::Typo)),
     ("color", pnt(PropType::Color)),
@@ -865,9 +869,11 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
             props.insert("focused", pnt(PropType::Bool));
             props.insert("disabled", pnt(PropType::Bool));
             Intrinsic {
+                // A label, or children in its place (checked by
+                // `validate_element_in`).
                 arity: 1,
                 content: Some(PropType::Str),
-                children: false,
+                children: true,
                 focusable: true,
                 interactive: true,
                 props,
@@ -1556,9 +1562,17 @@ pub fn validate_element_in(
         }
     }
 
+    // A `Button` shows a label or the children written in it.
+    let composed = name == "Button" && !el.children.is_empty();
+
     // Rule 2, content arity.
     let found = el.content.len() - unknown_names;
-    if found != info.arity {
+    if composed && found > 0 {
+        errs.push(CompileError::UnexpectedChildren {
+            span: el.span,
+            name: name.to_string(),
+        });
+    } else if found != info.arity && !composed {
         errs.push(CompileError::ArityMismatch {
             span: el.span,
             name: name.to_string(),
@@ -1643,6 +1657,22 @@ pub fn validate_element_in(
             span: el.span,
             name: name.to_string(),
         });
+    }
+
+    // What styles a label styles nothing on a `Button` that has none. A shared
+    // style may carry it for the buttons that do, so only what is written here
+    // is told.
+    if composed && el.content.is_empty() {
+        for attr in &el.attrs {
+            if matches!(attr.kind, AttrKind::Prop { .. })
+                && LABEL_PROPS.contains(&attr.name.as_str())
+            {
+                errs.push(CompileError::LabelAttributeWithoutLabel {
+                    span: attr.span,
+                    attr: attr.name.as_str().to_string(),
+                });
+            }
+        }
     }
 
     // Rules 4–6, per attribute.

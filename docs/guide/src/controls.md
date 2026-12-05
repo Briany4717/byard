@@ -133,10 +133,33 @@ Button("Tap me") #[bg: 0x3B82F6, color: 0xFFFFFF, radius: 8] => count++
 Text("Tapped {count} times")
 ```
 
-A `Button` takes its label as content. With no `p`, it pads the label by 10 above and
+A `Button` takes its label as content. For anything else, such as an icon, or an icon beside
+text, write children in place of the label. They are arranged as in a `Box`, so put them in a
+`Row` to set them side by side:
+
+```byld
+View Main() {
+    var saved = 0
+    Text("{saved} saved")
+    Button {
+        Row #[gap: 8] {
+            VectorIcon("assets/save.svg") #[size: 18]
+            Text("Save")
+        }
+    } => saved++
+    Button #[a11y_label: "Close"] { VectorIcon("assets/close.svg") #[size: 18] } => saved = 0
+}
+```
+
+It is the same button: it is pressed anywhere on it, Tab reaches it, and a screen reader says
+the text inside it. One with no text needs an `a11y_label`. It takes a label or children, not
+both, and with children the attributes that style a label (`color`, `size`, `weight`, `font`,
+`typo`, `variations`) go on the `Text` inside (`LabelAttributeWithoutLabel`).
+
+With no `p`, it pads the label by 10 above and
 below and 24 left and right, and it is at least 40 pixels tall, so a bare button is
 already something a finger can hit. Say `p`, `width` or `height` to change that. It
-takes every layout, decoration and text attribute. Tab reaches it, and Space or Enter presses it,
+takes every layout and decoration attribute, and with a label every text one. Tab reaches it, and Space or Enter presses it,
 as [the keyboard](#the-keyboard) describes.
 
 ## TextField

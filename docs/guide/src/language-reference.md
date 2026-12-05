@@ -224,7 +224,12 @@ another, and the only thing that changes is which value a `var` holds.
   types, and that a binding is given a `var`;
 - the two sides of an operator can be combined (`"a" - 1`, `true + 1` and `1 < 2 < 3` are
   `TypeMismatch`), and that two values compared with `==` are of one type;
-- a constant with a written type has a value of that type (`ConstantTypeMismatch`);
+- a constant with a written type has a value of that type (`ConstantTypeMismatch`); a record
+  literal there, alone or in a list or a map, is judged field by field as below;
+- a shared `fn` and a constant read a record as a view does: a field it does not have is
+  `UnknownField`. From edition 2027 everything else a view is told about what it reads there
+  is told in them too (an optional field read without a default, a `match` on a field that
+  leaves a case out); before, it is not;
 - a call to a `fn`, a named action or a callback gives the number of arguments it declares
   (`ArityMismatch`) and each of the type it declares (`ArgumentTypeMismatch`, and
   `CallbackTypeMismatch` for a callback); an `Int` given for a `Float` is a `Float`. A `fn`'s
@@ -1355,11 +1360,12 @@ declares as one it reads, and gives, as the `Int` it was before, an `Angle` as a
 sources so they mean what they meant, through the formatter, and then writes the new edition
 into the manifest.
 
-Today `2027` differs from `2026` in five things: `? :` is looser than `||`, an `Int` that
+Today `2027` differs from `2026` in six things: `? :` is looser than `||`, an `Int` that
 overflows stops at the largest or the smallest instead of wrapping, a character of a text is a
 grapheme cluster and not a code point, a list or a record in a text shows its contents
-instead of nothing, and `Color`, `Duration` and `Angle` are types of their own. `byard fix`
-writes the parentheses that keep the first one's meaning. For the other four no rewrite can tell
+instead of nothing, `Color`, `Duration` and `Angle` are types of their own, and a shared
+function and a constant are checked against the records they read as a view is. `byard fix`
+writes the parentheses that keep the first one's meaning. For the other five no rewrite can tell
 which programs relied on the old behaviour, so it changes no source. Every change the
 [roadmap](https://github.com/Briany4717/byard/blob/main/docs/language/roadmap.md) marked
 *(edition)* is in `2027`.

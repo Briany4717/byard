@@ -299,6 +299,12 @@ fn event_record_fields(record: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+/// Whether the file `at` is written in checks what a function and a constant
+/// read of a record, as it is checked in a view.
+fn fields_judged(at: Span) -> bool {
+    EDITIONS.with(|e| e.borrow().at(at) >= Edition::E2027)
+}
+
 /// Runs the D9 checks and local inference over `views`.
 #[must_use]
 pub fn check_views(views: &[ViewDecl]) -> Inference {
@@ -337,21 +343,6 @@ fn check_all(views: &[ViewDecl]) -> Inference {
         .chain(enum_decls.iter().map(|e| e.name.clone()))
         .collect();
     let type_names = &type_names;
-    let (top_fns, top_sigs) = check_top_fns(&helpers, &const_decls, &enums, type_names, &mut out);
-    let top_generics = generics_of(&helpers);
-    let consts = check_consts(
-        &const_decls,
-        &helpers,
-        &top_fns,
-        &top_sigs,
-        &enums,
-        type_names,
-        &mut out,
-    );
-    out.consts = const_decls
-        .iter()
-        .filter_map(|c| consts.get(&c.name).map(|ty| (c.name.clone(), ty.clone())))
-        .collect();
     let optional_fields: HashSet<(Symbol, Symbol)> = views
         .first()
         .map(|v| {
@@ -366,7 +357,6 @@ fn check_all(views: &[ViewDecl]) -> Inference {
                 .collect()
         })
         .unwrap_or_default();
-    let names: HashSet<Symbol> = views.iter().map(|v| v.name.clone()).collect();
     let records: HashMap<Symbol, Vec<(Symbol, Type)>> = views
         .first()
         .map(|v| {
@@ -409,6 +399,20 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             (r.name.clone(), fields)
         })
         .collect();
+    let declared = Declared {
+        records: &records,
+        optional_fields: &optional_fields,
+        contexts: &contexts,
+        enums: &enums,
+        type_names,
+    };
+    let (top_fns, top_sigs, consts) = check_shared(&helpers, &const_decls, declared, &mut out);
+    let top_generics = generics_of(&helpers);
+    out.consts = const_decls
+        .iter()
+        .filter_map(|c| consts.get(&c.name).map(|ty| (c.name.clone(), ty.clone())))
+        .collect();
+    let names: HashSet<Symbol> = views.iter().map(|v| v.name.clone()).collect();
     let mut view_params: ViewParams<'_> = HashMap::new();
     let mut shared: HashSet<&Symbol> = HashSet::new();
     for view in views {
@@ -519,16 +523,99 @@ fn check_all(views: &[ViewDecl]) -> Inference {
     out
 }
 
+/// What the program declares that a function or a constant is checked with.
+#[derive(Clone, Copy)]
+struct Declared<'a> {
+    records: &'a HashMap<Symbol, Vec<(Symbol, Type)>>,
+    optional_fields: &'a HashSet<(Symbol, Symbol)>,
+    contexts: &'a Contexts,
+    enums: &'a HashMap<Symbol, Vec<Symbol>>,
+    type_names: &'a HashSet<Symbol>,
+}
+
+/// The program's functions and constants, checked: the functions' return
+/// types and signatures, and each constant's type.
+type Shared = (HashMap<Symbol, Option<Ty>>, Sigs, HashMap<Symbol, Ty>);
+
+/// Checks the top-level functions and constants with the records the program
+/// declares, so a field they read has the type it has in a view.
+///
+/// Before edition 2027 they were checked without them, and a program of an
+/// older edition keeps what that accepted: of what only the records show, it
+/// is told a field that no record has, which never meant anything, and no
+/// more.
+fn check_shared(
+    helpers: &[FnDecl],
+    consts: &[ConstDecl],
+    declared: Declared<'_>,
+    out: &mut Inference,
+) -> Shared {
+    let run = |declared: Declared<'_>, out: &mut Inference| {
+        let (fns, sigs) = check_top_fns(helpers, consts, declared, out);
+        let types = check_consts(consts, helpers, &fns, &sigs, declared, out);
+        (fns, sigs, types)
+    };
+    let mut full = Inference::default();
+    let checked = run(declared, &mut full);
+    let items: Vec<Span> = helpers
+        .iter()
+        .map(|f| f.span)
+        .chain(consts.iter().map(|c| c.span))
+        .collect();
+    if items.iter().any(|&span| !fields_judged(span)) {
+        let (records, optional_fields, contexts) = Default::default();
+        let mut before = Inference::default();
+        run(
+            Declared {
+                records: &records,
+                optional_fields: &optional_fields,
+                contexts: &contexts,
+                ..declared
+            },
+            &mut before,
+        );
+        // A function or a constant that was refused before is refused still,
+        // with what is told about it now: nothing there is newly turned away.
+        let refused: Vec<Span> = items
+            .into_iter()
+            .filter(|item| before.errors.iter().any(|e| holds(*item, e.span())))
+            .collect();
+        full.errors.retain(|error| {
+            let at = error.span();
+            fields_judged(at)
+                || matches!(error, CompileError::UnknownField { .. })
+                || before.errors.contains(error)
+                || refused.iter().any(|item| holds(*item, at))
+        });
+    }
+    out.errors.append(&mut full.errors);
+    out.bindings.append(&mut full.bindings);
+    out.map_loops.append(&mut full.map_loops);
+    out.shown.append(&mut full.shown);
+    checked
+}
+
+/// Whether `inner` is written within `outer`.
+fn holds(outer: Span, inner: Span) -> bool {
+    outer.start <= inner.start && inner.end <= outer.end
+}
+
 /// Checks the program's top-level functions once (annotations, purity, and
 /// that each reads only its own parameters) and returns their declared
 /// return types, so every view types its calls to them.
 fn check_top_fns(
     helpers: &[FnDecl],
     consts: &[ConstDecl],
-    enums: &HashMap<Symbol, Vec<Symbol>>,
-    type_names: &HashSet<Symbol>,
+    declared: Declared<'_>,
     out: &mut Inference,
 ) -> (HashMap<Symbol, Option<Ty>>, Sigs) {
+    let Declared {
+        records,
+        optional_fields,
+        contexts,
+        enums,
+        type_names,
+    } = declared;
     let top_sigs: Sigs = helpers
         .iter()
         .map(|decl| (decl.name.clone(), sig_of(&decl.params)))
@@ -543,10 +630,7 @@ fn check_top_fns(
         .collect();
     let no_views = HashSet::new();
     let no_view_params = HashMap::new();
-    let no_optional = HashSet::new();
-    let no_records = HashMap::new();
     let no_consts = HashMap::new();
-    let no_contexts = HashMap::new();
     let mut checker = Checker {
         errors: &mut out.errors,
         bindings: &mut out.bindings,
@@ -566,15 +650,15 @@ fn check_top_fns(
         declared: consts.iter().map(|c| c.name.clone()).collect(),
         views: &no_views,
         view_params: &no_view_params,
-        records: &no_records,
-        optional_fields: &no_optional,
+        records,
+        optional_fields,
         consts: &no_consts,
         enums,
         // A name a shared function cannot reach is reported below, as
         // impurity, which says more than "unknown".
         strict: false,
         optional: HashSet::new(),
-        contexts: &no_contexts,
+        contexts,
         narrowed: Vec::new(),
         provided: HashSet::new(),
         type_vars: HashSet::new(),
@@ -678,6 +762,9 @@ fn check_top_fns(
         }
         checker.type_vars.clear();
     }
+    let (loops, shown) = (checker.map_loops, checker.shown);
+    out.map_loops.extend(loops);
+    out.shown.extend(shown);
     (top, top_sigs)
 }
 
@@ -721,10 +808,16 @@ fn check_consts(
     helpers: &[FnDecl],
     fns: &HashMap<Symbol, Option<Ty>>,
     top_sigs: &Sigs,
-    enums: &HashMap<Symbol, Vec<Symbol>>,
-    type_names: &HashSet<Symbol>,
+    declared: Declared<'_>,
     out: &mut Inference,
 ) -> HashMap<Symbol, Ty> {
+    let Declared {
+        records,
+        optional_fields,
+        contexts,
+        enums,
+        type_names,
+    } = declared;
     let mut types: HashMap<Symbol, Ty> = HashMap::new();
     if consts.is_empty() {
         return types;
@@ -760,12 +853,9 @@ fn check_consts(
         .collect();
     let no_views = HashSet::new();
     let no_view_params = HashMap::new();
-    let no_optional = HashSet::new();
-    let no_records = HashMap::new();
-    let no_contexts = HashMap::new();
     for i in sequence {
         let decl = &consts[i];
-        let (ty, impure) = {
+        let (ty, impure, loops, shown) = {
             let mut checker = Checker {
                 errors: &mut out.errors,
                 bindings: &mut out.bindings,
@@ -783,15 +873,15 @@ fn check_consts(
                 declared: untyped.clone(),
                 views: &no_views,
                 view_params: &no_view_params,
-                records: &no_records,
-                optional_fields: &no_optional,
+                records,
+                optional_fields,
                 consts: &types,
                 enums,
                 // A name a shared constant cannot reach is reported below, as
                 // impurity, which says more than "unknown".
                 strict: false,
                 optional: HashSet::new(),
-                contexts: &no_contexts,
+                contexts,
                 narrowed: Vec::new(),
                 provided: HashSet::new(),
                 type_vars: HashSet::new(),
@@ -800,14 +890,18 @@ fn check_consts(
                 shown: Vec::new(),
                 stores: HashSet::new(),
             };
-            let declared = decl.ty.as_ref().map(|t| checker.resolve_written(t));
-            let found = if declared.is_some() {
+            let written = decl.ty.as_ref().map(|t| checker.resolve_written(t));
+            let found = if written.is_some() {
                 checker.value(&decl.init)
             } else {
                 checker.infer_binding(None, &decl.init, decl.span)
             };
-            if let Some(expected) = &declared {
-                if is_concrete(&found) && !assignable(expected, &found) {
+            if let Some(expected) = &written {
+                // A literal of records is judged part by part, as the value of
+                // a `let` in a view is.
+                if checker.writes_records(expected, &decl.init) {
+                    checker.fit_quietly(expected, &decl.init);
+                } else if is_concrete(&found) && !assignable(expected, &found) {
                     checker.errors.push(CompileError::ConstantTypeMismatch {
                         span: decl.init.span(),
                         name: decl.name.as_str().to_string(),
@@ -830,8 +924,15 @@ fn check_consts(
                     (!keyword && !bound.contains(&name) && !allowed.contains(&name)).then_some(span)
                 })
             });
-            (declared.unwrap_or(found), impure)
+            (
+                written.unwrap_or(found),
+                impure,
+                checker.map_loops,
+                checker.shown,
+            )
         };
+        out.map_loops.extend(loops);
+        out.shown.extend(shown);
         if let Some(span) = impure {
             out.errors.push(CompileError::ImpureConstant {
                 span,
@@ -3538,6 +3639,21 @@ impl Checker<'_> {
                 let found = self.infer_expr(value);
                 self.must_fit(expected, &found, value.span());
             }
+        }
+    }
+
+    /// Whether `value` writes a record where `expected` has one: itself, or an
+    /// item of a list or a value of a map, at any depth.
+    fn writes_records(&self, expected: &Ty, value: &Expr) -> bool {
+        match (value, expected) {
+            (Expr::Record { .. }, Ty::Named(record)) => self.records.contains_key(record),
+            (Expr::Array(items, _), Ty::List(item)) => {
+                items.iter().any(|e| self.writes_records(item, e))
+            }
+            (Expr::MapLit(pairs, _), Ty::Map(_, val)) => {
+                pairs.iter().any(|(_, v)| self.writes_records(val, v))
+            }
+            _ => false,
         }
     }
 

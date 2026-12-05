@@ -1994,6 +1994,11 @@ impl Checker<'_> {
         if written.is_some() {
             return None;
         }
+        if typed_units(init.span()) {
+            if let Some((_, held)) = self.lacking_field(init) {
+                return Some(Ty::Optional(Box::new(held)));
+            }
+        }
         let Expr::Ident(name, _) = init else {
             return None;
         };
@@ -2094,14 +2099,71 @@ impl Checker<'_> {
         ty
     }
 
+    /// Whether the record `record` declares `field` as one it may lack.
+    fn lacks(&self, record: &Symbol, field: &Symbol) -> bool {
+        self.optional_fields
+            .contains(&(record.clone(), field.clone()))
+    }
+
+    /// The path and the record type of `expr` when it is a name that holds a
+    /// record, or a field of one that does.
+    fn record_path(&self, expr: &Expr) -> Option<(String, Symbol)> {
+        match expr {
+            Expr::Ident(name, _) => match self.env.get(name)? {
+                Ty::Named(record) => Some((name.as_str().to_string(), record.clone())),
+                Ty::Optional(held) => match held.as_ref() {
+                    Ty::Named(record) => Some((name.as_str().to_string(), record.clone())),
+                    _ => None,
+                },
+                _ => None,
+            },
+            Expr::Member { base, field, .. } => {
+                let (path, record) = self.record_path(base)?;
+                let (_, ty) = self
+                    .records
+                    .get(&record)?
+                    .iter()
+                    .find(|(f, _)| f == field)?;
+                match plain_ty(ty) {
+                    Ty::Named(record) => Some((format!("{path}.{}", field.as_str()), record)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The record field `expr` reads that its record may lack, as its path and
+    /// the type it holds where it is there.
+    fn lacking_field(&self, expr: &Expr) -> Option<(String, Ty)> {
+        let Expr::Member { base, field, .. } = expr else {
+            return None;
+        };
+        let (path, record) = self.record_path(base)?;
+        if !self.lacks(&record, field) {
+            return None;
+        }
+        let (_, ty) = self
+            .records
+            .get(&record)?
+            .iter()
+            .find(|(f, _)| f == field)?;
+        Some((format!("{path}.{}", field.as_str()), plain_ty(ty)))
+    }
+
     /// The path (`color`, `s.color`) of `expr` when it names something that
-    /// may be none: an optional parameter, or an optional field of an
-    /// injected context.
+    /// may be none: an optional parameter, an optional field of an injected
+    /// context, or from 2027 one of a record.
     fn optional_path(&self, expr: &Expr) -> Option<String> {
         match expr {
             Expr::Ident(name, _) => matches!(self.env.get(name), Some(Ty::Optional(_)))
                 .then(|| name.as_str().to_string()),
             Expr::Member { base, field, .. } => {
+                if typed_units(expr.span()) {
+                    if let Some((path, _)) = self.lacking_field(expr) {
+                        return Some(path);
+                    }
+                }
                 let Expr::Ident(b, _) = base.as_ref() else {
                     return None;
                 };
@@ -2181,6 +2243,7 @@ impl Checker<'_> {
             self.errors.push(CompileError::NoneNotHandled {
                 span,
                 name: path.to_string(),
+                computed: false,
             });
         }
         inner
@@ -2323,9 +2386,11 @@ impl Checker<'_> {
                         self.strict = was;
                         ty
                     } else if element.is_some_and(|e| takes_only_a_value(e, attr.name.as_str())) {
-                        self.value(value)
+                        let ty = self.value(value);
+                        self.read_as_it_is(value, ty)
                     } else {
-                        self.word(value)
+                        let ty = self.word(value);
+                        self.read_as_it_is(value, ty)
                     }
                 }
                 AttrKind::Spread { value } => {
@@ -2519,8 +2584,11 @@ impl Checker<'_> {
             if !param.optional && !param.bind {
                 if let Some(path) = self.optional_path(value) {
                     if !self.narrowed.contains(&path) {
-                        self.errors
-                            .push(CompileError::NoneNotHandled { span, name: path });
+                        self.errors.push(CompileError::NoneNotHandled {
+                            span,
+                            name: path,
+                            computed: false,
+                        });
                     }
                 }
             }
@@ -2796,12 +2864,17 @@ impl Checker<'_> {
                         )
                         .is_some_and(only_values)
                     });
-                    tys.push(if is_view || arg.name.is_none() || takes_a_value {
+                    let ty = if is_view || arg.name.is_none() || takes_a_value {
                         // A view may take an optional value as it is; whether
                         // this one does is `check_view_args`'s to say.
                         self.check_value_for(&arg.value, is_view)
                     } else {
                         self.word(&arg.value)
+                    };
+                    tys.push(if is_view {
+                        ty
+                    } else {
+                        self.read_as_it_is(&arg.value, ty)
                     });
                 }
                 tys.extend(self.check_attrs_of(Some(el.name.as_str()), &el.attrs));
@@ -2838,6 +2911,7 @@ impl Checker<'_> {
                 // A list of records gives its loop variable the record's type,
                 // so a misspelt field inside the loop is told.
                 let iterated = self.value(iter);
+                let iterated = self.read_as_it_is(iter, iterated);
                 if is_not_a_list(&iterated) {
                     self.errors.push(CompileError::TypeMismatch {
                         span: iter.span(),
@@ -2877,6 +2951,7 @@ impl Checker<'_> {
                 // then part of what was told.
                 self.check_when_chain(member);
                 let found = self.value(cond);
+                let found = self.read_as_it_is(cond, found);
                 self.must_be_bool(&found, cond.span());
                 let (when_true, when_false) = self.narrowing(cond);
                 self.no_state_in(then, "when");
@@ -2895,6 +2970,11 @@ impl Checker<'_> {
             } => {
                 let held = self.value(scrutinee);
                 let patterns: Vec<&Pattern> = arms.iter().map(|a| &a.pattern).collect();
+                let held = if patterns.iter().any(|p| matches!(p, Pattern::Else(_))) {
+                    held
+                } else {
+                    self.read_as_it_is(scrutinee, held)
+                };
                 self.check_patterns(&held, &patterns, *span);
                 for arm in arms {
                     let binds = self.pattern_binds(&held, &arm.pattern);
@@ -2990,6 +3070,33 @@ impl Checker<'_> {
     }
 
     /// The condition of `when`, `if` and `? :` is a `Bool`.
+    /// What `value`, found to be `found`, is where it is read as it stands:
+    /// shown, tested, gone over, or asked for a field. From 2027 a `T?` that
+    /// no name holds, what a call or a lookup gave, is `NoneNotHandled` there
+    /// as a name is. Before, it read as nothing.
+    fn read_as_it_is(&mut self, value: &Expr, found: Ty) -> Ty {
+        let Ty::Optional(held) = found else {
+            return found;
+        };
+        if !typed_units(value.span()) {
+            return Ty::Optional(held);
+        }
+        // A choice with a `none` written in it is nothing on purpose.
+        let mut nones = Vec::new();
+        nones_given(value, &mut nones);
+        if nones.is_empty() {
+            let told = CompileError::NoneNotHandled {
+                span: value.span(),
+                name: described(value),
+                computed: true,
+            };
+            if !self.errors.contains(&told) {
+                self.errors.push(told);
+            }
+        }
+        *held
+    }
+
     fn must_be_bool(&mut self, found: &Ty, span: Span) {
         if is_not_a_bool(found) {
             self.errors.push(CompileError::TypeMismatch {
@@ -3166,7 +3273,8 @@ impl Checker<'_> {
             Expr::StrLit(parts, _) => {
                 for part in parts {
                     if let StrPart::Interp(e, _) = part {
-                        let found = match self.value(e) {
+                        let found = self.value(e);
+                        let found = match self.read_as_it_is(e, found) {
                             Ty::Optional(inner) => *inner,
                             found => found,
                         };
@@ -3231,6 +3339,11 @@ impl Checker<'_> {
             }
             Expr::Unary { op, rhs, span } => {
                 let t = self.value(rhs);
+                let t = if *op == UnOp::Not {
+                    self.read_as_it_is(rhs, t)
+                } else {
+                    t
+                };
                 match op {
                     UnOp::Not => {
                         if is_concrete(&t) && t != Ty::Bool {
@@ -3257,6 +3370,7 @@ impl Checker<'_> {
                 match other {
                     Expr::Ident(name, _) if self.optional.contains(name) => {}
                     _ if self.optional_path(other).is_some() => {}
+                    _ if self.lacking_field(other).is_some() => {}
                     Expr::Ident(name, _) => self.errors.push(CompileError::NoneNeedsOptional {
                         span: *span,
                         name: name.as_str().to_string(),
@@ -3371,6 +3485,7 @@ impl Checker<'_> {
                 cond, then, els, ..
             } => {
                 let found = self.value(cond);
+                let found = self.read_as_it_is(cond, found);
                 self.must_be_bool(&found, cond.span());
                 let (when_true, when_false) = self.narrowing(cond);
                 let t = self.narrowed_in(when_true, |s| s.check_expr(then));
@@ -3395,7 +3510,9 @@ impl Checker<'_> {
             }
             Expr::Index { base, index, span } => {
                 let b = self.value(base);
+                let b = self.read_as_it_is(base, b);
                 let at = self.value(index);
+                let at = self.read_as_it_is(index, at);
                 let len = match &**base {
                     Expr::Array(items, _) => Some(items.len()),
                     Expr::Ident(name, _) => self.list_lens.get(name).copied(),
@@ -3449,6 +3566,7 @@ impl Checker<'_> {
                     return ty;
                 }
                 let b = self.value(base);
+                let b = self.read_as_it_is(base, b);
                 if let Some(ty) = self.member_of_a_value(&b, field, *span) {
                     ty
                 } else if let Ty::Shape(known) = &b {
@@ -3459,7 +3577,9 @@ impl Checker<'_> {
                         (Ty::Optional(inner), Some(path)) => {
                             self.read_optional(&path, *inner, *span)
                         }
-                        (Ty::Optional(inner), None) => *inner,
+                        // A field that may be lacking, of a record no name
+                        // holds (`xs[0].email`).
+                        (Ty::Optional(inner), None) if !typed_units(*span) => *inner,
                         (ty, _) => ty,
                     }
                 } else {
@@ -3475,6 +3595,11 @@ impl Checker<'_> {
             } => {
                 let held = self.value(scrutinee);
                 let patterns: Vec<&Pattern> = arms.iter().map(|a| &a.pattern).collect();
+                let held = if patterns.iter().any(|p| matches!(p, Pattern::Else(_))) {
+                    held
+                } else {
+                    self.read_as_it_is(scrutinee, held)
+                };
                 self.check_patterns(&held, &patterns, *span);
                 // The arms are of one type, and an `Int` beside a `Float` is a
                 // `Float`, as for `? :`.
@@ -3678,6 +3803,7 @@ impl Checker<'_> {
                 cond, then, els, ..
             } => {
                 let found = self.value(cond);
+                let found = self.read_as_it_is(cond, found);
                 self.must_be_bool(&found, cond.span());
                 let (when_true, when_false) = self.narrowing(cond);
                 for (i, branch) in std::iter::once(then).chain(els).enumerate() {
@@ -3732,6 +3858,7 @@ impl Checker<'_> {
                 ..
             } => {
                 let iterated = self.value(iter);
+                let iterated = self.read_as_it_is(iter, iterated);
                 if is_not_a_list(&iterated) {
                     self.errors.push(CompileError::TypeMismatch {
                         span: iter.span(),
@@ -4132,12 +4259,13 @@ impl Checker<'_> {
         if let Some((_, ty)) = fields.iter().find(|(name, _)| name == field) {
             let ty = ty.clone();
             let resolved = self.resolve_type(&ty);
-            // A context field that may be none (RFC-0065).
+            // A context field that may be none (RFC-0065), and from 2027 a
+            // record's: before, it was read as if it were always there.
             let optional = self.contexts.get(record).is_some_and(|c| {
                 c.iter().any(|(f, t, nullable)| {
                     f == field && *nullable && !matches!(t, Type::Function { .. })
                 })
-            });
+            }) || (typed_units(span) && self.lacks(record, field));
             return if optional {
                 Ty::Optional(Box::new(resolved))
             } else {
@@ -4419,6 +4547,7 @@ impl Checker<'_> {
         }
         if let Expr::Member { base, field, span } = callee {
             let recv = self.value(base);
+            let recv = self.read_as_it_is(base, recv);
             // What a method of a value is called with is a value. An
             // animation curve takes words of its own (`anim.spring(bouncy)`).
             let curve = matches!(base.as_ref(), Expr::Ident(n, _) if n.as_str() == "anim");
@@ -5221,6 +5350,21 @@ impl Checker<'_> {
                 Ty::Fn(params, ret)
             }
         }
+    }
+}
+
+/// What gave `value`, for a message about it.
+fn described(value: &Expr) -> String {
+    match value {
+        Expr::Call { callee, .. } => match callee.as_ref() {
+            Expr::Ident(name, _) => format!("{}()", name.as_str()),
+            Expr::Member { field, .. } => format!(".{}()", field.as_str()),
+            _ => "this call".to_string(),
+        },
+        Expr::OptionalMember { field, .. } => format!("?.{}", field.as_str()),
+        Expr::Member { field, .. } => format!(".{}", field.as_str()),
+        Expr::Index { .. } => "[…]".to_string(),
+        _ => "this".to_string(),
     }
 }
 

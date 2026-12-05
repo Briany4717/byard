@@ -1651,8 +1651,11 @@ pub enum CompileError {
     NoneNotHandled {
         /// Source range of the read.
         span: Span,
-        /// The name read.
+        /// The name read, or what gave the value where it has none.
         name: String,
+        /// Whether the value is what a call or a lookup gave, which no test of
+        /// a name rules out.
+        computed: bool,
     },
     /// A view provides one context twice (RFC-0065 §1).
     DuplicateProvide {
@@ -3119,6 +3122,14 @@ impl CompileError {
                      whose states this block follows with `as {name}`"
                 ),
                 hint.as_deref(),
+            ),
+            Self::NoneNotHandled {
+                name,
+                computed: true,
+                ..
+            } => format!(
+                "what `{name}` gives may be none. Give it a value for when it is: `… ?? \
+                 fallback`, or name it and test the name: `let x = …`, then `when x != none {{ … }}`"
             ),
             Self::NoneNotHandled { name, .. } => format!(
                 "`{name}` may be none here. Give it a value for when it is: `{name} ?? fallback`, \

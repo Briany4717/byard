@@ -25,6 +25,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A value that may be none is answered for wherever it comes from.** A record's field written `T?` was read as if it were always there, and what a call or a lookup gave (`find(3)`, `xs.get(9)`, `m["k"]`, `a?.b`) could be shown, tested or gone over and read as nothing. From edition 2027 each is `NoneNotHandled`, and a field is ruled out by testing it: `when user.email != none { … }`. A field that may be lacking is compared with `none` in every edition, which used to be `NoneNeedsOptional`. For Rust code that builds it, `CompileError::NoneNotHandled` has a new field, `computed`.
 - **A new project is written in the newest edition.** `byard new` writes `edition = "2027"` into the `byard.toml` it makes. A project that names no edition is still read in `2026`, and `byard fix` moves it.
 - **Soft edges keep what is behind them.** The anti-aliased edge of a shape now blends over the translucent boxes and shadows painted behind it, in paint order, instead of leaving a one-pixel dark or see-through outline (an opaque line on a translucent panel, a card on its own shadow).
 - **A view called `Panel` is now `IntrinsicShadowed`.** `Panel` is an element (RFC-0068), as `Window` is, so a program's own `View Panel` has to be called something else.

@@ -575,3 +575,151 @@ View Main() {
     }
 }
 
+//# case: an-optional-field-is-not-read-bare
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+type U = { email: Str?, age: Int? }
+View Main() {
+    var u: U = {}
+    Text("{u.email}")
+}
+
+//# case: an-optional-field-of-a-field-is-not-read-bare
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+type U = { email: Str?, age: Int? }
+type W = { who: U }
+View Main() {
+    var w: W = { who: {} }
+    Text("{w.who.age}")
+}
+
+//# case: an-optional-field-of-an-item-is-not-read-bare
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+type U = { email: Str?, age: Int? }
+View Main() {
+    var us: List<U> = [{}]
+    Text("{us[0].email}")
+}
+
+//# case: an-optional-field-is-read-where-it-is-ruled-out
+//# edition: 2027
+//# text: a@b | 4 - false 0
+type U = { email: Str?, age: Int? }
+View Main() {
+    var u: U = { email: "a@b" }
+    var none_: U = {}
+    let age = u.age
+    Column {
+        when u.email != none { Text("{u.email}") }
+        Text("{u.age ?? 4} {none_.email ?? "-"} {u.email == none} {age ?? 0}")
+    }
+}
+
+//# case: a-field-that-may-be-lacking-is-compared-with-none
+//# text: true
+type U = { email: Str?, age: Int? }
+View Main() {
+    var u: U = {}
+    Text("{u.age == none}")
+}
+
+//# case: a-lookup-is-not-shown-bare
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+View Main() {
+    var xs = [1]
+    Text("{xs.get(4)}")
+}
+
+//# case: a-result-that-may-be-nothing-is-not-asked-for-a-field
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+type U = { email: Str?, age: Int? }
+fn find() -> U? => none
+View Main() { Text("{find().age ?? 0}") }
+
+//# case: a-result-that-may-be-nothing-is-not-asked-for-a-method
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+fn all() -> List<Int>? => none
+View Main() { Text("{all().contains(1)}") }
+
+//# case: a-result-that-may-be-nothing-is-not-a-condition
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+fn on() -> Bool? => none
+View Main() { when on() { Text("x") } }
+
+//# case: a-result-that-may-be-nothing-is-not-gone-over
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+fn all() -> List<Int>? => none
+View Main() { Column { for x in all() { Text("{x}") } } }
+
+//# case: a-result-that-may-be-nothing-is-not-given-to-an-element
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+fn wide() -> Int? => none
+View Main() { Box #[width: wide()] { } }
+
+//# case: a-match-of-what-may-be-nothing-needs-an-else
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+enum Mode { a, b }
+fn mode() -> Mode? => none
+View Main() { match mode() { .a => Text("a") .b => Text("b") } }
+
+//# case: a-match-with-an-else-takes-nothing
+//# edition: 2027
+//# text: other
+enum Mode { a, b }
+fn mode() -> Mode? => none
+View Main() { match mode() { .a => Text("a") else => Text("other") } }
+
+//# case: a-choice-with-a-written-none-may-be-given-to-an-element
+//# edition: 2027
+//# text: x
+View Main() {
+    var wide = false
+    Box #[width: wide ? 40 : none] { Text("x") }
+}
+
+//# case: a-lookup-is-shown-bare-before-2027
+//# text: a=
+View Main() {
+    var xs = [1]
+    Text("a={xs.get(4)}")
+}
+
+//# case: an-optional-field-of-a-loops-item-is-tested-like-any
+//# edition: 2027
+//# text: a | go | b | 2
+type U = { email: Str? }
+View Main() {
+    var us: List<U> = [{ email: "a" }, {}]
+    var held = "b"
+    Column {
+        for u in us {
+            when u.email != none { Text(u.email) }
+        }
+        Button("go") #[tap => {
+            let first = us[0]
+            if first.email != none { held = first.email }
+        }]
+        Text("{held}")
+        Text("{us.len}")
+    }
+}
+

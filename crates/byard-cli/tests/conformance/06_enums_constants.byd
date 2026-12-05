@@ -451,3 +451,67 @@ View Main() {
     }
 }
 
+//# case: an-enum-takes-no-text
+//# edition: 2027
+//# error: TypeMismatch
+//# diagnostics: 1
+enum Status { a, b }
+View Main() {
+    var s: Status = "b"
+    Text("{s}")
+}
+
+//# case: an-enum-var-assigned-a-text
+//# edition: 2027
+//# error: TypeMismatch
+//# diagnostics: 1
+enum Status { a, b }
+View Main() {
+    var s = Status.a
+    on mount => { s = "b" }
+    Text("{s}")
+}
+
+//# case: an-enum-var-assigned-another-enum
+//# edition: 2027
+//# error: TypeMismatch
+//# diagnostics: 1
+enum A { x }
+enum B { x }
+View Main() {
+    var s = A.x
+    on mount => { s = B.x }
+    Text("{s}")
+}
+
+//# case: an-enum-in-a-list-map-or-set-takes-only-its-cases
+//# edition: 2027
+//# error: TypeMismatch
+//# diagnostics: 3
+enum Status { a, b }
+View Main() {
+    let xs: List<Status> = ["b"]
+    let m: Map<Status, Int> = ["b": 1]
+    let st: Set<Status> = Set(["b"])
+    Text("{xs.len} {m.len} {st.len}")
+}
+
+//# case: a-case-with-values-checks-what-its-arguments-read
+//# edition: 2027
+//# error: UnknownName
+//# diagnostics: 1
+enum Load { idle, failed(message: Str) }
+View Main() {
+    let state = Load.failed(message: nope)
+    Text("{state}")
+}
+
+//# case: an-enum-var-was-assigned-a-text-before-2027
+//# text: b
+enum Status { a, b }
+View Main() {
+    var s = Status.a
+    on mount => { s = "b" }
+    Text("{s}")
+}
+

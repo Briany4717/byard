@@ -775,3 +775,36 @@ View Main() { Text("x") }
 //# text: 3
 let store = 3
 Text("{store}")
+
+//# case: a-store-enum-field-refuses-a-text
+//# edition: 2027
+//# error: TypeMismatch
+//# diagnostics: 1
+enum Scheme { system, light, dark }
+store Prefs { scheme: Scheme = .system }
+View Main() {
+    inject Prefs as p
+    on mount => { p.scheme = "dark" }
+    Text("{p.scheme}")
+}
+
+//# case: a-store-optional-field-takes-none
+//# edition: 2027
+//# text: 0
+store App { picked: Int? = 1 }
+View Main() {
+    inject App as app
+    on mount => { app.picked = none }
+    Text("{app.picked ?? 0}")
+}
+
+//# case: a-store-optional-field-refuses-another-type
+//# edition: 2027
+//# error: TypeMismatch
+//# diagnostics: 1
+store App { picked: Int? = none }
+View Main() {
+    inject App as app
+    on mount => { app.picked = "x" }
+    Text("{app.picked ?? 0}")
+}

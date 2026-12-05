@@ -246,10 +246,10 @@ another, and the only thing that changes is which value a `var` holds.
   (`PredicateNotBool`). The parameter of such a lambda is of the item's type when the list is
   of numbers, text, truth, records or, from edition 2027, colours, durations or angles;
 - a record literal given where a declared record is wanted (a `var`'s first value or a later
-  one, an item of a list, the result of a `fn`) writes only fields the record has
-  (`UnknownField`), of the types it has (`TypeMismatch`), and all the fields it needs, the ones
-  not marked `?` (`MissingRecordField`). Before edition 2027 a `fn`'s result is held only to
-  writing no field its record does not have;
+  one, an item of a list, a `fn`'s argument or result, a view's or `provide`'s argument) writes
+  only fields the record has (`UnknownField`), of the types it has (`TypeMismatch`), and all the
+  fields it needs, the ones not marked `?` (`MissingRecordField`). Before edition 2027 a `fn`'s
+  result is held only to writing no field its record does not have;
 - `for` goes over a list, a set or a map;
 - every type written is one: built in (`Int`, `Float`, `Str`, `Bool`, `Color`, `List<T>`,
   `Map<K, V>`, `Set<T>`, `Fn(…)`, `Slot`, and the `Screen` and `Window` the language provides)
@@ -257,7 +257,9 @@ another, and the only thing that changes is which value a `var` holds.
   `package.Name`. Any other name, `Qux` or `Dict<Str, Int>`, is `UnknownType` and suggests the
   nearest;
 - the first value of a `var` or `let` has the type written for it, each item of a list on its
-  own (`var n: Int = "a"` and `var xs: List<Int> = [1, "a"]` are `TypeMismatch`);
+  own (`var n: Int = "a"` and `var xs: List<Int> = [1, "a"]` are `TypeMismatch`). From edition
+  2027 the same holds for a declared record, an enum, a record literal shape and a parameter's,
+  `context`'s or `store`'s default (`let x: P = 3` and `s = "b"` on an enum are `TypeMismatch`);
 - what is written to a `var` is a value it can hold: `n = e` a value of its type, `n += e` and
   `n -= e` a number added to a number that keeps its type (`n += 0.5` on an `Int` is not), and
   `n++` and `n--` a number;
@@ -1431,13 +1433,15 @@ declares as one it reads, and gives, as the `Int` it was before, an `Angle` as a
 sources so they mean what they meant, through the formatter, and then writes the new edition
 into the manifest.
 
-Today `2027` differs from `2026` in six things: `? :` is looser than `||`, an `Int` that
+Today `2027` differs from `2026` in seven things: `? :` is looser than `||`, an `Int` that
 overflows stops at the largest or the smallest instead of wrapping, a character of a text is a
 grapheme cluster and not a code point, a list or a record in a text shows its contents
-instead of nothing, `Color`, `Duration` and `Angle` are types of their own, and a shared
-function and a constant are checked against the records they read as a view is. `byard fix`
-writes the parentheses that keep the first one's meaning. For the other five no rewrite can tell
-which programs relied on the old behaviour, so it changes no source. Every change the
+instead of nothing, `Color`, `Duration` and `Angle` are types of their own, a shared
+function and a constant are checked against the records they read as a view is, and declared
+records, enums, record literal shapes and optional values are judged wherever a type is written
+or assigned. `byard fix` writes the parentheses that keep the first one's meaning. For the
+other six no rewrite can tell which programs relied on the old behaviour, so it changes no
+source. Every change the
 [roadmap](https://github.com/Briany4717/byard/blob/main/docs/language/roadmap.md) marked
 *(edition)* is in `2027`.
 

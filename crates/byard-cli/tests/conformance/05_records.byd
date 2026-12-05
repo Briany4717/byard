@@ -433,3 +433,102 @@ View Main() {
     let p: P = { items: [nope] }
     Text("{p.items.len}")
 }
+
+//# case: a-declared-record-takes-no-scalar
+//# edition: 2027
+//# error: TypeMismatch
+//# diagnostics: 1
+type P = { name: Str }
+View Main() {
+    let x: P = 3
+    Text("{x.name}")
+}
+
+//# case: a-declared-record-takes-no-other-record
+//# edition: 2027
+//# error: TypeMismatch
+//# diagnostics: 1
+type A = { x: Int }
+type B = { x: Int }
+View Main() {
+    let a: A = { x: 1 }
+    let b: B = a
+    Text("{b.x}")
+}
+
+//# case: a-declared-record-var-assigned-a-scalar
+//# edition: 2027
+//# error: TypeMismatch
+//# diagnostics: 1
+type P = { name: Str }
+View Main() {
+    var p: P = { name: "Ada" }
+    on mount => { p = 3 }
+    Text(p.name)
+}
+
+//# case: a-record-literal-var-assigned-a-scalar
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 1
+var u = { name: "Ada" }
+on mount => { u = 3 }
+Text(u.name)
+
+//# case: a-list-of-records-takes-no-scalar
+//# edition: 2027
+//# error: TypeMismatch
+//# diagnostics: 2
+type P = { name: Str }
+View Main() {
+    var ps: List<P> = [3]
+    on mount => { ps = ps.push(4) }
+    Text("{ps.len}")
+}
+
+//# case: a-record-field-expression-of-the-wrong-type
+//# edition: 2027
+//# error: TypeMismatch
+//# diagnostics: 1
+type P = { age: Int }
+View Main() {
+    let p: P = { age: "a" + "b" }
+    Text("{p.age}")
+}
+
+//# case: empty-braces-where-a-record-needs-fields
+//# edition: 2027
+//# error: MissingRecordField
+//# diagnostics: 1
+type P = { name: Str }
+View Main() {
+    var p: P = {}
+    Text(p.name)
+}
+
+//# case: a-record-literal-passed-to-a-view
+//# edition: 2027
+//# text: Ada
+type P = { name: Str }
+View Card(p: P) { Text(p.name) }
+View Main() { Card({ name: "Ada" }) }
+
+//# case: a-record-is-not-a-condition-or-a-list
+//# edition: 2027
+//# error: TypeMismatch
+//# diagnostics: 2
+type P = { name: Str }
+View Main() {
+    let p: P = { name: "Ada" }
+    when p { Text("a") }
+    for x in p { Text("{x}") }
+}
+
+//# case: a-declared-record-was-not-judged-before-2027
+//# text: 3
+type P = { name: Str }
+View Main() {
+    let x: P = 3
+    Text("{x}")
+}

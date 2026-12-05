@@ -213,7 +213,8 @@ so do the twenty-two cases added with them. What stays open:
   `zip`, `chunk` and `enumerate`.~~ Done after 1.0's plan, with `m.keys()` and `m.values()`.
 - ~~A lookup in a `Map` or a `Set` searches what was added, as `find` does.~~ Done after 1.0's
   plan: the keys are hashed, the order is kept, and a copy is shared.
-- A `Set` operation such as `union` does not exist. (`m.keys()` and `m.values()` do.)
+- ~~A `Set` operation such as `union` does not exist. (`m.keys()` and `m.values()` do.)~~
+  Done (`04_lists.byd`): `union`, `intersection` and `difference`, preserving insertion order.
 - `var-map-type-does-not-exist` said `Map` was not a type; it is one now, so it asks the same of
   `Dict`.
 

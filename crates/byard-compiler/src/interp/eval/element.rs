@@ -633,6 +633,7 @@ impl Interpreter {
                 let cond_scope = self.bind_value(cond);
                 let env_snapshot = self.capture_env_snapshot();
                 let pool = self.alloc_when_pool(WhenPool {
+                    cond: cond_scope,
                     branch_spans: (
                         members_span(then),
                         els.as_deref().map_or(Span::new(0, 0), members_span),
@@ -690,6 +691,7 @@ impl Interpreter {
                 });
                 let env_snapshot = self.capture_env_snapshot();
                 let pool = self.alloc_for_pool(ForPool {
+                    list: list_scope,
                     item_var: var.clone(),
                     index_var: index.clone(),
                     body: body.clone(),

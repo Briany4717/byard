@@ -179,8 +179,10 @@ that a call or a lookup gives are answered for like a name.
 *Done.* `enum-with-data` holds, and so do the twenty-one cases added with it.
 What stays open:
 
-- A name a pattern binds, `.failed(message)`, is not told when it is never read, as an unused
-  `let` is (`UnusedVariable`).
+- ~~A name a pattern binds, `.failed(message)`, is not told when it is never read, as an
+  unused `let` is (`UnusedVariable`).~~ Done after 1.0's plan, and with it the `let`s that
+  were never told: those of a function's or an action's block, and of a body inside an
+  element (`06_enums_constants.byd`).
 - A case with values is a record at run time, `{ case: "failed", message: … }`, and a reply from
   a controller or JSON with that shape is taken as that case without being checked against the
   fields it declares. Step 19, with the other data from outside, is where it is.

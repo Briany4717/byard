@@ -136,7 +136,19 @@ pub fn check_views_where(
     // The lints: warnings about names, which no run depends on, and which
     // wait for a program with no error.
     if !has_errors {
-        errors.extend(byard_compiler::names::lints(&program.views, |v| wanted(v)));
+        let skipped = |span: Span| {
+            program
+                .views
+                .iter()
+                .any(|v| !wanted(v) && inside(span, v.span))
+        };
+        errors.extend(
+            program
+                .lints
+                .iter()
+                .filter(|lint| !skipped(lint.span()))
+                .cloned(),
+        );
     }
     errors
 }

@@ -1470,6 +1470,16 @@ impl<'a> Parser<'a> {
     fn parse_when(&mut self) -> Member {
         let start = self.cur_span();
         self.advance(); // when
+        let binding = if self.eat(&Token::Let) {
+            let name_span = self.cur_span();
+            let name = self
+                .expect_ident("a name for the value")
+                .unwrap_or_else(|| Symbol::intern(""));
+            self.expect(&Token::Eq, "'='");
+            Some((name, name_span))
+        } else {
+            None
+        };
         let cond = self.parse_expr(0);
         self.expect(&Token::LBrace, "'{'");
         let then = self.parse_block_members();
@@ -1486,6 +1496,7 @@ impl<'a> Parser<'a> {
             None
         };
         Member::When {
+            binding,
             cond,
             then,
             els,

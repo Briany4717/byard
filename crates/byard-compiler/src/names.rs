@@ -151,8 +151,14 @@ fn inside(member: &Member, out: &mut Vec<CompileError>) {
                 scope(&arm.body, HashMap::new(), true, out);
             }
         }
-        Member::When { then, els, .. } => {
-            scope(then, HashMap::new(), true, out);
+        Member::When {
+            binding, then, els, ..
+        } => {
+            let mut seen = HashMap::new();
+            if let Some((name, _)) = binding {
+                seen.insert(name.clone(), "a `when let`");
+            }
+            scope(then, seen, true, out);
             if let Some(els) = els {
                 scope(els, HashMap::new(), true, out);
             }
@@ -600,6 +606,18 @@ fn lint_view(view: &ViewDecl, drawn: &HashSet<Symbol>, out: &mut Vec<CompileErro
                     unread_in_members(arms, out);
                     continue;
                 }
+                Member::When {
+                    binding: Some((name, span)),
+                    then,
+                    ..
+                } => {
+                    if !name.as_str().starts_with('_')
+                        && !names_read_in_members(then).contains(name)
+                    {
+                        out.push(unread("let", name, *span));
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             if !name.as_str().starts_with('_') && !read(name) {
@@ -660,19 +678,27 @@ fn unread_here(expr: &Expr, out: &mut Vec<CompileError>) {
     }
 }
 
+/// Every name read inside a member list, including slot views drawn as
+/// elements.
+fn names_read_in_members(members: &[Member]) -> HashSet<Symbol> {
+    let mut read: HashSet<Symbol> = HashSet::new();
+    for member in members {
+        let mut copy = member.clone();
+        walk::member_exprs(&mut copy, &mut |e| {
+            if let Expr::Ident(name, _) = e {
+                read.insert(name.clone());
+            }
+        });
+    }
+    views_drawn_in(members, &mut read);
+    read
+}
+
 /// What the patterns of a `match` among a view's members bind and the arm
 /// never reads.
 fn unread_in_members(arms: &[Arm<Vec<Member>>], out: &mut Vec<CompileError>) {
     for arm in arms {
-        let mut read: HashSet<Symbol> = HashSet::new();
-        for member in &arm.body {
-            let mut copy = member.clone();
-            walk::member_exprs(&mut copy, &mut |e| {
-                if let Expr::Ident(name, _) = e {
-                    read.insert(name.clone());
-                }
-            });
-        }
+        let read = names_read_in_members(&arm.body);
         unread_binds(&arm.pattern, &|name| read.contains(name), out);
     }
 }

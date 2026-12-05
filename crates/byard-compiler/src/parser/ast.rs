@@ -1354,6 +1354,14 @@ pub enum Expr {
     Error(Span),
 }
 
+/// The method `xs[i] = v` and `m[k] = v` are rewritten to: the item of a list
+/// replaced, or the key of a map set. No program can write its name.
+pub(crate) const PUT_ITEM: &str = "[]=";
+/// The one a write that goes further than the item, `xs[i].n = v` or
+/// `xs[i] += 1`, is rewritten to. It needs the item to be there, which a key of
+/// a map need not be, so a map is not written to this way.
+pub(crate) const CHANGE_ITEM: &str = "[]~";
+
 /// One step of the path an assignment writes through.
 enum Step {
     /// `.name`
@@ -1363,10 +1371,10 @@ enum Step {
 }
 
 impl Expr {
-    /// `u.score = 10`, `u.a.b += 1`, `u.n++` and `xs[i] = v` as the write to the
-    /// whole value they mean: `u = { ..u, score: 10 }`, `xs = xs.updateAt(i, v)`,
-    /// one level down for each field or item of the path. `None` for anything
-    /// else.
+    /// `u.score = 10`, `u.a.b += 1`, `u.n++`, `xs[i] = v` and `m[k] = v` as the
+    /// write to the whole value they mean: `u = { ..u, score: 10 }`,
+    /// `xs = xs.[]=(i, v)` (see `PUT_ITEM`), one level down for each field or
+    /// item of the path. `None` for anything else.
     #[must_use]
     pub fn field_write(&self) -> Option<Expr> {
         let (target, op, value, span) = match self {
@@ -1428,6 +1436,7 @@ impl Expr {
             }
             e
         };
+        let plain = op == AssignOp::Assign;
         // What the innermost field becomes.
         let mut new = match op {
             AssignOp::Assign => value,
@@ -1452,7 +1461,11 @@ impl Expr {
                 Step::Item(i) => Self::Call {
                     callee: Box::new(Self::Member {
                         base: Box::new(read(depth)),
-                        field: Symbol::intern("updateAt"),
+                        field: Symbol::intern(if plain && depth + 1 == steps.len() {
+                            PUT_ITEM
+                        } else {
+                            CHANGE_ITEM
+                        }),
                         span,
                     }),
                     args: vec![

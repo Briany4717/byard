@@ -14,6 +14,54 @@ Text("{[1, 2, 3].len} {none.len}")
 let xs = [1, 2, 3]
 Text("{xs[0]} {xs[xs.len - 1]}")
 
+//# case: a-key-of-a-map-is-written
+//# fragment
+//# text: 10 2 2
+var stock: Map<Str, Int> = ["a": 1]
+on mount => {
+    stock["b"] = 2
+    stock["a"] = (stock["a"] ?? 0) + 9
+}
+Text("{stock["a"] ?? 0} {stock["b"] ?? 0} {stock.len}")
+
+//# case: a-key-or-value-of-another-type-is-not-written-into-a-map
+//# error: TypeMismatch
+//# diagnostics: 2
+//# fragment
+var stock: Map<Str, Int> = [:]
+on mount => {
+    stock["a"] = "two"
+    stock[3] = 1
+}
+Text("{stock.len}")
+
+//# case: only-a-whole-value-is-written-under-a-key
+//# error: TypeMismatch
+//# diagnostics: 3
+type P = { qty: Int }
+View Main() {
+    var stock: Map<Str, Int> = [:]
+    var people: Map<Str, P> = [:]
+    on mount => {
+        stock["a"] += 1
+        stock["a"]++
+        people["a"].qty = 2
+    }
+    Text("{stock.len} {people.len}")
+}
+
+//# case: a-set-and-a-text-have-no-items-to-write
+//# error: TypeMismatch
+//# diagnostics: 2
+//# fragment
+var seen: Set<Str> = Set()
+var title = "x"
+on mount => {
+    seen["a"] = "b"
+    title[0] = "y"
+}
+Text("{seen.len} {title}")
+
 //# case: index-out-of-range-is-nothing-today
 //# fault: IndexOutOfRange
 //# fragment

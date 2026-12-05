@@ -3251,6 +3251,12 @@ impl CompileError {
                 "[]" => format!(
                     "an item of a `{lhs_ty}` is found by a whole number, and this is a `{rhs_ty}`"
                 ),
+                "[]=" => format!(
+                    "an item is written into a list or a map, and this is a `{lhs_ty}`: give it a new value as a whole"
+                ),
+                "[]~" => format!(
+                    "a key of a `{lhs_ty}` may not be there, so only `m[k] = v` writes it: take the value with `if let` or `??`, and write the new one whole"
+                ),
                 "??" => format!("`??` needs a fallback of `{lhs_ty}`, and this is a `{rhs_ty}`"),
                 "match" => format!("`match` expects `{lhs_ty}`, and this is a `{rhs_ty}`"),
                 "Set" => format!("`Set(…)` takes a list of items, and this is a `{lhs_ty}`"),

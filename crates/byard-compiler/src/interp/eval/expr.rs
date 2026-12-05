@@ -15,7 +15,9 @@ use crate::diagnostics::{CompileError, Span};
 use crate::interp::env::{Env, SignalId, Value};
 use crate::interp::events::Action;
 use crate::interp::reactive::untrack;
-use crate::parser::ast::{AssignOp, BinOp, Expr, NumFormat, PostfixOp, StrPart, UnOp};
+use crate::parser::ast::{
+    AssignOp, BinOp, CHANGE_ITEM, Expr, NumFormat, PUT_ITEM, PostfixOp, StrPart, UnOp,
+};
 use crate::symbol::Symbol;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -2847,15 +2849,18 @@ impl Interpreter {
             // `xs.insertAt(i, x)` and `xs.updateAt(i, x)`: a new list with `x`
             // put before the item at `i` (`i` may be the length, to put it
             // last), or in its place. A position the list does not have leaves
-            // it as it was.
-            "insertAt" | "updateAt" => {
+            // it as it was. `xs[i] = v` and `m[k] = v` come here too.
+            "insertAt" | "updateAt" | PUT_ITEM | CHANGE_ITEM => {
                 let insert = name.as_str() == "insertAt";
+                let sets_key = name.as_str() == PUT_ITEM;
                 let mut at = self.lower_expr(&args.first()?.value, payload_name);
                 let mut item = self.lower_expr(&args.get(1)?.value, payload_name);
                 Some(Box::new(move |ctx| {
-                    let at = at(ctx).as_int().and_then(|i| usize::try_from(i).ok());
+                    let key = at(ctx);
+                    let at = key.as_int().and_then(|i| usize::try_from(i).ok());
                     let item = item(ctx);
                     match base_c(ctx) {
+                        Value::Map(map) if sets_key => Value::Map(map.set(key, item)),
                         Value::List(mut xs) => {
                             // An `Int` put in a list of `Float`s is one.
                             let item = match item {

@@ -427,6 +427,15 @@ fn eval_binary_f(op: BinOp, a: f64, b: f64) -> Value {
     })
 }
 
+/// `value` as a decimal, where it is a whole number.
+fn decimal(value: Value) -> Value {
+    match value {
+        #[allow(clippy::cast_precision_loss)]
+        Value::Int(n) => Value::Float(n as f64),
+        other => other,
+    }
+}
+
 /// The single scalar-formatting function (RFC-0027 §3), now [`Value::to_text`].
 fn format_scalar(v: &Value) -> String {
     v.to_text()
@@ -1751,20 +1760,30 @@ impl Interpreter {
         args: &[crate::parser::ast::Arg],
         payload_name: Option<&Symbol>,
     ) -> Lowered {
-        // What a text shows of a `Color`, a `Duration` or an `Angle`, written
-        // in by the pass after the checks.
+        // What a text shows of a `Color`, a `Duration` or an `Angle`, and the
+        // decimal an `Int` is where arithmetic is of a `Float`: written in by
+        // the pass after the checks.
         if let Expr::Ident(name, _) = callee {
-            if matches!(name.as_str(), "__color" | "__duration" | "__angle") {
+            if matches!(
+                name.as_str(),
+                "__color" | "__duration" | "__angle" | "__float"
+            ) {
                 let Some(first) = args.first() else {
                     return Box::new(|_| Value::Unit);
                 };
                 let mut value = self.lower_expr(&first.value, payload_name);
                 let which = name.clone();
+                if which.as_str() == "__float" {
+                    return Box::new(move |ctx| decimal(value(ctx)));
+                }
                 return Box::new(move |ctx| {
                     Value::Str(match (which.as_str(), value(ctx)) {
                         ("__color", Value::Int(n)) => shown_color(n),
                         ("__duration", Value::Int(ms)) => format!("{ms}ms"),
-                        ("__angle", Value::Float(rad)) => shown_angle(rad),
+                        ("__angle", angle) => match decimal(angle) {
+                            Value::Float(rad) => shown_angle(rad),
+                            other => other.to_text(),
+                        },
                         (_, other) => other.to_text(),
                     })
                 });

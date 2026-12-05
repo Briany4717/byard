@@ -18,19 +18,25 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::diagnostics::Span;
-use crate::infer::Shown;
+use crate::infer::{Inference, Shown};
 use crate::parser::ast::{
     Arm, BinOp, ConstDecl, EnumDecl, Expr, FnDecl, Member, Pattern, StrPart, ViewDecl,
 };
 use crate::resolve::walk;
 use crate::symbol::Symbol;
 
-/// Rewrites every `match` of `views`, and of the functions and constants they
-/// share, as the chain it means.
-pub(crate) fn matches(views: &mut [ViewDecl], map_loops: &[Span], shown: &[(Span, Shown)]) {
+/// Rewrites every `match` of `views`, and of the functions, constants and
+/// types they share, as the chain it means, and writes in what else the checks
+/// found that running has to know.
+pub(crate) fn matches(views: &mut [ViewDecl], checked: &Inference) {
     let mut enums = Enums::of(views.first().map(|v| &v.enums[..]).unwrap_or_default());
-    enums.map_loops = map_loops.iter().map(|s| (s.start, s.end)).collect();
-    enums.shown = shown.iter().map(|(s, k)| ((s.start, s.end), *k)).collect();
+    enums.map_loops = checked.map_loops.iter().map(|s| (s.start, s.end)).collect();
+    enums.shown = checked
+        .shown
+        .iter()
+        .map(|(s, k)| ((s.start, s.end), *k))
+        .collect();
+    enums.decimal = checked.decimal.iter().map(|s| (s.start, s.end)).collect();
     let (mut helpers, mut consts): (Vec<FnDecl>, Vec<ConstDecl>) = views
         .first()
         .map(|v| ((*v.helpers).clone(), (*v.consts).clone()))
@@ -46,8 +52,20 @@ pub(crate) fn matches(views: &mut [ViewDecl], map_loops: &[Span], shown: &[(Span
     for decl in &mut consts {
         in_expr(&mut decl.init, &enums);
     }
+    let mut records = views
+        .first()
+        .map(|v| (*v.records).clone())
+        .unwrap_or_default();
+    for default in records
+        .iter_mut()
+        .flat_map(|r| &mut r.fields)
+        .filter_map(|f| f.default.as_mut())
+    {
+        in_expr(default, &enums);
+    }
     let helpers = Arc::new(helpers);
     let consts = Arc::new(consts);
+    let records = Arc::new(records);
     for view in views {
         in_members(&mut view.body, &enums);
         for p in &mut view.params {
@@ -57,6 +75,20 @@ pub(crate) fn matches(views: &mut [ViewDecl], map_loops: &[Span], shown: &[(Span
         }
         view.helpers = Arc::clone(&helpers);
         view.consts = Arc::clone(&consts);
+        view.records = Arc::clone(&records);
+    }
+}
+
+/// A call to the hidden built-in `name`, which no program can write.
+fn builtin(name: &str, value: Expr, at: Span) -> Expr {
+    Expr::Call {
+        callee: Box::new(Expr::Ident(Symbol::intern(name), at)),
+        args: vec![crate::parser::ast::Arg {
+            name: None,
+            value,
+            bind: false,
+        }],
+        span: at,
     }
 }
 
@@ -89,15 +121,20 @@ fn rewrite(e: &mut Expr, enums: &Enums) {
                 Shown::Angle => "__angle",
             };
             let value = std::mem::replace(&mut **inner, Expr::Error(at));
-            **inner = Expr::Call {
-                callee: Box::new(Expr::Ident(Symbol::intern(name), at)),
-                args: vec![crate::parser::ast::Arg {
-                    name: None,
-                    value,
-                    bind: false,
-                }],
-                span: at,
-            };
+            **inner = builtin(name, value, at);
+        }
+        return;
+    }
+    // An `Int` may be kept where a `Float` is declared, and shows as one: it
+    // is in arithmetic that the two differ, so the arithmetic of a `Float` or
+    // an `Angle` makes its left side one, which the right then follows.
+    if let Expr::Binary { lhs, span, .. } = e {
+        if enums.decimal.contains(&(span.start, span.end))
+            && !matches!(**lhs, Expr::FloatLit(..) | Expr::AngleLit(..))
+        {
+            let at = lhs.span();
+            let value = std::mem::replace(&mut **lhs, Expr::Error(at));
+            **lhs = builtin("__float", value, at);
         }
         return;
     }
@@ -229,6 +266,8 @@ pub(crate) struct Enums {
     /// The expressions in a text's `{ }` that are a `Color`, a `Duration` or an
     /// `Angle`, by span.
     shown: HashMap<(u32, u32), Shown>,
+    /// The arithmetic done with decimals, by span.
+    decimal: std::collections::HashSet<(u32, u32)>,
 }
 
 impl Enums {
@@ -256,6 +295,7 @@ impl Enums {
             by_enum,
             map_loops: std::collections::HashSet::new(),
             shown: HashMap::new(),
+            decimal: std::collections::HashSet::new(),
         }
     }
 

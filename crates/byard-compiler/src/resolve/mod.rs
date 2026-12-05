@@ -571,16 +571,13 @@ fn resolve_root(
             message: "the program declares no `View`".to_string(),
         });
     }
-    let mut map_loops = Vec::new();
-    let mut shown = Vec::new();
+    let mut checked = crate::infer::Inference::default();
     if r.errors.is_empty() {
-        let checked = crate::infer::check_views(&views);
-        r.errors.extend(checked.errors);
-        map_loops = checked.map_loops;
-        shown = checked.shown;
+        checked = crate::infer::check_views(&views);
+        r.errors.append(&mut checked.errors);
     }
     // What was written has been checked; what runs is the chain it means.
-    crate::desugar::matches(&mut views, &map_loops, &shown);
+    crate::desugar::matches(&mut views, &checked);
 
     ResolvedProgram {
         views,

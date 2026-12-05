@@ -392,9 +392,13 @@ pub enum Member {
         /// Source span.
         span: Span,
     },
-    /// `when cond { ... } else { ... }`, structural reactivity.
+    /// `when cond { ... } else { ... }` or `when let name = expr { ... } else { ... }`,
+    /// structural reactivity.
     When {
-        /// Condition.
+        /// Optional `let name =` binding: when `Some`, `cond` is the optional
+        /// value tested against `none` and bound to `name` inside `then`.
+        binding: Option<(Symbol, Span)>,
+        /// Condition (or optional expression when `binding` is `Some`).
         cond: Expr,
         /// Then-branch members.
         then: Vec<Member>,

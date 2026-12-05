@@ -141,6 +141,10 @@ pub(super) fn lower_canvas_items(members: &[Member]) -> Vec<CanvasItem> {
                 then: lower_canvas_items(then),
                 els: els.as_deref().map(lower_canvas_items).unwrap_or_default(),
             }),
+            Member::Let { name, init, .. } => Some(CanvasItem::Let {
+                name: name.clone(),
+                init: init.clone(),
+            }),
             _ => None,
         })
         .collect()
@@ -952,6 +956,7 @@ impl Interpreter {
                     } else {
                         els
                     };
+                    let base = self.env.len();
                     self.emit_canvas_items(
                         taken,
                         canvas,
@@ -960,6 +965,11 @@ impl Interpreter {
                         group.as_deref_mut(),
                         frame,
                     );
+                    self.env.truncate(base);
+                }
+                CanvasItem::Let { name, init } => {
+                    let value = self.eval_pure(init);
+                    self.env.push(name.clone(), value);
                 }
             }
         }
@@ -1640,11 +1650,18 @@ impl Interpreter {
                 Member::When {
                     cond, then, els, ..
                 } => {
+                    let base = self.env.len();
                     if self.eval_pure(cond).as_bool().unwrap_or(false) {
                         self.push_path_commands(then, canvas, out);
                     } else if let Some(els) = els {
                         self.push_path_commands(els, canvas, out);
                     }
+                    self.env.truncate(base);
+                    continue;
+                }
+                Member::Let { name, init, .. } => {
+                    let value = self.eval_pure(init);
+                    self.env.push(name.clone(), value);
                     continue;
                 }
                 _ => continue,

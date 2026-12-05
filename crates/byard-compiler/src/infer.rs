@@ -1985,7 +1985,13 @@ impl Checker<'_> {
         let mut enum_name: Option<Symbol> = None;
         let mut at = member;
         loop {
-            let Member::When { cond, els, .. } = at else {
+            let Member::When {
+                binding: None,
+                cond,
+                els,
+                ..
+            } = at
+            else {
                 return;
             };
             let Expr::Binary {
@@ -3034,7 +3040,56 @@ impl Checker<'_> {
                 self.check_scoped(body, &shadow);
             }
             Member::When {
-                cond, then, els, ..
+                binding: Some((name, _)),
+                cond,
+                then,
+                els,
+                ..
+            } => {
+                let was_optional_name = matches!(
+                    cond,
+                    Expr::Ident(n, _)
+                        if self.optional.contains(n)
+                            && matches!(self.origins.get(n), Some(Origin::Param | Origin::Var))
+                );
+                let opt_path = self.optional_path(cond);
+                let lacking = self.lacking_field(cond);
+                let found = self.value_passed_on(cond, None);
+                let inner = match &found {
+                    Ty::Optional(inner) => (**inner).clone(),
+                    _ if opt_path.is_some() || lacking.is_some() || was_optional_name => {
+                        found.clone()
+                    }
+                    _ => {
+                        if is_concrete(&found) {
+                            let subject = match cond {
+                                Expr::Ident(n, _) => n.as_str().to_string(),
+                                _ => "this value".to_string(),
+                            };
+                            self.errors.push(CompileError::NoneNeedsOptional {
+                                span: cond.span(),
+                                name: subject,
+                            });
+                        }
+                        found.clone()
+                    }
+                };
+                self.no_state_in(then, "when");
+                if let Some(els) = els {
+                    self.no_state_in(els, "when");
+                }
+                let when_true: Vec<String> = opt_path.into_iter().collect();
+                self.narrowed_in(when_true, |s| s.check_scoped(then, &[(name, inner)]));
+                if let Some(els) = els {
+                    self.narrowed_in(Vec::new(), |s| s.check_scoped(els, &[]));
+                }
+            }
+            Member::When {
+                binding: None,
+                cond,
+                then,
+                els,
+                ..
             } => {
                 // The head of a chain is told first, and the links inside it are
                 // then part of what was told.

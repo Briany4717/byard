@@ -131,11 +131,13 @@ fn with_layout(
                 Member::Element(e)
             }
             Member::When {
+                binding,
                 cond,
                 then,
                 els,
                 span,
             } => Member::When {
+                binding: binding.clone(),
                 cond: cond.clone(),
                 then: with_layout(then, attrs, params),
                 els: els.as_deref().map(|e| with_layout(e, attrs, params)),

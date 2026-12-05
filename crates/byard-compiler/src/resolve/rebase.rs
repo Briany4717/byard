@@ -217,12 +217,16 @@ fn shift_member(member: &mut Member, delta: Move) {
             }
         }
         Member::When {
+            binding,
             cond,
             then,
             els,
             span,
         } => {
             shift(span, delta);
+            if let Some((_, name_span)) = binding {
+                shift(name_span, delta);
+            }
             shift_expr(cond, delta);
             for m in then {
                 shift_member(m, delta);

@@ -167,6 +167,13 @@ pub enum CanvasItem {
         /// Else-branch items.
         els: Vec<CanvasItem>,
     },
+    /// `let name = init`, bound for the remaining items in its block.
+    Let {
+        /// Binding name.
+        name: Symbol,
+        /// Value expression, evaluated per tick.
+        init: Expr,
+    },
 }
 
 /// A resolved first-class style value (RFC-0016): a flat base attribute set

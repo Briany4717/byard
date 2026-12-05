@@ -278,6 +278,7 @@ fn collect_member_tokens(members: &[Member], out: &mut Vec<RawToken>) {
                 }
             }
             Member::When {
+                binding,
                 cond,
                 then,
                 els,
@@ -288,6 +289,13 @@ fn collect_member_tokens(members: &[Member], out: &mut Vec<RawToken>) {
                     token_type: 0,                               // KEYWORD
                     modifiers: 0,
                 });
+                if let Some((_, name_span)) = binding {
+                    out.push(RawToken {
+                        span: *name_span,
+                        token_type: 3, // VARIABLE
+                        modifiers: 1,  // DECLARATION
+                    });
+                }
                 collect_expr_tokens(cond, out);
                 collect_member_tokens(then, out);
                 if let Some(els_members) = els {

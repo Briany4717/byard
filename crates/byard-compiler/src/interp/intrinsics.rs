@@ -905,7 +905,7 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
                 focusable: true,
                 interactive: true,
                 props,
-                events: events_from(true, &["change", "input", "submit"]),
+                events: events_from(true, &["change", "input", "submit", "text_input"]),
             }
         }
         "Toggle" => {

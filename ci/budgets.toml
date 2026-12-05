@@ -25,8 +25,12 @@ first_frame_ms = 3000
 # rounded up. It was 22_092_064 when the ceiling was first set; RFC-0059 to
 # 0067 (the language Byard Material needed) and four rounds of fixes grew it
 # by 5.2% (22_801_528 at #420, 23_176_744 at #428, 23_234_872 at #432).
+# Raised from 24_400_000 at #526: telling the faults of a running program adds
+# 111_168 bytes (24_302_608 to 24_413_776), code and unwind tables of the
+# lowered operations that note them, which a shipped app needs to say where it
+# went wrong. The new ceiling leaves about 1%.
 # Read by the `budgets` job in .github/workflows/ci.yml.
-aura_weather_stripped_bytes = 24_400_000
+aura_weather_stripped_bytes = 24_700_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of
@@ -59,8 +63,11 @@ search_keystroke_ms = 400
 # the whole process: milliseconds for 1000 calls, and what they cost as a
 # percentage of 10 calls. A body is checked once for each shape of call, so a
 # thousand calls cost about the same as ten; before that they cost nine times
-# as much. The ceilings are about three times what a CI runner measures.
+# as much. The time ceiling is far above what a CI runner measures. The ratio
+# depends on how much of a check of 10 calls is the process starting: on a CI
+# runner that check takes about a dozen milliseconds and the ratio is near 280,
+# so its ceiling leaves room for that to move and is still far below nine times.
 # Read by crates/byard-cli/tests/it/check_scales.rs (ignored there, run by the
 # `budgets` step in ci.yml).
 calls_1000_ms = 500
-calls_1000_over_10_percent = 300
+calls_1000_over_10_percent = 500

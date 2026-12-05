@@ -597,6 +597,9 @@ fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) 
     };
     // What the last input was, for saying where a check ran.
     let mut prev: Option<String> = None;
+    if let Some(failure) = faulted(project, &mut scene, "on the first frame".to_string()) {
+        return (Some(failure), Some(scene));
+    }
     for (i, step) in test.steps.iter().enumerate() {
         let failed = match step {
             TestStep::Act(act) => {
@@ -628,8 +631,18 @@ fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) 
             let tree = tree_text(&scene);
             return (Some(Failure { at, reasons, tree }), Some(scene));
         }
+        let at = prev.as_ref().map_or_else(
+            || format!("step {}", i + 1),
+            |d| format!("step {} (after {d})", i + 1),
+        );
+        if let Some(failure) = faulted(project, &mut scene, at) {
+            return (Some(failure), Some(scene));
+        }
     }
     scene.settle(test.at);
+    if let Some(failure) = faulted(project, &mut scene, "as the scene settled".to_string()) {
+        return (Some(failure), Some(scene));
+    }
     let tree = tree_text(&scene);
     let reasons = unmet(&test.last, &tree);
     if reasons.is_empty() {
@@ -639,6 +652,25 @@ fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) 
         format!("after the last step ({d})")
     });
     (Some(Failure { at, reasons, tree }), Some(scene))
+}
+
+/// The failure a fault is: the program did something with no right answer
+/// while it was driven, whatever it then drew.
+fn faulted(project: &Project, scene: &mut Scene, at: String) -> Option<Failure> {
+    let faults = scene.take_faults();
+    if faults.is_empty() {
+        return None;
+    }
+    let text = byard_compiler::diagnostics::render(
+        &faults,
+        project.source_map(),
+        byard_compiler::diagnostics::Style::PLAIN,
+    );
+    Some(Failure {
+        at,
+        reasons: vec![text.trim_end().to_string()],
+        tree: tree_text(scene),
+    })
 }
 
 /// `file-name` for a picture: the name's letters and digits, lowercased, with

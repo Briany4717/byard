@@ -43,6 +43,7 @@ mod controls;
 mod editing;
 mod element;
 mod expr;
+mod fault;
 mod focus;
 mod follow;
 mod instance;
@@ -659,9 +660,17 @@ pub struct Interpreter {
     /// call whose name resolves here is a user-view instantiation, not a
     /// container.
     view_table: super::views::ViewTable,
-    /// Current user-view instantiation depth, bounded by [`MAX_INSTANCE_DEPTH`]
-    /// to guard against runaway guarded recursion (RFC-0007 §4).
-    instance_depth: u32,
+    /// The user views being expanded, bounded by [`MAX_INSTANCE_DEPTH`] to
+    /// guard against runaway recursion (RFC-0007 §4). A body lowered later (a
+    /// `when` branch, a `for` row, a route) gets back the chain it was written
+    /// under, so the bound counts the same however late it is expanded.
+    views: Option<std::rc::Rc<instance::ViewChain>>,
+    /// The views whose recursion ran past the bound. None of them is expanded
+    /// inside itself again, so a runaway recursion is cut once, however many
+    /// times its body calls itself.
+    cut_views: std::collections::HashSet<Symbol>,
+    /// How many views the current pass has expanded, against its limits.
+    expansion: instance::Expansion,
     /// Current `for`-body lowering depth. Like `instance_depth`, a non-zero
     /// value means an event action lowered *now* must capture the live
     /// environment (the loop variable `t`) so a render-time re-lowering of the
@@ -821,6 +830,12 @@ pub struct Interpreter {
     /// currently the overlapping-blurs stack check, run over the frame's
     /// emitted backdrops at the end of [`render`](Self::render).
     perf_warnings: Vec<PerfWarning>,
+    /// What the running program has done that has no right answer.
+    faults: fault::Faults,
+    /// How many expressions that may be nothing, the left of a `??` or what
+    /// is compared with `none`, are being lowered: nothing read inside one is
+    /// a fault.
+    probing: u32,
     /// RFC-0038 `on measure`: one slot per element that declared the event,
     /// allocated at lower time and indexed by
     /// [`RenderNode::Box::measure`](RenderNode::Box). An element that does not
@@ -905,8 +920,8 @@ pub struct Interpreter {
     /// The program's top-level functions (RFC-0002), by canonical name, as
     /// entries of `fn_table`. Rebuilt by [`Self::load_views`].
     top_fns: std::collections::HashMap<Symbol, super::env::AstId>,
-    /// The edition the loaded program is written in (from its first view).
-    edition: crate::edition::Edition,
+    /// The edition of each file of the loaded program (from its first view).
+    editions: std::sync::Arc<crate::edition::EditionMap>,
     /// The program's top-level constants (RFC-0055), by canonical name, each
     /// evaluated once by [`Self::load_views`]. A read is a clone of the value.
     consts: std::collections::HashMap<Symbol, Value>,
@@ -1369,16 +1384,17 @@ impl Interpreter {
         self.expanded_calls = on.then(Default::default);
     }
 
-    /// Whether `len`, `slice`, `indexOf` and `s[i]` count what a reader sees as
-    /// a character (a grapheme cluster, from edition 2027) and not a code point.
-    pub(super) fn counts_graphemes(&self) -> bool {
-        self.edition >= crate::edition::Edition::E2027
+    /// Whether a `len`, `slice`, `indexOf` or `s[i]` written at `at` counts
+    /// what a reader sees as a character (a grapheme cluster, from edition
+    /// 2027) and not a code point.
+    pub(super) fn counts_graphemes(&self, at: Span) -> bool {
+        self.editions.at(at) >= crate::edition::Edition::E2027
     }
 
-    /// Whether an `Int` that overflows stops at the end of its range, as the
-    /// edition the program is written in says (2027), and not wraps.
-    pub(super) fn saturates(&self) -> bool {
-        self.edition >= crate::edition::Edition::E2027
+    /// Whether an `Int` that overflows in what is written at `at` stops at the
+    /// end of its range, as the edition of that file says (2027), and not wraps.
+    pub(super) fn saturates(&self, at: Span) -> bool {
+        self.editions.at(at) >= crate::edition::Edition::E2027
     }
 
     /// Builds the user-`View` registry (RFC-0007 §1) from a whole file's
@@ -1388,12 +1404,15 @@ impl Interpreter {
     /// unguarded-cycle `RecursiveView` (RFC-0007 §4), which are also
     /// recorded in [`Interpreter::errors`].
     pub fn load_views(&mut self, views: &[ViewDecl]) -> Vec<CompileError> {
+        self.faults.clear();
+        self.faults.follow(&mut self.ctx);
         // Every view carries the same program-wide function table; register
         // it once, fresh, so a reload replaces rather than accumulates names.
         self.top_fns.clear();
-        self.edition = views
+        self.editions = views
             .first()
-            .map_or(crate::edition::Edition::BASELINE, |v| v.edition);
+            .map(|v| std::sync::Arc::clone(&v.editions))
+            .unwrap_or_default();
         self.window_sites = surfaces::index_windows(views);
         if let Some(first) = views.first() {
             self.records = std::rc::Rc::new(
@@ -1840,6 +1859,8 @@ impl Interpreter {
         // The tree is about to be re-lowered from a different AST, so nothing
         // about last frame's build order can be assumed (RFC-0032 §R4).
         self.invalidate_retained_layout();
+        self.faults.clear();
+        self.faults.follow(&mut self.ctx);
         self.reloads += 1;
         let old = std::mem::take(&mut self.var_sigs);
         self.env = Env::new();
@@ -2484,6 +2505,7 @@ impl Interpreter {
     pub(super) fn settle_structure(&mut self, tree: &[RenderNode]) -> bool {
         let mut passes = 0;
         let mut structure_changed = false;
+        self.expansion.next_pass();
         loop {
             // The structural walk marks every effect it reaches; settling
             // reads those marks and fires the mount/unmount edges they imply
@@ -2568,6 +2590,29 @@ impl Interpreter {
         &self.perf_warnings
     }
 
+    /// The faults of the running program since the last call, each place told
+    /// once for as long as the program is the same: a division by zero, an
+    /// `Int` overflow, an index past the end or a field read from nothing. Each
+    /// is a warning with the span of what did it; the program has gone on with
+    /// the answer it always gives.
+    pub fn take_faults(&mut self) -> Vec<CompileError> {
+        self.faults.take()
+    }
+
+    /// Lowers with `lower` an expression that may well be nothing.
+    fn probing<T>(&mut self, lower: impl FnOnce(&mut Self) -> T) -> T {
+        self.probing += 1;
+        let out = lower(self);
+        self.probing -= 1;
+        out
+    }
+
+    /// Where a read lowered here notes that it found nothing, unless nothing
+    /// is expected here.
+    fn fault_sink(&self) -> Option<fault::Faults> {
+        (self.probing == 0).then(|| self.faults.clone())
+    }
+
     /// Processes a whole `View`: its declarations first (so bindings can resolve
     /// names), then lowers its top-level elements into a render tree, handling
     /// `when`/`for` structural members.
@@ -2588,6 +2633,9 @@ impl Interpreter {
         // The root is outside every call, whatever the last lowering left.
         self.cur_inst = 0;
         self.ctx_chain = None;
+        self.views = None;
+        self.cut_views.clear();
+        self.expansion = instance::Expansion::default();
         // RFC-0018: a fresh tree gets fresh `when`/`for` pools; the previous
         // tree's pool ids are discarded with it (hot-reload re-lowers the tree).
         self.for_pools.clear();

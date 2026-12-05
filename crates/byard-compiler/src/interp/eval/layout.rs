@@ -18,7 +18,7 @@ use super::text_field::FieldLines;
 use super::{Interpreter, RenderNode};
 use crate::diagnostics::{CompileError, Span};
 use crate::interp::env::Value;
-use crate::interp::reactive::ScopeId;
+use crate::interp::reactive::{ScopeId, Shown};
 
 /// Whether the element being laid out is the direct child of a `ZStack`, which
 /// places it in one grid cell where `align_self` and `grow` mean "fill the
@@ -95,6 +95,8 @@ pub(super) struct SharedFrame<'a> {
 /// and lowered only the first time the condition selects it, then reused, so an
 /// untaken (possibly recursive) branch costs nothing until it is actually shown.
 pub(super) struct WhenPool {
+    /// The binding of the condition, which says which branch is on screen.
+    pub(super) cond: ScopeId,
     /// The `then` branch AST.
     pub(super) then_ast: Vec<Member>,
     /// The `else` branch AST (empty when there is no `else`).
@@ -120,6 +122,8 @@ pub(super) struct WhenPool {
     /// The contexts provided above the `when` (RFC-0065), put back while a
     /// branch is lowered so an `inject` in it finds them.
     pub(super) ctx: Option<std::rc::Rc<super::CtxNode>>,
+    /// The views being expanded where it was written, put back with them.
+    pub(super) views: Option<std::rc::Rc<super::instance::ViewChain>>,
     /// The lowered `then` branch, once first taken.
     pub(super) then: Option<Vec<RenderNode>>,
     /// The lowered `else` branch, once first taken.
@@ -148,6 +152,8 @@ pub(super) struct Leaving {
 /// reused across frames; each slot's element value lives in `item_slots[i]`,
 /// which the driver rewrites from the current list before painting.
 pub(super) struct ForPool {
+    /// The binding of the list, which says which rows are on screen.
+    pub(super) list: ScopeId,
     /// The loop variable name, bound to each slot's signal when lowering a body.
     pub(super) item_var: Symbol,
     /// The optional index variable (`for i, item in …`, RFC-0025). Bound to the
@@ -168,6 +174,8 @@ pub(super) struct ForPool {
     pub(super) slots: Option<std::rc::Rc<super::SlotFrame>>,
     /// The contexts provided above the `for` (see `WhenPool::ctx`).
     pub(super) ctx: Option<std::rc::Rc<super::CtxNode>>,
+    /// The views being expanded where it was written, put back with them.
+    pub(super) views: Option<std::rc::Rc<super::instance::ViewChain>>,
     /// One signal per pooled index, holding that slot's current element value.
     pub(super) item_slots: Vec<super::env::SignalId>,
     /// One lowered body per pooled index. A prefix of `item_slots`: a pool that
@@ -720,15 +728,19 @@ impl Interpreter {
             self.slot_stack.push(frame);
         }
         let outer_ctx = std::mem::replace(&mut self.ctx_chain, self.when_pools[pool].ctx.clone());
+        let outer_views = std::mem::replace(&mut self.views, self.when_pools[pool].views.clone());
         // The scopes the branch opens are recorded, so a route popped with this
         // `when` in it can retire them.
         self.ctx.push_scope_tracker();
         let nodes = self.lower_body_members(&ast, &known_refs, true);
         let scopes = self.ctx.pop_scope_tracker();
+        self.ctx
+            .shown_while(&scopes, self.when_pools[pool].cond, Shown::Branch(take));
         if pushed {
             self.slot_stack.pop();
         }
         self.ctx_chain = outer_ctx;
+        self.views = outer_views;
         self.restored_depth -= u32::from(restored);
         self.cur_inst = enclosing;
         self.env.truncate(env_base);
@@ -748,8 +760,9 @@ impl Interpreter {
         // is released before `lower_members` (which may append *nested* pools).
         let item_var = self.for_pools[pool].item_var.clone();
         let index_var = self.for_pools[pool].index_var.clone();
+        let at = self.for_pools[pool].bodies.len();
         #[allow(clippy::cast_possible_wrap)]
-        let slot_index = self.for_pools[pool].bodies.len() as i64;
+        let slot_index = at as i64;
         let body_ast = self.for_pools[pool].body.clone();
         let known: Vec<String> = self.for_pools[pool].known_views.clone();
         let env_snap = self.for_pools[pool].env_snapshot.clone();
@@ -778,13 +791,17 @@ impl Interpreter {
             self.slot_stack.push(frame);
         }
         let outer_ctx = std::mem::replace(&mut self.ctx_chain, self.for_pools[pool].ctx.clone());
+        let outer_views = std::mem::replace(&mut self.views, self.for_pools[pool].views.clone());
         self.ctx.push_scope_tracker();
         let body_nodes = self.lower_body_members(&body_ast, &known_refs, false);
         let scopes = self.ctx.pop_scope_tracker();
+        self.ctx
+            .shown_while(&scopes, self.for_pools[pool].list, Shown::Row(at));
         if pushed {
             self.slot_stack.pop();
         }
         self.ctx_chain = outer_ctx;
+        self.views = outer_views;
         self.for_depth -= 1;
         self.cur_inst = enclosing;
         self.env.truncate(env_base);
@@ -1244,6 +1261,10 @@ impl Interpreter {
             let k = f.keyed.as_mut().expect("a keyed for has its key state");
             k.index_slots = n_index;
             k.keys = n_keys;
+        }
+        // Each row is on screen by the place it has now.
+        for (at, scopes) in f.slot_scopes.iter().enumerate() {
+            self.ctx.shown_while(scopes, f.list, Shown::Row(at));
         }
         // 4. Rows that are gone for good go now.
         if !dying.is_empty() {

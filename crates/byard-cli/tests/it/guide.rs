@@ -14,12 +14,13 @@
 //! | ```` ```byld ````          | A complete file. Zero diagnostics, warnings included.   |
 //! | ```` ```byld,fragment ```` | Statements or elements. Wrapped in `View Main() { … }`, then as above. |
 //! | ```` ```byld,fails ````    | At least one diagnostic. For showing what an error looks like. |
+//! | ```` ```byld,faults ````   | A complete file that checks clean and faults when its first frame is drawn. |
 //! | ```` ```byld,ignore ````   | Not checked. Say why in a comment beside it.            |
 //! | ```` ```byld,edition2027 ```` | As the plain fence, written in edition 2027 (it combines with `fragment`: `byld,fragment,edition2027`). |
 //!
 //! Two more tags keep the prose honest:
 //!
-//! - ```` ```diagnostic ```` straight after a `fails` block quotes the
+//! - ```` ```diagnostic ```` straight after a `fails` or `faults` block quotes the
 //!   compiler's words. Every non-empty line must appear in a diagnostic the
 //!   block really produces, as `error[Kind]: message`.
 //! - ```` ```toml ```` must parse as TOML (`toml,ignore` is skipped).
@@ -44,8 +45,10 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use byard_compiler::interp::eval::Interpreter;
 use byard_compiler::interp::theme::Theme;
 use byard_compiler::resolve::{PackageProvider, SourceFile};
+use byard_core::frame::RenderFrame;
 
 /// The repository, as the book links to it.
 const REPO_URL: &str = "https://github.com/Briany4717/byard/";
@@ -72,6 +75,8 @@ enum Mode {
     Fragment,
     /// At least one diagnostic.
     Fails,
+    /// No diagnostic, and at least one fault as it runs.
+    Faults,
     /// Not checked.
     Ignore,
 }
@@ -260,6 +265,54 @@ fn diagnostics_of(src: &str, edition: byard_compiler::edition::Edition) -> Vec<S
         .collect()
 }
 
+/// The faults of the first frame of a program that checks clean, written as
+/// `byard shot` writes them.
+fn faults_of(src: &str, edition: byard_compiler::edition::Edition) -> Vec<String> {
+    let program = byard_compiler::resolve::resolve_program_in(
+        vec![SourceFile {
+            name: "main.byd".to_string(),
+            source: src.to_string(),
+        }],
+        &mut NoPackages,
+        edition,
+    );
+    let Some(root) = byard_compiler::parser::ast::root_view(&program.views) else {
+        return Vec::new();
+    };
+    let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
+    let mut interp = Interpreter::new();
+    interp.set_theme(Theme::byard_base());
+    interp.load_views(&program.views);
+    let tree = interp.lower_view(root, &known);
+    interp.tick();
+    interp.render(&tree, &mut RenderFrame::new(), 400.0, 400.0);
+    interp
+        .take_faults()
+        .iter()
+        .map(|fault| program.source_map.render_line(fault))
+        .collect()
+}
+
+/// What a `byld,faults` sample faults with, given what checking it found, or
+/// why it is not one.
+fn faults_of_a_sound_sample(
+    src: &str,
+    edition: byard_compiler::edition::Edition,
+    found: &[String],
+) -> Result<Vec<String>, String> {
+    if !found.is_empty() {
+        return Err(format!(
+            "a `byld,faults` sample must check clean:\n{}",
+            indent_lines(found)
+        ));
+    }
+    let faults = faults_of(src, edition);
+    if faults.is_empty() {
+        return Err("this `byld,faults` sample runs without a fault".to_string());
+    }
+    Ok(faults)
+}
+
 /// The text to check for a block, and how many lines the test added above it.
 fn source_of(block: &Block, mode: Mode) -> (String, usize) {
     match mode {
@@ -291,11 +344,12 @@ fn mode_of(block: &Block) -> Result<Mode, String> {
         mode = match tag.as_str() {
             "fragment" => Mode::Fragment,
             "fails" => Mode::Fails,
+            "faults" => Mode::Faults,
             "ignore" => Mode::Ignore,
             "edition2027" => continue,
             other => {
                 return Err(format!(
-                    "{}: unknown tag `{other}` on a byld block (use fragment, fails or ignore)",
+                    "{}: unknown tag `{other}` on a byld block (use fragment, fails, faults or ignore)",
                     block.place()
                 ));
             }
@@ -310,11 +364,12 @@ struct Tally {
     checked: usize,
     fragments: usize,
     fails: usize,
+    faults: usize,
     ignored: usize,
 }
 
 /// Runs every `byld` block, and every `diagnostic` block that follows a
-/// `fails` one. Returns what was checked, or every problem found.
+/// `fails` or `faults` one. Returns what was checked, or every problem found.
 fn check_samples(blocks: &[Block]) -> Result<Tally, String> {
     let mut problems = String::new();
     let mut tally = Tally::default();
@@ -328,7 +383,7 @@ fn check_samples(blocks: &[Block]) -> Result<Tally, String> {
             let Some((_, produced)) = shown.as_ref().filter(|_| follows) else {
                 let _ = writeln!(
                     problems,
-                    "{}: a `diagnostic` block must come straight after a `byld,fails` block",
+                    "{}: a `diagnostic` block must come straight after a `byld,fails` or `byld,faults` block",
                     block.place()
                 );
                 continue;
@@ -398,6 +453,15 @@ fn check_samples(blocks: &[Block]) -> Result<Tally, String> {
                     );
                 }
                 shown = Some((index, found));
+            }
+            Mode::Faults => {
+                tally.faults += 1;
+                match faults_of_a_sound_sample(&src, edition, &found) {
+                    Ok(faults) => shown = Some((index, faults)),
+                    Err(why) => {
+                        let _ = writeln!(problems, "{}: {why}", block.place());
+                    }
+                }
             }
             Mode::Ignore => {}
         }
@@ -480,6 +544,18 @@ fn the_harness_reports_what_it_should() {
         check_samples(&made_up)
             .unwrap_err()
             .contains("does not produce")
+    );
+
+    // A `faults` sample checks clean and faults as it runs.
+    let faulting = chapter(
+        "```byld,faults\nView Main() {\n    var n = 0\n    Text(\"{1 / n}\")\n}\n```\n```diagnostic\nwarning[DivisionByZero]\n```\n",
+    );
+    assert_eq!(check_samples(&faulting).unwrap().faults, 1);
+    let sound = chapter("```byld,faults\nView Main() { Text(\"hi\") }\n```\n");
+    assert!(
+        check_samples(&sound)
+            .unwrap_err()
+            .contains("runs without a fault")
     );
 
     // A tag the test does not know is not silently skipped.

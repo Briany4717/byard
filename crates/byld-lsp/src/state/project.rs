@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use byard_compiler::CompileError;
+use byard_compiler::edition::Edition;
 use byard_compiler::interp::theme::Theme;
 use byard_compiler::parser::ast::ViewDecl;
 use byard_compiler::resolve::{
@@ -82,6 +83,7 @@ struct SourceEntry {
 struct MemoPackages {
     inner: FsProvider,
     memo: HashMap<(String, String), Result<Vec<SourceFile>, String>>,
+    editions: HashMap<String, Result<Edition, String>>,
 }
 
 impl PackageProvider for MemoPackages {
@@ -92,6 +94,15 @@ impl PackageProvider for MemoPackages {
         }
         let answer = self.inner.package_files(dependent, package);
         self.memo.insert(key, answer.clone());
+        answer
+    }
+
+    fn package_edition(&mut self, package: &str) -> Result<Edition, String> {
+        if let Some(answer) = self.editions.get(package) {
+            return answer.clone();
+        }
+        let answer = self.inner.package_edition(package);
+        self.editions.insert(package.to_string(), answer.clone());
         answer
     }
 }
@@ -171,6 +182,7 @@ impl Project {
         let packages = Mutex::new(MemoPackages {
             inner: FsProvider::new(&manifest, lock),
             memo: HashMap::new(),
+            editions: HashMap::new(),
         });
         Ok(Self {
             manifest,

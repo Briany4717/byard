@@ -83,6 +83,92 @@ impl CompileReport {
     }
 }
 
+/// Something a running program did that has no right answer: it divided by
+/// zero, an `Int` went past its range, it read past the end of a list or a
+/// field of nothing. The program carried on with the value the language gives
+/// that case; this says where it happened.
+///
+/// A running app prints each one to stderr, once per place in the source, and
+/// hands it to the hook set with [`App::on_fault`](crate::App::on_fault).
+#[derive(Clone)]
+pub struct Fault {
+    error: CompileError,
+    source_map: SourceMap,
+}
+
+impl Fault {
+    /// What happened, as a diagnostic: its kind and its span.
+    #[must_use]
+    pub fn diagnostic(&self) -> &CompileError {
+        &self.error
+    }
+
+    /// The files the diagnostic's span points into: use [`SourceMap::locate`]
+    /// for its file and local span.
+    #[must_use]
+    pub fn source_map(&self) -> &SourceMap {
+        &self.source_map
+    }
+
+    /// The full text, without colour: the `file:line:col` line with the
+    /// message, then the source line with a caret under the place.
+    #[must_use]
+    pub fn render(&self) -> String {
+        diagnostics::render(
+            std::slice::from_ref(&self.error),
+            &self.source_map,
+            Style::PLAIN,
+        )
+    }
+}
+
+/// The message alone, on one line.
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.error.headline())
+    }
+}
+
+impl fmt::Debug for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Fault").field(&self.error).finish()
+    }
+}
+
+/// What an app does with the faults of the program it runs.
+#[derive(Default)]
+pub(crate) struct FaultLog {
+    /// The files the running program's spans point into.
+    pub(crate) source_map: SourceMap,
+    /// The app's own hook, beside the line on stderr.
+    pub(crate) hook: Option<FaultHook>,
+}
+
+/// The hook of [`App::on_fault`](crate::App::on_fault).
+pub(crate) type FaultHook = Box<dyn FnMut(&Fault) + Send>;
+
+impl FaultLog {
+    /// Prints each fault with its source line, and hands it to the hook.
+    pub(crate) fn tell(&mut self, faults: Vec<CompileError>) {
+        for error in faults {
+            eprintln!(
+                "{}",
+                diagnostics::render(
+                    std::slice::from_ref(&error),
+                    &self.source_map,
+                    Style::for_stderr()
+                )
+            );
+            if let Some(hook) = self.hook.as_mut() {
+                hook(&Fault {
+                    error,
+                    source_map: self.source_map.clone(),
+                });
+            }
+        }
+    }
+}
+
 /// The one-line summary that goes under the diagnostics `run` printed.
 impl fmt::Display for CompileReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

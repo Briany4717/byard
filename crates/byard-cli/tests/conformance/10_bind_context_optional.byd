@@ -334,3 +334,392 @@ var picked: Int? = 1
 var out = 0
 on mount => { if let v = picked { out = v } out = v }
 Text("{out}")
+
+//# case: optional-var-takes-only-its-type
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 1
+var picked: Int? = "x"
+Text("{picked ?? 0}")
+
+//# case: optional-let-takes-only-its-type
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 1
+let name: Str? = 4
+Text("{name ?? ""}")
+
+//# case: a-write-to-an-optional-var-takes-only-its-type
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 1
+var picked: Int? = none
+Button("a") #[tap => picked = "y"]
+Text("{picked ?? 0}")
+
+//# case: an-item-of-an-optional-list-takes-only-its-type
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 1
+var scores: List<Int>? = ["a"]
+Text("{scores ?? []}")
+
+//# case: optional-var-of-another-type-was-let-through-before-2027
+//# fragment
+//# text: x
+var picked: Int? = "x"
+Text("{picked ?? 0}")
+
+//# case: an-optional-record-has-no-field-its-type-lacks
+//# error: UnknownField
+//# diagnostics: 1
+type User = { name: Str, age: Int? }
+View Main() {
+    var user: User? = { name: "a", nmae: "b" }
+    Text("{user?.name ?? ""}")
+}
+
+//# case: an-optional-is-passed-on-to-a-written-optional
+//# edition: 2027
+//# fragment
+//# text: 3 3
+var first: Int? = 3
+var second: Int? = first
+var third: Int? = none
+on mount => { third = second }
+Text("{second ?? 0} {third ?? 0}")
+
+//# case: an-optional-is-passed-into-a-field-a-record-may-lack
+//# edition: 2027
+//# text: 3
+type User = { name: Str, age: Int? }
+View Main() {
+    var age: Int? = 3
+    var user: User = { name: "a", age: age }
+    Text("{user.age ?? 0}")
+}
+
+//# case: adding-to-an-optional-var-where-it-is-known
+//# edition: 2027
+//# fragment
+//# text: 4
+var picked: Int? = 3
+on mount => { if picked != none { picked += 1 } }
+Text("{picked ?? 0}")
+
+//# case: none-is-not-a-value-of-a-plain-type
+//# edition: 2027
+//# fragment
+//# error: NoneForValue
+//# diagnostics: 1
+var count: Int = none
+Text("{count}")
+
+//# case: none-is-not-an-item-of-a-list-of-values
+//# edition: 2027
+//# fragment
+//# error: NoneForValue
+//# diagnostics: 1
+var counts: List<Int> = [1, none]
+Text("{counts}")
+
+//# case: none-is-not-written-to-a-var-that-began-with-a-value
+//# edition: 2027
+//# fragment
+//# error: NoneForValue
+//# diagnostics: 1
+var count = 3
+Button("a") #[tap => count = none]
+Text("{count}")
+
+//# case: none-is-not-passed-where-a-value-is-wanted
+//# edition: 2027
+//# error: NoneForValue
+//# diagnostics: 1
+View Pill(n: Int) { Text("{n}") }
+View Main() { Pill(n: none) }
+
+//# case: none-is-not-the-result-of-a-fn-of-a-plain-type
+//# edition: 2027
+//# error: NoneForValue
+//# diagnostics: 1
+fn first(xs: List<Int>) -> Int => xs.len > 0 ? xs[0] : none
+View Main() { Text("{first([1])}") }
+
+//# case: none-where-a-value-is-wanted-was-let-through-before-2027
+//# fragment
+//# text: 1
+var count: Int = none
+on mount => { count = 1 }
+Text("{count}")
+
+//# case: none-is-a-field-a-record-may-lack
+//# edition: 2027
+//# text: a 0
+type User = { name: Str, age: Int? }
+View Main() {
+    var user: User = { name: "a", age: none }
+    Text("{user.name} {user.age ?? 0}")
+}
+
+//# case: a-fn-result-may-be-nothing
+//# text: 1 | 9
+fn at(xs: List<Int>, i: Int) -> Int? => i < xs.len ? xs[i] : none
+View Main() {
+    Column {
+        Text("{at([1], 0) ?? 9}")
+        Text("{at([1], 5) ?? 9}")
+    }
+}
+
+//# case: a-fn-of-an-optional-result-returns-a-bare-none
+//# text: nobody
+type User = { name: Str }
+fn nobody() -> User? => none
+View Main() { Text("{nobody()?.name ?? "nobody"}") }
+
+//# case: an-optional-result-takes-only-its-type
+//# error: TypeMismatch
+//# diagnostics: 1
+fn wrong() -> Int? => "x"
+View Main() { Text("{wrong() ?? 0}") }
+
+//# case: a-record-of-an-optional-result-is-judged-field-by-field
+//# error: MissingRecordField
+//# diagnostics: 1
+type User = { name: Str, age: Int? }
+fn short() -> User? => { age: 3 }
+View Main() { Text("{short()?.name ?? ""}") }
+
+//# case: an-optional-result-is-not-a-value
+//# error: TypeMismatch
+//# diagnostics: 1
+fn at(xs: List<Int>) -> Int? => xs.get(0)
+View Main() { Text("{at([1]) + 1}") }
+
+//# case: a-lambda-parameter-may-be-nothing
+//# text: 6
+fn twice(xs: List<Int>) -> List<Int> => xs.map((x: Int?) => (x ?? 0) * 2)
+View Main() { Text("{twice([1, 2]).reduce(0, (a, b) => a + b)}") }
+
+//# case: a-lambda-parameter-that-may-be-nothing-is-not-read-bare
+//# error: NoneNotHandled
+//# diagnostics: 1
+fn twice(xs: List<Int>) -> List<Int> => xs.map((x: Int?) => x * 2)
+View Main() { Text("{twice([1, 2])}") }
+
+//# case: a-callback-may-be-given-nothing
+//# text: 4
+View Picker(pick: Fn(Int?) -> Str) { Text("{pick(none)}") }
+View Main() { Picker(pick: (v: Int?) => "{v ?? 4}") }
+
+//# case: a-list-lambda-parameter-is-given-what-the-list-holds
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 1
+Text("{[1, 2].map((x: Str) => x).len}")
+
+//# case: a-bare-none-handed-to-a-fn-is-nothing
+//# text: 7 9 7
+fn orSeven(n: Int?) -> Int => n ?? 7
+fn orNine(n: Int? = none) -> Int => n ?? 9
+fn nothing() -> Int => orSeven(none)
+View Main() { Text("{orSeven(none)} {orNine(none)} {nothing()}") }
+
+//# case: an-optional-name-is-handed-on-to-a-fn
+//# edition: 2027
+//# text: 7 4
+fn orSeven(n: Int?) -> Int => n ?? 7
+View Main() {
+    var e: Int? = none
+    var v: Int? = 4
+    Text("{orSeven(e)} {orSeven(true ? v : none)}")
+}
+
+//# case: an-optional-handed-on-does-not-excuse-a-read-beside-it
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+type Pair = { maybe: Int?, sure: Int }
+View Main() {
+    var v: Int? = 4
+    var p: Pair = { maybe: v, sure: v }
+    Text("{p.sure}")
+}
+
+//# case: a-result-that-may-be-nothing-is-compared-with-none
+//# text: true false
+fn at(xs: List<Int>, i: Int) -> Int? => xs.get(i)
+View Main() { Text("{at([1], 4) == none} {at([1], 0) == none}") }
+
+//# case: a-value-that-is-never-nothing-is-not-compared-with-none
+//# error: NoneNeedsOptional
+//# diagnostics: 1
+fn one() -> Int => 1
+View Main() { Text("{one() == none}") }
+
+//# case: an-optional-ruled-out-fills-a-field-that-cannot-be-nothing
+//# edition: 2027
+//# text: 4
+type Held = { sure: Int }
+View Main() {
+    var v: Int? = 4
+    when v != none {
+        let h: Held = { sure: v }
+        Text("{h.sure}")
+    }
+}
+
+//# case: an-optional-field-is-not-read-bare
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+type U = { email: Str?, age: Int? }
+View Main() {
+    var u: U = {}
+    Text("{u.email}")
+}
+
+//# case: an-optional-field-of-a-field-is-not-read-bare
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+type U = { email: Str?, age: Int? }
+type W = { who: U }
+View Main() {
+    var w: W = { who: {} }
+    Text("{w.who.age}")
+}
+
+//# case: an-optional-field-of-an-item-is-not-read-bare
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+type U = { email: Str?, age: Int? }
+View Main() {
+    var us: List<U> = [{}]
+    Text("{us[0].email}")
+}
+
+//# case: an-optional-field-is-read-where-it-is-ruled-out
+//# edition: 2027
+//# text: a@b | 4 - false 0
+type U = { email: Str?, age: Int? }
+View Main() {
+    var u: U = { email: "a@b" }
+    var none_: U = {}
+    let age = u.age
+    Column {
+        when u.email != none { Text("{u.email}") }
+        Text("{u.age ?? 4} {none_.email ?? "-"} {u.email == none} {age ?? 0}")
+    }
+}
+
+//# case: a-field-that-may-be-lacking-is-compared-with-none
+//# text: true
+type U = { email: Str?, age: Int? }
+View Main() {
+    var u: U = {}
+    Text("{u.age == none}")
+}
+
+//# case: a-lookup-is-not-shown-bare
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+View Main() {
+    var xs = [1]
+    Text("{xs.get(4)}")
+}
+
+//# case: a-result-that-may-be-nothing-is-not-asked-for-a-field
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+type U = { email: Str?, age: Int? }
+fn find() -> U? => none
+View Main() { Text("{find().age ?? 0}") }
+
+//# case: a-result-that-may-be-nothing-is-not-asked-for-a-method
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+fn all() -> List<Int>? => none
+View Main() { Text("{all().contains(1)}") }
+
+//# case: a-result-that-may-be-nothing-is-not-a-condition
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+fn on() -> Bool? => none
+View Main() { when on() { Text("x") } }
+
+//# case: a-result-that-may-be-nothing-is-not-gone-over
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+fn all() -> List<Int>? => none
+View Main() { Column { for x in all() { Text("{x}") } } }
+
+//# case: a-result-that-may-be-nothing-is-not-given-to-an-element
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+fn wide() -> Int? => none
+View Main() { Box #[width: wide()] { } }
+
+//# case: a-match-of-what-may-be-nothing-needs-an-else
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+enum Mode { a, b }
+fn mode() -> Mode? => none
+View Main() { match mode() { .a => Text("a") .b => Text("b") } }
+
+//# case: a-match-with-an-else-takes-nothing
+//# edition: 2027
+//# text: other
+enum Mode { a, b }
+fn mode() -> Mode? => none
+View Main() { match mode() { .a => Text("a") else => Text("other") } }
+
+//# case: a-choice-with-a-written-none-may-be-given-to-an-element
+//# edition: 2027
+//# text: x
+View Main() {
+    var wide = false
+    Box #[width: wide ? 40 : none] { Text("x") }
+}
+
+//# case: a-lookup-is-shown-bare-before-2027
+//# text: a=
+View Main() {
+    var xs = [1]
+    Text("a={xs.get(4)}")
+}
+
+//# case: an-optional-field-of-a-loops-item-is-tested-like-any
+//# edition: 2027
+//# text: a | go | b | 2
+type U = { email: Str? }
+View Main() {
+    var us: List<U> = [{ email: "a" }, {}]
+    var held = "b"
+    Column {
+        for u in us {
+            when u.email != none { Text(u.email) }
+        }
+        Button("go") #[tap => {
+            let first = us[0]
+            if first.email != none { held = first.email }
+        }]
+        Text("{held}")
+        Text("{us.len}")
+    }
+}
+

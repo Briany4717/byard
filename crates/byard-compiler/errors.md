@@ -442,7 +442,7 @@ A reply came back for a continuation that is gone: its view unmounted, or a hot 
 
 *A warning*: the program still runs.
 
-`x / 0` or `x % 0`, with the zero written: the answer is 0, which is almost never what was meant.a divisor that is only zero while the program runs stays 0, as it was.
+`x / 0` or `x % 0`: the answer is 0, which is almost never what was meant. `byard check` tells a zero that is written. A divisor that is only zero while the program runs is a [fault](#intoverflow), told when it happens.
 
 ```byld,fails
 View Main() {
@@ -695,7 +695,7 @@ error[EffectInPureLambda]: a `map`/`filter` lambda must be a pure expression, no
 
 ## EnumShorthand
 
-A case written alone (`.tonal`) where nothing says which enum it belongs to: it is short for `Variant.tonal` only as the argument of a parameter declared with the enum's type.
+A case written alone (`.tonal`) where nothing says which enum it belongs to: it is short for `Variant.tonal` only as the argument of a view's parameter declared with the enum's type, that parameter's default, and a context field of the enum. A `var` or a `let` of the type, an item of a list, a record's field, a `fn`'s argument and its result take the case written whole. On an element, `.name` names a style class or one of the element's words, and is not this.
 
 ```byld,fails
 enum Variant { filled, tonal }
@@ -770,7 +770,7 @@ A `use` declaration appeared after the first `View`, imports are legal only at f
 
 ## ImpureConstant
 
-A top-level constant writes state, reaches a controller, or reads a name that is none of the constants and functions: it is shared by every view, so it must be a pure expression.
+A top-level constant writes state, reaches a controller, or reads a name that is none of the constants and functions: it is shared by every view, so it must be a pure expression. What a `match` in it binds is its own to read. A misspelling of something in reach is `UnknownName`, with what was meant.
 
 ```byld,fails
 let started = now()
@@ -783,7 +783,7 @@ error[ImpureConstant]: constant `started` must be pure: it may read only other c
 
 ## ImpureFunction
 
-A top-level `fn` writes state, reaches a controller, or reads a name that is not one of its parameters. It is shared by every view, so it must be a pure expression of its parameters.
+A top-level `fn` writes state, reaches a controller, or reads a name that is not one of its parameters. It is shared by every view, so it must be a pure expression of its parameters, and of what it binds itself: a `let` of its block, a lambda's parameter, a name a pattern of a `match` binds. A misspelling of something in reach is `UnknownName`, with what was meant.
 
 ```byld,fails
 fn stamp() -> Str => now()
@@ -798,7 +798,7 @@ error[ImpureFunction]: function `stamp` must be pure: it may read only its param
 
 *A warning*: the program still runs.
 
-An index written as a number that no item of the list written beside it has: `xs[5]` where `xs` is a `let` of one item. Reads as nothing.
+An index past an end of a list or a text, which reads as nothing. `byard check` tells one written as a number that no item of the list written beside it has, `xs[5]` where `xs` is a `let` of one item. Any other is a [fault](#intoverflow), told when the program runs into it.
 
 ```byld,fails
 View Main() {
@@ -809,6 +809,25 @@ View Main() {
 
 ```diagnostic
 warning[IndexOutOfRange]: index 5 is not in a list of 1 item(s), so this reads as nothing: use `xs[i] ?? fallback`, or check `xs.len` first
+```
+
+## IntOverflow
+
+*A warning*: the program still runs.
+
+A fault: something a running program did that has no right answer. Arithmetic on an `Int` went past the largest or the smallest `Int` there is, and the answer wrapped around (edition 2026) or stopped at the end it went past (from edition 2027).
+
+`byard check` cannot see a fault. `byard dev` and `byard shot` print it with its line, `byard test` fails the step it happened in, and a shipped app prints it and calls `App::on_fault`. Each place is told once, until the program is reloaded.
+
+```byld,faults
+View Main() {
+    var most = 9223372036854775807
+    Text("{most + 1}")
+}
+```
+
+```diagnostic
+warning[IntOverflow]: `+` went past the range of an `Int`: keep the numbers smaller, or compute with a `Float`
 ```
 
 ## IntrinsicShadowed
@@ -990,6 +1009,21 @@ View Main() {
 error[MeasureFeedback]: `on measure` writes `w`, which this element's own `width` reads: measuring a size that depends on the measurement cannot settle. Move the consumer into a child, which is what the measured size is for
 ```
 
+## MethodNotCalled
+
+A method was named without the parentheses that call it. `xs.sum` reads a field called `sum`, and a list has none, so it drew nothing: write `xs.sum()`.
+
+```byld,fails
+View Main() {
+    let xs = [1, 2]
+    Text("{xs.sum}")
+}
+```
+
+```diagnostic
+error[MethodNotCalled]: `sum` is a method of `List<Int>`: call it, `sum()`
+```
+
 ## MisplacedAnchorTail
 
 An anchor tail (`width: match(ref)`, `dismiss =>`) written where there is no anchor to resolve it against, or naming an element that is not tagged `as`. Both tails read the anchor's resolved rect: one to take its width, the other to know which press to ignore. On an element that anchors to nothing there is no rect, so the property would quietly do nothing, and a `width:` or a `dismiss =>` that quietly does nothing reads as a bug in the panel rather than as the mistake it is.
@@ -1075,6 +1109,22 @@ View Main() { Item() }
 
 ```diagnostic
 error[MissingParam]: missing required argument `leading` for view `Item`
+```
+
+## MissingRecordField
+
+A record literal written where a declared record is wanted leaves out a field that is not marked `?`: in a `var`'s first value or a later one, an item of a list, a value of a map, a constant, or, from edition 2027, the result of a `fn`. A value of an `enum` case left out is told the same way. Write the field, or declare it `?` if the record may lack it.
+
+```byld,fails
+type Point = { x: Int, y: Int }
+View Main() {
+    var at: Point = { x: 0 }
+    Text("{at.x}")
+}
+```
+
+```diagnostic
+error[MissingRecordField]: this `Point` is missing `y`: write it here, or declare it `?` if a `Point` may lack it
 ```
 
 ## MissingShapeParam
@@ -1219,9 +1269,24 @@ View Main() {
 error[NonExhaustive]: this `match` leaves out `.b`: write an arm for each, or end with `else => …` for the rest
 ```
 
+## NoneForValue
+
+`none` written where the type has no `?`: in a `var`, a `let`, a field, an item of a list, an argument or the result of a `fn`. Only a `T?` may be nothing. Give it a value, or write the type `T?` and read it where there is one. From edition 2027; before, it was accepted and was nothing.
+
+```byld,fails,edition2027
+View Main() {
+    var count: Int = none
+    Text("{count}")
+}
+```
+
+```diagnostic
+error[NoneForValue]: `none` is not a `Int`: write a value, or write the type `Int?` if there may be none
+```
+
 ## NoneNeedsOptional
 
-`none` compared with something that did not declare it: only a parameter written `= none`, or `content`, can be absent.
+`none` compared with something that is never absent. What can be is a value of a `T?`, a parameter written `= none`, and `content`.
 
 ```byld,fails
 View Main() {
@@ -1231,7 +1296,7 @@ View Main() {
 ```
 
 ```diagnostic
-error[NoneNeedsOptional]: `n` cannot be compared with `none`: only a parameter declared with `= none` (`on_tap: Fn() = none`, `icon: Slot = none`), or `content`, can be absent
+error[NoneNeedsOptional]: `n` cannot be compared with `none`: it is never absent. What can be is a value of a `T?`, a parameter declared with `= none` (`on_tap: Fn() = none`, `icon: Slot = none`), and `content`
 ```
 
 ## NoneNotHandled
@@ -1245,6 +1310,19 @@ View Main() { Pill() }
 
 ```diagnostic
 error[NoneNotHandled]: `n` may be none here. Give it a value for when it is: `n ?? fallback`, or read it where it is known, inside `when n != none { … }` or `n != none ? a : b`
+```
+
+From edition 2027 a record's field written `T?` is read the same way, and so is what a call or a lookup gives when that is a `T?`, which no name holds. Before, both read as nothing.
+
+```byld,fails,edition2027
+View Main() {
+    var waits = [1, 2]
+    Text("{waits.get(4)}")
+}
+```
+
+```diagnostic
+error[NoneNotHandled]: what `.get()` gives may be none. Give it a value for when it is: `… ?? fallback`, or name it and test the name: `let x = …`, then `when x != none { … }`
 ```
 
 ## NotAStyle
@@ -1391,6 +1469,23 @@ A failure of the project rather than of a file: a broken `byard.toml`, a depende
 
 ```diagnostic
 error[Project]: the program declares no `View`
+```
+
+## ReadOfNothing
+
+*A warning*: the program still runs.
+
+A [fault](#intoverflow): a field was read from nothing, so it is nothing too. `byard check` holds a value it knows may be none to a default, so this is what gets past it, such as a reply whose shape nothing declares. A field of what an index did not find is told as the index alone.
+
+```byld,faults
+View Main() {
+    var user = none
+    Text("{user.name}")
+}
+```
+
+```diagnostic
+warning[ReadOfNothing]: `.name` was read from nothing, so it is nothing too: read it as `x?.name ?? fallback`, or check that there is a value first
 ```
 
 ## RecreatesSurface
@@ -2073,7 +2168,7 @@ warning[UnusedParam]: parameter `label` of view `Card` is never read: use it, de
 
 *A warning* (lint `unused-variable`, set in `[lints]` of `byard.toml`).
 
-A `var` or `let` that nothing reads.
+A `var` or `let` that nothing reads, in a view, in a body inside it, or in the block of a function or an action; or a name that a pattern of a `match` binds and its arm never reads. A case with values can be matched without binding them (`.failed => …`).
 
 ```byld,fails
 View Main() {
@@ -2084,6 +2179,16 @@ View Main() {
 
 ```diagnostic
 warning[UnusedVariable]: `let spare` is never read: use it, delete it, or start its name with `_` to say it is meant to be unused
+```
+
+```byld,fails
+enum Load { idle, failed(message: Str) }
+fn label(load: Load) -> Str => match load { .idle => "", .failed(message) => "failed" }
+View Main() { Text(label(Load.idle)) }
+```
+
+```diagnostic
+warning[UnusedVariable]: `message`, which this pattern binds, is never read: use it, or write `_message` to say it is meant to be unused
 ```
 
 ## UnusedView
@@ -2145,6 +2250,20 @@ View Main() {
 
 ```diagnostic
 error[ViewCallAction]: `Text` cannot be pressed, so `=> action` after it would never run: use a `Button`, or put the action on a `Box` or `Row` as `#[tap => …]`
+```
+
+## ViewExpansionLimit
+
+A view multiplies as it is drawn, so that one pass would draw more views than it may: 50000 of one view inside itself, or 500000 in all. Nothing more of it is drawn. It is what a view does that draws itself twice on each level, or one given a block that it places twice, nested in itself.
+
+```byld,fails
+View Twice(content) { Column { content
+ content } }
+View Main() { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Text("x") } } } } } } } } } } } } } } } } } }
+```
+
+```diagnostic
+error[ViewExpansionLimit]: `Twice` multiplies as it is drawn: more than 50000 views in one pass, so no more are drawn; draw it, or the block it is given, once on each level, or stop it sooner
 ```
 
 ## WrongAttributeSeparator

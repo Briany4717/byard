@@ -100,6 +100,10 @@ View __ByardDevHud() {
             Row #[gap: 6, align: center] {
                 Box #[width: 7, height: 7, radius: 4, bg: t.retainedOk ? 0x7DD3A8 : 0xE8B931] {}
                 Text(t.retained) #[..label]
+                Spacer
+                when t.faulted {
+                    Text(t.faults) #[..label, color: 0xE8B931]
+                }
             }
 
             // ── the observer effect, disclosed (RFC-0030 §V4) ────────────

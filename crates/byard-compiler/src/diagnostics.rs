@@ -615,6 +615,33 @@ pub enum CompileError {
         /// The callee view name.
         callee: String,
     },
+    /// A record literal given where a declared record is wanted leaves out
+    /// fields that are not optional.
+    MissingRecordField {
+        /// Source range of the literal.
+        span: Span,
+        /// The record it is written as.
+        record: String,
+        /// The fields it lacks, in declared order.
+        fields: Vec<String>,
+    },
+    /// A running program took an `Int` past the range of one. A fault, told
+    /// while developing: the program goes on with the wrapped or saturated
+    /// answer its edition gives.
+    IntOverflow {
+        /// The operation.
+        span: Span,
+        /// How it is written.
+        op: String,
+    },
+    /// A running program read a field of nothing. A fault, told while
+    /// developing: the field is nothing too.
+    ReadOfNothing {
+        /// The read.
+        span: Span,
+        /// The field.
+        field: String,
+    },
     /// The same callee parameter was bound twice, positional + named, or named
     /// twice (RFC-0007 §6).
     DuplicateParam {
@@ -663,6 +690,16 @@ pub enum CompileError {
         name: String,
         /// The package that declares a view of that name.
         package: String,
+    },
+    /// A view multiplies as it is drawn: one pass expanded more views than it
+    /// may, and the drawing stopped there.
+    ViewExpansionLimit {
+        /// The call that did not fit.
+        span: Span,
+        /// The view it calls.
+        view: String,
+        /// The limit that was reached.
+        limit: u32,
     },
     /// A user-`View` call cycle is not guarded by a `when`/`for` structural
     /// boundary, so instantiation would diverge (RFC-0007 §4).
@@ -930,6 +967,16 @@ pub enum CompileError {
         /// The closest known method, if any.
         hint: Option<String>,
     },
+    /// A method named without the parentheses that call it, `xs.sum`: it
+    /// would read a field of that name, and a value of the type has none.
+    MethodNotCalled {
+        /// Source range of the method's name.
+        span: Span,
+        /// The receiver's type description.
+        recv_ty: String,
+        /// The method.
+        name: String,
+    },
     /// A value written into a `var` of a record type does not have that
     /// type's shape: a reply the server sent without a field the type
     /// requires. Raised at runtime, where the value arrives, once per
@@ -1080,16 +1127,19 @@ pub enum CompileError {
         /// `/` or `%`.
         op: String,
     },
-    /// An index written as a number that no item of the list written beside it
-    /// has: `xs[5]` where `xs` is a `let` of one item. Reads as nothing. A
-    /// warning.
+    /// An index past an end of a list or a text, which reads as nothing: one
+    /// written as a number that no item of the list written beside it has
+    /// (`xs[5]` where `xs` is a `let` of one item), told by the checker, or
+    /// any other, told when the program runs into it. A warning.
     IndexOutOfRange {
         /// Source range of the index expression.
         span: Span,
         /// The index.
         index: i64,
-        /// How many items the list has.
+        /// How many items the list has, or characters the text.
         len: usize,
+        /// Whether it is a text that was indexed.
+        text: bool,
     },
     /// A `match` that leaves a case out, or a chain of `when`s over an enum that
     /// does (a warning there). Naming the cases it forgets is the reason to
@@ -1410,6 +1460,13 @@ pub enum CompileError {
         /// What it was compared to, as written.
         name: String,
     },
+    /// `none` written where the type has no `?`.
+    NoneForValue {
+        /// Source range of the `none`.
+        span: Span,
+        /// The type that was wanted there.
+        expected: String,
+    },
     /// A `let` written inside an element's braces, or a `var` written there or
     /// in the body of a `when`, a `for`, a `match` arm or a route. A `let`
     /// goes at the top of the view, or inside one of those bodies; a `var` at
@@ -1594,8 +1651,11 @@ pub enum CompileError {
     NoneNotHandled {
         /// Source range of the read.
         span: Span,
-        /// The name read.
+        /// The name read, or what gave the value where it has none.
         name: String,
+        /// Whether the value is what a call or a lookup gave, which no test of
+        /// a name rules out.
+        computed: bool,
     },
     /// A view provides one context twice (RFC-0065 §1).
     DuplicateProvide {
@@ -1784,11 +1844,15 @@ impl CompileError {
             | Self::ViewArityMismatch { span, .. }
             | Self::UnknownParam { span, .. }
             | Self::MissingParam { span, .. }
+            | Self::MissingRecordField { span, .. }
+            | Self::IntOverflow { span, .. }
+            | Self::ReadOfNothing { span, .. }
             | Self::DuplicateParam { span, .. }
             | Self::ViewCallAction { span, .. }
             | Self::IntrinsicShadowed { span, .. }
             | Self::ImportShadowsBuiltin { span, .. }
             | Self::RecursiveView { span, .. }
+            | Self::ViewExpansionLimit { span, .. }
             | Self::UnknownAnimation { span, .. }
             | Self::LayoutPropNotAnimatable { span, .. }
             | Self::TooManyKeyframes { span, .. }
@@ -1828,6 +1892,7 @@ impl CompileError {
             | Self::BadOptionalDefault { span, .. }
             | Self::SlotArgument { span, .. }
             | Self::NoneNeedsOptional { span, .. }
+            | Self::NoneForValue { span, .. }
             | Self::BlockFitsNeither { span, .. }
             | Self::LayoutInStateBlock { span, .. }
             | Self::LetInElementBody { span, .. }
@@ -1839,6 +1904,7 @@ impl CompileError {
             | Self::PredicateNotBool { span }
             | Self::EffectInPureLambda { span }
             | Self::UnknownMethod { span, .. }
+            | Self::MethodNotCalled { span, .. }
             | Self::UnknownName { span, .. }
             | Self::DuplicateRecordType { span, .. }
             | Self::TypeArgumentCount { span, .. }
@@ -1951,11 +2017,15 @@ impl CompileError {
             | Self::ViewArityMismatch { span, .. }
             | Self::UnknownParam { span, .. }
             | Self::MissingParam { span, .. }
+            | Self::MissingRecordField { span, .. }
+            | Self::IntOverflow { span, .. }
+            | Self::ReadOfNothing { span, .. }
             | Self::DuplicateParam { span, .. }
             | Self::ViewCallAction { span, .. }
             | Self::IntrinsicShadowed { span, .. }
             | Self::ImportShadowsBuiltin { span, .. }
             | Self::RecursiveView { span, .. }
+            | Self::ViewExpansionLimit { span, .. }
             | Self::UnknownAnimation { span, .. }
             | Self::LayoutPropNotAnimatable { span, .. }
             | Self::TooManyKeyframes { span, .. }
@@ -1995,6 +2065,7 @@ impl CompileError {
             | Self::BadOptionalDefault { span, .. }
             | Self::SlotArgument { span, .. }
             | Self::NoneNeedsOptional { span, .. }
+            | Self::NoneForValue { span, .. }
             | Self::BlockFitsNeither { span, .. }
             | Self::LayoutInStateBlock { span, .. }
             | Self::LetInElementBody { span, .. }
@@ -2006,6 +2077,7 @@ impl CompileError {
             | Self::PredicateNotBool { span }
             | Self::EffectInPureLambda { span }
             | Self::UnknownMethod { span, .. }
+            | Self::MethodNotCalled { span, .. }
             | Self::UnknownName { span, .. }
             | Self::DuplicateRecordType { span, .. }
             | Self::TypeArgumentCount { span, .. }
@@ -2126,11 +2198,15 @@ impl CompileError {
             Self::ViewArityMismatch { .. } => "ViewArityMismatch",
             Self::UnknownParam { .. } => "UnknownParam",
             Self::MissingParam { .. } => "MissingParam",
+            Self::MissingRecordField { .. } => "MissingRecordField",
+            Self::IntOverflow { .. } => "IntOverflow",
+            Self::ReadOfNothing { .. } => "ReadOfNothing",
             Self::DuplicateParam { .. } => "DuplicateParam",
             Self::ViewCallAction { .. } => "ViewCallAction",
             Self::IntrinsicShadowed { .. } => "IntrinsicShadowed",
             Self::ImportShadowsBuiltin { .. } => "ImportShadowsBuiltin",
             Self::RecursiveView { .. } => "RecursiveView",
+            Self::ViewExpansionLimit { .. } => "ViewExpansionLimit",
             Self::UnknownAnimation { .. } => "UnknownAnimation",
             Self::LayoutPropNotAnimatable { .. } => "LayoutPropNotAnimatable",
             Self::TooManyKeyframes { .. } => "TooManyKeyframes",
@@ -2171,6 +2247,7 @@ impl CompileError {
             Self::BadOptionalDefault { .. } => "BadOptionalDefault",
             Self::SlotArgument { .. } => "SlotArgument",
             Self::NoneNeedsOptional { .. } => "NoneNeedsOptional",
+            Self::NoneForValue { .. } => "NoneForValue",
             Self::BlockFitsNeither { .. } => "BlockFitsNeither",
             Self::LayoutInStateBlock { .. } => "LayoutInStateBlock",
             Self::LetInElementBody { .. } => "LetInElementBody",
@@ -2182,6 +2259,7 @@ impl CompileError {
             Self::PredicateNotBool { .. } => "PredicateNotBool",
             Self::EffectInPureLambda { .. } => "EffectInPureLambda",
             Self::UnknownMethod { .. } => "UnknownMethod",
+            Self::MethodNotCalled { .. } => "MethodNotCalled",
             Self::UnknownName { .. } => "UnknownName",
             Self::DuplicateRecordType { .. } => "DuplicateRecordType",
             Self::TypeArgumentCount { .. } => "TypeArgumentCount",
@@ -2235,6 +2313,8 @@ impl CompileError {
                 | Self::NonExhaustive { chain: true, .. }
                 | Self::DivisionByZero { .. }
                 | Self::IndexOutOfRange { .. }
+                | Self::IntOverflow { .. }
+                | Self::ReadOfNothing { .. }
                 | Self::UnusedVariable { .. }
                 | Self::UnusedParam { .. }
                 | Self::UnusedView { .. }
@@ -2687,6 +2767,19 @@ impl CompileError {
             Self::MissingParam { name, callee, .. } => {
                 format!("missing required argument `{name}` for view `{callee}`")
             }
+            Self::MissingRecordField { record, fields, .. } => {
+                let named: Vec<String> = fields.iter().map(|f| format!("`{f}`")).collect();
+                let named = named.join(", ");
+                let them = if fields.len() == 1 { "it" } else { "them" };
+                // What an enum's case carries is written by name too.
+                if record.contains('.') {
+                    return format!("`{record}` carries {named}: give {them} here");
+                }
+                format!(
+                    "this `{record}` is missing {named}: write {them} here, or declare {them} `?` if \
+                     a `{record}` may lack {them}"
+                )
+            }
             Self::DuplicateParam {
                 name,
                 callee,
@@ -2742,6 +2835,10 @@ impl CompileError {
             Self::RecursiveView { path, .. } => {
                 format!("recursive view cycle without a `when`/`for` guard: {path}")
             }
+            Self::ViewExpansionLimit { view, limit, .. } => format!(
+                "`{view}` multiplies as it is drawn: more than {limit} views in one pass, so no more \
+                 are drawn; draw it, or the block it is given, once on each level, or stop it sooner"
+            ),
             Self::UnknownAnimation { name, hint, .. } => {
                 with_hint(format!("unknown animation curve `{name}`"), hint.as_deref())
             }
@@ -2981,9 +3078,13 @@ impl CompileError {
                  `scale` to move or resize it on screen, or a `var` to change the layout"
             ),
             Self::NoneNeedsOptional { name, .. } => format!(
-                "`{name}` cannot be compared with `none`: only a parameter declared with \
-                 `= none` (`on_tap: Fn() = none`, `icon: Slot = none`), or `content`, can be \
-                 absent"
+                "`{name}` cannot be compared with `none`: it is never absent. What can be \
+                 is a value of a `T?`, a parameter declared with `= none` \
+                 (`on_tap: Fn() = none`, `icon: Slot = none`), and `content`"
+            ),
+            Self::NoneForValue { expected, .. } => format!(
+                "`none` is not a `{expected}`: write a value, or write the type `{expected}?` if \
+                 there may be none"
             ),
             Self::UnknownStateTarget {
                 name,
@@ -3021,6 +3122,14 @@ impl CompileError {
                      whose states this block follows with `as {name}`"
                 ),
                 hint.as_deref(),
+            ),
+            Self::NoneNotHandled {
+                name,
+                computed: true,
+                ..
+            } => format!(
+                "what `{name}` gives may be none. Give it a value for when it is: `… ?? \
+                 fallback`, or name it and test the name: `let x = …`, then `when x != none {{ … }}`"
             ),
             Self::NoneNotHandled { name, .. } => format!(
                 "`{name}` may be none here. Give it a value for when it is: `{name} ?? fallback`, \
@@ -3159,6 +3268,9 @@ impl CompileError {
                 format!("`{recv_ty}` has no method `{name}`"),
                 hint.as_deref(),
             ),
+            Self::MethodNotCalled { recv_ty, name, .. } => {
+                format!("`{name}` is a method of `{recv_ty}`: call it, `{name}()`")
+            }
             Self::ShapeMismatch {
                 var,
                 expected,
@@ -3281,9 +3393,30 @@ impl CompileError {
                 "`{op} 0` answers 0, since a number cannot be divided by nothing: check the divisor \
                  before dividing, as in `d != 0 ? n / d : 0`"
             ),
-            Self::IndexOutOfRange { index, len, .. } => format!(
-                "index {index} is not in a list of {len} item(s), so this reads as nothing: use \
-                 `xs[i] ?? fallback`, or check `xs.len` first"
+            Self::IntOverflow { op, .. } => format!(
+                "`{op}` went past the range of an `Int`: keep the numbers smaller, or compute with \
+                 a `Float`"
+            ),
+            Self::ReadOfNothing { field, .. } => format!(
+                "`.{field}` was read from nothing, so it is nothing too: read it as `x?.{field} ?? \
+                 fallback`, or check that there is a value first"
+            ),
+            Self::IndexOutOfRange {
+                index, len, text, ..
+            } => {
+                let (of, units, name) = if *text {
+                    ("text", "character(s)", "s")
+                } else {
+                    ("list", "item(s)", "xs")
+                };
+                format!(
+                    "index {index} is not in a {of} of {len} {units}, so this reads as nothing: \
+                     use `{name}[i] ?? fallback`, or check `{name}.len` first"
+                )
+            }
+            Self::UnusedVariable { name, keyword, .. } if keyword == "pattern" => format!(
+                "`{name}`, which this pattern binds, is never read: use it, or write `_{name}` to \
+                 say it is meant to be unused"
             ),
             Self::UnusedVariable { name, keyword, .. } => format!(
                 "`{keyword} {name}` is never read: use it, delete it, or start its name with `_` \

@@ -16,7 +16,8 @@
 //   3. `replace` swaps every dash, and `indexOf` counts characters: the "l" of
 //      "héllo" is at 2, not 3.
 //   4. `%` is a remainder: 7 % 3 is 1, -7 % 3 is -1 (the sign of the left side),
-//      10%3 (no spaces) is also 1, and 5 % 0 is 0, as 5 / 0 is.
+//      10%3 (no spaces) is also 1, and 5 % 0 is 0, as 5 / 0 is, which
+//      the run also reports as a fault.
 //   5. "ß".toUpper() is "SS": the length changes.
 View Main() {
     var query = "  ADA "

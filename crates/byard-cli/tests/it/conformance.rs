@@ -18,6 +18,7 @@
 //! | `//# wait: 300` | Lets that many milliseconds of the app clock pass before the frame is read, so timers run. |
 //! | `//# error: Kind` | `byard check` reports this error. One line per kind. |
 //! | `//# warning: Kind` | `byard check` reports this warning. One line per kind. |
+//! | `//# fault: Kind` | The program reports this fault as it runs those frames. One line per kind. |
 //! | `//# edition: 2027` | The edition the case is written in. Without it, the baseline. |
 //! | `//# diagnostics: 1` | How many diagnostics there are in all, for a case about one mistake being one error. |
 //! | `//# gap: why` | The lines above say what *should* happen; today it does not. |
@@ -26,7 +27,8 @@
 //! A case with no `error:` and no `warning:` must check with no diagnostic at
 //! all. The kinds a case lists are the whole set: one more, or one fewer, is a
 //! failure, so an error that cascades into three is seen. `text:` is read from
-//! the program as an app runs it, after `byard check` has passed it.
+//! the program as an app runs it, after `byard check` has passed it, and so are
+//! the faults, of which the listed kinds are the whole set too.
 //!
 //! A `gap:` case is the other half of the suite. It records what the language
 //! is meant to do where it does not do it yet, and it is expected to *fail*:
@@ -51,6 +53,14 @@ fn cases_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/conformance")
 }
 
+/// A package a case writes.
+#[derive(Clone, Debug)]
+struct Package {
+    name: String,
+    edition: byard_compiler::edition::Edition,
+    source: String,
+}
+
 /// One program and what it is expected to do.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Case {
@@ -65,11 +75,13 @@ pub(crate) struct Case {
     diagnostics: Option<usize>,
     errors: BTreeSet<String>,
     warnings: BTreeSet<String>,
+    faults: BTreeSet<String>,
     gap: Option<String>,
-    /// The packages the program may `use`, each its name and its one file:
-    /// the code after a `//# package: NAME` line, to the next one or the
-    /// case's end. A case with none has no `[dependencies]`.
-    packages: Vec<(String, String)>,
+    /// The packages the program may `use`: the code after a `//# package:
+    /// NAME` line, to the next one or the case's end, is its one file. A year
+    /// after the name is the package's edition; without one it is the
+    /// baseline. A case with no package has no `[dependencies]`.
+    packages: Vec<Package>,
 }
 
 impl Case {
@@ -95,7 +107,7 @@ fn cases_of(file: &str, text: &str) -> Result<Vec<Case>, String> {
         let Some(directive) = line.strip_prefix("//#") else {
             if let Some(case) = cases.last_mut() {
                 let into = match case.packages.last_mut() {
-                    Some((_, package)) => package,
+                    Some(package) => &mut package.source,
                     None => &mut case.source,
                 };
                 into.push_str(line);
@@ -136,10 +148,20 @@ fn cases_of(file: &str, text: &str) -> Result<Vec<Case>, String> {
         };
         // A package's file starts after the program's code.
         if key == "package" {
-            if value.is_empty() {
+            let mut words = value.split_whitespace();
+            let Some(name) = words.next() else {
                 return Err(format!("{file}:{number}: a package needs a name"));
-            }
-            case.packages.push((value.to_string(), String::new()));
+            };
+            let edition = match words.next() {
+                Some(year) => byard_compiler::edition::Edition::parse(year)
+                    .map_err(|e| format!("{file}:{number}: {e}"))?,
+                None => byard_compiler::edition::Edition::BASELINE,
+            };
+            case.packages.push(Package {
+                name: name.to_string(),
+                edition,
+                source: String::new(),
+            });
             continue;
         }
         if !case.source.trim().is_empty() || !case.packages.is_empty() {
@@ -172,6 +194,9 @@ fn cases_of(file: &str, text: &str) -> Result<Vec<Case>, String> {
             }
             "warning" if !value.is_empty() => {
                 case.warnings.insert(value.to_string());
+            }
+            "fault" if !value.is_empty() => {
+                case.faults.insert(value.to_string());
             }
             "gap" if !value.is_empty() => case.gap = Some(value.to_string()),
             _ => return Err(format!("{file}:{number}: unknown header `//# {directive}`")),
@@ -207,20 +232,31 @@ fn file_name(path: &Path) -> String {
 
 /// The packages a case declares, by name; any other is not in its
 /// `[dependencies]`.
-struct CasePackages<'a>(&'a [(String, String)]);
+struct CasePackages<'a>(&'a [Package]);
 
 impl PackageProvider for CasePackages<'_> {
     fn package_files(&mut self, _: &str, package: &str) -> Result<Vec<SourceFile>, String> {
         self.0
             .iter()
-            .find(|(name, _)| name == package)
-            .map(|(name, source)| {
+            .find(|p| p.name == package)
+            .map(|p| {
                 vec![SourceFile {
-                    name: format!("{name}/main.byd"),
-                    source: source.clone(),
+                    name: format!("{}/main.byd", p.name),
+                    source: p.source.clone(),
                 }]
             })
             .ok_or_else(|| "not in this case's `[dependencies]`".to_string())
+    }
+
+    fn package_edition(
+        &mut self,
+        package: &str,
+    ) -> Result<byard_compiler::edition::Edition, String> {
+        Ok(self
+            .0
+            .iter()
+            .find(|p| p.name == package)
+            .map_or_else(Default::default, |p| p.edition))
     }
 }
 
@@ -233,11 +269,13 @@ struct Outcome {
     said: Vec<String>,
     /// The texts of the first frame, when the check found no error.
     text: Option<String>,
+    /// The kinds of the faults of the frames it ran.
+    faults: BTreeSet<String>,
 }
 
 fn resolve(
     source: &str,
-    packages: &[(String, String)],
+    packages: &[Package],
     edition: byard_compiler::edition::Edition,
 ) -> ResolvedProgram {
     resolve_program_in(
@@ -252,8 +290,9 @@ fn resolve(
 
 /// The texts `Main` draws, run the way an app runs it: mounted, ticked so
 /// that `on mount` and what it wrote have settled, then `wait` milliseconds of
-/// the app clock a frame at a time, and rendered.
-fn drawn(program: &ResolvedProgram, wait: u32) -> Option<String> {
+/// the app clock a frame at a time, and rendered. With them, the kinds of the
+/// faults on the way.
+fn drawn(program: &ResolvedProgram, wait: u32) -> Option<(String, BTreeSet<String>)> {
     let view = root_view(&program.views)?;
     let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
     let mut interp = Interpreter::new();
@@ -278,12 +317,17 @@ fn drawn(program: &ResolvedProgram, wait: u32) -> Option<String> {
         settle(&mut interp);
     }
     let texts: Vec<String> = frame.texts().iter().map(|t| t.text.clone()).collect();
-    Some(texts.join(" | "))
+    let faults = interp
+        .take_faults()
+        .iter()
+        .map(|f| f.kind().to_string())
+        .collect();
+    Some((texts.join(" | "), faults))
 }
 
 fn run(
     source: &str,
-    packages: &[(String, String)],
+    packages: &[Package],
     wait: u32,
     edition: byard_compiler::edition::Edition,
 ) -> Outcome {
@@ -301,8 +345,11 @@ fn run(
             outcome.errors.insert(kind);
         }
     }
-    if outcome.errors.is_empty() {
-        outcome.text = drawn(&program, wait);
+    if outcome.errors.is_empty()
+        && let Some((text, faults)) = drawn(&program, wait)
+    {
+        outcome.text = Some(text);
+        outcome.faults = faults;
     }
     outcome
 }
@@ -329,6 +376,13 @@ fn verdict(case: &Case) -> Option<String> {
             wrong,
             "    warnings: expected {:?}, found {:?}",
             case.warnings, outcome.warnings
+        );
+    }
+    if outcome.faults != case.faults {
+        let _ = writeln!(
+            wrong,
+            "    faults: expected {:?}, found {:?}",
+            case.faults, outcome.faults
         );
     }
     if let Some(expected) = case.diagnostics
@@ -976,8 +1030,17 @@ fn fingerprint(case: &Case) -> String {
     // A case's packages are part of what it means; a case with none keeps the
     // fingerprint it had before packages could be written.
     let mut source = case.source.clone();
-    for (name, package) in &case.packages {
-        let _ = write!(source, "\n//# package: {name}\n{package}");
+    for package in &case.packages {
+        let name = &package.name;
+        let edition = match package.edition {
+            byard_compiler::edition::Edition::BASELINE => String::new(),
+            other => format!(" {other}"),
+        };
+        let _ = write!(source, "\n//# package: {name}{edition}\n{}", package.source);
+    }
+    // As with packages: a case with no fault keeps the fingerprint it had.
+    for fault in &case.faults {
+        let _ = write!(source, "\n//# fault: {fault}");
     }
     format!(
         "{:016x}",

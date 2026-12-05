@@ -630,7 +630,7 @@ View Main() {
 }
 
 //# case: enum-case-with-a-value-left-out
-//# error: TypeMismatch
+//# error: MissingRecordField
 //# diagnostics: 1
 enum Load { idle, failed(message: Str) }
 View Main() {

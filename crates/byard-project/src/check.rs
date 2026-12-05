@@ -35,35 +35,59 @@ pub fn check_views_where(
     theme: Theme,
     wanted: impl Fn(&ViewDecl) -> bool,
 ) -> Vec<CompileError> {
-    // An error holds back the lowering of the view it is in, and only that
-    // view: the attribute errors of the others, which lowering finds, are told
-    // with it rather than after it is fixed. A view with an error is not
-    // lowered, since what it would draw is not known and lowering it would
-    // pile follow-on errors onto the real one, and what lowering a clean view
-    // finds inside a broken one it calls is dropped for the same reason. An
-    // error outside every view (a type, a function, a constant, the project)
-    // can change what any view means, so it still holds back all of them. A
-    // warning is only advice, and holds back nothing.
-    let blocking: Vec<Span> = program
-        .errors
-        .iter()
-        .filter(|e| !e.is_warning())
-        .map(CompileError::span)
-        .collect();
+    // Lowering finds the attribute errors, and it is only trusted with all it
+    // says in a view that has no error: elsewhere what the view would draw is
+    // not known, and lowering it would pile follow-on errors onto the real
+    // one. What an element's own text settles, an attribute it does not have
+    // or two that do not go together, is told there too, so that one run says
+    // it. A view that could not be read is left alone, and an error that
+    // leaves the whole program in doubt holds back all of it. A warning is
+    // only advice, and holds back nothing.
+    let blocking: Vec<&CompileError> = program.errors.iter().filter(|e| !e.is_warning()).collect();
     let inside = |inner: Span, outer: Span| outer.start <= inner.start && inner.end <= outer.end;
     let in_a_view = |span: Span| program.views.iter().any(|v| inside(span, v.span));
-    if blocking.iter().any(|span| !in_a_view(*span)) {
+    if blocking
+        .iter()
+        .any(|e| ends_the_check(e) || (is_unread(e) && !in_a_view(e.span())))
+    {
         return program.errors.clone();
     }
-    let broken = |v: &ViewDecl| blocking.iter().any(|span| inside(*span, v.span));
+    // An error outside every view (a type, a function, a constant) can change
+    // what any view means.
+    let all_in_doubt = blocking.iter().any(|e| !in_a_view(e.span()));
+    let unread = |v: &ViewDecl| {
+        blocking
+            .iter()
+            .any(|e| is_unread(e) && inside(e.span(), v.span))
+    };
     let clean: Vec<Span> = program
         .views
         .iter()
-        .filter(|v| !broken(v))
+        .filter(|v| !all_in_doubt && !blocking.iter().any(|e| inside(e.span(), v.span)))
+        .map(|v| v.span)
+        .collect();
+    let doubted: Vec<Span> = program
+        .views
+        .iter()
+        .filter(|v| !unread(v) && !clean.contains(&v.span))
         .map(|v| v.span)
         .collect();
     let has_errors = !blocking.is_empty();
-    let wanted = |v: &ViewDecl| wanted(v) && !broken(v);
+    let wanted = |v: &ViewDecl| wanted(v) && !unread(v);
+    // Told beside the errors there are already: anything in a view that has
+    // none, and in one that has some only what its own text settles, away
+    // from what is already told.
+    let to_tell = |e: &CompileError| {
+        let at = e.span();
+        !has_errors
+            || clean.iter().any(|v| inside(at, *v))
+            || (settled_by_the_element(e)
+                && doubted.iter().any(|v| inside(at, *v))
+                && !blocking.iter().any(|told| {
+                    let told = told.span();
+                    told.start < at.end && at.start < told.end
+                }))
+    };
 
     let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
     let mut interp = Interpreter::new();
@@ -100,8 +124,7 @@ pub fn check_views_where(
     }
     let mut errors: Vec<CompileError> = program.errors.clone();
     for e in interp.errors() {
-        // Told only where it is in a view that has no error of its own.
-        if has_errors && !clean.iter().any(|v| inside(e.span(), *v)) {
+        if !to_tell(e) {
             continue;
         }
         // The same branch of a view reached through two callers reports the
@@ -113,7 +136,82 @@ pub fn check_views_where(
     // The lints: warnings about names, which no run depends on, and which
     // wait for a program with no error.
     if !has_errors {
-        errors.extend(byard_compiler::names::lints(&program.views, |v| wanted(v)));
+        let skipped = |span: Span| {
+            program
+                .views
+                .iter()
+                .any(|v| !wanted(v) && inside(span, v.span))
+        };
+        errors.extend(
+            program
+                .lints
+                .iter()
+                .filter(|lint| !skipped(lint.span()))
+                .cloned(),
+        );
     }
     errors
+}
+
+/// Whether `error` says the source could not be read there, so what was made
+/// of it is a guess.
+fn is_unread(error: &CompileError) -> bool {
+    matches!(
+        error.kind(),
+        "UnexpectedChar"
+            | "UnexpectedToken"
+            | "UnterminatedString"
+            | "UnterminatedComment"
+            | "NestingTooDeep"
+            | "StringNestingTooDeep"
+            | "KeywordAsName"
+            | "MixedTernaryPrecedence"
+            | "WrongAttributeSeparator"
+    )
+}
+
+/// Whether `error` leaves nothing that can be lowered: the program was not put
+/// together, or something in it refers to itself.
+fn ends_the_check(error: &CompileError) -> bool {
+    matches!(
+        error.kind(),
+        "Project"
+            | "UnknownPackage"
+            | "UnknownImportSymbol"
+            | "ImportAfterView"
+            | "NameCollision"
+            | "PackageCycle"
+            | "DuplicateViewName"
+            | "RecursiveFunction"
+            | "RecursiveView"
+            | "ViewExpansionLimit"
+            | "ConstantCycle"
+    )
+}
+
+/// Whether what `error` says is settled by what is written on the element, so
+/// that no other mistake in the view can have caused it.
+fn settled_by_the_element(error: &CompileError) -> bool {
+    matches!(
+        error.kind(),
+        "UnknownAttribute"
+            | "InvalidAttributeCombination"
+            | "ConflictingSpacingField"
+            | "KeyNeedsFocus"
+            | "AutofocusNeedsFocus"
+            | "AttributeNeedsRole"
+            | "UnknownStyleState"
+            | "DuplicateStateBlock"
+            | "LayoutInStateBlock"
+            | "LayoutPropNotAnimatable"
+            | "UnknownAnimation"
+            | "UnknownBreakpoint"
+            | "InvalidGridTemplate"
+            | "UnknownShapeCommand"
+            | "UnknownShapeParam"
+            | "ShapeOutsideCanvas"
+            | "ExclusiveNeedsEdge"
+            | "SizeOnStretchedAxis"
+            | "PanelTakesNoKeys"
+    )
 }

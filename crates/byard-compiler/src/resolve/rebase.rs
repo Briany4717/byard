@@ -14,14 +14,33 @@ use crate::parser::ast::{
     StrPart, StyleRule, Type, UseDecl, ViewDecl,
 };
 
-pub(super) fn shift(span: &mut Span, delta: u32) {
-    span.start += delta;
-    span.end += delta;
+/// Where a span goes.
+#[derive(Clone, Copy)]
+pub(super) enum Move {
+    /// That many bytes later: a file's tree to the file's place.
+    By(u32),
+    /// Onto one place: a tree written by the resolver, which has no text.
+    Onto(Span),
+}
+
+pub(super) fn shift(span: &mut Span, delta: Move) {
+    match delta {
+        Move::By(bytes) => {
+            span.start += bytes;
+            span.end += bytes;
+        }
+        Move::Onto(place) => *span = place,
+    }
+}
+
+/// Puts the whole of a `View` the resolver wrote at `place`.
+pub(super) fn place_view(view: &mut ViewDecl, place: Span) {
+    shift_view(view, Move::Onto(place));
 }
 
 /// Rebases a whole `View` declaration (params, body, every expression) by
 /// `delta` bytes.
-pub(super) fn shift_view(view: &mut ViewDecl, delta: u32) {
+pub(super) fn shift_view(view: &mut ViewDecl, delta: Move) {
     shift(&mut view.span, delta);
     for param in &mut view.params {
         shift_param(param, delta);
@@ -32,7 +51,7 @@ pub(super) fn shift_view(view: &mut ViewDecl, delta: u32) {
 }
 
 /// Rebases a top-level `fn` (params, return type, body) by `delta` bytes.
-pub(super) fn shift_fn(decl: &mut FnDecl, delta: u32) {
+pub(super) fn shift_fn(decl: &mut FnDecl, delta: Move) {
     shift(&mut decl.span, delta);
     for param in &mut decl.params {
         shift_param(param, delta);
@@ -44,7 +63,7 @@ pub(super) fn shift_fn(decl: &mut FnDecl, delta: u32) {
 }
 
 /// Rebases a top-level constant (type and value) by `delta` bytes.
-pub(super) fn shift_const(decl: &mut ConstDecl, delta: u32) {
+pub(super) fn shift_const(decl: &mut ConstDecl, delta: Move) {
     shift(&mut decl.span, delta);
     if let Some(ty) = &mut decl.ty {
         shift_type(ty, delta);
@@ -54,7 +73,7 @@ pub(super) fn shift_const(decl: &mut ConstDecl, delta: u32) {
 
 /// Rebases a record type or a context (field types and defaults) by `delta`
 /// bytes.
-pub(super) fn shift_record(decl: &mut crate::parser::ast::RecordDecl, delta: u32) {
+pub(super) fn shift_record(decl: &mut crate::parser::ast::RecordDecl, delta: Move) {
     shift(&mut decl.span, delta);
     for field in &mut decl.fields {
         shift_type(&mut field.ty, delta);
@@ -65,7 +84,7 @@ pub(super) fn shift_record(decl: &mut crate::parser::ast::RecordDecl, delta: u32
 }
 
 /// Rebases an enum and its cases by `delta` bytes.
-pub(super) fn shift_enum(decl: &mut EnumDecl, delta: u32) {
+pub(super) fn shift_enum(decl: &mut EnumDecl, delta: Move) {
     shift(&mut decl.span, delta);
     for (_, span) in &mut decl.cases {
         shift(span, delta);
@@ -78,7 +97,7 @@ pub(super) fn shift_enum(decl: &mut EnumDecl, delta: u32) {
 }
 
 /// Rebases a `use` declaration by `delta` bytes.
-pub(super) fn shift_use(decl: &mut UseDecl, delta: u32) {
+pub(super) fn shift_use(decl: &mut UseDecl, delta: Move) {
     shift(&mut decl.span, delta);
     if let Some(symbols) = &mut decl.symbols {
         for (_, span) in symbols {
@@ -87,7 +106,7 @@ pub(super) fn shift_use(decl: &mut UseDecl, delta: u32) {
     }
 }
 
-fn shift_param(param: &mut Param, delta: u32) {
+fn shift_param(param: &mut Param, delta: Move) {
     shift(&mut param.span, delta);
     if let Some(ty) = &mut param.ty {
         shift_type(ty, delta);
@@ -97,7 +116,7 @@ fn shift_param(param: &mut Param, delta: u32) {
     }
 }
 
-fn shift_pattern(pattern: &mut crate::parser::ast::Pattern, delta: u32) {
+fn shift_pattern(pattern: &mut crate::parser::ast::Pattern, delta: Move) {
     use crate::parser::ast::Pattern;
     match pattern {
         Pattern::Case { span, .. } | Pattern::Else(span) => shift(span, delta),
@@ -105,7 +124,7 @@ fn shift_pattern(pattern: &mut crate::parser::ast::Pattern, delta: u32) {
     }
 }
 
-pub(super) fn shift_type(ty: &mut Type, delta: u32) {
+pub(super) fn shift_type(ty: &mut Type, delta: Move) {
     match ty {
         Type::Named { args, span, .. } => {
             shift(span, delta);
@@ -129,7 +148,7 @@ pub(super) fn shift_type(ty: &mut Type, delta: u32) {
     }
 }
 
-fn shift_member(member: &mut Member, delta: u32) {
+fn shift_member(member: &mut Member, delta: Move) {
     match member {
         Member::Var { ty, init, span, .. } | Member::Let { ty, init, span, .. } => {
             shift(span, delta);
@@ -258,7 +277,7 @@ fn shift_member(member: &mut Member, delta: u32) {
     }
 }
 
-fn shift_element(el: &mut ElementNode, delta: u32) {
+fn shift_element(el: &mut ElementNode, delta: Move) {
     shift(&mut el.span, delta);
     for arg in &mut el.content {
         shift_arg(arg, delta);
@@ -274,7 +293,7 @@ fn shift_element(el: &mut ElementNode, delta: u32) {
     }
 }
 
-fn shift_attr(attr: &mut Attr, delta: u32) {
+fn shift_attr(attr: &mut Attr, delta: Move) {
     shift(&mut attr.span, delta);
     match &mut attr.kind {
         AttrKind::Prop { value } | AttrKind::Spread { value } => shift_expr(value, delta),
@@ -282,25 +301,25 @@ fn shift_attr(attr: &mut Attr, delta: u32) {
     }
 }
 
-fn shift_state_block(block: &mut StateBlock, delta: u32) {
+fn shift_state_block(block: &mut StateBlock, delta: Move) {
     shift(&mut block.span, delta);
     for attr in &mut block.attrs {
         shift_attr(attr, delta);
     }
 }
 
-fn shift_style_rule(rule: &mut StyleRule, delta: u32) {
+fn shift_style_rule(rule: &mut StyleRule, delta: Move) {
     shift(&mut rule.span, delta);
     for attr in &mut rule.attrs {
         shift_attr(attr, delta);
     }
 }
 
-fn shift_arg(arg: &mut Arg, delta: u32) {
+fn shift_arg(arg: &mut Arg, delta: Move) {
     shift_expr(&mut arg.value, delta);
 }
 
-fn shift_expr(expr: &mut Expr, delta: u32) {
+fn shift_expr(expr: &mut Expr, delta: Move) {
     match expr {
         Expr::IntLit(_, span)
         | Expr::FloatLit(_, span)
@@ -531,7 +550,7 @@ mod tests {
                    for i in items { Box #[..s, translate.y: 2] => n++ }\n}";
         let parsed = parse(src);
         let mut moved = parsed.views[0].clone();
-        shift_view(&mut moved, 100);
+        shift_view(&mut moved, Move::By(100));
         assert_eq!(moved.span.start, parsed.views[0].span.start + 100);
         assert_eq!(
             moved.params[0].span.start,

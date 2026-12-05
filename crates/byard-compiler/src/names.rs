@@ -14,9 +14,10 @@
 //!   ([`DuplicateStateBlock`](CompileError::DuplicateStateBlock));
 //! - a `with` curve anywhere but on an attribute's value
 //!   ([`NotAnimatable`](CompileError::NotAnimatable));
-//! - the three lints, warnings that `[lints]` in `byard.toml` can turn off:
-//!   a `var` or `let` nothing reads, a parameter its view never reads, and a
-//!   `private View` nothing draws.
+//! - the lints, warnings that `[lints]` in `byard.toml` can turn off: a
+//!   `var`, a `let` or a name a pattern binds that nothing reads, a parameter
+//!   its view never reads, a `private View` nothing draws, and a field read of
+//!   a reply with no type.
 //!
 //! A scope is one body: the view's, or that of a `when`, a `for` or a `route`.
 //! A name declared in an inner body may reuse one of an outer body, which is
@@ -27,7 +28,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::consts::names_read;
 use crate::diagnostics::{CompileError, Span};
-use crate::parser::ast::{AttrKind, ElementNode, Expr, Member, StateBlock, Type, ViewDecl};
+use crate::parser::ast::{
+    Arm, AttrKind, ConstDecl, ElementNode, Expr, FnDecl, Member, Pattern, StateBlock, Type,
+    ViewDecl,
+};
 use crate::resolve::walk;
 use crate::symbol::Symbol;
 
@@ -39,20 +43,32 @@ pub(crate) fn check(views: &[ViewDecl], out: &mut Vec<CompileError>) {
     }
 }
 
-/// The lints of the views `wanted` accepts: warnings, so they are not part of
-/// what makes a program wrong, and left for the caller to ask for (and to
-/// filter by what the project's `[lints]` allows).
+/// The lints of a program as it was written, before `match` is made into the
+/// chain it means: warnings, so they are not part of what makes a program
+/// wrong, and left for the caller to ask for (and to filter by what the
+/// project's `[lints]` allows).
 ///
-/// A package's own views are skipped: a name that is never read in a
-/// dependency is not something this project can fix.
-#[must_use]
-pub fn lints(views: &[ViewDecl], wanted: impl Fn(&ViewDecl) -> bool) -> Vec<CompileError> {
+/// A package's own views, functions and constants are skipped: a name that is
+/// never read in a dependency is not something this project can fix.
+pub(crate) fn lints(
+    views: &[ViewDecl],
+    helpers: &[FnDecl],
+    consts: &[ConstDecl],
+) -> Vec<CompileError> {
     let drawn = views_drawn(views);
+    let ours = |name: &Symbol| !name.as_str().contains('.');
     let mut out = Vec::new();
-    for view in views {
-        if wanted(view) && !view.name.as_str().contains('.') {
-            lint_view(view, &drawn, &mut out);
+    for view in views.iter().filter(|v| ours(&v.name)) {
+        lint_view(view, &drawn, &mut out);
+    }
+    for helper in helpers.iter().filter(|f| ours(&f.name)) {
+        let defaults = helper.params.iter().filter_map(|p| p.default.as_ref());
+        for expr in defaults.chain([&helper.body]) {
+            unread_within(expr, &mut out);
         }
+    }
+    for constant in consts.iter().filter(|c| ours(&c.name)) {
+        unread_within(&constant.init, &mut out);
     }
     out
 }
@@ -575,34 +591,126 @@ fn lint_view(view: &ViewDecl, drawn: &HashSet<Symbol>, out: &mut Vec<CompileErro
             });
         }
     }
-    declared(&view.body, &mut |keyword, name, span| {
-        if !name.as_str().starts_with('_') && !read(name) {
-            out.push(CompileError::UnusedVariable {
-                span,
-                name: name.as_str().to_string(),
-                keyword: keyword.to_string(),
-            });
+    each_body(&view.body, &mut |members| {
+        for member in members {
+            let (keyword, name, span) = match member {
+                Member::Var { name, span, .. } => ("var", name, *span),
+                Member::Let { name, span, .. } => ("let", name, *span),
+                Member::Match { arms, .. } => {
+                    unread_in_members(arms, out);
+                    continue;
+                }
+                _ => continue,
+            };
+            if !name.as_str().starts_with('_') && !read(name) {
+                out.push(unread(keyword, name, span));
+            }
         }
     });
+    for param in &view.params {
+        if let Some(default) = &param.default {
+            unread_within(default, out);
+        }
+    }
+    for member in &view.body {
+        let mut copy = member.clone();
+        walk::member_exprs(&mut copy, &mut |e| unread_here(e, out));
+    }
 }
 
-/// Calls `f` for every `var` and `let` a body declares, in the bodies of its
-/// `when`s, `for`s and routes too.
-fn declared(members: &[Member], f: &mut dyn FnMut(&str, &Symbol, Span)) {
+fn unread(keyword: &str, name: &Symbol, span: Span) -> CompileError {
+    CompileError::UnusedVariable {
+        span,
+        name: name.as_str().to_string(),
+        keyword: keyword.to_string(),
+    }
+}
+
+/// The names bound inside `expr`, at any depth, that nothing reads.
+fn unread_within(expr: &Expr, out: &mut Vec<CompileError>) {
+    let mut copy = expr.clone();
+    walk::expr(&mut copy, &mut |e| unread_here(e, out));
+}
+
+/// The names `expr` itself binds that nothing reads: what the patterns of a
+/// `match` bind, and the `let`s of a block, an action's or a function's.
+fn unread_here(expr: &Expr, out: &mut Vec<CompileError>) {
+    match expr {
+        Expr::Match { arms, .. } => {
+            for arm in arms {
+                let read = names_read(&arm.body, &HashSet::new());
+                unread_binds(&arm.pattern, &|name| read.contains(name), out);
+            }
+        }
+        Expr::Block(statements, _) => {
+            for (at, statement) in statements.iter().enumerate() {
+                let Expr::Let { name, span, .. } = statement else {
+                    continue;
+                };
+                if !name.as_str().starts_with('_')
+                    && !statements[at + 1..]
+                        .iter()
+                        .any(|later| names_read(later, &HashSet::new()).contains(name))
+                {
+                    out.push(unread("let", name, *span));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What the patterns of a `match` among a view's members bind and the arm
+/// never reads.
+fn unread_in_members(arms: &[Arm<Vec<Member>>], out: &mut Vec<CompileError>) {
+    for arm in arms {
+        let mut read: HashSet<Symbol> = HashSet::new();
+        for member in &arm.body {
+            let mut copy = member.clone();
+            walk::member_exprs(&mut copy, &mut |e| {
+                if let Expr::Ident(name, _) = e {
+                    read.insert(name.clone());
+                }
+            });
+        }
+        unread_binds(&arm.pattern, &|name| read.contains(name), out);
+    }
+}
+
+fn unread_binds(pattern: &Pattern, read: &dyn Fn(&Symbol) -> bool, out: &mut Vec<CompileError>) {
+    let Pattern::Case { binds, span, .. } = pattern else {
+        return;
+    };
+    for name in binds {
+        if !name.as_str().starts_with('_') && !read(name) {
+            out.push(unread("pattern", name, *span));
+        }
+    }
+}
+
+/// Calls `f` on a body and on every body written inside it: those of its
+/// `when`s, `for`s, routes and `match`es, of an element's children and of the
+/// blocks it is passed.
+fn each_body(members: &[Member], f: &mut dyn FnMut(&[Member])) {
+    f(members);
     for member in members {
         match member {
-            Member::Var { name, span, .. } => f("var", name, *span),
-            Member::Let { name, span, .. } => f("let", name, *span),
-            Member::For { body, .. } | Member::Route { body, .. } => declared(body, f),
+            Member::Element(el) => {
+                each_body(&el.children, f);
+                for slot in el.slot_members() {
+                    each_body(slot, f);
+                }
+            }
+            Member::For { body, .. } | Member::Route { body, .. } => each_body(body, f),
             Member::Match { arms, .. } => {
                 for arm in arms {
-                    declared(&arm.body, f);
+                    each_body(&arm.body, f);
                 }
             }
             Member::When { then, els, .. } => {
-                declared(then, f);
+                each_body(then, f);
                 if let Some(els) = els {
-                    declared(els, f);
+                    each_body(els, f);
                 }
             }
             _ => {}
@@ -618,17 +726,9 @@ mod tests {
     #[test]
     fn a_dependencys_views_are_not_linted() {
         let mut parsed = parse("View Card(a: Int) { Text(\"x\") }");
-        assert_eq!(lints(&parsed.views, |_| true).len(), 1);
+        assert_eq!(lints(&parsed.views, &[], &[]).len(), 1);
         parsed.views[0].name = Symbol::intern("kit.Card");
-        assert_eq!(lints(&parsed.views, |_| true).len(), 0);
-    }
-
-    #[test]
-    fn only_the_views_asked_for_are_linted() {
-        let parsed = parse("View A(a: Int) { Text(\"x\") }\nView B(b: Int) { Text(\"y\") }");
-        let found = lints(&parsed.views, |v| v.name.as_str() == "B");
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].kind(), "UnusedParam");
+        assert_eq!(lints(&parsed.views, &[], &[]).len(), 0);
     }
 
     #[test]

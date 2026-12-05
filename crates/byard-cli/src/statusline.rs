@@ -298,6 +298,8 @@ pub struct Fields {
     pub instances: usize,
     /// Hot reloads applied this session.
     pub reloads: u32,
+    /// Places the running program has faulted at since its last reload.
+    pub faults: u32,
     /// A structure-incompatible reload waiting behind the gesture gate
     /// (RFC-0006 C1).
     pub reload_pending: bool,
@@ -448,6 +450,11 @@ fn write_line(
             f.retained, f.window, p.reset
         );
     }
+    // Shown at every detail level, like a pending reload: the program is not
+    // doing what it says, and the terminal above says where.
+    if f.faults > 0 {
+        let _ = write!(out, "  {}{}{}", p.warn, faults_text(f.faults), p.reset);
+    }
     // RFC-0006 C1. Always shown when set, at every detail level: a developer
     // whose edits have silently stopped applying needs to know that more than
     // they need any other field on this line.
@@ -469,10 +476,22 @@ fn tail_width(f: &Fields, detail: Detail, g: &Glyphs) -> usize {
     if detail <= Detail::NoReloads && f.window > 0 {
         w += 2 + 9 + decimal_width(u64::from(f.retained)) + 1 + decimal_width(u64::from(f.window));
     }
+    if f.faults > 0 {
+        w += 2 + faults_text(f.faults).len();
+    }
     if f.reload_pending {
         w += 2 + display_width(g.reload) + 8;
     }
     w
+}
+
+/// How the statusline and the HUD count faults.
+pub(crate) fn faults_text(faults: u32) -> String {
+    if faults == 1 {
+        "1 fault".to_string()
+    } else {
+        format!("{faults} faults")
+    }
 }
 
 /// Renders the per-frame **work** ring as block-eighths, **scaled against the
@@ -552,6 +571,8 @@ pub struct FrameInputs<'a> {
     pub animating: bool,
     /// Hot reloads applied this session.
     pub reloads: u32,
+    /// Places the running program has faulted at since its last reload.
+    pub faults: u32,
     /// A reload waiting behind the gesture gate (RFC-0006 C1).
     pub reload_pending: bool,
     /// Whether the device can time GPU passes (RFC-0013 **P5**).
@@ -721,6 +742,7 @@ impl StatusLine {
             atlas,
             animating,
             reloads,
+            faults,
             reload_pending,
             gpu_available,
             text_reshapes,
@@ -751,6 +773,7 @@ impl StatusLine {
             idle_ns,
             instances: census.instances,
             reloads,
+            faults,
             reload_pending,
             retained: self.retained_window_count(),
             window: self.retained_seen,
@@ -921,6 +944,7 @@ mod tests {
             idle_ns: 13_500_000,
             instances: 382,
             reloads: 14,
+            faults: 0,
             reload_pending: false,
             retained: 59,
             window: 60,
@@ -1089,6 +1113,7 @@ three",
                                     idle_ns: 999_000_000,
                                     instances,
                                     reloads,
+                                    faults: 0,
                                     reload_pending: pending,
                                     retained: 0,
                                     window: 64,
@@ -1214,6 +1239,7 @@ three",
                 atlas: byard_core::atlas::layout::path_counters::Counts::default(),
                 animating: true,
                 reloads: 0,
+                faults: 0,
                 reload_pending: false,
                 gpu_available: true,
                 text_reshapes: 0,
@@ -1290,6 +1316,7 @@ three",
                 atlas: c,
                 animating: false,
                 reloads: 0,
+                faults: 0,
                 reload_pending: false,
                 gpu_available: true,
                 text_reshapes: 0,
@@ -1324,6 +1351,7 @@ three",
                 atlas: byard_core::atlas::layout::path_counters::Counts::default(),
                 animating: false,
                 reloads: 0,
+                faults: 0,
                 reload_pending: false,
                 gpu_available: true,
                 text_reshapes: 0,
@@ -1357,6 +1385,7 @@ three",
             atlas: byard_core::atlas::layout::path_counters::Counts::default(),
             animating: true,
             reloads: 0,
+            faults: 0,
             reload_pending: false,
             gpu_available: true,
             text_reshapes: 0,

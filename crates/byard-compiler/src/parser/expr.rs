@@ -1311,7 +1311,9 @@ impl Parser<'_> {
                 let name = self
                     .expect_ident("a lambda parameter name")
                     .unwrap_or_else(|| Symbol::intern(""));
-                let ty = self.eat(&Token::Colon).then(|| self.parse_type());
+                let ty = self
+                    .eat(&Token::Colon)
+                    .then(|| self.parse_type_maybe_none());
                 params.push(name);
                 types.push(ty);
                 if !self.eat(&Token::Comma) {

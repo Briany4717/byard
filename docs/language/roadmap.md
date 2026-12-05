@@ -62,19 +62,12 @@ This part closes that. Nothing here adds syntax.
 
 ### 1. One mistake, one error
 
-*Left:* one bullet, with no case yet. Its nine cases (`int-literal-too-large-is-an-error`,
-`identifier-unicode-is-rejected`, `string-interpolation-unclosed`, `attribute-with-equals`,
-`type-without-braces`, `lambda-without-a-body`, `one-mistake-is-one-error-in-a-call`,
+*Done.* Its nine cases (`int-literal-too-large-is-an-error`, `identifier-unicode-is-rejected`,
+`string-interpolation-unclosed`, `attribute-with-equals`, `type-without-braces`,
+`lambda-without-a-body`, `one-mistake-is-one-error-in-a-call`,
 `deeply-nested-interpolation-is-refused`, `constant-self-cycle-is-one-error`; issues #358 and
-#359) hold, and so do the cases added with them.
-
-- Report attribute errors in the same pass as the others, not after they are all fixed.
-  They come from lowering the program to elements, which `byard check` skips while the type
-  checks have found anything. Lowering anyway was tried, and it puts follow-on errors beside
-  the real ones (`ClockOutsideAction` beside `ImpureFunction`, `MissingParam` beside
-  `SlotArgument`). It wants either the attribute checks run without lowering, or a list of
-  the kinds lowering is allowed to add. Add a case, `attribute-error-beside-a-type-error`,
-  with it.
+#359) hold, and so do the cases added with them. Attribute errors are told in the same run as
+the others: where a view has another error, those that the element's own text settles.
 
 ### 2. Editions, and `byard fix`
 
@@ -85,9 +78,8 @@ parentheses that keep `a || b ? x : y` meaning what it meant, and a unit test pa
 file in 2026 and the new one in 2027 and finds the same program. What `2027` changes that no
 rewrite can keep (step 10's saturation, step 11's graphemes and what a list shows in a text)
 changes no source, as step 6's `equality-ignores-field-order` shipped in every edition for the
-same reason. Left: a package is parsed in `2026` whatever the app that uses it says, since a
-provider does not tell its edition yet, and `byard new` writes no edition, so a project
-without one stays on `2026`.
+same reason. `byard new` writes the newest edition. Each package is read, checked and run in the edition its
+own manifest names, whatever the app that uses it says.
 
 ### 8. Names
 
@@ -124,26 +116,18 @@ and so do the eight cases added with them.
 
 ### 10. Faults a developer can see
 
-*Left:* the half that runs. `division-by-zero-int`, `int-overflow-add` and
-`index-out-of-range-is-reported` hold, and so do the eleven cases added with them: `byard
-check` warns of a written zero divisor (`DivisionByZero`) and of a number written as an index
-past a list written beside it (`IndexOutOfRange`, not where a `&&`, `??` or `? :` guards
-it), and edition `2027` saturates an `Int` (`+ - * /`, `-x`, `abs`, `+=`, `-=`, `++`, `--`)
-where `2026` wraps. The harness has an `//# edition:` header for it. `byard fix` rewrites
-nothing for the change, since no rewrite can tell which programs relied on wrapping.
+*Left:* nothing, with a note. `division-by-zero-int`, `int-overflow-add` and
+`index-out-of-range-is-reported` hold, and so do the cases added with them. `byard check` warns
+of a written zero divisor (`DivisionByZero`) and of a number written as an index past a list
+written beside it (`IndexOutOfRange`, not where a `&&`, `??` or `? :` guards it), and edition
+`2027` saturates an `Int` (`+ - * /`, `-x`, `abs`, `+=`, `-=`, `++`, `--`) where `2026` wraps.
+`byard fix` rewrites nothing for the change, since no rewrite can tell which programs relied on
+wrapping.
 
 A *fault* is a division by zero, an overflow, an index past the end, or a field read from
-nothing. A fault never stops a shipped app, and that stays. What is not done:
-
-- Under `byard dev`, `byard shot` and `byard test`, a fault is reported once per place,
-  with its line: in the status line, in the HUD, and as a failed step of a test. Nothing
-  reports a fault that only happens while the program runs, and a field read from nothing is
-  not seen at all. The suite cannot hold a case for it, since it runs `byard check`; it
-  wants a harness that can run a frame and read what was reported.
-- In a shipped app a fault goes to the app's log, and to a hook `App::on_fault` gives a
-  Rust half.
-- `byard check` sees a literal zero divisor and a literal index; a `let` that is zero, or
-  an index in a `var`, it does not.
+nothing. A fault never stops a program. What happens only as it runs is told once per place:
+by `byard dev`, `byard shot` and `byard test`, and in a shipped app on standard error and to
+`App::on_fault`. The suite holds the kinds a program faults with in a `//# fault:` header.
 
 Do not make these errors that stop the program. An interface that goes blank because a
 server sent an empty list is worse than one that shows a gap.
@@ -177,15 +161,15 @@ is only the order.
 ### 13. `none` for any value
 
 *Left:* a few forms, with no case yet. `optional-var`, `if-let-on-an-optional`,
-`optional-chaining` and `list-get-is-optional` hold, and so do the fourteen cases added with
-them. `T?` is written on a `var`, a `let` and in a record; `a?.b` is a field read that is
+`optional-chaining` and `list-get-is-optional` hold, and so do the cases added with them. `T?` is written on a `var`, a `let` and in a record; `a?.b` is a field read that is
 nothing when `a` is; `if let v = a { … } else { … }` in an action binds `v` to the value, in
 that block only; `xs.get(i)` is a `T?`. All of it is in every edition: none of it was written
 before. Passing an optional on to a `let` (`let v = n`) is not a read, and writing one is not
-either.
+either. A `fn` result and the parameter of a lambda or a callback are written `T?` too, and an
+optional is handed on to a parameter that is one. From 2027 a record's `T?` field and a `T?`
+that a call or a lookup gives are answered for like a name.
 
 - `when let v = a { … }` in a view. `when a != none { … }` does it for a name today.
-- `T?` as the result of a `fn` or the type of a lambda's parameter.
 - `optional-var` was written with `picked ?? "none"` on an `Int?`, which the neighbouring
   `otherwise-default-of-the-wrong-type` refuses for the same shape; its default is `0` now,
   and `??` stays strict.
@@ -195,8 +179,10 @@ either.
 *Done.* `enum-with-data` holds, and so do the twenty-one cases added with it.
 What stays open:
 
-- A name a pattern binds, `.failed(message)`, is not told when it is never read, as an unused
-  `let` is (`UnusedVariable`).
+- ~~A name a pattern binds, `.failed(message)`, is not told when it is never read, as an
+  unused `let` is (`UnusedVariable`).~~ Done after 1.0's plan, and with it the `let`s that
+  were never told: those of a function's or an action's block, and of a body inside an
+  element (`06_enums_constants.byd`).
 - A case with values is a record at run time, `{ case: "failed", message: … }`, and a reply from
   a controller or JSON with that shape is taken as that case without being checked against the
   fields it declares. Step 19, with the other data from outside, is where it is.
@@ -212,8 +198,10 @@ so do the twenty-two cases added with them. What stays open:
 - ~~Default values on a `fn`, `fn total(items: List<Item>, tax: Float = 0.0)`.~~ Done after
   1.0's plan: a parameter left out takes its default, which reads the parameters before it
   (ten cases in `08_functions.byd`).
-- A function that reads a name it cannot reach is told twice, `UnknownName` and
-  `ImpureFunction`, for one mistake. It was before this step.
+- ~~A function that reads a name it cannot reach is told twice, `UnknownName` and
+  `ImpureFunction`, for one mistake.~~ Done after 1.0's plan: it is told once, a misspelling
+  of something in reach as `UnknownName` and anything else as `ImpureFunction` (or
+  `ImpureConstant`).
 
 ### 17. Collections
 

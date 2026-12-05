@@ -695,7 +695,7 @@ error[EffectInPureLambda]: a `map`/`filter` lambda must be a pure expression, no
 
 ## EnumShorthand
 
-A case written alone (`.tonal`) where nothing says which enum it belongs to: it is short for `Variant.tonal` only as the argument of a parameter declared with the enum's type.
+A case written alone (`.tonal`) where nothing says which enum it belongs to: it is short for `Variant.tonal` only as the argument of a view's parameter declared with the enum's type, that parameter's default, and a context field of the enum. A `var` or a `let` of the type, an item of a list, a record's field, a `fn`'s argument and its result take the case written whole. On an element, `.name` names a style class or one of the element's words, and is not this.
 
 ```byld,fails
 enum Variant { filled, tonal }

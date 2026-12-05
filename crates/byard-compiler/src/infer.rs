@@ -2404,6 +2404,17 @@ impl Checker<'_> {
         let mut tys = Vec::with_capacity(attrs.len());
         for attr in attrs {
             tys.push(match &attr.kind {
+                // `.name` on a property names a style class or a word of the
+                // element's, which the element judges. A view has no
+                // properties but its parameters, whose cases the resolver has
+                // written out, and the class it is styled with.
+                AttrKind::Prop {
+                    value: Expr::ClassRef(..),
+                } if attr.name.as_str() == "style"
+                    || element.is_none_or(|e| !self.views.contains(&Symbol::intern(e))) =>
+                {
+                    Ty::Unknown
+                }
                 AttrKind::Prop { value } => {
                     if element.is_some_and(|e| self.views.contains(&Symbol::intern(e))) {
                         // Words stay words (`align_self: center`).
@@ -2890,7 +2901,14 @@ impl Checker<'_> {
                         )
                         .is_some_and(only_values)
                     });
-                    let ty = if is_view || arg.name.is_none() || takes_a_value {
+                    // A named argument of an element may be one of its
+                    // words, written with a dot or without.
+                    let ty = if !is_view
+                        && arg.name.is_some()
+                        && matches!(arg.value, Expr::ClassRef(..))
+                    {
+                        Ty::Unknown
+                    } else if is_view || arg.name.is_none() || takes_a_value {
                         // A view may take an optional value as it is; whether
                         // this one does is `check_view_args`'s to say.
                         self.check_value_for(&arg.value, is_view)
@@ -3936,9 +3954,11 @@ impl Checker<'_> {
             }
             Expr::DurationLit(..) => Ty::Duration,
             Expr::AngleLit(_, span) if typed_units(*span) => Ty::Angle,
-            Expr::AngleLit(..) | Expr::ClassRef(..) | Expr::Return(_) | Expr::Error(_) => {
+            Expr::ClassRef(case, span) => {
+                self.lone_case(case, *span);
                 Ty::Unknown
             }
+            Expr::AngleLit(..) | Expr::Return(_) | Expr::Error(_) => Ty::Unknown,
         }
     }
 
@@ -3976,19 +3996,49 @@ impl Checker<'_> {
         Some(Ty::Named(name.clone()))
     }
 
-    /// A comparison of an enum with `.case`: the short form has no type to
-    /// read the enum from there, so it would compare with the text `.case`
-    /// and never be equal.
+    /// `.case` where nothing has said which enum it is of: the short form is
+    /// written out before this for the parameters of a view, and anywhere
+    /// else it would be a text no case is equal to.
+    fn lone_case(&mut self, case: &Symbol, span: Span) {
+        if self
+            .errors
+            .iter()
+            .any(|e| matches!(e, CompileError::EnumShorthand { span: s, .. } if *s == span))
+        {
+            return;
+        }
+        let mut having = self.enums.iter().filter(|(_, cases)| cases.contains(case));
+        let only = match (having.next(), having.next()) {
+            (Some((name, _)), None) => Some(name.as_str().to_string()),
+            _ => None,
+        };
+        self.errors.push(CompileError::EnumShorthand {
+            span,
+            case: case.as_str().to_string(),
+            enum_name: only,
+        });
+    }
+
+    /// A comparison of an enum with `.case`: the other side says which enum
+    /// the case was meant to be of.
     fn check_shorthand(&mut self, other: &Ty, expr: &Expr) {
         let (Ty::Named(name), Expr::ClassRef(case, span)) = (other, expr) else {
             return;
         };
-        if self.enums.contains_key(name) {
-            self.errors.push(CompileError::EnumShorthand {
-                span: *span,
-                case: case.as_str().to_string(),
-                enum_name: Some(name.as_str().to_string()),
-            });
+        if !self.enums.get(name).is_some_and(|c| c.contains(case)) {
+            return;
+        }
+        for error in self.errors.iter_mut() {
+            if let CompileError::EnumShorthand {
+                span: at,
+                enum_name,
+                ..
+            } = error
+            {
+                if at == span {
+                    *enum_name = Some(name.as_str().to_string());
+                }
+            }
         }
     }
 
@@ -4570,6 +4620,14 @@ impl Checker<'_> {
         self.reject_bind_args(args);
         if let Some(ty) = self.check_case_value(callee, args, span) {
             return ty;
+        }
+        // `.failed("x")`: the same, of a case written with its values.
+        if let Expr::ClassRef(case, at) = callee {
+            self.lone_case(case, *at);
+            for arg in args {
+                self.value(&arg.value);
+            }
+            return Ty::Unknown;
         }
         if let Expr::Member { base, field, span } = callee {
             let recv = self.value(base);

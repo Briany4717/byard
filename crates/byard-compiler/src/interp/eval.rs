@@ -659,9 +659,17 @@ pub struct Interpreter {
     /// call whose name resolves here is a user-view instantiation, not a
     /// container.
     view_table: super::views::ViewTable,
-    /// Current user-view instantiation depth, bounded by [`MAX_INSTANCE_DEPTH`]
-    /// to guard against runaway guarded recursion (RFC-0007 §4).
-    instance_depth: u32,
+    /// The user views being expanded, bounded by [`MAX_INSTANCE_DEPTH`] to
+    /// guard against runaway recursion (RFC-0007 §4). A body lowered later (a
+    /// `when` branch, a `for` row, a route) gets back the chain it was written
+    /// under, so the bound counts the same however late it is expanded.
+    views: Option<std::rc::Rc<instance::ViewChain>>,
+    /// The views whose recursion ran past the bound. None of them is expanded
+    /// inside itself again, so a runaway recursion is cut once, however many
+    /// times its body calls itself.
+    cut_views: std::collections::HashSet<Symbol>,
+    /// How many views the current pass has expanded, against its limits.
+    expansion: instance::Expansion,
     /// Current `for`-body lowering depth. Like `instance_depth`, a non-zero
     /// value means an event action lowered *now* must capture the live
     /// environment (the loop variable `t`) so a render-time re-lowering of the
@@ -2486,6 +2494,7 @@ impl Interpreter {
     pub(super) fn settle_structure(&mut self, tree: &[RenderNode]) -> bool {
         let mut passes = 0;
         let mut structure_changed = false;
+        self.expansion.next_pass();
         loop {
             // The structural walk marks every effect it reaches; settling
             // reads those marks and fires the mount/unmount edges they imply
@@ -2590,6 +2599,9 @@ impl Interpreter {
         // The root is outside every call, whatever the last lowering left.
         self.cur_inst = 0;
         self.ctx_chain = None;
+        self.views = None;
+        self.cut_views.clear();
+        self.expansion = instance::Expansion::default();
         // RFC-0018: a fresh tree gets fresh `when`/`for` pools; the previous
         // tree's pool ids are discarded with it (hot-reload re-lowers the tree).
         self.for_pools.clear();

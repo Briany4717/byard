@@ -120,6 +120,8 @@ pub(super) struct WhenPool {
     /// The contexts provided above the `when` (RFC-0065), put back while a
     /// branch is lowered so an `inject` in it finds them.
     pub(super) ctx: Option<std::rc::Rc<super::CtxNode>>,
+    /// The views being expanded where it was written, put back with them.
+    pub(super) views: Option<std::rc::Rc<super::instance::ViewChain>>,
     /// The lowered `then` branch, once first taken.
     pub(super) then: Option<Vec<RenderNode>>,
     /// The lowered `else` branch, once first taken.
@@ -168,6 +170,8 @@ pub(super) struct ForPool {
     pub(super) slots: Option<std::rc::Rc<super::SlotFrame>>,
     /// The contexts provided above the `for` (see `WhenPool::ctx`).
     pub(super) ctx: Option<std::rc::Rc<super::CtxNode>>,
+    /// The views being expanded where it was written, put back with them.
+    pub(super) views: Option<std::rc::Rc<super::instance::ViewChain>>,
     /// One signal per pooled index, holding that slot's current element value.
     pub(super) item_slots: Vec<super::env::SignalId>,
     /// One lowered body per pooled index. A prefix of `item_slots`: a pool that
@@ -720,6 +724,7 @@ impl Interpreter {
             self.slot_stack.push(frame);
         }
         let outer_ctx = std::mem::replace(&mut self.ctx_chain, self.when_pools[pool].ctx.clone());
+        let outer_views = std::mem::replace(&mut self.views, self.when_pools[pool].views.clone());
         // The scopes the branch opens are recorded, so a route popped with this
         // `when` in it can retire them.
         self.ctx.push_scope_tracker();
@@ -729,6 +734,7 @@ impl Interpreter {
             self.slot_stack.pop();
         }
         self.ctx_chain = outer_ctx;
+        self.views = outer_views;
         self.restored_depth -= u32::from(restored);
         self.cur_inst = enclosing;
         self.env.truncate(env_base);
@@ -778,6 +784,7 @@ impl Interpreter {
             self.slot_stack.push(frame);
         }
         let outer_ctx = std::mem::replace(&mut self.ctx_chain, self.for_pools[pool].ctx.clone());
+        let outer_views = std::mem::replace(&mut self.views, self.for_pools[pool].views.clone());
         self.ctx.push_scope_tracker();
         let body_nodes = self.lower_body_members(&body_ast, &known_refs, false);
         let scopes = self.ctx.pop_scope_tracker();
@@ -785,6 +792,7 @@ impl Interpreter {
             self.slot_stack.pop();
         }
         self.ctx_chain = outer_ctx;
+        self.views = outer_views;
         self.for_depth -= 1;
         self.cur_inst = enclosing;
         self.env.truncate(env_base);

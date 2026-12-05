@@ -897,7 +897,10 @@ A parameter is a copy of what the caller gave, and follows it: when the caller's
 changes, so does everything in the view that read the parameter.
 
 A view may call itself only under a condition that ends, as a tree does. Two views that
-always draw each other are `RecursiveView`.
+always draw each other are `RecursiveView`, and a recursion that a condition does not stop
+is cut at 64 views deep with the same error. What multiplies is stopped too: one pass draws at
+most 50000 views of one view inside itself, as a view that draws itself twice on each level
+makes, and 500000 in all; past that it is `ViewExpansionLimit`.
 
 ### Bindings
 
@@ -938,6 +941,8 @@ A parameter of type `Slot` is a named one, filled with `name: { … }`. The view
 by writing its name, any number of times. A slot's elements see the caller's names, and the
 block may begin with `let`s, as the body of a `when` may, which its elements read.
 `= none` makes a slot optional, and `name != none` asks whether it was given.
+A view sees the slots it declares and no caller's: `content` in a view that declares none
+is `UnknownView`.
 
 ```byld
 View Card(title: Str, footer: Slot = none, content) {

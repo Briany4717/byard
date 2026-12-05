@@ -12,13 +12,16 @@
 //! plain `bool` and returns. The scratch state is `Vec`s that stay empty (and
 //! so unallocated) until a frame with a tree first pushes into them.
 //!
-//! What the walk does not visit is not in the tree: an element a `ScrollView`
-//! has scrolled entirely out of view is culled before it is painted
-//! (RFC-0005), and so before it is described.
+//! What the walk does not visit is not in the tree, so while a tree is wanted
+//! it visits what a `ScrollView` has scrolled out of view too (see
+//! `reach`): a reader moves through content, not through pixels.
 
+use super::animation::AnimSlot;
 use super::layout::Pools;
+use crate::Symbol;
 use byard_core::access::{
-    AccessActions, AccessFlags, AccessId, AccessLive, AccessNode, AccessRole, AccessValue,
+    AccessActions, AccessFlags, AccessId, AccessLive, AccessNode, AccessRole, AccessSelection,
+    AccessText, AccessValue,
 };
 use byard_core::frame::{Rect as FrameRect, RenderFrame, Transform};
 
@@ -42,6 +45,12 @@ pub(super) struct AccessScratch {
     open: Vec<Open>,
     /// The layout containers that enclose the walk, innermost last.
     containers: Vec<Container>,
+    /// The overlays written inside an `a11y_hidden` element, by node and
+    /// instance: they are painted after the walk, away from that element.
+    hidden_overlays: Vec<(usize, AnimSlot)>,
+    /// The radio buttons of the frame: each one's place among the nodes and
+    /// the `var` it is bound to.
+    radios: Vec<(usize, SignalId)>,
     /// A modal overlay whose content is its own dialog gives no node of its
     /// own: the dialog it holds is the modal one (RFC-0066).
     pub(super) modal_pending: bool,
@@ -56,6 +65,12 @@ impl AccessScratch {
     /// (RFC-0066 §3: what is leaving is not in it).
     pub(super) fn hide(&mut self) {
         self.hidden += 1;
+    }
+
+    /// Whether `overlay`, as the instance `slot`, was written inside an
+    /// element that is hidden.
+    pub(super) fn hides_overlay(&self, overlay: &RenderNode, slot: AnimSlot) -> bool {
+        self.hidden_overlays.contains(&(overlay_key(overlay), slot))
     }
 
     /// Ends a [`hide`](Self::hide).
@@ -94,6 +109,11 @@ pub(super) struct Scope {
     container: bool,
     /// A node with a role was entered.
     node: bool,
+}
+
+/// What tells one `Overlay` node from another within a frame.
+pub(super) fn overlay_key(overlay: &RenderNode) -> usize {
+    std::ptr::from_ref(overlay) as usize
 }
 
 /// Everything about a box the walk knows when it reaches it.
@@ -150,7 +170,11 @@ impl Interpreter {
     #[must_use]
     pub fn access_scratch_capacity(&self) -> usize {
         let scratch = &self.access;
-        scratch.open.capacity() + scratch.containers.capacity() + scratch.owners.capacity()
+        scratch.open.capacity()
+            + scratch.containers.capacity()
+            + scratch.owners.capacity()
+            + scratch.hidden_overlays.capacity()
+            + scratch.radios.capacity()
     }
 
     /// Starts a frame's tree if the frame asked for one (RFC-0042 §1).
@@ -166,6 +190,83 @@ impl Interpreter {
         scratch.open.clear();
         scratch.containers.clear();
         scratch.owners.clear();
+        scratch.hidden_overlays.clear();
+        scratch.radios.clear();
+    }
+
+    /// Notes which overlays of the frame are written inside an `a11y_hidden`
+    /// element. An overlay floats over the window, so the walk is nowhere near
+    /// that element when it paints it, and the element may not even be painted:
+    /// it can be scrolled out of sight while its overlay is up.
+    pub(super) fn access_note_hidden_overlays<'a>(
+        &mut self,
+        nodes: &'a [RenderNode],
+        pools: Pools<'a>,
+    ) {
+        let mut found = std::mem::take(&mut self.access.hidden_overlays);
+        self.overlays_under_hidden(nodes, pools, self.anim_slot, false, &mut found);
+        self.access.hidden_overlays = found;
+    }
+
+    /// Appends to `out` the overlays among `nodes`, expanded under `slot`, that
+    /// are `a11y_hidden` themselves or are written inside an element that is;
+    /// `under` says the nodes already are (RFC-0042 §3).
+    pub(super) fn overlays_under_hidden<'a>(
+        &mut self,
+        nodes: &'a [RenderNode],
+        pools: Pools<'a>,
+        slot: AnimSlot,
+        under: bool,
+        out: &mut Vec<(usize, AnimSlot)>,
+    ) {
+        for concrete in self.expand_concrete_in(nodes, pools, slot) {
+            match concrete.node {
+                RenderNode::Overlay {
+                    attrs,
+                    env_snapshot,
+                    children,
+                    ..
+                } => {
+                    let hidden = under || self.written_hidden(attrs, env_snapshot);
+                    if hidden {
+                        out.push((overlay_key(concrete.node), concrete.slot));
+                    }
+                    self.overlays_under_hidden(children, pools, concrete.slot, hidden, out);
+                }
+                RenderNode::Box {
+                    attrs,
+                    env_snapshot,
+                    children,
+                    ..
+                } => {
+                    let hidden = under || self.written_hidden(attrs, env_snapshot);
+                    self.overlays_under_hidden(children, pools, concrete.slot, hidden, out);
+                }
+                RenderNode::Nav { pool, .. } => {
+                    let Some(p) = pools.navs.get(*pool) else {
+                        continue;
+                    };
+                    let hidden = under || self.written_hidden(&p.attrs, &[]);
+                    for screen in &p.live {
+                        let screen = &p.entries[screen.entry].nodes;
+                        self.overlays_under_hidden(screen, pools, concrete.slot, hidden, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether `a11y_hidden: true` is among `attrs`, read in the names they were
+    /// written among.
+    fn written_hidden(&mut self, attrs: &[Attr], env_snapshot: &[(Symbol, Value)]) -> bool {
+        let env_base = self.env.len();
+        for (k, v) in env_snapshot {
+            self.env.push(k.clone(), v.clone());
+        }
+        let hidden = self.eval_bool_prop(attrs, "a11y_hidden") == Some(true);
+        self.env.truncate(env_base);
+        hidden
     }
 
     /// Finishes a frame's tree: records which node has focus.
@@ -175,6 +276,7 @@ impl Interpreter {
         }
         let focused = self.router.focused().map(AccessId);
         if let Some(tree) = frame.access_mut() {
+            super::radio_tree::group(tree, &self.access.radios);
             tree.focus = focused.filter(|id| tree.node(*id).is_some());
         }
     }
@@ -208,6 +310,13 @@ impl Interpreter {
                 x.is_some() || y.is_some()
             };
         let from_content = node.as_ref().is_some_and(|n| n.role.names_from_content());
+        // RFC-0018: the buttons bound to one `var` are one group.
+        let radio = b
+            .bound_sig
+            .filter(|_| base == Some(AccessRole::RadioButton) && node.is_some());
+        if let (Some(sig), Some(tree)) = (radio, frame.access()) {
+            self.access.radios.push((tree.nodes.len(), sig));
+        }
         self.open_scope(frame, node, b.name == "Row", from_content, scroller)
     }
 
@@ -237,53 +346,6 @@ impl Interpreter {
                     self.name_from_label_beside(frame, container.first);
                 }
             }
-        }
-    }
-
-    /// Reads the text of a subtree the scroll culled, for the button it is in.
-    ///
-    /// A row scrolled half out of view is still a control the user can press,
-    /// and its label may be exactly the part that is out of view. The walk
-    /// skips what is entirely clipped, so without this the button would be
-    /// described as having no name. Nothing is emitted for the subtree; only
-    /// its words, and only when the button around it is named by its content.
-    pub(super) fn access_culled(&mut self, node: &RenderNode, pools: Pools<'_>) {
-        if !self.access.on || self.access.hidden > 0 {
-            return;
-        }
-        if !self.access.open.last().is_some_and(|o| o.from_content) {
-            return;
-        }
-        match node {
-            RenderNode::Text { attrs, content, .. } => {
-                if self.eval_bool_prop(attrs, "a11y_hidden") == Some(true) {
-                    return;
-                }
-                let text = match self.binding_value(*content) {
-                    Some(Value::Str(s)) => s,
-                    other => other.map_or_else(String::new, |v| v.to_text()),
-                };
-                if let Some(open) = self.access.open.last_mut() {
-                    if text.is_empty() {
-                        return;
-                    }
-                    if !open.text.is_empty() {
-                        open.text.push(' ');
-                    }
-                    open.text.push_str(&text);
-                }
-            }
-            RenderNode::Box {
-                attrs, children, ..
-            } => {
-                if self.eval_bool_prop(attrs, "a11y_hidden") == Some(true) {
-                    return;
-                }
-                for child in self.expand_concrete(children, pools) {
-                    self.access_culled(child.node, pools);
-                }
-            }
-            _ => {}
         }
     }
 
@@ -377,10 +439,12 @@ impl Interpreter {
         self.push_leaf(frame, node);
     }
 
-    /// Enters a `NavHost`: a tab list whose tabs are the screens alive.
-    pub(super) fn access_enter_tabs(
+    /// Enters a navigation container. A `NavHost` is a tab list whose tabs are
+    /// the screens alive; a stack has no node of its own.
+    pub(super) fn access_enter_nav(
         &mut self,
         frame: &mut RenderFrame,
+        host: bool,
         attrs: &[Attr],
         elem: Option<u32>,
         rect: Rect,
@@ -395,6 +459,9 @@ impl Interpreter {
                 hidden: true,
                 ..Scope::default()
             };
+        }
+        if !host {
+            return Scope::default();
         }
         let node = elem.map(|elem| {
             let label = self.access_label(attrs);
@@ -472,62 +539,6 @@ impl Interpreter {
         self.open_scope(frame, node, false, false, false)
     }
 
-    /// Scrolls the innermost scroll view under a node into the position that
-    /// shows the node, as far as it can (RFC-0042 `ScrollIntoView`).
-    ///
-    /// `at` and `size` are where the node is, in viewport space, as its last
-    /// tree said.
-    pub(super) fn scroll_into_view(&mut self, at: (f32, f32), size: (f32, f32)) {
-        let target = Rect::new(at.0, at.1, size.0, size.1);
-        let Some(view) = self
-            .scroll_targets
-            .iter()
-            .rev()
-            .find(|t| {
-                at.0 < t.rect.x + t.rect.w
-                    && at.0 + size.0 > t.rect.x
-                    && at.1 < t.rect.y + t.rect.h
-                    && at.1 + size.1 > t.rect.y
-            })
-            .copied()
-        else {
-            return;
-        };
-        // How far the node pokes out past each edge: a positive nudge shows
-        // earlier content, so a node below the view is a negative one.
-        let shift = |lo: f32, hi: f32, view_lo: f32, view_hi: f32| {
-            if lo < view_lo || hi - lo > view_hi - view_lo {
-                view_lo - lo
-            } else if hi > view_hi {
-                view_hi - hi
-            } else {
-                0.0
-            }
-        };
-        if let Some(axis) = view.x {
-            let by = shift(
-                target.x,
-                target.x + target.w,
-                view.rect.x,
-                view.rect.x + view.rect.w,
-            );
-            if by != 0.0 {
-                self.nudge_scroll(axis, by);
-            }
-        }
-        if let Some(axis) = view.y {
-            let by = shift(
-                target.y,
-                target.y + target.h,
-                view.rect.y,
-                view.rect.y + view.rect.h,
-            );
-            if by != 0.0 {
-                self.nudge_scroll(axis, by);
-            }
-        }
-    }
-
     // ── internals ───────────────────────────────────────────────────────
 
     /// The `a11y_label:` an element carries, if it says anything.
@@ -551,6 +562,7 @@ impl Interpreter {
             name,
             description: None,
             value: None,
+            text: None,
             bounds,
             flags: AccessFlags::empty(),
             actions: if self.access.scrolled > 0 {
@@ -754,7 +766,50 @@ impl Interpreter {
             self.add_interaction(&mut node, elem);
         }
         self.apply_declared(&mut node, b.attrs, role_of(b.name, false).is_some());
+        // The text a reader walks is the field's own; one the program put
+        // another value on has none to walk.
+        if let (true, Some(AccessValue::Text(value))) = (b.name == "TextField", &node.value) {
+            if self.eval_str_prop(b.attrs, "a11y_value").is_none() {
+                let value = value.clone();
+                node.text = Some(self.field_text(b, elem, &value));
+                if node.actions.contains(AccessActions::SET_VALUE) {
+                    node.actions.insert(AccessActions::SET_SELECTION);
+                }
+            }
+        }
         node
+    }
+
+    /// The text of a `TextField` in the visual lines it is drawn in, with the
+    /// caret and the selection of one that has had them.
+    fn field_text(&mut self, b: &BoxFacts<'_>, elem: u32, value: &str) -> AccessText {
+        let starts: Vec<usize> =
+            if self.field_lines(b.paint_attrs) == super::text_field::FieldLines::Single {
+                vec![0]
+            } else {
+                let size = self.field_font_size(b.paint_attrs);
+                let weight = self.resolve_weight(b.paint_attrs);
+                let family = self.resolve_family(b.paint_attrs);
+                let (pad_x, _, _) = self.field_pads(b.paint_attrs);
+                let width = (b.rect.w - pad_x * 2.0).max(1.0);
+                self.text_measurer
+                    .borrow_mut()
+                    .get_or_insert_with(byard_core::text::TextMeasurer::new)
+                    .wrap_lines(value, size, width, weight, family.as_deref())
+                    .into_iter()
+                    .map(|(start, _)| start)
+                    .collect()
+            };
+        let mut text = AccessText {
+            runs: crate::interp::edit::access_runs(value, &starts),
+            selection: None,
+        };
+        let ends = self.edit.borrow().get(elem).map(|s| s.ends_in(value));
+        text.selection = ends.map(|(anchor, caret)| AccessSelection {
+            anchor: text.point(anchor),
+            focus: text.point(caret),
+        });
+        text
     }
 
     /// What the author wrote about the element for a reader (RFC-0052 §1):

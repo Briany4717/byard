@@ -726,12 +726,38 @@ impl Interpreter {
                 CoreKind::AccessFocus => {
                     consumed[i] = true;
                     if let Some(InputPayload::Element(elem)) = ev.payload {
-                        self.router.focus_element(&mut self.ctx, elem);
+                        if self.router.focus_element(&mut self.ctx, elem) {
+                            self.reveal(elem);
+                        }
+                    }
+                }
+                CoreKind::AccessSelect => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Selection {
+                        element,
+                        anchor,
+                        focus,
+                    }) = ev.payload
+                    {
+                        // Only the field focus has just moved to.
+                        if self.router.focused() == Some(element) {
+                            let mut store = self.edit.borrow_mut();
+                            store.state(element).requested = Some((anchor, focus));
+                            store.blink_reset = true;
+                        }
                     }
                 }
                 CoreKind::AccessScrollIntoView => {
                     consumed[i] = true;
-                    self.scroll_into_view(ev.pos, ev.delta);
+                    if let Some(InputPayload::Element(elem)) = ev.payload {
+                        if self.reveal(elem) {
+                            // What follows was aimed at where it was, out of
+                            // sight, where no press finds anything.
+                            let (x, y) = ev.pos;
+                            let centre = (x + ev.delta.0 / 2.0, y + ev.delta.1 / 2.0);
+                            self.router.address(elem, centre, ev.time_ms);
+                        }
+                    }
                 }
                 // A surface's close request is the program's, not an
                 // element's (RFC-0068 §2).
@@ -775,6 +801,7 @@ impl Interpreter {
                     | CoreKind::WindowFocus
                     | CoreKind::AccessFocus
                     | CoreKind::AccessScrollIntoView
+                    | CoreKind::AccessSelect
                     | CoreKind::CloseRequest
                     | CoreKind::SurfaceResized
                     | CoreKind::Screens
@@ -790,6 +817,8 @@ impl Interpreter {
                     InputPayload::Float(f) => Value::Float(f64::from(*f)),
                     InputPayload::Number(n) => Value::Float(*n),
                     InputPayload::Element(e) => Value::Int(i64::from(*e)),
+                    // Only an `AccessSelect` carries one, and it is consumed.
+                    InputPayload::Selection { element, .. } => Value::Int(i64::from(*element)),
                     InputPayload::Key(k) => Value::Str(k.clone()),
                     // Only a `Composition` carries one, and those are consumed.
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
@@ -1008,8 +1037,11 @@ impl Interpreter {
         // RFC-0026: a navigation that settled during this frame's render.
         self.fire_route_changes();
 
+        let focused = self.router.focused();
         self.router
             .dispatch_tick(&mut self.ctx, Some(&self.atlas), comp_events);
+        self.router.forget_address();
+        self.reveal_focus(focused);
         // RFC-0040 §6: routing may have moved focus away from a composition.
         self.drop_unfocused_preedit();
         // RFC-0041 §6: and from the field whose caret was blinking, or an edit

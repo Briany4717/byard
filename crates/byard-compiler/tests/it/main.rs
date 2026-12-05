@@ -6,6 +6,7 @@
 //! could run.
 
 mod accessibility;
+mod accessibility_text;
 mod action_if;
 mod all_events;
 mod anchored_overlay;
@@ -99,6 +100,7 @@ mod url_encoded;
 
 mod panels;
 mod popups;
+mod scroll_reach;
 mod unknown_name;
 mod user_views;
 mod variations;

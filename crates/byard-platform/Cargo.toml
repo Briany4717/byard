@@ -70,6 +70,8 @@ wayland-shell = [
 a11y = ["dep:accesskit", "dep:accesskit_winit", "dep:accesskit_unix"]
 
 [dev-dependencies]
+# The reading side of AccessKit, to check the tree as an adapter sees it.
+accesskit_consumer = "0.39"
 # The one device every GPU test in a process shares, one test at a time.
 byard-test-gpu = { path = "../byard-test-gpu" }
 # Visual verification example (examples/hello_world.rs).

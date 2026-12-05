@@ -54,6 +54,8 @@ mod overlay;
 mod paint;
 mod popups;
 mod props;
+mod radio_tree;
+mod reach;
 mod retire;
 mod scroll;
 mod states;
@@ -1008,6 +1010,11 @@ pub struct Interpreter {
     /// reads this to convert a wheel into a clamped scroll, the same
     /// render-then-dispatch handshake the router's hit rects use.
     scroll_targets: Vec<ScrollTarget>,
+    /// Where the elements inside those views were drawn, for focus and an
+    /// assistive technology to bring one into view.
+    placed: Vec<reach::Placed>,
+    /// The target of the innermost scroll view around the walk.
+    scroll_parent: Option<usize>,
     /// The multiline fields drawn last render and where the pointer reaches
     /// them (RFC-0064): a wheel over one scrolls its text first.
     wheel_fields: Vec<(crate::interp::intrinsics::Rect, editing::FieldHandle)>,
@@ -2082,6 +2089,10 @@ impl Interpreter {
         // RFC-0042: reads the frame's flag once. Every accessibility hook in
         // the walk below starts with the plain `bool` this leaves behind.
         self.access_begin(frame);
+        // What hides a whole surface is written outside the tree it walks.
+        if self.access.on && self.popup.a11y_hidden {
+            self.access.hide();
+        }
 
         // RFC-0030 §I1. `layout.taffy` (Native) nests strictly inside this
         // scope, the interpreter owns the `LayoutAtlas` and drives it from
@@ -2163,6 +2174,8 @@ impl Interpreter {
         // router's hit rects. RFC-0021 `snap: item` boundaries follow the same
         // lifecycle (settle above read the previous frame's; emit rebuilds them).
         self.scroll_targets.clear();
+        self.placed.clear();
+        self.scroll_parent = None;
         self.wheel_fields.clear();
         self.scroll_item_bounds.clear();
         // RFC-0039: where each native view ended up is re-recorded every
@@ -2246,6 +2259,9 @@ impl Interpreter {
         // render root stays the plain main container it always was.
         let mut overlays: Vec<(&RenderNode, AnimSlot)> = Vec::new();
         self.collect_overlays(tree, pools, &mut overlays);
+        if self.access.on && !overlays.is_empty() {
+            self.access_note_hidden_overlays(tree, pools);
+        }
 
         // ── RFC-0032 §R4: may this frame retain the layout tree? ──────────────
         //

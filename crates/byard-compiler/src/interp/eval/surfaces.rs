@@ -80,6 +80,7 @@ pub(super) struct SurfaceState {
     retained: super::layout::RetainedLayout,
     paint: byard_core::frame::PaintDigest,
     scroll_targets: Vec<super::scroll::ScrollTarget>,
+    placed: Vec<super::reach::Placed>,
     wheel_fields: Vec<(crate::interp::intrinsics::Rect, super::editing::FieldHandle)>,
     native_targets: Vec<super::wiring::NativeTarget>,
     nav_targets: Vec<(crate::interp::intrinsics::Rect, usize)>,
@@ -225,6 +226,9 @@ pub(super) struct Live {
     pub(super) input: bool,
     /// Its own structure moved since it was drawn.
     pub(super) structure_moved: bool,
+    /// Whether nothing in it is in the accessibility tree: it is a popup whose
+    /// overlay is `a11y_hidden`, or is written inside an element that is.
+    pub(super) a11y_hidden: bool,
     /// Whether the caret was blinked off when it was last drawn.
     pub(super) caret_seen: bool,
     /// The hash of the accessibility tree last handed to the relay.
@@ -463,7 +467,7 @@ impl Interpreter {
     fn swap_surface_state(&mut self, st: &mut SurfaceState) {
         swap_state!(
             self, st;
-            atlas, router, viewport, retained, paint, scroll_targets, wheel_fields,
+            atlas, router, viewport, retained, paint, scroll_targets, placed, wheel_fields,
             native_targets, nav_targets, nav_swipe, scroll_item_bounds, end_reached_fired,
             scroll_page_last, scroll_quiet, snap_anims, pull_distance, pull_anims,
             refreshing_seen, scroll_vel, scroll_vel_last, scroll_drag, pending_scroll,
@@ -831,6 +835,7 @@ impl Interpreter {
         // A panel or a popup is where an anchored overlay becomes a popup.
         self.popup.host = live.panel.is_some() || live.popup.is_some();
         self.popup.frame = popup;
+        self.popup.a11y_hidden = live.a11y_hidden;
         let id = live.id;
         // A panel that takes every key while it is shown is a focus scope
         // (RFC-0068 §3): focus goes into it when it appears, to its
@@ -877,6 +882,7 @@ impl Interpreter {
             .then(|| super::popups::HostAnchors::of(self));
         self.popup.host = false;
         self.popup.frame = None;
+        self.popup.a11y_hidden = false;
         self.unbind_surface(index, st);
         let seq = self.ctx.seq();
         let caret_off = self.caret_off.get();
@@ -1333,6 +1339,7 @@ impl Interpreter {
             wants_frame: false,
             input: false,
             structure_moved: false,
+            a11y_hidden: false,
             caret_seen: false,
             access_hash: None,
             paints: 0,
@@ -1341,6 +1348,18 @@ impl Interpreter {
             anchors: super::popups::HostAnchors::default(),
         });
         surfaces.live.len() - 1
+    }
+
+    /// Says whether surface `index` is out of the accessibility tree. Its tree
+    /// changes with that, though nothing it drew was read differently.
+    pub(super) fn hide_surface(&mut self, index: usize, hidden: bool) {
+        if let Some(s) = self.surfaces.as_mut() {
+            let l = &mut s.live[index];
+            if l.a11y_hidden != hidden {
+                l.a11y_hidden = hidden;
+                l.structure_moved = true;
+            }
+        }
     }
 
     /// The `close =>` of a window, lowered once, among the names it was written

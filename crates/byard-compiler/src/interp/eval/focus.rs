@@ -122,6 +122,7 @@ impl Interpreter {
             return;
         }
         let visible = self.router.key_modality();
+        let focused = self.router.focused();
         let mut moved = false;
 
         // Scopes that have gone, innermost first.
@@ -248,6 +249,10 @@ impl Interpreter {
         // one has to.
         if moved {
             self.any_active = true;
+            // Where it went may be out of sight in a scroll view.
+            if let Some(elem) = self.router.focused().filter(|f| Some(*f) != focused) {
+                self.reveal(elem);
+            }
         }
     }
 }

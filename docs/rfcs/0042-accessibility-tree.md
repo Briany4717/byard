@@ -1,13 +1,11 @@
 # RFC-0042: The accessibility tree
 
 - **Status:** Active, implemented 2026-10-25 (#341), behind the opt-in `a11y`
-  cargo feature (§Resolved questions, Q4). Still open: Tab reaching a
-  `Button`, `Toggle` and `Slider` (#347), a text field's caret and selection
-  (#349), what a `ScrollView` culls and hidden overlays (#350), radio groups
-  (#351), and a checked run on real screen readers (#353).
+  cargo feature (§Resolved questions, Q4). Still open: a checked
+  run on real screen readers (#353).
 - **Author(s):** Briany4717
 - **Created:** 2026-10-24
-- **Last updated:** 2026-10-26
+- **Last updated:** 2026-12-05
 - **Depends on:** RFC-0001 (§5 the logic/render split, `frame.rs` as the only
   boundary; §6 `PlatformHost`), RFC-0003 (events, focus, Tab order), RFC-0005
   and RFC-0018 (the intrinsic catalog), RFC-0041 (text field caret and
@@ -112,7 +110,7 @@ can produce the same tree without any AT.
 | Intrinsic | Role | Value / state |
 |---|---|---|
 | `Button` | Button | |
-| `TextField` | TextInput | text, caret and selection (RFC-0041), placeholder as description |
+| `TextField` | TextInput | text, caret and selection (RFC-0041, below), placeholder as description |
 | `Toggle` | Switch | toggled |
 | `Checkbox` | CheckBox | checked |
 | `RadioButton` | RadioButton | checked; its group is the parent `RadioGroup` |
@@ -124,6 +122,25 @@ can produce the same tree without any AT.
 | `Overlay` (modal) | Dialog | |
 | a user `View`, `Row`, `Column`, `Box`, `Grid`, `ZStack` | none: flattened | |
 | a native view (RFC-0039) | what it declares in its catalog entry, default Group | |
+
+A field's text is told in runs: one for each visual line, with the line break
+that ends it, split further where a line is longer than a run holds (255
+characters). A character is what the caret steps over, and a word starts where
+the editor's word movement finds one. A field that has had a caret says where it
+and the selection are, and a reader may move them (`SetTextSelection`): focus
+goes to the field and its editing state takes both ends, so the keys carry on
+from there. Without per-character positions a reader cannot draw its own
+highlight over the text; the field's caret and selection are what show.
+
+The `RadioGroup` is not written: two or more `RadioButton`s that bind one `var`
+are in one. Its node goes inside the nearest ancestor that has a role and holds
+them all, around whatever of it holds a button; when that would take in buttons
+of another group, as in a table with a group per column, it takes its own
+buttons alone. It has no name. A program that names a group writes it, as an
+element with `a11y_role: radio_group` and `a11y_label:`, and what is inside one
+is not grouped again. `a11y_label` on a container with no role stays the error
+it is: it would name the group on one screen and nothing on the next, when the
+buttons moved.
 
 Layout containers are flattened: their children are attached to the nearest
 ancestor with a role. A screen reader gains nothing from fifty nested `Row`s,
@@ -140,7 +157,9 @@ the dump. `Text` inside a named control is not repeated as its own node, and
 neither is the sibling `Text` that named a control: it is part of that
 control's name, and a reader would otherwise say it twice.
 
-`a11y_hidden: true` removes the element and its subtree. Both attributes are
+`a11y_hidden: true` removes the element and its subtree. The subtree is the one
+written: an `Overlay` inside it, and the popup an anchored one becomes
+(RFC-0068), are removed too, wherever they are painted. Both attributes are
 checked by `byard check` like any other attribute: `a11y_label` takes a string
 expression (reactive, so `"{count} unread"` updates), `a11y_hidden` a bool.
 
@@ -164,12 +183,20 @@ window hidden at creation and shown after. Its handlers:
 - action: translate to an `InputEvent` aimed at the node: `Click` is a `Tap`
   at the node's centre (so every existing handler runs unchanged), `Focus`
   focuses it through the router, `SetValue`, `Increment` and `Decrement` are a
-  `Change` with the new value, `ScrollIntoView` scrolls its `ScrollView`;
+  `Change` with the new value, `ScrollIntoView` scrolls its `ScrollView`, and
+  every one around that. A press or a value asked of a node inside a scroll view
+  is preceded by it, and goes to the element by name when it was out of sight;
 - deactivation: clear `access_active`.
 
 On each frame that carries a tree whose content differs from the last one sent
 (compared by a hash of the nodes), the platform maps it to an
 `accesskit::TreeUpdate` and sends it. An unchanged tree sends nothing.
+
+A `ScrollView` culls what it has scrolled out of view (RFC-0005), and what is
+culled registers nothing. While a tree is wanted nothing is culled: the tree
+holds all of the content, with bounds outside the viewport where that is where
+it is. A `windowed` list builds only the rows near the view, so its tree holds
+those, and moving to the last of them brings the next ones.
 
 ### 6. Headless
 

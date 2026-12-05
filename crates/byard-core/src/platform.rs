@@ -285,6 +285,11 @@ pub enum EventKind {
     /// `InputPayload::Element`, and where it is in viewport space in
     /// `InputEvent.pos` (its top-left) and `InputEvent.delta` (its size).
     AccessScrollIntoView,
+    /// An assistive technology asked to move a text field's caret and
+    /// selection (RFC-0042 §5); both ends are in `InputEvent.payload` as
+    /// `InputPayload::Selection`. Not routed to a handler: the field's editing
+    /// state takes them.
+    AccessSelect,
     /// The window gained or lost focus, reported by the host; `true` in
     /// `InputEvent.payload` as `InputPayload::Bool` means it has focus. A
     /// text field's caret only blinks in a window that has it (RFC-0041 §6).
@@ -348,6 +353,7 @@ impl EventKind {
             | Self::SystemScheme
             | Self::AccessFocus
             | Self::AccessScrollIntoView
+            | Self::AccessSelect
             | Self::WindowFocus
             | Self::CloseRequest
             | Self::SurfaceResized
@@ -372,6 +378,16 @@ pub enum InputPayload {
     Number(f64),
     /// An element, by its index in the lowered tree (RFC-0042 `AccessId`).
     Element(u32),
+    /// A text field's caret and selection, as byte offsets into its value
+    /// (RFC-0042 §5).
+    Selection {
+        /// The field.
+        element: u32,
+        /// The end that stays as the selection is extended.
+        anchor: usize,
+        /// The end the caret is at.
+        focus: usize,
+    },
     /// A key name or printable text (keyboard events).
     Key(String),
     /// The connected screens, as the host lists them (RFC-0068 §4).

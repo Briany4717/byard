@@ -24,6 +24,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use byard_core::access::AccessTextRun;
 use byard_core::{Clipboard, KeyModifiers};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
@@ -325,6 +326,9 @@ pub(crate) struct EditState {
     /// computed for.
     lines: LineCache,
     widths: Widths,
+    /// The anchor and the caret an assistive technology asked for, taken when
+    /// the field is next drawn with focus, which is when its value is at hand.
+    pub requested: Option<(usize, usize)>,
     /// The `frame_seq` this state was last rendered on; one that is not
     /// rendered any more is dropped.
     pub seen: u64,
@@ -464,6 +468,45 @@ pub(crate) fn word_around(value: &str, at: usize) -> (usize, usize) {
     last
 }
 
+/// `value` as a screen reader walks it (RFC-0042): a run for each of the
+/// visual lines starting at `starts`, and more for a line longer than a run
+/// holds. A character is what the caret steps over; a word starts where the
+/// editor's word movement finds one.
+pub(crate) fn access_runs(value: &str, starts: &[usize]) -> Vec<AccessTextRun> {
+    let words: Vec<usize> = value.unicode_word_indices().map(|(i, _)| i).collect();
+    let mut runs = Vec::new();
+    for (line, &start) in starts.iter().enumerate() {
+        let end = starts.get(line + 1).copied().unwrap_or(value.len());
+        let mut run = AccessTextRun::default();
+        for (at, grapheme) in value[start..end].grapheme_indices(true) {
+            // A cluster of more bytes than a length can say is told in pieces.
+            let mut rest = grapheme;
+            let mut offset = start + at;
+            while !rest.is_empty() {
+                let mut cut = rest.len().min(usize::from(u8::MAX));
+                while !rest.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                if run.characters.len() == AccessTextRun::MAX_CHARACTERS {
+                    run.continues = true;
+                    runs.push(std::mem::take(&mut run));
+                }
+                if words.binary_search(&offset).is_ok() {
+                    // Below `MAX_CHARACTERS`, so it fits.
+                    run.words
+                        .push(u8::try_from(run.characters.len()).unwrap_or(u8::MAX));
+                }
+                run.text.push_str(&rest[..cut]);
+                run.characters.push(u8::try_from(cut).unwrap_or(u8::MAX));
+                rest = &rest[cut..];
+                offset += cut;
+            }
+        }
+        runs.push(run);
+    }
+    runs
+}
+
 /// Whether `i` is a grapheme boundary of `value`.
 fn is_boundary(value: &str, i: usize) -> bool {
     i <= value.len()
@@ -509,6 +552,30 @@ impl EditState {
         self.undo.clear();
         self.redo.clear();
         self.typing = None;
+    }
+
+    /// The anchor and the caret as they stand against `value`: both at its
+    /// end when it was written since this state last saw it, as
+    /// [`sync`](Self::sync) will put them.
+    pub fn ends_in(&self, value: &str) -> (usize, usize) {
+        if self.last_seen == value {
+            (self.anchor, self.caret)
+        } else {
+            (value.len(), value.len())
+        }
+    }
+
+    /// Brings the state in line with `value`, and then takes the selection an
+    /// assistive technology asked for, if one is waiting.
+    pub fn sync_and_select(&mut self, value: &str) {
+        self.sync(value);
+        if let Some((anchor, caret)) = self.requested.take() {
+            self.anchor = snap(value, anchor);
+            self.caret = snap(value, caret);
+            self.typing = None;
+            self.goal_x = None;
+            self.check(value);
+        }
     }
 
     /// Checks the invariant of §Q1 in debug builds: both offsets sit on a

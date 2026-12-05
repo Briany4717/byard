@@ -453,6 +453,215 @@ fn a_hidden_element_takes_its_subtree_out_of_the_tree() {
     assert_eq!(names, ["Kept"], "{}", run.access().to_text());
 }
 
+fn names(run: &Run) -> Vec<&str> {
+    run.access()
+        .nodes
+        .iter()
+        .filter_map(|n| n.name.as_deref())
+        .collect()
+}
+
+#[test]
+fn an_overlay_written_in_a_hidden_element_is_not_in_the_tree() {
+    let mut run = Run::start(
+        r#"View Main() {
+            var secret = true
+            Column {
+                Column #[a11y_hidden: secret] {
+                    for word in ["Delete"] {
+                        Overlay #[modal: true, a11y_label: "Confirm"] {
+                            Button(word) #[width: 80, height: 30] => 0
+                            Overlay #[modal: false] { Text("Nested") }
+                        }
+                    }
+                }
+                Overlay #[modal: false] { Text("Kept") }
+            }
+        }"#,
+    );
+    assert_eq!(names(&run), ["Kept"], "{}", run.access().to_text());
+
+    // It comes back with the element.
+    let secret = run.interp.var_signal(&Symbol::intern("secret")).unwrap();
+    run.interp.write_var(secret, Value::Bool(false));
+    run.render(true);
+    assert_eq!(run.named("Delete").role, AccessRole::Button);
+    assert_eq!(run.named("Confirm").role, AccessRole::Dialog);
+    run.named("Nested");
+}
+
+#[test]
+fn an_overlay_stays_hidden_when_its_hidden_element_is_scrolled_out_of_sight() {
+    let run = Run::start(
+        r#"View Main() {
+            ScrollView #[width: 200, height: 100] {
+                Column {
+                    Row #[height: 400] {}
+                    Column #[a11y_hidden: true] {
+                        Overlay #[modal: false] { Text("Gone") }
+                    }
+                }
+            }
+        }"#,
+    );
+    assert!(!names(&run).contains(&"Gone"), "{}", run.access().to_text());
+}
+
+#[test]
+fn a_hidden_navigation_container_hides_its_screens_and_their_overlays() {
+    for src in [
+        r#"View Main() {
+            var tab = "home"
+            Column {
+                NavHost(active: tab) #[width: 300, height: 200, a11y_hidden: true] {
+                    tab "home" { Text("Welcome") Overlay #[modal: false] { Text("Tip") } }
+                }
+                Text("Kept")
+            }
+        }"#,
+        r#"View Main() {
+            var path = "/"
+            Column {
+                NavStack(path: path) #[width: 300, height: 200, a11y_hidden: true] {
+                    route "/" { Text("Welcome") Overlay #[modal: false] { Text("Tip") } }
+                }
+                Text("Kept")
+            }
+        }"#,
+    ] {
+        let run = Run::start(src);
+        assert_eq!(names(&run), ["Kept"], "{}", run.access().to_text());
+    }
+}
+
+/// The names under each radio group, with the group's own name.
+fn radio_groups(run: &Run) -> Vec<(Option<String>, Vec<String>)> {
+    let tree = run.access();
+    tree.nodes
+        .iter()
+        .filter(|n| n.role == AccessRole::RadioGroup)
+        .map(|g| {
+            let inside = tree
+                .nodes
+                .iter()
+                .filter(|n| n.role == AccessRole::RadioButton)
+                .filter(|n| {
+                    let mut up = n.parent;
+                    while let Some(id) = up {
+                        if id == g.id {
+                            return true;
+                        }
+                        up = tree.node(id).and_then(|p| p.parent);
+                    }
+                    false
+                })
+                .map(|n| n.name.clone().unwrap_or_default())
+                .collect();
+            (g.name.clone(), inside)
+        })
+        .collect()
+}
+
+fn owned(groups: &[(Option<&str>, &[&str])]) -> Vec<(Option<String>, Vec<String>)> {
+    groups
+        .iter()
+        .map(|(name, inside)| {
+            (
+                name.map(String::from),
+                inside.iter().map(|s| (*s).to_string()).collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn radio_buttons_bound_to_one_var_are_one_group() {
+    let run = Run::start(
+        r#"View Main() {
+            var plan = "free"
+            var size = "s"
+            Column {
+                Column {
+                    for p in ["free", "pro"] {
+                        Row { RadioButton #[bind: plan, value: p, width: 24, height: 24] Text(p) }
+                    }
+                }
+                Text("Between")
+                Row {
+                    RadioButton #[bind: size, value: "s", width: 24, height: 24, a11y_label: "Small"]
+                    RadioButton #[bind: size, value: "l", width: 24, height: 24, a11y_label: "Large"]
+                }
+            }
+        }"#,
+    );
+    assert_eq!(
+        radio_groups(&run),
+        owned(&[(None, &["free", "pro"]), (None, &["Small", "Large"]),]),
+        "{}",
+        run.access().to_text()
+    );
+    assert_eq!(run.named("Between").parent, None);
+    // Parents precede their children, which the dump relies on.
+    let text = run.access().to_text();
+    let mut lines = text.lines().skip_while(|l| !l.starts_with("RadioGroup"));
+    lines.next();
+    assert!(
+        lines.next().is_some_and(|l| l.starts_with("  RadioButton")),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_radio_group_goes_inside_what_holds_it_and_a_written_one_is_left_alone() {
+    let run = Run::start(
+        r#"View Main() {
+            var a = "x"
+            var b = "x"
+            Column {
+                Box #[a11y_role: list, a11y_label: "Options", width: 200, height: 100] {
+                    RadioButton #[bind: a, value: "x", width: 24, height: 24, a11y_label: "One"]
+                    RadioButton #[bind: a, value: "y", width: 24, height: 24, a11y_label: "Two"]
+                }
+                Column #[a11y_role: radio_group, a11y_label: "Written"] {
+                    RadioButton #[bind: b, value: "x", width: 24, height: 24, a11y_label: "Three"]
+                }
+            }
+        }"#,
+    );
+    assert_eq!(
+        radio_groups(&run),
+        owned(&[(None, &["One", "Two"]), (Some("Written"), &["Three"])]),
+        "{}",
+        run.access().to_text()
+    );
+    let inner = run.role(AccessRole::RadioGroup);
+    assert_eq!(inner.parent, Some(run.named("Options").id));
+}
+
+#[test]
+fn two_groups_that_share_their_rows_each_take_their_own_buttons() {
+    let run = Run::start(
+        r#"View Main() {
+            var a = "x"
+            var b = "x"
+            Column {
+                for v in ["x", "y"] {
+                    Box #[a11y_role: list_item, a11y_label: "row {v}", width: 200, height: 40] {
+                        RadioButton #[bind: a, value: v, width: 24, height: 24, a11y_label: "a{v}"]
+                        RadioButton #[bind: b, value: v, width: 24, height: 24, a11y_label: "b{v}"]
+                    }
+                }
+            }
+        }"#,
+    );
+    assert_eq!(
+        radio_groups(&run),
+        owned(&[(None, &["ax", "ay"]), (None, &["bx", "by"])]),
+        "{}",
+        run.access().to_text()
+    );
+}
+
 #[test]
 fn the_attributes_are_checked_like_any_other() {
     let parsed = parse(

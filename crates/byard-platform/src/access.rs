@@ -10,12 +10,12 @@
 use std::collections::HashMap;
 
 use accesskit::{
-    Action, ActionData, ActionRequest, Affine, Live, Node, NodeId, Rect, Role, Toggled, TreeId,
-    TreeInfo, TreeUpdate,
+    Action, ActionData, ActionRequest, Affine, Live, Node, NodeId, Rect, Role, TextDirection,
+    TextPosition, TextSelection, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 use byard_core::access::{
     AccessAction, AccessActions, AccessFlags, AccessId, AccessLive, AccessNode, AccessRequest,
-    AccessRole, AccessTree, AccessValue,
+    AccessRole, AccessSelection, AccessText, AccessTextPoint, AccessTree, AccessValue,
 };
 use byard_core::{PerSurface, PlatformHost, SurfaceId};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
@@ -41,6 +41,51 @@ fn access_id(id: NodeId) -> Option<AccessId> {
     id.0.checked_sub(1)
         .and_then(|n| u32::try_from(n).ok())
         .map(AccessId)
+}
+
+/// Marks the id of a run of text, which is a node here and no element.
+const RUN: u64 = 1 << 63;
+
+/// How many bits of a run's id number it within its field.
+const RUN_BITS: u32 = 24;
+
+/// The node id of run `index` of the text of `field`.
+fn run_id(field: AccessId, index: usize) -> NodeId {
+    let index = index as u64 & ((1 << RUN_BITS) - 1);
+    NodeId(RUN | (u64::from(field.0) << RUN_BITS) | index)
+}
+
+/// The place in the text of `field` a reader's position names.
+fn text_point(field: AccessId, position: &TextPosition) -> Option<AccessTextPoint> {
+    let run = usize::try_from(position.node.0 & ((1 << RUN_BITS) - 1)).ok()?;
+    (position.node == run_id(field, run)).then_some(AccessTextPoint {
+        run,
+        character: position.character_index,
+    })
+}
+
+/// The nodes a field's text is to AccessKit: one for each run, where the field
+/// is.
+fn runs(field: AccessId, text: &AccessText, bounds: Rect) -> Vec<(NodeId, Node)> {
+    text.runs
+        .iter()
+        .enumerate()
+        .map(|(index, run)| {
+            let mut out = Node::new(Role::TextRun);
+            out.set_bounds(bounds);
+            out.set_value(run.text.as_str());
+            out.set_character_lengths(run.characters.clone());
+            out.set_word_starts(run.words.clone());
+            out.set_text_direction(TextDirection::LeftToRight);
+            if index > 0 && text.runs[index - 1].continues {
+                out.set_previous_on_line(run_id(field, index - 1));
+            }
+            if run.continues {
+                out.set_next_on_line(run_id(field, index + 1));
+            }
+            (run_id(field, index), out)
+        })
+        .collect()
 }
 
 /// What the window itself says: its title and size (RFC-0042 §5).
@@ -89,6 +134,30 @@ fn role(role: AccessRole) -> Role {
     }
 }
 
+fn rect(b: byard_core::frame::Rect) -> Rect {
+    Rect {
+        x0: f64::from(b.x),
+        y0: f64::from(b.y),
+        x1: f64::from(b.x + b.width),
+        y1: f64::from(b.y + b.height),
+    }
+}
+
+/// Says where the caret and the selection are in the runs of a field.
+fn select_text(out: &mut Node, n: &AccessNode) {
+    let Some(selection) = n.text.as_ref().and_then(|t| t.selection) else {
+        return;
+    };
+    let position = |p: AccessTextPoint| TextPosition {
+        node: run_id(n.id, p.run),
+        character_index: p.character,
+    };
+    out.set_text_selection(TextSelection {
+        anchor: position(selection.anchor),
+        focus: position(selection.focus),
+    });
+}
+
 /// One element as an AccessKit node, with its children as the tree gave them.
 fn node(n: &AccessNode, children: Vec<NodeId>) -> Node {
     // RFC-0064: AccessKit has a role of its own for a field of several lines.
@@ -99,13 +168,7 @@ fn node(n: &AccessNode, children: Vec<NodeId>) -> Node {
             role(n.role)
         },
     );
-    let b = n.bounds;
-    out.set_bounds(Rect {
-        x0: f64::from(b.x),
-        y0: f64::from(b.y),
-        x1: f64::from(b.x + b.width),
-        y1: f64::from(b.y + b.height),
-    });
+    out.set_bounds(rect(n.bounds));
     if let Some(name) = &n.name {
         // A label's text is its value to AccessKit; everything else is named.
         if n.role == AccessRole::Label {
@@ -175,6 +238,7 @@ fn node(n: &AccessNode, children: Vec<NodeId>) -> Node {
         (AccessActions::INCREMENT, Action::Increment),
         (AccessActions::DECREMENT, Action::Decrement),
         (AccessActions::SCROLL_INTO_VIEW, Action::ScrollIntoView),
+        (AccessActions::SET_SELECTION, Action::SetTextSelection),
     ] {
         if n.actions.contains(ours) {
             out.add_action(theirs);
@@ -190,6 +254,7 @@ fn node(n: &AccessNode, children: Vec<NodeId>) -> Node {
     if let Some(target) = n.described_by {
         out.set_described_by(vec![node_id(target)]);
     }
+    select_text(&mut out, n);
     if !children.is_empty() {
         out.set_children(children);
     }
@@ -259,11 +324,14 @@ impl TreeSender {
 
         let mut nodes = vec![(ROOT, root(window, top))];
         for n in &tree.nodes {
-            let id = node_id(n.id);
-            nodes.push((
-                id,
-                node(n, children.remove(&Some(n.id)).unwrap_or_default()),
-            ));
+            let mut under = children.remove(&Some(n.id)).unwrap_or_default();
+            let text = n
+                .text
+                .as_ref()
+                .map_or_else(Vec::new, |t| runs(n.id, t, rect(n.bounds)));
+            under.extend(text.iter().map(|(id, _)| *id));
+            nodes.push((node_id(n.id), node(n, under)));
+            nodes.extend(text);
         }
 
         let first = self.sent.is_none();
@@ -306,6 +374,12 @@ pub(crate) fn request(r: &ActionRequest) -> Option<AccessRequest> {
             AccessAction::SetText(text.to_string())
         }
         (Action::SetValue, Some(ActionData::NumericValue(v))) => AccessAction::SetNumber(*v),
+        (Action::SetTextSelection, Some(ActionData::SetTextSelection(s))) => {
+            AccessAction::SetSelection(AccessSelection {
+                anchor: text_point(target, &s.anchor)?,
+                focus: text_point(target, &s.focus)?,
+            })
+        }
         _ => return None,
     };
     Some(AccessRequest { target, action })
@@ -426,7 +500,7 @@ pub(crate) fn handle_event<H: PlatformHost>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use byard_core::access::AccessActions;
+    use byard_core::access::{AccessActions, AccessTextRun};
     use byard_core::frame::Rect as FrameRect;
 
     fn window() -> WindowInfo {
@@ -445,6 +519,7 @@ mod tests {
             name: Some(name.into()),
             description: None,
             value: None,
+            text: None,
             bounds: FrameRect::new(10.0, 20.0, 30.0, 40.0),
             flags: AccessFlags::empty(),
             actions: AccessActions::empty(),
@@ -771,5 +846,74 @@ mod tests {
         assert_eq!(to(Action::SetValue, None), None);
         assert_eq!(to(Action::Blur, None), None);
         assert_eq!(request(&ask(Action::Click, None, ROOT)), None);
+    }
+
+    #[test]
+    fn a_fields_text_is_read_and_selected_through_accesskit() {
+        let run = |text: &str, continues| AccessTextRun {
+            text: text.into(),
+            characters: vec![1; text.len()],
+            words: vec![0],
+            continues,
+        };
+        let point = |run, character| AccessTextPoint { run, character };
+        let mut field = element(3, None, AccessRole::TextInput, "Search");
+        field.text = Some(AccessText {
+            runs: vec![run("one ", true), run("two\n", false), run("three", false)],
+            selection: Some(AccessSelection {
+                anchor: point(0, 1),
+                focus: point(2, 2),
+            }),
+        });
+        field.actions.insert(AccessActions::SET_SELECTION);
+        let update = TreeSender::default()
+            .update(&tree(vec![field]), &window())
+            .expect("a first tree");
+
+        // What a reader's side makes of it.
+        let consumer = accesskit_consumer::Tree::new(update, false);
+        let read = consumer
+            .state()
+            .root()
+            .children()
+            .next()
+            .expect("the field");
+        assert!(read.supports_text_ranges());
+        assert_eq!(read.document_range().text(), "one two\nthree");
+        assert_eq!(
+            read.text_selection().expect("a selection").text(),
+            "ne two\nth"
+        );
+
+        // And what it asks comes back as the same places.
+        let asked = ActionRequest {
+            action: Action::SetTextSelection,
+            target_tree: TreeId::ROOT,
+            target_node: node_id(AccessId(3)),
+            data: Some(ActionData::SetTextSelection(TextSelection {
+                anchor: TextPosition {
+                    node: run_id(AccessId(3), 1),
+                    character_index: 0,
+                },
+                focus: TextPosition {
+                    node: run_id(AccessId(3), 2),
+                    character_index: 5,
+                },
+            })),
+        };
+        assert_eq!(
+            request(&asked),
+            Some(AccessRequest {
+                target: AccessId(3),
+                action: AccessAction::SetSelection(AccessSelection {
+                    anchor: point(1, 0),
+                    focus: point(2, 5),
+                }),
+            })
+        );
+        // A place in another field's text is not this one's.
+        let mut stray = asked;
+        stray.target_node = node_id(AccessId(4));
+        assert_eq!(request(&stray), None);
     }
 }

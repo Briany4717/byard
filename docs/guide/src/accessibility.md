@@ -35,6 +35,12 @@ the tree. The reader's actions, such as press, focus, set a value, increment, de
 and scroll into view, come back as the events a pointer or a keyboard would have sent. Your
 handlers run as they do for a mouse.
 
+In a `TextField` a reader moves through the text by character, word and line, hears what is
+selected, and can place the caret or select text itself.
+
+Content a `ScrollView` has scrolled out of view is in the tree too. A reader can move to it,
+bring it into view and press it.
+
 Most of this you do not write. The sample above has a `Button` named "Save" by its own
 text, a `Toggle` named "Wi-Fi" by the `Text` beside it, and one thing that needs help.
 
@@ -50,6 +56,20 @@ A node needs a name, because a reader says the name. Byard looks for one in this
    usual "control, then its label" layout.
 
 The `Text` that named a control is not listed again, or a reader would say "Wi-Fi" twice.
+
+Radio buttons that bind the same `var` are one group, and a reader says where in it each one
+is. The group has no name of its own. To name it, give what holds the buttons the role
+`radio_group` and a label:
+
+```byld
+View Main() {
+    var plan = "free"
+    Column #[a11y_role: radio_group, a11y_label: "Plan"] {
+        Row { RadioButton #[bind: plan, value: "free"]  Text("Free") }
+        Row { RadioButton #[bind: plan, value: "pro"]  Text("Pro") }
+    }
+}
+```
 
 A control with no text, such as an icon button, has no name unless you give it one:
 
@@ -71,13 +91,15 @@ the usual place for one.
 
 `a11y_hidden: true` takes an element and everything inside it out of the tree. Use it for
 what a reader gains nothing from: a hero picture, a divider, or an icon inside a button
-that is already named.
+that is already named. An `Overlay` written inside a hidden element floats away from it on the
+screen and is hidden all the same, and so is the popup an anchored one becomes.
 
 ```byld,fragment
 Image("hero.png") #[width: 352, height: 48, a11y_hidden: true]
 ```
 
-`byard check` accepts both attributes on every element, and checks that `a11y_label` is a
+`byard check` accepts both attributes on every element drawn in a window (`Window` and
+`Panel` are the windows themselves, and take neither), and checks that `a11y_label` is a
 string and `a11y_hidden` a bool.
 
 ## Controls you build from a Box

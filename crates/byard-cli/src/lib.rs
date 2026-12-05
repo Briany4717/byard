@@ -83,6 +83,11 @@ enum Command {
         /// 1 if there are any.
         #[arg(long)]
         check: bool,
+        /// Read one file's source from standard input and write it formatted
+        /// to standard output. With `--check`, writes nothing and exits 1 if
+        /// it is not formatted.
+        #[arg(long, conflicts_with = "paths")]
+        stdin: bool,
     },
     /// Move a project to the next byld edition: rewrite its sources so they
     /// mean what they meant, and name the edition in `byard.toml`.
@@ -431,7 +436,17 @@ pub fn main() {
             profile,
         }),
         Command::Check { file, short } => commands::check::run(file.as_deref(), short),
-        Command::Fmt { paths, check } => commands::fmt::run(&paths, check),
+        Command::Fmt {
+            paths,
+            check,
+            stdin,
+        } => {
+            if stdin {
+                commands::fmt::run_stdin(check)
+            } else {
+                commands::fmt::run(&paths, check)
+            }
+        }
         Command::Fix { path } => commands::fix::run(path.as_deref()),
         Command::Build { file } => commands::build::run(file.as_deref()),
         Command::Bundle {

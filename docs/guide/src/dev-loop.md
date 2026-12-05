@@ -397,8 +397,41 @@ The layout is this:
 - one space around operators, `=>` and `=`, and after `,` and `:`,
 - an `#[ … ]` list on one line when it fits in 100 columns, and otherwise one attribute a
   line with a comma after each,
+- any other line over 100 columns broken where it can be (see below),
+- line breaks you wrote stay where they are,
 - at most one blank line in a row,
 - comments where they were, and strings copied byte for byte.
+
+### Long lines
+
+A line that runs past 100 columns is broken at its outermost level first, and again inside
+that until it fits:
+
+- before its binary operators, the loosest first, so a condition breaks at `||` before `&&`,
+  and a `? :` at its two signs,
+- a list of arguments or parameters, a list, a map or a record, to one item a line with a
+  comma after each,
+- a list of nothing but literals, such as a table of numbers, by filling its lines,
+- a `{ … }` of statements, to one a line.
+
+```text
+Action(
+    label: isNew ? "Create product" : "Save changes",
+    off: !ready,
+    on_tap: { save() },
+)
+
+let ready = skuError == ""
+    && nameError == ""
+    && quantityError == ""
+```
+
+What has nowhere to break, such as one long string, is left long.
+
+`byard fmt --stdin` reads one file's source from standard input and writes it formatted to
+standard output, for an editor or a script that holds the text itself. A source it cannot
+format writes nothing there, says why on standard error and exits 1. With `--check` it writes
+nothing and exits 1 if the source is not formatted.
 
 Before a file is written, `fmt` reads its own output and compares it with the input. A
 file that would change meaning, or that does not parse, is reported and left alone, and
@@ -415,7 +448,9 @@ error: 1 of 14 files not formatted
 ### In your editor
 
 The language server, `byld-lsp`, formats with the same code, so format on save in an
-editor gives what `byard fmt` gives. It ignores the editor's tab size. It speaks the
+editor gives what `byard fmt` gives. It can also format a selection: the whole file is laid
+out, and only the changes that touch the selected lines are made. It ignores the editor's tab
+size. It speaks the
 Language Server Protocol over standard input and output, and besides formatting it offers
 completion, go to definition, rename, document symbols, semantic colours and quick fixes.
 It is early, and it will change.

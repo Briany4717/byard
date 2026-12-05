@@ -1,10 +1,10 @@
 # RFC-0044: The byld formatter, `byard fmt`
 
-- **Status:** Active, implemented 2026-10-25 (#342). Breaking long lines other
-  than attribute lists, `--stdin` and range formatting are open (#356).
+- **Status:** Active, implemented 2026-10-25 (#342); long lines, `--stdin` and
+  range formatting 2026-12-05 (#356).
 - **Author(s):** Briany4717
 - **Created:** 2026-10-24
-- **Last updated:** 2026-10-26
+- **Last updated:** 2026-12-05
 - **Depends on:** RFC-0002 (the lexer and parser), RFC-0006 (the CLI).
 - **Enables:** one layout for every `.byd` file; format on save in every
   editor through the LSP; a CI check like `cargo fmt --check`.
@@ -41,6 +41,7 @@ to run on every save, and never wrong.
 byard fmt                 # format every .byd under the project (src/, and packages it owns)
 byard fmt src/main.byd    # one file
 byard fmt --check         # CI: list unformatted files, exit 1 if any
+byard fmt --stdin         # one source from standard input to standard output
 ```
 
 The style, which has no options:
@@ -50,6 +51,10 @@ The style, which has no options:
   inside `(` `)` `[` `]` or before `,`.
 - `#[ … ]` attribute lists stay on one line when they fit in 100 columns,
   else one attribute per line with a trailing comma.
+- A line past 100 columns is broken at its outermost level: before its binary
+  operators, or a list into one item per line with a trailing comma, or a block
+  into one statement per line.
+- Line breaks the author wrote stay.
 - At most one blank line in a row; none after `{` or before `}`.
 - Comments stay where they were, attached to the token after them (a line
   comment at the end of a line stays at the end of that line).
@@ -74,7 +79,21 @@ nothing, or a newline plus indentation. Attribute lists that do not fit are
 re-emitted vertically by a look-ahead to the matching `]`. String literals,
 including their interpolations, are copied byte for byte.
 
-It is linear in the file's size and allocates one output `String`.
+Lines that still overrun are broken after that pass. For each, one place is
+chosen from where its tokens landed: the outermost bracket level; there,
+statements side by side in a block first, then binary operators (the loosest
+rank, all of that rank, each starting a line), then a bracket. A list
+(arguments, parameters, a list, map, tuple or record) goes one item per line
+with a trailing comma; a `[ … ]` of literals fills its lines; a block goes one
+statement per line; a `style` value gains no trailing comma, since a line break
+separates its attributes too. The file is printed again with those breaks, until
+no overlong line has one left. Each round adds breaks, so it ends, and the
+number of rounds is the depth of the breaking. A formatted file takes one
+round, which is linear in its size.
+
+The language gives line breaks between these tokens no meaning, and §3 holds
+every output to that. Breaking a chain of method calls before its dots is not
+done: the arguments of the calls are broken instead.
 
 ### 3. The safety check
 
@@ -91,6 +110,12 @@ millisecond for the largest file in the repository.
 - `byard fmt` walks the project's `.byd` files (the manifest's entry directory
   and its path dependencies inside the project, never `.byard/` or packages
   fetched into the cache).
+- `byard fmt --stdin` formats one source, writing nothing when it cannot.
+- The LSP's `textDocument/rangeFormatting` calls `fmt::format_range`: the whole
+  file is formatted, the two token streams are lined up (they differ only in
+  trailing commas), and the changes to the space between tokens that touch the
+  asked-for lines are returned. The §3 check is made on the file with only those
+  changes.
 - The LSP's `handle_formatting` calls `fmt::format` and returns one full-file
   edit, as today; its own `format_byd_source` is deleted. Tab size from the
   editor's options is ignored: the style has no options.

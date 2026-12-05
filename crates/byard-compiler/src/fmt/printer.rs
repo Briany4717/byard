@@ -7,8 +7,13 @@
 //!
 //! The one place the pass looks ahead is an `#[ … ]` list: it is printed on
 //! one line first, and if that overruns [`MAX_WIDTH`] the output is rolled
-//! back to the `#[` and printed again, one attribute per line.
+//! back to the `#[` and printed again, one attribute per line. Other lines
+//! that overrun are broken afterwards: [`breaks`] picks where, and the file is
+//! printed again with those breaks.
 
+mod breaks;
+
+use self::breaks::{Mark, Plan};
 use super::MAX_WIDTH;
 use crate::diagnostics::Span;
 use crate::lexer::{Piece, Token, Trivia, lex_with_trivia};
@@ -23,22 +28,32 @@ pub(super) fn print(source: &str) -> String {
     let crlf = source
         .find('\n')
         .is_some_and(|i| i > 0 && source.as_bytes()[i - 1] == b'\r');
-    let mut printer = Printer {
-        src: source,
-        pieces: &file.pieces,
-        out: String::with_capacity(source.len() + source.len() / 8),
-        eol: if crlf { "\r\n" } else { "\n" },
-        frames: vec![Frame::ROOT],
-        s: State::START,
-    };
-    let mut i = 0;
-    while i < printer.pieces.len() {
-        i = printer.step(i);
+    let eol = if crlf { "\r\n" } else { "\n" };
+    let mut plan = Plan::default();
+    loop {
+        let mut printer = Printer {
+            src: source,
+            pieces: &file.pieces,
+            out: String::with_capacity(source.len() + source.len() / 8),
+            eol,
+            frames: vec![Frame::ROOT],
+            s: State::START,
+            plan: &plan,
+            marks: Vec::new(),
+        };
+        let mut i = 0;
+        while i < printer.pieces.len() {
+            i = printer.step(i);
+        }
+        if !printer.out.is_empty() {
+            printer.out.push_str(eol);
+        }
+        let (out, marks) = (printer.out, printer.marks);
+        // Each round adds breaks or stops, and there are only so many places.
+        if !breaks::extend(&file.pieces, &marks, &mut plan) {
+            return out;
+        }
     }
-    if !printer.out.is_empty() {
-        printer.out.push_str(printer.eol);
-    }
-    printer.out
 }
 
 /// The syntactic class of a token, as far as spacing cares.
@@ -240,6 +255,8 @@ struct Prev {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy)]
 struct State {
+    /// The output line being written, from 0.
+    line: usize,
     col: usize,
     line_level: u16,
     prev: Option<Prev>,
@@ -269,6 +286,7 @@ struct State {
 
 impl State {
     const START: Self = Self {
+        line: 0,
         col: 0,
         line_level: 0,
         prev: None,
@@ -292,6 +310,10 @@ struct Printer<'a, 's> {
     eol: &'static str,
     frames: Vec<Frame>,
     s: State,
+    /// Breaks made to keep lines within the width.
+    plan: &'a Plan,
+    /// Where each token landed.
+    marks: Vec<Mark>,
 }
 
 /// A point to roll back to.
@@ -299,6 +321,7 @@ struct Snapshot {
     out_len: usize,
     s: State,
     frames_len: usize,
+    marks_len: usize,
     top: Frame,
 }
 
@@ -390,11 +413,13 @@ impl<'s> Printer<'_, 's> {
                 AttrMode::Flat => self.drop_trailing_comma(),
                 AttrMode::None => {}
             }
+        } else if self.plan.lists.contains(&i) {
+            self.ensure_trailing_comma();
         }
 
         // How many line breaks come before this token.
         let mut nl = self.s.pending_nl.min(2);
-        if self.s.after_comment {
+        if self.s.after_comment || self.plan.before.contains(&i) {
             nl = nl.max(1);
         }
         if closing {
@@ -421,14 +446,24 @@ impl<'s> Printer<'_, 's> {
             self.s.col += 1;
         }
 
+        let (line, start) = (self.s.line, self.s.col);
         self.out.push_str(text);
-        match text.rfind('\n') {
-            Some(at) => self.s.col = text[at + 1..].chars().count(),
-            None => self.s.col += text.chars().count(),
+        if let Some(at) = text.rfind('\n') {
+            self.s.line += text.matches('\n').count();
+            self.s.col = text[at + 1..].chars().count();
+        } else {
+            self.s.col += text.chars().count();
         }
+        self.marks.push(Mark {
+            piece: i,
+            line,
+            start,
+            // A string that spans lines is as wide as its first one.
+            end: start + text.split('\n').next().unwrap_or(text).chars().count(),
+            role,
+        });
 
         // ---- state after the token ----
-        let prev = self.s.prev;
         self.s.pending_nl = 0;
         self.s.nl_seen = false;
         self.s.after_comment = false;
@@ -501,7 +536,6 @@ impl<'s> Printer<'_, 's> {
                 || (k == K::Minus && role == Role::Plain)
                 || (role == Role::PipeClose && !self.s.route_pipe),
         });
-        let _ = prev;
     }
 
     fn open(&mut self, kind: FrameKind, eol_open: bool) {
@@ -643,6 +677,7 @@ impl<'s> Printer<'_, 's> {
         for _ in 0..n {
             self.out.push_str(self.eol);
         }
+        self.s.line += n as usize;
         self.s.col = 0;
         self.s.at_line_start = true;
     }
@@ -724,11 +759,11 @@ impl<'s> Printer<'_, 's> {
 
     /// Whether a line break (after any comment) follows piece `i`.
     fn eol_follows(&self, i: usize) -> bool {
-        for (piece, _) in &self.pieces[i + 1..] {
+        for (j, (piece, _)) in self.pieces.iter().enumerate().skip(i + 1) {
             match piece {
                 Piece::Trivia(Trivia::LineComment(_)) => {}
                 Piece::Trivia(Trivia::Newlines(_)) => return true,
-                Piece::Token(_) => return false,
+                Piece::Token(_) => return self.plan.before.contains(&j),
             }
         }
         false
@@ -739,13 +774,15 @@ impl<'s> Printer<'_, 's> {
     /// Prints the `#[ … ]` list starting at piece `i`; returns the index after
     /// its `]`.
     fn attr_list(&mut self, i: usize) -> usize {
-        let Some(scan) = self.scan_attr_list(i) else {
+        let Some(mut scan) = self.scan_attr_list(i) else {
             // Unbalanced: cannot happen in a file that parsed.
             let span = self.pieces[i].1;
             self.token(&Token::HashBracket, span, i, AttrMode::Flat);
             return i + 1;
         };
 
+        // A break made inside the list means it did not fit on a line.
+        scan.nested_break |= self.plan.before.range(i + 1..=scan.end).next().is_some();
         if !scan.has_comment && !scan.nested_break {
             let snap = self.snapshot();
             let fit = self.try_flat(i, scan.end);
@@ -781,6 +818,9 @@ impl<'s> Printer<'_, 's> {
         let mut j = end + 1;
         while let Some((piece, _)) = self.pieces.get(j) {
             let Piece::Token(t) = piece else { break };
+            if self.plan.before.contains(&j) {
+                break;
+            }
             let k = kind_of(t);
             if is_closer(k) && self.frames.len() <= after.frames_len {
                 break;
@@ -861,6 +901,9 @@ impl<'s> Printer<'_, 's> {
         self.out.insert(self.s.last_tok_end, ',');
         self.s.last_tok_end += 1;
         self.s.col += 1;
+        if let Some(mark) = self.marks.last_mut() {
+            mark.end += 1;
+        }
         self.s.prev = Some(Prev {
             k: K::Comma,
             role: Role::Plain,
@@ -875,6 +918,8 @@ impl<'s> Printer<'_, 's> {
         if self.s.prev.is_some_and(|p| p.k == K::Comma) && self.out.ends_with(',') {
             self.out.pop();
             self.s.col -= 1;
+            // The comma's own mark goes with it.
+            self.marks.pop();
         }
     }
 
@@ -885,6 +930,7 @@ impl<'s> Printer<'_, 's> {
             out_len: self.out.len(),
             s: self.s,
             frames_len: self.frames.len(),
+            marks_len: self.marks.len(),
             top: *self.top(),
         }
     }
@@ -893,6 +939,7 @@ impl<'s> Printer<'_, 's> {
         self.out.truncate(snap.out_len);
         self.s = snap.s;
         self.frames.truncate(snap.frames_len);
+        self.marks.truncate(snap.marks_len);
         *self.top_mut() = snap.top;
     }
 }
@@ -921,6 +968,3 @@ struct AttrScan {
 fn is_closer(k: K) -> bool {
     matches!(k, K::RParen | K::RBrack | K::RBrace)
 }
-
-#[allow(dead_code)]
-const _: usize = MAX_WIDTH;

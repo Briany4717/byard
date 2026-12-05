@@ -179,6 +179,65 @@ let gap = 8
 fn bump(x: Int) -> Int => x + gap
 View Main() { Text("{bump(1)}") }
 
+//# case: function-reads-a-field-its-record-has-not
+//# error: UnknownField
+//# diagnostics: 1
+type Place = { name: Str }
+fn label(p: Place) -> Str => p.nmae
+View Main() { Text(label({ name: "Oslo" })) }
+
+//# case: constant-reads-a-field-its-record-has-not
+//# error: UnknownField
+//# diagnostics: 1
+type Place = { name: Str }
+let home: Place = { name: "Oslo" }
+let label = home.nmae
+View Main() { Text(label) }
+
+//# case: constant-of-a-record-type-takes-a-record
+//# text: Oslo 2 Bergen
+type Place = { name: Str }
+let home: Place = { name: "Oslo" }
+let all: List<Place> = [home, { name: "Bergen" }]
+let by: Map<Str, Place> = ["west": { name: "Bergen" }]
+View Main() { Text("{home.name} {all.len} {by["west"]?.name ?? "-"}") }
+
+//# case: constant-record-that-lacks-a-field
+//# error: TypeMismatch
+//# diagnostics: 1
+type Place = { name: Str, size: Int }
+let all: List<Place> = [{ name: "Oslo" }]
+View Main() { Text("{all.len}") }
+
+//# case: function-match-names-every-case-from-2027
+//# edition: 2027
+//# error: NonExhaustive
+//# diagnostics: 1
+enum Mode { on, off }
+type Switch = { mode: Mode }
+fn word(s: Switch) -> Str => match s.mode { .on => "on" }
+View Main() { Text(word({ mode: Mode.on })) }
+
+//# case: function-match-before-2027-is-as-it-was
+//# text: on
+enum Mode { on, off }
+type Switch = { mode: Mode }
+fn word(s: Switch) -> Str => match s.mode { .on => "on" }
+View Main() { Text(word({ mode: Mode.on })) }
+
+//# case: function-and-constant-show-a-colour
+//# edition: 2027
+//# text: #00FF00 | #FF0000
+fn shade(c: Color) -> Str => "{c}"
+let accent: Color = #ff0000
+let label = "{accent}"
+View Main() {
+    Column {
+        Text(shade(#00ff00))
+        Text(label)
+    }
+}
+
 //# case: function-recursion
 //# error: RecursiveFunction
 fn fact(n: Int) -> Int => n <= 1 ? 1 : n * fact(n - 1)

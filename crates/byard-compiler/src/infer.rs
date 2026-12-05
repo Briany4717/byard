@@ -2905,7 +2905,11 @@ impl Checker<'_> {
             Expr::StrLit(parts, _) => {
                 for part in parts {
                     if let StrPart::Interp(e, _) = part {
-                        let shown = match self.value(e) {
+                        let found = match self.value(e) {
+                            Ty::Optional(inner) => *inner,
+                            found => found,
+                        };
+                        let shown = match found {
                             Ty::Color => Some(Shown::Color),
                             Ty::Duration => Some(Shown::Duration),
                             Ty::Angle => Some(Shown::Angle),
@@ -3081,7 +3085,11 @@ impl Checker<'_> {
                         });
                     }
                 }
-                let result = self.check_binary(*op, &l, &r, *span);
+                let mut result = self.check_binary(*op, &l, &r, *span);
+                // `x ?? none` is as likely to be nothing as `x` is.
+                if *op == BinOp::Otherwise && is_none(rhs) {
+                    result = l.clone();
+                }
                 let arithmetic = matches!(
                     op,
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
@@ -4457,6 +4465,7 @@ impl Checker<'_> {
         }
         match op {
             BinOp::And | BinOp::Or => Ty::Bool,
+            BinOp::Otherwise if matches!(l, Ty::Optional(_)) => self.defaulted(l, r, span),
             // Whichever side is known; when both are, they must agree.
             BinOp::Otherwise => {
                 let scalar = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Str | Ty::Bool);
@@ -4509,6 +4518,53 @@ impl Checker<'_> {
                 }
                 Ty::List(Box::new(Ty::Int))
             }
+        }
+    }
+
+    /// The type of `l ?? r` where `l` is an optional the checker knows to be
+    /// one: what it holds, or the default. It may still be nothing when the
+    /// default may.
+    fn defaulted(&mut self, l: &Ty, r: &Ty, span: Span) -> Ty {
+        let held = |t: &Ty| match t {
+            Ty::Optional(inner) => (**inner).clone(),
+            other => other.clone(),
+        };
+        let (wanted, fallback) = (held(l), held(r));
+        let numeric = |t: &Ty| matches!(t, Ty::Int | Ty::Float);
+        let value = if !is_concrete(&wanted) {
+            fallback
+        } else if !is_concrete(&fallback) {
+            wanted
+        } else if numeric(&wanted) && numeric(&fallback) {
+            join_numeric(&wanted, &fallback)
+        } else if assignable(&wanted, &fallback)
+            || matches!((&wanted, &fallback), (Ty::Named(_), Ty::Shape(_)))
+        {
+            wanted
+        } else if assignable(&fallback, &wanted) {
+            fallback
+        } else {
+            let plain = |t: &Ty| {
+                matches!(
+                    t,
+                    Ty::Int | Ty::Float | Ty::Str | Ty::Bool | Ty::Color | Ty::Duration | Ty::Angle
+                )
+            };
+            // Before 2027 a default of another type than what the optional
+            // holds was let through, and gave whichever of the two there was.
+            if typed_units(span) && plain(&wanted) && plain(&fallback) {
+                self.errors.push(CompileError::TypeMismatch {
+                    span,
+                    op: op_str(BinOp::Otherwise).to_string(),
+                    lhs_ty: ty_name(l),
+                    rhs_ty: ty_name(r),
+                });
+            }
+            Ty::Unknown
+        };
+        match r {
+            Ty::Optional(_) if is_concrete(&value) => Ty::Optional(Box::new(value)),
+            _ => value,
         }
     }
 

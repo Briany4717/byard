@@ -1362,7 +1362,9 @@ impl Checker<'_> {
             Ty::Optional(given) => given,
             given => given,
         };
-        if !fits(&seen_at((**held).clone(), body.span()), given) {
+        if !self.fits_at(&seen_at((**held).clone(), body.span()), given, body.span())
+            && !self.writes_records(held, body)
+        {
             self.errors.push(CompileError::TypeMismatch {
                 span: body.span(),
                 op: "=".to_string(),
@@ -3165,13 +3167,97 @@ impl Checker<'_> {
             (Ty::Optional(wanted), given) if typed_units(span) => (wanted.as_ref(), given),
             other => other,
         };
-        if !fits(wanted, given) {
+        if !self.fits_at(wanted, given, span) {
             self.errors.push(CompileError::TypeMismatch {
                 span,
                 op: "=".to_string(),
                 lhs_ty: ty_name(expected),
                 rhs_ty: ty_name(found),
             });
+        }
+    }
+
+    /// [`fits`], and from 2027 also not surely something else than a record
+    /// or an enum the program declares, which before then was not looked at.
+    fn fits_at(&self, wanted: &Ty, given: &Ty, at: Span) -> bool {
+        fits(wanted, given) && !(typed_units(at) && self.not_the_declared(wanted, given))
+    }
+
+    /// Whether a value of type `given` is surely not one of `wanted`, where
+    /// `wanted` is, or holds, a record or an enum the program declares.
+    fn not_the_declared(&self, wanted: &Ty, given: &Ty) -> bool {
+        let declared =
+            |name: &Symbol| self.records.contains_key(name) || self.enums.contains_key(name);
+        match (wanted, given) {
+            (_, Ty::Unknown | Ty::Fn(..)) => false,
+            (Ty::Optional(wanted), Ty::Optional(given)) => self.not_the_declared(wanted, given),
+            // Whether it may be read here is told as that.
+            (_, Ty::Optional(_)) => false,
+            (Ty::Optional(wanted), given) => self.not_the_declared(wanted, given),
+            (Ty::Named(wanted), given) if declared(wanted) => match given {
+                Ty::Named(given) => given != wanted && declared(given),
+                Ty::Shape(fields) => {
+                    self.enums.contains_key(wanted) || self.shape_is_not(wanted, fields)
+                }
+                _ => true,
+            },
+            (Ty::List(wanted), Ty::List(given)) | (Ty::Set(wanted), Ty::Set(given)) => {
+                self.not_the_declared(wanted, given)
+            }
+            (Ty::Map(key, value), Ty::Map(given_key, given_value)) => {
+                self.not_the_declared(key, given_key) || self.not_the_declared(value, given_value)
+            }
+            (Ty::List(_) | Ty::Set(_) | Ty::Map(..), given) => {
+                self.holds_declared(wanted)
+                    && !matches!(given, Ty::List(_) | Ty::Set(_) | Ty::Map(..) | Ty::Shape(_))
+                    && !matches!(given, Ty::Named(name) if !declared(name))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `ty` is a record or an enum the program declares, or a
+    /// collection that holds one.
+    fn holds_declared(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Named(name) => self.records.contains_key(name) || self.enums.contains_key(name),
+            Ty::List(item) | Ty::Set(item) | Ty::Optional(item) => self.holds_declared(item),
+            Ty::Map(key, value) => self.holds_declared(key) || self.holds_declared(value),
+            _ => false,
+        }
+    }
+
+    /// Whether a record of these `fields` cannot be a `record`: it has one
+    /// the type does not, or one of another type, or lacks one the type needs.
+    fn shape_is_not(&self, record: &Symbol, fields: &[(Symbol, Ty)]) -> bool {
+        let Some(declared) = self.records.get(record) else {
+            return false;
+        };
+        let other = fields.iter().any(|(name, given)| {
+            declared
+                .iter()
+                .find(|(field, _)| field == name)
+                .is_none_or(|(_, ty)| {
+                    let wanted = plain_ty(ty);
+                    !fits(&wanted, given) || self.not_the_declared(&wanted, given)
+                })
+        });
+        other
+            || declared.iter().any(|(field, _)| {
+                !self.lacks(record, field) && !fields.iter().any(|(name, _)| name == field)
+            })
+    }
+
+    /// Judges a value stored among others, an item of a list or a set or a
+    /// value of a map: a record written there field by field, as one given to
+    /// a `var` of the type is. Before 2027 only a field the type does not have
+    /// is told, which never held anything.
+    fn stored(&mut self, expected: &Ty, value: &Expr, found: &Ty) {
+        self.refuse_none(expected, value);
+        if self.writes_records(expected, value) {
+            self.check_returned(expected, value, true, false);
+        } else {
+            self.must_fit(expected, found, value.span());
         }
     }
 
@@ -4273,6 +4359,11 @@ impl Checker<'_> {
             (Expr::Record { .. }, Ty::Named(record)) if self.records.contains_key(record) => {
                 self.check_record_literal(record, init);
             }
+            (Expr::Array(..) | Expr::MapLit(..), Ty::List(_) | Ty::Map(..))
+                if self.writes_records(expected, init) =>
+            {
+                self.check_returned(expected, init, true, false);
+            }
             // A literal written into a `T?` is judged as one written into a `T`.
             (Expr::Record { .. } | Expr::Array(..) | Expr::MapLit(..), Ty::Optional(inner)) => {
                 if typed_units(span) {
@@ -4564,7 +4655,14 @@ impl Checker<'_> {
                 let Some(i) = at else { continue };
                 let expected = &seen_at(expected.clone(), args[*i].value.span());
                 self.refuse_none(expected, &args[*i].value);
-                if !unify(expected, &found[*i], &vars, &mut subst) {
+                let at = args[*i].value.span();
+                let fitted = unify(expected, &found[*i], &vars, &mut subst);
+                let wanted = substitute(expected, &subst);
+                // A record written here is judged field by field below.
+                let other = typed_units(at)
+                    && !self.writes_records(&wanted, &args[*i].value)
+                    && self.not_the_declared(&wanted, &found[*i]);
+                if !fitted || other {
                     self.errors.push(CompileError::ArgumentTypeMismatch {
                         span: args[*i].value.span(),
                         callee: name.as_str().to_string(),
@@ -4886,8 +4984,7 @@ impl Checker<'_> {
                 let found = self.check_expr(&arg.value);
                 // `push` adds an item, which has to be one the list holds.
                 if let (Ty::List(item), "push", 0) = (recv, name.as_str(), i) {
-                    self.refuse_none(item, &arg.value);
-                    self.must_fit(item, &found, arg.value.span());
+                    self.stored(item, &arg.value, &found);
                 }
                 // A map is given keys and values of its types, a set items of
                 // its own.
@@ -4896,18 +4993,19 @@ impl Checker<'_> {
                         self.must_fit(key, &found, arg.value.span());
                     }
                     (Ty::Map(_, value), "set", 1) => {
-                        self.refuse_none(value, &arg.value);
-                        self.must_fit(value, &found, arg.value.span());
+                        self.stored(value, &arg.value, &found);
                     }
-                    (Ty::Set(item), "add" | "remove" | "contains", 0) => {
+                    (Ty::Set(item), "add", 0) => {
+                        self.stored(item, &arg.value, &found);
+                    }
+                    (Ty::Set(item), "remove" | "contains", 0) => {
                         self.must_fit(item, &found, arg.value.span());
                     }
                     _ => {}
                 }
                 // `insertAt` and `updateAt` put an item the list holds.
                 if let (Ty::List(item), "insertAt" | "updateAt", 1) = (recv, name.as_str(), i) {
-                    self.refuse_none(item, &arg.value);
-                    self.must_fit(item, &found, arg.value.span());
+                    self.stored(item, &arg.value, &found);
                 }
                 // An item is found, and a list cut, by a whole number.
                 if let (

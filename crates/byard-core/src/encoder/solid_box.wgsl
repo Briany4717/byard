@@ -204,13 +204,15 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     // uniform anti-alias band in every direction, fwidth is up to √2 wider at
     // diagonals, which makes circles look slightly diamond-shaped.
     //
-    // The floor is for a driver whose derivatives come out 0 where they cannot
-    // be: WARP, Windows' software adapter, along the diagonal the quad's two
-    // triangles share (the bug #436 met in the clear quad). A softness of 0
-    // makes `smoothstep(0, 0, d)` divide by zero, which reads as no coverage
-    // for a pixel well inside the shape, and the pixel vanishes. On a real GPU
-    // the softness is about a pixel's worth of distance, far above the floor,
-    // so nothing changes there.
+    // The floor is for the places where both derivatives are 0. Inside the
+    // top-left quadrant the distance is `max(q.x, q.y)`, and for a pixel on
+    // that diagonal the neighbour to its right and the one below it are the
+    // same distance away as it is. A softness of 0 makes `smoothstep(0, 0, d)`
+    // divide by zero: Metal and Vulkan drivers answer 1 for a pixel inside the
+    // shape, D3D12 answers 0, and a line of pixels from the corner to the
+    // centre vanished. WARP, Windows' software adapter, also gives 0 along the
+    // diagonal the quad's two triangles share. Everywhere else the softness is
+    // about a pixel's worth of distance, far above the floor.
     let edge_softness = max(length(vec2<f32>(dpdx(distance), dpdy(distance))), 1e-4);
     let alpha = smoothstep(edge_softness, 0.0, distance);
     return vec4<f32>(in.color.rgb, in.color.a * alpha * in.opacity * clip_coverage(in.position.xy));

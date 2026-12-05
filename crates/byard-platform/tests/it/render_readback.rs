@@ -787,3 +787,112 @@ fn scrollview_scrolls_and_clips_end_to_end() {
         eprintln!("wrote scroll readback PNG to {out}");
     }
 }
+
+/// A plain square is painted whole. Along the diagonal from its top-left corner
+/// to its centre both derivatives of its distance field are 0, where D3D12
+/// once drew nothing, and a sample at the centre of a box does not see it.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_solid_square_has_no_hole_along_a_diagonal() {
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping readback");
+        return;
+    };
+    let canvas = 128_u32;
+    let parsed = parse("View Main() {\n    Box #[width: 96, height: 96, bg: 0x6495ED] {}\n}\n");
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    let tree = interp.lower_view(&parsed.views[0], &[]);
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    interp.tick();
+    let mut frame = RenderFrame::new();
+    interp.render(&tree, &mut frame, canvas as f32, canvas as f32);
+    let rect = frame
+        .instances()
+        .iter()
+        .find(|b| (b.rect[2] - 96.0).abs() < 0.5 && (b.rect[3] - 96.0).abs() < 0.5)
+        .expect("the square is a solid box")
+        .rect;
+
+    let fmt = wgpu::TextureFormat::Bgra8Unorm;
+    let mut enc = pollster::block_on(EncoderSubsystem::init(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        fmt,
+        1.0,
+        canvas,
+        canvas,
+    ))
+    .unwrap();
+    enc.update_viewport(
+        Viewport {
+            width: canvas as f32,
+            height: canvas as f32,
+        },
+        canvas,
+        canvas,
+        1.0,
+    );
+    let extent = wgpu::Extent3d {
+        width: canvas,
+        height: canvas,
+        depth_or_array_layers: 1,
+    };
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("target"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: fmt,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let cmd = enc.encode_frame_from_relay(&target, &frame).unwrap();
+    queue.submit(std::iter::once(cmd));
+
+    let bpr = 256 * (canvas * 4).div_ceil(256);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: u64::from(bpr) * u64::from(canvas),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut ce = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    ce.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bpr),
+                rows_per_image: Some(canvas),
+            },
+        },
+        extent,
+    );
+    queue.submit(std::iter::once(ce.finish()));
+    let slice = buffer.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let data = slice.get_mapped_range();
+
+    // Every pixel a step inside the edge, both diagonals included.
+    let (left, top) = (rect[0] as u32 + 1, rect[1] as u32 + 1);
+    let holes: Vec<(u32, u32)> = (top..top + 94)
+        .flat_map(|y| (left..left + 94).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let at = (y * bpr + x * 4) as usize;
+            // BGRA: opaque, and the box's own blue.
+            data[at + 3] < 250 || data[at] <= data[at + 2]
+        })
+        .collect();
+    assert!(
+        holes.is_empty(),
+        "{} unpainted pixels, the first at {:?}",
+        holes.len(),
+        holes.first()
+    );
+}

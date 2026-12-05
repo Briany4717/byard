@@ -42,6 +42,15 @@ pub struct ParsedFile {
     pub errors: Vec<CompileError>,
 }
 
+/// How deep expressions and members may nest, counted as the parser reads
+/// them: each sub-expression, each element or member inside another. Past it,
+/// the file has one [`CompileError::NestingTooDeep`]. The parser, and every pass
+/// after it, reads the tree by recursion, so a file nested a few thousand
+/// levels deep overflowed the stack. 256 is far past what a person writes; at
+/// it, in a release build, parsing, checking, formatting and running a view
+/// each fit in 1 MB of stack, half of what a spawned thread has.
+pub const MAX_NESTING: usize = 256;
+
 /// Parses `source` into a [`ParsedFile`].
 #[must_use]
 pub fn parse(source: &str) -> ParsedFile {
@@ -115,6 +124,14 @@ pub(crate) struct Parser<'a> {
     loose_ternary: bool,
     /// Whether `200ms` is a `Duration` and not a count (edition 2027).
     typed_units: bool,
+    /// Whether the parser is inside actions (a block's statements, a lambda's
+    /// body) and not among elements (a view's body, an element's children, a
+    /// `Slot` block). Inside actions a `{` argument is read as actions only;
+    /// see [`Parser::parse_arg_value`].
+    in_actions: bool,
+    /// How many expressions and members the cursor is inside; at most
+    /// [`MAX_NESTING`].
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -131,6 +148,8 @@ impl<'a> Parser<'a> {
             offsets: None,
             loose_ternary: false,
             typed_units: false,
+            in_actions: false,
+            depth: 0,
         }
     }
 
@@ -151,6 +170,8 @@ impl<'a> Parser<'a> {
             offsets: Some(offsets),
             loose_ternary: false,
             typed_units: false,
+            in_actions: false,
+            depth: 0,
         }
     }
 
@@ -375,7 +396,10 @@ impl<'a> Parser<'a> {
             self.error("a body for the lambda after `=>`, and not the next element");
             return Expr::Error(self.cur_span());
         }
-        self.parse_expr(0)
+        let outer = std::mem::replace(&mut self.in_actions, true);
+        let body = self.parse_expr(0);
+        self.in_actions = outer;
+        body
     }
 
     /// Whether the cursor is on the name of a built-in element, written as
@@ -405,6 +429,43 @@ impl<'a> Parser<'a> {
     /// the first token after a lex error (or at the end of the input it
     /// swallowed): that mistake has been reported, and what the parser makes
     /// of what is left of it is not a second one.
+    /// Enters one more level of nesting, or, at [`MAX_NESTING`], says the
+    /// file is too deep and skips what is left of the bracket the cursor is
+    /// in, so the levels around it still close where they were written.
+    /// `false` then, and the caller reads nothing more there.
+    fn enter(&mut self) -> bool {
+        if self.depth < MAX_NESTING {
+            self.depth += 1;
+            return true;
+        }
+        // One error for the file: every level past the limit is the same
+        // mistake.
+        if !self.errors.iter().any(CompileError::is_too_deep) {
+            let span = self.cur_span();
+            self.errors.push(CompileError::NestingTooDeep { span });
+        }
+        let mut open = 0_usize;
+        while let Some(token) = self.cur() {
+            match token {
+                Token::LParen | Token::LBrace | Token::LBrack | Token::HashBracket => open += 1,
+                Token::RParen | Token::RBrace | Token::RBracket => {
+                    if open == 0 {
+                        break;
+                    }
+                    open -= 1;
+                }
+                _ => {}
+            }
+            self.advance();
+        }
+        false
+    }
+
+    /// Leaves a level [`Self::enter`] entered.
+    fn leave(&mut self) {
+        self.depth -= 1;
+    }
+
     fn error(&mut self, expected: &str) {
         if self.after_lex_error() {
             return;
@@ -943,6 +1004,14 @@ impl<'a> Parser<'a> {
     /// Members up to and including the closing `}` (the opening `{` must have
     /// been consumed by the caller).
     fn parse_block_members(&mut self) -> Vec<Member> {
+        let outer = std::mem::replace(&mut self.in_actions, false);
+        let members = self.parse_members_to_brace();
+        self.in_actions = outer;
+        members
+    }
+
+    /// [`Self::parse_block_members`], among elements.
+    fn parse_members_to_brace(&mut self) -> Vec<Member> {
         let mut members = Vec::new();
         while !matches!(self.cur(), Some(Token::RBrace) | None) {
             let before = self.pos;
@@ -1018,6 +1087,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_member(&mut self) -> Option<Member> {
+        if !self.enter() {
+            return None;
+        }
+        let member = self.parse_member_within();
+        self.leave();
+        member
+    }
+
+    /// [`Self::parse_member`], one level deeper.
+    fn parse_member_within(&mut self) -> Option<Member> {
         match self.cur() {
             Some(Token::Var) => Some(self.parse_binding(true)),
             Some(Token::Let) => Some(self.parse_binding(false)),

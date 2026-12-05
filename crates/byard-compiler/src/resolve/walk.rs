@@ -12,117 +12,148 @@ use crate::parser::ast::{
 /// Calls `f` on every expression of `member`, children before parents (a
 /// call's arguments are visited before the call itself).
 pub(crate) fn member_exprs(member: &mut Member, f: &mut dyn FnMut(&mut Expr)) {
+    member_in(member, f, true);
+}
+
+/// Calls `f` on the expressions `member` holds itself, and not on those of
+/// the members nested in it: an element's children, the body of a `for`, a
+/// `when`, a `match` or a route, and the members of a slot block inside one of
+/// its expressions. For a pass that goes on to each nested list of members
+/// itself, which would otherwise visit them twice at each level.
+pub(crate) fn own_member_exprs(member: &mut Member, f: &mut dyn FnMut(&mut Expr)) {
+    member_in(member, f, false);
+}
+
+/// Calls `f` on `e` and every expression inside it, children first.
+pub(crate) fn expr(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+    expr_in(e, f, true);
+}
+
+/// [`expr`] short of the members of a slot block, as [`own_member_exprs`].
+pub(crate) fn own_expr(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+    expr_in(e, f, false);
+}
+
+/// A member nested in another, walked when the walk is `deep`.
+fn nested(member: &mut Member, f: &mut dyn FnMut(&mut Expr), deep: bool) {
+    if deep {
+        member_in(member, f, true);
+    }
+}
+
+fn member_in(member: &mut Member, f: &mut dyn FnMut(&mut Expr), deep: bool) {
     match member {
-        Member::Var { init, .. } | Member::Let { init, .. } => expr(init, f),
+        Member::Var { init, .. } | Member::Let { init, .. } => expr_in(init, f, deep),
         Member::Fn { params, body, .. } => {
             for p in params {
                 if let Some(default) = &mut p.default {
-                    expr(default, f);
+                    expr_in(default, f, deep);
                 }
             }
-            expr(body, f);
+            expr_in(body, f, deep);
         }
         Member::Inject { .. } => {}
         Member::Provide { fields, .. } => {
             for arg in fields {
-                expr(&mut arg.value, f);
+                expr_in(&mut arg.value, f, deep);
             }
         }
-        Member::Element(el) => element(el, f),
+        Member::Element(el) => element(el, f, deep),
         Member::For {
             iter, key, body, ..
         } => {
-            expr(iter, f);
+            expr_in(iter, f, deep);
             if let Some(key) = key {
-                expr(key, f);
+                expr_in(key, f, deep);
             }
             for m in body {
-                member_exprs(m, f);
+                nested(m, f, deep);
             }
         }
         Member::Match {
             scrutinee, arms, ..
         } => {
-            expr(scrutinee, f);
+            expr_in(scrutinee, f, deep);
             for arm in arms {
                 if let Pattern::Literal(e) = &mut arm.pattern {
-                    expr(e, f);
+                    expr_in(e, f, deep);
                 }
                 for m in &mut arm.body {
-                    member_exprs(m, f);
+                    nested(m, f, deep);
                 }
             }
         }
         Member::When {
             cond, then, els, ..
         } => {
-            expr(cond, f);
+            expr_in(cond, f, deep);
             for m in then {
-                member_exprs(m, f);
+                nested(m, f, deep);
             }
             if let Some(els) = els {
                 for m in els {
-                    member_exprs(m, f);
+                    nested(m, f, deep);
                 }
             }
         }
         Member::Route { body, .. } => {
             for m in body {
-                member_exprs(m, f);
+                nested(m, f, deep);
             }
         }
         Member::Style { rules, .. } => {
             for rule in rules {
                 for a in &mut rule.attrs {
-                    attr(a, f);
+                    attr(a, f, deep);
                 }
             }
         }
         Member::Timer { dur, action, .. } => {
-            expr(dur, f);
-            expr(action, f);
+            expr_in(dur, f, deep);
+            expr_in(action, f, deep);
         }
-        Member::Lifecycle { action, .. } | Member::Measure { action, .. } => expr(action, f),
+        Member::Lifecycle { action, .. } | Member::Measure { action, .. } => {
+            expr_in(action, f, deep);
+        }
         Member::Change {
             watched, action, ..
         } => {
             for value in watched {
-                expr(value, f);
+                expr_in(value, f, deep);
             }
-            expr(action, f);
+            expr_in(action, f, deep);
         }
-        Member::Expr(e) => expr(e, f),
+        Member::Expr(e) => expr_in(e, f, deep),
     }
 }
 
-fn element(el: &mut ElementNode, f: &mut dyn FnMut(&mut Expr)) {
+fn element(el: &mut ElementNode, f: &mut dyn FnMut(&mut Expr), deep: bool) {
     for a in &mut el.content {
-        arg(a, f);
+        arg(a, f, deep);
     }
     for a in &mut el.attrs {
-        attr(a, f);
+        attr(a, f, deep);
     }
     if let Some(action) = &mut el.action {
-        expr(action, f);
+        expr_in(action, f, deep);
     }
     for child in &mut el.children {
-        member_exprs(child, f);
+        nested(child, f, deep);
     }
 }
 
-fn attr(a: &mut Attr, f: &mut dyn FnMut(&mut Expr)) {
+fn attr(a: &mut Attr, f: &mut dyn FnMut(&mut Expr), deep: bool) {
     match &mut a.kind {
-        AttrKind::Prop { value } | AttrKind::Spread { value } => expr(value, f),
-        AttrKind::Event { action, .. } => expr(action, f),
+        AttrKind::Prop { value } | AttrKind::Spread { value } => expr_in(value, f, deep),
+        AttrKind::Event { action, .. } => expr_in(action, f, deep),
     }
 }
 
-fn arg(a: &mut Arg, f: &mut dyn FnMut(&mut Expr)) {
-    expr(&mut a.value, f);
+fn arg(a: &mut Arg, f: &mut dyn FnMut(&mut Expr), deep: bool) {
+    expr_in(&mut a.value, f, deep);
 }
 
-/// Calls `f` on `e` and every expression inside it, children first.
-pub(crate) fn expr(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+fn expr_in(e: &mut Expr, f: &mut dyn FnMut(&mut Expr), deep: bool) {
     match e {
         Expr::IntLit(..)
         | Expr::FloatLit(..)
@@ -135,122 +166,122 @@ pub(crate) fn expr(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         Expr::StrLit(parts, _) => {
             for part in parts {
                 if let StrPart::Interp(inner, _) = part {
-                    expr(inner, f);
+                    expr_in(inner, f, deep);
                 }
             }
         }
         Expr::Array(items, _) | Expr::Block(items, _) => {
             for item in items {
-                expr(item, f);
+                expr_in(item, f, deep);
             }
         }
         Expr::Tuple(args, _) => {
             for a in args {
-                arg(a, f);
+                arg(a, f, deep);
             }
         }
         Expr::SlotBlock { members, .. } => {
             for m in members {
-                member_exprs(m, f);
+                nested(m, f, deep);
             }
         }
-        Expr::Member { base, .. } | Expr::OptionalMember { base, .. } => expr(base, f),
+        Expr::Member { base, .. } | Expr::OptionalMember { base, .. } => expr_in(base, f, deep),
         Expr::Call { callee, args, .. } => {
-            expr(callee, f);
+            expr_in(callee, f, deep);
             for a in args {
-                arg(a, f);
+                arg(a, f, deep);
             }
         }
         Expr::Lambda { body, slot, .. } => {
             for m in slot.iter_mut().flatten() {
-                member_exprs(m, f);
+                nested(m, f, deep);
             }
-            expr(body, f);
+            expr_in(body, f, deep);
         }
         Expr::Assign { target, value, .. } => {
-            expr(target, f);
-            expr(value, f);
+            expr_in(target, f, deep);
+            expr_in(value, f, deep);
         }
-        Expr::Postfix { target, .. } => expr(target, f),
+        Expr::Postfix { target, .. } => expr_in(target, f, deep),
         Expr::Binary { lhs, rhs, .. } => {
-            expr(lhs, f);
-            expr(rhs, f);
+            expr_in(lhs, f, deep);
+            expr_in(rhs, f, deep);
         }
-        Expr::Unary { rhs, .. } => expr(rhs, f),
+        Expr::Unary { rhs, .. } => expr_in(rhs, f, deep),
         Expr::Index { base, index, .. } => {
-            expr(base, f);
-            expr(index, f);
+            expr_in(base, f, deep);
+            expr_in(index, f, deep);
         }
         Expr::Record { fields, spread, .. } => {
             for (_, value) in fields {
-                expr(value, f);
+                expr_in(value, f, deep);
             }
             if let Some(spread) = spread {
-                expr(spread, f);
+                expr_in(spread, f, deep);
             }
         }
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            expr(scrutinee, f);
+            expr_in(scrutinee, f, deep);
             for arm in arms {
                 if let Pattern::Literal(e) = &mut arm.pattern {
-                    expr(e, f);
+                    expr_in(e, f, deep);
                 }
-                expr(&mut arm.body, f);
+                expr_in(&mut arm.body, f, deep);
             }
         }
         Expr::MapLit(pairs, _) => {
             for (k, v) in pairs {
-                expr(k, f);
-                expr(v, f);
+                expr_in(k, f, deep);
+                expr_in(v, f, deep);
             }
         }
         Expr::ForEach { iter, body, .. } => {
-            expr(iter, f);
-            expr(body, f);
+            expr_in(iter, f, deep);
+            expr_in(body, f, deep);
         }
         Expr::If {
             cond, then, els, ..
         } => {
-            expr(cond, f);
-            expr(then, f);
+            expr_in(cond, f, deep);
+            expr_in(then, f, deep);
             if let Some(els) = els {
-                expr(els, f);
+                expr_in(els, f, deep);
             }
         }
         Expr::Ternary {
             cond, then, els, ..
         } => {
-            expr(cond, f);
-            expr(then, f);
-            expr(els, f);
+            expr_in(cond, f, deep);
+            expr_in(then, f, deep);
+            expr_in(els, f, deep);
         }
         Expr::Animated { value, anim, .. } => {
-            expr(value, f);
-            expr(anim, f);
+            expr_in(value, f, deep);
+            expr_in(anim, f, deep);
         }
         Expr::StyleValue { attrs, states, .. } => {
             for a in attrs {
-                attr(a, f);
+                attr(a, f, deep);
             }
             for state in states {
                 for a in &mut state.attrs {
-                    attr(a, f);
+                    attr(a, f, deep);
                 }
             }
         }
         Expr::Merge { left, right, .. } => {
-            expr(left, f);
-            expr(right, f);
+            expr_in(left, f, deep);
+            expr_in(right, f, deep);
         }
         Expr::KeyframeStep { value, .. } | Expr::Let { value, .. } | Expr::Cast { value, .. } => {
-            expr(value, f);
+            expr_in(value, f, deep);
         }
         Expr::ControllerCall { call, ok, err, .. } => {
-            expr(call, f);
+            expr_in(call, f, deep);
             for a in [ok, err].into_iter().flatten() {
-                expr(&mut a.action, f);
+                expr_in(&mut a.action, f, deep);
             }
         }
     }

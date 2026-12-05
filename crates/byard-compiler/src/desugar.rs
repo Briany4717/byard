@@ -63,7 +63,7 @@ pub(crate) fn matches(views: &mut [ViewDecl], map_loops: &[Span], shown: &[(Span
 /// Every `match` expression inside `expr`, and every list of members a slot
 /// block holds.
 fn in_expr(expr: &mut Expr, enums: &Enums) {
-    walk::expr(expr, &mut |e| rewrite(e, enums));
+    walk::own_expr(expr, &mut |e| rewrite(e, enums));
 }
 
 fn rewrite(e: &mut Expr, enums: &Enums) {
@@ -186,7 +186,10 @@ fn in_members(members: &mut Vec<Member>, enums: &Enums) {
                 *index = None;
             }
         }
-        walk::member_exprs(member, &mut |e| rewrite(e, enums));
+        // Only the member's own expressions: the members nested in it are
+        // reached below, and those of a slot block by `rewrite`, so each is
+        // rewritten once and not once more for every block around it.
+        walk::own_member_exprs(member, &mut |e| rewrite(e, enums));
         match member {
             Member::Element(el) => in_members(&mut el.children, enums),
             Member::For { body, .. } | Member::Route { body, .. } => in_members(body, enums),

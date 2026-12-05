@@ -15,7 +15,22 @@ use std::path::Path;
 type Target = (&'static str, fn(&str));
 
 /// Runs every target on `src`, and says which panicked.
+///
+/// On a thread with the stack of a main thread, 8 MB, and not the 2 MB of a
+/// test's: the parser bounds nesting so that every pass fits in 1 MB in a
+/// release build, as the fuzzer and `byard` are built, and a debug build's
+/// frames are several times larger.
 fn panics(src: &str) -> Vec<&'static str> {
+    let src = src.to_string();
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(move || panics_here(&src))
+        .expect("a thread")
+        .join()
+        .expect("no target overflowed its stack")
+}
+
+fn panics_here(src: &str) -> Vec<&'static str> {
     let all: [Target; 4] = [
         ("parse", targets::parse),
         ("check", targets::check),

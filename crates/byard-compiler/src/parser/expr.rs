@@ -29,6 +29,17 @@ impl Parser<'_> {
     /// `min_bp`. Always returns a node: on error it records a [`CompileError`]
     /// and yields [`Expr::Error`] so recovery can continue (multi-diagnostic).
     pub(super) fn parse_expr(&mut self, min_bp: u8) -> Expr {
+        let start = self.cur_span();
+        if !self.enter() {
+            return Expr::Error(start);
+        }
+        let expr = self.parse_expr_within(min_bp);
+        self.leave();
+        expr
+    }
+
+    /// [`Self::parse_expr`], one level deeper.
+    fn parse_expr_within(&mut self, min_bp: u8) -> Expr {
         let mut lhs = self.parse_nud();
         while let Some(bp) = self.peek_led() {
             if bp.left < min_bp {
@@ -403,6 +414,14 @@ impl Parser<'_> {
 
     /// Statements up to (not including) the closing `}`.
     fn parse_block_stmts(&mut self) -> Vec<Expr> {
+        let outer = std::mem::replace(&mut self.in_actions, true);
+        let stmts = self.parse_stmts_to_brace();
+        self.in_actions = outer;
+        stmts
+    }
+
+    /// [`Self::parse_block_stmts`], inside actions.
+    fn parse_stmts_to_brace(&mut self) -> Vec<Expr> {
         let mut stmts = Vec::new();
         while !matches!(self.cur(), Some(Token::RBrace) | None) {
             let before = self.pos;
@@ -786,8 +805,18 @@ impl Parser<'_> {
     /// when both are, the actions are the expression and the elements ride along
     /// for the call to choose (RFC-0062 §2); when neither is, the error says
     /// what each expected.
+    ///
+    /// Only among elements. Inside actions every call is a function's or a
+    /// method's, which takes a callback and never a `Slot`: only an element
+    /// written as one hands a block to a view, and an action holds no
+    /// elements. So there a `{` is read as actions alone. Reading it both ways
+    /// there too gave nothing a program could use, and it made the actions
+    /// reading of a block hold both readings of every block nested in it:
+    /// nested `d` deep, `2^d` readings, and a tree as large. The fuzzer's
+    /// 1.4 KB inputs took seconds to parse.
     pub(super) fn parse_arg_value(&mut self) -> Expr {
-        if !matches!(self.cur(), Some(Token::LBrace)) || self.at_record_literal() {
+        if self.in_actions || !matches!(self.cur(), Some(Token::LBrace)) || self.at_record_literal()
+        {
             return self.parse_expr(0);
         }
         let start = (self.pos, self.errors.len());
@@ -828,6 +857,19 @@ impl Parser<'_> {
             (false, true) => {
                 self.pos = elements_end;
                 elements
+            }
+            // Too deep is too deep either way: that is the error, and not that
+            // the block fits neither.
+            (false, false)
+                if actions_errors
+                    .iter()
+                    .any(crate::diagnostics::CompileError::is_too_deep) =>
+            {
+                self.pos = actions_end.max(elements_end);
+                self.errors.extend(actions_errors);
+                Expr::Error(
+                    self.span_from(self.tokens.get(start.0).map_or(self.cur_span(), |t| t.1)),
+                )
             }
             (false, false) => {
                 let first = |errors: &[crate::diagnostics::CompileError]| match errors.first() {
@@ -1566,6 +1608,7 @@ impl Parser<'_> {
         let mut sub = Parser::new_fragment(frag, offsets);
         sub.loose_ternary = self.loose_ternary;
         sub.typed_units = self.typed_units;
+        sub.in_actions = self.in_actions;
         let expr = sub.parse_expr(0);
         // `{ }` holds one expression; what follows it would be dropped.
         if sub.cur().is_some() && sub.errors.is_empty() {

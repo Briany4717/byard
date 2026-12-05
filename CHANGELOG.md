@@ -29,6 +29,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **What the app asked to save as it quit is saved.** A controller call still running when the app quit was cut off where it was, so a `store.set` made just before the window closed could be lost, and on macOS nothing was shut down at all after Cmd+Q. Quitting now waits for the calls still running, two seconds at most, except an `http.get`. For Rust code: `Controller::abandoned_on_exit` and `PlatformHost::on_exit` are new, both with defaults.
 - **A `when` with an `on leave` inside a `Window` or a `Panel` is removed once its motion has settled.** A program with several surfaces that went quiet while an element was leaving kept it drawn until something else happened.
 
 ## [0.1.0] - 2026-11-15

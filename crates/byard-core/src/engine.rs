@@ -1492,6 +1492,8 @@ impl Drop for Engine {
                 }
             }
         }
+        // After the logic thread, which may have asked for one last thing.
+        self.relay.finish_calls();
     }
 }
 

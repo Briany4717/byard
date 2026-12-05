@@ -600,6 +600,14 @@ pub trait PlatformHost {
         true
     }
 
+    /// Called when the event loop is ending, which on some platforms is the
+    /// last thing the process runs: nothing is dropped after it. A host that
+    /// owns an [`Engine`](crate::engine::Engine) drops it here, so that what
+    /// the app asked its controllers to save is saved.
+    ///
+    /// Defaults to a no-op.
+    fn on_exit(&mut self) {}
+
     /// Called when the user asks to close one window of a program of several
     /// and that window has a `close =>` (RFC-0068 §2): the host passes it on
     /// to the program as an [`EventKind::CloseRequest`] of that surface. A

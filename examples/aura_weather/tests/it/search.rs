@@ -236,7 +236,9 @@ fn the_place_chosen_is_kept_between_runs() {
     first.answer_all();
     assert!(first.shows("Lisbon"), "{:?}", first.texts());
 
-    // A second run of the app, the same store.
+    // A second run of the app, the same store, after the first has quit:
+    // quitting is what waits for the write.
+    drop(first);
     let mut second = App::start_with_store(&server, &store);
     second.answer_all();
     assert!(

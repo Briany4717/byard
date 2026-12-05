@@ -88,7 +88,7 @@
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError, RwLock};
+use std::sync::{Condvar, Mutex, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
 
 use arc_swap::ArcSwapOption;
@@ -112,6 +112,36 @@ pub type IoResult = Box<dyn Any + Send>;
 /// **render** thread, today an image decode (RFC-0028 §7). Same erasure, a
 /// different destination, see [`IoResult`].
 pub type DecodeResult = Box<dyn Any + Send>;
+
+/// How long a quitting app waits for the controller calls it still has
+/// running. Enough for any write to disk and most to a server, and short
+/// enough that a call that never answers does not keep the app open.
+const EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The controller calls that have to end before the app does.
+#[derive(Default)]
+struct Calls {
+    running: Mutex<usize>,
+    ended: Condvar,
+    /// A wait ran out of time: the next one does not wait again.
+    gave_up: AtomicBool,
+}
+
+/// One running call that the app waits for as it quits. Dropping it, which a
+/// call does as it ends or is abandoned, is what stops the wait.
+pub(crate) struct CallGuard(Arc<Calls>);
+
+impl Drop for CallGuard {
+    fn drop(&mut self) {
+        let mut running = self
+            .0
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *running -= 1;
+        self.0.ended.notify_all();
+    }
+}
 
 /// Capacity of the frame recycle pool.
 ///
@@ -222,9 +252,20 @@ impl IdleGate {
 pub struct IoSender {
     tx: UnboundedSender<IoResult>,
     idle: Arc<IdleGate>,
+    calls: Arc<Calls>,
 }
 
 impl IoSender {
+    /// Counts one more call that the app has to see end before it quits.
+    pub(crate) fn hold_exit(&self) -> CallGuard {
+        *self
+            .calls
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) += 1;
+        CallGuard(Arc::clone(&self.calls))
+    }
+
     /// Queues `result` for the logic thread and wakes it if it is parked.
     ///
     /// # Errors
@@ -311,6 +352,7 @@ pub struct Relay {
     /// nothing listens.
     access_active: AtomicBool,
     io_runtime: tokio::runtime::Runtime,
+    calls: Arc<Calls>,
     io_result_tx: UnboundedSender<IoResult>,
     // `tokio::sync::mpsc::UnboundedReceiver` only allows a single consumer
     // and needs `&mut self` to poll, so it is not `Sync` on its own. The
@@ -400,6 +442,7 @@ impl Relay {
             shutdown: AtomicBool::new(false),
             access_active: AtomicBool::new(false),
             io_runtime,
+            calls: Arc::default(),
             io_result_tx,
             io_result_rx: Mutex::new(io_result_rx),
             decode_result_tx,
@@ -738,6 +781,7 @@ impl Relay {
         IoSender {
             tx: self.io_result_tx.clone(),
             idle: Arc::clone(&self.idle),
+            calls: Arc::clone(&self.calls),
         }
     }
 
@@ -788,6 +832,37 @@ impl Relay {
     #[must_use]
     pub fn is_shutdown(&self) -> bool {
         self.shutdown.load(Ordering::Relaxed)
+    }
+
+    /// Waits for the controller calls still running, so that quitting does
+    /// not cut off a write that was asked for. A call whose controller says it
+    /// is [abandoned on exit](crate::bridge::Controller::abandoned_on_exit) is
+    /// not waited for, and none is for more than a couple of seconds.
+    ///
+    /// A `Relay` does this as it is dropped; a host calls it itself when its
+    /// process may end without dropping anything.
+    pub fn finish_calls(&self) {
+        if self.calls.gave_up.load(Ordering::Relaxed) {
+            return;
+        }
+        let running = self
+            .calls
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (running, waited) = self
+            .calls
+            .ended
+            .wait_timeout_while(running, EXIT_GRACE, |running| *running > 0)
+            .unwrap_or_else(PoisonError::into_inner);
+        if waited.timed_out() {
+            self.calls.gave_up.store(true, Ordering::Relaxed);
+            eprintln!(
+                "byard: quit with {} controller call(s) still running after {} s",
+                *running,
+                EXIT_GRACE.as_secs()
+            );
+        }
     }
 
     /// Signals the logic thread (and any other cooperating loop) to stop.
@@ -969,6 +1044,12 @@ impl Relay {
                 }
             })
             .map_err(|e| ByardError::ThreadSpawn(e.to_string()))
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.finish_calls();
     }
 }
 

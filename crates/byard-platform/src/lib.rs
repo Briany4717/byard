@@ -890,6 +890,10 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     /// animation settled, per the RFC-0010/RFC-0025 active set) the loop drops
     /// back to `Wait` and genuinely idles at zero frames; input events and the
     /// logic thread's frame waker both bring it back.
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.host.on_exit();
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.multi {
             // Every window that asked this round is drawn together, so the

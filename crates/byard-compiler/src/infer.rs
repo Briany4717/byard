@@ -120,6 +120,22 @@ const LIST_METHODS: [&str; 32] = [
     "groupBy",
 ];
 
+/// The methods of a value of type `ty`, where it is one the checker knows them
+/// all of. A controller handle, a record, an `anim.*` curve and an unresolved
+/// type are not modelled, so nothing is claimed of them.
+fn methods_of(ty: &Ty) -> Option<&'static [&'static str]> {
+    match ty {
+        Ty::List(_) => Some(&LIST_METHODS),
+        Ty::Map(..) => Some(&MAP_METHODS),
+        Ty::Color => Some(&COLOR_METHODS),
+        Ty::Set(_) => Some(&SET_METHODS),
+        Ty::Str => Some(&STR_METHODS),
+        Ty::Int => Some(&INT_METHODS),
+        Ty::Float => Some(&FLOAT_METHODS),
+        _ => None,
+    }
+}
+
 /// The methods of a `Map`, and of a `Set`.
 const MAP_METHODS: [&str; 4] = ["set", "remove", "keys", "values"];
 /// The methods of a `Color`.
@@ -3125,10 +3141,8 @@ impl Checker<'_> {
                     return ty;
                 }
                 let b = self.value(base);
-                if field.as_str() == "len"
-                    && matches!(b, Ty::List(_) | Ty::Str | Ty::Map(..) | Ty::Set(_))
-                {
-                    Ty::Int
+                if let Some(ty) = self.member_of_a_value(&b, field, *span) {
+                    ty
                 } else if let Ty::Shape(known) = &b {
                     self.shape_field(known, field, *span)
                 } else if let Ty::Named(record) = &b {
@@ -3212,7 +3226,9 @@ impl Checker<'_> {
                         Ty::Optional(inner) => *inner,
                         ty => ty,
                     },
-                    _ => Ty::Unknown,
+                    other => self
+                        .member_of_a_value(other, field, *span)
+                        .unwrap_or(Ty::Unknown),
                 };
                 match found {
                     Ty::Unknown => Ty::Unknown,
@@ -4070,6 +4086,41 @@ impl Checker<'_> {
         }
     }
 
+    /// `value.name`, read and not called, where `value` is no record: a list,
+    /// a text, a map and a set have a `len`, and no value of these types has
+    /// any other field. `None` where `recv` is not one of them.
+    fn member_of_a_value(&mut self, recv: &Ty, name: &Symbol, span: Span) -> Option<Ty> {
+        let methods = methods_of(recv).or(match recv {
+            Ty::Bool | Ty::Duration | Ty::Angle => Some(&[]),
+            _ => None,
+        })?;
+        let has_len = matches!(recv, Ty::List(_) | Ty::Str | Ty::Map(..) | Ty::Set(_));
+        if has_len && name.as_str() == "len" {
+            return Some(Ty::Int);
+        }
+        // The member's span runs from the receiver to the end of the name; the
+        // diagnostic points at the name alone.
+        let len = u32::try_from(name.as_str().len()).unwrap_or(0);
+        let span = Span::new(span.end.saturating_sub(len).max(span.start), span.end);
+        self.errors.push(if methods.contains(&name.as_str()) {
+            CompileError::MethodNotCalled {
+                span,
+                recv_ty: ty_name(recv),
+                name: name.as_str().to_string(),
+            }
+        } else {
+            let fields: &[&str] = if has_len { &["len"] } else { &[] };
+            CompileError::UnknownField {
+                span,
+                record: ty_name(recv),
+                name: name.as_str().to_string(),
+                hint: crate::util::closest_match(name.as_str(), fields.iter().copied())
+                    .map(str::to_string),
+            }
+        });
+        Some(Ty::Unknown)
+    }
+
     /// Checks a method call against a `List` or `Str` receiver (RFC-0027 §4):
     /// unknown methods are `UnknownMethod`; `map`/`filter` lambdas must be pure
     /// (`EffectInPureLambda`) and a `filter` predicate must be `Bool`
@@ -4081,18 +4132,7 @@ impl Checker<'_> {
         span: Span,
         args: &[crate::parser::ast::Arg],
     ) -> Ty {
-        let known: Option<&[&str]> = match recv {
-            Ty::List(_) => Some(&LIST_METHODS),
-            Ty::Map(..) => Some(&MAP_METHODS),
-            Ty::Color => Some(&COLOR_METHODS),
-            Ty::Set(_) => Some(&SET_METHODS),
-            Ty::Str => Some(&STR_METHODS),
-            Ty::Int => Some(&INT_METHODS),
-            Ty::Float => Some(&FLOAT_METHODS),
-            // Anything else (a controller handle, a record, an `anim.*` curve,
-            // an unresolved type) is not modelled, so nothing is claimed.
-            _ => None,
-        };
+        let known = methods_of(recv);
         if let Some(known) = known {
             if !known.contains(&name.as_str()) {
                 let hint = crate::util::closest_match(name.as_str(), known.iter().copied())
@@ -5191,7 +5231,7 @@ mod tests {
     fn pure_filter_over_records_type_checks_cleanly() {
         // The canonical todo predicate must NOT trip any RFC-0027 diagnostic.
         let errs = errors_of(
-            "View V() { var todos: List<Int> = [1]\n let r = todos.filter(t => !t.done).len }",
+            "View V() { var todos = [{ done: false }]\n let r = todos.filter(t => !t.done).len }",
         );
         assert!(errs.is_empty(), "got {errs:?}");
     }

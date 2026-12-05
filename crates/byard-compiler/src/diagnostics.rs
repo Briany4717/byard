@@ -930,6 +930,16 @@ pub enum CompileError {
         /// The closest known method, if any.
         hint: Option<String>,
     },
+    /// A method named without the parentheses that call it, `xs.sum`: it
+    /// would read a field of that name, and a value of the type has none.
+    MethodNotCalled {
+        /// Source range of the method's name.
+        span: Span,
+        /// The receiver's type description.
+        recv_ty: String,
+        /// The method.
+        name: String,
+    },
     /// A value written into a `var` of a record type does not have that
     /// type's shape: a reply the server sent without a field the type
     /// requires. Raised at runtime, where the value arrives, once per
@@ -1839,6 +1849,7 @@ impl CompileError {
             | Self::PredicateNotBool { span }
             | Self::EffectInPureLambda { span }
             | Self::UnknownMethod { span, .. }
+            | Self::MethodNotCalled { span, .. }
             | Self::UnknownName { span, .. }
             | Self::DuplicateRecordType { span, .. }
             | Self::TypeArgumentCount { span, .. }
@@ -2006,6 +2017,7 @@ impl CompileError {
             | Self::PredicateNotBool { span }
             | Self::EffectInPureLambda { span }
             | Self::UnknownMethod { span, .. }
+            | Self::MethodNotCalled { span, .. }
             | Self::UnknownName { span, .. }
             | Self::DuplicateRecordType { span, .. }
             | Self::TypeArgumentCount { span, .. }
@@ -2182,6 +2194,7 @@ impl CompileError {
             Self::PredicateNotBool { .. } => "PredicateNotBool",
             Self::EffectInPureLambda { .. } => "EffectInPureLambda",
             Self::UnknownMethod { .. } => "UnknownMethod",
+            Self::MethodNotCalled { .. } => "MethodNotCalled",
             Self::UnknownName { .. } => "UnknownName",
             Self::DuplicateRecordType { .. } => "DuplicateRecordType",
             Self::TypeArgumentCount { .. } => "TypeArgumentCount",
@@ -3159,6 +3172,9 @@ impl CompileError {
                 format!("`{recv_ty}` has no method `{name}`"),
                 hint.as_deref(),
             ),
+            Self::MethodNotCalled { recv_ty, name, .. } => {
+                format!("`{name}` is a method of `{recv_ty}`: call it, `{name}()`")
+            }
             Self::ShapeMismatch {
                 var,
                 expected,

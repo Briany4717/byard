@@ -70,6 +70,13 @@ making it. Two chords change what you see in the window:
 
 `Mod` is Command on macOS and Control elsewhere.
 
+### Faults
+
+When the running program does something with no right answer, such as dividing by a zero it
+computed or reading past the end of a list, `byard dev` prints it with its line, and the status
+line and the HUD count the places it has happened at since the last reload. See
+[faults](language-reference.md#faults).
+
 ### Options
 
 | Flag | What it does |
@@ -275,6 +282,9 @@ the picture. It needs no screen reader and no GPU, and marks every control with 
 `(unnamed)`. With it, a PNG is drawn only if you also pass `-o`. See
 [accessibility](accessibility.md).
 
+A [fault](language-reference.md#faults) on the way to the picture is printed with its line. The
+picture is written all the same.
+
 Because it runs the app for real, a screen that fetches data draws the data, as
 long as the network is there. `shot` cannot draw an app with a Rust half,
 because it knows nothing of your controllers or native views. An app can draw
@@ -334,6 +344,9 @@ tree with their indentation removed:
 | `exact` | each string is a whole line, not counting the ` @ x,y WxH` at its end |
 | `not` | no line has any of the strings inside |
 | `not_exact` | no line is any of the strings |
+
+A [fault](language-reference.md#faults) fails the test, at the first frame or the step it
+happened in, whatever the checks say: a screen that looks right over a division by zero is not.
 
 Written on the test itself, they are checked after the last step. A test that checks nothing is
 an error, and so is any mistake in a scenario file (an unknown key, a bad chord, a view that does not

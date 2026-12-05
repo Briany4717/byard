@@ -50,6 +50,7 @@ Every step is a method on `App`, chained before `run`, in any order:
 | `app_id(…)` | The identity this app's saved data is filed under |
 | `hot_reload(bool)` | Follows the project's files while the app runs |
 | `trace(path)` | Writes a Chrome trace of every frame |
+| `on_fault(hook)` | Hands each [fault](language-reference.md#faults) to your code |
 | `without_default_capabilities()` | Drops `Http`, `Json`, `Store` and `Timer` |
 
 A mistake in a registration, such as a controller under a reserved name or two native
@@ -91,6 +92,22 @@ no project beside it to follow.
 `App::trace(path)` writes the same Chrome trace `byard dev --trace` does: the logic thread, the
 render thread and the GPU's passes, frame by frame. Open it in Perfetto, `chrome://tracing` or
 speedscope. The file is valid at every instant, so a run that is killed keeps its trace.
+
+### `on_fault`
+
+A [fault](language-reference.md#faults), such as a division by zero or an index past the end of a
+list, never stops the app. It is printed to standard error with its line, once per place, and a
+hook can send it wherever you collect problems:
+
+```rust,ignore
+byard::App::new(env!("CARGO_MANIFEST_DIR"))
+    .on_fault(|fault| eprintln!("report: {fault}"))
+    .run()
+```
+
+`fault` prints as its message, `fault.render()` adds the file, line and source, and
+`fault.diagnostic()` is the typed value. The hook runs between two frames on the thread that runs
+the program, so it must not block.
 
 ## A shipped app is not `byard dev`
 

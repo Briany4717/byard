@@ -48,11 +48,13 @@ pub fn reresolve(entry: Option<&Path>) -> ParsedFile {
         Ok((program, theme, watch_files)) => ParsedFile {
             views: program.views,
             errors: program.errors,
+            source_map: program.source_map,
             theme: Some(theme),
             watch_files,
         },
         Err(message) => ParsedFile {
             views: Vec::new(),
+            source_map: byard_compiler::resolve::SourceMap::default(),
             errors: vec![CompileError::Project {
                 span: byard_compiler::Span::new(0, 0),
                 message: message.to_string(),

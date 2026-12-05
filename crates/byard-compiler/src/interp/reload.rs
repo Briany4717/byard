@@ -241,6 +241,8 @@ pub struct ParsedFile {
     pub views: Vec<crate::parser::ast::ViewDecl>,
     /// Diagnostics from the last parse attempt.
     pub errors: Vec<crate::diagnostics::CompileError>,
+    /// The files the spans of the views and the errors point into.
+    pub source_map: crate::resolve::SourceMap,
     /// The theme the manifest describes now, when the reparse read one: a
     /// `[theme]` edit, or a new seed image, applies without a restart.
     /// `None` leaves the running theme as it is.
@@ -774,6 +776,7 @@ mod tests {
                     .unwrap()
                     .push(std::fs::read_to_string(&path).unwrap_or_default());
                 ParsedFile {
+                    source_map: crate::resolve::SourceMap::default(),
                     views: Vec::new(),
                     errors: Vec::new(),
                     theme: None,

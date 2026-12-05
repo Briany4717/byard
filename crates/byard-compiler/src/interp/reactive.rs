@@ -44,6 +44,12 @@ thread_local! {
     static CURRENT_SCOPE: Cell<Option<ScopeId>> = const { Cell::new(None) };
 }
 
+/// The scope being evaluated now, for something that has to say which
+/// computation it happened in.
+pub(crate) fn current_scope() -> Option<ScopeId> {
+    CURRENT_SCOPE.with(Cell::get)
+}
+
 /// Identifies a reactive scope (value binding, memo, or structural effect).
 /// A value binding's id doubles as its RFC-0001 §2.2 dirty-flag target.
 ///
@@ -279,6 +285,9 @@ pub struct ReactiveCtx {
     watching: Cell<bool>,
     /// What the surface being drawn has read.
     reads: std::cell::RefCell<ReadSet>,
+    /// Told when what a scope computed last no longer stands: it is about to
+    /// compute again, is set aside as hidden, or is gone.
+    superseded: Option<Box<dyn FnMut(ScopeId)>>,
 }
 
 impl ReactiveCtx {
@@ -289,6 +298,19 @@ impl ReactiveCtx {
     }
 
     // ── construction ────────────────────────────────────────────────────
+
+    /// Calls `told` with a scope whenever what it computed last no longer
+    /// stands: it is about to compute again, is set aside as hidden, or is
+    /// gone.
+    pub(crate) fn on_superseded(&mut self, told: impl FnMut(ScopeId) + 'static) {
+        self.superseded = Some(Box::new(told));
+    }
+
+    fn supersede(&mut self, s: ScopeId) {
+        if let Some(told) = self.superseded.as_mut() {
+            told(s);
+        }
+    }
 
     /// Allocates a reactive source with `initial` value.
     pub fn create_signal(&mut self, initial: Value) -> SignalId {
@@ -735,6 +757,7 @@ impl ReactiveCtx {
             return; // EPOCH GUARD (D1)
         }
         if let Some(closed) = self.hidden_by(s, epoch) {
+            self.supersede(s);
             self.scopes[s.index()].parked = true;
             self.waiting.entry(closed).or_default().push(s);
             return;
@@ -800,6 +823,7 @@ impl ReactiveCtx {
     // ── scope evaluation with dynamic-dep clearing (§3) ─────────────────
 
     fn evaluate_scope(&mut self, s: ScopeId) -> Value {
+        self.supersede(s);
         self.clear_deps(s);
         let mut compute = self.computes[s.index()]
             .take()
@@ -916,6 +940,7 @@ impl ReactiveCtx {
                 self.drop_scope(child);
             }
         }
+        self.supersede(s);
         self.clear_deps(s);
         // If this scope was a memo, the scopes that read it still list it as a
         // dependency; take it off them, or their next `clear_deps` would reach

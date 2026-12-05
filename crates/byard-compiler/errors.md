@@ -442,7 +442,7 @@ A reply came back for a continuation that is gone: its view unmounted, or a hot 
 
 *A warning*: the program still runs.
 
-`x / 0` or `x % 0`, with the zero written: the answer is 0, which is almost never what was meant.a divisor that is only zero while the program runs stays 0, as it was.
+`x / 0` or `x % 0`: the answer is 0, which is almost never what was meant. `byard check` tells a zero that is written. A divisor that is only zero while the program runs is a [fault](#intoverflow), told when it happens.
 
 ```byld,fails
 View Main() {
@@ -798,7 +798,7 @@ error[ImpureFunction]: function `stamp` must be pure: it may read only its param
 
 *A warning*: the program still runs.
 
-An index written as a number that no item of the list written beside it has: `xs[5]` where `xs` is a `let` of one item. Reads as nothing.
+An index past an end of a list or a text, which reads as nothing. `byard check` tells one written as a number that no item of the list written beside it has, `xs[5]` where `xs` is a `let` of one item. Any other is a [fault](#intoverflow), told when the program runs into it.
 
 ```byld,fails
 View Main() {
@@ -809,6 +809,25 @@ View Main() {
 
 ```diagnostic
 warning[IndexOutOfRange]: index 5 is not in a list of 1 item(s), so this reads as nothing: use `xs[i] ?? fallback`, or check `xs.len` first
+```
+
+## IntOverflow
+
+*A warning*: the program still runs.
+
+A fault: something a running program did that has no right answer. Arithmetic on an `Int` went past the largest or the smallest `Int` there is, and the answer wrapped around (edition 2026) or stopped at the end it went past (from edition 2027).
+
+`byard check` cannot see a fault. `byard dev` and `byard shot` print it with its line, `byard test` fails the step it happened in, and a shipped app prints it and calls `App::on_fault`. Each place is told once, until the program is reloaded.
+
+```byld,faults
+View Main() {
+    var most = 9223372036854775807
+    Text("{most + 1}")
+}
+```
+
+```diagnostic
+warning[IntOverflow]: `+` went past the range of an `Int`: keep the numbers smaller, or compute with a `Float`
 ```
 
 ## IntrinsicShadowed
@@ -1422,6 +1441,23 @@ A failure of the project rather than of a file: a broken `byard.toml`, a depende
 
 ```diagnostic
 error[Project]: the program declares no `View`
+```
+
+## ReadOfNothing
+
+*A warning*: the program still runs.
+
+A [fault](#intoverflow): a field was read from nothing, so it is nothing too. `byard check` holds a value it knows may be none to a default, so this is what gets past it, such as a reply whose shape nothing declares. A field of what an index did not find is told as the index alone.
+
+```byld,faults
+View Main() {
+    var user = none
+    Text("{user.name}")
+}
+```
+
+```diagnostic
+warning[ReadOfNothing]: `.name` was read from nothing, so it is nothing too: read it as `x?.name ?? fallback`, or check that there is a value first
 ```
 
 ## RecreatesSurface

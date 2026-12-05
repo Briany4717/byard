@@ -32,7 +32,7 @@ pub use app::App;
 /// Where the app named `app_id` keeps its data: the directory `Store` writes in.
 /// See [`byard_core::cap::data_dir`].
 pub use byard_core::cap::data_dir;
-pub use report::{ByardErrorExt, CompileReport};
+pub use report::{ByardErrorExt, CompileReport, Fault};
 
 /// What a project failure holds (RFC-0043): [`ByardErrorExt::as_project`]
 /// gives one back from a [`ByardError::Project`].

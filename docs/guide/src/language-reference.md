@@ -349,8 +349,8 @@ That draws `3 -3 3.5 -1 0`.
 `<`, `<=`, `>` and `>=` compare two numbers, an `Int` with a `Float` included: `1 == 1.0` is
 `true`.
 
-A zero divisor that is only known when the program runs, and an overflow, are not reported:
-only the written zero is. What the roadmap still has to do about them is under step 10.
+A zero divisor that is only known when the program runs, and an overflow, are
+[faults](#faults).
 
 | Method | On | Result |
 |--------|----|--------|
@@ -405,6 +405,28 @@ then only the arm it picks.
 A number, a text, a list or a record where a `Bool` goes (`1 && true`, `!5`) is `TypeMismatch`.
 So is the condition of `when`, `if` and `? :`, and so are the two arms of a `? :` of two types,
 though an `Int` beside a `Float` is a `Float`.
+
+### Faults
+
+A **fault** is something a running program does that has no right answer. It never stops the
+program, which carries on with the answer given here, and it is told to whoever is running it:
+
+| Fault | The program goes on with |
+|-------|--------------------------|
+| `DivisionByZero`: `n / 0`, `n % 0` | `0` |
+| `IntOverflow`: arithmetic on an `Int` past its range | the wrapped number in edition 2026, the largest or smallest from 2027 |
+| `IndexOutOfRange`: `xs[i]` or `s[i]` past an end | nothing |
+| `ReadOfNothing`: `x.name` where `x` is nothing | nothing |
+
+Each place in the source is told once, with its line, until the program is reloaded. `byard
+dev` prints it and counts it in the status line and the HUD, `byard shot` prints it, `byard
+test` fails the step it happened in, and a shipped app prints it and hands it to
+[`App::on_fault`](rust-app.md#on_fault).
+
+Asking whether something is there is not a fault: `xs[i] ?? 0`, `xs[i]?.name`,
+`xs[i] == none` and `if let x = xs[i] { … }` read past the end on purpose. Nor is what is
+never run or shown: the right side of an `&&` that was already settled, a branch a `when` is
+not taking, or what is computed before `on mount` has filled it in the same frame.
 
 ### Lists
 
@@ -462,8 +484,8 @@ An index written as a number that a list written beside it does not have, `xs[5]
 is a `let` of one item, reads as nothing and is the warning `IndexOutOfRange`; it is not told
 where something checks first (the right of `&&` and `??`, an arm of `? :`).
 
-An index that is only known to be past the end when the program runs is not reported, and
-arithmetic on the nothing it gives joins text.
+An index that is only known to be past the end when the program runs is a
+[fault](#faults). Arithmetic on the nothing it gives joins text.
 
 ### Records
 

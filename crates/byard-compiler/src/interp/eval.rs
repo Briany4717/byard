@@ -43,6 +43,7 @@ mod controls;
 mod editing;
 mod element;
 mod expr;
+mod fault;
 mod focus;
 mod follow;
 mod instance;
@@ -829,6 +830,12 @@ pub struct Interpreter {
     /// currently the overlapping-blurs stack check, run over the frame's
     /// emitted backdrops at the end of [`render`](Self::render).
     perf_warnings: Vec<PerfWarning>,
+    /// What the running program has done that has no right answer.
+    faults: fault::Faults,
+    /// How many expressions that may be nothing, the left of a `??` or what
+    /// is compared with `none`, are being lowered: nothing read inside one is
+    /// a fault.
+    probing: u32,
     /// RFC-0038 `on measure`: one slot per element that declared the event,
     /// allocated at lower time and indexed by
     /// [`RenderNode::Box::measure`](RenderNode::Box). An element that does not
@@ -1397,6 +1404,8 @@ impl Interpreter {
     /// unguarded-cycle `RecursiveView` (RFC-0007 §4), which are also
     /// recorded in [`Interpreter::errors`].
     pub fn load_views(&mut self, views: &[ViewDecl]) -> Vec<CompileError> {
+        self.faults.clear();
+        self.faults.follow(&mut self.ctx);
         // Every view carries the same program-wide function table; register
         // it once, fresh, so a reload replaces rather than accumulates names.
         self.top_fns.clear();
@@ -1850,6 +1859,8 @@ impl Interpreter {
         // The tree is about to be re-lowered from a different AST, so nothing
         // about last frame's build order can be assumed (RFC-0032 §R4).
         self.invalidate_retained_layout();
+        self.faults.clear();
+        self.faults.follow(&mut self.ctx);
         self.reloads += 1;
         let old = std::mem::take(&mut self.var_sigs);
         self.env = Env::new();
@@ -2577,6 +2588,29 @@ impl Interpreter {
     #[must_use]
     pub fn perf_warnings(&self) -> &[PerfWarning] {
         &self.perf_warnings
+    }
+
+    /// The faults of the running program since the last call, each place told
+    /// once for as long as the program is the same: a division by zero, an
+    /// `Int` overflow, an index past the end or a field read from nothing. Each
+    /// is a warning with the span of what did it; the program has gone on with
+    /// the answer it always gives.
+    pub fn take_faults(&mut self) -> Vec<CompileError> {
+        self.faults.take()
+    }
+
+    /// Lowers with `lower` an expression that may well be nothing.
+    fn probing<T>(&mut self, lower: impl FnOnce(&mut Self) -> T) -> T {
+        self.probing += 1;
+        let out = lower(self);
+        self.probing -= 1;
+        out
+    }
+
+    /// Where a read lowered here notes that it found nothing, unless nothing
+    /// is expected here.
+    fn fault_sink(&self) -> Option<fault::Faults> {
+        (self.probing == 0).then(|| self.faults.clone())
     }
 
     /// Processes a whole `View`: its declarations first (so bindings can resolve

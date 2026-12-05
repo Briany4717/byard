@@ -12,7 +12,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use byard_compiler::interp::eval::Interpreter;
+use byard_compiler::interp::eval::{Interpreter, RenderNode};
 use byard_core::ByardError;
 use byard_core::bridge::Dispatcher;
 use byard_core::encoder::EncoderSubsystem;
@@ -21,7 +21,7 @@ use byard_core::platform::{EventKind, InputEvent};
 use byard_core::relay::Relay;
 
 use crate::app::{App, Program, announced, declares_no_view, load_program};
-use crate::report::CompileReport;
+use crate::report::{CompileReport, FaultLog};
 
 /// One frame's worth of real time between steps.
 const STEP: std::time::Duration = std::time::Duration::from_millis(16);
@@ -235,44 +235,16 @@ impl App {
     /// fails once it is lowered, and [`ByardError::Platform`] if there is no
     /// GPU to draw with or the file cannot be written.
     pub fn shot(self, out: impl AsRef<Path>, plan: &Shot) -> Result<(), ByardError> {
-        self.check_registrations()?;
-        let Program {
-            views,
-            theme,
-            http,
-            source_map,
-            ..
-        } = load_program(&self.entry).map_err(announced)?;
-        let mut registry = self.registry();
-        byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
-
-        let relay = Relay::new()?;
-        let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
-        let mut interp = Interpreter::new();
-        interp.set_dispatcher(dispatcher);
-        // `after` and `every` count the shot's own frames, not the real time
-        // they take to draw.
-        interp.use_virtual_timers();
-        interp.set_theme(theme);
-        if let Some(iso) = plan.wall_clock.as_deref() {
-            interp
-                .set_wall_clock(iso)
-                .map_err(|e| ByardError::Platform(format!("Shot::now: {e}")))?;
-        }
-        // A picture shows the caret, whichever half of a blink it was taken in.
-        interp.set_caret_blink(false);
-        interp.load_views(&views);
-        let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
-        let root = byard_compiler::parser::ast::root_view(&views)
-            .ok_or_else(|| announced(ByardError::compile(declares_no_view(source_map.clone()))))?;
-        let tree = interp.lower_view(root, &known);
-        if !interp.errors().is_empty() {
-            let report = CompileReport::new(interp.errors().to_vec(), source_map);
-            return Err(announced(ByardError::compile(report)));
-        }
+        let size = self.size;
+        let Mounted {
+            mut interp,
+            tree,
+            relay,
+            mut faults,
+        } = self.mounted(plan)?;
 
         let scale = 2.0_f32;
-        let (width, height) = self.size;
+        let (width, height) = size;
         #[allow(clippy::cast_precision_loss)]
         let (w, h) = (width as f32, height as f32);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -324,6 +296,7 @@ impl App {
             frame.request_full_redraw();
             frame.set_access_wanted(plan.access.is_some());
             interp.render(&tree, &mut frame, w, h);
+            faults.tell(interp.take_faults());
             // Every frame is drawn, not only the last: a layer a view wrote on
             // an earlier frame has to reach the texture it lives in.
             target.draw(&frame)?;
@@ -353,6 +326,63 @@ impl App {
         image::save_buffer(out.as_ref(), &pixels, pw, ph, image::ColorType::Rgba8)
             .map_err(|e| gpu(&out.as_ref().display().to_string(), e))
     }
+
+    /// The app as [`run`](App::run) would start it, without a window.
+    fn mounted(self, plan: &Shot) -> Result<Mounted, ByardError> {
+        self.check_registrations()?;
+        let Program {
+            views,
+            theme,
+            http,
+            source_map,
+            ..
+        } = load_program(&self.entry).map_err(announced)?;
+        let mut registry = self.registry();
+        byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
+
+        let relay = Relay::new()?;
+        let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+        let mut interp = Interpreter::new();
+        interp.set_dispatcher(dispatcher);
+        // `after` and `every` count the shot's own frames, not the real time
+        // they take to draw.
+        interp.use_virtual_timers();
+        interp.set_theme(theme);
+        if let Some(iso) = plan.wall_clock.as_deref() {
+            interp
+                .set_wall_clock(iso)
+                .map_err(|e| ByardError::Platform(format!("Shot::now: {e}")))?;
+        }
+        // A picture shows the caret, whichever half of a blink it was taken in.
+        interp.set_caret_blink(false);
+        interp.load_views(&views);
+        let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
+        let root = byard_compiler::parser::ast::root_view(&views)
+            .ok_or_else(|| announced(ByardError::compile(declares_no_view(source_map.clone()))))?;
+        let tree = interp.lower_view(root, &known);
+        if !interp.errors().is_empty() {
+            let report = CompileReport::new(interp.errors().to_vec(), source_map);
+            return Err(announced(ByardError::compile(report)));
+        }
+        let faults = FaultLog {
+            source_map,
+            hook: self.on_fault,
+        };
+        Ok(Mounted {
+            interp,
+            tree,
+            relay,
+            faults,
+        })
+    }
+}
+
+/// An app loaded and lowered, ready for its first frame.
+struct Mounted {
+    interp: Interpreter,
+    tree: Vec<RenderNode>,
+    relay: Relay,
+    faults: FaultLog,
 }
 
 /// Tells the app the system's scheme, as a window would at its start.

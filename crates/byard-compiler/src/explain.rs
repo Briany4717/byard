@@ -75,6 +75,11 @@ mod tests {
             .collect()
     }
 
+    /// A program that does not check, or one that faults as it runs.
+    fn shows_an_example(section: &str) -> bool {
+        section.contains("```byld,fails") || section.contains("```byld,faults")
+    }
+
     #[test]
     fn every_error_has_a_section_and_every_section_is_an_error() {
         let kinds = kinds();
@@ -104,8 +109,7 @@ mod tests {
     #[test]
     fn an_example_shows_the_error_of_its_own_section() {
         for (name, text) in sections() {
-            let shown = text.contains("```byld,fails");
-            if !shown {
+            if !shows_an_example(text) {
                 continue;
             }
             let quoted = text
@@ -124,7 +128,7 @@ mod tests {
     fn the_list_of_errors_without_an_example_only_shrinks() {
         let listed = without_example();
         for (name, text) in sections() {
-            let shown = text.contains("```byld,fails");
+            let shown = shows_an_example(text);
             let on_list = listed.contains(name);
             assert!(
                 !(shown && on_list),

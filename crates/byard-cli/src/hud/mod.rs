@@ -155,6 +155,8 @@ pub struct HudTelemetry {
     pub spark: [u16; SPARK_BARS],
     /// `hud.render`, measured last frame and subtracted from everything above.
     pub hud_cost_ns: u64,
+    /// Places the running program has faulted at since its last reload.
+    pub faults: u32,
 }
 
 /// The HUD's interpreter, tree and update clock.
@@ -309,6 +311,11 @@ impl DevHud {
                 Value::Bool(t.window == 0 || t.retained == t.window),
             ),
             field("over", Value::Bool(over)),
+            field("faulted", Value::Bool(t.faults > 0)),
+            field(
+                "faults",
+                Value::Str(crate::statusline::faults_text(t.faults)),
+            ),
             field("hudCost", Value::Str(fixed_ms(t.hud_cost_ns))),
             // §V4's own acceptance condition, rendered rather than asserted in
             // a comment: above 5 % of the budget the HUD has failed its test,

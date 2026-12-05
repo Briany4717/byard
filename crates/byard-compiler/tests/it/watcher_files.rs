@@ -72,6 +72,7 @@ fn seed_images_are_followed_by_path_through_every_change() {
             counted.fetch_add(1, Ordering::SeqCst);
             let names_next = *switched.lock().unwrap();
             ParsedFile {
+                source_map: byard_compiler::resolve::SourceMap::default(),
                 views: Vec::new(),
                 errors: Vec::new(),
                 theme: None,

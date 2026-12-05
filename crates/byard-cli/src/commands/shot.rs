@@ -247,6 +247,9 @@ pub struct ShotArgs<'a> {
 pub struct Project {
     manifest: Manifest,
     program: byard_compiler::resolve::ResolvedProgram,
+    /// The diagnostics loading it printed: all warnings, since an error stops
+    /// the load.
+    warned: Vec<byard_compiler::CompileError>,
 }
 
 impl Project {
@@ -282,12 +285,31 @@ impl Project {
         if byard_compiler::parser::ast::root_view(&program.views).is_none() {
             return Err("the program declares no `View`".into());
         }
-        Ok(Self { manifest, program })
+        Ok(Self {
+            manifest,
+            program,
+            warned: diagnostics,
+        })
+    }
+
+    /// Whether loading the project already told what `fault` tells, at the
+    /// same place: a divisor written as zero is a warning before it is ever
+    /// divided by, and once is enough.
+    fn already_warned(&self, fault: &byard_compiler::CompileError) -> bool {
+        self.warned
+            .iter()
+            .any(|w| w.kind() == fault.kind() && w.span() == fault.span())
     }
 
     /// The directory of the project, where `tests/` is.
     pub fn root(&self) -> &Path {
         &self.manifest.project_root
+    }
+
+    /// The files the program's spans point into, to show where something
+    /// happened.
+    pub fn source_map(&self) -> &byard_compiler::resolve::SourceMap {
+        &self.program.source_map
     }
 
     /// The view to draw: the one named, or the root. A name that is not a
@@ -489,6 +511,12 @@ impl Scene {
         };
         scene.frame_with(&[]);
         Ok(scene)
+    }
+
+    /// The faults of the program since the last call: what it did while
+    /// running that has no right answer, each place once.
+    pub fn take_faults(&mut self) -> Vec<byard_compiler::CompileError> {
+        self.interp.take_faults()
     }
 
     /// Whether the program has surfaces (windows, panels), and is drawn by
@@ -1069,6 +1097,13 @@ pub fn run(args: &ShotArgs<'_>) -> Result<(), String> {
         scene.apply_on(target, what);
     }
     scene.settle(args.at_ms);
+    // What the program did on the way to this picture that has no right
+    // answer. The picture is still what the app would show.
+    let mut faults = scene.take_faults();
+    faults.retain(|f| !project.already_warned(f));
+    if !faults.is_empty() {
+        crate::commands::check::print_diagnostics(&faults, &project.program.source_map, false);
+    }
 
     if let Some(path) = args.a11y {
         let (text, nodes) = if scene.has_windows() {

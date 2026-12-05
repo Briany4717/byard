@@ -1766,7 +1766,7 @@ impl Interpreter {
         if let Expr::Ident(name, _) = callee {
             if matches!(
                 name.as_str(),
-                "__color" | "__duration" | "__angle" | "__float"
+                "__color" | "__duration" | "__angle" | "__float" | "__whole"
             ) {
                 let Some(first) = args.first() else {
                     return Box::new(|_| Value::Unit);
@@ -1775,6 +1775,13 @@ impl Interpreter {
                 let which = name.clone();
                 if which.as_str() == "__float" {
                     return Box::new(move |ctx| decimal(value(ctx)));
+                }
+                // A length of time is a whole number of milliseconds.
+                if which.as_str() == "__whole" {
+                    return Box::new(move |ctx| match value(ctx) {
+                        Value::Float(ms) => float_to_int(ms.round()),
+                        other => other,
+                    });
                 }
                 return Box::new(move |ctx| {
                     Value::Str(match (which.as_str(), value(ctx)) {

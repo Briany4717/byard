@@ -333,3 +333,41 @@ View Main() {
     let waits = [300ms, 400ms]
     Text("{300ms / 200ms} {waits.map(w => w / 200ms)[1]}")
 }
+
+//# case: a-duration-scaled-by-a-decimal-is-whole-milliseconds
+//# edition: 2027
+//# text: 450ms 429ms 0ms 150ms 451ms
+let base = 300ms
+View Main() {
+    let odd = 301ms
+    Text("{base * 1.5} {base / 0.7} {base * 0.001} {odd / 2} {[odd].map(d => d * 1.5)[0] - 1ms}")
+}
+
+//# case: a-scaled-duration-is-a-duration-where-one-is-given
+//# edition: 2027
+//# text: 15 0.5
+fn scaled(d: Duration) -> Duration => d * 1.5
+View Main() {
+    var wait = 10ms
+    var turn = 1rad
+    Text("{scaled(wait) / 1ms} {turn * 0.5 / 1rad}")
+}
+
+//# case: an-item-of-a-list-of-units-is-one-in-a-lambda
+//# edition: 2027
+//# text: 90deg 135deg #FF000080 true 300ms 450ms 270deg
+View Main() {
+    let turns = [90deg]
+    let brands: List<Color> = [#FF0000]
+    let waits = [300ms]
+    var turn = 180deg
+    Text("{turns[0]} {turns.map(t => t * 1.5)[0]} {brands.map(c => c.alpha(0.5))[0]} {waits.any(w => w > 200ms)} {waits[0]} {[waits[0] * 1.5][0]} {[turn * 1.5][0]}")
+}
+
+//# case: a-list-of-durations-written-out-does-not-take-a-number
+//# edition: 2027
+//# error: CannotInfer
+View Main() {
+    let waits = [300ms, 1]
+    Text("{waits.len}")
+}

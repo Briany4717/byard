@@ -277,6 +277,23 @@ pub struct Inference {
     /// The arithmetic that is of a `Float` or an `Angle`, by span: it is done
     /// with decimals, whatever its values were written as.
     pub decimal: Vec<Span>,
+    /// The `*` and `/` whose result is a `Duration`, by span: it is a whole
+    /// number of milliseconds, whatever the number it was scaled by.
+    pub whole: Vec<Span>,
+}
+
+/// What a check found that running has to know: [`Inference::map_loops`],
+/// [`Inference::shown`], [`Inference::decimal`] and [`Inference::whole`].
+type Found = (Vec<Span>, Vec<(Span, Shown)>, Vec<Span>, Vec<Span>);
+
+impl Inference {
+    /// Adds what one checker found that running has to know.
+    fn found(&mut self, (map_loops, shown, decimal, whole): Found) {
+        self.map_loops.extend(map_loops);
+        self.shown.extend(shown);
+        self.decimal.extend(decimal);
+        self.whole.extend(whole);
+    }
 }
 
 /// What the value a handler may name is, by event (RFC-0063 §2).
@@ -474,6 +491,7 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             generics: HashMap::new(),
             map_loops: Vec::new(),
             decimal: Vec::new(),
+            whole: Vec::new(),
             shown: Vec::new(),
             stores: HashSet::new(),
         };
@@ -493,8 +511,13 @@ fn check_all(views: &[ViewDecl]) -> Inference {
                 checker.check_context_decl(decl);
             }
         }
-        let decimal = std::mem::take(&mut checker.decimal);
-        out.decimal.extend(decimal);
+        let found = (
+            std::mem::take(&mut checker.map_loops),
+            std::mem::take(&mut checker.shown),
+            std::mem::take(&mut checker.decimal),
+            std::mem::take(&mut checker.whole),
+        );
+        out.found(found);
     }
     let stores: HashSet<Symbol> = record_decls
         .iter()
@@ -532,16 +555,18 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             generics: top_generics.clone(),
             map_loops: Vec::new(),
             decimal: Vec::new(),
+            whole: Vec::new(),
             shown: Vec::new(),
             stores: stores.clone(),
         };
         checker.check_view(view);
-        let loops = std::mem::take(&mut checker.map_loops);
-        let shown = std::mem::take(&mut checker.shown);
-        let decimal = std::mem::take(&mut checker.decimal);
-        out.map_loops.extend(loops);
-        out.shown.extend(shown);
-        out.decimal.extend(decimal);
+        let found = (
+            std::mem::take(&mut checker.map_loops),
+            std::mem::take(&mut checker.shown),
+            std::mem::take(&mut checker.decimal),
+            std::mem::take(&mut checker.whole),
+        );
+        out.found(found);
     }
     out.surfaces = crate::surfaces::check_surfaces(views, &mut out.errors);
     crate::names::check(views, &mut out.errors);
@@ -615,9 +640,7 @@ fn check_shared(
     }
     out.errors.append(&mut full.errors);
     out.bindings.append(&mut full.bindings);
-    out.map_loops.append(&mut full.map_loops);
-    out.shown.append(&mut full.shown);
-    out.decimal.append(&mut full.decimal);
+    out.found((full.map_loops, full.shown, full.decimal, full.whole));
     checked
 }
 
@@ -691,6 +714,7 @@ fn check_top_fns(
         generics: generics_of(helpers),
         map_loops: Vec::new(),
         decimal: Vec::new(),
+        whole: Vec::new(),
         shown: Vec::new(),
         stores: HashSet::new(),
     };
@@ -789,10 +813,13 @@ fn check_top_fns(
         }
         checker.type_vars.clear();
     }
-    let (loops, shown, decimal) = (checker.map_loops, checker.shown, checker.decimal);
-    out.map_loops.extend(loops);
-    out.shown.extend(shown);
-    out.decimal.extend(decimal);
+    let found = (
+        checker.map_loops,
+        checker.shown,
+        checker.decimal,
+        checker.whole,
+    );
+    out.found(found);
     (top, top_sigs)
 }
 
@@ -883,7 +910,7 @@ fn check_consts(
     let no_view_params = HashMap::new();
     for i in sequence {
         let decl = &consts[i];
-        let (ty, impure, loops, shown, decimal) = {
+        let (ty, impure, found) = {
             let mut checker = Checker {
                 errors: &mut out.errors,
                 bindings: &mut out.bindings,
@@ -916,6 +943,7 @@ fn check_consts(
                 generics: generics_of(helpers),
                 map_loops: Vec::new(),
                 decimal: Vec::new(),
+                whole: Vec::new(),
                 shown: Vec::new(),
                 stores: HashSet::new(),
             };
@@ -956,14 +984,15 @@ fn check_consts(
             (
                 written.unwrap_or(found),
                 impure,
-                checker.map_loops,
-                checker.shown,
-                checker.decimal,
+                (
+                    checker.map_loops,
+                    checker.shown,
+                    checker.decimal,
+                    checker.whole,
+                ),
             )
         };
-        out.map_loops.extend(loops);
-        out.shown.extend(shown);
-        out.decimal.extend(decimal);
+        out.found(found);
         if let Some(span) = impure {
             out.errors.push(CompileError::ImpureConstant {
                 span,
@@ -1115,6 +1144,8 @@ struct Checker<'a> {
     /// The `for` loops over a map the checker has met.
     /// [`Inference::decimal`], as found so far.
     decimal: Vec<Span>,
+    /// [`Inference::whole`], as found so far.
+    whole: Vec<Span>,
     map_loops: Vec<Span>,
     /// The `{ }` of a text that hold a `Color`, a `Duration` or an `Angle`.
     shown: Vec<(Span, Shown)>,
@@ -3058,6 +3089,9 @@ impl Checker<'_> {
                 if arithmetic && matches!(result, Ty::Float | Ty::Angle) {
                     self.decimal.push(*span);
                 }
+                if matches!(op, BinOp::Mul | BinOp::Div) && result == Ty::Duration {
+                    self.whole.push(*span);
+                }
                 result
             }
             Expr::Ternary {
@@ -4173,10 +4207,6 @@ impl Checker<'_> {
                     self.errors
                         .push(CompileError::EffectInPureLambda { span: eff });
                 }
-                // The parameter's type is left unknown: element typing would
-                // turn every lambda over a typed list into a checked position,
-                // and the `Ty` of an element is only as good as the literal
-                // it was inferred from.
                 let expected = if name.as_str() == "reduce" { 2 } else { 1 };
                 if params.len() != expected {
                     self.errors.push(CompileError::ArityMismatch {
@@ -4186,13 +4216,20 @@ impl Checker<'_> {
                         found: params.len(),
                     });
                 }
-                // The item of a list of scalars is of that type. A record's is
-                // the next step's.
+                // The item of a list of scalars or records is of that type.
                 let item = match recv {
                     Ty::List(item)
                         if matches!(
                             **item,
-                            Ty::Int | Ty::Float | Ty::Str | Ty::Bool | Ty::Shape(_) | Ty::Named(_)
+                            Ty::Int
+                                | Ty::Float
+                                | Ty::Str
+                                | Ty::Bool
+                                | Ty::Color
+                                | Ty::Duration
+                                | Ty::Angle
+                                | Ty::Shape(_)
+                                | Ty::Named(_)
                         ) =>
                     {
                         (**item).clone()
@@ -4484,7 +4521,9 @@ impl Checker<'_> {
         let mut element_ty: Option<Ty> = None;
         for (e, checked) in elems.iter().zip(checked) {
             let t = match (self.infer_expr(e), checked) {
-                (Ty::Unknown, shape @ Ty::Shape(_)) => shape,
+                (Ty::Unknown, known @ (Ty::Shape(_) | Ty::Color | Ty::Duration | Ty::Angle)) => {
+                    known
+                }
                 (t, _) => t,
             };
             if t == Ty::Unknown {
@@ -4509,6 +4548,8 @@ impl Checker<'_> {
             Expr::IntLit(..) => Ty::Int,
             Expr::FloatLit(..) => Ty::Float,
             Expr::StrLit(..) => Ty::Str,
+            Expr::DurationLit(_, span) if typed_units(*span) => Ty::Duration,
+            Expr::AngleLit(_, span) if typed_units(*span) => Ty::Angle,
             Expr::Ident(sym, _) => {
                 // `true` / `false` are contextual boolean literals (the grammar
                 // has no bool token; they lex as identifiers).

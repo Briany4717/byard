@@ -51,6 +51,14 @@ fn cases_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/conformance")
 }
 
+/// A package a case writes.
+#[derive(Clone, Debug)]
+struct Package {
+    name: String,
+    edition: byard_compiler::edition::Edition,
+    source: String,
+}
+
 /// One program and what it is expected to do.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Case {
@@ -66,10 +74,11 @@ pub(crate) struct Case {
     errors: BTreeSet<String>,
     warnings: BTreeSet<String>,
     gap: Option<String>,
-    /// The packages the program may `use`, each its name and its one file:
-    /// the code after a `//# package: NAME` line, to the next one or the
-    /// case's end. A case with none has no `[dependencies]`.
-    packages: Vec<(String, String)>,
+    /// The packages the program may `use`: the code after a `//# package:
+    /// NAME` line, to the next one or the case's end, is its one file. A year
+    /// after the name is the package's edition; without one it is the
+    /// baseline. A case with no package has no `[dependencies]`.
+    packages: Vec<Package>,
 }
 
 impl Case {
@@ -95,7 +104,7 @@ fn cases_of(file: &str, text: &str) -> Result<Vec<Case>, String> {
         let Some(directive) = line.strip_prefix("//#") else {
             if let Some(case) = cases.last_mut() {
                 let into = match case.packages.last_mut() {
-                    Some((_, package)) => package,
+                    Some(package) => &mut package.source,
                     None => &mut case.source,
                 };
                 into.push_str(line);
@@ -136,10 +145,20 @@ fn cases_of(file: &str, text: &str) -> Result<Vec<Case>, String> {
         };
         // A package's file starts after the program's code.
         if key == "package" {
-            if value.is_empty() {
+            let mut words = value.split_whitespace();
+            let Some(name) = words.next() else {
                 return Err(format!("{file}:{number}: a package needs a name"));
-            }
-            case.packages.push((value.to_string(), String::new()));
+            };
+            let edition = match words.next() {
+                Some(year) => byard_compiler::edition::Edition::parse(year)
+                    .map_err(|e| format!("{file}:{number}: {e}"))?,
+                None => byard_compiler::edition::Edition::BASELINE,
+            };
+            case.packages.push(Package {
+                name: name.to_string(),
+                edition,
+                source: String::new(),
+            });
             continue;
         }
         if !case.source.trim().is_empty() || !case.packages.is_empty() {
@@ -207,20 +226,31 @@ fn file_name(path: &Path) -> String {
 
 /// The packages a case declares, by name; any other is not in its
 /// `[dependencies]`.
-struct CasePackages<'a>(&'a [(String, String)]);
+struct CasePackages<'a>(&'a [Package]);
 
 impl PackageProvider for CasePackages<'_> {
     fn package_files(&mut self, _: &str, package: &str) -> Result<Vec<SourceFile>, String> {
         self.0
             .iter()
-            .find(|(name, _)| name == package)
-            .map(|(name, source)| {
+            .find(|p| p.name == package)
+            .map(|p| {
                 vec![SourceFile {
-                    name: format!("{name}/main.byd"),
-                    source: source.clone(),
+                    name: format!("{}/main.byd", p.name),
+                    source: p.source.clone(),
                 }]
             })
             .ok_or_else(|| "not in this case's `[dependencies]`".to_string())
+    }
+
+    fn package_edition(
+        &mut self,
+        package: &str,
+    ) -> Result<byard_compiler::edition::Edition, String> {
+        Ok(self
+            .0
+            .iter()
+            .find(|p| p.name == package)
+            .map_or_else(Default::default, |p| p.edition))
     }
 }
 
@@ -237,7 +267,7 @@ struct Outcome {
 
 fn resolve(
     source: &str,
-    packages: &[(String, String)],
+    packages: &[Package],
     edition: byard_compiler::edition::Edition,
 ) -> ResolvedProgram {
     resolve_program_in(
@@ -283,7 +313,7 @@ fn drawn(program: &ResolvedProgram, wait: u32) -> Option<String> {
 
 fn run(
     source: &str,
-    packages: &[(String, String)],
+    packages: &[Package],
     wait: u32,
     edition: byard_compiler::edition::Edition,
 ) -> Outcome {
@@ -976,8 +1006,13 @@ fn fingerprint(case: &Case) -> String {
     // A case's packages are part of what it means; a case with none keeps the
     // fingerprint it had before packages could be written.
     let mut source = case.source.clone();
-    for (name, package) in &case.packages {
-        let _ = write!(source, "\n//# package: {name}\n{package}");
+    for package in &case.packages {
+        let name = &package.name;
+        let edition = match package.edition {
+            byard_compiler::edition::Edition::BASELINE => String::new(),
+            other => format!(" {other}"),
+        };
+        let _ = write!(source, "\n//# package: {name}{edition}\n{}", package.source);
     }
     format!(
         "{:016x}",

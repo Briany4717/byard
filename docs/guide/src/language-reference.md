@@ -1341,6 +1341,16 @@ checked and drew `3` yesterday draws `3` tomorrow. An edition the compiler does 
 error that lists the ones it does. A library package names its edition under `[package]`.
 [`byard new`](cli-reference.md#byard-new) writes the newest edition into the manifest it makes.
 
+An edition belongs to a package. The app and every package it uses are each read, checked and run
+in the edition their own `byard.toml` names, and one that names none is `2026` however new the app
+is, so using a package never changes what it means. What a construct means is settled by the file
+it is written in: a sum in a package of `2026` wraps when an app of `2027` calls it.
+
+Where the two meet, a file of `2026` has no `Color`, `Duration` or `Angle`: what a newer package
+declares as one it reads, and gives, as the `Int` it was before, an `Angle` as a `Float`
+(`kit.Fade(wait: 300)`). A file of `2027` gives a declaration of `2026` what it asks for, and an
+`Int` there is not a `Duration` (`ArgumentTypeMismatch`): write the number.
+
 [`byard fix`](cli-reference.md#byard-fix) moves a project to the next edition. It rewrites the
 sources so they mean what they meant, through the formatter, and then writes the new edition
 into the manifest.

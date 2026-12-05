@@ -17,6 +17,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::{BindTarget, BindingProblem, CompileError, Span};
+use crate::edition::{Edition, EditionMap};
 use crate::interp::style::check_static;
 use crate::parser::ast::{
     AssignOp, AttrKind, BinOp, ConstDecl, EnumDecl, Expr, FnDecl, Member, Param, Pattern,
@@ -25,14 +26,50 @@ use crate::parser::ast::{
 use crate::symbol::Symbol;
 
 thread_local! {
-    /// Whether the program being checked is of an edition that has `Color`,
-    /// `Duration` and `Angle` as types of their own (from 2027).
-    static TYPED_UNITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The editions of the files of the program being checked.
+    static EDITIONS: std::cell::RefCell<std::sync::Arc<EditionMap>> =
+        std::cell::RefCell::default();
 }
 
-/// Whether `Color`, `Duration` and `Angle` are types of their own here.
-fn typed_units() -> bool {
-    TYPED_UNITS.with(std::cell::Cell::get)
+/// Whether `Color`, `Duration` and `Angle` are types of their own in what is
+/// written at `at`: in a file of edition 2027 or later.
+fn typed_units(at: Span) -> bool {
+    EDITIONS.with(|e| e.borrow().at(at)) >= Edition::E2027
+}
+
+/// `ty` as what is written at `at` sees it. A file from before 2027 has no
+/// `Color`, `Duration` or `Angle`: what another file's declaration calls one is
+/// there the number it was, both read from it and given to it.
+fn seen_at(ty: Ty, at: Span) -> Ty {
+    if typed_units(at) {
+        ty
+    } else {
+        without_units(ty)
+    }
+}
+
+/// `ty` with each unit type in it as its number.
+fn without_units(ty: Ty) -> Ty {
+    let one = |t: Box<Ty>| Box::new(without_units(*t));
+    match ty {
+        Ty::Color | Ty::Duration => Ty::Int,
+        Ty::Angle => Ty::Float,
+        Ty::List(t) => Ty::List(one(t)),
+        Ty::Set(t) => Ty::Set(one(t)),
+        Ty::Optional(t) => Ty::Optional(one(t)),
+        Ty::Map(k, v) => Ty::Map(one(k), one(v)),
+        Ty::Fn(params, ret) => Ty::Fn(
+            params.into_iter().map(without_units).collect(),
+            ret.map(one),
+        ),
+        Ty::Shape(fields) => Ty::Shape(
+            fields
+                .into_iter()
+                .map(|(name, t)| (name, without_units(t)))
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 /// What a text shows a value of one of those types as.
@@ -265,12 +302,13 @@ fn event_record_fields(record: &str) -> Option<&'static [&'static str]> {
 /// Runs the D9 checks and local inference over `views`.
 #[must_use]
 pub fn check_views(views: &[ViewDecl]) -> Inference {
-    let units = views
+    let editions = views
         .first()
-        .is_some_and(|v| v.edition >= crate::edition::Edition::E2027);
-    let was = TYPED_UNITS.with(|u| u.replace(units));
+        .map(|v| std::sync::Arc::clone(&v.editions))
+        .unwrap_or_default();
+    let was = EDITIONS.with(|e| e.replace(editions));
     let out = check_all(views);
-    TYPED_UNITS.with(|u| u.set(was));
+    EDITIONS.with(|e| e.replace(was));
     out
 }
 
@@ -1375,7 +1413,7 @@ impl Checker<'_> {
                 continue;
             };
             let value_ty = self.check_value_for(&arg.value, *nullable);
-            let wanted = plain_ty(field_ty);
+            let wanted = seen_at(plain_ty(field_ty), arg.value.span());
             if !assignable(&wanted, &value_ty) && !is_none(&arg.value) {
                 self.errors.push(CompileError::ArgumentTypeMismatch {
                     span: arg.value.span(),
@@ -2082,7 +2120,11 @@ impl Checker<'_> {
                     }
                 }
             }
-            let Some(declared) = param.ty.as_ref().map(plain_ty) else {
+            let Some(declared) = param
+                .ty
+                .as_ref()
+                .map(|t| seen_at(plain_ty(t), value.span()))
+            else {
                 continue;
             };
             if !assignable(&declared, ty) {
@@ -2120,7 +2162,11 @@ impl Checker<'_> {
             });
             return;
         }
-        let Some(declared) = param.ty.as_ref().map(plain_ty) else {
+        let Some(declared) = param
+            .ty
+            .as_ref()
+            .map(|t| seen_at(plain_ty(t), value.span()))
+        else {
             return;
         };
         if is_concrete(&declared) && is_concrete(ty) && !same_ty(&declared, ty) {
@@ -2547,6 +2593,7 @@ impl Checker<'_> {
     /// Reports a value `found` where the type `expected` was written for it:
     /// the first value of a `var` or `let`, one assigned to a `var`.
     fn must_fit(&mut self, expected: &Ty, found: &Ty, span: Span) {
+        let expected = &seen_at(expected.clone(), span);
         if !fits(expected, found) {
             self.errors.push(CompileError::TypeMismatch {
                 span,
@@ -2680,6 +2727,13 @@ impl Checker<'_> {
     /// Operands of type [`Ty::Unknown`] never trigger a diagnostic (the Dev
     /// interpreter is dynamically evaluated, and user data never panics at runtime).
     fn check_expr(&mut self, expr: &Expr) -> Ty {
+        let ty = self.check_expr_here(expr);
+        seen_at(ty, expr.span())
+    }
+
+    /// [`check_expr`](Self::check_expr), the type as whatever declares it
+    /// calls it.
+    fn check_expr_here(&mut self, expr: &Expr) -> Ty {
         match expr {
             Expr::IntLit(..) => Ty::Int,
             Expr::FloatLit(..) => Ty::Float,
@@ -3269,7 +3323,7 @@ impl Checker<'_> {
                 self.resolve_written(ty)
             }
             Expr::DurationLit(..) => Ty::Duration,
-            Expr::AngleLit(..) if typed_units() => Ty::Angle,
+            Expr::AngleLit(_, span) if typed_units(*span) => Ty::Angle,
             Expr::AngleLit(..) | Expr::ClassRef(..) | Expr::Return(_) | Expr::Error(_) => {
                 Ty::Unknown
             }
@@ -3736,6 +3790,7 @@ impl Checker<'_> {
             let mut subst: HashMap<Symbol, Ty> = HashMap::new();
             for ((param, expected, _), at) in sig.iter().zip(&given) {
                 let Some(i) = at else { continue };
+                let expected = &seen_at(expected.clone(), args[*i].value.span());
                 if !unify(expected, &found[*i], &vars, &mut subst) {
                     self.errors.push(CompileError::ArgumentTypeMismatch {
                         span: args[*i].value.span(),
@@ -3750,7 +3805,7 @@ impl Checker<'_> {
                 return None;
             }
             let ret = self.fns.get(name).cloned().flatten().unwrap_or(Ty::Unknown);
-            let ret = substitute(&ret, &subst);
+            let ret = seen_at(substitute(&ret, &subst), span);
             // A parameter nothing passed a known type for (an argument whose
             // type is not known) leaves the result as unknown as it was.
             return Some(if mentions(&ret, &vars) {
@@ -3765,7 +3820,7 @@ impl Checker<'_> {
         match self.env.get(name).cloned() {
             Some(Ty::Fn(params, _)) if self.origins.get(name) == Some(&Origin::Param) => {
                 for ((arg, ty), expected) in args.iter().zip(found).zip(&params) {
-                    if !fits(expected, ty) {
+                    if !fits(&seen_at(expected.clone(), arg.value.span()), ty) {
                         self.errors.push(CompileError::CallbackTypeMismatch {
                             span: arg.value.span(),
                             callee: self.view.as_str().to_string(),
@@ -4336,7 +4391,7 @@ impl Checker<'_> {
                         | "Text"
                         | "Screen"
                         | "Window"
-                ) || (typed_units() && matches!(text, "Duration" | "Angle"))
+                ) || (typed_units(*span) && matches!(text, "Duration" | "Angle"))
                     || text.contains('.')
                     || self.type_names.contains(name)
                     || self.type_vars.contains(name);
@@ -4379,9 +4434,9 @@ impl Checker<'_> {
                     return Ty::Unknown;
                 }
                 match name.as_str() {
-                    "Color" if typed_units() => Ty::Color,
-                    "Duration" if typed_units() => Ty::Duration,
-                    "Angle" if typed_units() => Ty::Angle,
+                    "Color" if typed_units(*span) => Ty::Color,
+                    "Duration" if typed_units(*span) => Ty::Duration,
+                    "Angle" if typed_units(*span) => Ty::Angle,
                     // A colour is an integer (RFC-0065 writes `Color?`).
                     "Int" | "Color" => Ty::Int,
                     "Float" => Ty::Float,
@@ -4433,10 +4488,10 @@ fn is_slot_param(p: &Param) -> bool {
 /// (the declaration was checked where it was written).
 fn plain_ty(ty: &Type) -> Ty {
     match ty {
-        Type::Named { name, args, .. } => match name.as_str() {
-            "Color" if typed_units() => Ty::Color,
-            "Duration" if typed_units() => Ty::Duration,
-            "Angle" if typed_units() => Ty::Angle,
+        Type::Named { name, args, span } => match name.as_str() {
+            "Color" if typed_units(*span) => Ty::Color,
+            "Duration" if typed_units(*span) => Ty::Duration,
+            "Angle" if typed_units(*span) => Ty::Angle,
             "Int" | "Color" => Ty::Int,
             "Float" => Ty::Float,
             "Str" => Ty::Str,

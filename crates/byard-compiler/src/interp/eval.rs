@@ -905,8 +905,8 @@ pub struct Interpreter {
     /// The program's top-level functions (RFC-0002), by canonical name, as
     /// entries of `fn_table`. Rebuilt by [`Self::load_views`].
     top_fns: std::collections::HashMap<Symbol, super::env::AstId>,
-    /// The edition the loaded program is written in (from its first view).
-    edition: crate::edition::Edition,
+    /// The edition of each file of the loaded program (from its first view).
+    editions: std::sync::Arc<crate::edition::EditionMap>,
     /// The program's top-level constants (RFC-0055), by canonical name, each
     /// evaluated once by [`Self::load_views`]. A read is a clone of the value.
     consts: std::collections::HashMap<Symbol, Value>,
@@ -1369,16 +1369,17 @@ impl Interpreter {
         self.expanded_calls = on.then(Default::default);
     }
 
-    /// Whether `len`, `slice`, `indexOf` and `s[i]` count what a reader sees as
-    /// a character (a grapheme cluster, from edition 2027) and not a code point.
-    pub(super) fn counts_graphemes(&self) -> bool {
-        self.edition >= crate::edition::Edition::E2027
+    /// Whether a `len`, `slice`, `indexOf` or `s[i]` written at `at` counts
+    /// what a reader sees as a character (a grapheme cluster, from edition
+    /// 2027) and not a code point.
+    pub(super) fn counts_graphemes(&self, at: Span) -> bool {
+        self.editions.at(at) >= crate::edition::Edition::E2027
     }
 
-    /// Whether an `Int` that overflows stops at the end of its range, as the
-    /// edition the program is written in says (2027), and not wraps.
-    pub(super) fn saturates(&self) -> bool {
-        self.edition >= crate::edition::Edition::E2027
+    /// Whether an `Int` that overflows in what is written at `at` stops at the
+    /// end of its range, as the edition of that file says (2027), and not wraps.
+    pub(super) fn saturates(&self, at: Span) -> bool {
+        self.editions.at(at) >= crate::edition::Edition::E2027
     }
 
     /// Builds the user-`View` registry (RFC-0007 §1) from a whole file's
@@ -1391,9 +1392,10 @@ impl Interpreter {
         // Every view carries the same program-wide function table; register
         // it once, fresh, so a reload replaces rather than accumulates names.
         self.top_fns.clear();
-        self.edition = views
+        self.editions = views
             .first()
-            .map_or(crate::edition::Edition::BASELINE, |v| v.edition);
+            .map(|v| std::sync::Arc::clone(&v.editions))
+            .unwrap_or_default();
         self.window_sites = surfaces::index_windows(views);
         if let Some(first) = views.first() {
             self.records = std::rc::Rc::new(

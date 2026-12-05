@@ -14,6 +14,7 @@
 
 use std::fmt;
 
+use crate::diagnostics::Span;
 use crate::fmt::{FmtError, format};
 
 /// A byld edition.
@@ -25,6 +26,34 @@ pub enum Edition {
     E2026,
     /// The edition the changes marked **(edition)** in the roadmap are in.
     E2027,
+}
+
+/// The edition each file of a program is written in. A package names its own,
+/// so one program may hold several, and what a construct means is settled by
+/// the file it is written in: by where its span falls among the program's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditionMap {
+    /// Where each file starts among the program's spans, and its edition, in
+    /// the order the files start.
+    files: Vec<(u32, Edition)>,
+}
+
+impl EditionMap {
+    /// Records that the file starting at `base` is written in `edition`. The
+    /// files are given in the order they start.
+    pub(crate) fn push(&mut self, base: u32, edition: Edition) {
+        self.files.push((base, edition));
+    }
+
+    /// The edition of the file `span` is in: the baseline in a program no file
+    /// was recorded for, one parsed on its own.
+    #[must_use]
+    pub fn at(&self, span: Span) -> Edition {
+        let after = self.files.partition_point(|(base, _)| *base <= span.start);
+        self.files[..after]
+            .last()
+            .map_or(Edition::BASELINE, |(_, edition)| *edition)
+    }
 }
 
 /// A rewrite that keeps a program of one edition meaning what it meant in the
@@ -192,6 +221,25 @@ mod tests {
             err.contains("`2030`") && err.contains("`2026`, `2027`"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_span_has_the_edition_of_the_file_it_is_in() {
+        let mut map = EditionMap::default();
+        assert_eq!(map.at(Span::new(0, 1)), Edition::BASELINE);
+        map.push(0, Edition::E2027);
+        map.push(10, Edition::E2026);
+        map.push(30, Edition::E2027);
+        for (at, edition) in [
+            (0, Edition::E2027),
+            (9, Edition::E2027),
+            (10, Edition::E2026),
+            (29, Edition::E2026),
+            (30, Edition::E2027),
+            (900, Edition::E2027),
+        ] {
+            assert_eq!(map.at(Span::new(at, at + 1)), edition, "at {at}");
+        }
     }
 
     #[test]

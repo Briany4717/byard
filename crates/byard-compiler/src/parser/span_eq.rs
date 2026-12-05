@@ -159,7 +159,7 @@ impl SpanEq for ViewDecl {
             consts: _,
             enums: _,
             private,
-            edition: _,
+            editions: _,
         } = self;
         *name == other.name
             && *private == other.private

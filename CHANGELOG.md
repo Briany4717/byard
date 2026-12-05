@@ -30,6 +30,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Each package has its own edition.** A package was parsed in `2026` whatever its manifest said, and then checked and run in the edition of the app that used it: an app on `2027` changed what a `2026` package meant (its integers stopped wrapping, its `len` counted graphemes), and a package written in `2027` could not be used with its `? :` or its durations read as written. The app and each package are now read, checked and run in the edition their own `byard.toml` names; a file of `2026` sees a newer package's `Color`, `Duration` and `Angle` as the numbers they were. For Rust code that drives `byard-compiler`: `ViewDecl::edition` is now `ViewDecl::editions`, `ResolvedProgram::with_edition` is gone, and `PackageProvider` has `package_edition`.
 - **A `when` with an `on leave` inside a `Window` or a `Panel` is removed once its motion has settled.** A program with several surfaces that went quiet while an element was leaving kept it drawn until something else happened.
 
 ## [0.1.0] - 2026-11-15

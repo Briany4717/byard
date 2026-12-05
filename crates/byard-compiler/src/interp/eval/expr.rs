@@ -706,7 +706,7 @@ impl Interpreter {
                 let rad = *rad;
                 Box::new(move |_| Value::Float(rad))
             }
-            Expr::StrLit(parts, _) => self.lower_strlit(parts, payload_name),
+            Expr::StrLit(parts, span) => self.lower_strlit(parts, *span, payload_name),
             Expr::Ident(name, span) => {
                 // A bare reference to a callback prop (RFC-0019 §4), reached only
                 // when it is *not* the callee of a call (`on_tap()` is handled in
@@ -848,7 +848,7 @@ impl Interpreter {
                         value => value,
                     }),
                     _ => {
-                        let saturate = self.saturates();
+                        let saturate = self.saturates(expr.span());
                         Box::new(move |ctx| eval_binary_in(op, lc(ctx), rc(ctx), saturate))
                     }
                 }
@@ -859,7 +859,7 @@ impl Interpreter {
             Expr::Unary { op, rhs, .. } => {
                 let op = *op;
                 let mut rc = self.lower_expr(rhs, payload_name);
-                let saturate = self.saturates();
+                let saturate = self.saturates(expr.span());
                 Box::new(move |ctx| match (op, rc(ctx)) {
                     (UnOp::Not, Value::Bool(b)) => Value::Bool(!b),
                     (UnOp::Neg, Value::Int(n)) if saturate => Value::Int(n.saturating_neg()),
@@ -873,7 +873,7 @@ impl Interpreter {
             Expr::Index { base, index, .. } => {
                 let mut bc = self.lower_expr(base, payload_name);
                 let mut ic = self.lower_expr(index, payload_name);
-                let graphemes = self.counts_graphemes();
+                let graphemes = self.counts_graphemes(expr.span());
                 Box::new(move |ctx| index_value(&bc(ctx), &ic(ctx), graphemes))
             }
             // A record literal `{ ..spread, k: v }` (RFC-0027 §6): the spread's
@@ -908,7 +908,7 @@ impl Interpreter {
             Expr::OptionalMember { base, field, .. } => {
                 let mut base_c = self.lower_expr(base, payload_name);
                 let field = field.clone();
-                let graphemes = self.counts_graphemes();
+                let graphemes = self.counts_graphemes(expr.span());
                 Box::new(move |ctx| match base_c(ctx) {
                     Value::Unit => Value::Unit,
                     value => data_member(&value, &field, graphemes),
@@ -967,7 +967,7 @@ impl Interpreter {
                 let Some(sig) = self.written_store_field(target) else {
                     return Box::new(|_| Value::Unit);
                 };
-                let saturate = self.saturates();
+                let saturate = self.saturates(expr.span());
                 match expr {
                     Expr::Assign {
                         op, value, span, ..
@@ -1018,7 +1018,7 @@ impl Interpreter {
                 }
                 if let Ok(sig) = self.resolve_var(target, *span) {
                     let op = *op;
-                    let saturate = self.saturates();
+                    let saturate = self.saturates(expr.span());
                     Box::new(move |ctx| {
                         let cur = ctx.peek_signal(sig).as_int().unwrap_or(0);
                         let new = stepped(op, cur, saturate);
@@ -1041,7 +1041,7 @@ impl Interpreter {
                 if let Ok(sig) = self.resolve_var(target, *span) {
                     let op = *op;
                     let mut rhs = self.lower_value(value, payload_name);
-                    let saturate = self.saturates();
+                    let saturate = self.saturates(expr.span());
                     // A `var` of a record type: what arrives is compared with
                     // the type, and the first difference is reported, once
                     // for this assignment.
@@ -1303,7 +1303,7 @@ impl Interpreter {
                 // the checker reports genuinely unknown ones.
                 let field = field.clone();
                 let mut base_c = self.lower_expr(base, payload_name);
-                let graphemes = self.counts_graphemes();
+                let graphemes = self.counts_graphemes(expr.span());
                 Box::new(move |ctx| data_member(&base_c(ctx), &field, graphemes))
             }
             Expr::Lambda { .. } | Expr::Error(_) => Box::new(|_| Value::Unit),
@@ -1707,12 +1707,17 @@ impl Interpreter {
         }
     }
 
-    fn lower_strlit(&mut self, parts: &[StrPart], payload_name: Option<&Symbol>) -> Lowered {
+    fn lower_strlit(
+        &mut self,
+        parts: &[StrPart],
+        span: Span,
+        payload_name: Option<&Symbol>,
+    ) -> Lowered {
         enum Part {
             Text(String),
             Interp(Lowered, Option<NumFormat>),
         }
-        let shows_collections = self.counts_graphemes();
+        let shows_collections = self.counts_graphemes(span);
         let mut lowered: Vec<Part> = parts
             .iter()
             .map(|p| match p {
@@ -2268,7 +2273,7 @@ impl Interpreter {
                 // clamp: user data never panics.
                 let mut start = self.lower_expr(&args.first()?.value, payload_name);
                 let mut end = args.get(1).map(|a| self.lower_expr(&a.value, payload_name));
-                let graphemes = self.counts_graphemes();
+                let graphemes = self.counts_graphemes(base.span());
                 Some(Box::new(move |ctx| {
                     let from = start(ctx).as_int();
                     let to = end.as_mut().map(|e| e(ctx).as_int());
@@ -2405,7 +2410,7 @@ impl Interpreter {
                 }))
             }
             "split" => {
-                let graphemes = self.counts_graphemes();
+                let graphemes = self.counts_graphemes(base.span());
                 let mut sep = self.lower_expr(&args.first()?.value, payload_name);
                 Some(Box::new(move |ctx| {
                     let sep = sep(ctx);
@@ -2656,7 +2661,7 @@ impl Interpreter {
                 }))
             }
             "abs" => {
-                let saturate = self.saturates();
+                let saturate = self.saturates(base.span());
                 Some(Box::new(move |ctx| match base_c(ctx) {
                     Value::Int(n) if saturate => Value::Int(n.saturating_abs()),
                     Value::Int(n) => Value::Int(n.wrapping_abs()),
@@ -2735,7 +2740,7 @@ impl Interpreter {
             }
             // `xs.sum()`: the items added up; nothing to add is `0`.
             "sum" if args.is_empty() => {
-                let saturate = self.saturates();
+                let saturate = self.saturates(base.span());
                 Some(Box::new(move |ctx| match base_c(ctx) {
                     Value::List(xs) => xs.into_iter().fold(Value::Int(0), |acc, x| {
                         eval_binary_in(BinOp::Add, acc, x, saturate)
@@ -2786,7 +2791,7 @@ impl Interpreter {
                 }))
             }
             "indexOf" => {
-                let graphemes = self.counts_graphemes();
+                let graphemes = self.counts_graphemes(base.span());
                 let mut arg = self.lower_expr(&args.first()?.value, payload_name);
                 Some(Box::new(move |ctx| {
                     let needle = arg(ctx);
@@ -2945,7 +2950,7 @@ impl Interpreter {
     pub fn eval_action(&mut self, expr: &Expr) -> Result<Value, CompileError> {
         if let Expr::Assign { target, .. } | Expr::Postfix { target, .. } = expr {
             if let Some(sig) = self.written_store_field(target) {
-                let saturate = self.saturates();
+                let saturate = self.saturates(expr.span());
                 match expr {
                     Expr::Assign { op, value, .. } => {
                         let rhs = if self.is_none_word(value) {
@@ -2977,7 +2982,7 @@ impl Interpreter {
             Expr::Postfix { target, op, span } => {
                 let sig = self.resolve_var(target, *span)?;
                 let cur = self.ctx.peek_signal(sig).as_int().unwrap_or(0);
-                let new = stepped(*op, cur, self.saturates());
+                let new = stepped(*op, cur, self.saturates(expr.span()));
                 self.ctx.write_signal(sig, Value::Int(new));
                 Ok(Value::Unit)
             }
@@ -2993,7 +2998,12 @@ impl Interpreter {
                 } else {
                     self.eval_pure(value)
                 };
-                let new = assigned(*op, &self.ctx.peek_signal(sig), rhs, self.saturates());
+                let new = assigned(
+                    *op,
+                    &self.ctx.peek_signal(sig),
+                    rhs,
+                    self.saturates(expr.span()),
+                );
                 self.ctx.write_signal(sig, new);
                 Ok(Value::Unit)
             }

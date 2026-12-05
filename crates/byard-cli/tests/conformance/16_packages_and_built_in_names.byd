@@ -110,3 +110,100 @@ View Main() {
     let screens = 3
     Text("{screens}")
 }
+
+//# case: a-package-keeps-the-edition-it-names-in-a-newer-app
+//# edition: 2027
+//# text: -9223372036854775808 9223372036854775807 5 1
+use kit
+View Main() {
+    let family = "👨‍👩‍👧"
+    Text("{kit.next(9223372036854775807)} {9223372036854775807 + 1} {kit.count(family)} {family.len}")
+}
+//# package: kit
+fn next(n: Int) -> Int => n + 1
+fn count(s: Str) -> Int => s.len
+
+//# case: a-newer-package-keeps-its-edition-in-an-older-app
+//# text: 9223372036854775807 -9223372036854775808 1 5  [1, 2]
+use kit
+View Main() {
+    let family = "👨‍👩‍👧"
+    let items = [1, 2]
+    Text("{kit.next(9223372036854775807)} {9223372036854775807 + 1} {kit.count(family)} {family.len} {items} {kit.shown()}")
+}
+//# package: kit 2027
+fn next(n: Int) -> Int => n + 1
+fn count(s: Str) -> Int => s.len
+fn shown() -> Str => "{[1, 2]}"
+
+//# case: each-package-reads-a-ternary-by-its-own-precedence
+//# text: yes
+use kit
+View Main() { Text(kit.either(true, false)) }
+//# package: kit 2027
+fn either(a: Bool, b: Bool) -> Str => a || b ? "yes" : "no"
+
+//# case: an-older-app-sees-a-newer-packages-units-as-numbers
+//# text: 300ms | 301 600 16711681 | 90deg
+use kit
+View Main() {
+    kit.Wait(delay: 300)
+    Text("{kit.pause() + 1} {kit.gap * 2} {kit.brand() + 1}")
+    kit.Turn(by: 1.5707963267948966)
+}
+//# package: kit 2027
+let gap: Duration = 300ms
+fn pause() -> Duration => 300ms
+fn brand() -> Color => 0xFF0000
+View Wait(delay: Duration) { Text("{delay}") }
+View Turn(by: Angle) { Text("{by}") }
+
+//# case: an-older-app-writes-a-newer-packages-records-and-stores
+//# text: 100ms 7ms | 12
+use kit
+View Main() {
+    let c: kit.Config = { delay: 100 }
+    inject kit.Clock as clock
+    on mount => clock.step = 7
+    Column {
+        kit.Show(config: c, step: clock.step)
+        Text("{kit.add(delay: 5) + clock.step}")
+    }
+}
+//# package: kit 2027
+type Config = { delay: Duration }
+store Clock { step: Duration = 1ms }
+fn add(delay: Duration) -> Duration => delay
+View Show(config: Config, step: Duration) { Text("{config.delay} {step}") }
+
+//# case: a-newer-app-gives-an-older-package-no-duration-for-a-number
+//# edition: 2027
+//# error: ArgumentTypeMismatch
+//# diagnostics: 1
+use kit
+View Main() { kit.Wait(ms: 300ms) }
+//# package: kit
+View Wait(ms: Int) { Text("{ms}") }
+
+//# case: an-older-package-has-no-unit-types-in-a-newer-app
+//# edition: 2027
+//# error: UnknownType
+//# diagnostics: 1
+use kit
+View Main() { kit.Wait() }
+//# package: kit
+View Wait() {
+    let d: Duration = 300
+    Text("{d}")
+}
+
+//# case: a-store-of-a-newer-package-is-kept-in-its-own-edition
+//# text: 5ms
+use kit
+View Main() { kit.Show() }
+//# package: kit 2027
+store Prefs persist "prefs" { wait: Duration = 5ms }
+View Show() {
+    inject Prefs as prefs
+    Text("{prefs.wait}")
+}

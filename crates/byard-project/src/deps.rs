@@ -23,10 +23,11 @@ fn hex_encode(bytes: &[u8]) -> String {
     })
 }
 
+use byard_compiler::edition::Edition;
 use byard_compiler::resolve::{PackageProvider, ROOT_PACKAGE, SourceFile};
 use sha2::{Digest, Sha256};
 
-use crate::manifest::{DepSource, Dependency, GitRef, Manifest, parse_dependencies};
+use crate::manifest::{DepSource, Dependency, GitRef, Manifest, parse_dependencies, parse_edition};
 
 // ── Cache ─────────────────────────────────────────────────────────────────────
 
@@ -1144,29 +1145,45 @@ impl FsProvider {
         &self.roots
     }
 
+    /// The root of `package`, once its files have been read, and the table of
+    /// its `byard.toml`, which a package may not have.
+    fn manifest_of(&self, package: &str) -> Result<(PathBuf, Option<toml::Table>), ProjectError> {
+        let root = self
+            .roots
+            .get(package)
+            .cloned()
+            .ok_or_else(|| ResolveError::Failed {
+                message: format!("internal: package `{package}` not yet resolved"),
+            })?;
+        let path = root.join("byard.toml");
+        if !path.exists() {
+            return Ok((root, None));
+        }
+        let src = std::fs::read_to_string(&path).map_err(|e| ProjectError::io(&path, e))?;
+        let table: toml::Table = src
+            .parse()
+            .map_err(|e: toml::de::Error| ProjectError::toml(&path, &src, &e))?;
+        Ok((root, Some(table)))
+    }
+
+    /// The edition `package`'s manifest names.
+    fn edition_of(&self, package: &str) -> Result<Edition, ProjectError> {
+        let (root, manifest) = self.manifest_of(package)?;
+        let Some(table) = manifest else {
+            return Ok(Edition::BASELINE);
+        };
+        parse_edition(&table)
+            .map_err(|message| ProjectError::manifest(&root.join("byard.toml"), message))
+    }
+
     /// The `[dependencies]` visible to `dependent`.
     fn deps_of(&self, dependent: &str) -> Result<(PathBuf, Vec<Dependency>), ProjectError> {
         if dependent == ROOT_PACKAGE {
             return Ok((self.project_root.clone(), self.project_deps.clone()));
         }
-        let root = self
-            .roots
-            .get(dependent)
-            .cloned()
-            .ok_or_else(|| ResolveError::Failed {
-                message: format!("internal: package `{dependent}` not yet resolved"),
-            })?;
-        let manifest_path = root.join("byard.toml");
-        if !manifest_path.exists() {
-            return Ok((root, Vec::new()));
-        }
-        let src = std::fs::read_to_string(&manifest_path)
-            .map_err(|e| ProjectError::io(&manifest_path, e))?;
-        let table: toml::Table = src
-            .parse()
-            .map_err(|e: toml::de::Error| ProjectError::toml(&manifest_path, &src, &e))?;
-        let deps = match table.get("dependencies") {
-            Some(d) => parse_dependencies(d, &manifest_path)?,
+        let (root, manifest) = self.manifest_of(dependent)?;
+        let deps = match manifest.as_ref().and_then(|t| t.get("dependencies")) {
+            Some(d) => parse_dependencies(d, &root.join("byard.toml"))?,
             None => Vec::new(),
         };
         Ok((root, deps))
@@ -1179,6 +1196,10 @@ impl PackageProvider for FsProvider {
     /// boundary.
     fn package_files(&mut self, dependent: &str, package: &str) -> Result<Vec<SourceFile>, String> {
         self.files_of(dependent, package).map_err(|e| e.to_string())
+    }
+
+    fn package_edition(&mut self, package: &str) -> Result<Edition, String> {
+        self.edition_of(package).map_err(|e| e.to_string())
     }
 }
 
@@ -1449,6 +1470,76 @@ mod tests {
         let names: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
         assert_eq!(names, ["App", "kit.Chip"]);
         assert!(provider.resolved_roots().contains_key("kit"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dependency_is_read_in_the_edition_its_manifest_names() {
+        // The app names none, so it is the baseline; the package is 2027, where
+        // `? :` is looser than `||` and a `Duration` is a type, and the kit it
+        // uses in turn names none and keeps the baseline.
+        let dir = std::env::temp_dir().join(format!("byard-edition-deps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |rel: &str, text: &str| {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "app/byard.toml",
+            "[project]\nname = \"app\"\nentry = \"main.byd\"\n\n\
+             [dependencies]\nkit = { path = \"../kit\" }\n",
+        );
+        write(
+            "app/main.byd",
+            "use kit\nView Main() { kit.Chip(wait: 200) }",
+        );
+        write(
+            "kit/byard.toml",
+            "[package]\nname = \"kit\"\nedition = \"2027\"\n\n\
+             [dependencies]\nbase = { path = \"../base\" }\n",
+        );
+        write(
+            "kit/src/chip.byd",
+            "use base\nView Chip(wait: Duration) { Text(\"{wait}\") base.Dot() }",
+        );
+        write("base/byard.toml", "[package]\nname = \"base\"\n");
+        write("base/src/dot.byd", "View Dot() { Text(\".\") }");
+
+        let manifest = Manifest::discover(Some(&dir.join("app"))).unwrap();
+        let (program, _) = resolve_project(&manifest).unwrap();
+        assert!(program.errors.is_empty(), "{:?}", program.errors);
+        let edition = |name: &str| {
+            let view = program
+                .views
+                .iter()
+                .find(|v| v.name.as_str() == name)
+                .unwrap_or_else(|| panic!("no view {name}"));
+            view.editions.at(view.span)
+        };
+        assert_eq!(edition("Main"), Edition::E2026);
+        assert_eq!(edition("kit.Chip"), Edition::E2027);
+        assert_eq!(edition("base.Dot"), Edition::E2026);
+
+        // An edition nobody knows is told where the package is used, once.
+        write(
+            "base/byard.toml",
+            "[package]\nname = \"base\"\nedition = \"2099\"\n",
+        );
+        let (program, _) = resolve_project(&manifest).unwrap();
+        let told: Vec<String> = program
+            .errors
+            .iter()
+            .map(byard_compiler::CompileError::headline)
+            .collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].contains("`base`")
+                && told[0].contains("[package]")
+                && told[0].contains("`2099`"),
+            "{told:?}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

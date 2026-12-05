@@ -223,6 +223,71 @@ View Main() {
     Item("About")
 }
 
+//# case: a-let-in-a-slot-block
+//# text: x 1
+View Item(leading: Slot) { Row { leading } }
+View Main() {
+    Item(leading: {
+        let first = "x"
+        Text("{first} 1")
+    })
+}
+
+//# case: a-let-in-a-slot-block-reads-the-caller
+//# text: 3 | 4
+View Item(leading: Slot) { Row { leading } }
+View Main() {
+    var n = 3
+    Item(leading: {
+        let next = n + 1
+        Text("{n}")
+        Text("{next}")
+    })
+}
+
+//# case: a-typed-let-in-a-slot-block
+//# text: x 1
+type Pair<A, B> = { first: A, second: B }
+View Item(leading: Slot) { Row { leading } }
+View Main() {
+    Item(leading: {
+        let pair: Pair<Str, Int> = { first: "x", second: 1 }
+        Text("{pair.first} {pair.second}")
+    })
+}
+
+//# case: a-let-in-a-content-block
+//# text: y
+View Card(content) { Column { content } }
+View Main() {
+    Card {
+        let word = "y"
+        Text(word)
+    }
+}
+
+//# case: a-var-in-a-slot-block-is-no-variable
+//# error: LetInElementBody
+//# diagnostics: 1
+View Item(leading: Slot) { Row { leading } }
+View Main() {
+    Item(leading: {
+        var x = 1
+        Text("{x}")
+    })
+}
+
+//# case: a-var-in-a-content-block-is-no-variable
+//# error: LetInElementBody
+//# diagnostics: 1
+View Card(content) { Column { content } }
+View Main() {
+    Card {
+        var x = 1
+        Text("{x}")
+    }
+}
+
 //# case: slot-required-and-missing
 //# error: MissingParam
 View Item(leading: Slot) { Row { leading } }

@@ -226,7 +226,9 @@ impl Interpreter {
             self.slot_stack.push(outer.clone());
         }
         let known: Vec<&str> = source.known_views.iter().map(String::as_str).collect();
-        let nodes = self.lower_scope(&source.members, &known);
+        // The block's `let`s are defined first, as a `when` or `for` body's
+        // are, among the names of the call and gone with them.
+        let nodes = self.lower_body_members(&source.members, &known, false);
         if pushed {
             self.slot_stack.pop();
         }

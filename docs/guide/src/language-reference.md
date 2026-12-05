@@ -924,7 +924,8 @@ trailing `=> action` (`ViewCallAction`).
 
 A parameter named `content`, written with no type, is the block of elements after the call.
 A parameter of type `Slot` is a named one, filled with `name: { … }`. The view places a slot
-by writing its name, any number of times. A slot's elements see the caller's names.
+by writing its name, any number of times. A slot's elements see the caller's names, and the
+block may begin with `let`s, as the body of a `when` may, which its elements read.
 `= none` makes a slot optional, and `name != none` asks whether it was given.
 
 ```byld
@@ -1001,7 +1002,8 @@ another `var`, it does not follow it afterwards. A `var` is written in an
 [action](#actions) and nowhere else. Writing the value it already holds is not a change.
 
 A `var` is declared at the top of a view. One in the body of a `when`, a `for`, a `match` arm
-or a route, or in an element's braces, is `LetInElementBody`: it would be no variable. State
+or a route, in a slot's block, or in an element's braces, is `LetInElementBody`: it would be no
+variable. State
 that each item of a `for`, or each time a `when` comes back, starts again with goes in a view
 of its own, whose instances keep their own `var`s.
 

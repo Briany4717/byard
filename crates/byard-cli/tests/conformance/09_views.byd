@@ -407,3 +407,51 @@ View Main() { Text("x") }
 View Inside() { Box { content } }
 View Around(content) { Box { content } }
 View Main() { Around { Inside() } }
+
+//# case: a-callback-lambda-takes-its-parameter-from-the-fn
+//# edition: 2027
+//# text: 150ms
+View Wait(on_pick: Fn(Duration)) {
+    on mount => on_pick(100ms)
+}
+View Main() {
+    var picked: Duration = 0ms
+    Wait(on_pick: d => picked = d * 1.5)
+    Text("{picked}")
+}
+
+//# case: a-callback-lambda-parameter-is-of-the-declared-type
+//# edition: 2027
+//# error: TypeMismatch
+View Pick(on_pick: Fn(Int)) {
+    on mount => on_pick(1)
+    Text("x")
+}
+View Main() {
+    var label = "none"
+    Pick(on_pick: n => label = n)
+}
+
+//# case: a-field-a-callback-s-record-does-not-have-is-told-in-every-edition
+//# error: UnknownField
+type Item = { name: Str }
+View Pick(on_pick: Fn(Item)) {
+    on mount => on_pick({ name: "a" })
+    Text("x")
+}
+View Main() {
+    var chosen = ""
+    Pick(on_pick: item => chosen = item.nmae)
+    Text(chosen)
+}
+
+//# case: before-2027-a-callback-lambda-is-held-to-nothing-more
+//# text: 1
+View Pick(on_pick: Fn(Int)) {
+    on mount => on_pick(1)
+}
+View Main() {
+    var label = "none"
+    Pick(on_pick: n => label = n)
+    Text("{label}")
+}

@@ -1114,10 +1114,12 @@ second would hide the first. A body inside a `when`, a `for` or a `route` is a s
 own, and may reuse a name of the view's. `let`s of a view that read each other in a circle are
 `ConstantCycle`, once one of them is read. A `var` or `let` that nothing in its view reads is
 the warning `UnusedVariable`, as are a `let` of a function's or an action's block that
-nothing after it reads and a name a pattern binds that its arm never reads, a `var` that is only ever written (`n++` and nothing else)
-included, a parameter its view never mentions `UnusedParam`, and a
-`private View` no view draws `UnusedView`, and a field read of what a controller replied, with
-nothing saying its shape, is `UntypedReply` (see [a reply with a type](data-and-io.md#a-reply-with-a-type)). A name that starts with `_` says it is meant to be
+nothing after it reads and a name a pattern or `when let` binds that its body never reads, a
+`var` that is only ever written or read to compute its own next value (`n++`, `n = n + 1`,
+`u.x = u.x + 1`, `xs[0] = 1` and nothing else) included, a parameter its view never mentions
+`UnusedParam`, and a `private View` no view draws `UnusedView`, and a field read of what a
+controller replied, with nothing saying its shape, is `UntypedReply` (see [a reply with a
+type](data-and-io.md#a-reply-with-a-type)). A name that starts with `_` says it is meant to be
 unused, and `[lints]` in `byard.toml` switches a lint off, by its name:
 
 ```text
@@ -1128,8 +1130,7 @@ unused-view      = "allow"
 untyped-reply    = "allow"
 ```
 
-> **Not yet.** A name another view of a package never reads counts as used, and so does a
-> `var` read only to work out its own next value (`n = n + 1`). (`12_state.byd`)
+> **Not yet.** A name another view of a package never reads counts as used. (`12_state.byd`)
 
 ### Functions in a view
 

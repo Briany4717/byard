@@ -80,10 +80,10 @@ Text("a") #[submit => {}]
 //# case: event-forms
 //# fragment
 //# text: ok
-var n = 0
-Button("ok") => n++
-Box #[tap => n++, pointer_down(e) => n = n + 1] {}
-Box #[tap => { n++ n++ }] {}
+var _n = 0
+Button("ok") => _n++
+Box #[tap => _n++, pointer_down(e) => _n = _n + 1] {}
+Box #[tap => { _n++ _n++ }] {}
 
 //# case: event-value-fields
 //# fragment

@@ -59,8 +59,11 @@ search_keystroke_ms = 400
 # the whole process: milliseconds for 1000 calls, and what they cost as a
 # percentage of 10 calls. A body is checked once for each shape of call, so a
 # thousand calls cost about the same as ten; before that they cost nine times
-# as much. The ceilings are about three times what a CI runner measures.
+# as much. The time ceiling is far above what a CI runner measures. The ratio
+# depends on how much of a check of 10 calls is the process starting: on a CI
+# runner that check takes about a dozen milliseconds and the ratio is near 280,
+# so its ceiling leaves room for that to move and is still far below nine times.
 # Read by crates/byard-cli/tests/it/check_scales.rs (ignored there, run by the
 # `budgets` step in ci.yml).
 calls_1000_ms = 500
-calls_1000_over_10_percent = 300
+calls_1000_over_10_percent = 500

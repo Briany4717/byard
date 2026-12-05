@@ -18,7 +18,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// How many measurements are made; the ceiling is on the best.
-const RUNS: usize = 3;
+const RUNS: usize = 7;
 
 /// A button's worth of body: state, a style, a `when`, a nested view, an
 /// animated attribute, so that a call that expands it costs what a real one does.
@@ -92,12 +92,12 @@ fn check(dir: &Path) -> (bool, String, Duration) {
     (out.status.success(), said, took)
 }
 
-fn best_ms(dir: &Path) -> u64 {
+fn best(dir: &Path) -> Duration {
     (0..RUNS)
         .map(|_| {
             let (ok, said, took) = check(dir);
             assert!(ok, "{said}");
-            u64::try_from(took.as_millis()).unwrap_or(u64::MAX)
+            took
         })
         .min()
         .unwrap()
@@ -143,24 +143,27 @@ fn every_call_is_checked_however_many_there_are() {
 #[ignore = "a time: run alone, as CI's budgets step does"]
 fn a_thousand_calls_cost_little_more_than_ten() {
     let (few, many) = (dir("time", 10), dir("time", 1000));
-    let (t10, t1000) = (best_ms(&few), best_ms(&many));
+    let (t10, t1000) = (best(&few), best(&many));
     let (limit, ratio_limit) = (
         ceiling("calls_1000_ms"),
         ceiling("calls_1000_over_10_percent"),
     );
-    let ratio = t1000 * 100 / t10.max(1);
+    // The ratio is of the times as measured: whole milliseconds of a check
+    // that takes about a dozen would move it by a tenth either way.
+    let ratio = t1000.as_micros() * 100 / t10.as_micros().max(1);
+    let (t10, t1000) = (t10.as_secs_f64() * 1e3, t1000.as_secs_f64() * 1e3);
     println!(
-        "check: 10 calls {t10} ms, 1000 calls {t1000} ms best of {RUNS} ({ratio}% of the 10), \
+        "check: 10 calls {t10:.1} ms, 1000 calls {t1000:.1} ms best of {RUNS} ({ratio}% of the 10), \
          ceilings {limit} ms and {ratio_limit}%"
     );
     let _ = std::fs::remove_dir_all(&few);
     let _ = std::fs::remove_dir_all(&many);
     assert!(
-        t1000 <= limit,
-        "1000 calls took {t1000} ms; the ceiling is {limit} ms (ci/budgets.toml, [check] calls_1000_ms)"
+        t1000 <= f64::from(u32::try_from(limit).unwrap_or(u32::MAX)),
+        "1000 calls took {t1000:.1} ms; the ceiling is {limit} ms (ci/budgets.toml, [check] calls_1000_ms)"
     );
     assert!(
-        ratio <= ratio_limit,
+        ratio <= u128::from(ratio_limit),
         "1000 calls cost {ratio}% of 10; the ceiling is {ratio_limit}% (ci/budgets.toml, [check])"
     );
 }

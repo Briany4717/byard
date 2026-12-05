@@ -334,3 +334,80 @@ var picked: Int? = 1
 var out = 0
 on mount => { if let v = picked { out = v } out = v }
 Text("{out}")
+
+//# case: optional-var-takes-only-its-type
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 1
+var picked: Int? = "x"
+Text("{picked ?? 0}")
+
+//# case: optional-let-takes-only-its-type
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 1
+let name: Str? = 4
+Text("{name ?? ""}")
+
+//# case: a-write-to-an-optional-var-takes-only-its-type
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 1
+var picked: Int? = none
+Button("a") #[tap => picked = "y"]
+Text("{picked ?? 0}")
+
+//# case: an-item-of-an-optional-list-takes-only-its-type
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 1
+var scores: List<Int>? = ["a"]
+Text("{scores ?? []}")
+
+//# case: optional-var-of-another-type-was-let-through-before-2027
+//# fragment
+//# text: x
+var picked: Int? = "x"
+Text("{picked ?? 0}")
+
+//# case: an-optional-record-has-no-field-its-type-lacks
+//# error: UnknownField
+//# diagnostics: 1
+type User = { name: Str, age: Int? }
+View Main() {
+    var user: User? = { name: "a", nmae: "b" }
+    Text("{user?.name ?? ""}")
+}
+
+//# case: an-optional-is-passed-on-to-a-written-optional
+//# edition: 2027
+//# fragment
+//# text: 3 3
+var first: Int? = 3
+var second: Int? = first
+var third: Int? = none
+on mount => { third = second }
+Text("{second ?? 0} {third ?? 0}")
+
+//# case: an-optional-is-passed-into-a-field-a-record-may-lack
+//# edition: 2027
+//# text: 3
+type User = { name: Str, age: Int? }
+View Main() {
+    var age: Int? = 3
+    var user: User = { name: "a", age: age }
+    Text("{user.age ?? 0}")
+}
+
+//# case: adding-to-an-optional-var-where-it-is-known
+//# edition: 2027
+//# fragment
+//# text: 4
+var picked: Int? = 3
+on mount => { if picked != none { picked += 1 } }
+Text("{picked ?? 0}")
+

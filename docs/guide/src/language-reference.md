@@ -569,6 +569,11 @@ Before edition 2027, `Color` is another name for `Int`, whose methods these are 
 `a ?? b` is `a`, or `b` when `a` is nothing. `b` is evaluated only then. Zero, an empty text
 and `false` are values, not nothing: `0 ?? 9` is `0`.
 
+With a default, an optional is read as what it holds: `rates["eur"] ?? 1.0` of a
+`Map<Str, Float>` is a `Float`, to be divided, compared or passed where one is wanted. It is
+still optional when `b` is too. From edition 2027 a default of another type than what the
+optional holds, `rates["eur"] ?? "none"`, is `TypeMismatch`.
+
 ### Functions as values
 
 A lambda is written three ways, which mean the same:

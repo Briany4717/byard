@@ -16,7 +16,8 @@
 //   1. "Save" is a Button named by its own text, and the text is not listed a
 //      second time as a node of its own.
 //   2. The first icon button is named "Close" by `a11y_label:`. Its icon is
-//      `a11y_hidden: true`, decoration taken out of the tree.
+//      `a11y_hidden: true`, decoration taken out of the tree. It is a `Box`,
+//      so `a11y_role: button` is what puts it in the Tab order.
 //   3. The second icon button is the one deliberately left without a name, and
 //      the dump says so: `Button (unnamed)`. That is where an `a11y_label:` is
 //      missing, and a reader would say only "button".
@@ -51,6 +52,7 @@ View Main() {
             ] => saved = saved + 1
             // Icon only: the label is what a screen reader says.
             Box #[
+                a11y_role: button,
                 a11y_label: "Close",
                 width: 36,
                 height: 36,
@@ -64,6 +66,7 @@ View Main() {
             }
             // The same button with nothing to say what it does.
             Box #[
+                a11y_role: button,
                 width: 36,
                 height: 36,
                 bg: 0x2A2A36,

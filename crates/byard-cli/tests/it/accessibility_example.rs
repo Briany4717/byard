@@ -99,3 +99,18 @@ fn asking_only_for_the_tree_writes_no_picture() {
     assert!(!dir.join("shot.png").exists(), "no picture was asked for");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Whatever the example offers to press, the keyboard reaches: a `Box` that
+/// taps and says no role is read as a button that Tab never stops on.
+#[test]
+fn every_button_of_the_example_is_in_the_tab_order() {
+    let tree = dump();
+    let buttons: Vec<&str> = tree
+        .lines()
+        .filter(|l| l.trim_start().starts_with("Button "))
+        .collect();
+    assert_eq!(buttons.len(), 3, "{tree}");
+    for button in buttons {
+        assert!(button.contains("[focusable]"), "{button}");
+    }
+}

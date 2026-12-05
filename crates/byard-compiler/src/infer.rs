@@ -747,6 +747,7 @@ fn check_top_fns(
         };
         if let Some(Some(ret)) = top.get(&decl.name) {
             checker.must_fit(ret, &found, decl.body.span());
+            checker.check_returned(ret, &decl.body, true);
         }
         checker.leave(mark);
 
@@ -1271,6 +1272,53 @@ impl Checker<'_> {
         self.strict = was;
         self.leave(mark);
         Some(ty)
+    }
+
+    /// Judges the records written as the result of a `fn` that returns
+    /// `expected`, field by field, as one given to a `var` of that type is.
+    /// `in_scope` is whether the names the result reads are still bound: past
+    /// a block's `let`s or a `match` arm's pattern only which fields are
+    /// written is told.
+    fn check_returned(&mut self, expected: &Ty, result: &Expr, in_scope: bool) {
+        let expected = match expected {
+            Ty::Optional(inner) => inner,
+            other => other,
+        };
+        match result {
+            Expr::Block(stmts, _) => {
+                if let Some(last) = stmts.last() {
+                    self.check_returned(expected, last, in_scope && stmts.len() == 1);
+                }
+            }
+            Expr::Ternary { then, els, .. } => {
+                self.check_returned(expected, then, in_scope);
+                self.check_returned(expected, els, in_scope);
+            }
+            Expr::Match { arms, .. } => {
+                for arm in arms {
+                    self.check_returned(expected, &arm.body, false);
+                }
+            }
+            literal if self.writes_records(expected, literal) => {
+                let before = self.errors.len();
+                self.fit_quietly(expected, literal);
+                let judged = fields_judged(literal.span());
+                for error in self.errors.split_off(before.min(self.errors.len())) {
+                    let of_fields = matches!(
+                        error,
+                        CompileError::UnknownField { .. } | CompileError::MissingRecordField { .. }
+                    );
+                    // Before 2027 a result with a field left out was accepted.
+                    // A field its type does not have never had a value.
+                    let told = (in_scope || of_fields)
+                        && (judged || matches!(error, CompileError::UnknownField { .. }));
+                    if told && !self.errors.contains(&error) {
+                        self.errors.push(error);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Binds `name` in the current scope, logging what it replaces.
@@ -2534,6 +2582,7 @@ impl Checker<'_> {
                 };
                 if let Some(Some(ret)) = self.fns.get(name).cloned() {
                     self.must_fit(&ret, &found, body.span());
+                    self.check_returned(&ret, body, true);
                 }
                 self.type_vars = outer;
                 self.leave(mark);
@@ -3664,7 +3713,7 @@ impl Checker<'_> {
     /// A record literal where a declared record is wanted: each field it
     /// writes is one the record has, of the type it has, and each field the
     /// record needs is written, or comes from what the literal spreads.
-    fn check_record_literal(&mut self, record: &Symbol, literal: &Expr, found: &Ty) {
+    fn check_record_literal(&mut self, record: &Symbol, literal: &Expr) {
         let Expr::Record { fields, spread, .. } = literal else {
             return;
         };
@@ -3703,19 +3752,10 @@ impl Checker<'_> {
             .map(|(field, _)| field.as_str())
             .collect();
         if !missing.is_empty() {
-            self.errors.push(CompileError::TypeMismatch {
+            self.errors.push(CompileError::MissingRecordField {
                 span: literal.span(),
-                op: "=".to_string(),
-                lhs_ty: record.as_str().to_string(),
-                rhs_ty: format!(
-                    "{} without {}",
-                    ty_name(found),
-                    missing
-                        .iter()
-                        .map(|m| format!("`{m}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
+                record: record.as_str().to_string(),
+                fields: missing.iter().map(|m| (*m).to_string()).collect(),
             });
         }
     }
@@ -3747,8 +3787,7 @@ impl Checker<'_> {
                 }
             }
             (Expr::Record { .. }, Ty::Named(record)) if self.records.contains_key(record) => {
-                let found = self.infer_expr(value);
-                self.check_record_literal(record, value, &found);
+                self.check_record_literal(record, value);
             }
             _ => {
                 let found = self.infer_expr(value);
@@ -3777,7 +3816,7 @@ impl Checker<'_> {
     fn must_fit_expr(&mut self, expected: &Ty, init: &Expr, found: &Ty, span: Span) {
         match (init, expected) {
             (Expr::Record { .. }, Ty::Named(record)) if self.records.contains_key(record) => {
-                self.check_record_literal(record, init, found);
+                self.check_record_literal(record, init);
             }
             _ => self.must_fit(expected, found, span),
         }
@@ -3893,8 +3932,7 @@ impl Checker<'_> {
         };
         // Written by name, like a record's: one that is not is not a field,
         // and its field is then the one left out.
-        let found = Ty::Named(record.clone());
-        self.check_record_literal(&record, &literal, &found);
+        self.check_record_literal(&record, &literal);
         Some(Ty::Named(name.clone()))
     }
 

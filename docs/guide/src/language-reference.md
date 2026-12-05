@@ -246,8 +246,10 @@ another, and the only thing that changes is which value a `var` holds.
   (`PredicateNotBool`). The parameter of such a lambda is of the item's type when the list is
   of numbers, text, truth, records or, from edition 2027, colours, durations or angles;
 - a record literal given where a declared record is wanted (a `var`'s first value or a later
-  one, an item of a list) writes only fields the record has (`UnknownField`), of the types it
-  has (`TypeMismatch`), and all the fields it needs, the ones not marked `?`;
+  one, an item of a list, the result of a `fn`) writes only fields the record has
+  (`UnknownField`), of the types it has (`TypeMismatch`), and all the fields it needs, the ones
+  not marked `?` (`MissingRecordField`). Before edition 2027 a `fn`'s result is held only to
+  writing no field its record does not have;
 - `for` goes over a list, a set or a map;
 - every type written is one: built in (`Int`, `Float`, `Str`, `Bool`, `Color`, `List<T>`,
   `Map<K, V>`, `Set<T>`, `Fn(…)`, `Slot`, and the `Screen` and `Window` the language provides)

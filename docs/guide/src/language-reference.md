@@ -674,8 +674,8 @@ body     := expr | "{" ("let" NAME "=" expr)* expr "}"
 
 The body is one expression, or a block: some `let`s and then the expression that is the
 result. A `let` is the name of what the lines after it read. A shared function is pure: it
-reads its parameters, its own `let`s and constants and calls other shared functions
-(`ImpureFunction`). A function is written into each place that calls it, so it cannot call
+reads its parameters, its own `let`s, what its `match`es bind, and constants, and calls other shared functions
+(`ImpureFunction`; a misspelling of something in reach is `UnknownName`, with what was meant). A function is written into each place that calls it, so it cannot call
 itself, directly or through another (`RecursiveFunction`).
 
 ```byld

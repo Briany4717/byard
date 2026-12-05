@@ -196,8 +196,10 @@ so do the twenty-two cases added with them. What stays open:
 - ~~Default values on a `fn`, `fn total(items: List<Item>, tax: Float = 0.0)`.~~ Done after
   1.0's plan: a parameter left out takes its default, which reads the parameters before it
   (ten cases in `08_functions.byd`).
-- A function that reads a name it cannot reach is told twice, `UnknownName` and
-  `ImpureFunction`, for one mistake. It was before this step.
+- ~~A function that reads a name it cannot reach is told twice, `UnknownName` and
+  `ImpureFunction`, for one mistake.~~ Done after 1.0's plan: it is told once, a misspelling
+  of something in reach as `UnknownName` and anything else as `ImpureFunction` (or
+  `ImpureConstant`).
 
 ### 17. Collections
 

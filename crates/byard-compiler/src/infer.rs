@@ -435,7 +435,9 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             (r.name.clone(), fields)
         })
         .collect();
+    let held = view_names(views);
     let declared = Declared {
+        held: &held,
         records: &records,
         optional_fields: &optional_fields,
         contexts: &contexts,
@@ -582,11 +584,51 @@ fn check_all(views: &[ViewDecl]) -> Inference {
 /// What the program declares that a function or a constant is checked with.
 #[derive(Clone, Copy)]
 struct Declared<'a> {
+    /// The names the views hold, which neither can reach.
+    held: &'a HashSet<Symbol>,
     records: &'a HashMap<Symbol, Vec<(Symbol, Type)>>,
     optional_fields: &'a HashSet<(Symbol, Symbol)>,
     contexts: &'a Contexts,
     enums: &'a HashMap<Symbol, Vec<Symbol>>,
     type_names: &'a HashSet<Symbol>,
+}
+
+/// The names some view holds: its parameters and what it declares.
+fn view_names(views: &[ViewDecl]) -> HashSet<Symbol> {
+    let mut names = HashSet::new();
+    for view in views {
+        names.extend(view.params.iter().map(|p| p.name.clone()));
+        for member in &view.body {
+            if let Member::Var { name, .. }
+            | Member::Let { name, .. }
+            | Member::Fn { name, .. }
+            | Member::Inject { name, .. } = member
+            {
+                names.insert(name.clone());
+            }
+        }
+    }
+    names
+}
+
+/// Tells, as `impure`, that a function or a constant reads at `span` a name it
+/// cannot reach, once for the mistake. A name that may already have been told
+/// as unknown is told as one or the other: as out of reach where a view holds
+/// it or nothing is spelt like it, and otherwise as the misspelling, which
+/// says what was meant. Anything else told there is the mistake itself.
+/// Returns whether `impure` was told.
+fn out_of_reach(errors: &mut Vec<CompileError>, held: bool, impure: CompileError) -> bool {
+    let span = impure.span();
+    let said = errors.iter().position(|e| e.span() == span);
+    match said.map(|at| (at, &errors[at])) {
+        Some((at, CompileError::UnknownName { hint, .. })) if held || hint.is_none() => {
+            errors.remove(at);
+        }
+        Some(_) => return false,
+        None => {}
+    }
+    errors.push(impure);
+    true
 }
 
 /// The program's functions and constants, checked: the functions' return
@@ -671,6 +713,7 @@ fn check_top_fns(
     out: &mut Inference,
 ) -> (HashMap<Symbol, Option<Ty>>, Sigs) {
     let Declared {
+        held,
         records,
         optional_fields,
         contexts,
@@ -774,31 +817,22 @@ fn check_top_fns(
             });
             checker.errors.push(impure(span));
         }
-        // A name the body reads that is none of: its parameters, a lambda's
-        // parameters inside it, another function, a literal keyword. That is
+        // A name the body reads that is none of: its parameters, what the
+        // body binds itself, another function, a literal keyword. That is
         // the calling view's state or a controller, neither of which a shared
         // function may reach.
-        let mut body = decl.body.clone();
-        let mut bound: std::collections::HashSet<Symbol> =
-            decl.params.iter().map(|p| p.name.clone()).collect();
-        let mut used: Vec<(Symbol, Span)> = Vec::new();
-        crate::resolve::walk::expr(&mut body, &mut |e| match e {
-            Expr::Lambda { params, .. } => bound.extend(params.iter().cloned()),
-            // A `let` of a block body names what the lines after it read.
-            Expr::Let { name, .. } => {
-                bound.insert(name.clone());
-            }
-            Expr::Ident(name, span) => used.push((name.clone(), *span)),
-            _ => {}
-        });
-        for (name, span) in used {
+        let params: HashSet<&Symbol> = decl.params.iter().map(|p| &p.name).collect();
+        for (name, span) in crate::consts::free_reads(&decl.body) {
             // `none` is nothing where a `T?` is wanted; from 2027, where it
             // may not be it is told as that.
             let keyword = matches!(name.as_str(), "true" | "false")
                 || (name.as_str() == "none"
                     && (typed_units(span) || checker.nothings.contains(&span)));
-            if !keyword && !bound.contains(&name) && !names.contains(&name) {
-                checker.errors.push(impure(span));
+            if !keyword
+                && !params.contains(&name)
+                && !names.contains(&name)
+                && out_of_reach(checker.errors, held.contains(&name), impure(span))
+            {
                 break;
             }
         }
@@ -807,27 +841,19 @@ fn check_top_fns(
             let Some(default) = &param.default else {
                 continue;
             };
-            let earlier: std::collections::HashSet<&Symbol> =
-                decl.params[..i].iter().map(|p| &p.name).collect();
-            let mut default = default.clone();
-            let mut lambda: std::collections::HashSet<Symbol> = std::collections::HashSet::new();
-            let mut used: Vec<(Symbol, Span)> = Vec::new();
-            crate::resolve::walk::expr(&mut default, &mut |e| match e {
-                Expr::Lambda { params, .. } => lambda.extend(params.iter().cloned()),
-                Expr::Ident(name, span) => used.push((name.clone(), *span)),
-                _ => {}
-            });
-            if let Some((_, span)) = used.into_iter().find(|(name, _)| {
-                !matches!(name.as_str(), "true" | "false" | "none")
-                    && !earlier.contains(name)
-                    && !lambda.contains(name)
-                    && !names.contains(name)
-            }) {
-                // Told once: a name the check of the default already said
-                // nothing declares is not told again as impurity.
-                if !checker.errors.iter().any(|e| e.span() == span) {
-                    checker.errors.push(impure(span));
-                }
+            let earlier: HashSet<&Symbol> = decl.params[..i].iter().map(|p| &p.name).collect();
+            if let Some((name, span)) =
+                crate::consts::free_reads(default)
+                    .into_iter()
+                    .find(|(name, _)| {
+                        !matches!(name.as_str(), "true" | "false" | "none")
+                            && !earlier.contains(name)
+                            && !names.contains(name)
+                    })
+            {
+                // A parameter written later is not a view's to hold.
+                let theirs = held.contains(&name) && !params.contains(&name);
+                out_of_reach(checker.errors, theirs, impure(span));
             }
         }
         checker.type_vars.clear();
@@ -886,6 +912,7 @@ fn check_consts(
     out: &mut Inference,
 ) -> HashMap<Symbol, Ty> {
     let Declared {
+        held,
         records,
         optional_fields,
         contexts,
@@ -989,20 +1016,18 @@ fn check_consts(
                     });
                 }
             }
-            let impure = effect_span(&decl.init).or_else(|| {
-                let mut body = decl.init.clone();
-                let mut bound: HashSet<Symbol> = HashSet::new();
-                let mut used: Vec<(Symbol, Span)> = Vec::new();
-                crate::resolve::walk::expr(&mut body, &mut |e| match e {
-                    Expr::Lambda { params, .. } => bound.extend(params.iter().cloned()),
-                    Expr::Ident(name, span) => used.push((name.clone(), *span)),
-                    _ => {}
+            // What it writes, or the first name it reads and cannot reach,
+            // with whether a view holds that name.
+            let impure = effect_span(&decl.init)
+                .map(|span| (span, true))
+                .or_else(|| {
+                    crate::consts::free_reads(&decl.init)
+                        .into_iter()
+                        .find(|(name, _)| {
+                            !matches!(name.as_str(), "true" | "false") && !allowed.contains(name)
+                        })
+                        .map(|(name, span)| (span, held.contains(&name)))
                 });
-                used.into_iter().find_map(|(name, span)| {
-                    let keyword = matches!(name.as_str(), "true" | "false");
-                    (!keyword && !bound.contains(&name) && !allowed.contains(&name)).then_some(span)
-                })
-            });
             (
                 written.unwrap_or(found),
                 impure,
@@ -1015,11 +1040,12 @@ fn check_consts(
             )
         };
         out.found(found);
-        if let Some(span) = impure {
-            out.errors.push(CompileError::ImpureConstant {
+        if let Some((span, held)) = impure {
+            let error = CompileError::ImpureConstant {
                 span,
                 name: decl.name.as_str().to_string(),
-            });
+            };
+            out_of_reach(&mut out.errors, held, error);
         }
         types.insert(decl.name.clone(), ty);
     }

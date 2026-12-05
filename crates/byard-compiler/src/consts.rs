@@ -12,7 +12,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::parser::ast::{ConstDecl, Expr, FnDecl};
+use crate::diagnostics::Span;
+use crate::parser::ast::{ConstDecl, Expr, FnDecl, Pattern};
 use crate::resolve::walk;
 use crate::symbol::Symbol;
 
@@ -138,17 +139,61 @@ pub fn order(consts: &[ConstDecl], fns: &[FnDecl]) -> Ordered {
     out
 }
 
-/// Every name an expression reads, in order, except lambda parameters and the
-/// names in `bound`.
+/// Every name an expression reads, in order, except those bound inside it and
+/// the ones in `bound`.
 pub(crate) fn names_read(expr: &Expr, bound: &HashSet<Symbol>) -> Vec<Symbol> {
+    free_reads(expr)
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|n| !bound.contains(n))
+        .collect()
+}
+
+/// Every name an expression reads that nothing inside it binds, with where it
+/// is read, in order. A name is bound only where it reaches: a lambda's
+/// parameter inside the lambda, what a pattern binds inside its arm, a `let`
+/// of a block in the lines after it.
+pub(crate) fn free_reads(expr: &Expr) -> Vec<(Symbol, Span)> {
     let mut copy = expr.clone();
-    let mut bound = bound.clone();
-    let mut used: Vec<Symbol> = Vec::new();
+    let mut bound: Vec<(Symbol, Span)> = Vec::new();
+    let mut used: Vec<(Symbol, Span)> = Vec::new();
     walk::expr(&mut copy, &mut |e| match e {
-        Expr::Lambda { params, .. } => bound.extend(params.iter().cloned()),
-        Expr::Ident(name, _) => used.push(name.clone()),
+        Expr::Lambda { params, span, .. } => {
+            bound.extend(params.iter().map(|p| (p.clone(), *span)));
+        }
+        Expr::Match { arms, .. } => {
+            for arm in arms {
+                if let Pattern::Case { binds, .. } = &arm.pattern {
+                    bound.extend(binds.iter().map(|b| (b.clone(), arm.span)));
+                }
+            }
+        }
+        Expr::Block(statements, span) => {
+            for statement in statements {
+                if let Expr::Let { name, span: at, .. } = statement {
+                    bound.push((name.clone(), Span::new(at.end, span.end)));
+                }
+            }
+        }
+        Expr::ForEach {
+            var, index, body, ..
+        } => {
+            let at = body.span();
+            bound.push((var.clone(), at));
+            bound.extend(index.iter().map(|i| (i.clone(), at)));
+        }
+        Expr::ControllerCall { ok, err, .. } => {
+            for arm in ok.iter().chain(err.iter()) {
+                bound.push((arm.binding.clone(), arm.action.span()));
+            }
+        }
+        Expr::Ident(name, span) => used.push((name.clone(), *span)),
         _ => {}
     });
-    used.retain(|n| !bound.contains(n));
+    used.retain(|(name, at)| {
+        !bound
+            .iter()
+            .any(|(b, reach)| b == name && reach.start <= at.start && at.end <= reach.end)
+    });
     used
 }

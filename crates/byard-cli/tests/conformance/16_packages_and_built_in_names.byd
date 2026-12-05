@@ -112,6 +112,7 @@ View Main() {
 }
 
 //# case: a-package-keeps-the-edition-it-names-in-a-newer-app
+//# fault: IntOverflow
 //# edition: 2027
 //# text: -9223372036854775808 9223372036854775807 5 1
 use kit
@@ -124,6 +125,7 @@ fn next(n: Int) -> Int => n + 1
 fn count(s: Str) -> Int => s.len
 
 //# case: a-newer-package-keeps-its-edition-in-an-older-app
+//# fault: IntOverflow
 //# text: 9223372036854775807 -9223372036854775808 1 5  [1, 2]
 use kit
 View Main() {

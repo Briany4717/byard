@@ -37,8 +37,9 @@ cargo test -p byard-cli --test it guide
 | ` ```byld ` | A complete file. Zero diagnostics, warnings included. |
 | ` ```byld,fragment ` | Statements or elements. The test wraps them in `View Main() { … }`, then checks as above. |
 | ` ```byld,fails ` | At least one diagnostic. For showing what an error looks like. |
+| ` ```byld,faults ` | A complete file that checks clean and [faults](src/language-reference.md#faults) when its first frame is drawn. |
 | ` ```byld,ignore ` | Nothing. Use it rarely, and put a comment in the block saying why. |
-| ` ```diagnostic ` | Straight after a `byld,fails` block: every line must appear in a diagnostic that block produces, written `error[Kind]: message` (or `warning[Kind]: …`). |
+| ` ```diagnostic ` | Straight after a `byld,fails` or `byld,faults` block: every line must appear in a diagnostic that block produces, written `error[Kind]: message` (or `warning[Kind]: …`). |
 | ` ```toml ` | It parses as TOML. `toml,ignore` is skipped. |
 | ` ```rust,ignore,excerpt ` | Every non-blank line appears, as written, in a `.rs` file under `crates/` or `examples/` (doc comments count, without their `///`), or in the README. A line that is only `// …` marks something left out. |
 

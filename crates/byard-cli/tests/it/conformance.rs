@@ -18,6 +18,7 @@
 //! | `//# wait: 300` | Lets that many milliseconds of the app clock pass before the frame is read, so timers run. |
 //! | `//# error: Kind` | `byard check` reports this error. One line per kind. |
 //! | `//# warning: Kind` | `byard check` reports this warning. One line per kind. |
+//! | `//# fault: Kind` | The program reports this fault as it runs those frames. One line per kind. |
 //! | `//# edition: 2027` | The edition the case is written in. Without it, the baseline. |
 //! | `//# diagnostics: 1` | How many diagnostics there are in all, for a case about one mistake being one error. |
 //! | `//# gap: why` | The lines above say what *should* happen; today it does not. |
@@ -26,7 +27,8 @@
 //! A case with no `error:` and no `warning:` must check with no diagnostic at
 //! all. The kinds a case lists are the whole set: one more, or one fewer, is a
 //! failure, so an error that cascades into three is seen. `text:` is read from
-//! the program as an app runs it, after `byard check` has passed it.
+//! the program as an app runs it, after `byard check` has passed it, and so are
+//! the faults, of which the listed kinds are the whole set too.
 //!
 //! A `gap:` case is the other half of the suite. It records what the language
 //! is meant to do where it does not do it yet, and it is expected to *fail*:
@@ -73,6 +75,7 @@ pub(crate) struct Case {
     diagnostics: Option<usize>,
     errors: BTreeSet<String>,
     warnings: BTreeSet<String>,
+    faults: BTreeSet<String>,
     gap: Option<String>,
     /// The packages the program may `use`: the code after a `//# package:
     /// NAME` line, to the next one or the case's end, is its one file. A year
@@ -192,6 +195,9 @@ fn cases_of(file: &str, text: &str) -> Result<Vec<Case>, String> {
             "warning" if !value.is_empty() => {
                 case.warnings.insert(value.to_string());
             }
+            "fault" if !value.is_empty() => {
+                case.faults.insert(value.to_string());
+            }
             "gap" if !value.is_empty() => case.gap = Some(value.to_string()),
             _ => return Err(format!("{file}:{number}: unknown header `//# {directive}`")),
         }
@@ -263,6 +269,8 @@ struct Outcome {
     said: Vec<String>,
     /// The texts of the first frame, when the check found no error.
     text: Option<String>,
+    /// The kinds of the faults of the frames it ran.
+    faults: BTreeSet<String>,
 }
 
 fn resolve(
@@ -282,8 +290,9 @@ fn resolve(
 
 /// The texts `Main` draws, run the way an app runs it: mounted, ticked so
 /// that `on mount` and what it wrote have settled, then `wait` milliseconds of
-/// the app clock a frame at a time, and rendered.
-fn drawn(program: &ResolvedProgram, wait: u32) -> Option<String> {
+/// the app clock a frame at a time, and rendered. With them, the kinds of the
+/// faults on the way.
+fn drawn(program: &ResolvedProgram, wait: u32) -> Option<(String, BTreeSet<String>)> {
     let view = root_view(&program.views)?;
     let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
     let mut interp = Interpreter::new();
@@ -308,7 +317,12 @@ fn drawn(program: &ResolvedProgram, wait: u32) -> Option<String> {
         settle(&mut interp);
     }
     let texts: Vec<String> = frame.texts().iter().map(|t| t.text.clone()).collect();
-    Some(texts.join(" | "))
+    let faults = interp
+        .take_faults()
+        .iter()
+        .map(|f| f.kind().to_string())
+        .collect();
+    Some((texts.join(" | "), faults))
 }
 
 fn run(
@@ -331,8 +345,11 @@ fn run(
             outcome.errors.insert(kind);
         }
     }
-    if outcome.errors.is_empty() {
-        outcome.text = drawn(&program, wait);
+    if outcome.errors.is_empty()
+        && let Some((text, faults)) = drawn(&program, wait)
+    {
+        outcome.text = Some(text);
+        outcome.faults = faults;
     }
     outcome
 }
@@ -359,6 +376,13 @@ fn verdict(case: &Case) -> Option<String> {
             wrong,
             "    warnings: expected {:?}, found {:?}",
             case.warnings, outcome.warnings
+        );
+    }
+    if outcome.faults != case.faults {
+        let _ = writeln!(
+            wrong,
+            "    faults: expected {:?}, found {:?}",
+            case.faults, outcome.faults
         );
     }
     if let Some(expected) = case.diagnostics
@@ -1013,6 +1037,10 @@ fn fingerprint(case: &Case) -> String {
             other => format!(" {other}"),
         };
         let _ = write!(source, "\n//# package: {name}{edition}\n{}", package.source);
+    }
+    // As with packages: a case with no fault keeps the fingerprint it had.
+    for fault in &case.faults {
+        let _ = write!(source, "\n//# fault: {fault}");
     }
     format!(
         "{:016x}",

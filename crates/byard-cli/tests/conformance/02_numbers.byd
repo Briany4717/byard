@@ -1,6 +1,6 @@
 // Int and Float arithmetic, conversion, comparison and their edges.
 
-//# covers: numbers, literals, editions
+//# covers: numbers, literals, editions, faults
 
 //# case: int-arithmetic
 //# fragment
@@ -49,24 +49,28 @@ let a = 2
 Text("{-a * 3} {-a * -3} {-a + 1}")
 
 //# case: division-by-zero-int
+//# fault: DivisionByZero
 //# fragment
 //# text: 0
 //# warning: DivisionByZero
 Text("{1 / 0}")
 
 //# case: division-by-zero-is-zero-today
+//# fault: DivisionByZero
 //# fragment
 //# text: 0 0 0 0
 let z = 0
 Text("{1 / z} {1 % z} {1.5 / z} {0 / z}")
 
 //# case: int-overflow-add
+//# fault: IntOverflow
 //# edition: 2027
 //# fragment
 //# text: 9223372036854775807
 Text("{9223372036854775807 + 1}")
 
 //# case: division-by-a-written-zero-warns-for-remainder-and-floats
+//# fault: DivisionByZero
 //# fragment
 //# text: 0 0 0
 //# warning: DivisionByZero
@@ -74,12 +78,14 @@ Text("{9223372036854775807 + 1}")
 Text("{1 % 0} {1.5 / 0.0} {7 / 0}")
 
 //# case: division-by-a-zero-that-is-computed-is-not-warned
+//# fault: DivisionByZero
 //# fragment
 //# text: 0 5
 let d = 1 - 1
 Text("{4 / d} {10 / 2}")
 
 //# case: compound-add-overflow-wraps-in-2026-and-does-not-panic
+//# fault: IntOverflow
 //# fragment
 //# text: -9223372036854775808
 var n = 9223372036854775807
@@ -87,6 +93,7 @@ on mount => { n += 1 }
 Text("{n}")
 
 //# case: overflow-saturates-in-2027-add-sub-mul
+//# fault: IntOverflow
 //# edition: 2027
 //# fragment
 //# text: 9223372036854775807 -9223372036854775808 9223372036854775807
@@ -95,6 +102,7 @@ let small = -big - 1
 Text("{big + 1} {small - 1} {big * 2}")
 
 //# case: overflow-saturates-in-2027-negate-abs-and-divide
+//# fault: IntOverflow
 //# edition: 2027
 //# fragment
 //# text: 9223372036854775807 9223372036854775807 9223372036854775807
@@ -103,6 +111,7 @@ let small = -big - 1
 Text("{-small} {small.abs()} {small / (0 - 1)}")
 
 //# case: overflow-saturates-in-2027-assignment-and-step
+//# fault: IntOverflow
 //# edition: 2027
 //# fragment
 //# text: 9223372036854775807 9223372036854775807 -9223372036854775808
@@ -119,6 +128,7 @@ Text("{a} {b} {c}")
 Text("{2 + 3} {2 - 3} {3 * 4}")
 
 //# case: int-overflow-wraps-today
+//# fault: IntOverflow
 //# fragment
 //# text: -9223372036854775808
 let big = 9223372036854775807

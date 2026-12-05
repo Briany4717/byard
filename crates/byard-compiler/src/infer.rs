@@ -3240,6 +3240,7 @@ impl Checker<'_> {
                 if let (Some(len), Some(index), false) = (len, written, self.guarded) {
                     if usize::try_from(index).map_or(true, |i| i >= len) {
                         self.errors.push(CompileError::IndexOutOfRange {
+                            text: false,
                             span: *span,
                             index,
                             len,

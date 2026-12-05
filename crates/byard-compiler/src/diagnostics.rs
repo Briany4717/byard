@@ -625,6 +625,23 @@ pub enum CompileError {
         /// The fields it lacks, in declared order.
         fields: Vec<String>,
     },
+    /// A running program took an `Int` past the range of one. A fault, told
+    /// while developing: the program goes on with the wrapped or saturated
+    /// answer its edition gives.
+    IntOverflow {
+        /// The operation.
+        span: Span,
+        /// How it is written.
+        op: String,
+    },
+    /// A running program read a field of nothing. A fault, told while
+    /// developing: the field is nothing too.
+    ReadOfNothing {
+        /// The read.
+        span: Span,
+        /// The field.
+        field: String,
+    },
     /// The same callee parameter was bound twice, positional + named, or named
     /// twice (RFC-0007 §6).
     DuplicateParam {
@@ -1110,16 +1127,19 @@ pub enum CompileError {
         /// `/` or `%`.
         op: String,
     },
-    /// An index written as a number that no item of the list written beside it
-    /// has: `xs[5]` where `xs` is a `let` of one item. Reads as nothing. A
-    /// warning.
+    /// An index past an end of a list or a text, which reads as nothing: one
+    /// written as a number that no item of the list written beside it has
+    /// (`xs[5]` where `xs` is a `let` of one item), told by the checker, or
+    /// any other, told when the program runs into it. A warning.
     IndexOutOfRange {
         /// Source range of the index expression.
         span: Span,
         /// The index.
         index: i64,
-        /// How many items the list has.
+        /// How many items the list has, or characters the text.
         len: usize,
+        /// Whether it is a text that was indexed.
+        text: bool,
     },
     /// A `match` that leaves a case out, or a chain of `when`s over an enum that
     /// does (a warning there). Naming the cases it forgets is the reason to
@@ -1815,6 +1835,8 @@ impl CompileError {
             | Self::UnknownParam { span, .. }
             | Self::MissingParam { span, .. }
             | Self::MissingRecordField { span, .. }
+            | Self::IntOverflow { span, .. }
+            | Self::ReadOfNothing { span, .. }
             | Self::DuplicateParam { span, .. }
             | Self::ViewCallAction { span, .. }
             | Self::IntrinsicShadowed { span, .. }
@@ -1985,6 +2007,8 @@ impl CompileError {
             | Self::UnknownParam { span, .. }
             | Self::MissingParam { span, .. }
             | Self::MissingRecordField { span, .. }
+            | Self::IntOverflow { span, .. }
+            | Self::ReadOfNothing { span, .. }
             | Self::DuplicateParam { span, .. }
             | Self::ViewCallAction { span, .. }
             | Self::IntrinsicShadowed { span, .. }
@@ -2163,6 +2187,8 @@ impl CompileError {
             Self::UnknownParam { .. } => "UnknownParam",
             Self::MissingParam { .. } => "MissingParam",
             Self::MissingRecordField { .. } => "MissingRecordField",
+            Self::IntOverflow { .. } => "IntOverflow",
+            Self::ReadOfNothing { .. } => "ReadOfNothing",
             Self::DuplicateParam { .. } => "DuplicateParam",
             Self::ViewCallAction { .. } => "ViewCallAction",
             Self::IntrinsicShadowed { .. } => "IntrinsicShadowed",
@@ -2274,6 +2300,8 @@ impl CompileError {
                 | Self::NonExhaustive { chain: true, .. }
                 | Self::DivisionByZero { .. }
                 | Self::IndexOutOfRange { .. }
+                | Self::IntOverflow { .. }
+                | Self::ReadOfNothing { .. }
                 | Self::UnusedVariable { .. }
                 | Self::UnusedParam { .. }
                 | Self::UnusedView { .. }
@@ -3340,10 +3368,27 @@ impl CompileError {
                 "`{op} 0` answers 0, since a number cannot be divided by nothing: check the divisor \
                  before dividing, as in `d != 0 ? n / d : 0`"
             ),
-            Self::IndexOutOfRange { index, len, .. } => format!(
-                "index {index} is not in a list of {len} item(s), so this reads as nothing: use \
-                 `xs[i] ?? fallback`, or check `xs.len` first"
+            Self::IntOverflow { op, .. } => format!(
+                "`{op}` went past the range of an `Int`: keep the numbers smaller, or compute with \
+                 a `Float`"
             ),
+            Self::ReadOfNothing { field, .. } => format!(
+                "`.{field}` was read from nothing, so it is nothing too: read it as `x?.{field} ?? \
+                 fallback`, or check that there is a value first"
+            ),
+            Self::IndexOutOfRange {
+                index, len, text, ..
+            } => {
+                let (of, units, name) = if *text {
+                    ("text", "character(s)", "s")
+                } else {
+                    ("list", "item(s)", "xs")
+                };
+                format!(
+                    "index {index} is not in a {of} of {len} {units}, so this reads as nothing: \
+                     use `{name}[i] ?? fallback`, or check `{name}.len` first"
+                )
+            }
             Self::UnusedVariable { name, keyword, .. } => format!(
                 "`{keyword} {name}` is never read: use it, delete it, or start its name with `_` \
                  to say it is meant to be unused"

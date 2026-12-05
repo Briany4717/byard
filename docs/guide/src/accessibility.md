@@ -11,8 +11,9 @@ View Main() {
         Row #[gap: 10] {
             Button("Save") #[bg: 0x3B82F6, color: 0xFFFFFF, radius: 8,
                              p: (horizontal: 20)] => saved++
-            Box #[a11y_label: "Close", width: 36, height: 36, bg: 0x2A2A36, radius: 8,
-                  align: center, justify: center, tap => saved = 0] {
+            Box #[a11y_role: button, a11y_label: "Close", width: 36, height: 36,
+                  bg: 0x2A2A36, radius: 8, align: center, justify: center,
+                  tap => saved = 0] {
                 Text("x") #[color: 0xFFFFFF, size: 16, a11y_hidden: true]
             }
         }
@@ -75,12 +76,16 @@ A control with no text, such as an icon button, has no name unless you give it o
 
 ```byld,fragment
 var closed = false
-Box #[a11y_label: "Close", width: 36, height: 36, bg: 0x2A2A36, radius: 8,
-      align: center, justify: center, tap => closed = true] {
+Button #[a11y_label: "Close", width: 36, height: 36, bg: 0x2A2A36, radius: 8] {
     Text("x") #[color: 0xFFFFFF, size: 16, a11y_hidden: true]
-}
+} => closed = true
 when closed { Text("Closed") }
 ```
+
+A `Box` with a `tap` is read as a button too, and a pointer and a screen reader can press
+it, but the keyboard does not reach it until you say what it is: give it
+`a11y_role: button` (or the role it has), and Tab stops on it and Space and Enter press it.
+A `Button` needs nothing.
 
 `a11y_label` is a string expression, so `a11y_label: "{count} unread"` is read out as the
 count changes. It is allowed on any element, a modal `Overlay` included, where it names the

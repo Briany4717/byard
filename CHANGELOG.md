@@ -10,8 +10,29 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0-beta.1] - 2026-12-05
+
+A beta of the next version, for people trying the language before 1.0. It is not on crates.io:
+the GitHub pre-release carries the `byard` command, the language server, the editor extension
+and this version's guide.
+
 ### Added
 
+- **Editions.** A `byard.toml` names the `edition` its sources are written in, `2026` or `2027`, and `byard fix` moves a project to the next one. A program in `2026` keeps its meaning; the language reference lists what `2027` changes.
+- **A language reference and a conformance suite.** The guide has a reference that states every form of the language, and every one of its sections has cases that are run.
+- **`T?`, `none`, `if let` and `when let`.** A value that may be missing is written, tested and unwrapped, with `?.` and `??`.
+- **`match`, and enums whose cases carry values**, such as `failed(message: Str)`.
+- **Functions.** Block bodies, arguments by name, default values and type parameters, and type parameters on `type`.
+- **Collections.** `Map` and `Set` with `union`, `intersection` and `difference`, `xs[i] = v` and `m[k] = v`, `for` in actions, ranges and `return`, and many more list methods.
+- **`Color`, `Duration` and `Angle`** as types of their own (edition 2027), and colours written as CSS writes them.
+- **Typed replies.** `value as Type` checks data from outside, including enum cases with values and `T?`.
+- **`store`**, state for the whole program, kept between runs with `persist`.
+- **Text.** Strings over several lines, and formats with a width, a fill and a percentage.
+- **Doc comments** (`///`), shown on hover and written out by `byard doc`; `byard explain` and an index of every error.
+- **A `Button` takes children** in place of its label, and an element's braces may be followed by its `=> action`.
+- **`text_input` on a `TextField`**, given what was typed.
+- **A screen reader is told a field's caret and selection**, can move them, and hears radio buttons that bind one `var` as one group.
+- **`byard fmt` breaks long lines**, reads a buffer with `--stdin`, and the language server formats a selection.
 - **More names that nothing reads are told.** A name a pattern binds and its arm never reads, a `let` of a function's or an action's block that nothing after it reads, and a `let` in a body inside an element or a block passed to a view are the warning `UnusedVariable`. For Rust code: `byard_compiler::names::lints` is gone, and the warnings are in `ResolvedProgram::lints`.
 - **`T?` for a result and a lambda's parameter.** `fn find(id: Int) -> User? => …`, `(picked: Int?) => picked ?? 0` and `pick: Fn(Int?) -> Str` can be written, an optional is handed on to a parameter written `T?` without being read, and a `fn` result that is a `T?` is compared with `none`. What such a `fn` returns has to be a `T` or nothing, in every edition. From edition 2027 the type written for a parameter of a lambda given to a list method has to take what the list holds.
 - **Faults are told.** A division by zero, an `Int` past its range, an index past an end of a list or a text and a field read from nothing never stopped a program, and nothing said they had happened. Each place is now told once, with its line: `byard dev` prints it and counts it in the status line and the HUD, `byard shot` prints it, `byard test` fails the step, and a shipped app prints it and calls the new `App::on_fault`. Asking whether something is there (`??`, `?.`, `== none`, `if let`) is not a fault. Two new kinds, `IntOverflow` and `ReadOfNothing`. For Rust code that builds them: `ParsedFile` has a `source_map`, `CompileError::IndexOutOfRange` says whether it was a text, and `Interpreter::take_faults` returns what happened.
@@ -26,6 +47,9 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Edition 2027 judges more of what was accepted.** Declared records, enums, record shapes and optionals are checked wherever a type is written or assigned, built-in methods check their arguments, and two lists joined with `+` hold items of one type.
+- **A `var` that is only written is unused**, however it is written to, including `n = n + 1`.
+- **For Rust code: `ByardError` has `Registration` and `Io`**, for failures that were reported as platform errors.
 - **A value that may be none is answered for wherever it comes from.** A record's field written `T?` was read as if it were always there, and what a call or a lookup gave (`find(3)`, `xs.get(9)`, `m["k"]`, `a?.b`) could be shown, tested or gone over and read as nothing. From edition 2027 each is `NoneNotHandled`, and a field is ruled out by testing it: `when user.email != none { … }`. A field that may be lacking is compared with `none` in every edition, which used to be `NoneNeedsOptional`. For Rust code that builds it, `CompileError::NoneNotHandled` has a new field, `computed`.
 - **A new project is written in the newest edition.** `byard new` writes `edition = "2027"` into the `byard.toml` it makes. A project that names no edition is still read in `2026`, and `byard fix` moves it.
 - **Soft edges keep what is behind them.** The anti-aliased edge of a shape now blends over the translucent boxes and shadows painted behind it, in paint order, instead of leaving a one-pixel dark or see-through outline (an opaque line on a translucent panel, a card on its own shadow).
@@ -34,6 +58,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A relative path to a picture or an icon is looked for in the project's directory**, so `byard dev`, `byard shot` and a bundled app find it from any folder.
+- **A `ScrollView` reaches all of its content.** Tab and a screen reader reach what is scrolled out of view, and the view scrolls to show it. A view whose offset is written `offset.y:` or `offset: (y: …)` can be scrolled.
+- **An overlay written inside an `a11y_hidden` element is hidden from screen readers too**, and `a11y_hidden` works on a `NavStack`.
+- **A solid square is painted whole on Direct3D 12**, where a line of pixels along its diagonal was missing.
 - **What the app asked to save as it quit is saved.** A controller call still running when the app quit was cut off where it was, so a `store.set` made just before the window closed could be lost, and on macOS nothing was shut down at all after Cmd+Q. Quitting now waits for the calls still running, two seconds at most, except an `http.get`. For Rust code: `Controller::abandoned_on_exit` and `PlatformHost::on_exit` are new, both with defaults.
 - **A case written short where nothing resolves it is an error.** `var size: Size = .large`, `[.small]`, a record field, a `fn`'s argument or result and a case with values written `.failed("x")` passed `byard check`, and ran as a text that no case is equal to: a `match` drew nothing. Each is `EnumShorthand`, in every edition, since it never meant anything.
 - **A `fn` and a constant can use what their `match` binds.** `fn line(l: Load) -> Str => match l { .failed(message) => message, … }` was rejected as `ImpureFunction`, a constant as `ImpureConstant`, and a `let` or a constant whose pattern bound its own name (`let message = match l { .failed(message) => message, … }`) as a circle (`ConstantCycle`). A name bound by a lambda or a block is now also only bound where it reaches.
@@ -2098,5 +2126,6 @@ The first release.
 - First working renderer prototype.
 -->
 
-[Unreleased]: https://github.com/Briany4717/byard/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/Briany4717/byard/releases/tag/v0.1.0
+[Unreleased]: https://github.com/Briany4717/byard/compare/v0.2.0-beta.1...HEAD
+[0.2.0-beta.1]: https://github.com/Briany4717/byard/releases/tag/v0.2.0-beta.1
+[0.1.0]: https://crates.io/crates/byard/0.1.0

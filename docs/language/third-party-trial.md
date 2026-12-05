@@ -14,6 +14,9 @@ this is the one check against what somebody else thinks it is.
   breaks there is what would have broken for an outsider, so it is the cheap half of this step.
 - **The guide and the reference**, whose every sample is checked, as the only things a newcomer
   is given.
+- **A build to give them.** A pre-release ([RELEASING.md](../../RELEASING.md)) holds the
+  command, the language server, the editor extension and the guide to that same build, so the
+  person needs no Rust and everyone tries the same thing.
 - **A suite with no gap**, so what a newcomer meets that the language does not do is a bug and
   not a known hole.
 

@@ -858,7 +858,7 @@ impl<'a> Parser<'a> {
                 );
             }
             self.expect(&Token::Colon, "':'");
-            let ty = self.parse_type();
+            let ty = self.parse_type_maybe_none();
             fields.push((name, ty));
             if !self.eat(&Token::Comma) {
                 break;
@@ -1836,7 +1836,7 @@ impl<'a> Parser<'a> {
         let mut args = Vec::new();
         if self.eat(&Token::Lt) {
             while !matches!(self.cur(), Some(Token::Gt) | None) {
-                args.push(self.parse_type());
+                args.push(self.parse_type_maybe_none());
                 if !self.eat(&Token::Comma) {
                     break;
                 }

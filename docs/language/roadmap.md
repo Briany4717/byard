@@ -184,9 +184,12 @@ What stays open:
   unused `let` is (`UnusedVariable`).~~ Done after 1.0's plan, and with it the `let`s that
   were never told: those of a function's or an action's block, and of a body inside an
   element (`06_enums_constants.byd`).
-- A case with values is a record at run time, `{ case: "failed", message: … }`, and a reply from
+- ~~A case with values is a record at run time, `{ case: "failed", message: … }`, and a reply from
   a controller or JSON with that shape is taken as that case without being checked against the
-  fields it declares. Step 19, with the other data from outside, is where it is.
+  fields it declares. Step 19, with the other data from outside, is where it is.~~ Done
+  (`typed_reply.rs`, `06_enums_constants.byd`): `as` checks declared fields and their types on
+  data-carrying enum cases, rejects bare strings for cases that carry fields, and converts nested
+  `Map`/`Set` fields and tagged plain cases.
 
 ### 16. Functions that scale
 
@@ -241,9 +244,10 @@ is as it was (`colour-is-still-a-number-before-2027`). What stays open:
 *Done.* `typed-json` holds, with the eight cases added with it and a Rust test file for the half the
 suite cannot run (`typed_reply.rs`: a call that waits for its reply). What stays open:
 
-- `as` checks a record, a list or a scalar, and a record's optional fields; it does not check an
+- ~~`as` checks a record, a list or a scalar, and a record's optional fields; it does not check an
   enum case or a `Map` against what arrives, and a number written as text is not told apart
-  from a number.
+  from a number.~~ Done for `Map`, `Set`, `T?`, and enum cases (including cases carrying values)
+  in `typed_reply.rs`. A number written as text is refused by `Int`/`Float` (no silent coercion).
 - `untyped-reply` is a lint of the field read: `res.json` and `res.status` are both reads of the
   reply and both told. A reply passed whole to a function is not a read.
 - The three examples that read replies, `aura_weather`, `weather` and `inventory`, now give

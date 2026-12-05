@@ -397,6 +397,15 @@ fn check_all(views: &[ViewDecl]) -> Inference {
                         .filter(|f| f.optional)
                         .map(|f| (r.name.clone(), f.name.clone()))
                 })
+                .chain(v.enums.iter().flat_map(|e| {
+                    e.fields.iter().flat_map(|(case, fields)| {
+                        let rec = case_record(&e.name, case);
+                        fields
+                            .iter()
+                            .filter(|(_, fty)| matches!(fty, Type::Optional { .. }))
+                            .map(move |(fname, _)| (rec.clone(), fname.clone()))
+                    })
+                }))
                 .collect()
         })
         .unwrap_or_default();

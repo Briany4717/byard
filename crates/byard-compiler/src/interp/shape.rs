@@ -11,14 +11,14 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use super::env::Value;
-use crate::parser::ast::{RecordDecl, Type};
+use crate::parser::ast::{EnumDecl, RecordDecl, Type};
 use crate::symbol::Symbol;
 
 /// The program's record types, by name.
 pub type Records = HashMap<Symbol, RecordDecl>;
 
-/// The program's enums, each by name with its cases.
-pub type Enums = HashMap<Symbol, Vec<Symbol>>;
+/// The program's enums, by name, with each case and any fields it carries.
+pub type Enums = HashMap<Symbol, EnumDecl>;
 
 /// Whether `ty` mentions a record type, which is when a `var` of it is worth
 /// checking: a `List<Int>` is the checker's business, a `List<Place>` is the
@@ -57,8 +57,8 @@ struct Diff {
 
 /// The first way `value` differs from `ty`, or `None` when it has the shape.
 #[must_use]
-pub fn difference(value: &Value, ty: &Type, records: &Records) -> Option<String> {
-    let diff = differ(value, ty, records, &Enums::new(), 0)?;
+pub fn difference(value: &Value, ty: &Type, records: &Records, enums: &Enums) -> Option<String> {
+    let diff = differ(value, ty, records, enums, 0)?;
     let mut said = String::new();
     for step in &diff.steps {
         match step {
@@ -132,7 +132,16 @@ fn differ(
         return None;
     }
     let Type::Named { name, args, .. } = ty else {
-        return None;
+        return match ty {
+            Type::Optional { inner, .. } => {
+                if matches!(value, Value::Unit) {
+                    None
+                } else {
+                    differ(value, inner, records, enums, depth + 1)
+                }
+            }
+            _ => None,
+        };
     };
     let kind = |v: &Value| match v {
         Value::Unit => "nothing".to_string(),
@@ -210,9 +219,10 @@ fn differ(
         }
         ("Set", _) => expected("a set"),
         // A case is its name, as JSON and a controller have it; one that
-        // carries values is a record that names it in `case`.
+        // carries values is a record that names it in `case` and holds each
+        // declared field of its type.
         (enumeration, _) if enums.contains_key(name) => {
-            let cases = &enums[name];
+            let decl = &enums[name];
             let written = match value {
                 Value::Str(s) => Some(s.as_str()),
                 Value::Record(fields) => fields.iter().find_map(|(k, v)| match v {
@@ -221,15 +231,16 @@ fn differ(
                 }),
                 _ => None,
             };
-            if written.is_some_and(|w| cases.iter().any(|c| c.as_str() == w)) {
-                None
-            } else {
-                let list = cases
+            let Some(case_name) =
+                written.filter(|w| decl.cases.iter().any(|(c, _)| c.as_str() == *w))
+            else {
+                let list = decl
+                    .cases
                     .iter()
-                    .map(|c| format!("`{}`", c.as_str()))
+                    .map(|(c, _)| format!("`{}`", c.as_str()))
                     .collect::<Vec<_>>()
                     .join(", ");
-                Some(Diff {
+                return Some(Diff {
                     steps: Vec::new(),
                     leaf: Leaf::Is(match written {
                         Some(w) => format!(
@@ -237,8 +248,35 @@ fn differ(
                         ),
                         None => format!("is {}, not a case of `{enumeration}`", kind(value)),
                     }),
-                })
-            }
+                });
+            };
+            let carried = decl
+                .fields
+                .iter()
+                .find(|(c, _)| c.as_str() == case_name)
+                .map(|(_, f)| f.as_slice());
+            let case_fields = carried?;
+            let Value::Record(fields) = value else {
+                return expected(&format!("a `{enumeration}.{case_name}` record"));
+            };
+            case_fields.iter().find_map(|(fname, fty)| {
+                let found = fields
+                    .iter()
+                    .find(|(k, _)| k == fname)
+                    .map(|(_, v)| v)
+                    .filter(|v| !matches!(v, Value::Unit));
+                match found {
+                    None if matches!(fty, Type::Optional { .. }) => None,
+                    None => Some(Diff {
+                        steps: Vec::new(),
+                        leaf: Leaf::Missing(fname.clone()),
+                    }),
+                    Some(v) => differ(v, fty, records, enums, depth + 1).map(|mut d| {
+                        d.steps.insert(0, Step::Field(fname.clone()));
+                        d
+                    }),
+                }
+            })
         }
         (record, _) => {
             let decl = records.get(name)?;
@@ -283,27 +321,33 @@ pub fn written(ty: &Type) -> String {
 }
 
 /// `value`, which fits `ty`, as a value of it: a record JSON gave where a
-/// `Map` is written is that map, and a list where a `Set` is, that set, at any
-/// depth. Anything else is as it was.
+/// `Map` is written is that map, a list where a `Set` is, that set, and a
+/// tagged record for a plain enum case (`{ case: "idle" }`) becomes its name,
+/// at any depth. Anything else is as it was.
 #[must_use]
-pub fn converted(value: Value, ty: &Type, records: &Records) -> Value {
-    convert(value, ty, records, 0)
+pub fn converted(value: Value, ty: &Type, records: &Records, enums: &Enums) -> Value {
+    convert(value, ty, records, enums, 0)
 }
 
-fn convert(value: Value, ty: &Type, records: &Records, depth: usize) -> Value {
+fn convert(value: Value, ty: &Type, records: &Records, enums: &Enums, depth: usize) -> Value {
     use crate::interp::collections::{MapData, SetData};
     if depth > MAX_DEPTH {
         return value;
     }
     let Type::Named { name, args, .. } = ty else {
-        return value;
+        return match ty {
+            Type::Optional { inner, .. } if !matches!(value, Value::Unit) => {
+                convert(value, inner, records, enums, depth + 1)
+            }
+            _ => value,
+        };
     };
     match (name.as_str(), value) {
         ("List", Value::List(items)) => match args.first() {
             Some(element) => Value::List(
                 items
                     .into_iter()
-                    .map(|item| convert(item, element, records, depth + 1))
+                    .map(|item| convert(item, element, records, enums, depth + 1))
                     .collect(),
             ),
             None => Value::List(items),
@@ -315,7 +359,7 @@ fn convert(value: Value, ty: &Type, records: &Records, depth: usize) -> Value {
                     .into_iter()
                     .map(|(k, v)| {
                         let v = match value_ty {
-                            Some(t) => convert(v, t, records, depth + 1),
+                            Some(t) => convert(v, t, records, enums, depth + 1),
                             None => v,
                         };
                         (Value::Str(k.as_str().to_string()), v)
@@ -328,19 +372,58 @@ fn convert(value: Value, ty: &Type, records: &Records, depth: usize) -> Value {
                 map.pairs()
                     .iter()
                     .cloned()
-                    .map(|(k, v)| (k, convert(v, value_ty, records, depth + 1)))
+                    .map(|(k, v)| (k, convert(v, value_ty, records, enums, depth + 1)))
                     .collect(),
             )),
             None => Value::Map(map),
         },
-        ("Set", Value::List(items)) => Value::Set(SetData::from_items(items)),
+        ("Set", Value::List(items)) => {
+            let converted = match args.first() {
+                Some(element) => items
+                    .into_iter()
+                    .map(|item| convert(item, element, records, enums, depth + 1))
+                    .collect(),
+                None => items,
+            };
+            Value::Set(SetData::from_items(converted))
+        }
+        (_, Value::Record(fields)) if enums.contains_key(name) => {
+            let decl = &enums[name];
+            let case_name = fields.iter().find_map(|(k, v)| match v {
+                Value::Str(s) if k.as_str() == "case" => Some(s.clone()),
+                _ => None,
+            });
+            let Some(case_name) = case_name else {
+                return Value::Record(fields);
+            };
+            let carried = decl
+                .fields
+                .iter()
+                .find(|(c, _)| c.as_str() == case_name)
+                .map(|(_, f)| f.as_slice());
+            match carried {
+                None => Value::Str(case_name),
+                Some(case_fields) => Value::Record(
+                    fields
+                        .into_iter()
+                        .map(|(k, v)| {
+                            let v = match case_fields.iter().find(|(f, _)| *f == k) {
+                                Some((_, fty)) => convert(v, fty, records, enums, depth + 1),
+                                None => v,
+                            };
+                            (k, v)
+                        })
+                        .collect(),
+                ),
+            }
+        }
         (_, Value::Record(fields)) => match records.get(name) {
             Some(decl) => Value::Record(
                 fields
                     .into_iter()
                     .map(|(k, v)| {
                         let v = match decl.fields.iter().find(|f| f.name == k) {
-                            Some(field) => convert(v, &field.ty, records, depth + 1),
+                            Some(field) => convert(v, &field.ty, records, enums, depth + 1),
                             None => v,
                         };
                         (k, v)

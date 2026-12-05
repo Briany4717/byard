@@ -676,9 +676,9 @@ impl Interpreter {
             // with the path of the first field that does not fit. Outside an
             // arm there is none to run, and the difference is reported.
             Expr::Cast { value, ty, span } => {
-                let mut compute = self.lower_expr(value, payload_name);
+                let mut compute = self.lower_value(value, payload_name);
                 let records = std::rc::Rc::clone(&self.records);
-                let enums = self.enums.clone();
+                let enums = std::rc::Rc::clone(&self.enums);
                 let diagnostics = std::rc::Rc::clone(&self.bridge.diagnostics);
                 let (ty, span) = (ty.clone(), *span);
                 Box::new(move |ctx| {
@@ -688,7 +688,7 @@ impl Interpreter {
                     else {
                         // What JSON gave as a record or a list is, from here,
                         // the `Map` or the `Set` the type says.
-                        return super::super::shape::converted(found, &ty, &records);
+                        return super::super::shape::converted(found, &ty, &records, &enums);
                     };
                     if IN_ARM.with(std::cell::Cell::get) > 0 {
                         SHAPE_FAILURE.with(|f| *f.borrow_mut() = Some((path, why)));
@@ -1087,6 +1087,7 @@ impl Interpreter {
                         (
                             ty,
                             std::rc::Rc::clone(&self.records),
+                            std::rc::Rc::clone(&self.enums),
                             std::rc::Rc::clone(&self.bridge.diagnostics),
                             std::rc::Rc::clone(&self.shapes_told),
                             target_name(target),
@@ -1101,10 +1102,12 @@ impl Interpreter {
                             return Value::Unit;
                         }
                         let new = assigned(op, &ctx.peek_signal(sig), val, saturate, &faults, at);
-                        if let Some((ty, records, diagnostics, told, var, span)) = &shape {
+                        if let Some((ty, records, enums, diagnostics, told, var, span)) = &shape {
                             let at = (span.start, span.end);
                             if !told.borrow().contains(&at) {
-                                if let Some(problem) = super::shape::difference(&new, ty, records) {
+                                if let Some(problem) =
+                                    super::shape::difference(&new, ty, records, enums)
+                                {
                                     told.borrow_mut().insert(at);
                                     diagnostics.borrow_mut().push(CompileError::ShapeMismatch {
                                         span: *span,
@@ -1280,6 +1283,7 @@ impl Interpreter {
                     return compute;
                 };
                 let records = std::rc::Rc::clone(&self.records);
+                let enums = std::rc::Rc::clone(&self.enums);
                 let diagnostics = std::rc::Rc::clone(&self.bridge.diagnostics);
                 let told = std::rc::Rc::clone(&self.shapes_told);
                 let (name, span) = (name.as_str().to_string(), *span);
@@ -1287,7 +1291,9 @@ impl Interpreter {
                     let value = compute(ctx);
                     let at = (span.start, span.end);
                     if !told.borrow().contains(&at) {
-                        if let Some(problem) = super::shape::difference(&value, &ty, &records) {
+                        if let Some(problem) =
+                            super::shape::difference(&value, &ty, &records, &enums)
+                        {
                             told.borrow_mut().insert(at);
                             diagnostics.borrow_mut().push(CompileError::ShapeMismatch {
                                 span,
@@ -1512,14 +1518,14 @@ impl Interpreter {
         let Expr::Ident(name, _) = base else {
             return None;
         };
-        let cases = self.enums.get(name)?;
+        let decl = self.enums.get(name)?;
         if payload_name == Some(name)
             || self.lambda_params.contains(name)
             || self.env.lookup(name).is_some()
         {
             return None;
         }
-        if cases.contains(field) {
+        if decl.cases.iter().any(|(c, _)| c == field) {
             let text = field.as_str().to_string();
             Some(Box::new(move |_| Value::Str(text.clone())))
         } else {

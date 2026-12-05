@@ -2162,6 +2162,20 @@ View Main() {
 error[ViewCallAction]: `Text` cannot be pressed, so `=> action` after it would never run: use a `Button`, or put the action on a `Box` or `Row` as `#[tap => …]`
 ```
 
+## ViewExpansionLimit
+
+A view multiplies as it is drawn, so that one pass would draw more views than it may: 50000 of one view inside itself, or 500000 in all. Nothing more of it is drawn. It is what a view does that draws itself twice on each level, or one given a block that it places twice, nested in itself.
+
+```byld,fails
+View Twice(content) { Column { content
+ content } }
+View Main() { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Twice { Text("x") } } } } } } } } } } } } } } } } } }
+```
+
+```diagnostic
+error[ViewExpansionLimit]: `Twice` multiplies as it is drawn: more than 50000 views in one pass, so no more are drawn; draw it, or the block it is given, once on each level, or stop it sooner
+```
+
 ## WrongAttributeSeparator
 
 An attribute used the wrong separator for its kind, a property given `=>`, or an event given `:`.

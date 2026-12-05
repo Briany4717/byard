@@ -25,6 +25,46 @@ use crate::util::closest_match;
 /// recursion whose runtime guard never terminates at lower time.
 pub(super) const MAX_INSTANCE_DEPTH: u32 = 64;
 
+/// How many views one pass may expand inside themselves before the drawing
+/// stops there. The depth bound alone does not end a body that places itself
+/// twice: that doubles at every level, and no level is deep.
+const MAX_SELF_NESTED_PER_PASS: u32 = 50_000;
+
+/// How many views one pass may expand at all. The backstop for a program that
+/// doubles through views that are all different.
+const MAX_VIEWS_PER_PASS: u32 = 500_000;
+
+/// What the current pass has expanded.
+#[derive(Default)]
+pub(super) struct Expansion {
+    views: u32,
+    self_nested: u32,
+    /// Set once a pass expanded more views than it may: nothing more is.
+    spent: bool,
+}
+
+impl Expansion {
+    /// A new pass: the counts start again, and what was stopped stays so.
+    pub(super) fn next_pass(&mut self) {
+        self.views = 0;
+        self.self_nested = 0;
+    }
+}
+
+/// The user views being expanded, the innermost first. Shared, so a body
+/// kept to be lowered later holds on to it for the price of a pointer.
+pub(super) struct ViewChain {
+    name: Symbol,
+    outer: Option<std::rc::Rc<ViewChain>>,
+    depth: u32,
+}
+
+impl ViewChain {
+    fn names(&self) -> impl Iterator<Item = &Symbol> {
+        std::iter::successors(Some(self), |link| link.outer.as_deref()).map(|link| &link.name)
+    }
+}
+
 /// The default-value expression of a parameter, if it declares one (RFC-0007
 /// D-B). A parameter with a default is not required at the call site;
 /// the default is evaluated in the callee scope when the argument is omitted.
@@ -221,17 +261,13 @@ impl Interpreter {
     pub(super) fn lower_slot_source(&mut self, source: &SlotSource) -> Vec<RenderNode> {
         let frame = self.env.enter_closure(source.env.clone());
         let enclosing = std::mem::replace(&mut self.cur_inst, source.inst);
-        let pushed = source.outer.is_some();
-        if let Some(outer) = &source.outer {
-            self.slot_stack.push(outer.clone());
-        }
+        self.slot_stack
+            .push(source.outer.clone().unwrap_or_default());
         let known: Vec<&str> = source.known_views.iter().map(String::as_str).collect();
         // The block's `let`s are defined first, as a `when` or `for` body's
         // are, among the names of the call and gone with them.
         let nodes = self.lower_body_members(&source.members, &known, false);
-        if pushed {
-            self.slot_stack.pop();
-        }
+        self.slot_stack.pop();
         self.cur_inst = enclosing;
         self.env.leave_closure(frame);
         nodes
@@ -708,7 +744,7 @@ impl Interpreter {
     /// against the persistent root env, exactly as before, so its snapshot stays
     /// empty and render behaviour is unchanged.
     pub(super) fn capture_env_snapshot(&self) -> Vec<(Symbol, Value)> {
-        if self.instance_depth == 0
+        if self.views.is_none()
             && self.for_depth == 0
             && self.nav_depth == 0
             && self.restored_depth == 0
@@ -769,10 +805,26 @@ impl Interpreter {
         );
         let el = settled.as_ref().unwrap_or(el);
 
-        // Runtime depth bound (RFC-0007 §4): a guarded recursion whose
-        // guard never terminates at lower time is truncated with a diagnostic
-        // rather than overflowing the native stack.
-        if self.instance_depth >= MAX_INSTANCE_DEPTH {
+        // A view that ran away is not expanded inside itself again: a body
+        // that calls itself twice would otherwise be expanded twice at every
+        // one of the levels above the bound.
+        let inside_itself = self
+            .views
+            .as_deref()
+            .is_some_and(|chain| chain.names().any(|name| name == &el.name));
+        if self.expansion.spent || (inside_itself && self.cut_views.contains(&el.name)) {
+            return;
+        }
+        if !self.count_expansion(el, inside_itself) {
+            return;
+        }
+
+        // Runtime depth bound (RFC-0007 §4): a recursion whose guard never
+        // stops it is truncated with a diagnostic rather than expanded until
+        // the stack or the memory runs out.
+        let depth = self.views.as_deref().map_or(0, |chain| chain.depth);
+        if depth >= MAX_INSTANCE_DEPTH {
+            self.cut_runaway(&el.name);
             self.errors.push(CompileError::RecursiveView {
                 span: el.span,
                 path: format!(
@@ -782,7 +834,12 @@ impl Interpreter {
             });
             return; // truncate the subtree; never recurse past the bound
         }
-        self.instance_depth += 1;
+        let outer_views = self.views.clone();
+        self.views = Some(std::rc::Rc::new(ViewChain {
+            name: el.name.clone(),
+            outer: outer_views.clone(),
+            depth: depth + 1,
+        }));
 
         // Slots (RFC-0007 D-A, RFC-0062): each is lowered here, in the
         // *caller's* scope, capturing the caller's names, and handed to the
@@ -804,7 +861,7 @@ impl Interpreter {
                     let _ = self.lower_slot_source(source);
                 }
             }
-            self.instance_depth -= 1;
+            self.views = outer_views;
             return;
         }
 
@@ -921,21 +978,54 @@ impl Interpreter {
             laid_out = with_layout(&callee.body, &layout, &callee.params);
             &laid_out
         };
-        let pushed = frame.is_some();
-        if let Some(frame) = frame {
-            self.slot_stack.push(frame);
-        }
+        // A view sees its own slots and no caller's: one with none has an
+        // empty frame, so a name in its body is never a slot it was not given.
+        self.slot_stack.push(frame.unwrap_or_default());
         let nodes = self.lower_scope(body, known_views);
-        if pushed {
-            self.slot_stack.pop();
-        }
+        self.slot_stack.pop();
         self.ctx_chain = outer_contexts;
         self.cur_inst = caller_inst;
         out.extend(nodes);
 
         // 4) Close the instance scope (RFC-0007 §2 step 6).
         self.env.truncate(snapshot);
-        self.instance_depth -= 1;
+        self.views = outer_views;
+    }
+
+    /// Counts one more view against what a pass may expand, and says whether
+    /// it still fits. The first that does not is told, and cuts the views that
+    /// were multiplying.
+    fn count_expansion(&mut self, el: &ElementNode, inside_itself: bool) -> bool {
+        self.expansion.views += 1;
+        self.expansion.self_nested += u32::from(inside_itself);
+        let limit = if self.expansion.views > MAX_VIEWS_PER_PASS {
+            self.expansion.spent = true;
+            MAX_VIEWS_PER_PASS
+        } else if self.expansion.self_nested > MAX_SELF_NESTED_PER_PASS {
+            self.cut_runaway(&el.name);
+            self.expansion.self_nested = 0;
+            MAX_SELF_NESTED_PER_PASS
+        } else {
+            return true;
+        };
+        self.errors.push(CompileError::ViewExpansionLimit {
+            span: el.span,
+            view: el.name.to_string(),
+            limit,
+        });
+        false
+    }
+
+    /// Marks `name`, and every view that repeats in the chain under it, as
+    /// run away.
+    fn cut_runaway(&mut self, name: &Symbol) {
+        let mut seen = std::collections::HashSet::new();
+        for outer in self.views.iter().flat_map(|chain| chain.names()) {
+            if !seen.insert(outer) {
+                self.cut_views.insert(outer.clone());
+            }
+        }
+        self.cut_views.insert(name.clone());
     }
 }
 

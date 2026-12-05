@@ -342,6 +342,47 @@ fn runaway_guarded_recursion_hits_depth_bound_without_panicking() {
     );
 }
 
+#[test]
+fn a_runaway_recursion_that_branches_is_cut_once() {
+    // Each level has twice the views of the one above it, and none is deep:
+    // only the count of them ends it, long before the depth bound.
+    let (mut interp, tree) = lower_named(
+        "View R(n: Int) { Column { when n > 0 { R(n + 1)\n R(n + 1) } } }\n\
+             View App() { R(1) }",
+        "App",
+    );
+    interp.tick();
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    let cut = interp
+        .errors()
+        .iter()
+        .filter(|e| matches!(e, CompileError::ViewExpansionLimit { .. }))
+        .count();
+    assert_eq!(cut, 1, "{:?}", interp.errors());
+    // Later frames draw what is there and expand no further.
+    interp.tick();
+    frame.clear();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    assert_eq!(interp.errors().len(), 1, "{:?}", interp.errors());
+}
+
+#[test]
+fn a_broken_program_whose_slots_recurse_is_lowered_and_ends() {
+    // What is left of two views after the header of the second is damaged:
+    // its body names `content`, which it was not given.
+    let parsed = parse(
+        "View Outer(content n{content}}View Inner|content n{content}}View M(){Outer{Inner{f()}}}",
+    );
+    assert_ne!(parsed.errors.len(), 0, "the damage is told");
+    let mut interp = Interpreter::new();
+    interp.load_views(&parsed.views);
+    let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
+    for view in &parsed.views {
+        let _ = interp.lower_view(view, &known);
+    }
+}
+
 // ── hot-reload across instances ─────────────────────────────────
 
 #[test]

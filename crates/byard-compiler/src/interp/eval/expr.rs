@@ -810,7 +810,7 @@ impl Interpreter {
                             let mut read = self.lower_expr(other, payload_name);
                             let want_present = op == BinOp::Ne;
                             return Box::new(move |ctx| {
-                                Value::Bool(!matches!(read(ctx), Value::Unit) == want_present)
+                                Value::Bool(matches!(read(ctx), Value::Unit) != want_present)
                             });
                         }
                         None => {}
@@ -825,7 +825,7 @@ impl Interpreter {
                     let mut read = self.lower_expr(other, payload_name);
                     let want_present = op == BinOp::Ne;
                     return Box::new(move |ctx| {
-                        Value::Bool(!matches!(read(ctx), Value::Unit) == want_present)
+                        Value::Bool(matches!(read(ctx), Value::Unit) != want_present)
                     });
                 }
                 let mut lc = self.lower_expr(lhs, payload_name);

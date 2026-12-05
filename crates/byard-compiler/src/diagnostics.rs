@@ -664,6 +664,16 @@ pub enum CompileError {
         /// The package that declares a view of that name.
         package: String,
     },
+    /// A view multiplies as it is drawn: one pass expanded more views than it
+    /// may, and the drawing stopped there.
+    ViewExpansionLimit {
+        /// The call that did not fit.
+        span: Span,
+        /// The view it calls.
+        view: String,
+        /// The limit that was reached.
+        limit: u32,
+    },
     /// A user-`View` call cycle is not guarded by a `when`/`for` structural
     /// boundary, so instantiation would diverge (RFC-0007 §4).
     RecursiveView {
@@ -1799,6 +1809,7 @@ impl CompileError {
             | Self::IntrinsicShadowed { span, .. }
             | Self::ImportShadowsBuiltin { span, .. }
             | Self::RecursiveView { span, .. }
+            | Self::ViewExpansionLimit { span, .. }
             | Self::UnknownAnimation { span, .. }
             | Self::LayoutPropNotAnimatable { span, .. }
             | Self::TooManyKeyframes { span, .. }
@@ -1967,6 +1978,7 @@ impl CompileError {
             | Self::IntrinsicShadowed { span, .. }
             | Self::ImportShadowsBuiltin { span, .. }
             | Self::RecursiveView { span, .. }
+            | Self::ViewExpansionLimit { span, .. }
             | Self::UnknownAnimation { span, .. }
             | Self::LayoutPropNotAnimatable { span, .. }
             | Self::TooManyKeyframes { span, .. }
@@ -2143,6 +2155,7 @@ impl CompileError {
             Self::IntrinsicShadowed { .. } => "IntrinsicShadowed",
             Self::ImportShadowsBuiltin { .. } => "ImportShadowsBuiltin",
             Self::RecursiveView { .. } => "RecursiveView",
+            Self::ViewExpansionLimit { .. } => "ViewExpansionLimit",
             Self::UnknownAnimation { .. } => "UnknownAnimation",
             Self::LayoutPropNotAnimatable { .. } => "LayoutPropNotAnimatable",
             Self::TooManyKeyframes { .. } => "TooManyKeyframes",
@@ -2755,6 +2768,10 @@ impl CompileError {
             Self::RecursiveView { path, .. } => {
                 format!("recursive view cycle without a `when`/`for` guard: {path}")
             }
+            Self::ViewExpansionLimit { view, limit, .. } => format!(
+                "`{view}` multiplies as it is drawn: more than {limit} views in one pass, so no more \
+                 are drawn; draw it, or the block it is given, once on each level, or stop it sooner"
+            ),
             Self::UnknownAnimation { name, hint, .. } => {
                 with_hint(format!("unknown animation curve `{name}`"), hint.as_deref())
             }

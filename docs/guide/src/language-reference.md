@@ -447,6 +447,11 @@ Text("{xs[0]} {xs[9] ?? 0} {none.max() ?? 0} {(xs + [4]).len}")
 
 That draws `3 0 0 4`.
 
+`xs + ys` is the items of `xs` and then those of `ys`. From edition 2027 the two hold items
+of one type (`TypeMismatch`): `Int`s beside `Float`s make a list of `Float`s, items that may be
+`none` a list of items that may be, and a record written in a list literal on either side is
+judged field by field against the records on the other.
+
 Every method returns a new value and leaves the list as it was.
 
 | Method | Result |

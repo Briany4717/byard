@@ -721,3 +721,55 @@ Text("{a.union().len}")
 //# diagnostics: 5
 let xs = [1, 2, 3]
 Text("{xs.removeAt("a").len} {xs.slice("a", 1).len} {xs.join(3)} {xs.contains("a")} {xs.indexOf("a")}")
+
+//# case: lists-of-two-item-types-are-not-joined-in-2027
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 3
+let ns = [1, 2]
+let names = ["a"]
+Text("{(ns + names).len} {(ns + ["b"]).len} {(["c"] + ns).len}")
+
+//# case: joined-lists-of-numbers-take-the-wider-type
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 1
+var ns: List<Int> = [1]
+on mount => {
+    ns = ns + [1.5]
+}
+Text("{ns}")
+
+//# case: lists-of-items-that-fit-are-joined
+//# edition: 2027
+//# fragment
+//# text: 3 | 2 | 2
+let ns: List<Int> = [1]
+let ds: List<Float> = [2.5]
+let none: List<Int> = []
+let maybe: List<Int?> = [none.get(0)]
+Text("{(ns + ds + ns).len}")
+Text("{(ns + none + [2]).len}")
+Text("{(ns + maybe).len}")
+
+//# case: a-record-written-into-a-joined-list-is-judged-field-by-field
+//# edition: 2027
+//# error: UnknownField
+//# diagnostics: 2
+type P = { name: Str }
+View Main() {
+    var ps: List<P> = [{ name: "a" }]
+    on mount => {
+        ps = ps + [{ name: "b", nmae: "x" }]
+        ps = [{ name: "c", extra: 1 }] + ps
+    }
+    Text("{ps.len}")
+}
+
+//# case: lists-of-two-item-types-are-joined-before-2027
+//# fragment
+//# text: 2
+let ns = [1]
+Text("{(ns + ["b"]).len}")

@@ -2800,6 +2800,21 @@ impl Interpreter {
                     }
                 }))
             }
+            "union" | "intersection" | "difference" => {
+                let op = name.as_str().to_string();
+                let mut other = self.lower_expr(&args.first()?.value, payload_name);
+                Some(Box::new(move |ctx| {
+                    let other = other(ctx);
+                    match (base_c(ctx), other) {
+                        (Value::Set(a), Value::Set(b)) => Value::Set(match op.as_str() {
+                            "union" => a.union(&b),
+                            "intersection" => a.intersection(&b),
+                            _ => a.difference(&b),
+                        }),
+                        (other, _) => other,
+                    }
+                }))
+            }
             // `xs.first()` and `xs.last()`: the item at either end, or nothing.
             "first" | "last" => {
                 let last = name.as_str() == "last";

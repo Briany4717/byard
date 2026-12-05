@@ -140,7 +140,14 @@ fn methods_of(ty: &Ty) -> Option<&'static [&'static str]> {
 const MAP_METHODS: [&str; 4] = ["set", "remove", "keys", "values"];
 /// The methods of a `Color`.
 const COLOR_METHODS: [&str; 4] = ["alpha", "mix", "lighten", "darken"];
-const SET_METHODS: [&str; 3] = ["add", "remove", "contains"];
+const SET_METHODS: [&str; 6] = [
+    "add",
+    "remove",
+    "contains",
+    "union",
+    "intersection",
+    "difference",
+];
 
 /// The methods a `Str` has at runtime (`len` is a field). Any other call on a
 /// `Str` silently evaluates to nothing, which is exactly what this diagnostic
@@ -5058,6 +5065,19 @@ impl Checker<'_> {
                 lambda_body_ty = Some(bt);
             }
         }
+        if matches!(
+            (recv, name.as_str()),
+            (Ty::Set(_), "union" | "intersection" | "difference")
+        ) && args.len() != 1
+        {
+            self.errors.push(CompileError::ArityMismatch {
+                span,
+                name: name.as_str().to_string(),
+                expected: 1,
+                found: args.len(),
+            });
+        }
+        let mut first_arg_ty: Option<Ty> = None;
         for (i, arg) in args.iter().enumerate() {
             if Some(i) == lambda_at && lambda_body_ty.is_some() {
                 continue;
@@ -5066,12 +5086,15 @@ impl Checker<'_> {
                 self.word(&arg.value);
             } else {
                 let found = self.check_expr(&arg.value);
+                if i == 0 {
+                    first_arg_ty = Some(found.clone());
+                }
                 // `push` adds an item, which has to be one the list holds.
                 if let (Ty::List(item), "push", 0) = (recv, name.as_str(), i) {
                     self.must_fit_expr(item, &arg.value, &found, arg.value.span());
                 }
                 // A map is given keys and values of its types, a set items of
-                // its own.
+                // its own (or another set of its type for set operations).
                 match (recv, name.as_str(), i) {
                     (Ty::Map(key, _), "set" | "remove", 0) => {
                         self.must_fit(key, &found, arg.value.span());
@@ -5081,6 +5104,9 @@ impl Checker<'_> {
                     }
                     (Ty::Set(item), "add" | "remove" | "contains", 0) => {
                         self.must_fit_expr(item, &arg.value, &found, arg.value.span());
+                    }
+                    (Ty::Set(_), "union" | "intersection" | "difference", 0) => {
+                        self.must_fit_expr(recv, &arg.value, &found, arg.value.span());
                     }
                     _ => {}
                 }
@@ -5107,6 +5133,17 @@ impl Checker<'_> {
             }
         }
         match (recv, name.as_str()) {
+            (Ty::Set(item), "union" | "intersection" | "difference") => {
+                if **item == Ty::Unknown {
+                    if let Some(Ty::Set(other)) = first_arg_ty {
+                        Ty::Set(other)
+                    } else {
+                        recv.clone()
+                    }
+                } else {
+                    recv.clone()
+                }
+            }
             (Ty::Map(..), "set" | "remove")
             | (Ty::Set(_), "add" | "remove")
             | (Ty::Color, "alpha" | "mix" | "lighten" | "darken")

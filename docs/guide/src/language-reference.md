@@ -549,7 +549,8 @@ when the key is not there: a `V?`, which `??` defaults. `m.len` is how many ther
 `m.set(k, v)` is the map with `k` set (its place kept if it was there, last if not), and
 `m.remove(k)` is the map without it, and `m.keys()` and `m.values()` are its keys and its
 values as lists, in its order. A `Set<T>` is made by `Set(["a", "b"])`, with each item
-once (`Set()` has none), and has `s.len`, `s.add(x)`, `s.remove(x)` and `s.contains(x)`.
+once (`Set()` has none), and has `s.len`, `s.add(x)`, `s.remove(x)`, `s.contains(x)`,
+`s.union(other)`, `s.intersection(other)` and `s.difference(other)`.
 
 Both keep the order things were added in, so `for sku, qty in stock { … }` and
 `for tag in tags { … }` are the same every time; with one name over a map, it is the value.

@@ -18,7 +18,9 @@ View Main() {
 
     Column #[grow: 1, bg: 0x14141C, p: 20, gap: 16] {
         Row #[gap: 12] {
-            Button("Card") #[width: 96, height: 40, bg: 0x3A3A58, radius: 8, color: 0xE7ECF2] => { card = !card }
+            Button("Card") #[width: 96, height: 40, bg: 0x3A3A58, radius: 8, color: 0xE7ECF2] => {
+                card = !card
+            }
             Button("Menu") #[
                 width: 96,
                 height: 40,
@@ -26,7 +28,9 @@ View Main() {
                 radius: 8,
                 color: 0xE7ECF2,
             ] as menuButton => { menu = !menu }
-            Button("Dialog") #[width: 96, height: 40, bg: 0x3A3A58, radius: 8, color: 0xE7ECF2] => { dialog = true }
+            Button("Dialog") #[width: 96, height: 40, bg: 0x3A3A58, radius: 8, color: 0xE7ECF2] => {
+                dialog = true
+            }
             Hint("Tip", "Only explains itself")
         }
 

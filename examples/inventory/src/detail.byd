@@ -52,7 +52,11 @@ View ProductDetail(
                             Row #[gap: 10, m: (top: 6)] {
                                 Action(label: "Receive", on_tap: { dialog = "in" })
                                 Action(label: "Ship", tone: "tonal", on_tap: { dialog = "out" })
-                                Action(label: "Adjust", tone: "tonal", on_tap: { dialog = "adjust" })
+                                Action(
+                                    label: "Adjust",
+                                    tone: "tonal",
+                                    on_tap: { dialog = "adjust" },
+                                )
                             }
                         }
                         Row #[gap: 10] {
@@ -72,7 +76,11 @@ View ProductDetail(
                                         Text(signed(m.kind, m.qty)) #[
                                             typo: t.label,
                                             width: 40,
-                                            color: m.kind == "out" ? t.secondary : m.kind == "in" ? t.tertiary : t.onSurfaceVariant,
+                                            color: m.kind == "out"
+                                                ? t.secondary
+                                                : m.kind == "in"
+                                                ? t.tertiary
+                                                : t.onSurfaceVariant,
                                         ]
                                         Text(kindLabel(m.kind)) #[
                                             typo: t.body,

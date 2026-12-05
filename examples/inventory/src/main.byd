@@ -91,7 +91,15 @@ View Main() {
     }
 
     // A new product, stamped with the time it was made.
-    let create = (sku: Str, name: Str, category: Str, qty: Int, min: Int, price: Float, location: Str) => {
+    let create = (
+        sku: Str,
+        name: Str,
+        category: Str,
+        qty: Int,
+        min: Int,
+        price: Float,
+        location: Str,
+    ) => {
         let at = now()
         let id = products.reduce(0, (m, p) => p.id > m ? p.id : m) + 1
         let made: Product = {
@@ -108,15 +116,38 @@ View Main() {
         products = products.push(made)
         if qty > 0 {
             let mid = movements.reduce(0, (m, x) => x.id > m ? x.id : m) + 1
-            movements = [{ id: mid, productId: id, kind: "in", qty: qty, note: "Opening stock", at: at }] + movements
+            movements = [
+                { id: mid, productId: id, kind: "in", qty: qty, note: "Opening stock", at: at },
+            ] + movements
         }
         save()
         replace(productsPath, "/product/{id}")
     }
 
-    let update = (id: Int, sku: Str, name: Str, category: Str, min: Int, price: Float, location: Str) => {
+    let update = (
+        id: Int,
+        sku: Str,
+        name: Str,
+        category: Str,
+        min: Int,
+        price: Float,
+        location: Str,
+    ) => {
         let at = now()
-        products = products.map(p => p.id == id ? { ..p, sku: sku, name: name, category: category, min: min, price: price, location: location, updated: at } : p)
+        products = products.map(
+            p => p.id == id
+                ? {
+                    ..p,
+                    sku: sku,
+                    name: name,
+                    category: category,
+                    min: min,
+                    price: price,
+                    location: location,
+                    updated: at,
+                }
+                : p,
+        )
         save()
         back(productsPath)
     }
@@ -128,9 +159,13 @@ View Main() {
         let cur = products.find(p => p.id == productId)
         let delta = kind == "out" ? 0 - qty : qty
         if (cur.qty ?? 0) + delta >= 0 && qty != 0 {
-            products = products.map(p => p.id == productId ? { ..p, qty: p.qty + delta, updated: at } : p)
+            products = products.map(
+                p => p.id == productId ? { ..p, qty: p.qty + delta, updated: at } : p,
+            )
             let mid = movements.reduce(0, (m, x) => x.id > m ? x.id : m) + 1
-            movements = [{ id: mid, productId: productId, kind: kind, qty: qty, note: note, at: at }] + movements
+            movements = [
+                { id: mid, productId: productId, kind: kind, qty: qty, note: note, at: at },
+            ] + movements
             save()
         }
     }
@@ -167,7 +202,10 @@ View Main() {
     Column #[bg: t.background, grow: 1] {
         Row #[bg: t.surfaceContainer, p: (vertical: 10, horizontal: 20), gap: 6, align: center] {
             Text("Stockroom") #[typo: t.title, color: t.onSurface, m: (right: 16)]
-            Button("Dashboard") #[..tabButton, selected: tab == "dashboard"] => { lowFilter = false tab = "dashboard" }
+            Button("Dashboard") #[..tabButton, selected: tab == "dashboard"] => {
+                lowFilter = false
+                tab = "dashboard"
+            }
             Button("Products") #[..tabButton, selected: tab == "products"] => tab = "products"
             Button("Movements") #[..tabButton, selected: tab == "movements"] => tab = "movements"
             Button("Settings") #[..tabButton, selected: tab == "settings"] => tab = "settings"
@@ -183,7 +221,12 @@ View Main() {
         when loaded {
             NavHost(active: tab) #[grow: 1, transition: fade] {
                 tab "dashboard" {
-                    Dashboard(products: products, movements: movements, on_open: {|id| open(id) }, on_low: { lowFilter = true tab = "products" })
+                    Dashboard(
+                        products: products,
+                        movements: movements,
+                        on_open: {|id| open(id) },
+                        on_low: { lowFilter = true tab = "products" },
+                    )
                 }
                 tab "products" {
                     NavStack(path: productsPath) #[grow: 1, transition: slide, swipe_back: true] {
@@ -200,7 +243,9 @@ View Main() {
                                 editing: 0,
                                 products: products,
                                 min_default: minDefault,
-                                on_create: {|sku, name, category, qty, min, price, location| create(sku, name, category, qty, min, price, location) },
+                                on_create: {|sku, name, category, qty, min, price, location|
+                                    create(sku, name, category, qty, min, price, location)
+                                },
                                 on_cancel: { back(productsPath) },
                             )
                         }
@@ -220,7 +265,9 @@ View Main() {
                                 editing: params.id.toInt() ?? 0,
                                 products: products,
                                 min_default: minDefault,
-                                on_update: {|id, sku, name, category, min, price, location| update(id, sku, name, category, min, price, location) },
+                                on_update: {|id, sku, name, category, min, price, location|
+                                    update(id, sku, name, category, min, price, location)
+                                },
                                 on_cancel: { back(productsPath) },
                             )
                         }

@@ -1,7 +1,12 @@
 // The product list: a search box, category chips, a low-stock toggle, columns
 // that sort, and one row a product in a list that builds only what is in view.
 
-View ProductList(products: List<Product>, low: Bool = false, on_open: Fn(Int) = {|_| }, on_new: Fn() = {}) {
+View ProductList(
+    products: List<Product>,
+    low: Bool = false,
+    on_open: Fn(Int) = {|_| },
+    on_new: Fn() = {},
+) {
     inject Theme as t
 
     var query: Str = ""

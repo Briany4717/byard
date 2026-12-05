@@ -10,4 +10,8 @@ enum Variant {
     outlined,
 }
 
-private fn fill(v: Variant) -> Int => v == Variant.filled ? 0x6750A4 : v == Variant.tonal ? 0x3A3150 : 0x14141C
+private fn fill(v: Variant) -> Int => v == Variant.filled
+    ? 0x6750A4
+    : v == Variant.tonal
+    ? 0x3A3150
+    : 0x14141C

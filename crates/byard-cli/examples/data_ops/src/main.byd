@@ -117,7 +117,9 @@ View Main() {
 
         // ── sort, reduce and the rest of the second batch ────────────────
         Text("SORT, REDUCE, FIND") #[color: 0x6750A4, size: 12, weight: bold]
-        Text("sum  →  {xs.reduce(0, (acc, x) => acc + x)}   max  →  {xs.max()}   min  →  {xs.min()}")
+        Text(
+            "sum  →  {xs.reduce(0, (acc, x) => acc + x)}   max  →  {xs.max()}   min  →  {xs.min()}",
+        )
             #[color: 0xCCD2E0, size: 15]
         Text("first above 2  →  {xs.find(x => x > 2)}   index of n  →  {xs.indexOf(n)}")
             #[color: 0xCCD2E0, size: 15]

@@ -499,3 +499,45 @@ View Main() { Text("{f()}") }
 //# diagnostics: 1
 fn f(a: Int, b: Int = 1) -> Int => a + b
 View Main() { Text("{f()}") }
+
+//# case: a-field-a-returned-record-s-type-does-not-have-is-told-in-every-edition
+//# error: UnknownField
+type Point = { x: Int }
+fn origin() -> Point => { y: 2 }
+View Main() { Text("{origin().x}") }
+
+//# case: a-returned-record-writes-every-field-its-type-needs
+//# edition: 2027
+//# error: MissingRecordField
+type Point = { x: Int, y: Int }
+fn origin() -> Point => { x: 0 }
+View Main() { Text("{origin().x}") }
+
+//# case: a-returned-record-s-fields-are-of-their-types
+//# edition: 2027
+//# error: TypeMismatch
+type Point = { x: Int }
+fn at(flag: Bool) -> Point => flag ? { x: 0 } : { x: "none" }
+View Main() { Text("{at(true).x}") }
+
+//# case: a-view-s-fn-returns-records-that-are-judged-too
+//# edition: 2027
+//# error: MissingRecordField
+type Point = { x: Int, y: Int }
+View Main() {
+    fn points() -> List<Point> => [{ x: 0, y: 0 }, { x: 1 }]
+    Text("{points().len}")
+}
+
+//# case: before-2027-a-returned-record-may-leave-a-field-out
+//# text: 0
+type Point = { x: Int, y: Int }
+fn origin() -> Point => { x: 0 }
+View Main() { Text("{origin().x}") }
+
+//# case: a-returned-record-may-leave-out-an-optional-field
+//# edition: 2027
+//# text: 3
+type Point = { x: Int, label: Str? }
+fn at(n: Int) -> Point => { x: n }
+View Main() { Text("{at(3).x}") }

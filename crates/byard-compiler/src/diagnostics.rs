@@ -615,6 +615,16 @@ pub enum CompileError {
         /// The callee view name.
         callee: String,
     },
+    /// A record literal given where a declared record is wanted leaves out
+    /// fields that are not optional.
+    MissingRecordField {
+        /// Source range of the literal.
+        span: Span,
+        /// The record it is written as.
+        record: String,
+        /// The fields it lacks, in declared order.
+        fields: Vec<String>,
+    },
     /// The same callee parameter was bound twice, positional + named, or named
     /// twice (RFC-0007 §6).
     DuplicateParam {
@@ -1804,6 +1814,7 @@ impl CompileError {
             | Self::ViewArityMismatch { span, .. }
             | Self::UnknownParam { span, .. }
             | Self::MissingParam { span, .. }
+            | Self::MissingRecordField { span, .. }
             | Self::DuplicateParam { span, .. }
             | Self::ViewCallAction { span, .. }
             | Self::IntrinsicShadowed { span, .. }
@@ -1973,6 +1984,7 @@ impl CompileError {
             | Self::ViewArityMismatch { span, .. }
             | Self::UnknownParam { span, .. }
             | Self::MissingParam { span, .. }
+            | Self::MissingRecordField { span, .. }
             | Self::DuplicateParam { span, .. }
             | Self::ViewCallAction { span, .. }
             | Self::IntrinsicShadowed { span, .. }
@@ -2150,6 +2162,7 @@ impl CompileError {
             Self::ViewArityMismatch { .. } => "ViewArityMismatch",
             Self::UnknownParam { .. } => "UnknownParam",
             Self::MissingParam { .. } => "MissingParam",
+            Self::MissingRecordField { .. } => "MissingRecordField",
             Self::DuplicateParam { .. } => "DuplicateParam",
             Self::ViewCallAction { .. } => "ViewCallAction",
             Self::IntrinsicShadowed { .. } => "IntrinsicShadowed",
@@ -2712,6 +2725,19 @@ impl CompileError {
             } => format!("missing argument `{name}` for function `{callee}`"),
             Self::MissingParam { name, callee, .. } => {
                 format!("missing required argument `{name}` for view `{callee}`")
+            }
+            Self::MissingRecordField { record, fields, .. } => {
+                let named: Vec<String> = fields.iter().map(|f| format!("`{f}`")).collect();
+                let named = named.join(", ");
+                let them = if fields.len() == 1 { "it" } else { "them" };
+                // What an enum's case carries is written by name too.
+                if record.contains('.') {
+                    return format!("`{record}` carries {named}: give {them} here");
+                }
+                format!(
+                    "this `{record}` is missing {named}: write {them} here, or declare {them} `?` if \
+                     a `{record}` may lack {them}"
+                )
             }
             Self::DuplicateParam {
                 name,

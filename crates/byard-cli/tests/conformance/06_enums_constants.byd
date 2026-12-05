@@ -203,7 +203,7 @@ let by: Map<Str, Place> = ["west": { name: "Bergen" }]
 View Main() { Text("{home.name} {all.len} {by["west"]?.name ?? "-"}") }
 
 //# case: constant-record-that-lacks-a-field
-//# error: TypeMismatch
+//# error: MissingRecordField
 //# diagnostics: 1
 type Place = { name: Str, size: Int }
 let all: List<Place> = [{ name: "Oslo" }]

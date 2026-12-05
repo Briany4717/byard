@@ -1092,6 +1092,22 @@ View Main() { Item() }
 error[MissingParam]: missing required argument `leading` for view `Item`
 ```
 
+## MissingRecordField
+
+A record literal written where a declared record is wanted leaves out a field that is not marked `?`: in a `var`'s first value or a later one, an item of a list, a value of a map, a constant, or, from edition 2027, the result of a `fn`. A value of an `enum` case left out is told the same way. Write the field, or declare it `?` if the record may lack it.
+
+```byld,fails
+type Point = { x: Int, y: Int }
+View Main() {
+    var at: Point = { x: 0 }
+    Text("{at.x}")
+}
+```
+
+```diagnostic
+error[MissingRecordField]: this `Point` is missing `y`: write it here, or declare it `?` if a `Point` may lack it
+```
+
 ## MissingShapeParam
 
 A shape command is missing a required geometry parameter (e.g. an `arc` without `r`).

@@ -54,12 +54,14 @@ You now have three files. The first is the manifest, `byard.toml`:
 
 ```toml
 [project]
-name  = "hello"
-entry = "main.byd"
+name    = "hello"
+entry   = "main.byd"
+edition = "2027"
 ```
 
 `name` is the project's name. `entry` is the file that holds the view that
-runs. The second is `main.byd`, a starter that counts taps and edits a label:
+runs. `edition` is the [edition](language-reference.md#editions) of the language
+the project is written in, and a new project is written in the newest one. The second is `main.byd`, a starter that counts taps and edits a label:
 
 ```byld
 // hello, starter view

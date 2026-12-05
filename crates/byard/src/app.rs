@@ -50,7 +50,7 @@ use byard_core::frame::{RenderFrame, TargetId};
 use byard_core::relay::IoResult;
 use byard_project::ProjectError;
 
-use crate::report::{ByardErrorExt as _, CompileReport};
+use crate::report::{ByardErrorExt as _, CompileReport, Fault, FaultHook, FaultLog};
 use byard_core::{
     ByardError, Engine, InputEvent, LogicRuntime, PlatformHost, PointerButton, PointerState,
     WindowSize,
@@ -105,6 +105,8 @@ pub struct App {
     hot_reload: bool,
     /// Where to write a trace of every frame: see [`trace`](App::trace).
     trace: Option<PathBuf>,
+    /// What else to do with a fault: see [`on_fault`](App::on_fault).
+    pub(crate) on_fault: Option<FaultHook>,
 }
 
 /// The program a running app reloads into, and the watcher that sends it.
@@ -147,6 +149,7 @@ impl App {
             duplicate_views: Vec::new(),
             hot_reload: false,
             trace: None,
+            on_fault: None,
         }
     }
 
@@ -165,6 +168,29 @@ impl App {
     #[must_use]
     pub fn trace(mut self, path: impl Into<PathBuf>) -> Self {
         self.trace = Some(path.into());
+        self
+    }
+
+    /// Calls `hook` for each [`Fault`] of the running program: something it
+    /// did that has no right answer, such as a division by zero or an index
+    /// past the end of a list. The program carries on either way, and the
+    /// fault is printed to stderr either way; the hook is for an app that
+    /// also wants to count them or send them somewhere. Each place in the
+    /// source faults once until the program is reloaded.
+    ///
+    /// The hook runs on the thread that runs the program, between two frames,
+    /// so it must not block.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), byard::ByardError> {
+    /// byard::App::new(env!("CARGO_MANIFEST_DIR"))
+    ///     .on_fault(|fault| eprintln!("report: {fault}"))
+    ///     .run()
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn on_fault(mut self, hook: impl FnMut(&Fault) + Send + 'static) -> Self {
+        self.on_fault = Some(Box::new(hook));
         self
     }
 
@@ -404,7 +430,7 @@ impl App {
             http,
             icon,
             bundle_id,
-            ..
+            source_map,
         } = load_program(&self.entry).map_err(announced)?;
         let reloads = if self.hot_reload {
             Some(self.follow_project()?)
@@ -437,6 +463,10 @@ impl App {
             height_bits: Arc::new(AtomicU32::new(h0.to_bits())),
             reloads,
             trace,
+            faults: FaultLog {
+                source_map,
+                hook: self.on_fault,
+            },
             mods: byard_core::KeyModifiers::default(),
             multi: shape.is_multi(),
             title: self.title.clone(),
@@ -635,6 +665,9 @@ struct Host {
     reloads: Option<Reloads>,
     /// The trace every frame is written to, when the app was asked for one.
     trace: Option<byard_core::telemetry::trace::TraceWriter>,
+    /// What to do with the program's faults: taken by the logic thread when it
+    /// starts.
+    faults: FaultLog,
     /// The modifier keys held now, stamped onto the events this host creates
     /// (RFC-0041 §2).
     mods: byard_core::KeyModifiers,
@@ -966,6 +999,7 @@ impl Host {
         let reloads = self.reloads.clone();
         let title = self.title.clone();
         let app_id = self.app_id.clone();
+        let faults = std::mem::take(&mut self.faults);
 
         engine.start_logic_from_view(move |_arena| {
             let mut interp = Interpreter::new();
@@ -1007,6 +1041,7 @@ impl Host {
                 reloads,
                 reloaded: std::cell::Cell::new(false),
                 errors_told,
+                faults,
                 has_panel,
             })
         })?;
@@ -1102,15 +1137,18 @@ struct AppRuntime {
     reloaded: std::cell::Cell<bool>,
     /// How many of the interpreter's errors have been printed.
     errors_told: usize,
+    /// Where the program's faults go.
+    faults: FaultLog,
     /// Whether the program has a `Panel`, which decided the backend it runs on.
     has_panel: bool,
 }
 
 impl AppRuntime {
     /// Prints what the program reported since the last frame: a reply that
-    /// did not match its record type, a reload's lowering errors. A shipped
-    /// app has no overlay, so standard error is where it can be read.
+    /// did not match its record type, a reload's lowering errors, a fault. A
+    /// shipped app has no overlay, so standard error is where it can be read.
     fn tell_new_errors(&mut self) {
+        self.faults.tell(self.interp.take_faults());
         let errors = self.interp.errors();
         for error in errors.iter().skip(self.errors_told) {
             eprintln!("  {}", error.headline());
@@ -1162,6 +1200,7 @@ impl AppRuntime {
             self.tree = tree;
         }
         self.views = parsed.views;
+        self.faults.source_map = parsed.source_map;
         self.reloaded.set(true);
     }
 }
@@ -1400,6 +1439,7 @@ mod tests {
             reloads: Some(Arc::clone(reloads)),
             reloaded: std::cell::Cell::new(false),
             errors_told: 0,
+            faults: FaultLog::default(),
             has_panel: false,
         }
     }
@@ -1408,6 +1448,44 @@ mod tests {
         let mut frame = RenderFrame::new();
         app.evaluate_tick(&mut frame, &[], &[]);
         frame.texts().iter().map(|t| t.text.clone()).collect()
+    }
+
+    /// A fault of the running program reaches the app's hook once per place,
+    /// pointing into the program that is running after an edit too.
+    #[test]
+    fn a_fault_reaches_the_apps_hook_once_with_its_line() {
+        let dir = hot_project(
+            "fault",
+            "View Main() {\n    var n = 0\n    Text(\"{10 / n}\")\n}",
+        );
+        let reloads: Reloads = Arc::default();
+        let mut app = runtime(&dir, &reloads);
+        let told: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let sink = Arc::clone(&told);
+        app.faults = FaultLog {
+            source_map: load_program(&dir).unwrap().source_map,
+            hook: Some(Box::new(move |fault| {
+                sink.lock().unwrap().push(fault.render());
+            })),
+        };
+        texts(&mut app);
+        texts(&mut app);
+        {
+            let told = told.lock().unwrap();
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(told[0].contains("main.byd:3:"), "{}", told[0]);
+        }
+
+        std::fs::write(
+            dir.join("src/main.byd"),
+            "View Main() {\n    var n = 0\n    let more = 1\n    Text(\"{more % n}\")\n}",
+        )
+        .unwrap();
+        reloads.publish(byard_project::live::reresolve(Some(&dir)));
+        texts(&mut app);
+        let told = told.lock().unwrap();
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert!(told[1].contains("main.byd:4:"), "{}", told[1]);
     }
 
     /// An edit to a view reaches the running app, and asks for the frame that

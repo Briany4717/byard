@@ -97,7 +97,7 @@ Text("{on} {key} {type}")
 | Angle | `90deg`, `1.5rad` | A `Float`, in radians. From edition 2027 an `Angle`. |
 | Duration | `200ms`, `1.4s`, `5min` | An `Int`, in milliseconds: `1.4s` is `1400`. From edition 2027 a `Duration`. |
 | Percentage | `50%` | Only as a step of `anim.keyframes`. |
-| Nothing | `none` | Only for an optional parameter. See [optional values](#optional-values). |
+| Nothing | `none` | A value of every `T?`. See [optional values](#optional-values). |
 
 An `Int` is a 64-bit signed whole number, from -9223372036854775808 to
 9223372036854775807. A literal larger than that is an error. A `Float` is a 64-bit IEEE 754
@@ -212,7 +212,10 @@ another, and the only thing that changes is which value a `var` holds.
   may be written after the name, and has to be when the value says nothing: an empty list,
   or a list of mixed things, is `CannotInfer`.
 - A **lambda's parameters** may be typed, and otherwise take their types from where the
-  lambda is used.
+  lambda is used: the item of the list whose method it is given to, or what the `Fn(…)` it is
+  written for says (a view's callback given by name, a `context`'s field, a parameter of a
+  `fn`, a binding with that type). Before edition 2027 the `Fn(…)` only tells of a field its
+  record does not have (`UnknownField`).
 
 ### What the checker checks
 
@@ -220,11 +223,19 @@ another, and the only thing that changes is which value a `var` holds.
 
 - every name, view, method, field of a declared record type, enum case, attribute and event
   exists, and suggests the nearest one that does;
+- a method is called, with its parentheses: `xs.sum` is `MethodNotCalled`, and `xs.sum()` is
+  the sum. A list, a text, a map and a set have one field, `len`, and no value of those, of a
+  number or of a `Bool` has any other (`UnknownField`);
 - the arguments of a view call are the right number, have the right names and the right
   types, and that a binding is given a `var`;
 - the two sides of an operator can be combined (`"a" - 1`, `true + 1` and `1 < 2 < 3` are
   `TypeMismatch`), and that two values compared with `==` are of one type;
-- a constant with a written type has a value of that type (`ConstantTypeMismatch`);
+- a constant with a written type has a value of that type (`ConstantTypeMismatch`); a record
+  literal there, alone or in a list or a map, is judged field by field as below;
+- a shared `fn` and a constant read a record as a view does: a field it does not have is
+  `UnknownField`. From edition 2027 everything else a view is told about what it reads there
+  is told in them too (an optional field read without a default, a `match` on a field that
+  leaves a case out); before, it is not;
 - a call to a `fn`, a named action or a callback gives the number of arguments it declares
   (`ArityMismatch`) and each of the type it declares (`ArgumentTypeMismatch`, and
   `CallbackTypeMismatch` for a callback); an `Int` given for a `Float` is a `Float`. A `fn`'s
@@ -233,10 +244,12 @@ another, and the only thing that changes is which value a `var` holds.
   type the list holds, a lambda given to `map`, `filter`, `find` or `sortBy` takes one
   parameter and one given to `reduce` two, and what `filter` and `find` give back is a `Bool`
   (`PredicateNotBool`). The parameter of such a lambda is of the item's type when the list is
-  of numbers, text or truth;
+  of numbers, text, truth, records or, from edition 2027, colours, durations or angles;
 - a record literal given where a declared record is wanted (a `var`'s first value or a later
-  one, an item of a list) writes only fields the record has (`UnknownField`), of the types it
-  has (`TypeMismatch`), and all the fields it needs, the ones not marked `?`;
+  one, an item of a list, the result of a `fn`) writes only fields the record has
+  (`UnknownField`), of the types it has (`TypeMismatch`), and all the fields it needs, the ones
+  not marked `?` (`MissingRecordField`). Before edition 2027 a `fn`'s result is held only to
+  writing no field its record does not have;
 - `for` goes over a list, a set or a map;
 - every type written is one: built in (`Int`, `Float`, `Str`, `Bool`, `Color`, `List<T>`,
   `Map<K, V>`, `Set<T>`, `Fn(…)`, `Slot`, and the `Screen` and `Window` the language provides)
@@ -252,8 +265,11 @@ another, and the only thing that changes is which value a `var` holds.
 - a default given with `??` is of the type it stands in for.
 
 An `Int` may be given where a `Float` is wanted, and is converted: `var w: Float = 3` holds
-`3.0`, so `w / 2` is `1.5`, and so does a `Float` `var` that is later written an `Int`. Nothing
-else converts.
+`3.0`, so `w / 2` is `1.5`. That is so wherever a `Float` is declared: a `var`, a `let` or a
+constant, a field of a record, a `store` or a `context`, an item of a `List<Float>`, a value
+of a `Map`, what an enum's case carries, a parameter and what a callback is given. Arithmetic
+whose result is a `Float` is done with decimals, whatever was written into the values. The
+arithmetic of two `Int`s is theirs: `var w: Float = 7 / 2` holds `3.0`. Nothing else converts.
 
 ## Values as text
 
@@ -333,8 +349,8 @@ That draws `3 -3 3.5 -1 0`.
 `<`, `<=`, `>` and `>=` compare two numbers, an `Int` with a `Float` included: `1 == 1.0` is
 `true`.
 
-A zero divisor that is only known when the program runs, and an overflow, are not reported:
-only the written zero is. What the roadmap still has to do about them is under step 10.
+A zero divisor that is only known when the program runs, and an overflow, are
+[faults](#faults).
 
 | Method | On | Result |
 |--------|----|--------|
@@ -389,6 +405,28 @@ then only the arm it picks.
 A number, a text, a list or a record where a `Bool` goes (`1 && true`, `!5`) is `TypeMismatch`.
 So is the condition of `when`, `if` and `? :`, and so are the two arms of a `? :` of two types,
 though an `Int` beside a `Float` is a `Float`.
+
+### Faults
+
+A **fault** is something a running program does that has no right answer. It never stops the
+program, which carries on with the answer given here, and it is told to whoever is running it:
+
+| Fault | The program goes on with |
+|-------|--------------------------|
+| `DivisionByZero`: `n / 0`, `n % 0` | `0` |
+| `IntOverflow`: arithmetic on an `Int` past its range | the wrapped number in edition 2026, the largest or smallest from 2027 |
+| `IndexOutOfRange`: `xs[i]` or `s[i]` past an end | nothing |
+| `ReadOfNothing`: `x.name` where `x` is nothing | nothing |
+
+Each place in the source is told once, with its line, until the program is reloaded. `byard
+dev` prints it and counts it in the status line and the HUD, `byard shot` prints it, `byard
+test` fails the step it happened in, and a shipped app prints it and hands it to
+[`App::on_fault`](rust-app.md#on_fault).
+
+Asking whether something is there is not a fault: `xs[i] ?? 0`, `xs[i]?.name`,
+`xs[i] == none` and `if let x = xs[i] { … }` read past the end on purpose. Nor is what is
+never run or shown: the right side of an `&&` that was already settled, a branch a `when` is
+not taking, or what is computed before `on mount` has filled it in the same frame.
 
 ### Lists
 
@@ -446,8 +484,8 @@ An index written as a number that a list written beside it does not have, `xs[5]
 is a `let` of one item, reads as nothing and is the warning `IndexOutOfRange`; it is not told
 where something checks first (the right of `&&` and `??`, an arm of `? :`).
 
-An index that is only known to be past the end when the program runs is not reported, and
-arithmetic on the nothing it gives joins text.
+An index that is only known to be past the end when the program runs is a
+[fault](#faults). Arithmetic on the nothing it gives joins text.
 
 ### Records
 
@@ -538,8 +576,9 @@ Text("{brand} {brand.alpha(0.5)} {wait * 2} {wait + 1s} {turn * 2}")
 
 That draws `#3B82F6 #3B82F680 600ms 1300ms 180deg`. A `Duration` adds to and subtracts from a
 `Duration` and is multiplied and divided by a number (`200ms * n`, `n * 200ms`, `200ms / 2`),
-and a `Duration` divided by a `Duration` is a `Float`; it compares with a `Duration`. An
-`Angle` does the same. A `Color` has no arithmetic and is compared with `==` and `!=`, to a
+and a `Duration` divided by a `Duration` is a `Float`; it compares with a `Duration`. A
+`Duration` is a whole number of milliseconds, so a scaled one is rounded to the nearest, half
+away from zero (`300ms / 0.7` is `429ms`). An `Angle` has the same arithmetic. A `Color` has no arithmetic and is compared with `==` and `!=`, to a
 `Color` or to its number. It has `alpha(a)`, the colour at that opacity, `mix(other, t)`, the
 colour `t` of the way to `other` (`0` is itself, `1` is `other`), and `lighten(t)` and
 `darken(t)`, `t` of the way to white or to black. The mix is in OKLab, the space a colour
@@ -556,6 +595,11 @@ Before edition 2027, `Color` is another name for `Int`, whose methods these are 
 
 `a ?? b` is `a`, or `b` when `a` is nothing. `b` is evaluated only then. Zero, an empty text
 and `false` are values, not nothing: `0 ?? 9` is `0`.
+
+With a default, an optional is read as what it holds: `rates["eur"] ?? 1.0` of a
+`Map<Str, Float>` is a `Float`, to be divided, compared or passed where one is wanted. It is
+still optional when `b` is too. From edition 2027 a default of another type than what the
+optional holds, `rates["eur"] ?? "none"`, is `TypeMismatch`.
 
 ### Functions as values
 
@@ -630,8 +674,8 @@ body     := expr | "{" ("let" NAME "=" expr)* expr "}"
 
 The body is one expression, or a block: some `let`s and then the expression that is the
 result. A `let` is the name of what the lines after it read. A shared function is pure: it
-reads its parameters, its own `let`s and constants and calls other shared functions
-(`ImpureFunction`). A function is written into each place that calls it, so it cannot call
+reads its parameters, its own `let`s, what its `match`es bind, and constants, and calls other shared functions
+(`ImpureFunction`; a misspelling of something in reach is `UnknownName`, with what was meant). A function is written into each place that calls it, so it cannot call
 itself, directly or through another (`RecursiveFunction`).
 
 ```byld
@@ -740,7 +784,9 @@ An enum has at least one case: `enum Size { }` is a syntax error.
 A case is written `Size.large`. Cases are compared with `==` and `!=` and are not ordered.
 A case is a different type from text and from the cases of another enum. In a text, to a
 controller and in JSON it is its name. Where a view's parameter is declared with the enum,
-a call may write the case alone, `.large`; anywhere else that is `EnumShorthand`.
+a call may write the case alone, `.large`; anywhere else that is `EnumShorthand`, also
+where a type is written beside it: `var size: Size = Size.large`, `[Size.small]`,
+`name(Size.large)`.
 
 `match` says what to do for each case (see [`match`](#match)).
 
@@ -886,7 +932,10 @@ A parameter is a copy of what the caller gave, and follows it: when the caller's
 changes, so does everything in the view that read the parameter.
 
 A view may call itself only under a condition that ends, as a tree does. Two views that
-always draw each other are `RecursiveView`.
+always draw each other are `RecursiveView`, and a recursion that a condition does not stop
+is cut at 64 views deep with the same error. What multiplies is stopped too: one pass draws at
+most 50000 views of one view inside itself, as a view that draws itself twice on each level
+makes, and 500000 in all; past that it is `ViewExpansionLimit`.
 
 ### Bindings
 
@@ -927,6 +976,8 @@ A parameter of type `Slot` is a named one, filled with `name: { … }`. The view
 by writing its name, any number of times. A slot's elements see the caller's names, and the
 block may begin with `let`s, as the body of a `when` may, which its elements read.
 `= none` makes a slot optional, and `name != none` asks whether it was given.
+A view sees the slots it declares and no caller's: `content` in a view that declares none
+is `UnknownView`.
 
 ```byld
 View Card(title: Str, footer: Slot = none, content) {
@@ -955,12 +1006,30 @@ it is where it was declared: leaving it out of the first call is the one `Missin
 `name: T? = none` is a `T` or nothing. It is read with `??`, or inside `when name != none`
 and the true arm of `name != none ? a : b`. Any other read is `NoneNotHandled`. The default
 of a `T?` is `none` and nothing else (`BadOptionalDefault`), and `none` compared with a
-value that cannot be nothing is `NoneNeedsOptional`.
+value that cannot be nothing is `NoneNeedsOptional`. A name, or the result of a call, that is a
+`T?` is compared with it.
 
 Any value can be optional, not only a parameter (and a parameter's own `T?` is the same): `var picked: Int? = none`, a `let`, a record's
 field (`email: Str?`), a result. `none` is a value of every `T?` and of nothing else. It is
 written to a `var` as to any: `picked = none`, `picked = 3`, and writing is not reading, so
-`NoneNotHandled` is only for reads.
+`NoneNotHandled` is only for reads. Nor is handing an optional on to something written `T?`:
+`var other: Int? = picked`, `other = picked`, a field a record may lack, or an argument for a
+parameter written `T?`.
+
+From edition 2027 what is written into a `T?` has to be a `T` or nothing:
+`var picked: Int? = "x"` is `TypeMismatch`. Before, it was not looked at, except for a field
+that a record written there does not have. Nor is `none` a value of a type without the `?`:
+`var count: Int = none`, `[1, none]` as a `List<Int>`, or `count = none` where `count` began
+as a number, is `NoneForValue`.
+
+From edition 2027 the same holds for a record's field written `T?`, `user.email`, and for a
+`T?` that no name holds: what a call gives, `xs.get(i)`, `xs.first()`, a value looked up in a
+map, `a?.b`. It is not shown, tested, gone over, indexed, asked for a field or a method, given
+to an element, or matched by a `match` without an `else`, until something has answered for the
+`none`. A field is ruled out by testing it, `when user.email != none { Text(user.email) }`;
+what a call gives is answered with `??`, or named with a `let` and tested. A choice with a
+`none` written in it, `#[width: wide ? 40 : none]`, may be given to an element. Before 2027
+all of these read as nothing.
 
 Three forms make it pleasant:
 
@@ -971,8 +1040,13 @@ Three forms make it pleasant:
   block.
 - `xs.get(i)` is the item at `i` or nothing, a `T?`; `xs[i]` is a `T`.
 
-There is no `when let v = a { … }` in a view yet (write `when a != none { … }`), and a `fn`
-result and a lambda parameter cannot be written `T?`.
+A `fn` result and a parameter of a lambda or of a callback are written `T?` the same way:
+`fn find(id: Int) -> User? => …`, `(picked: Int?) => picked ?? 0`, `pick: Fn(Int?) -> Str`. The
+`?` after `Fn(…) -> T` stays the parameter's: `pick: Fn() -> Int?` is a callback that may be
+left out, not one whose result may be nothing. From edition 2027 the type written for a
+parameter of a lambda given to a list method has to take what the list holds.
+
+There is no `when let v = a { … }` in a view yet (write `when a != none { … }`).
 
 ### Layout on a call
 
@@ -1034,7 +1108,8 @@ Two declarations of one name in one body, or one over a parameter, are `NameColl
 second would hide the first. A body inside a `when`, a `for` or a `route` is a scope of its
 own, and may reuse a name of the view's. `let`s of a view that read each other in a circle are
 `ConstantCycle`, once one of them is read. A `var` or `let` that nothing in its view reads is
-the warning `UnusedVariable`, a `var` that is only ever written (`n++` and nothing else)
+the warning `UnusedVariable`, as are a `let` of a function's or an action's block that
+nothing after it reads and a name a pattern binds that its arm never reads, a `var` that is only ever written (`n++` and nothing else)
 included, a parameter its view never mentions `UnusedParam`, and a
 `private View` no view draws `UnusedView`, and a field read of what a controller replied, with
 nothing saying its shape, is `UntypedReply` (see [a reply with a type](data-and-io.md#a-reply-with-a-type)). A name that starts with `_` says it is meant to be
@@ -1339,16 +1414,29 @@ A manifest with no `edition` is the first edition, `2026`, the language as it wa
 editions, and it keeps that behaviour for as long as the edition exists: a program that
 checked and drew `3` yesterday draws `3` tomorrow. An edition the compiler does not know is an
 error that lists the ones it does. A library package names its edition under `[package]`.
+[`byard new`](cli-reference.md#byard-new) writes the newest edition into the manifest it makes.
+
+An edition belongs to a package. The app and every package it uses are each read, checked and run
+in the edition their own `byard.toml` names, and one that names none is `2026` however new the app
+is, so using a package never changes what it means. What a construct means is settled by the file
+it is written in: a sum in a package of `2026` wraps when an app of `2027` calls it.
+
+Where the two meet, a file of `2026` has no `Color`, `Duration` or `Angle`: what a newer package
+declares as one it reads, and gives, as the `Int` it was before, an `Angle` as a `Float`
+(`kit.Fade(wait: 300)`). A file of `2027` gives a declaration of `2026` what it asks for, and an
+`Int` there is not a `Duration` (`ArgumentTypeMismatch`): write the number, or
+`(wait / 1ms).round()`.
 
 [`byard fix`](cli-reference.md#byard-fix) moves a project to the next edition. It rewrites the
 sources so they mean what they meant, through the formatter, and then writes the new edition
 into the manifest.
 
-Today `2027` differs from `2026` in five things: `? :` is looser than `||`, an `Int` that
+Today `2027` differs from `2026` in six things: `? :` is looser than `||`, an `Int` that
 overflows stops at the largest or the smallest instead of wrapping, a character of a text is a
 grapheme cluster and not a code point, a list or a record in a text shows its contents
-instead of nothing, and `Color`, `Duration` and `Angle` are types of their own. `byard fix`
-writes the parentheses that keep the first one's meaning. For the other four no rewrite can tell
+instead of nothing, `Color`, `Duration` and `Angle` are types of their own, and a shared
+function and a constant are checked against the records they read as a view is. `byard fix`
+writes the parentheses that keep the first one's meaning. For the other five no rewrite can tell
 which programs relied on the old behaviour, so it changes no source. Every change the
 [roadmap](https://github.com/Briany4717/byard/blob/main/docs/language/roadmap.md) marked
 *(edition)* is in `2027`.
@@ -1390,14 +1478,15 @@ What the parser does after a mistake is chosen so that nothing it reads next is 
 - Constants that read each other in a circle are one `ConstantCycle`; the names in it are
   not also unknown.
 
-Attribute errors, an unknown attribute, a value of the wrong kind, `:` where `=>` is wanted,
-are found by lowering a view to its elements, and are told with the other errors of the
-program. A view that has an error of its own is not lowered, since what it would draw is not
-known.
+Attribute errors are found by lowering a view to its elements, and are told in the same run
+as the other errors. In a view that has an error of its own, or in any view while there is one
+outside them all (in a `type`, a function or a constant), what is told is what the element's
+own text settles: an attribute it does not have, two that do not go together, one that needs
+focus or a role it lacks. What depends on a value there, an attribute given the wrong kind of
+one, waits until the view is clean, so that one mistake is not told twice.
 
-> **Not yet.** An attribute error in a view that has another error, or in a program with an
-> error outside every view (in a `type`, a function or a constant), is told once that error is
-> fixed. (`13_elements_styles.byd`)
+> **Not yet.** A view that could not be read, one with a syntax error in it, has nothing else
+> about its attributes told until it can be. (`13_elements_styles.byd`)
 
 No text, however malformed, makes the checker or a running program stop with a panic. The
 suite's last file is made of such texts.

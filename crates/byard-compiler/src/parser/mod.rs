@@ -940,7 +940,7 @@ impl<'a> Parser<'a> {
         self.expect(&Token::LBrace, "'{'");
         let body = self.parse_block_members();
         ViewDecl {
-            edition: crate::edition::Edition::BASELINE,
+            editions: std::sync::Arc::default(),
             records: std::sync::Arc::default(),
             consts: std::sync::Arc::default(),
             enums: std::sync::Arc::default(),
@@ -1234,7 +1234,7 @@ impl<'a> Parser<'a> {
         let params = self.parse_params();
         self.expect(&Token::RParen, "')'");
         let ret = if self.eat(&Token::ThinArrow) {
-            Some(self.parse_type())
+            Some(self.parse_type_maybe_none())
         } else {
             None
         };
@@ -1804,7 +1804,7 @@ impl<'a> Parser<'a> {
             self.advance(); // (
             let mut params = Vec::new();
             while !matches!(self.cur(), Some(Token::RParen) | None) {
-                params.push(self.parse_type());
+                params.push(self.parse_type_maybe_none());
                 if !self.eat(&Token::Comma) {
                     break;
                 }

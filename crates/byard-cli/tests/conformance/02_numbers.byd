@@ -1,6 +1,6 @@
 // Int and Float arithmetic, conversion, comparison and their edges.
 
-//# covers: numbers, literals, editions
+//# covers: numbers, literals, editions, faults
 
 //# case: int-arithmetic
 //# fragment
@@ -49,24 +49,28 @@ let a = 2
 Text("{-a * 3} {-a * -3} {-a + 1}")
 
 //# case: division-by-zero-int
+//# fault: DivisionByZero
 //# fragment
 //# text: 0
 //# warning: DivisionByZero
 Text("{1 / 0}")
 
 //# case: division-by-zero-is-zero-today
+//# fault: DivisionByZero
 //# fragment
 //# text: 0 0 0 0
 let z = 0
 Text("{1 / z} {1 % z} {1.5 / z} {0 / z}")
 
 //# case: int-overflow-add
+//# fault: IntOverflow
 //# edition: 2027
 //# fragment
 //# text: 9223372036854775807
 Text("{9223372036854775807 + 1}")
 
 //# case: division-by-a-written-zero-warns-for-remainder-and-floats
+//# fault: DivisionByZero
 //# fragment
 //# text: 0 0 0
 //# warning: DivisionByZero
@@ -74,12 +78,14 @@ Text("{9223372036854775807 + 1}")
 Text("{1 % 0} {1.5 / 0.0} {7 / 0}")
 
 //# case: division-by-a-zero-that-is-computed-is-not-warned
+//# fault: DivisionByZero
 //# fragment
 //# text: 0 5
 let d = 1 - 1
 Text("{4 / d} {10 / 2}")
 
 //# case: compound-add-overflow-wraps-in-2026-and-does-not-panic
+//# fault: IntOverflow
 //# fragment
 //# text: -9223372036854775808
 var n = 9223372036854775807
@@ -87,6 +93,7 @@ on mount => { n += 1 }
 Text("{n}")
 
 //# case: overflow-saturates-in-2027-add-sub-mul
+//# fault: IntOverflow
 //# edition: 2027
 //# fragment
 //# text: 9223372036854775807 -9223372036854775808 9223372036854775807
@@ -95,6 +102,7 @@ let small = -big - 1
 Text("{big + 1} {small - 1} {big * 2}")
 
 //# case: overflow-saturates-in-2027-negate-abs-and-divide
+//# fault: IntOverflow
 //# edition: 2027
 //# fragment
 //# text: 9223372036854775807 9223372036854775807 9223372036854775807
@@ -103,6 +111,7 @@ let small = -big - 1
 Text("{-small} {small.abs()} {small / (0 - 1)}")
 
 //# case: overflow-saturates-in-2027-assignment-and-step
+//# fault: IntOverflow
 //# edition: 2027
 //# fragment
 //# text: 9223372036854775807 9223372036854775807 -9223372036854775808
@@ -119,6 +128,7 @@ Text("{a} {b} {c}")
 Text("{2 + 3} {2 - 3} {3 * 4}")
 
 //# case: int-overflow-wraps-today
+//# fault: IntOverflow
 //# fragment
 //# text: -9223372036854775808
 let big = 9223372036854775807
@@ -254,3 +264,153 @@ Text("{c} {c == 16711680}")
 //# text: true
 let c = 0xFF0000
 Text("{c.alpha(0.5) != c}")
+
+//# case: an-int-where-a-float-is-declared-divides-as-one
+//# text: 3.5 3.5 3.5 3.5 | 3.5 3.5 3.5 | 3.5 3.5 3.5
+type Box = { t: Float }
+type Held<T> = { t: T }
+let k: Float = 7
+let ks: List<Float> = [7]
+fn made() -> Box => { t: 7 }
+fn half(b: Box) -> Float => b.t / 2
+View Main() {
+    let a: Float = 7
+    var r: Box = { t: 7 }
+    let g: Held<Float> = { t: 7 }
+    let m: Map<Str, Float> = ["a": 7]
+    Column {
+        Text("{k / 2} {ks[0] / 2} {a / 2} {r.t / 2}")
+        Text("{g.t / 2} {m.values()[0] / 2} {made().t / 2}")
+        Text("{half({ t: 7 })} {(a + 1) / 16 * 7} {ks.map(v => v / 2)[0]}")
+    }
+}
+
+//# case: an-int-written-where-a-float-is-kept-divides-as-one
+//# text: 3.5 4.5 3.5 3.5
+type Box = { t: Float }
+store Kept { box: Box = { t: 7 } }
+View Main() {
+    inject Kept as s
+    var xs: List<Float> = [1.5]
+    var r: Box = { t: 1.0 }
+    var seen = 0.0
+    on mount => {
+        xs = [7]
+        r.t = 9
+        let z: Float = 7
+        seen = z / 2
+    }
+    Text("{xs[0] / 2} {r.t / 2} {seen} {s.box.t / 2}")
+}
+
+//# case: an-int-carried-given-or-called-back-with-as-a-float-divides-as-one
+//# text: 3.5 | 3.5 3.5 | 3.5
+enum Load { done(t: Float), no }
+let seven: Float = 7
+context Pace { t: Float = 7, u: Float = seven / 2 }
+View Main() {
+    var l = Load.done(t: 7)
+    var got = 0.0
+    provide Pace(t: 7)
+    Column {
+        match l {
+            .done(t) => Text("{t / 2}")
+            .no => Text("no")
+        }
+        Reads()
+        Calls(on_t: |v| got = v / 2)
+        Text("{got}")
+    }
+}
+View Reads() {
+    inject Pace as p
+    Text("{p.t / 2} {p.u}")
+}
+View Calls(on_t: Fn(Float)) {
+    on mount => on_t(7)
+}
+
+//# case: an-int-as-an-angle-is-one-from-2027
+//# edition: 2027
+//# text: 0.5 2
+let turn: Angle = 1
+View Main() { Text("{(turn / 2) / 1rad} {300ms / 150ms}") }
+
+//# case: a-duration-over-a-duration-keeps-its-fraction
+//# edition: 2027
+//# text: 1.5 2
+View Main() {
+    let waits = [300ms, 400ms]
+    Text("{300ms / 200ms} {waits.map(w => w / 200ms)[1]}")
+}
+
+//# case: a-duration-scaled-by-a-decimal-is-whole-milliseconds
+//# edition: 2027
+//# text: 450ms 429ms 0ms 150ms 451ms
+let base = 300ms
+View Main() {
+    let odd = 301ms
+    Text("{base * 1.5} {base / 0.7} {base * 0.001} {odd / 2} {[odd].map(d => d * 1.5)[0] - 1ms}")
+}
+
+//# case: a-scaled-duration-is-a-duration-where-one-is-given
+//# edition: 2027
+//# text: 15 0.5
+fn scaled(d: Duration) -> Duration => d * 1.5
+View Main() {
+    var wait = 10ms
+    var turn = 1rad
+    Text("{scaled(wait) / 1ms} {turn * 0.5 / 1rad}")
+}
+
+//# case: an-item-of-a-list-of-units-is-one-in-a-lambda
+//# edition: 2027
+//# text: 90deg 135deg #FF000080 true 300ms 450ms 270deg
+View Main() {
+    let turns = [90deg]
+    let brands: List<Color> = [#FF0000]
+    let waits = [300ms]
+    var turn = 180deg
+    Text("{turns[0]} {turns.map(t => t * 1.5)[0]} {brands.map(c => c.alpha(0.5))[0]} {waits.any(w => w > 200ms)} {waits[0]} {[waits[0] * 1.5][0]} {[turn * 1.5][0]}")
+}
+
+//# case: a-list-of-durations-written-out-does-not-take-a-number
+//# edition: 2027
+//# error: CannotInfer
+View Main() {
+    let waits = [300ms, 1]
+    Text("{waits.len}")
+}
+
+//# case: a-default-for-a-value-that-may-be-absent-gives-what-it-holds
+//# text: 0.5 3.5 0 true
+let rates: Map<Str, Float> = ["a": 1.0]
+View Main() {
+    let found = rates["a"] ?? 0.0
+    let missing = rates["b"] ?? 7.0
+    let first = [0.0].first() ?? 1.0
+    Text("{found / 2} {missing / 2} {first} {(rates["b"] ?? 2) > 1.5}")
+}
+
+//# case: a-default-for-an-absent-duration-is-a-duration
+//# edition: 2027
+//# text: 300ms 150ms
+View Main() {
+    let waits: List<Duration> = [300ms]
+    Text("{waits.first() ?? 1ms} {(waits.first() ?? 1ms) / 2}")
+}
+
+//# case: a-default-has-to-be-of-the-type-it-stands-in-for
+//# edition: 2027
+//# error: TypeMismatch
+View Main() {
+    let rates: Map<Str, Float> = ["a": 1.0]
+    Text("{rates["a"] ?? "none"}")
+}
+
+//# case: before-2027-a-default-of-another-type-is-let-through
+//# text: none
+View Main() {
+    let rates: Map<Str, Float> = ["a": 1.0]
+    Text("{rates["b"] ?? "none"}")
+}

@@ -160,6 +160,7 @@ Text("{"  ada ".trim().toUpper().slice(0, 3)}")
 Text("{"hello"[1]}")
 
 //# case: index-into-text-past-the-end-is-nothing
+//# fault: IndexOutOfRange
 //# fragment
 //# text: [] [] x
 let s = "ab"

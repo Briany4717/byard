@@ -78,7 +78,11 @@ impl Interpreter {
             return Value::Unit;
         }
         if let Type::Function { params, .. } = &field.ty {
-            return self.callback_value(expr, params.len());
+            let value = self.callback_value(expr, params.len());
+            if let (Expr::Lambda { .. }, Value::Fn(id)) = (expr, &value) {
+                self.type_callback(*id, Some(&field.ty));
+            }
+            return value;
         }
         Value::Memo(self.project_arg(expr))
     }
@@ -113,9 +117,12 @@ impl Interpreter {
             .env
             .enter_closure(crate::interp::env::Captured::from([]));
         let value = match (&field.ty, default) {
-            (Type::Function { .. }, Expr::Lambda { params, body, .. }) => Value::Fn(
-                self.register_callback(params, body, crate::interp::env::Captured::from([])),
-            ),
+            (Type::Function { .. }, Expr::Lambda { params, body, .. }) => {
+                let id =
+                    self.register_callback(params, body, crate::interp::env::Captured::from([]));
+                self.type_callback(id, Some(&field.ty));
+                Value::Fn(id)
+            }
             (Type::Function { .. }, _) => Value::Unit,
             _ => Value::Memo(self.project_arg(default)),
         };

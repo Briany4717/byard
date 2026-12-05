@@ -522,19 +522,19 @@ fn parse_lints(table: &toml::Table) -> Result<Vec<String>, String> {
 
 /// `edition = "2027"` in `[project]` (or `[package]`): the edition the sources
 /// are written in. Absent, the baseline.
-fn parse_edition(table: &toml::Table) -> Result<Edition, String> {
-    let written = ["project", "package"]
-        .into_iter()
-        .find_map(|section| table.get(section).and_then(|t| t.get("edition")));
+pub(crate) fn parse_edition(table: &toml::Table) -> Result<Edition, String> {
+    let written = ["project", "package"].into_iter().find_map(|section| {
+        let value = table.get(section).and_then(|t| t.get("edition"))?;
+        Some((section, value))
+    });
     match written {
         None => Ok(Edition::BASELINE),
-        Some(toml::Value::String(text)) => {
-            Edition::parse(text).map_err(|e| format!("byard.toml: [project]: {e}"))
+        Some((section, toml::Value::String(text))) => {
+            Edition::parse(text).map_err(|e| format!("byard.toml: [{section}]: {e}"))
         }
-        Some(_) => Err(
-            "byard.toml: [project]: `edition` is text, the year, as in `edition = \"2026\"`"
-                .to_string(),
-        ),
+        Some((section, _)) => Err(format!(
+            "byard.toml: [{section}]: `edition` is text, the year, as in `edition = \"2026\"`"
+        )),
     }
 }
 

@@ -15,6 +15,7 @@ let xs = [1, 2, 3]
 Text("{xs[0]} {xs[xs.len - 1]}")
 
 //# case: index-out-of-range-is-nothing-today
+//# fault: IndexOutOfRange
 //# fragment
 //# warning: IndexOutOfRange
 //# text: [] [] 9
@@ -22,12 +23,14 @@ let xs = [1]
 Text("[{xs[5]}] [{xs[-1]}] {xs[5] ?? 9}")
 
 //# case: index-out-of-range-is-reported
+//# fault: IndexOutOfRange
 //# fragment
 //# warning: IndexOutOfRange
 let xs = [1]
 Text("{xs[5] + 1}")
 
 //# case: index-past-a-list-written-in-place
+//# fault: IndexOutOfRange
 //# fragment
 //# warning: IndexOutOfRange
 //# diagnostics: 1
@@ -601,3 +604,73 @@ Text("{[1, 2].take("a").len}")
 //# error: UnknownField
 //# diagnostics: 1
 Text("{[1, 2].enumerate().map(e => e.idx).len}")
+
+//# case: a-method-not-called-is-an-error
+//# error: MethodNotCalled
+//# diagnostics: 1
+View Main() {
+    let xs = [1, 2]
+    Text("{xs.sum}")
+}
+
+//# case: a-field-a-list-has-not-is-an-error
+//# error: UnknownField
+//# diagnostics: 1
+View Main() {
+    let xs = [1, 2]
+    Text("{xs.lenght}")
+}
+
+//# case: a-method-of-a-number-not-called-is-an-error
+//# error: MethodNotCalled
+//# diagnostics: 1
+View Main() {
+    let x = 1.5
+    Text("{x.round}")
+}
+
+//# case: a-field-of-a-number-is-an-error
+//# error: UnknownField
+//# diagnostics: 1
+fn size(n: Int) -> Int => n.len
+View Main() { Text("{size(3)}") }
+
+//# case: a-method-of-what-may-be-nothing-not-called-is-an-error
+//# error: MethodNotCalled
+//# diagnostics: 1
+View Main() {
+    let m: Map<Str, Str> = ["a": "b"]
+    Text("{m["a"]?.trim ?? "-"}")
+}
+
+//# case: len-is-a-field-of-what-has-one
+//# text: 2 3 1 1
+View Main() {
+    let m: Map<Str, Str> = ["a": "abc"]
+    Text("{[1, 2].len} {m["a"]?.len ?? 0} {m.len} {Set([1, 1]).len}")
+}
+
+//# case: a-field-of-an-item-past-the-end-is-one-fault
+//# fault: IndexOutOfRange
+//# text: nobody:
+type User = { name: Str }
+View Main() {
+    var users: List<User> = []
+    Text("nobody:{users[0].name}")
+}
+
+//# case: asking-whether-there-is-something-is-no-fault
+//# text: nobody
+type User = { name: Str }
+View Main() {
+    var users: List<User> = []
+    Text(users.first()?.name ?? "nobody")
+}
+
+//# case: what-on-mount-fills-in-is-no-fault
+//# text: 7
+View Main() {
+    var xs: List<Int> = []
+    on mount => { xs = [7] }
+    Text("{xs[0]}")
+}

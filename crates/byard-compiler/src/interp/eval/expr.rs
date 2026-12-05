@@ -9,6 +9,7 @@
 //! lowering of an action: a mutation, a bare expression, or a callback body.
 
 use super::animation::mix_hex_oklab;
+use super::fault::Faults;
 use super::{CURRENT_PAYLOAD, IN_ARM, Interpreter, LAMBDA_ARGS, Lowered, RETURNING, SHAPE_FAILURE};
 use crate::diagnostics::{CompileError, Span};
 use crate::interp::env::{Env, SignalId, Value};
@@ -427,6 +428,15 @@ fn eval_binary_f(op: BinOp, a: f64, b: f64) -> Value {
     })
 }
 
+/// `value` as a decimal, where it is a whole number.
+fn decimal(value: Value) -> Value {
+    match value {
+        #[allow(clippy::cast_precision_loss)]
+        Value::Int(n) => Value::Float(n as f64),
+        other => other,
+    }
+}
+
 /// The single scalar-formatting function (RFC-0027 §3), now [`Value::to_text`].
 fn format_scalar(v: &Value) -> String {
     v.to_text()
@@ -477,7 +487,7 @@ fn text_units(text: &str, graphemes: bool) -> Vec<&str> {
 }
 
 /// How many [`text_units`] a text has.
-fn text_len(text: &str, graphemes: bool) -> usize {
+pub(super) fn text_len(text: &str, graphemes: bool) -> usize {
     if graphemes {
         text.graphemes(true).count()
     } else {
@@ -706,7 +716,7 @@ impl Interpreter {
                 let rad = *rad;
                 Box::new(move |_| Value::Float(rad))
             }
-            Expr::StrLit(parts, _) => self.lower_strlit(parts, payload_name),
+            Expr::StrLit(parts, span) => self.lower_strlit(parts, *span, payload_name),
             Expr::Ident(name, span) => {
                 // A bare reference to a callback prop (RFC-0019 §4), reached only
                 // when it is *not* the callee of a call (`on_tap()` is handled in
@@ -813,13 +823,18 @@ impl Interpreter {
                     && self.is_none_word(lhs) != self.is_none_word(rhs)
                 {
                     let other = if self.is_none_word(lhs) { rhs } else { lhs };
-                    let mut read = self.lower_expr(other, payload_name);
+                    let mut read = self.probing(|s| s.lower_expr(other, payload_name));
                     let want_present = op == BinOp::Ne;
                     return Box::new(move |ctx| {
                         Value::Bool(matches!(read(ctx), Value::Unit) != want_present)
                     });
                 }
-                let mut lc = self.lower_expr(lhs, payload_name);
+                // What `??` is given may be nothing: that is what it is for.
+                let mut lc = if op == BinOp::Otherwise {
+                    self.probing(|s| s.lower_expr(lhs, payload_name))
+                } else {
+                    self.lower_expr(lhs, payload_name)
+                };
                 let mut rc = if op == BinOp::Otherwise {
                     self.lower_value(rhs, payload_name)
                 } else {
@@ -848,8 +863,13 @@ impl Interpreter {
                         value => value,
                     }),
                     _ => {
-                        let saturate = self.saturates();
-                        Box::new(move |ctx| eval_binary_in(op, lc(ctx), rc(ctx), saturate))
+                        let saturate = self.saturates(expr.span());
+                        let (faults, at) = (self.faults.clone(), expr.span());
+                        Box::new(move |ctx| {
+                            let (lhs, rhs) = (lc(ctx), rc(ctx));
+                            faults.arithmetic(op, &lhs, &rhs, at);
+                            eval_binary_in(op, lhs, rhs, saturate)
+                        })
                     }
                 }
             }
@@ -859,8 +879,13 @@ impl Interpreter {
             Expr::Unary { op, rhs, .. } => {
                 let op = *op;
                 let mut rc = self.lower_expr(rhs, payload_name);
-                let saturate = self.saturates();
+                let saturate = self.saturates(expr.span());
+                let (faults, at) = (self.faults.clone(), expr.span());
                 Box::new(move |ctx| match (op, rc(ctx)) {
+                    (UnOp::Neg, Value::Int(i64::MIN)) => {
+                        faults.overflow("-", at);
+                        Value::Int(if saturate { i64::MAX } else { i64::MIN })
+                    }
                     (UnOp::Not, Value::Bool(b)) => Value::Bool(!b),
                     (UnOp::Neg, Value::Int(n)) if saturate => Value::Int(n.saturating_neg()),
                     (UnOp::Neg, Value::Int(n)) => Value::Int(n.wrapping_neg()),
@@ -873,8 +898,15 @@ impl Interpreter {
             Expr::Index { base, index, .. } => {
                 let mut bc = self.lower_expr(base, payload_name);
                 let mut ic = self.lower_expr(index, payload_name);
-                let graphemes = self.counts_graphemes();
-                Box::new(move |ctx| index_value(&bc(ctx), &ic(ctx), graphemes))
+                let graphemes = self.counts_graphemes(expr.span());
+                let (faults, at) = (self.fault_sink(), expr.span());
+                Box::new(move |ctx| {
+                    let (base, index) = (bc(ctx), ic(ctx));
+                    if let Some(faults) = &faults {
+                        faults.index(&base, &index, graphemes, at);
+                    }
+                    index_value(&base, &index, graphemes)
+                })
             }
             // A record literal `{ ..spread, k: v }` (RFC-0027 §6): the spread's
             // fields seed the record, then written fields append/override, all
@@ -906,9 +938,9 @@ impl Interpreter {
             Expr::Match { .. } => Box::new(|_| Value::Unit),
             // `a?.b`: nothing when `a` is, the field otherwise.
             Expr::OptionalMember { base, field, .. } => {
-                let mut base_c = self.lower_expr(base, payload_name);
+                let mut base_c = self.probing(|s| s.lower_expr(base, payload_name));
                 let field = field.clone();
-                let graphemes = self.counts_graphemes();
+                let graphemes = self.counts_graphemes(expr.span());
                 Box::new(move |ctx| match base_c(ctx) {
                     Value::Unit => Value::Unit,
                     value => data_member(&value, &field, graphemes),
@@ -967,7 +999,7 @@ impl Interpreter {
                 let Some(sig) = self.written_store_field(target) else {
                     return Box::new(|_| Value::Unit);
                 };
-                let saturate = self.saturates();
+                let saturate = self.saturates(expr.span());
                 match expr {
                     Expr::Assign {
                         op, value, span, ..
@@ -977,12 +1009,14 @@ impl Interpreter {
                         }
                         let op = *op;
                         let mut rhs = self.lower_value(value, payload_name);
+                        let (faults, at) = (self.faults.clone(), expr.span());
                         Box::new(move |ctx| {
                             let val = rhs(ctx);
                             if RETURNING.with(std::cell::Cell::get) {
                                 return Value::Unit;
                             }
-                            let new = assigned(op, &ctx.peek_signal(sig), val, saturate);
+                            let new =
+                                assigned(op, &ctx.peek_signal(sig), val, saturate, &faults, at);
                             ctx.write_signal(sig, new);
                             Value::Unit
                         })
@@ -992,9 +1026,11 @@ impl Interpreter {
                             return noop;
                         }
                         let op = *op;
+                        let (faults, at) = (self.faults.clone(), expr.span());
                         Box::new(move |ctx| {
                             let cur = ctx.peek_signal(sig).as_int().unwrap_or(0);
-                            ctx.write_signal(sig, Value::Int(stepped(op, cur, saturate)));
+                            let new = stepped(op, cur, saturate, &faults, at);
+                            ctx.write_signal(sig, Value::Int(new));
                             Value::Unit
                         })
                     }
@@ -1018,10 +1054,11 @@ impl Interpreter {
                 }
                 if let Ok(sig) = self.resolve_var(target, *span) {
                     let op = *op;
-                    let saturate = self.saturates();
+                    let saturate = self.saturates(expr.span());
+                    let (faults, at) = (self.faults.clone(), expr.span());
                     Box::new(move |ctx| {
                         let cur = ctx.peek_signal(sig).as_int().unwrap_or(0);
-                        let new = stepped(op, cur, saturate);
+                        let new = stepped(op, cur, saturate, &faults, at);
                         ctx.write_signal(sig, Value::Int(new));
                         Value::Unit
                     })
@@ -1041,7 +1078,8 @@ impl Interpreter {
                 if let Ok(sig) = self.resolve_var(target, *span) {
                     let op = *op;
                     let mut rhs = self.lower_value(value, payload_name);
-                    let saturate = self.saturates();
+                    let saturate = self.saturates(expr.span());
+                    let (faults, at) = (self.faults.clone(), expr.span());
                     // A `var` of a record type: what arrives is compared with
                     // the type, and the first difference is reported, once
                     // for this assignment.
@@ -1062,7 +1100,7 @@ impl Interpreter {
                         if RETURNING.with(std::cell::Cell::get) {
                             return Value::Unit;
                         }
-                        let new = assigned(op, &ctx.peek_signal(sig), val, saturate);
+                        let new = assigned(op, &ctx.peek_signal(sig), val, saturate, &faults, at);
                         if let Some((ty, records, diagnostics, told, var, span)) = &shape {
                             let at = (span.start, span.end);
                             if !told.borrow().contains(&at) {
@@ -1191,9 +1229,14 @@ impl Interpreter {
             Expr::Block(stmts, _) => {
                 let shadowed = self.lambda_params.len();
                 let mut cs: Vec<(Option<Symbol>, Lowered)> = Vec::with_capacity(stmts.len());
-                for stmt in stmts {
+                for (i, stmt) in stmts.iter().enumerate() {
                     if let Expr::Let { name, .. } = stmt {
-                        let c = self.lower_expr(stmt, payload_name);
+                        // `if let v = xs[i]` asks whether there is a value.
+                        let c = if asks_whether(stmt, stmts.get(i + 1)) {
+                            self.probing(|s| s.lower_expr(stmt, payload_name))
+                        } else {
+                            self.lower_expr(stmt, payload_name)
+                        };
                         self.lambda_params.push(name.clone());
                         cs.push((Some(name.clone()), c));
                     } else {
@@ -1303,8 +1346,16 @@ impl Interpreter {
                 // the checker reports genuinely unknown ones.
                 let field = field.clone();
                 let mut base_c = self.lower_expr(base, payload_name);
-                let graphemes = self.counts_graphemes();
-                Box::new(move |ctx| data_member(&base_c(ctx), &field, graphemes))
+                let graphemes = self.counts_graphemes(expr.span());
+                let (faults, at) = (self.fault_sink(), expr.span());
+                Box::new(move |ctx| {
+                    let before = faults.as_ref().map(Faults::mark);
+                    let base = base_c(ctx);
+                    if let (Value::Unit, Some(faults), Some(before)) = (&base, &faults, before) {
+                        faults.read_of_nothing(field.as_str(), at, before);
+                    }
+                    data_member(&base, &field, graphemes)
+                })
             }
             Expr::Lambda { .. } | Expr::Error(_) => Box::new(|_| Value::Unit),
         }
@@ -1707,12 +1758,17 @@ impl Interpreter {
         }
     }
 
-    fn lower_strlit(&mut self, parts: &[StrPart], payload_name: Option<&Symbol>) -> Lowered {
+    fn lower_strlit(
+        &mut self,
+        parts: &[StrPart],
+        span: Span,
+        payload_name: Option<&Symbol>,
+    ) -> Lowered {
         enum Part {
             Text(String),
             Interp(Lowered, Option<NumFormat>),
         }
-        let shows_collections = self.counts_graphemes();
+        let shows_collections = self.counts_graphemes(span);
         let mut lowered: Vec<Part> = parts
             .iter()
             .map(|p| match p {
@@ -1746,20 +1802,37 @@ impl Interpreter {
         args: &[crate::parser::ast::Arg],
         payload_name: Option<&Symbol>,
     ) -> Lowered {
-        // What a text shows of a `Color`, a `Duration` or an `Angle`, written
-        // in by the pass after the checks.
+        // What a text shows of a `Color`, a `Duration` or an `Angle`, and the
+        // decimal an `Int` is where arithmetic is of a `Float`: written in by
+        // the pass after the checks.
         if let Expr::Ident(name, _) = callee {
-            if matches!(name.as_str(), "__color" | "__duration" | "__angle") {
+            if matches!(
+                name.as_str(),
+                "__color" | "__duration" | "__angle" | "__float" | "__whole"
+            ) {
                 let Some(first) = args.first() else {
                     return Box::new(|_| Value::Unit);
                 };
                 let mut value = self.lower_expr(&first.value, payload_name);
                 let which = name.clone();
+                if which.as_str() == "__float" {
+                    return Box::new(move |ctx| decimal(value(ctx)));
+                }
+                // A length of time is a whole number of milliseconds.
+                if which.as_str() == "__whole" {
+                    return Box::new(move |ctx| match value(ctx) {
+                        Value::Float(ms) => float_to_int(ms.round()),
+                        other => other,
+                    });
+                }
                 return Box::new(move |ctx| {
                     Value::Str(match (which.as_str(), value(ctx)) {
                         ("__color", Value::Int(n)) => shown_color(n),
                         ("__duration", Value::Int(ms)) => format!("{ms}ms"),
-                        ("__angle", Value::Float(rad)) => shown_angle(rad),
+                        ("__angle", angle) => match decimal(angle) {
+                            Value::Float(rad) => shown_angle(rad),
+                            other => other.to_text(),
+                        },
                         (_, other) => other.to_text(),
                     })
                 });
@@ -1916,7 +1989,7 @@ impl Interpreter {
                     unfilled.push(i);
                     continue;
                 };
-                let lowered = self.lower_expr(&arg.value, payload_name);
+                let lowered = self.lower_value(&arg.value, payload_name);
                 let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
                 arg_cs.push((param.clone(), lowered));
             }
@@ -1939,12 +2012,12 @@ impl Interpreter {
                 self.lambda_params.extend(params.iter().cloned());
                 for &i in &unfilled {
                     if let Some(default) = default_of(i) {
-                        let lowered = self.lower_expr(&default, None);
+                        let lowered = self.lower_value(&default, None);
                         let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
                         filled.push((params[i].clone(), lowered));
                     }
                 }
-                let lowered = self.lower_expr(&body, None);
+                let lowered = self.lower_value(&body, None);
                 self.inlined_params = outer_inlined;
                 self.lambda_params = outer_params;
                 self.env.leave_closure(frame);
@@ -1955,12 +2028,12 @@ impl Interpreter {
                 let own = payload_name.filter(|n| !params.contains(n));
                 for &i in &unfilled {
                     if let Some(default) = default_of(i) {
-                        let lowered = self.lower_expr(&default, own);
+                        let lowered = self.lower_value(&default, own);
                         let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
                         filled.push((params[i].clone(), lowered));
                     }
                 }
-                let lowered = self.lower_expr(&body, own);
+                let lowered = self.lower_value(&body, own);
                 self.lambda_params.truncate(mark);
                 lowered
             };
@@ -2000,11 +2073,11 @@ impl Interpreter {
         match (&param, payload_name) {
             (Some(p), Some(outer)) if p != outer => {
                 self.lambda_params.push(p.clone());
-                let c = self.lower_expr(body, payload_name);
+                let c = self.lower_value(body, payload_name);
                 self.lambda_params.pop();
                 (c, param)
             }
-            _ => (self.lower_expr(body, param.as_ref()), None),
+            _ => (self.lower_value(body, param.as_ref()), None),
         }
     }
 
@@ -2143,7 +2216,7 @@ impl Interpreter {
             let mut names: Vec<Symbol> = Vec::new();
             for (i, (param, arg)) in params.iter().zip(&ordered).enumerate() {
                 if let Some(arg) = arg {
-                    let lowered = self.lower_expr(&arg.value, payload_name);
+                    let lowered = self.lower_value(&arg.value, payload_name);
                     given.push(super::coerced_arg(self.fn_types.get(&id.0), i, lowered));
                     names.push(param.clone());
                 }
@@ -2158,7 +2231,7 @@ impl Interpreter {
             for (i, (param, arg)) in params.iter().zip(&ordered).enumerate() {
                 if arg.is_none() {
                     if let Some(default) = default_of(i) {
-                        let lowered = self.lower_expr(&default, None);
+                        let lowered = self.lower_value(&default, None);
                         filled.push((
                             param.clone(),
                             super::coerced_arg(self.fn_types.get(&id.0), i, lowered),
@@ -2166,7 +2239,7 @@ impl Interpreter {
                     }
                 }
             }
-            let body_lowered = self.lower_expr(&body, None);
+            let body_lowered = self.lower_value(&body, None);
             self.pure_depth -= 1;
             self.inlining.pop();
             self.lambda_params = outer;
@@ -2178,7 +2251,7 @@ impl Interpreter {
             Vec::with_capacity(params.len());
         for (i, arg) in ordered.iter().enumerate() {
             given.push(arg.map(|arg| {
-                let arg_lowered = self.lower_expr(&arg.value, payload_name);
+                let arg_lowered = self.lower_value(&arg.value, payload_name);
                 let arg_lowered = super::coerced_arg(self.fn_types.get(&id.0), i, arg_lowered);
                 self.ctx.open_memo(arg_lowered)
             }));
@@ -2191,13 +2264,13 @@ impl Interpreter {
             // parameters bound so far.
             let scope = scope.unwrap_or_else(|| {
                 let default = default_of(i).unwrap_or(Expr::Error(span));
-                let lowered = self.lower_expr(&default, None);
+                let lowered = self.lower_value(&default, None);
                 let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
                 self.ctx.open_memo(lowered)
             });
             self.env.push(param.clone(), Value::Memo(scope));
         }
-        let body_lowered = self.lower_expr(&body, None);
+        let body_lowered = self.lower_value(&body, None);
         self.pure_depth -= 1;
         self.inlining.pop();
         self.env = caller;
@@ -2268,7 +2341,7 @@ impl Interpreter {
                 // clamp: user data never panics.
                 let mut start = self.lower_expr(&args.first()?.value, payload_name);
                 let mut end = args.get(1).map(|a| self.lower_expr(&a.value, payload_name));
-                let graphemes = self.counts_graphemes();
+                let graphemes = self.counts_graphemes(base.span());
                 Some(Box::new(move |ctx| {
                     let from = start(ctx).as_int();
                     let to = end.as_mut().map(|e| e(ctx).as_int());
@@ -2405,7 +2478,7 @@ impl Interpreter {
                 }))
             }
             "split" => {
-                let graphemes = self.counts_graphemes();
+                let graphemes = self.counts_graphemes(base.span());
                 let mut sep = self.lower_expr(&args.first()?.value, payload_name);
                 Some(Box::new(move |ctx| {
                     let sep = sep(ctx);
@@ -2656,8 +2729,13 @@ impl Interpreter {
                 }))
             }
             "abs" => {
-                let saturate = self.saturates();
+                let saturate = self.saturates(base.span());
+                let (faults, at) = (self.faults.clone(), base.span());
                 Some(Box::new(move |ctx| match base_c(ctx) {
+                    Value::Int(i64::MIN) => {
+                        faults.overflow("abs", at);
+                        Value::Int(if saturate { i64::MAX } else { i64::MIN })
+                    }
                     Value::Int(n) if saturate => Value::Int(n.saturating_abs()),
                     Value::Int(n) => Value::Int(n.wrapping_abs()),
                     Value::Float(f) => Value::Float(f.abs()),
@@ -2735,9 +2813,11 @@ impl Interpreter {
             }
             // `xs.sum()`: the items added up; nothing to add is `0`.
             "sum" if args.is_empty() => {
-                let saturate = self.saturates();
+                let saturate = self.saturates(base.span());
+                let (faults, at) = (self.faults.clone(), base.span());
                 Some(Box::new(move |ctx| match base_c(ctx) {
                     Value::List(xs) => xs.into_iter().fold(Value::Int(0), |acc, x| {
+                        faults.arithmetic(BinOp::Add, &acc, &x, at);
                         eval_binary_in(BinOp::Add, acc, x, saturate)
                     }),
                     _ => Value::Int(0),
@@ -2786,7 +2866,7 @@ impl Interpreter {
                 }))
             }
             "indexOf" => {
-                let graphemes = self.counts_graphemes();
+                let graphemes = self.counts_graphemes(base.span());
                 let mut arg = self.lower_expr(&args.first()?.value, payload_name);
                 Some(Box::new(move |ctx| {
                     let needle = arg(ctx);
@@ -2945,7 +3025,7 @@ impl Interpreter {
     pub fn eval_action(&mut self, expr: &Expr) -> Result<Value, CompileError> {
         if let Expr::Assign { target, .. } | Expr::Postfix { target, .. } = expr {
             if let Some(sig) = self.written_store_field(target) {
-                let saturate = self.saturates();
+                let saturate = self.saturates(expr.span());
                 match expr {
                     Expr::Assign { op, value, .. } => {
                         let rhs = if self.is_none_word(value) {
@@ -2953,13 +3033,14 @@ impl Interpreter {
                         } else {
                             self.eval_pure(value)
                         };
-                        let new = assigned(*op, &self.ctx.peek_signal(sig), rhs, saturate);
+                        let (cur, at) = (self.ctx.peek_signal(sig), expr.span());
+                        let new = assigned(*op, &cur, rhs, saturate, &self.faults, at);
                         self.ctx.write_signal(sig, new);
                     }
                     Expr::Postfix { op, .. } => {
                         let cur = self.ctx.peek_signal(sig).as_int().unwrap_or(0);
-                        self.ctx
-                            .write_signal(sig, Value::Int(stepped(*op, cur, saturate)));
+                        let new = stepped(*op, cur, saturate, &self.faults, expr.span());
+                        self.ctx.write_signal(sig, Value::Int(new));
                     }
                     _ => {}
                 }
@@ -2977,7 +3058,8 @@ impl Interpreter {
             Expr::Postfix { target, op, span } => {
                 let sig = self.resolve_var(target, *span)?;
                 let cur = self.ctx.peek_signal(sig).as_int().unwrap_or(0);
-                let new = stepped(*op, cur, self.saturates());
+                let saturate = self.saturates(expr.span());
+                let new = stepped(*op, cur, saturate, &self.faults, expr.span());
                 self.ctx.write_signal(sig, Value::Int(new));
                 Ok(Value::Unit)
             }
@@ -2993,7 +3075,9 @@ impl Interpreter {
                 } else {
                     self.eval_pure(value)
                 };
-                let new = assigned(*op, &self.ctx.peek_signal(sig), rhs, self.saturates());
+                let saturate = self.saturates(expr.span());
+                let cur = self.ctx.peek_signal(sig);
+                let new = assigned(*op, &cur, rhs, saturate, &self.faults, expr.span());
                 self.ctx.write_signal(sig, new);
                 Ok(Value::Unit)
             }
@@ -3176,6 +3260,16 @@ impl Interpreter {
     }
 }
 
+/// Whether `held` is the `let` of an `if let`, given the statement after it:
+/// the parser writes one as the value held and then asked for.
+fn asks_whether(held: &Expr, next: Option<&Expr>) -> bool {
+    matches!(
+        (held, next),
+        (Expr::Let { span, .. }, Some(Expr::If { cond, .. }))
+            if matches!(&**cond, Expr::Binary { op: BinOp::Ne, span: asked, .. } if asked == span)
+    )
+}
+
 /// Every call to `now` / `nowUtc` in `expr` that names the built-in rather
 /// than a parameter of the same name.
 fn clock_calls(expr: &Expr, params: &[Symbol], out: &mut Vec<(Span, String)>) {
@@ -3196,7 +3290,12 @@ fn clock_calls(expr: &Expr, params: &[Symbol], out: &mut Vec<(Span, String)>) {
 /// `Float`s when either side is.
 /// `n++` and `n--`: one more or one less, wrapping or stopping at the end of
 /// the range, as `+` does.
-fn stepped(op: PostfixOp, cur: i64, saturate: bool) -> i64 {
+fn stepped(op: PostfixOp, cur: i64, saturate: bool, faults: &Faults, at: Span) -> i64 {
+    match op {
+        PostfixOp::Inc if cur == i64::MAX => faults.overflow("++", at),
+        PostfixOp::Dec if cur == i64::MIN => faults.overflow("--", at),
+        _ => {}
+    }
     match (op, saturate) {
         (PostfixOp::Inc, true) => cur.saturating_add(1),
         (PostfixOp::Inc, false) => cur.wrapping_add(1),
@@ -3205,7 +3304,14 @@ fn stepped(op: PostfixOp, cur: i64, saturate: bool) -> i64 {
     }
 }
 
-fn assigned(op: AssignOp, cur: &Value, value: Value, saturate: bool) -> Value {
+fn assigned(
+    op: AssignOp,
+    cur: &Value,
+    value: Value,
+    saturate: bool,
+    faults: &Faults,
+    at: Span,
+) -> Value {
     #[allow(clippy::cast_precision_loss)]
     let float = |v: &Value| match v {
         Value::Float(f) => Some(*f),
@@ -3226,6 +3332,14 @@ fn assigned(op: AssignOp, cur: &Value, value: Value, saturate: bool) -> Value {
                 );
             }
             let (cur, value) = (cur.as_int().unwrap_or(0), value.as_int().unwrap_or(0));
+            let fits = if op == AssignOp::Add {
+                cur.checked_add(value)
+            } else {
+                cur.checked_sub(value)
+            };
+            if fits.is_none() {
+                faults.overflow(if op == AssignOp::Add { "+=" } else { "-=" }, at);
+            }
             Value::Int(match (op == AssignOp::Add, saturate) {
                 (true, true) => cur.saturating_add(value),
                 (true, false) => cur.wrapping_add(value),

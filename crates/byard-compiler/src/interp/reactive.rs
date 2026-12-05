@@ -31,6 +31,7 @@
 //! by the `evaluating` trip-wire (§6) rather than aliasing.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 
 use smallvec::SmallVec;
 
@@ -41,6 +42,12 @@ thread_local! {
     /// under [`untrack`]). Logic-thread-local: RFC-0001 §5.1 confines all of
     /// this to one thread, so no atomics or locks are needed.
     static CURRENT_SCOPE: Cell<Option<ScopeId>> = const { Cell::new(None) };
+}
+
+/// The scope being evaluated now, for something that has to say which
+/// computation it happened in.
+pub(crate) fn current_scope() -> Option<ScopeId> {
+    CURRENT_SCOPE.with(Cell::get)
 }
 
 /// Identifies a reactive scope (value binding, memo, or structural effect).
@@ -86,6 +93,33 @@ pub enum StructuralKind {
     When,
     /// `for item in list { … }`.
     For,
+}
+
+/// What a guard binding has to project for the bindings under it to be
+/// computed: see [`ReactiveCtx::shown_while`].
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum Shown {
+    /// The branch of a `when` taken when its condition is this.
+    Branch(bool),
+    /// The row at this position of a `for` list.
+    Row(usize),
+}
+
+impl Shown {
+    fn holds(self, value: Option<&Value>) -> bool {
+        match self {
+            Self::Branch(take) => value.and_then(Value::as_bool).unwrap_or(false) == take,
+            Self::Row(at) => {
+                let rows = match value {
+                    Some(Value::List(items)) => items.len(),
+                    Some(Value::Set(set)) => set.items().len(),
+                    Some(Value::Map(map)) => map.pairs().len(),
+                    _ => 0,
+                };
+                at < rows
+            }
+        }
+    }
 }
 
 /// A computation: re-walked to produce a [`Value`], recording its reads as
@@ -153,6 +187,11 @@ struct Scope {
     /// Bumped each time the slot is retired, so a [`ScopeId`] minted for an
     /// earlier occupant no longer matches.
     generation: u32,
+    /// The binding that says whether this one is on screen, and what it has
+    /// to project for that. `None` for one that always is.
+    guard: Option<(ScopeId, Shown)>,
+    /// Dirty, and set aside until a guard above it is computed again.
+    parked: bool,
 }
 
 /// A reactive source: a value plus the scopes subscribed to it.
@@ -220,6 +259,8 @@ pub struct ReactiveCtx {
     signals: Vec<SignalCell>,
     dirty_bindings: Vec<ScopeId>,
     dirty_structural: Vec<ScopeId>,
+    /// The bindings set aside under each guard binding that closed on them.
+    waiting: HashMap<ScopeId, Vec<ScopeId>>,
     epoch: u32,
     /// Observability for the fixtures: how many frame-field writes the last
     /// pull(s) performed (the value-equality cut means an unchanged projection
@@ -244,6 +285,9 @@ pub struct ReactiveCtx {
     watching: Cell<bool>,
     /// What the surface being drawn has read.
     reads: std::cell::RefCell<ReadSet>,
+    /// Told when what a scope computed last no longer stands: it is about to
+    /// compute again, is set aside as hidden, or is gone.
+    superseded: Option<Box<dyn FnMut(ScopeId)>>,
 }
 
 impl ReactiveCtx {
@@ -254,6 +298,19 @@ impl ReactiveCtx {
     }
 
     // ── construction ────────────────────────────────────────────────────
+
+    /// Calls `told` with a scope whenever what it computed last no longer
+    /// stands: it is about to compute again, is set aside as hidden, or is
+    /// gone.
+    pub(crate) fn on_superseded(&mut self, told: impl FnMut(ScopeId) + 'static) {
+        self.superseded = Some(Box::new(told));
+    }
+
+    fn supersede(&mut self, s: ScopeId) {
+        if let Some(told) = self.superseded.as_mut() {
+            told(s);
+        }
+    }
 
     /// Allocates a reactive source with `initial` value.
     pub fn create_signal(&mut self, initial: Value) -> SignalId {
@@ -281,6 +338,8 @@ impl ReactiveCtx {
             scope.eval_count = 0;
             scope.live = true;
             scope.changed = self.seq;
+            scope.guard = None;
+            scope.parked = false;
             self.computes[slot] = compute;
             self.mounts[slot] = mount;
             ScopeId {
@@ -298,6 +357,8 @@ impl ReactiveCtx {
                 live: true,
                 changed: self.seq,
                 generation: 0,
+                guard: None,
+                parked: false,
             });
             self.computes.push(compute);
             self.mounts.push(mount);
@@ -433,6 +494,38 @@ impl ReactiveCtx {
         );
         self.dirty_structural.push(id);
         id
+    }
+
+    /// Computes the value bindings among `scopes` only while the binding
+    /// `guard` projects what `shown` says, and the guards above it do too.
+    ///
+    /// For a subtree that is kept lowered while it is not on screen: the
+    /// branch a `when` is not taking, a row past the end of a `for` list. Its
+    /// bindings would otherwise be computed on every write they read, for
+    /// nobody, against a state the condition that hides them rules out. While
+    /// hidden they keep their last values, which is what a branch or a row on
+    /// its way out is drawn with.
+    pub fn shown_while(&mut self, scopes: &[ScopeId], guard: ScopeId, shown: Shown) {
+        for &s in scopes {
+            if !self.is_live(s) || s == guard {
+                continue;
+            }
+            let scope = &mut self.scopes[s.index()];
+            if !matches!(scope.kind, ScopeKind::ValueBinding { .. }) {
+                continue;
+            }
+            scope.guard = Some((guard, shown));
+            // Asked again under the new guard.
+            self.unpark(s);
+        }
+    }
+
+    /// Queues `s` again if it was set aside.
+    fn unpark(&mut self, s: ScopeId) {
+        if self.is_live(s) && self.scopes[s.index()].parked {
+            self.scopes[s.index()].parked = false;
+            self.dirty_bindings.push(s);
+        }
     }
 
     /// Replaces a scope's computation (used by the cycle fixture and by
@@ -646,21 +739,65 @@ impl ReactiveCtx {
         while i < self.dirty_bindings.len() {
             let s = self.dirty_bindings[i];
             i += 1;
-            // A scope retired after it was queued is skipped, and so is a stale
-            // entry for a slot that has been reused since: the id's generation
-            // no longer matches, so the new occupant is not run under it.
-            if !self.is_live(s) {
-                continue;
-            }
-            if self.scopes[s.index()].last_epoch == epoch {
-                continue; // EPOCH GUARD (D1)
-            }
-            self.scopes[s.index()].last_epoch = epoch;
-            let v = self.evaluate_scope(s);
-            self.write_frame_field(s, v);
-            self.scopes[s.index()].dirty = false;
+            self.pull_binding(s, epoch);
         }
         self.dirty_bindings.clear();
+    }
+
+    /// Computes the queued binding `s`, unless it is hidden.
+    fn pull_binding(&mut self, s: ScopeId, epoch: u32) {
+        // A scope retired after it was queued is skipped, and so is a stale
+        // entry for a slot that has been reused since: the id's generation
+        // no longer matches, so the new occupant is not run under it.
+        if !self.is_live(s) {
+            return;
+        }
+        let scope = &self.scopes[s.index()];
+        if scope.last_epoch == epoch || scope.parked {
+            return; // EPOCH GUARD (D1)
+        }
+        if let Some(closed) = self.hidden_by(s, epoch) {
+            self.supersede(s);
+            self.scopes[s.index()].parked = true;
+            self.waiting.entry(closed).or_default().push(s);
+            return;
+        }
+        self.scopes[s.index()].last_epoch = epoch;
+        let v = self.evaluate_scope(s);
+        self.write_frame_field(s, v);
+        self.scopes[s.index()].dirty = false;
+        // What it hides is asked again.
+        if let Some(waiting) = self.waiting.remove(&s) {
+            for w in waiting {
+                self.unpark(w);
+            }
+        }
+    }
+
+    /// The outermost guard that is closed on `s`, or `None` when `s` is on
+    /// screen. The guards on the way are brought up to date first.
+    fn hidden_by(&mut self, s: ScopeId, epoch: u32) -> Option<ScopeId> {
+        let (guard, shown) = self.scopes[s.index()].guard?;
+        if !self.is_live(guard) {
+            return None;
+        }
+        if let Some(outer) = self.hidden_by(guard, epoch) {
+            return Some(outer);
+        }
+        if self.scopes[guard.index()].dirty {
+            self.pull_binding(guard, epoch);
+        }
+        // Read where it is: a copy of a long list for each binding of each of
+        // its rows would cost the square of its length.
+        (!shown.holds(self.projected(guard))).then_some(guard)
+    }
+
+    /// What the value binding `s` last projected.
+    fn projected(&self, s: ScopeId) -> Option<&Value> {
+        match &self.scope(s)?.kind {
+            ScopeKind::ValueBinding { last_written, .. } => last_written.as_ref(),
+            _ => None,
+        }
     }
 
     fn write_frame_field(&mut self, s: ScopeId, v: Value) {
@@ -686,6 +823,7 @@ impl ReactiveCtx {
     // ── scope evaluation with dynamic-dep clearing (§3) ─────────────────
 
     fn evaluate_scope(&mut self, s: ScopeId) -> Value {
+        self.supersede(s);
         self.clear_deps(s);
         let mut compute = self.computes[s.index()]
             .take()
@@ -802,6 +940,7 @@ impl ReactiveCtx {
                 self.drop_scope(child);
             }
         }
+        self.supersede(s);
         self.clear_deps(s);
         // If this scope was a memo, the scopes that read it still list it as a
         // dependency; take it off them, or their next `clear_deps` would reach
@@ -831,6 +970,12 @@ impl ReactiveCtx {
         self.computes[s.index()] = None;
         self.mounts[s.index()] = None;
         self.free_scopes.push(s.index);
+        // Nothing waits on a guard that is gone.
+        if let Some(waiting) = self.waiting.remove(&s) {
+            for w in waiting {
+                self.unpark(w);
+            }
+        }
     }
 
     // ── small helpers ───────────────────────────────────────────────────
@@ -956,10 +1101,7 @@ impl ReactiveCtx {
     #[must_use]
     pub fn binding_value(&self, s: ScopeId) -> Option<Value> {
         self.note_scope_read(s);
-        match &self.scope(s)?.kind {
-            ScopeKind::ValueBinding { last_written, .. } => last_written.clone(),
-            _ => None,
-        }
+        self.projected(s).cloned()
     }
 
     /// The frame-field writes performed since the last

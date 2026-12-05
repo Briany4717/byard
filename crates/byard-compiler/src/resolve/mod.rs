@@ -41,7 +41,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use crate::diagnostics::{CompileError, Span};
-use crate::edition::Edition;
+use crate::edition::{Edition, EditionMap};
 use crate::interp::intrinsics;
 use crate::parser::ast::{
     ConstDecl, ElementNode, EnumDecl, Expr, FnDecl, Member, Type, UseDecl, ViewDecl,
@@ -74,6 +74,15 @@ pub trait PackageProvider {
     /// deterministic (the CLI sorts by path). An `Err` explains why the
     /// package cannot be resolved (not declared, not fetched, …).
     fn package_files(&mut self, dependent: &str, package: &str) -> Result<Vec<SourceFile>, String>;
+
+    /// The edition `package` is written in, asked once its files have been
+    /// given: what its manifest names, and the baseline for one that names
+    /// none, which is also the answer of a provider with no manifests. An
+    /// `Err` explains why the manifest cannot be read.
+    fn package_edition(&mut self, package: &str) -> Result<Edition, String> {
+        let _ = package;
+        Ok(Edition::BASELINE)
+    }
 }
 
 /// One file's slice of the program-wide source map.
@@ -244,22 +253,14 @@ pub struct ResolvedProgram {
     pub views: Vec<ViewDecl>,
     /// All diagnostics, in deterministic order.
     pub errors: Vec<CompileError>,
+    /// The warnings about names nothing reads and the like, for a checker to
+    /// tell and `[lints]` to filter: they are no part of what makes a program
+    /// wrong, and are looked for only in one with no error.
+    pub lints: Vec<CompileError>,
     /// Maps program-wide spans back to files.
     pub source_map: SourceMap,
     /// Loaded packages in load order; [`ROOT_PACKAGE`] first.
     pub packages: Vec<String>,
-}
-
-impl ResolvedProgram {
-    /// This program as written in `edition`: every view carries it, so the
-    /// interpreter that loads them behaves as that edition says.
-    #[must_use]
-    pub fn with_edition(mut self, edition: crate::edition::Edition) -> Self {
-        for view in &mut self.views {
-            view.edition = edition;
-        }
-        self
-    }
 }
 
 /// The names a view binds itself (its parameters and its top-level `var`,
@@ -420,10 +421,8 @@ struct Resolver<'p> {
     /// settled here, so that only the reading that was meant is resolved and
     /// reported on.
     callee_kinds: std::cell::RefCell<CalleeKinds>,
-    /// The edition the root project is written in. A package is parsed in the
-    /// baseline: it names an edition of its own, which a provider does not
-    /// tell yet.
-    edition: crate::edition::Edition,
+    /// The edition of each file loaded so far.
+    editions: EditionMap,
 }
 
 impl Resolver<'_> {
@@ -449,14 +448,14 @@ pub fn resolve_program(
 }
 
 /// [`resolve_program`] for a project written in `edition`: the root files are
-/// parsed as that edition says, and every view carries it.
+/// read as that edition says, and each package as its own does.
 #[must_use]
 pub fn resolve_program_in(
     root_files: Vec<SourceFile>,
     provider: &mut dyn PackageProvider,
     edition: Edition,
 ) -> ResolvedProgram {
-    resolve_root(root_files, provider, None, edition).with_edition(edition)
+    resolve_root(root_files, provider, None, edition)
 }
 
 /// Resolves the files of library package `name` on their own, as `byard check`
@@ -485,7 +484,7 @@ pub fn resolve_library_in(
     provider: &mut dyn PackageProvider,
     edition: Edition,
 ) -> ResolvedProgram {
-    resolve_root(root_files, provider, Some(name.to_string()), edition).with_edition(edition)
+    resolve_root(root_files, provider, Some(name.to_string()), edition)
 }
 
 fn resolve_root(
@@ -495,7 +494,7 @@ fn resolve_root(
     edition: Edition,
 ) -> ResolvedProgram {
     let mut r = Resolver {
-        edition,
+        editions: EditionMap::default(),
         provider,
         map: SourceMap::default(),
         errors: Vec::new(),
@@ -506,7 +505,7 @@ fn resolve_root(
     };
 
     let mut stack = Vec::new();
-    r.load_package(ROOT_PACKAGE, root_files, &mut stack);
+    r.load_package(ROOT_PACKAGE, root_files, edition, &mut stack);
     r.rewrite_all();
 
     // Merge: root first (file order), then packages in load order.
@@ -548,7 +547,7 @@ fn resolve_root(
     );
     // A store with a `persist` key is read when the program starts and
     // written when it changes, by code written into the view it runs.
-    persist::keep(&mut views, &records, edition);
+    persist::keep(&mut views, &records, &r.editions);
     // One table of every function, canonically named, and one of every
     // record type, shared by every view.
     let helpers = std::sync::Arc::new(fns);
@@ -557,7 +556,9 @@ fn resolve_root(
     let records = std::sync::Arc::new(records);
     let consts = std::sync::Arc::new(consts);
     let enums = std::sync::Arc::new(enums);
+    let editions = std::sync::Arc::new(std::mem::take(&mut r.editions));
     for view in &mut views {
+        view.editions = std::sync::Arc::clone(&editions);
         view.helpers = std::sync::Arc::clone(&helpers);
         view.records = std::sync::Arc::clone(&records);
         view.consts = std::sync::Arc::clone(&consts);
@@ -574,24 +575,24 @@ fn resolve_root(
             message: "the program declares no `View`".to_string(),
         });
     }
-    // The checks read the edition off the views, as the interpreter will.
-    for view in &mut views {
-        view.edition = edition;
-    }
-    let mut map_loops = Vec::new();
-    let mut shown = Vec::new();
+    let mut checked = crate::infer::Inference::default();
     if r.errors.is_empty() {
-        let checked = crate::infer::check_views(&views);
-        r.errors.extend(checked.errors);
-        map_loops = checked.map_loops;
-        shown = checked.shown;
+        checked = crate::infer::check_views(&views);
+        r.errors.append(&mut checked.errors);
     }
+    // The lints are of what was written, so they are looked for now too.
+    let lints = if r.errors.iter().all(CompileError::is_warning) {
+        crate::names::lints(&views, &helpers, &consts)
+    } else {
+        Vec::new()
+    };
     // What was written has been checked; what runs is the chain it means.
-    crate::desugar::matches(&mut views, &map_loops, &shown);
+    crate::desugar::matches(&mut views, &checked);
 
     ResolvedProgram {
         views,
         errors: r.errors,
+        lints,
         source_map: r.map,
         packages: r.order,
     }
@@ -601,7 +602,13 @@ impl Resolver<'_> {
     /// Parses `files` into package `name`, registers its exports, and loads
     /// its dependencies depth-first. `stack` is the active dependency chain
     /// for cycle detection.
-    fn load_package(&mut self, name: &str, files: Vec<SourceFile>, stack: &mut Vec<String>) {
+    fn load_package(
+        &mut self,
+        name: &str,
+        files: Vec<SourceFile>,
+        edition: Edition,
+        stack: &mut Vec<String>,
+    ) {
         self.order.push(name.to_string());
         self.packages
             .insert(name.to_string(), PackageData::default());
@@ -614,13 +621,9 @@ impl Resolver<'_> {
         let mut dep_requests: Vec<(String, Span)> = Vec::new();
 
         for file in files {
-            let in_edition = if name == ROOT_PACKAGE {
-                self.edition
-            } else {
-                Edition::BASELINE
-            };
-            let parsed = parse_in(&file.source, in_edition);
+            let parsed = parse_in(&file.source, edition);
             let base = self.map.add(file.name, file.source);
+            self.editions.push(base, edition);
 
             for mut err in parsed.errors {
                 err.shift_span(i64::from(base));
@@ -628,12 +631,12 @@ impl Resolver<'_> {
             }
             let mut imports = parsed.imports;
             for import in &mut imports {
-                rebase::shift_use(import, base);
+                rebase::shift_use(import, rebase::Move::By(base));
                 dep_requests.push((import.package.as_str().to_string(), import.span));
             }
             let mut views = parsed.views;
             for view in &mut views {
-                rebase::shift_view(view, base);
+                rebase::shift_view(view, rebase::Move::By(base));
                 if view.private {
                     data.private_views.insert(view.name.clone());
                 }
@@ -650,7 +653,7 @@ impl Resolver<'_> {
             }
             let mut fns = parsed.fns;
             for decl in &mut fns {
-                rebase::shift_fn(decl, base);
+                rebase::shift_fn(decl, rebase::Move::By(base));
                 if decl.private {
                     data.private_fns.insert(decl.name.clone());
                 }
@@ -667,7 +670,7 @@ impl Resolver<'_> {
             }
             let mut records = parsed.records;
             for record in &mut records {
-                rebase::shift_record(record, base);
+                rebase::shift_record(record, rebase::Move::By(base));
                 data.record_names.insert(record.name.clone());
                 if record.private {
                     data.private_records.insert(record.name.clone());
@@ -675,7 +678,7 @@ impl Resolver<'_> {
             }
             let mut consts = parsed.consts;
             for decl in &mut consts {
-                rebase::shift_const(decl, base);
+                rebase::shift_const(decl, rebase::Move::By(base));
                 if decl.private {
                     data.private_consts.insert(decl.name.clone());
                 }
@@ -692,7 +695,7 @@ impl Resolver<'_> {
             }
             let mut enums = parsed.enums;
             for decl in &mut enums {
-                rebase::shift_enum(decl, base);
+                rebase::shift_enum(decl, rebase::Move::By(base));
                 if decl.private {
                     data.private_enums.insert(decl.name.clone());
                 }
@@ -758,8 +761,12 @@ impl Resolver<'_> {
                 }
                 continue;
             }
-            match self.provider.package_files(name, &dep) {
-                Ok(files) => self.load_package(&dep, files, stack),
+            let found = self
+                .provider
+                .package_files(name, &dep)
+                .and_then(|files| Ok((files, self.provider.package_edition(&dep)?)));
+            match found {
+                Ok((files, edition)) => self.load_package(&dep, files, edition, stack),
                 Err(detail) => self.errors.push(CompileError::UnknownPackage {
                     span,
                     name: dep,

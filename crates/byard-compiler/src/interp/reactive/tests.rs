@@ -8,7 +8,7 @@
 //! so single-character bindings are intentional here.
 #![allow(clippy::many_single_char_names)]
 
-use super::{FrameTarget, ReactiveCtx, untrack};
+use super::{FrameTarget, ReactiveCtx, Shown, untrack};
 use crate::interp::env::Value;
 
 fn int(n: i64) -> Value {
@@ -217,6 +217,87 @@ fn over_mark_re_evaluates_but_writes_nothing() {
 
 /// Fixture 7, structural `when`. N toggles ⇒ N mount/unmount pairs, no leaked
 /// subscriptions.
+#[test]
+fn a_binding_under_a_closed_guard_is_not_computed_until_it_opens() {
+    let mut ctx = ReactiveCtx::new();
+    let open = ctx.create_signal(Value::Bool(true));
+    let n = ctx.create_signal(int(1));
+    let cond = ctx.open_value_binding(FrameTarget(0), move |c| c.read_signal(open));
+    let under = ctx.open_value_binding(FrameTarget(1), move |c| c.read_signal(n));
+    ctx.shown_while(&[under], cond, Shown::Branch(true));
+    let e = ctx.begin_tick();
+    ctx.pull(e);
+    assert_eq!(ctx.eval_count(under), 1);
+
+    // Closed in the same tick as the write it reads: the guard goes first.
+    ctx.write_signal(n, int(2));
+    ctx.write_signal(open, Value::Bool(false));
+    let e = ctx.begin_tick();
+    ctx.pull(e);
+    ctx.write_signal(n, int(3));
+    let e = ctx.begin_tick();
+    ctx.pull(e);
+    assert_eq!(ctx.eval_count(under), 1);
+    assert_eq!(
+        ctx.binding_value(under),
+        Some(int(1)),
+        "it keeps its last value"
+    );
+
+    ctx.write_signal(open, Value::Bool(true));
+    let e = ctx.begin_tick();
+    ctx.pull(e);
+    assert_eq!(ctx.eval_count(under), 2);
+    assert_eq!(ctx.binding_value(under), Some(int(3)));
+}
+
+#[test]
+fn a_closed_guard_hides_what_is_under_the_guards_below_it() {
+    let mut ctx = ReactiveCtx::new();
+    let outer = ctx.create_signal(Value::Bool(false));
+    let inner = ctx.create_signal(Value::Bool(true));
+    let n = ctx.create_signal(int(1));
+    let a = ctx.open_value_binding(FrameTarget(0), move |c| c.read_signal(outer));
+    let b = ctx.open_value_binding(FrameTarget(1), move |c| c.read_signal(inner));
+    let leaf = ctx.open_value_binding(FrameTarget(2), move |c| c.read_signal(n));
+    ctx.shown_while(&[b], a, Shown::Branch(true));
+    ctx.shown_while(&[leaf], b, Shown::Branch(true));
+    let e = ctx.begin_tick();
+    ctx.pull(e);
+    assert_eq!((ctx.eval_count(b), ctx.eval_count(leaf)), (0, 0));
+
+    // Only the outer guard changes, and everything under it comes back.
+    ctx.write_signal(outer, Value::Bool(true));
+    let e = ctx.begin_tick();
+    ctx.pull(e);
+    assert_eq!((ctx.eval_count(b), ctx.eval_count(leaf)), (1, 1));
+}
+
+#[test]
+fn a_row_is_computed_while_its_list_reaches_it() {
+    let mut ctx = ReactiveCtx::new();
+    let xs = ctx.create_signal(Value::List(vec![int(1), int(2)]));
+    let n = ctx.create_signal(int(0));
+    let list = ctx.open_value_binding(FrameTarget(0), move |c| c.read_signal(xs));
+    let row = ctx.open_value_binding(FrameTarget(1), move |c| c.read_signal(n));
+    ctx.shown_while(&[row], list, Shown::Row(1));
+    let e = ctx.begin_tick();
+    ctx.pull(e);
+    assert_eq!(ctx.eval_count(row), 1);
+
+    ctx.write_signal(xs, Value::List(vec![int(1)]));
+    ctx.write_signal(n, int(1));
+    let e = ctx.begin_tick();
+    ctx.pull(e);
+    assert_eq!(ctx.eval_count(row), 1);
+
+    // Moved to a place the list reaches.
+    ctx.shown_while(&[row], list, Shown::Row(0));
+    let e = ctx.begin_tick();
+    ctx.pull(e);
+    assert_eq!(ctx.eval_count(row), 2);
+}
+
 #[test]
 fn structural_when_mounts_and_unmounts_without_leaks() {
     let mut ctx = ReactiveCtx::new();

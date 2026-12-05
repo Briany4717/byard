@@ -84,7 +84,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         packages: program.packages[1..].join(", "),
         views: program.views.len(),
         errors: program.errors.clone(),
-        source_map: program.source_map,
+        source_map: program.source_map.clone(),
         started,
     };
 
@@ -120,6 +120,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     // `reload_pending` are written by the logic thread and read by the render
     // thread, so they cross as atomics, the only way anything may.
     let reloads = Arc::new(AtomicU32::new(0));
+    let faults = Arc::new(AtomicU32::new(0));
     let reload_pending = Arc::new(AtomicBool::new(false));
     // `Mod+Shift+D` (or `[dev] hud`): written by the render thread, read by
     // the logic thread, so it crosses as an atomic.
@@ -149,12 +150,14 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         vector_cache_dir,
         initial_views,
         initial_errors,
+        initial_source_map: program.source_map,
         initial_theme: manifest.theme.clone(),
         deep_link: deep_link.map(str::to_string),
         last_render_telemetry: byard_core::telemetry::SampleBlock::default(),
         last_telemetry_print: std::time::Instant::now(),
         trace,
         reloads,
+        faults,
         reload_pending,
         hud_visible,
         hud_telemetry: None,
@@ -407,6 +410,14 @@ struct ByldRuntime {
     reload_count: u32,
     /// The render thread's mirror of `reload_count`.
     reloads_pub: Arc<AtomicU32>,
+    /// How many places the running program has faulted at, for the statusline
+    /// and the HUD.
+    faults_pub: Arc<AtomicU32>,
+    /// The files the running program's spans point into, to show where a
+    /// fault happened.
+    source_map: byard_compiler::resolve::SourceMap,
+    /// The files of a program that parsed and is not applied yet.
+    next_source_map: Option<byard_compiler::resolve::SourceMap>,
     /// The RFC-0010 active-animation set, published for the render thread
     /// (`AtomicBool` because that is the only way it may cross).
     ///
@@ -493,6 +504,11 @@ impl ByldRuntime {
         }
         self.current_views = new_views.to_vec();
         self.error_state = None;
+        // The new program's faults are its own.
+        if let Some(map) = self.next_source_map.take() {
+            self.source_map = map;
+        }
+        self.faults_pub.store(0, Ordering::Relaxed);
         self.reload_count = self.reload_count.saturating_add(1);
         self.reloads_pub.store(self.reload_count, Ordering::Relaxed);
         crate::style::reload(&format!("reloaded {} view(s)", new_views.len()));
@@ -583,6 +599,7 @@ impl LogicRuntime for ByldRuntime {
             self.publish_animating(
                 self.interp.has_active_animations() || self.flash.is_active(elapsed),
             );
+            self.report_faults();
             // RFC-0023 runtime perf diagnostics (e.g. ≥ 3 stacked frosted-glass
             // panes): surface each distinct warning once on the terminal.
             for warning in self.interp.perf_warnings() {
@@ -677,6 +694,7 @@ impl ByldRuntime {
             self.interp.has_active_animations() || self.flash.is_active(elapsed),
         );
         if !error_now {
+            self.report_faults();
             for warning in self.interp.perf_warnings() {
                 let text = perf_warning_text(warning);
                 if self.reported_perf.insert(text.clone()) {
@@ -730,6 +748,7 @@ impl ByldRuntime {
                      the running program is kept",
                 );
             } else if parsed.errors.is_empty() {
+                self.next_source_map = Some(parsed.source_map.clone());
                 // A `[theme]` edit or a new seed image (RFC-0022): replaced
                 // before the views are lowered again, so they resolve their
                 // tokens against it. Only when it changed, since replacing
@@ -798,6 +817,18 @@ impl ByldRuntime {
 }
 
 impl ByldRuntime {
+    /// Tells, once each, the places the program has just done something with
+    /// no right answer, with the line that did it.
+    fn report_faults(&mut self) {
+        let faults = self.interp.take_faults();
+        if faults.is_empty() {
+            return;
+        }
+        let count = u32::try_from(faults.len()).unwrap_or(u32::MAX);
+        self.faults_pub.fetch_add(count, Ordering::Relaxed);
+        crate::commands::check::print_diagnostics(&faults, &self.source_map, false);
+    }
+
     /// Draws the in-window HUD and the reload flash, above everything the app
     /// emitted.
     ///
@@ -1071,8 +1102,13 @@ struct App {
     /// the display's refresh interval, and there is no display until the window
     /// exists (§Q3).
     statusline: Option<crate::statusline::StatusLine>,
+    /// The files the first program's spans point into.
+    initial_source_map: byard_compiler::resolve::SourceMap,
     /// Hot reloads applied this session, published by the logic thread.
     reloads: Arc<AtomicU32>,
+    /// Places the running program has faulted at, published by the logic
+    /// thread.
+    faults: Arc<AtomicU32>,
     /// A structure-incompatible reload held behind the gesture gate
     /// (RFC-0006 C1), published by the logic thread.
     reload_pending: Arc<AtomicBool>,
@@ -1173,6 +1209,8 @@ impl App {
         let animating = Arc::new(AtomicBool::new(true));
         let animating_logic = Arc::clone(&animating);
         let reloads_logic = Arc::clone(&self.reloads);
+        let faults_logic = Arc::clone(&self.faults);
+        let initial_source_map = self.initial_source_map.clone();
         let reload_pending_logic = Arc::clone(&self.reload_pending);
         let hud_visible_logic = Arc::clone(&self.hud_visible);
         // Bounded at one, latest-wins: the HUD wants the newest reading, and a
@@ -1270,6 +1308,9 @@ impl App {
                 reported_perf: std::collections::HashSet::new(),
                 reload_count: 0,
                 reloads_pub: reloads_logic,
+                faults_pub: faults_logic,
+                source_map: initial_source_map,
+                next_source_map: None,
                 animating: animating_logic,
                 waker: waker_for_logic,
                 flash: ReloadFlash::default(),
@@ -1390,6 +1431,7 @@ fn hud_reading(
     statusline: &StatusLine,
     engine: &Engine,
     frame_ns: u64,
+    faults: u32,
 ) -> crate::hud::HudTelemetry {
     use byard_core::telemetry::Owner;
     let hud_cost_ns =
@@ -1415,6 +1457,7 @@ fn hud_reading(
         window,
         spark,
         hud_cost_ns,
+        faults,
     }
 }
 
@@ -1581,6 +1624,7 @@ impl App {
                     atlas: e.latest_atlas_paths(),
                     animating,
                     reloads: self.reloads.load(Ordering::Relaxed),
+                    faults: self.faults.load(Ordering::Relaxed),
                     reload_pending: self.reload_pending.load(Ordering::Relaxed),
                     gpu_available: e.gpu_timing_available(),
                     text_reshapes: e.last_text_reshapes(),
@@ -1601,6 +1645,7 @@ impl App {
                         sl,
                         e,
                         frame_ns,
+                        self.faults.load(Ordering::Relaxed),
                     ));
                 }
             }
@@ -2122,7 +2167,7 @@ mod tests {
 
     fn views(name: &str) -> Vec<ViewDecl> {
         vec![ViewDecl {
-            edition: byard_compiler::edition::Edition::BASELINE,
+            editions: std::sync::Arc::default(),
             helpers: std::sync::Arc::default(),
             records: std::sync::Arc::default(),
             consts: std::sync::Arc::default(),

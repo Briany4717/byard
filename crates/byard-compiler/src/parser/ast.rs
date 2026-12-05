@@ -194,10 +194,10 @@ pub struct ViewDecl {
     /// Written `private View …`: a consumer of the package cannot name it
     /// (RFC-0055). Accepted, and without effect, in an app.
     pub private: bool,
-    /// The edition the program is written in, stamped on every view when the
-    /// project is resolved (`ResolvedProgram::with_edition`), so whatever loads
-    /// the views loads the edition with them. A lone file is the baseline.
-    pub edition: crate::edition::Edition,
+    /// The edition of each file of the program, shared like `helpers`, so
+    /// whatever loads the views loads the editions with them. Empty for a lone
+    /// file, which is the baseline.
+    pub editions: std::sync::Arc<crate::edition::EditionMap>,
 }
 
 /// A record type declared at file level: `type Place = { name: Str,
@@ -1568,7 +1568,7 @@ mod tests {
             anchor_name: None,
         };
         let view = ViewDecl {
-            edition: crate::edition::Edition::BASELINE,
+            editions: std::sync::Arc::default(),
             helpers: std::sync::Arc::default(),
             records: std::sync::Arc::default(),
             consts: std::sync::Arc::default(),

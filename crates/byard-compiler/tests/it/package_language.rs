@@ -351,13 +351,24 @@ fn the_short_form_names_the_case_where_the_parameter_gives_the_type() {
         ),
         (
             "chip.byd",
-            "View Chip(label: Str, variant: Variant = .filled) { Text(\"{label}={variant}\") }\nView Plain(label: Str = .filled) { Text(\"x\") }",
+            "View Chip(label: Str, variant: Variant = .filled) { Text(\"{label}={variant}\") }",
         ),
         ("tokens.byd", VARIANT),
     ]);
-    // `Plain`'s default is a class reference on a `Str`, which is left alone.
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     assert_eq!(render(&program), ["a=tonal", "b=outlined", "c=tonal"]);
+}
+
+#[test]
+fn the_short_form_for_a_parameter_that_is_not_the_enum_is_refused() {
+    let program = resolve(&[
+        (
+            "main.byd",
+            "View Main() { Plain() }\nView Plain(label: Str = .filled) { Text(label) }",
+        ),
+        ("tokens.byd", VARIANT),
+    ]);
+    assert_eq!(kinds(&program), ["EnumShorthand"], "{:?}", program.errors);
 }
 
 #[test]

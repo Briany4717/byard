@@ -22,7 +22,7 @@
 //! the whole store. Being ordinary code, it is checked like any other, and a
 //! hot reload, which mounts the view again, reads the store back.
 
-use crate::edition::Edition;
+use crate::edition::EditionMap;
 use crate::parser::ast::{RecordDecl, ViewDecl, root_view};
 
 use super::generics::spell;
@@ -30,7 +30,7 @@ use super::rebase;
 
 /// The view body that keeps every store with a `persist` key, added to the
 /// view `views` runs. Nothing when no store has one, or there is no view.
-pub fn keep(views: &mut [ViewDecl], records: &[RecordDecl], edition: Edition) {
+pub fn keep(views: &mut [ViewDecl], records: &[RecordDecl], editions: &EditionMap) {
     let kept: Vec<&RecordDecl> = records
         .iter()
         .filter(|r| r.store && r.persist.is_some())
@@ -49,15 +49,17 @@ pub fn keep(views: &mut [ViewDecl], records: &[RecordDecl], edition: Edition) {
             continue;
         };
         let source = source_of(decl, key);
-        let mut parsed = crate::parser::parse_in(&source, edition);
+        // Written as the store is, in the edition of its file.
+        let mut parsed = crate::parser::parse_in(&source, editions.at(decl.span));
         let Some(mut made) = parsed.views.pop() else {
             continue;
         };
         if !parsed.errors.is_empty() {
             continue;
         }
-        // What it says it is, at the store it keeps.
-        rebase::shift_view(&mut made, decl.span.start);
+        // What it says it is, at the store it keeps: every place in it is the
+        // store's, so none of it falls in another file's text.
+        rebase::place_view(&mut made, decl.span);
         view.body.extend(made.body);
     }
 }

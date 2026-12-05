@@ -59,6 +59,8 @@ A package's `byard.toml` has a `[package]` table with a `name` and, to be publis
 `version`. It has no `[project]` and no entry, because nothing runs it. Its views are in `src/`,
 or in the folder itself when there is no `src/`. A package can also declare:
 
+- `edition`, in `[package]`, the [edition](language-reference.md#editions) its sources are written
+  in, whatever the app that uses it names,
 - `[theme]`, a palette, type scale and shapes that an app can build on,
 - `[assets.fonts]`, typefaces, as paths inside the package,
 - `[dependencies]`, packages of its own,

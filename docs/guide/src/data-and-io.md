@@ -108,10 +108,12 @@ error. JSON has records and lists and no maps or sets: `res.json as Map<Str, Int
 object, checks each value, and from there it is a `Map` of its keys, and `as Set<Str>` takes a
 list and is a `Set` of its items, each once. A field of a `type` written `Map` or `Set` is read
 the same way. A field whose type is an `enum` takes the name of one of its cases, as JSON writes a
-case (`"status": "open"`); any other text does not fit, and the message lists the cases. Reading a
-field of a reply that was not given a type, `res.json.current.temperature_2m`,
-is the warning `untyped-reply`, which says to write the type; `[lints]` in `byard.toml`
-switches it off.
+case (`"status": "open"`), or for a case that carries values a record naming the case in `case`
+with every declared field of its type (`{ "case": "failed", "message": "timeout" }`); any other
+value or missing or mistyped field does not fit, and an unknown case lists the enum's cases. An
+optional type (`T?`) accepts `none` (JSON `null`) or a value that fits `T`. Reading a field of a
+reply that was not given a type, `res.json.current.temperature_2m`, is the warning `untyped-reply`,
+which says to write the type; `[lints]` in `byard.toml` switches it off.
 
 ### Late answers
 

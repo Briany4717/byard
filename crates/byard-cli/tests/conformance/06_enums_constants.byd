@@ -515,3 +515,46 @@ View Main() {
     Text("{s}")
 }
 
+//# case: cast-to-an-enum-with-data-validates-its-fields
+//# edition: 2027
+//# text: timeout | idle
+enum Load { idle, failed(message: Str) }
+View Main() {
+    let raw_failed = { case: "failed", message: "timeout" }
+    let raw_idle = { case: "idle" }
+    let a = raw_failed as Load
+    let b = raw_idle as Load
+    Column {
+        Text(match a { .idle => "idle", .failed(msg) => msg })
+        Text(match b { .idle => "idle", .failed(msg) => msg })
+    }
+}
+
+//# case: cast-to-an-enum-case-missing-a-declared-field-is-a-shape-mismatch
+//# error: ShapeMismatch
+//# diagnostics: 1
+enum Load { idle, failed(message: Str) }
+View Main() {
+    let bad = { case: "failed" } as Load
+    Text("{bad}")
+}
+
+//# case: cast-of-a-bare-text-to-an-enum-case-with-values-is-a-shape-mismatch
+//# error: ShapeMismatch
+//# diagnostics: 1
+enum Load { idle, failed(message: Str) }
+View Main() {
+    let bad = "failed" as Load
+    Text("{bad}")
+}
+
+//# case: cast-to-an-optional-type-checks-the-inner-type
+//# edition: 2027
+//# error: ShapeMismatch
+//# diagnostics: 1
+View Main() {
+    let ok = none as Int?
+    let bad = "nope" as Int?
+    Text("{ok ?? 0} {bad ?? 0}")
+}
+

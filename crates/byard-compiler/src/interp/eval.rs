@@ -932,8 +932,9 @@ pub struct Interpreter {
     /// The program's top-level constants (RFC-0055), by canonical name, each
     /// evaluated once by [`Self::load_views`]. A read is a clone of the value.
     consts: std::collections::HashMap<Symbol, Value>,
-    /// The program's enums (RFC-0055), by canonical name, with their cases.
-    enums: std::collections::HashMap<Symbol, Vec<Symbol>>,
+    /// The program's enums (RFC-0055), by canonical name, with their cases and
+    /// any fields a case carries.
+    enums: std::rc::Rc<super::shape::Enums>,
     /// The top-level functions being inlined right now, outermost first, so a
     /// cycle is reported instead of lowered forever.
     inlining: Vec<Symbol>,
@@ -1459,7 +1460,7 @@ impl Interpreter {
             }
         }
         self.consts.clear();
-        self.enums.clear();
+        self.enums = std::rc::Rc::new(super::shape::Enums::new());
         self.contexts.clear();
         self.store_names.clear();
         // A store lives as long as the program does: a reload keeps the one
@@ -1489,10 +1490,11 @@ impl Interpreter {
                 }
             }
             kept_stores.clear();
+            let mut enums = super::shape::Enums::new();
             for decl in first.enums.iter() {
-                let cases = decl.cases.iter().map(|(c, _)| c.clone()).collect();
-                self.enums.insert(decl.name.clone(), cases);
+                enums.insert(decl.name.clone(), decl.clone());
             }
+            self.enums = std::rc::Rc::new(enums);
             // In an order each constant comes after the ones it reads; one in
             // a cycle is left out, and `byard check` has said so.
             let ordered = crate::consts::order(&first.consts, &first.helpers);

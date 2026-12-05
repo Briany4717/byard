@@ -16,7 +16,9 @@
 //! has scrolled entirely out of view is culled before it is painted
 //! (RFC-0005), and so before it is described.
 
+use super::animation::AnimSlot;
 use super::layout::Pools;
+use crate::Symbol;
 use byard_core::access::{
     AccessActions, AccessFlags, AccessId, AccessLive, AccessNode, AccessRole, AccessValue,
 };
@@ -42,6 +44,9 @@ pub(super) struct AccessScratch {
     open: Vec<Open>,
     /// The layout containers that enclose the walk, innermost last.
     containers: Vec<Container>,
+    /// The overlays written inside an `a11y_hidden` element, by node and
+    /// instance: they are painted after the walk, away from that element.
+    hidden_overlays: Vec<(usize, AnimSlot)>,
     /// A modal overlay whose content is its own dialog gives no node of its
     /// own: the dialog it holds is the modal one (RFC-0066).
     pub(super) modal_pending: bool,
@@ -56,6 +61,12 @@ impl AccessScratch {
     /// (RFC-0066 §3: what is leaving is not in it).
     pub(super) fn hide(&mut self) {
         self.hidden += 1;
+    }
+
+    /// Whether `overlay`, as the instance `slot`, was written inside an
+    /// element that is hidden.
+    pub(super) fn hides_overlay(&self, overlay: &RenderNode, slot: AnimSlot) -> bool {
+        self.hidden_overlays.contains(&(overlay_key(overlay), slot))
     }
 
     /// Ends a [`hide`](Self::hide).
@@ -94,6 +105,11 @@ pub(super) struct Scope {
     container: bool,
     /// A node with a role was entered.
     node: bool,
+}
+
+/// What tells one `Overlay` node from another within a frame.
+pub(super) fn overlay_key(overlay: &RenderNode) -> usize {
+    std::ptr::from_ref(overlay) as usize
 }
 
 /// Everything about a box the walk knows when it reaches it.
@@ -150,7 +166,10 @@ impl Interpreter {
     #[must_use]
     pub fn access_scratch_capacity(&self) -> usize {
         let scratch = &self.access;
-        scratch.open.capacity() + scratch.containers.capacity() + scratch.owners.capacity()
+        scratch.open.capacity()
+            + scratch.containers.capacity()
+            + scratch.owners.capacity()
+            + scratch.hidden_overlays.capacity()
     }
 
     /// Starts a frame's tree if the frame asked for one (RFC-0042 §1).
@@ -166,6 +185,82 @@ impl Interpreter {
         scratch.open.clear();
         scratch.containers.clear();
         scratch.owners.clear();
+        scratch.hidden_overlays.clear();
+    }
+
+    /// Notes which overlays of the frame are written inside an `a11y_hidden`
+    /// element. An overlay floats over the window, so the walk is nowhere near
+    /// that element when it paints it, and the element may not even be painted:
+    /// it can be scrolled out of sight while its overlay is up.
+    pub(super) fn access_note_hidden_overlays<'a>(
+        &mut self,
+        nodes: &'a [RenderNode],
+        pools: Pools<'a>,
+    ) {
+        let mut found = std::mem::take(&mut self.access.hidden_overlays);
+        self.overlays_under_hidden(nodes, pools, self.anim_slot, false, &mut found);
+        self.access.hidden_overlays = found;
+    }
+
+    /// Appends to `out` the overlays among `nodes`, expanded under `slot`, that
+    /// are `a11y_hidden` themselves or are written inside an element that is;
+    /// `under` says the nodes already are (RFC-0042 §3).
+    pub(super) fn overlays_under_hidden<'a>(
+        &mut self,
+        nodes: &'a [RenderNode],
+        pools: Pools<'a>,
+        slot: AnimSlot,
+        under: bool,
+        out: &mut Vec<(usize, AnimSlot)>,
+    ) {
+        for concrete in self.expand_concrete_in(nodes, pools, slot) {
+            match concrete.node {
+                RenderNode::Overlay {
+                    attrs,
+                    env_snapshot,
+                    children,
+                    ..
+                } => {
+                    let hidden = under || self.written_hidden(attrs, env_snapshot);
+                    if hidden {
+                        out.push((overlay_key(concrete.node), concrete.slot));
+                    }
+                    self.overlays_under_hidden(children, pools, concrete.slot, hidden, out);
+                }
+                RenderNode::Box {
+                    attrs,
+                    env_snapshot,
+                    children,
+                    ..
+                } => {
+                    let hidden = under || self.written_hidden(attrs, env_snapshot);
+                    self.overlays_under_hidden(children, pools, concrete.slot, hidden, out);
+                }
+                RenderNode::Nav { pool, .. } => {
+                    let Some(p) = pools.navs.get(*pool) else {
+                        continue;
+                    };
+                    let hidden = under || self.written_hidden(&p.attrs, &[]);
+                    for screen in &p.live {
+                        let screen = &p.entries[screen.entry].nodes;
+                        self.overlays_under_hidden(screen, pools, concrete.slot, hidden, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether `a11y_hidden: true` is among `attrs`, read in the names they were
+    /// written among.
+    fn written_hidden(&mut self, attrs: &[Attr], env_snapshot: &[(Symbol, Value)]) -> bool {
+        let env_base = self.env.len();
+        for (k, v) in env_snapshot {
+            self.env.push(k.clone(), v.clone());
+        }
+        let hidden = self.eval_bool_prop(attrs, "a11y_hidden") == Some(true);
+        self.env.truncate(env_base);
+        hidden
     }
 
     /// Finishes a frame's tree: records which node has focus.
@@ -377,10 +472,12 @@ impl Interpreter {
         self.push_leaf(frame, node);
     }
 
-    /// Enters a `NavHost`: a tab list whose tabs are the screens alive.
-    pub(super) fn access_enter_tabs(
+    /// Enters a navigation container. A `NavHost` is a tab list whose tabs are
+    /// the screens alive; a stack has no node of its own.
+    pub(super) fn access_enter_nav(
         &mut self,
         frame: &mut RenderFrame,
+        host: bool,
         attrs: &[Attr],
         elem: Option<u32>,
         rect: Rect,
@@ -395,6 +492,9 @@ impl Interpreter {
                 hidden: true,
                 ..Scope::default()
             };
+        }
+        if !host {
+            return Scope::default();
         }
         let node = elem.map(|elem| {
             let label = self.access_label(attrs);

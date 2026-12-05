@@ -2082,6 +2082,10 @@ impl Interpreter {
         // RFC-0042: reads the frame's flag once. Every accessibility hook in
         // the walk below starts with the plain `bool` this leaves behind.
         self.access_begin(frame);
+        // What hides a whole surface is written outside the tree it walks.
+        if self.access.on && self.popup.a11y_hidden {
+            self.access.hide();
+        }
 
         // RFC-0030 §I1. `layout.taffy` (Native) nests strictly inside this
         // scope, the interpreter owns the `LayoutAtlas` and drives it from
@@ -2246,6 +2250,9 @@ impl Interpreter {
         // render root stays the plain main container it always was.
         let mut overlays: Vec<(&RenderNode, AnimSlot)> = Vec::new();
         self.collect_overlays(tree, pools, &mut overlays);
+        if self.access.on && !overlays.is_empty() {
+            self.access_note_hidden_overlays(tree, pools);
+        }
 
         // ── RFC-0032 §R4: may this frame retain the layout tree? ──────────────
         //

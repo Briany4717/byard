@@ -462,7 +462,8 @@ impl Interpreter {
         // RFC-0066 §3: an overlay that is leaving is drawn and nothing else.
         let leaving = ol.anim.leave != 0;
         let was_inert = leaving.then(|| self.router.set_inert(true));
-        if leaving && self.access.on {
+        let unseen = self.access.on && (leaving || self.access.hides_overlay(ol.node, ol.anim));
+        if unseen {
             self.access.hide();
         }
         let viewport = crate::interp::intrinsics::Rect::new(0.0, 0.0, width, height);
@@ -626,9 +627,9 @@ impl Interpreter {
         }
         if let Some(was) = was_inert {
             self.router.set_inert(was);
-            if self.access.on {
-                self.access.unhide();
-            }
+        }
+        if unseen {
+            self.access.unhide();
         }
     }
 

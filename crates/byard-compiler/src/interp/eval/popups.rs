@@ -92,6 +92,8 @@ pub(super) struct PopupCtx {
     pub(super) host: bool,
     /// What the popup being drawn is, while its frame is.
     pub(super) frame: Option<PopupFrame>,
+    /// Whether the surface being drawn is out of the accessibility tree.
+    pub(super) a11y_hidden: bool,
 }
 
 /// Where the elements a popup can anchor to landed the last time their surface
@@ -206,7 +208,14 @@ impl Interpreter {
         if !drew && !has_popups {
             return;
         }
+        let under = live.a11y_hidden;
         let found = self.find_popups(children, pools, slot);
+        // A popup's overlay is written in this surface's tree, which its own
+        // surface does not walk.
+        let mut hidden = Vec::new();
+        if !found.is_empty() {
+            self.overlays_under_hidden(children, pools, slot, under, &mut hidden);
+        }
         let mut seen = Vec::with_capacity(found.len());
         for (ov, ov_slot) in found {
             let RenderNode::Overlay {
@@ -221,6 +230,8 @@ impl Interpreter {
             let Some(index) = self.settle_popup(host_id, ov, ov_slot, pools, force) else {
                 continue;
             };
+            let key = (super::access::overlay_key(ov), ov_slot);
+            self.hide_surface(index, hidden.contains(&key));
             let frame = self.surfaces.as_ref().and_then(|s| {
                 let p = s.live[index].popup.as_ref()?;
                 Some(PopupFrame {
@@ -452,6 +463,7 @@ impl Interpreter {
             wants_frame: false,
             input: false,
             structure_moved: false,
+            a11y_hidden: false,
             caret_seen: false,
             access_hash: None,
             paints: 0,

@@ -71,13 +71,15 @@ the usual place for one.
 
 `a11y_hidden: true` takes an element and everything inside it out of the tree. Use it for
 what a reader gains nothing from: a hero picture, a divider, or an icon inside a button
-that is already named.
+that is already named. An `Overlay` written inside a hidden element floats away from it on the
+screen and is hidden all the same, and so is the popup an anchored one becomes.
 
 ```byld,fragment
 Image("hero.png") #[width: 352, height: 48, a11y_hidden: true]
 ```
 
-`byard check` accepts both attributes on every element, and checks that `a11y_label` is a
+`byard check` accepts both attributes on every element drawn in a window (`Window` and
+`Panel` are the windows themselves, and take neither), and checks that `a11y_label` is a
 string and `a11y_hidden` a bool.
 
 ## Controls you build from a Box

@@ -67,6 +67,7 @@ impl Shell {
                 &mut || {
                     let mut frame = RenderFrame::new();
                     frame.request_full_redraw();
+                    frame.set_access_wanted(true);
                     frame
                 },
                 &mut out,
@@ -175,6 +176,22 @@ impl Shell {
     fn texts(&self, id: SurfaceId) -> Vec<String> {
         let (_, f) = self.frames.iter().find(|(i, _)| *i == id).unwrap();
         f.texts().iter().map(|t| t.text.clone()).collect()
+    }
+
+    /// The names in the accessibility tree of surface `id`'s last frame, of
+    /// the elements that can be pressed.
+    fn access_names(&self, id: SurfaceId) -> Vec<String> {
+        let (_, f) = self.frames.iter().find(|(i, _)| *i == id).unwrap();
+        f.access()
+            .unwrap()
+            .nodes
+            .iter()
+            .filter(|n| {
+                n.role == byard_core::access::AccessRole::MenuItem
+                    || n.role == byard_core::access::AccessRole::Button
+            })
+            .filter_map(|n| n.name.clone())
+            .collect()
     }
 
     fn var(&self, name: &str) -> Value {
@@ -762,4 +779,28 @@ View Main() {
     s.set("n", Value::Int(3));
     assert_eq!(s.texts(s.id_of("second")), ["n 3"]);
     s.assert_no_popups();
+}
+
+#[test]
+fn a_hidden_element_hides_the_popups_written_in_it() {
+    let src = MENU
+        .replace(
+            "var picked = \"\"",
+            "var picked = \"\"\n    var hush = true",
+        )
+        .replace(
+            "        when open {\n            Overlay",
+            "        Column #[a11y_hidden: hush] { when open {\n            Overlay",
+        )
+        .replace("        }\n    }\n}\n", "        } }\n    }\n}\n");
+    let mut s = Shell::new(&src);
+    s.set("open", Value::Bool(true));
+    let (id, _) = s.only_popup();
+    assert_eq!(s.access_names(id), Vec::<String>::new());
+
+    // It follows the element, though nothing the popup itself reads changed.
+    s.set("hush", Value::Bool(false));
+    assert_eq!(s.access_names(id), ["Open", "Quit"]);
+    s.set("hush", Value::Bool(true));
+    assert_eq!(s.access_names(id), Vec::<String>::new());
 }

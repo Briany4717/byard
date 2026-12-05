@@ -1504,8 +1504,8 @@ impl Interpreter {
                 // RFC-0042: tabs are a tab list; a stack's screens have no
                 // role of their own and their content is simply the tree's.
                 let host = p.kind == NavKind::Host;
-                let nav_scope = if host && self.access.on {
-                    self.access_enter_tabs(frame, &p.attrs, elem_idx, nav_rect, &transform)
+                let nav_scope = if self.access.on {
+                    self.access_enter_nav(frame, host, &p.attrs, elem_idx, nav_rect, &transform)
                 } else {
                     access::Scope::default()
                 };

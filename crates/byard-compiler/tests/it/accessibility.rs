@@ -453,6 +453,87 @@ fn a_hidden_element_takes_its_subtree_out_of_the_tree() {
     assert_eq!(names, ["Kept"], "{}", run.access().to_text());
 }
 
+fn names(run: &Run) -> Vec<&str> {
+    run.access()
+        .nodes
+        .iter()
+        .filter_map(|n| n.name.as_deref())
+        .collect()
+}
+
+#[test]
+fn an_overlay_written_in_a_hidden_element_is_not_in_the_tree() {
+    let mut run = Run::start(
+        r#"View Main() {
+            var secret = true
+            Column {
+                Column #[a11y_hidden: secret] {
+                    for word in ["Delete"] {
+                        Overlay #[modal: true, a11y_label: "Confirm"] {
+                            Button(word) #[width: 80, height: 30] => 0
+                            Overlay #[modal: false] { Text("Nested") }
+                        }
+                    }
+                }
+                Overlay #[modal: false] { Text("Kept") }
+            }
+        }"#,
+    );
+    assert_eq!(names(&run), ["Kept"], "{}", run.access().to_text());
+
+    // It comes back with the element.
+    let secret = run.interp.var_signal(&Symbol::intern("secret")).unwrap();
+    run.interp.write_var(secret, Value::Bool(false));
+    run.render(true);
+    assert_eq!(run.named("Delete").role, AccessRole::Button);
+    assert_eq!(run.named("Confirm").role, AccessRole::Dialog);
+    run.named("Nested");
+}
+
+#[test]
+fn an_overlay_stays_hidden_when_its_hidden_element_is_scrolled_out_of_sight() {
+    let run = Run::start(
+        r#"View Main() {
+            ScrollView #[width: 200, height: 100] {
+                Column {
+                    Row #[height: 400] {}
+                    Column #[a11y_hidden: true] {
+                        Overlay #[modal: false] { Text("Gone") }
+                    }
+                }
+            }
+        }"#,
+    );
+    assert!(!names(&run).contains(&"Gone"), "{}", run.access().to_text());
+}
+
+#[test]
+fn a_hidden_navigation_container_hides_its_screens_and_their_overlays() {
+    for src in [
+        r#"View Main() {
+            var tab = "home"
+            Column {
+                NavHost(active: tab) #[width: 300, height: 200, a11y_hidden: true] {
+                    tab "home" { Text("Welcome") Overlay #[modal: false] { Text("Tip") } }
+                }
+                Text("Kept")
+            }
+        }"#,
+        r#"View Main() {
+            var path = "/"
+            Column {
+                NavStack(path: path) #[width: 300, height: 200, a11y_hidden: true] {
+                    route "/" { Text("Welcome") Overlay #[modal: false] { Text("Tip") } }
+                }
+                Text("Kept")
+            }
+        }"#,
+    ] {
+        let run = Run::start(src);
+        assert_eq!(names(&run), ["Kept"], "{}", run.access().to_text());
+    }
+}
+
 #[test]
 fn the_attributes_are_checked_like_any_other() {
     let parsed = parse(

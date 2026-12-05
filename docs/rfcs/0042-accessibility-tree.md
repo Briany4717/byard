@@ -140,7 +140,9 @@ the dump. `Text` inside a named control is not repeated as its own node, and
 neither is the sibling `Text` that named a control: it is part of that
 control's name, and a reader would otherwise say it twice.
 
-`a11y_hidden: true` removes the element and its subtree. Both attributes are
+`a11y_hidden: true` removes the element and its subtree. The subtree is the one
+written: an `Overlay` inside it, and the popup an anchored one becomes
+(RFC-0068), are removed too, wherever they are painted. Both attributes are
 checked by `byard check` like any other attribute: `a11y_label` takes a string
 expression (reactive, so `"{count} unread"` updates), `a11y_hidden` a bool.
 

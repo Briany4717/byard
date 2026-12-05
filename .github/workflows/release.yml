@@ -79,11 +79,6 @@ jobs:
           rustup target add "$TARGET"
         shell: bash
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.target }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
       - name: Install Linux GPU dependencies
         if: runner.os == 'Linux'
         run: |

@@ -770,7 +770,7 @@ A `use` declaration appeared after the first `View`, imports are legal only at f
 
 ## ImpureConstant
 
-A top-level constant writes state, reaches a controller, or reads a name that is none of the constants and functions: it is shared by every view, so it must be a pure expression.
+A top-level constant writes state, reaches a controller, or reads a name that is none of the constants and functions: it is shared by every view, so it must be a pure expression. What a `match` in it binds is its own to read. A misspelling of something in reach is `UnknownName`, with what was meant.
 
 ```byld,fails
 let started = now()
@@ -783,7 +783,7 @@ error[ImpureConstant]: constant `started` must be pure: it may read only other c
 
 ## ImpureFunction
 
-A top-level `fn` writes state, reaches a controller, or reads a name that is not one of its parameters. It is shared by every view, so it must be a pure expression of its parameters.
+A top-level `fn` writes state, reaches a controller, or reads a name that is not one of its parameters. It is shared by every view, so it must be a pure expression of its parameters, and of what it binds itself: a `let` of its block, a lambda's parameter, a name a pattern of a `match` binds. A misspelling of something in reach is `UnknownName`, with what was meant.
 
 ```byld,fails
 fn stamp() -> Str => now()

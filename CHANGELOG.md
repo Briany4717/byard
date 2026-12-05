@@ -33,6 +33,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A `fn` and a constant can use what their `match` binds.** `fn line(l: Load) -> Str => match l { .failed(message) => message, … }` was rejected as `ImpureFunction`, a constant as `ImpureConstant`, and a `let` or a constant whose pattern bound its own name (`let message = match l { .failed(message) => message, … }`) as a circle (`ConstantCycle`). A name bound by a lambda or a block is now also only bound where it reaches.
+- **A function that reads out of its reach is told once.** It was `UnknownName` and `ImpureFunction` (or `ImpureConstant`) at the same place.
 - **One run tells attribute errors too.** A misspelt attribute, or two that do not go together, was only reported once every name and type error of its view, and every error outside the views, had been fixed. It is told in the same run now.
 - **A `none` written as an argument is nothing.** `orZero(none)` and `pick(none)` handed over the text `"none"`, so `n ?? 0` did not take its default. A `none` that is an argument, a parameter's default or what a `fn` or a lambda gives is now nothing, and a `fn` may write it where a `T?` is wanted.
 - **`none` is only a value of a `T?`.** `var count: Int = none`, a list of `Int` with a `none` in it, `name = none` where `name` is a text and `Pill(n: none)` for an `n: Int` were all accepted. From edition 2027 each is the new `NoneForValue`.

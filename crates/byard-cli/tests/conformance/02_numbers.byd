@@ -394,10 +394,10 @@ View Main() {
 
 //# case: a-default-for-an-absent-duration-is-a-duration
 //# edition: 2027
-//# text: 300ms 150ms 300ms
+//# text: 300ms 150ms
 View Main() {
     let waits: List<Duration> = [300ms]
-    Text("{waits.first() ?? 1ms} {(waits.first() ?? 1ms) / 2} {waits.first()}")
+    Text("{waits.first() ?? 1ms} {(waits.first() ?? 1ms) / 2}")
 }
 
 //# case: a-default-has-to-be-of-the-type-it-stands-in-for

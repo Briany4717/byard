@@ -173,7 +173,8 @@ nothing when `a` is; `if let v = a { … } else { … }` in an action binds `v` 
 that block only; `xs.get(i)` is a `T?`. All of it is in every edition: none of it was written
 before. Passing an optional on to a `let` (`let v = n`) is not a read, and writing one is not
 either. A `fn` result and the parameter of a lambda or a callback are written `T?` too, and an
-optional is handed on to a parameter that is one.
+optional is handed on to a parameter that is one. From 2027 a record's `T?` field and a `T?`
+that a call or a lookup gives are answered for like a name.
 
 - `when let v = a { … }` in a view. `when a != none { … }` does it for a name today.
 - `optional-var` was written with `picked ?? "none"` on an `Int?`, which the neighbouring

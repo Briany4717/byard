@@ -1312,6 +1312,19 @@ View Main() { Pill() }
 error[NoneNotHandled]: `n` may be none here. Give it a value for when it is: `n ?? fallback`, or read it where it is known, inside `when n != none { … }` or `n != none ? a : b`
 ```
 
+From edition 2027 a record's field written `T?` is read the same way, and so is what a call or a lookup gives when that is a `T?`, which no name holds. Before, both read as nothing.
+
+```byld,fails,edition2027
+View Main() {
+    var waits = [1, 2]
+    Text("{waits.get(4)}")
+}
+```
+
+```diagnostic
+error[NoneNotHandled]: what `.get()` gives may be none. Give it a value for when it is: `… ?? fallback`, or name it and test the name: `let x = …`, then `when x != none { … }`
+```
+
 ## NotAStyle
 
 A `..` spread's operand did not resolve to a `style { … }` value, e.g. `..x` where `x` is not a `let`-bound style.

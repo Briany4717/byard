@@ -1020,6 +1020,15 @@ that a record written there does not have. Nor is `none` a value of a type witho
 `var count: Int = none`, `[1, none]` as a `List<Int>`, or `count = none` where `count` began
 as a number, is `NoneForValue`.
 
+From edition 2027 the same holds for a record's field written `T?`, `user.email`, and for a
+`T?` that no name holds: what a call gives, `xs.get(i)`, `xs.first()`, a value looked up in a
+map, `a?.b`. It is not shown, tested, gone over, indexed, asked for a field or a method, given
+to an element, or matched by a `match` without an `else`, until something has answered for the
+`none`. A field is ruled out by testing it, `when user.email != none { Text(user.email) }`;
+what a call gives is answered with `??`, or named with a `let` and tested. A choice with a
+`none` written in it, `#[width: wide ? 40 : none]`, may be given to an element. Before 2027
+all of these read as nothing.
+
 Three forms make it pleasant:
 
 - `a?.b` is `b` of `a`, or nothing when `a` is, so `user.home?.city ?? "unknown"` follows a

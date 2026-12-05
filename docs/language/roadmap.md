@@ -168,15 +168,14 @@ is only the order.
 ### 13. `none` for any value
 
 *Left:* a few forms, with no case yet. `optional-var`, `if-let-on-an-optional`,
-`optional-chaining` and `list-get-is-optional` hold, and so do the fourteen cases added with
-them. `T?` is written on a `var`, a `let` and in a record; `a?.b` is a field read that is
+`optional-chaining` and `list-get-is-optional` hold, and so do the cases added with them. `T?` is written on a `var`, a `let` and in a record; `a?.b` is a field read that is
 nothing when `a` is; `if let v = a { … } else { … }` in an action binds `v` to the value, in
 that block only; `xs.get(i)` is a `T?`. All of it is in every edition: none of it was written
 before. Passing an optional on to a `let` (`let v = n`) is not a read, and writing one is not
-either.
+either. A `fn` result and the parameter of a lambda or a callback are written `T?` too, and an
+optional is handed on to a parameter that is one.
 
 - `when let v = a { … }` in a view. `when a != none { … }` does it for a name today.
-- `T?` as the result of a `fn` or the type of a lambda's parameter.
 - `optional-var` was written with `picked ?? "none"` on an `Int?`, which the neighbouring
   `otherwise-default-of-the-wrong-type` refuses for the same shape; its default is `0` now,
   and `??` stays strict.

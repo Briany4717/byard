@@ -466,3 +466,112 @@ View Main() {
     Text("{user.name} {user.age ?? 0}")
 }
 
+//# case: a-fn-result-may-be-nothing
+//# text: 1 | 9
+fn at(xs: List<Int>, i: Int) -> Int? => i < xs.len ? xs[i] : none
+View Main() {
+    Column {
+        Text("{at([1], 0) ?? 9}")
+        Text("{at([1], 5) ?? 9}")
+    }
+}
+
+//# case: a-fn-of-an-optional-result-returns-a-bare-none
+//# text: nobody
+type User = { name: Str }
+fn nobody() -> User? => none
+View Main() { Text("{nobody()?.name ?? "nobody"}") }
+
+//# case: an-optional-result-takes-only-its-type
+//# error: TypeMismatch
+//# diagnostics: 1
+fn wrong() -> Int? => "x"
+View Main() { Text("{wrong() ?? 0}") }
+
+//# case: a-record-of-an-optional-result-is-judged-field-by-field
+//# error: MissingRecordField
+//# diagnostics: 1
+type User = { name: Str, age: Int? }
+fn short() -> User? => { age: 3 }
+View Main() { Text("{short()?.name ?? ""}") }
+
+//# case: an-optional-result-is-not-a-value
+//# error: TypeMismatch
+//# diagnostics: 1
+fn at(xs: List<Int>) -> Int? => xs.get(0)
+View Main() { Text("{at([1]) + 1}") }
+
+//# case: a-lambda-parameter-may-be-nothing
+//# text: 6
+fn twice(xs: List<Int>) -> List<Int> => xs.map((x: Int?) => (x ?? 0) * 2)
+View Main() { Text("{twice([1, 2]).reduce(0, (a, b) => a + b)}") }
+
+//# case: a-lambda-parameter-that-may-be-nothing-is-not-read-bare
+//# error: NoneNotHandled
+//# diagnostics: 1
+fn twice(xs: List<Int>) -> List<Int> => xs.map((x: Int?) => x * 2)
+View Main() { Text("{twice([1, 2])}") }
+
+//# case: a-callback-may-be-given-nothing
+//# text: 4
+View Picker(pick: Fn(Int?) -> Str) { Text("{pick(none)}") }
+View Main() { Picker(pick: (v: Int?) => "{v ?? 4}") }
+
+//# case: a-list-lambda-parameter-is-given-what-the-list-holds
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 1
+Text("{[1, 2].map((x: Str) => x).len}")
+
+//# case: a-bare-none-handed-to-a-fn-is-nothing
+//# text: 7 9 7
+fn orSeven(n: Int?) -> Int => n ?? 7
+fn orNine(n: Int? = none) -> Int => n ?? 9
+fn nothing() -> Int => orSeven(none)
+View Main() { Text("{orSeven(none)} {orNine(none)} {nothing()}") }
+
+//# case: an-optional-name-is-handed-on-to-a-fn
+//# edition: 2027
+//# text: 7 4
+fn orSeven(n: Int?) -> Int => n ?? 7
+View Main() {
+    var e: Int? = none
+    var v: Int? = 4
+    Text("{orSeven(e)} {orSeven(true ? v : none)}")
+}
+
+//# case: an-optional-handed-on-does-not-excuse-a-read-beside-it
+//# edition: 2027
+//# error: NoneNotHandled
+//# diagnostics: 1
+type Pair = { maybe: Int?, sure: Int }
+View Main() {
+    var v: Int? = 4
+    var p: Pair = { maybe: v, sure: v }
+    Text("{p.sure}")
+}
+
+//# case: a-result-that-may-be-nothing-is-compared-with-none
+//# text: true false
+fn at(xs: List<Int>, i: Int) -> Int? => xs.get(i)
+View Main() { Text("{at([1], 4) == none} {at([1], 0) == none}") }
+
+//# case: a-value-that-is-never-nothing-is-not-compared-with-none
+//# error: NoneNeedsOptional
+//# diagnostics: 1
+fn one() -> Int => 1
+View Main() { Text("{one() == none}") }
+
+//# case: an-optional-ruled-out-fills-a-field-that-cannot-be-nothing
+//# edition: 2027
+//# text: 4
+type Held = { sure: Int }
+View Main() {
+    var v: Int? = 4
+    when v != none {
+        let h: Held = { sure: v }
+        Text("{h.sure}")
+    }
+}
+

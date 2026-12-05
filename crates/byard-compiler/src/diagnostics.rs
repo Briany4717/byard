@@ -3075,9 +3075,9 @@ impl CompileError {
                  `scale` to move or resize it on screen, or a `var` to change the layout"
             ),
             Self::NoneNeedsOptional { name, .. } => format!(
-                "`{name}` cannot be compared with `none`: only a parameter declared with \
-                 `= none` (`on_tap: Fn() = none`, `icon: Slot = none`), or `content`, can be \
-                 absent"
+                "`{name}` cannot be compared with `none`: it is never absent. What can be \
+                 is a value of a `T?`, a parameter declared with `= none` \
+                 (`on_tap: Fn() = none`, `icon: Slot = none`), and `content`"
             ),
             Self::NoneForValue { expected, .. } => format!(
                 "`none` is not a `{expected}`: write a value, or write the type `{expected}?` if \

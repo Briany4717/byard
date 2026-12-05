@@ -258,6 +258,9 @@ pub struct Inference {
     /// The values a text shows as what they are, a `Color`, a `Duration` or an
     /// `Angle`, by the span of the expression in the `{ }`.
     pub shown: Vec<(Span, Shown)>,
+    /// The arithmetic that is of a `Float` or an `Angle`, by span: it is done
+    /// with decimals, whatever its values were written as.
+    pub decimal: Vec<Span>,
 }
 
 /// What the value a handler may name is, by event (RFC-0063 §2).
@@ -454,6 +457,7 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             type_vars: HashSet::new(),
             generics: HashMap::new(),
             map_loops: Vec::new(),
+            decimal: Vec::new(),
             shown: Vec::new(),
             stores: HashSet::new(),
         };
@@ -473,6 +477,8 @@ fn check_all(views: &[ViewDecl]) -> Inference {
                 checker.check_context_decl(decl);
             }
         }
+        let decimal = std::mem::take(&mut checker.decimal);
+        out.decimal.extend(decimal);
     }
     let stores: HashSet<Symbol> = record_decls
         .iter()
@@ -509,14 +515,17 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             type_vars: HashSet::new(),
             generics: top_generics.clone(),
             map_loops: Vec::new(),
+            decimal: Vec::new(),
             shown: Vec::new(),
             stores: stores.clone(),
         };
         checker.check_view(view);
         let loops = std::mem::take(&mut checker.map_loops);
         let shown = std::mem::take(&mut checker.shown);
+        let decimal = std::mem::take(&mut checker.decimal);
         out.map_loops.extend(loops);
         out.shown.extend(shown);
+        out.decimal.extend(decimal);
     }
     out.surfaces = crate::surfaces::check_surfaces(views, &mut out.errors);
     crate::names::check(views, &mut out.errors);
@@ -592,6 +601,7 @@ fn check_shared(
     out.bindings.append(&mut full.bindings);
     out.map_loops.append(&mut full.map_loops);
     out.shown.append(&mut full.shown);
+    out.decimal.append(&mut full.decimal);
     checked
 }
 
@@ -664,6 +674,7 @@ fn check_top_fns(
         type_vars: HashSet::new(),
         generics: generics_of(helpers),
         map_loops: Vec::new(),
+        decimal: Vec::new(),
         shown: Vec::new(),
         stores: HashSet::new(),
     };
@@ -762,9 +773,10 @@ fn check_top_fns(
         }
         checker.type_vars.clear();
     }
-    let (loops, shown) = (checker.map_loops, checker.shown);
+    let (loops, shown, decimal) = (checker.map_loops, checker.shown, checker.decimal);
     out.map_loops.extend(loops);
     out.shown.extend(shown);
+    out.decimal.extend(decimal);
     (top, top_sigs)
 }
 
@@ -855,7 +867,7 @@ fn check_consts(
     let no_view_params = HashMap::new();
     for i in sequence {
         let decl = &consts[i];
-        let (ty, impure, loops, shown) = {
+        let (ty, impure, loops, shown, decimal) = {
             let mut checker = Checker {
                 errors: &mut out.errors,
                 bindings: &mut out.bindings,
@@ -887,6 +899,7 @@ fn check_consts(
                 type_vars: HashSet::new(),
                 generics: generics_of(helpers),
                 map_loops: Vec::new(),
+                decimal: Vec::new(),
                 shown: Vec::new(),
                 stores: HashSet::new(),
             };
@@ -929,10 +942,12 @@ fn check_consts(
                 impure,
                 checker.map_loops,
                 checker.shown,
+                checker.decimal,
             )
         };
         out.map_loops.extend(loops);
         out.shown.extend(shown);
+        out.decimal.extend(decimal);
         if let Some(span) = impure {
             out.errors.push(CompileError::ImpureConstant {
                 span,
@@ -1082,6 +1097,8 @@ struct Checker<'a> {
     /// gives them types by the arguments it passes.
     generics: HashMap<Symbol, Vec<Symbol>>,
     /// The `for` loops over a map the checker has met.
+    /// [`Inference::decimal`], as found so far.
+    decimal: Vec<Span>,
     map_loops: Vec<Span>,
     /// The `{ }` of a text that hold a `Color`, a `Duration` or an `Angle`.
     shown: Vec<(Span, Shown)>,
@@ -3017,7 +3034,15 @@ impl Checker<'_> {
                         });
                     }
                 }
-                self.check_binary(*op, &l, &r, *span)
+                let result = self.check_binary(*op, &l, &r, *span);
+                let arithmetic = matches!(
+                    op,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                );
+                if arithmetic && matches!(result, Ty::Float | Ty::Angle) {
+                    self.decimal.push(*span);
+                }
+                result
             }
             Expr::Ternary {
                 cond, then, els, ..

@@ -254,3 +254,82 @@ Text("{c} {c == 16711680}")
 //# text: true
 let c = 0xFF0000
 Text("{c.alpha(0.5) != c}")
+
+//# case: an-int-where-a-float-is-declared-divides-as-one
+//# text: 3.5 3.5 3.5 3.5 | 3.5 3.5 3.5 | 3.5 3.5 3.5
+type Box = { t: Float }
+type Held<T> = { t: T }
+let k: Float = 7
+let ks: List<Float> = [7]
+fn made() -> Box => { t: 7 }
+fn half(b: Box) -> Float => b.t / 2
+View Main() {
+    let a: Float = 7
+    var r: Box = { t: 7 }
+    let g: Held<Float> = { t: 7 }
+    let m: Map<Str, Float> = ["a": 7]
+    Column {
+        Text("{k / 2} {ks[0] / 2} {a / 2} {r.t / 2}")
+        Text("{g.t / 2} {m.values()[0] / 2} {made().t / 2}")
+        Text("{half({ t: 7 })} {(a + 1) / 16 * 7} {ks.map(v => v / 2)[0]}")
+    }
+}
+
+//# case: an-int-written-where-a-float-is-kept-divides-as-one
+//# text: 3.5 4.5 3.5 3.5
+type Box = { t: Float }
+store Kept { box: Box = { t: 7 } }
+View Main() {
+    inject Kept as s
+    var xs: List<Float> = [1.5]
+    var r: Box = { t: 1.0 }
+    var seen = 0.0
+    on mount => {
+        xs = [7]
+        r.t = 9
+        let z: Float = 7
+        seen = z / 2
+    }
+    Text("{xs[0] / 2} {r.t / 2} {seen} {s.box.t / 2}")
+}
+
+//# case: an-int-carried-given-or-called-back-with-as-a-float-divides-as-one
+//# text: 3.5 | 3.5 3.5 | 3.5
+enum Load { done(t: Float), no }
+let seven: Float = 7
+context Pace { t: Float = 7, u: Float = seven / 2 }
+View Main() {
+    var l = Load.done(t: 7)
+    var got = 0.0
+    provide Pace(t: 7)
+    Column {
+        match l {
+            .done(t) => Text("{t / 2}")
+            .no => Text("no")
+        }
+        Reads()
+        Calls(on_t: |v| got = v / 2)
+        Text("{got}")
+    }
+}
+View Reads() {
+    inject Pace as p
+    Text("{p.t / 2} {p.u}")
+}
+View Calls(on_t: Fn(Float)) {
+    on mount => on_t(7)
+}
+
+//# case: an-int-as-an-angle-is-one-from-2027
+//# edition: 2027
+//# text: 0.5 2
+let turn: Angle = 1
+View Main() { Text("{(turn / 2) / 1rad} {300ms / 150ms}") }
+
+//# case: a-duration-over-a-duration-keeps-its-fraction
+//# edition: 2027
+//# text: 1.5 2
+View Main() {
+    let waits = [300ms, 400ms]
+    Text("{300ms / 200ms} {waits.map(w => w / 200ms)[1]}")
+}

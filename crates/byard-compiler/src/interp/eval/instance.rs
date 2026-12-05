@@ -546,6 +546,16 @@ impl Interpreter {
         id
     }
 
+    /// Keeps the types `ty`, an `Fn(…)`, writes for what the callback `id` is
+    /// given, so a call gives it each argument as the type says.
+    pub(super) fn type_callback(&mut self, id: super::env::AstId, ty: Option<&Type>) {
+        let Some(Type::Function { params, .. }) = ty else {
+            return;
+        };
+        self.fn_types
+            .insert(id.0, params.iter().cloned().map(Some).collect());
+    }
+
     /// Registers an arity-matched no-op callback (an empty action block with
     /// `arity` ignored parameters), used when a bare-identifier forward cannot
     /// be resolved to a live callback in the current lowering context. Matching
@@ -614,6 +624,7 @@ impl Interpreter {
                     }
                     let captured = call_site.captured(&self.env);
                     let id = self.register_callback(params, body, captured);
+                    self.type_callback(id, param.ty.as_ref());
                     self.env.push(param.name.clone(), Value::Fn(id));
                 }
                 // Forwarding: `on_tap: outer_on_tap` re-binds a callback already
@@ -678,6 +689,7 @@ impl Interpreter {
             // the callee: it sees the callee's frame so far.
             let captured = self.env.capture(self.env.len());
             let id = self.register_callback(params, body, captured);
+            self.type_callback(id, param.ty.as_ref());
             self.env.push(param.name.clone(), Value::Fn(id));
         } else {
             // A required callback with no default and no argument.

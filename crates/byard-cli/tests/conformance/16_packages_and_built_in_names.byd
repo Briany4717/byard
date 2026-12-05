@@ -185,6 +185,17 @@ View Main() { kit.Wait(ms: 300ms) }
 //# package: kit
 View Wait(ms: Int) { Text("{ms}") }
 
+//# case: a-newer-app-gives-an-older-package-the-number-of-a-duration
+//# edition: 2027
+//# text: 300
+use kit
+View Main() {
+    let wait = 300ms
+    kit.Wait(ms: (wait / 1ms).round())
+}
+//# package: kit
+View Wait(ms: Int) { Text("{ms}") }
+
 //# case: an-older-package-has-no-unit-types-in-a-newer-app
 //# edition: 2027
 //# error: UnknownType

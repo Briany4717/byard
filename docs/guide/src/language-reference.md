@@ -257,8 +257,11 @@ another, and the only thing that changes is which value a `var` holds.
 - a default given with `??` is of the type it stands in for.
 
 An `Int` may be given where a `Float` is wanted, and is converted: `var w: Float = 3` holds
-`3.0`, so `w / 2` is `1.5`, and so does a `Float` `var` that is later written an `Int`. Nothing
-else converts.
+`3.0`, so `w / 2` is `1.5`. That is so wherever a `Float` is declared: a `var`, a `let` or a
+constant, a field of a record, a `store` or a `context`, an item of a `List<Float>`, a value
+of a `Map`, what an enum's case carries, a parameter and what a callback is given. Arithmetic
+whose result is a `Float` is done with decimals, whatever was written into the values. The
+arithmetic of two `Int`s is theirs: `var w: Float = 7 / 2` holds `3.0`. Nothing else converts.
 
 ## Values as text
 
@@ -1354,7 +1357,8 @@ it is written in: a sum in a package of `2026` wraps when an app of `2027` calls
 Where the two meet, a file of `2026` has no `Color`, `Duration` or `Angle`: what a newer package
 declares as one it reads, and gives, as the `Int` it was before, an `Angle` as a `Float`
 (`kit.Fade(wait: 300)`). A file of `2027` gives a declaration of `2026` what it asks for, and an
-`Int` there is not a `Duration` (`ArgumentTypeMismatch`): write the number.
+`Int` there is not a `Duration` (`ArgumentTypeMismatch`): write the number, or
+`(wait / 1ms).round()`.
 
 [`byard fix`](cli-reference.md#byard-fix) moves a project to the next edition. It rewrites the
 sources so they mean what they meant, through the formatter, and then writes the new edition

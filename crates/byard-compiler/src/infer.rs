@@ -5117,27 +5117,54 @@ impl Checker<'_> {
                     (Ty::Set(_), "union" | "intersection" | "difference", 0) => {
                         self.must_fit_expr(recv, &arg.value, &found, arg.value.span());
                     }
+                    (Ty::List(item), "contains" | "indexOf", 0)
+                        if typed_units(arg.value.span()) =>
+                    {
+                        self.must_fit_expr(item, &arg.value, &found, arg.value.span());
+                    }
+                    (Ty::List(_), "join", 0)
+                    | (Ty::Str, "contains" | "startsWith" | "endsWith" | "split" | "indexOf", 0)
+                    | (Ty::Str, "replace", 0 | 1)
+                        if typed_units(arg.value.span()) =>
+                    {
+                        self.must_fit_expr(&Ty::Str, &arg.value, &found, arg.value.span());
+                    }
+                    (Ty::Int | Ty::Float, "min" | "max" | "atan2", 0)
+                    | (Ty::Color | Ty::Int, "alpha" | "lighten" | "darken", 0)
+                    | (Ty::Color | Ty::Int, "mix", 1)
+                        if typed_units(arg.value.span()) =>
+                    {
+                        self.must_fit_expr(&Ty::Float, &arg.value, &found, arg.value.span());
+                    }
+                    (Ty::Color | Ty::Int, "mix", 0) if typed_units(arg.value.span()) => {
+                        self.must_fit_expr(&Ty::Color, &arg.value, &found, arg.value.span());
+                    }
                     _ => {}
                 }
                 // `insertAt` and `updateAt` put an item the list holds.
                 if let (Ty::List(item), "insertAt" | "updateAt", 1) = (recv, name.as_str(), i) {
                     self.must_fit_expr(item, &arg.value, &found, arg.value.span());
                 }
-                // An item is found, and a list cut, by a whole number.
-                if let (
-                    Ty::List(_),
-                    "get" | "insertAt" | "updateAt" | "take" | "skip" | "chunk",
-                    0,
-                ) = (recv, name.as_str(), i)
-                {
-                    if is_concrete(&found) && found != Ty::Int {
-                        self.errors.push(CompileError::TypeMismatch {
-                            span: arg.value.span(),
-                            op: "[]".to_string(),
-                            lhs_ty: ty_name(recv),
-                            rhs_ty: ty_name(&found),
-                        });
-                    }
+                // An item is found, and a list or text cut, by a whole number.
+                let needs_int = matches!(
+                    (recv, name.as_str(), i),
+                    (
+                        Ty::List(_),
+                        "get" | "insertAt" | "updateAt" | "take" | "skip" | "chunk",
+                        0
+                    )
+                ) || (typed_units(arg.value.span())
+                    && matches!(
+                        (recv, name.as_str(), i),
+                        (Ty::List(_), "removeAt", 0) | (Ty::List(_) | Ty::Str, "slice", 0 | 1)
+                    ));
+                if needs_int && is_concrete(&found) && found != Ty::Int {
+                    self.errors.push(CompileError::TypeMismatch {
+                        span: arg.value.span(),
+                        op: "[]".to_string(),
+                        lhs_ty: ty_name(recv),
+                        rhs_ty: ty_name(&found),
+                    });
                 }
             }
         }
@@ -5190,9 +5217,7 @@ impl Checker<'_> {
             (Ty::Str | Ty::Int, "toFloat")
             | (Ty::Int | Ty::Float, "sin" | "cos" | "sqrt" | "atan2") => Ty::Float,
             (Ty::Int | Ty::Float, "min" | "max") => {
-                let other = args
-                    .first()
-                    .map_or(Ty::Unknown, |a| self.infer_expr(&a.value));
+                let other = first_arg_ty.unwrap_or(Ty::Unknown);
                 if matches!(other, Ty::Int | Ty::Float) {
                     join_numeric(recv, &other)
                 } else {

@@ -713,3 +713,11 @@ Text("{a.union(b).len} {a.difference([1]).len}")
 //# diagnostics: 1
 let a = Set([1, 2])
 Text("{a.union().len}")
+
+//# case: list-methods-check-their-argument-types-in-2027
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 5
+let xs = [1, 2, 3]
+Text("{xs.removeAt("a").len} {xs.slice("a", 1).len} {xs.join(3)} {xs.contains("a")} {xs.indexOf("a")}")

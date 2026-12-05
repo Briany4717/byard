@@ -945,6 +945,20 @@ View Main() { Text("x") }
 error[KeywordAsName]: `when` is a keyword and cannot name a function
 ```
 
+## LabelAttributeWithoutLabel
+
+An attribute that styles a `Button`'s label (`typo`, `color`, `size`, `weight`, `font`, `variations`) on a `Button` that shows children instead of a label. Nothing would use it.
+
+```byld,fails
+View Main() {
+    Button #[color: 0xFFFFFF] { Text("Save") }
+}
+```
+
+```diagnostic
+error[LabelAttributeWithoutLabel]: `color` styles a `Button`'s label, and this one has children instead; write it on the `Text` inside
+```
+
 ## LayoutInStateBlock
 
 A layout attribute in a state block that names another element's states or `focus_within`: states change what is painted, and layout has been computed before them.
@@ -1785,6 +1799,18 @@ View Main() {
 
 ```diagnostic
 error[UnexpectedChildren]: `Text` takes no children
+```
+
+A `Button` takes children, but in place of its label:
+
+```byld,fails
+View Main() {
+    Button("Save") { VectorIcon("save.svg") }
+}
+```
+
+```diagnostic
+error[UnexpectedChildren]: a `Button` takes a label or children, not both; write the label as a `Text` among the children
 ```
 
 ## UnexpectedToken

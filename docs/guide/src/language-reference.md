@@ -1164,6 +1164,9 @@ An element is one of the engine's, a view of yours, or `package.View`. An unknow
 - Braces hold children, and the element's `on state { … }` blocks. An element that takes no
   children is `UnexpectedChildren`.
 - `=> action` after an element that has a press of its own, such as `Button`, is its `tap`.
+  It may follow the braces: `Button { Text("Save") } => save()`. A `Button` takes a label or
+  children, and with children an attribute that only styles a label is
+  `LabelAttributeWithoutLabel`.
   After one that is only drawn (`Text`, `Image`, `VectorIcon`, `Spacer`, `Overlay`,
   `NavStack`, `NavHost`) it is `ViewCallAction`: the action would never run.
 

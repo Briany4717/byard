@@ -243,6 +243,14 @@ pub enum CompileError {
         /// The intrinsic name.
         name: String,
     },
+    /// An attribute that styles a `Button`'s label, written on a `Button` that
+    /// shows children instead.
+    LabelAttributeWithoutLabel {
+        /// Source range of the attribute.
+        span: Span,
+        /// The attribute.
+        attr: String,
+    },
     /// A shape command (`arc`, `circle`, `line`, `rect`, `path`, `bezier`,
     /// canvas `text`) was used outside a `Canvas` body (RFC-0020 §3).
     ShapeOutsideCanvas {
@@ -1810,6 +1818,7 @@ impl CompileError {
             | Self::ArityMismatch { span, .. }
             | Self::AttributeTypeMismatch { span, .. }
             | Self::UnexpectedChildren { span, .. }
+            | Self::LabelAttributeWithoutLabel { span, .. }
             | Self::ShapeOutsideCanvas { span, .. }
             | Self::InvalidGridTemplate { span, .. }
             | Self::MisplacedNavCase { span, .. }
@@ -1983,6 +1992,7 @@ impl CompileError {
             | Self::ArityMismatch { span, .. }
             | Self::AttributeTypeMismatch { span, .. }
             | Self::UnexpectedChildren { span, .. }
+            | Self::LabelAttributeWithoutLabel { span, .. }
             | Self::ShapeOutsideCanvas { span, .. }
             | Self::InvalidGridTemplate { span, .. }
             | Self::MisplacedNavCase { span, .. }
@@ -2164,6 +2174,7 @@ impl CompileError {
             Self::ArityMismatch { .. } => "ArityMismatch",
             Self::AttributeTypeMismatch { .. } => "AttributeTypeMismatch",
             Self::UnexpectedChildren { .. } => "UnexpectedChildren",
+            Self::LabelAttributeWithoutLabel { .. } => "LabelAttributeWithoutLabel",
             Self::ShapeOutsideCanvas { .. } => "ShapeOutsideCanvas",
             Self::InvalidGridTemplate { .. } => "InvalidGridTemplate",
             Self::MisplacedNavCase { .. } => "MisplacedNavCase",
@@ -2547,9 +2558,18 @@ impl CompileError {
             Self::AttributeTypeMismatch { expected, .. } => {
                 format!("expected {expected}")
             }
+            Self::UnexpectedChildren { name, .. } if name == "Button" => {
+                "a `Button` takes a label or children, not both; write the label as a `Text` \
+                 among the children"
+                    .to_string()
+            }
             Self::UnexpectedChildren { name, .. } => {
                 format!("`{name}` takes no children")
             }
+            Self::LabelAttributeWithoutLabel { attr, .. } => format!(
+                "`{attr}` styles a `Button`'s label, and this one has children instead; write \
+                 it on the `Text` inside"
+            ),
             Self::ShapeOutsideCanvas { name, .. } => {
                 format!("shape command `{name}` is only valid inside a `Canvas` body")
             }

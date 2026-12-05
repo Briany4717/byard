@@ -1587,7 +1587,7 @@ impl<'a> Parser<'a> {
 
     // ---- elements & attributes ----
 
-    /// `element := element_name ("(" arg_list? ")")? attr_block? element_tail?`,
+    /// `element := element_name ("(" arg_list? ")")? attr_block? ("as" IDENT)? element_tail`,
     /// `element_name := IDENT ("." IDENT)?`, the qualified form is a
     /// package-namespaced user-`View` reference (`m.Card`, RFC-0008 Pillar B),
     /// interned as one dotted symbol and resolved by the module resolver.
@@ -1634,14 +1634,12 @@ impl<'a> Parser<'a> {
             None
         };
 
-        // element_tail := "{" member* "}" | "=>" expr
-        let mut action = None;
+        // element_tail := ("{" member* "}")? ("=>" expr)?
         let mut children = Vec::new();
-        if self.eat(&Token::Arrow) {
-            action = Some(self.parse_expr(0));
-        } else if self.eat(&Token::LBrace) {
+        if self.eat(&Token::LBrace) {
             children = self.parse_element_members(&mut states);
         }
+        let action = self.eat(&Token::Arrow).then(|| self.parse_expr(0));
 
         // RFC-0059: `on hover { … }` written in the body styles this element, as
         // the same block in a `style` does. They ride as one inline style spread

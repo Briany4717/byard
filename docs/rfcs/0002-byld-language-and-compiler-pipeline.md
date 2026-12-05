@@ -521,8 +521,8 @@ let_stmt    := "let" IDENT (":" type)? "=" expr
 fn_decl     := "fn" IDENT "(" param_list? ")" ("->" type)? "=>" expr
 inject_stmt := "inject" type "as" IDENT
 
-element     := IDENT ("(" arg_list? ")")? attr_block? element_tail?
-element_tail:= "{" member* "}" | "=>" expr
+element     := IDENT ("(" arg_list? ")")? attr_block? element_tail
+element_tail:= ("{" member* "}")? ("=>" expr)?
 attr_block  := "#[" attr_list? "]"
 attr_list   := attr ("," attr)*
 attr        := prop_attr | event_attr

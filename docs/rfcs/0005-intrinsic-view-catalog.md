@@ -209,8 +209,9 @@ plus intrinsic-specific props, **reflected** two-way props, **events**, and the
 - **Pipeline:** `TextGlyph`.
 
 #### `Button`, pressable
-- **Content:** arity 1, `Str` (label). (A child-block form for icon+label buttons
-  is deferred, see *Unresolved*.)
+- **Content:** a `Str` label, or children in its place, arranged as a `Box`'s
+  are (2026-12-05). Not both; with children the text attributes that style only a
+  label are an error.
 - **Props:** Layout + Decoration + Text (for the label).
 - **Reflected:** `focused: Bool`.
 - **Events:** all pointer + keyboard/focus; **focusable by default**. The
@@ -340,8 +341,8 @@ styles (RFC-0002 D8 → Phase 3).
   is a real extensibility limit until a user-defined-primitive story exists. Each
   new pipeline-backed intrinsic (like `VectorIcon`) is an explicit, RFC-gated
   addition, not an open extension point.
-- **`Button` label-only.** No icon+label child form in Phase 2; composite buttons
-  must wrap a `Row` in a tappable `Box`. Deferred deliberately.
+- **`Button` label-only** in Phase 2: composite buttons wrapped a `Row` in a
+  tappable `Box`. Lifted 2026-12-05.
 - **Enum tokens as bare identifiers** (`align: center`) share the
   `UnknownAttribute` diagnostic surface with misspelled prop names; the error must
   distinguish "unknown prop" from "unknown token value" to stay clear.
@@ -375,9 +376,8 @@ presets keeps the intrinsic table small and the lowering uniform.
 ## Unresolved questions
 
 - **Before merge:**
-  - [ ] **`Button` composite content.** Confirm label-only for Phase 2 vs. a
-    child-block form (`Button { Icon(...); Text(...) }`); if deferred, document the
-    `Box`+`Row`+`tap` workaround as canonical.
+  - [x] *(Resolved 2026-12-05: children in place of the label.)* **`Button`
+    composite content.**
   - [ ] **`Len` quad order.** Ratify `(top, right, bottom, left)` (CSS order) vs.
     `(top, bottom, left, right)`; pick the one matching Taffy's API to avoid a
     translation layer.
@@ -406,7 +406,7 @@ presets keeps the intrinsic table small and the lowering uniform.
 - **More intrinsics:** `Grid` (CSS-grid via Taffy), `Stack`/`ZStack` (explicit
   Z-layering), `Divider`, `Checkbox`, `RadioGroup`, `Menu`, `Dialog`
   (paired with `when`). (`Icon` has shipped as `VectorIcon`, RFC-0009.)
-- **Composite `Button`** and other child-bearing interactive intrinsics.
+- **Child-bearing interactive intrinsics** beyond `Button`.
 - **User-defined primitives** that register new pipeline lowerings, once the
   closed-table constraint becomes limiting.
 - **Reactive theme tokens** (RFC-0002 D8 / Phase 3) so `typo`/`color`/`shadow`

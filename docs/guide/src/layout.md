@@ -292,6 +292,9 @@ View Main() {
 
 `offset: (x, y)` is two-way. Dragging writes the `var`, and writing the `var`
 moves the content. `axis` is `vertical` (the default), `horizontal` or `both`.
+Each axis is moved by the pointer when it is written as a `var`, in `offset: (x, y)`, in
+`offset: (y: y)` or on its own as `offset.y: y`. An axis written as any other value is
+where the program puts it.
 
 For a long list, add `windowed: true` and `row_height`. Only the rows in view are
 built. Every row must then be exactly `row_height` tall, margins included, because

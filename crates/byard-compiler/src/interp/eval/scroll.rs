@@ -10,6 +10,7 @@
 
 use super::animation::pack_curve;
 use super::{Interpreter, RenderNode};
+use crate::Symbol;
 use crate::interp::env::{SignalId, Value};
 use crate::parser::ast::{Attr, AttrKind};
 
@@ -205,27 +206,19 @@ pub(super) struct PullAnim {
 
 impl Interpreter {
     /// The signals backing a `ScrollView`'s `offset.x` and `offset.y` (RFC-0005),
-    /// each present when that tuple component is a writable `var`, e.g.
-    /// `offset: (panX, scrollY)` yields both, `offset: (0, scrollY)` only the y.
-    /// A component that is a literal or computed value yields `None` (that axis
-    /// is inert to wheel/drag; the app drives it). Returned as `(x, y)`.
+    /// each present when what that axis is written as is a `var`: a component
+    /// of `offset: (panX, scrollY)`, of `offset: (y: scrollY)`, or an
+    /// `offset.y: scrollY` of its own, which says it over the others, as it
+    /// does for the value read ([`resolve_axis_pair`](Self::resolve_axis_pair)).
+    /// An axis that is a literal or computed value yields `None` (it is inert
+    /// to wheel/drag; the app drives it). Returned as `(x, y)`.
     pub(super) fn resolve_offset_sigs(
         &self,
         attrs: &[Attr],
     ) -> (Option<super::env::SignalId>, Option<super::env::SignalId>) {
         use crate::parser::ast::Expr;
-        let Some(value) = attrs.iter().find_map(|a| match (&a.name, &a.kind) {
-            (n, AttrKind::Prop { value }) if n.as_str() == "offset" => Some(value),
-            _ => None,
-        }) else {
-            return (None, None);
-        };
-        // `offset: (x, y)`, a component is scrollable iff it names a `var`.
-        let sig_at = |i: usize| -> Option<super::env::SignalId> {
-            let Expr::Tuple(args, _) = value else {
-                return None;
-            };
-            let Some(Expr::Ident(name, _)) = args.get(i).map(|a| &a.value) else {
+        let var = |value: &Expr| -> Option<super::env::SignalId> {
+            let Expr::Ident(name, _) = value else {
                 return None;
             };
             match self.env.lookup(name) {
@@ -233,7 +226,34 @@ impl Interpreter {
                 _ => None,
             }
         };
-        (sig_at(0), sig_at(1))
+        let written = |axis: Option<&str>| {
+            attrs.iter().find_map(|a| match &a.kind {
+                AttrKind::Prop { value }
+                    if a.name.as_str() == "offset"
+                        && a.axis.as_ref().map(Symbol::as_str) == axis =>
+                {
+                    Some(value)
+                }
+                _ => None,
+            })
+        };
+        let pair = |index: usize, axis: &str| {
+            let Some(Expr::Tuple(args, _)) = written(None) else {
+                return None;
+            };
+            let arg = if args.iter().any(|a| a.name.is_some()) {
+                args.iter()
+                    .find(|a| a.name.as_ref().is_some_and(|n| n.as_str() == axis))
+            } else {
+                args.get(index)
+            };
+            arg.and_then(|a| var(&a.value))
+        };
+        let of = |index: usize, axis: &str| match written(Some(axis)) {
+            Some(value) => var(value),
+            None => pair(index, axis),
+        };
+        (of(0, "x"), of(1, "y"))
     }
 
     /// The visible row window of a windowed `ScrollView` (RFC-0005), or `None`

@@ -1373,7 +1373,7 @@ enum Step {
 impl Expr {
     /// `u.score = 10`, `u.a.b += 1`, `u.n++`, `xs[i] = v` and `m[k] = v` as the
     /// write to the whole value they mean: `u = { ..u, score: 10 }`,
-    /// `xs = xs.[]=(i, v)` (see [`PUT_ITEM`]), one level down for each field or
+    /// `xs = xs.[]=(i, v)` (see `PUT_ITEM`), one level down for each field or
     /// item of the path. `None` for anything else.
     #[must_use]
     pub fn field_write(&self) -> Option<Expr> {

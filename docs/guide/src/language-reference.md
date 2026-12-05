@@ -1004,13 +1004,15 @@ it is where it was declared: leaving it out of the first call is the one `Missin
 `name: T? = none` is a `T` or nothing. It is read with `??`, or inside `when name != none`
 and the true arm of `name != none ? a : b`. Any other read is `NoneNotHandled`. The default
 of a `T?` is `none` and nothing else (`BadOptionalDefault`), and `none` compared with a
-value that cannot be nothing is `NoneNeedsOptional`.
+value that cannot be nothing is `NoneNeedsOptional`. A name, or the result of a call, that is a
+`T?` is compared with it.
 
 Any value can be optional, not only a parameter (and a parameter's own `T?` is the same): `var picked: Int? = none`, a `let`, a record's
 field (`email: Str?`), a result. `none` is a value of every `T?` and of nothing else. It is
 written to a `var` as to any: `picked = none`, `picked = 3`, and writing is not reading, so
 `NoneNotHandled` is only for reads. Nor is handing an optional on to something written `T?`:
-`var other: Int? = picked`, `other = picked`, or a field a record may lack.
+`var other: Int? = picked`, `other = picked`, a field a record may lack, or an argument for a
+parameter written `T?`.
 
 From edition 2027 what is written into a `T?` has to be a `T` or nothing:
 `var picked: Int? = "x"` is `TypeMismatch`. Before, it was not looked at, except for a field
@@ -1027,8 +1029,13 @@ Three forms make it pleasant:
   block.
 - `xs.get(i)` is the item at `i` or nothing, a `T?`; `xs[i]` is a `T`.
 
-There is no `when let v = a { … }` in a view yet (write `when a != none { … }`), and a `fn`
-result and a lambda parameter cannot be written `T?`.
+A `fn` result and a parameter of a lambda or of a callback are written `T?` the same way:
+`fn find(id: Int) -> User? => …`, `(picked: Int?) => picked ?? 0`, `pick: Fn(Int?) -> Str`. The
+`?` after `Fn(…) -> T` stays the parameter's: `pick: Fn() -> Int?` is a callback that may be
+left out, not one whose result may be nothing. From edition 2027 the type written for a
+parameter of a lambda given to a list method has to take what the list holds.
+
+There is no `when let v = a { … }` in a view yet (write `when a != none { … }`).
 
 ### Layout on a call
 

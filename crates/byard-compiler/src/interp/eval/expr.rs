@@ -1989,7 +1989,7 @@ impl Interpreter {
                     unfilled.push(i);
                     continue;
                 };
-                let lowered = self.lower_expr(&arg.value, payload_name);
+                let lowered = self.lower_value(&arg.value, payload_name);
                 let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
                 arg_cs.push((param.clone(), lowered));
             }
@@ -2012,12 +2012,12 @@ impl Interpreter {
                 self.lambda_params.extend(params.iter().cloned());
                 for &i in &unfilled {
                     if let Some(default) = default_of(i) {
-                        let lowered = self.lower_expr(&default, None);
+                        let lowered = self.lower_value(&default, None);
                         let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
                         filled.push((params[i].clone(), lowered));
                     }
                 }
-                let lowered = self.lower_expr(&body, None);
+                let lowered = self.lower_value(&body, None);
                 self.inlined_params = outer_inlined;
                 self.lambda_params = outer_params;
                 self.env.leave_closure(frame);
@@ -2028,12 +2028,12 @@ impl Interpreter {
                 let own = payload_name.filter(|n| !params.contains(n));
                 for &i in &unfilled {
                     if let Some(default) = default_of(i) {
-                        let lowered = self.lower_expr(&default, own);
+                        let lowered = self.lower_value(&default, own);
                         let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
                         filled.push((params[i].clone(), lowered));
                     }
                 }
-                let lowered = self.lower_expr(&body, own);
+                let lowered = self.lower_value(&body, own);
                 self.lambda_params.truncate(mark);
                 lowered
             };
@@ -2073,11 +2073,11 @@ impl Interpreter {
         match (&param, payload_name) {
             (Some(p), Some(outer)) if p != outer => {
                 self.lambda_params.push(p.clone());
-                let c = self.lower_expr(body, payload_name);
+                let c = self.lower_value(body, payload_name);
                 self.lambda_params.pop();
                 (c, param)
             }
-            _ => (self.lower_expr(body, param.as_ref()), None),
+            _ => (self.lower_value(body, param.as_ref()), None),
         }
     }
 
@@ -2216,7 +2216,7 @@ impl Interpreter {
             let mut names: Vec<Symbol> = Vec::new();
             for (i, (param, arg)) in params.iter().zip(&ordered).enumerate() {
                 if let Some(arg) = arg {
-                    let lowered = self.lower_expr(&arg.value, payload_name);
+                    let lowered = self.lower_value(&arg.value, payload_name);
                     given.push(super::coerced_arg(self.fn_types.get(&id.0), i, lowered));
                     names.push(param.clone());
                 }
@@ -2231,7 +2231,7 @@ impl Interpreter {
             for (i, (param, arg)) in params.iter().zip(&ordered).enumerate() {
                 if arg.is_none() {
                     if let Some(default) = default_of(i) {
-                        let lowered = self.lower_expr(&default, None);
+                        let lowered = self.lower_value(&default, None);
                         filled.push((
                             param.clone(),
                             super::coerced_arg(self.fn_types.get(&id.0), i, lowered),
@@ -2239,7 +2239,7 @@ impl Interpreter {
                     }
                 }
             }
-            let body_lowered = self.lower_expr(&body, None);
+            let body_lowered = self.lower_value(&body, None);
             self.pure_depth -= 1;
             self.inlining.pop();
             self.lambda_params = outer;
@@ -2251,7 +2251,7 @@ impl Interpreter {
             Vec::with_capacity(params.len());
         for (i, arg) in ordered.iter().enumerate() {
             given.push(arg.map(|arg| {
-                let arg_lowered = self.lower_expr(&arg.value, payload_name);
+                let arg_lowered = self.lower_value(&arg.value, payload_name);
                 let arg_lowered = super::coerced_arg(self.fn_types.get(&id.0), i, arg_lowered);
                 self.ctx.open_memo(arg_lowered)
             }));
@@ -2264,13 +2264,13 @@ impl Interpreter {
             // parameters bound so far.
             let scope = scope.unwrap_or_else(|| {
                 let default = default_of(i).unwrap_or(Expr::Error(span));
-                let lowered = self.lower_expr(&default, None);
+                let lowered = self.lower_value(&default, None);
                 let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
                 self.ctx.open_memo(lowered)
             });
             self.env.push(param.clone(), Value::Memo(scope));
         }
-        let body_lowered = self.lower_expr(&body, None);
+        let body_lowered = self.lower_value(&body, None);
         self.pure_depth -= 1;
         self.inlining.pop();
         self.env = caller;

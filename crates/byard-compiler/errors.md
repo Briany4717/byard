@@ -1286,7 +1286,7 @@ error[NoneForValue]: `none` is not a `Int`: write a value, or write the type `In
 
 ## NoneNeedsOptional
 
-`none` compared with something that did not declare it: only a parameter written `= none`, or `content`, can be absent.
+`none` compared with something that is never absent. What can be is a value of a `T?`, a parameter written `= none`, and `content`.
 
 ```byld,fails
 View Main() {
@@ -1296,7 +1296,7 @@ View Main() {
 ```
 
 ```diagnostic
-error[NoneNeedsOptional]: `n` cannot be compared with `none`: only a parameter declared with `= none` (`on_tap: Fn() = none`, `icon: Slot = none`), or `content`, can be absent
+error[NoneNeedsOptional]: `n` cannot be compared with `none`: it is never absent. What can be is a value of a `T?`, a parameter declared with `= none` (`on_tap: Fn() = none`, `icon: Slot = none`), and `content`
 ```
 
 ## NoneNotHandled

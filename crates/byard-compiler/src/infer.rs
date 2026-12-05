@@ -486,6 +486,8 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             optional: HashSet::new(),
             contexts: &contexts,
             narrowed: Vec::new(),
+            passed: Vec::new(),
+            nothings: Vec::new(),
             provided: HashSet::new(),
             type_vars: HashSet::new(),
             generics: HashMap::new(),
@@ -551,6 +553,8 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             optional: HashSet::new(),
             contexts: &contexts,
             narrowed: Vec::new(),
+            passed: Vec::new(),
+            nothings: Vec::new(),
             provided: HashSet::new(),
             type_vars: HashSet::new(),
             generics: top_generics.clone(),
@@ -632,9 +636,15 @@ fn check_shared(
             .into_iter()
             .filter(|item| before.errors.iter().any(|e| holds(*item, e.span())))
             .collect();
+        let new: Vec<Span> = helpers
+            .iter()
+            .filter(|f| matches!(f.ret, Some(Type::Optional { .. })))
+            .map(|f| f.span)
+            .collect();
         full.errors.retain(|error| {
             let at = error.span();
             fields_judged(at)
+                || new.iter().any(|item| holds(*item, at))
                 || matches!(error, CompileError::UnknownField { .. })
                 || before.errors.contains(error)
                 || refused.iter().any(|item| holds(*item, at))
@@ -711,6 +721,8 @@ fn check_top_fns(
         optional: HashSet::new(),
         contexts,
         narrowed: Vec::new(),
+        passed: Vec::new(),
+        nothings: Vec::new(),
         provided: HashSet::new(),
         type_vars: HashSet::new(),
         generics: generics_of(helpers),
@@ -746,9 +758,7 @@ fn check_top_fns(
             None => checker.check_expr(&decl.body),
         };
         if let Some(Some(ret)) = top.get(&decl.name) {
-            checker.refuse_none(ret, &decl.body);
-            checker.must_fit(ret, &found, decl.body.span());
-            checker.check_returned(ret, &decl.body, true);
+            checker.check_result(ret, &found, &decl.body);
         }
         checker.leave(mark);
 
@@ -782,9 +792,11 @@ fn check_top_fns(
             _ => {}
         });
         for (name, span) in used {
-            // From 2027 a `none` where it may not be is told as that.
+            // `none` is nothing where a `T?` is wanted; from 2027, where it
+            // may not be it is told as that.
             let keyword = matches!(name.as_str(), "true" | "false")
-                || (name.as_str() == "none" && typed_units(span));
+                || (name.as_str() == "none"
+                    && (typed_units(span) || checker.nothings.contains(&span)));
             if !keyword && !bound.contains(&name) && !names.contains(&name) {
                 checker.errors.push(impure(span));
                 break;
@@ -945,6 +957,8 @@ fn check_consts(
                 optional: HashSet::new(),
                 contexts,
                 narrowed: Vec::new(),
+                passed: Vec::new(),
+                nothings: Vec::new(),
                 provided: HashSet::new(),
                 type_vars: HashSet::new(),
                 generics: generics_of(helpers),
@@ -1141,6 +1155,11 @@ struct Checker<'a> {
     /// The paths (`color`, `s.color`) a `!= none` test or a `??` has made safe
     /// to read, where the check is inside it.
     narrowed: Vec<String>,
+    /// Where an optional name is passed on, so naming it there is not a read.
+    passed: Vec<Span>,
+    /// Where a `none` is written that is nothing: where a `T?` is wanted, or
+    /// in a comparison with it.
+    nothings: Vec<Span>,
     /// The contexts the view being checked provides, for `DuplicateProvide`.
     provided: HashSet<Symbol>,
     /// The type parameters of the `fn` whose body is being checked: names a
@@ -1277,12 +1296,63 @@ impl Checker<'_> {
         Some(ty)
     }
 
+    /// The type of a parameter of a list method's lambda that is written
+    /// `written` and given a `given`. Before 2027 what was written was not
+    /// looked at, unless it is a `T?`, which could not be written then.
+    fn written_param(&mut self, written: &Type, given: Ty, at: Span) -> Ty {
+        if !matches!(written, Type::Optional { .. }) && !typed_units(at) {
+            return given;
+        }
+        let ty = seen_at(self.resolve_type(written), at);
+        let wanted = match &ty {
+            Ty::Optional(held) => held,
+            ty => ty,
+        };
+        if !fits(wanted, &given) {
+            self.errors.push(CompileError::TypeMismatch {
+                span: at,
+                op: "=".to_string(),
+                lhs_ty: ty_name(&ty),
+                rhs_ty: ty_name(&given),
+            });
+        }
+        ty
+    }
+
+    /// What a `fn` returns against the type written for it.
+    fn check_result(&mut self, expected: &Ty, found: &Ty, body: &Expr) {
+        let mut nothings = Vec::new();
+        self.passed_on(body, expected, &mut nothings);
+        self.nothings.extend(nothings);
+        self.refuse_none(expected, body);
+        let Ty::Optional(held) = expected else {
+            self.must_fit(expected, found, body.span());
+            self.check_returned(expected, body, true, false);
+            return;
+        };
+        // A `T?` result is judged in every edition: before it could be
+        // written there was no program that gave one the wrong thing.
+        let given = match found {
+            Ty::Optional(given) => given,
+            given => given,
+        };
+        if !fits(&seen_at((**held).clone(), body.span()), given) {
+            self.errors.push(CompileError::TypeMismatch {
+                span: body.span(),
+                op: "=".to_string(),
+                lhs_ty: ty_name(expected),
+                rhs_ty: ty_name(found),
+            });
+        }
+        self.check_returned(expected, body, true, true);
+    }
+
     /// Judges the records written as the result of a `fn` that returns
     /// `expected`, field by field, as one given to a `var` of that type is.
     /// `in_scope` is whether the names the result reads are still bound: past
     /// a block's `let`s or a `match` arm's pattern only which fields are
     /// written is told.
-    fn check_returned(&mut self, expected: &Ty, result: &Expr, in_scope: bool) {
+    fn check_returned(&mut self, expected: &Ty, result: &Expr, in_scope: bool, new: bool) {
         let expected = match expected {
             Ty::Optional(inner) => inner,
             other => other,
@@ -1290,22 +1360,22 @@ impl Checker<'_> {
         match result {
             Expr::Block(stmts, _) => {
                 if let Some(last) = stmts.last() {
-                    self.check_returned(expected, last, in_scope && stmts.len() == 1);
+                    self.check_returned(expected, last, in_scope && stmts.len() == 1, new);
                 }
             }
             Expr::Ternary { then, els, .. } => {
-                self.check_returned(expected, then, in_scope);
-                self.check_returned(expected, els, in_scope);
+                self.check_returned(expected, then, in_scope, new);
+                self.check_returned(expected, els, in_scope, new);
             }
             Expr::Match { arms, .. } => {
                 for arm in arms {
-                    self.check_returned(expected, &arm.body, false);
+                    self.check_returned(expected, &arm.body, false, new);
                 }
             }
             literal if self.writes_records(expected, literal) => {
                 let before = self.errors.len();
                 self.fit_quietly(expected, literal);
-                let judged = fields_judged(literal.span());
+                let judged = new || fields_judged(literal.span());
                 for error in self.errors.split_off(before.min(self.errors.len())) {
                     let of_fields = matches!(
                         error,
@@ -1940,20 +2010,44 @@ impl Checker<'_> {
         let mut passed_on = Vec::new();
         match wanted {
             Some(wanted) => self.passed_on(value, wanted, &mut passed_on),
-            None => passed_on.extend(self.optional_path(value)),
+            None => passed_on.extend(self.optional_path(value).map(|_| value.span())),
         }
-        let mark = self.narrowed.len();
-        self.narrowed.extend(passed_on);
+        let mark = self.passed.len();
+        self.nothings.extend(&passed_on);
+        self.passed.extend(passed_on);
         let ty = self.value(value);
-        self.narrowed.truncate(mark);
+        self.passed.truncate(mark);
         ty
     }
 
-    /// The optional names `value`, written where `wanted` is, passes on.
-    fn passed_on(&self, value: &Expr, wanted: &Ty, out: &mut Vec<String>) {
+    /// Where `value`, written where `wanted` is, passes an optional name on:
+    /// as itself, as a branch of the choice it is, or inside a literal.
+    fn passed_on(&self, value: &Expr, wanted: &Ty, out: &mut Vec<Span>) {
+        match value {
+            Expr::Ternary { then, els, .. } => {
+                self.passed_on(then, wanted, out);
+                self.passed_on(els, wanted, out);
+                return;
+            }
+            Expr::Match { arms, .. } => {
+                for arm in arms {
+                    self.passed_on(&arm.body, wanted, out);
+                }
+                return;
+            }
+            Expr::Block(stmts, _) => {
+                if let Some(last) = stmts.last() {
+                    self.passed_on(last, wanted, out);
+                }
+                return;
+            }
+            _ => {}
+        }
         let wanted = match wanted {
             Ty::Optional(held) => {
-                out.extend(self.optional_path(value));
+                if self.optional_path(value).is_some() || is_none(value) {
+                    out.push(value.span());
+                }
                 held
             }
             other => other,
@@ -2083,7 +2177,7 @@ impl Checker<'_> {
     /// A read of the optional `path` of type `inner`: `NoneNotHandled` unless
     /// it is safe here.
     fn read_optional(&mut self, path: &str, inner: Ty, span: Span) -> Ty {
-        if !self.narrowed.iter().any(|p| p == path) {
+        if !self.narrowed.iter().any(|p| p == path) && !self.passed.contains(&span) {
             self.errors.push(CompileError::NoneNotHandled {
                 span,
                 name: path.to_string(),
@@ -2643,9 +2737,7 @@ impl Checker<'_> {
                     None => self.value(body),
                 };
                 if let Some(Some(ret)) = self.fns.get(name).cloned() {
-                    self.refuse_none(&ret, body);
-                    self.must_fit(&ret, &found, body.span());
-                    self.check_returned(&ret, body, true);
+                    self.check_result(&ret, &found, body);
                 }
                 self.type_vars = outer;
                 self.leave(mark);
@@ -3157,9 +3249,11 @@ impl Checker<'_> {
             Expr::Binary {
                 op, lhs, rhs, span, ..
             } if matches!(op, BinOp::Eq | BinOp::Ne) && self.none_side(lhs, rhs).is_some() => {
-                // `x == none` / `x != none` (RFC-0062): only a parameter that
-                // can be absent has something to say.
+                // `x == none` / `x != none` (RFC-0062): only what can be
+                // absent has something to say.
                 let other = self.none_side(lhs, rhs).unwrap_or(lhs);
+                let word = if is_none(lhs) { lhs } else { rhs };
+                self.nothings.push(word.span());
                 match other {
                     Expr::Ident(name, _) if self.optional.contains(name) => {}
                     _ if self.optional_path(other).is_some() => {}
@@ -3167,6 +3261,8 @@ impl Checker<'_> {
                         span: *span,
                         name: name.as_str().to_string(),
                     }),
+                    // What a `fn` of a `T?` returns, or a list may not have.
+                    _ if matches!(self.value(other), Ty::Optional(_)) => {}
                     _ => self.errors.push(CompileError::NoneNeedsOptional {
                         span: *span,
                         name: "this value".to_string(),
@@ -3897,7 +3993,17 @@ impl Checker<'_> {
                 self.check_record_literal(record, value);
             }
             _ => {
-                let found = self.infer_expr(value);
+                // An optional name is judged by what it holds: whether it
+                // may be read here was told where it was checked.
+                let found = match self.infer_expr(value) {
+                    Ty::Optional(held)
+                        if !matches!(expected, Ty::Optional(_))
+                            && self.optional_path(value).is_some() =>
+                    {
+                        *held
+                    }
+                    found => found,
+                };
                 self.refuse_none(expected, value);
                 self.must_fit(expected, &found, value.span());
             }
@@ -3971,7 +4077,7 @@ impl Checker<'_> {
                 } else {
                     // Before 2027 only a field the record does not have is
                     // told: it never held anything.
-                    self.check_returned(expected, init, true);
+                    self.check_returned(expected, init, true, false);
                 }
             }
             _ => self.must_fit(expected, found, span),
@@ -4183,30 +4289,40 @@ impl Checker<'_> {
         (!told).then_some(given)
     }
 
-    /// Notes what each lambda given to a `Fn(…)` parameter of the `fn` or
-    /// named action `name` is given.
-    fn expect_arguments(&mut self, name: &Symbol, args: &[crate::parser::ast::Arg]) {
+    /// What each of `args` is wanted as by the `fn`, named action or callback
+    /// `name`, where it says.
+    fn argument_types(&self, name: &Symbol, args: &[crate::parser::ast::Arg]) -> Vec<Option<Ty>> {
         let sig = self.local_sigs.get(name).or_else(|| {
             (!self.env.contains_key(name))
                 .then(|| self.top_sigs.get(name))
                 .flatten()
         });
-        let Some(sig) = sig else {
-            return;
-        };
-        let expected: Vec<(&Expr, Ty)> = args
-            .iter()
-            .enumerate()
-            .filter_map(|(i, arg)| {
-                let param = match &arg.name {
-                    Some(name) => sig.iter().find(|(p, ..)| p == name),
-                    None => sig.get(i),
-                };
-                Some((&arg.value, param?.1.clone()))
-            })
-            .collect();
-        for (value, ty) in expected {
-            self.expect_lambda(value, &ty);
+        if let Some(sig) = sig {
+            return args
+                .iter()
+                .enumerate()
+                .map(|(i, arg)| {
+                    let param = match &arg.name {
+                        Some(name) => sig.iter().find(|(p, ..)| p == name),
+                        None => sig.get(i),
+                    };
+                    param.map(|p| p.1.clone())
+                })
+                .collect();
+        }
+        match self.env.get(name) {
+            Some(Ty::Fn(params, _)) => (0..args.len()).map(|i| params.get(i).cloned()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Notes what each lambda given to a `Fn(…)` parameter of the `fn` or
+    /// named action `name` is given.
+    fn expect_arguments(&mut self, name: &Symbol, args: &[crate::parser::ast::Arg]) {
+        for (arg, wanted) in args.iter().zip(self.argument_types(name, args)) {
+            if let Some(wanted) = wanted {
+                self.expect_lambda(&arg.value, &wanted);
+            }
         }
     }
 
@@ -4345,17 +4461,32 @@ impl Checker<'_> {
         // A named argument may be a word of the function it is passed to
         // (`repeat: infinite`); a positional one is a value wherever a value
         // is expected.
-        if let Expr::Ident(name, _) = callee {
-            self.expect_arguments(name, args);
-        }
+        let wanted = match callee {
+            Expr::Ident(name, _) => {
+                self.expect_arguments(name, args);
+                self.argument_types(name, args)
+            }
+            _ => Vec::new(),
+        };
         let arg_tys: Vec<Ty> = args
             .iter()
-            .map(|arg| {
-                if arg.name.is_some() {
+            .enumerate()
+            .map(|(i, arg)| {
+                // An optional handed to a parameter written `T?` is not read.
+                let mut passed_on = Vec::new();
+                if let Some(Some(wanted)) = wanted.get(i) {
+                    self.passed_on(&arg.value, wanted, &mut passed_on);
+                }
+                let mark = self.passed.len();
+                self.nothings.extend(&passed_on);
+                self.passed.extend(passed_on);
+                let ty = if arg.name.is_some() {
                     self.word(&arg.value)
                 } else {
                     self.check_expr(&arg.value)
-                }
+                };
+                self.passed.truncate(mark);
+                ty
             })
             .collect();
         match callee {
@@ -4501,10 +4632,24 @@ impl Checker<'_> {
                     }
                     _ => Ty::Unknown,
                 };
+                let bound: Vec<Ty> = (0..params.len())
+                    .map(|i| {
+                        let given = if i + 1 == expected {
+                            item.clone()
+                        } else {
+                            Ty::Unknown
+                        };
+                        match types.get(i).and_then(Option::as_ref) {
+                            Some(written) => {
+                                self.written_param(written, given, args[at].value.span())
+                            }
+                            None => given,
+                        }
+                    })
+                    .collect();
                 let mark = self.undo.len();
-                for (i, p) in params.iter().enumerate() {
-                    let is_item = i + 1 == expected;
-                    self.bind(p.clone(), if is_item { item.clone() } else { Ty::Unknown });
+                for (p, ty) in params.iter().zip(bound) {
+                    self.bind(p.clone(), ty);
                 }
                 let bt = self.value(body);
                 self.leave(mark);

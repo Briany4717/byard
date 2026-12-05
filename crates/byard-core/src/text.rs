@@ -319,7 +319,7 @@ impl TextMeasurer {
         );
         self.scratch.set_text(
             &mut self.font_system,
-            text,
+            &shapeable(text),
             &Attrs::new()
                 .family(family_of(family))
                 .weight(glyphon::Weight(weight)),
@@ -389,7 +389,7 @@ impl TextMeasurer {
         );
         self.scratch.set_text(
             &mut self.font_system,
-            text,
+            &shapeable(text),
             &Attrs::new()
                 .family(family_of(family))
                 .weight(glyphon::Weight(weight)),
@@ -419,6 +419,38 @@ impl TextMeasurer {
         let height = lines.max(1) as f32 * line_height;
         (width, height)
     }
+}
+
+/// `text` as `cosmic-text` can shape it.
+///
+/// `cosmic-text` cuts a string into lines at `\n` and `\r` only, then hands
+/// each line to `unicode-bidi`, which also ends a paragraph at the other
+/// characters of bidi class B: `U+001C` to `U+001E`, `U+0085` and `U+2029`.
+/// A line holding one of those with left-to-right text on one side and
+/// right-to-left on the other has two paragraphs of different directions,
+/// and `cosmic-text` asserts that a line has one. The fuzzer found it with a
+/// `Text` of control characters and Arabic letters, which panicked `byard
+/// check` and the paint path alike.
+///
+/// Each one is swapped for a blank of the same length in bytes (a space, a
+/// no-break space, an en space), so every byte offset into the text, a
+/// caret's, a selection's or a hit's, stays where it was. Text without them,
+/// all of it in practice, is not copied.
+#[must_use]
+pub fn shapeable(text: &str) -> std::borrow::Cow<'_, str> {
+    let splits = |c: char| matches!(c, '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}');
+    if !text.contains(splits) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    text.chars()
+        .map(|c| match c {
+            '\u{1c}'..='\u{1e}' => ' ',
+            '\u{85}' => '\u{a0}',
+            '\u{2029}' => '\u{2002}',
+            c => c,
+        })
+        .collect::<String>()
+        .into()
 }
 
 /// Whether text can be laid out at `font_size`: a finite size above zero.
@@ -648,6 +680,34 @@ fn axis_weights_of(bytes: &[u8], index: u32) -> Vec<glyphon::fontdb::Weight> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── what cosmic-text is given (`shapeable`) ──────────────────────
+
+    #[test]
+    fn a_paragraph_separator_is_swapped_for_a_blank_of_its_length() {
+        for sep in ['\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'] {
+            let text = format!("ab{sep}\u{628}d");
+            let shaped = shapeable(&text);
+            assert_eq!(shaped.len(), text.len(), "{sep:?} keeps every byte offset");
+            assert!(!shaped.contains(sep), "{sep:?} is gone");
+            assert!(shaped.starts_with("ab") && shaped.ends_with("\u{628}d"));
+        }
+        assert!(matches!(
+            shapeable("plain\ntext"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn text_with_a_paragraph_separator_between_two_directions_measures() {
+        let mut m = TextMeasurer::new();
+        for sep in ['\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'] {
+            let text = format!("\u{1b}\u{1}{sep}\u{628}\u{628}\u{628}{sep}x)");
+            let _ = m.measure(&text, 16.0, 400, None);
+            let _ = m.measure_wrapped(&text, 16.0, Some(40.0), 400, None);
+            let _ = m.wrap_lines(&text, 16.0, 40.0, 400, None);
+        }
+    }
 
     // ── the visual lines of a wrapped text (RFC-0064) ────────────────
 

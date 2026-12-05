@@ -656,14 +656,15 @@ impl Interpreter {
         }
     }
 
-    /// Lowers the members of a `for` or `when` body (RFC-0061): its `let`s are
-    /// defined first, in the body's own scope, so the elements read them; then
-    /// the body is lowered as a scope of its own, with its `as` names declared
+    /// Lowers the members of a `for` or `when` body, or of a slot's block
+    /// (RFC-0061): its `let`s are defined first, in the body's own scope, so
+    /// the elements read them; then the body is lowered as a scope of its own,
+    /// with its `as` names declared
     /// before any element reads them (RFC-0062; a `when` branch reuses the
     /// ones its enclosing scope declared for it). A view body defines its `let`s
     /// when the view is instantiated, which is why this is not in
     /// [`lower_members`](Self::lower_members).
-    fn lower_body_members(
+    pub(super) fn lower_body_members(
         &mut self,
         members: &[crate::parser::ast::Member],
         known_views: &[&str],

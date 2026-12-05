@@ -1779,10 +1779,10 @@ impl Checker<'_> {
     /// (a `for` variable, a `let` in a `when` branch) end with the block, so
     /// they can neither leak out nor leave a stale type behind for a name the
     /// enclosing view also uses.
-    /// A `var` written in the body of a `when`, a `for`, a `match` arm or a
-    /// route is no variable: a body's `let`s are worked out with it, and its
-    /// `var`s never were, so a read of one found the view's `var` of that name
-    /// or nothing. State is a view's: at the top of it, or in a view of its
+    /// A `var` written in the body of a `when`, a `for`, a `match` arm, a
+    /// route or a slot's block is no variable: a body's `let`s are worked out
+    /// with it, and its `var`s never were, so a read of one found the view's
+    /// `var` of that name or nothing. State is a view's: at the top of it, or in a view of its
     /// own for state each item or branch keeps. (A `var` in an element's
     /// braces is told where the element is lowered.)
     fn no_state_in(&mut self, body: &[Member], what: &str) {
@@ -2047,6 +2047,11 @@ impl Checker<'_> {
                         }
                         _ => false,
                     };
+                    // A slot's block is drawn among the caller's names, as a
+                    // `when` body is: a `let` in it is one, a `var` is none.
+                    if let Expr::SlotBlock { members, .. } = value {
+                        self.no_state_in(members, param.name.as_str());
+                    }
                     if !given {
                         self.errors.push(CompileError::SlotArgument {
                             span,
@@ -2346,6 +2351,8 @@ impl Checker<'_> {
                 tys.extend(self.check_attrs_of(Some(el.name.as_str()), &el.attrs));
                 if is_view {
                     self.check_view_args(el, &tys);
+                    // The block after a view's call is its `content` slot.
+                    self.no_state_in(&el.children, el.name.as_str());
                 } else {
                     self.reject_bind_args(&el.content);
                     self.reject_slot_blocks(el);

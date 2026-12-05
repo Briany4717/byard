@@ -220,6 +220,9 @@ another, and the only thing that changes is which value a `var` holds.
 
 - every name, view, method, field of a declared record type, enum case, attribute and event
   exists, and suggests the nearest one that does;
+- a method is called, with its parentheses: `xs.sum` is `MethodNotCalled`, and `xs.sum()` is
+  the sum. A list, a text, a map and a set have one field, `len`, and no value of those, of a
+  number or of a `Bool` has any other (`UnknownField`);
 - the arguments of a view call are the right number, have the right names and the right
   types, and that a binding is given a `var`;
 - the two sides of an operator can be combined (`"a" - 1`, `true + 1` and `1 < 2 < 3` are

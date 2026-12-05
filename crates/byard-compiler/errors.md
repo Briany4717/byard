@@ -990,6 +990,21 @@ View Main() {
 error[MeasureFeedback]: `on measure` writes `w`, which this element's own `width` reads: measuring a size that depends on the measurement cannot settle. Move the consumer into a child, which is what the measured size is for
 ```
 
+## MethodNotCalled
+
+A method was named without the parentheses that call it. `xs.sum` reads a field called `sum`, and a list has none, so it drew nothing: write `xs.sum()`.
+
+```byld,fails
+View Main() {
+    let xs = [1, 2]
+    Text("{xs.sum}")
+}
+```
+
+```diagnostic
+error[MethodNotCalled]: `sum` is a method of `List<Int>`: call it, `sum()`
+```
+
 ## MisplacedAnchorTail
 
 An anchor tail (`width: match(ref)`, `dismiss =>`) written where there is no anchor to resolve it against, or naming an element that is not tagged `as`. Both tails read the anchor's resolved rect: one to take its width, the other to know which press to ignore. On an element that anchors to nothing there is no rect, so the property would quietly do nothing, and a `width:` or a `dismiss =>` that quietly does nothing reads as a bug in the panel rather than as the mistake it is.

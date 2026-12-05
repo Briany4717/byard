@@ -601,3 +601,48 @@ Text("{[1, 2].take("a").len}")
 //# error: UnknownField
 //# diagnostics: 1
 Text("{[1, 2].enumerate().map(e => e.idx).len}")
+
+//# case: a-method-not-called-is-an-error
+//# error: MethodNotCalled
+//# diagnostics: 1
+View Main() {
+    let xs = [1, 2]
+    Text("{xs.sum}")
+}
+
+//# case: a-field-a-list-has-not-is-an-error
+//# error: UnknownField
+//# diagnostics: 1
+View Main() {
+    let xs = [1, 2]
+    Text("{xs.lenght}")
+}
+
+//# case: a-method-of-a-number-not-called-is-an-error
+//# error: MethodNotCalled
+//# diagnostics: 1
+View Main() {
+    let x = 1.5
+    Text("{x.round}")
+}
+
+//# case: a-field-of-a-number-is-an-error
+//# error: UnknownField
+//# diagnostics: 1
+fn size(n: Int) -> Int => n.len
+View Main() { Text("{size(3)}") }
+
+//# case: a-method-of-what-may-be-nothing-not-called-is-an-error
+//# error: MethodNotCalled
+//# diagnostics: 1
+View Main() {
+    let m: Map<Str, Str> = ["a": "b"]
+    Text("{m["a"]?.trim ?? "-"}")
+}
+
+//# case: len-is-a-field-of-what-has-one
+//# text: 2 3 1 1
+View Main() {
+    let m: Map<Str, Str> = ["a": "abc"]
+    Text("{[1, 2].len} {m["a"]?.len ?? 0} {m.len} {Set([1, 1]).len}")
+}

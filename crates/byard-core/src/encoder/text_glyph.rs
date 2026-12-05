@@ -262,7 +262,7 @@ fn shape_line(
     // last frame.
     buffer.set_text(
         font_system,
-        &line.text,
+        &crate::text::shapeable(&line.text),
         &attrs,
         glyphon::Shaping::Advanced,
         align,
@@ -334,7 +334,7 @@ fn cap_lines(
         let candidate = format!("{kept}\u{2026}");
         buffer.set_text(
             font_system,
-            &candidate,
+            &crate::text::shapeable(&candidate),
             attrs,
             glyphon::Shaping::Advanced,
             align,
@@ -1352,6 +1352,19 @@ mod tests {
         let left = run.glyphs.iter().map(|g| g.x).fold(f32::MAX, f32::min);
         let right = run.glyphs.iter().map(|g| g.x + g.w).fold(0.0_f32, f32::max);
         (left, right)
+    }
+
+    /// A bidi paragraph separator between left-to-right and right-to-left text
+    /// made `cosmic-text` assert while shaping (`text::shapeable`).
+    #[test]
+    fn a_paragraph_separator_between_two_directions_is_shaped() {
+        let mut fs = crate::text::new_font_system();
+        let mut buf = Buffer::new(&mut fs, Metrics::new(20.0, 24.0));
+        for sep in ['\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'] {
+            let l = line(&format!("ab{sep}\u{628}\u{628} cd"), 20.0);
+            shape_line(&mut fs, &mut buf, &l, Some(200.0), 0);
+            shape_line(&mut fs, &mut buf, &l, None, 0);
+        }
     }
 
     #[test]

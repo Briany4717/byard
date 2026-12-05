@@ -3251,6 +3251,13 @@ impl CompileError {
                 "[]" => format!(
                     "an item of a `{lhs_ty}` is found by a whole number, and this is a `{rhs_ty}`"
                 ),
+                "??" => format!("`??` needs a fallback of `{lhs_ty}`, and this is a `{rhs_ty}`"),
+                "match" => format!("`match` expects `{lhs_ty}`, and this is a `{rhs_ty}`"),
+                "Set" => format!("`Set(…)` takes a list of items, and this is a `{lhs_ty}`"),
+                "sum" => format!("`sum()` needs {rhs_ty}, and this is a `{lhs_ty}`"),
+                "+" | "-" | "*" | "/" | "%" => {
+                    format!("operator `{op}` cannot combine `{lhs_ty}` with `{rhs_ty}`")
+                }
                 _ => format!("operator `{op}` cannot compare `{lhs_ty}` with `{rhs_ty}`"),
             },
             Self::PredicateNotBool { .. } => "this predicate must evaluate to `Bool`".to_string(),
@@ -3847,5 +3854,25 @@ mod tests {
             Style::resolve(env(&[("CLICOLOR_FORCE", "0")]), false),
             Style::PLAIN
         );
+    }
+
+    #[test]
+    fn type_mismatch_wording_matches_the_operator_kind() {
+        let msg = |op: &str, lhs: &str, rhs: &str| {
+            let err = CompileError::TypeMismatch {
+                span: Span::new(0, 1),
+                op: op.to_string(),
+                lhs_ty: lhs.to_string(),
+                rhs_ty: rhs.to_string(),
+            };
+            render(&[err], &SourceMap::default(), Style::PLAIN)
+        };
+        assert!(msg("-", "Str", "Int").contains("cannot combine"));
+        assert!(!msg("-", "Str", "Int").contains("compare"));
+        assert!(msg("==", "Str", "Int").contains("cannot compare"));
+        assert!(msg("??", "Int", "Str").contains("fallback"));
+        assert!(msg("Set", "Int", "List").contains("list of items"));
+        assert!(msg("sum", "List<Str>", "a list of numbers").contains("sum()"));
+        assert!(msg("match", "Int", "Str").contains("match"));
     }
 }

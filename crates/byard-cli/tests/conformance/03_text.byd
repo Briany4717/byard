@@ -330,3 +330,12 @@ Text("[{n:*>6}] [{name:-<5}] [{name:.^6}] [{n:0>5}]")
 //# fragment
 //# text: [abcdef]
 Text("[{"abcdef":*>3}]")
+
+//# case: text-and-number-methods-check-their-argument-types-in-2027
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 6
+let s = "hello"
+let n = 5
+Text("{s.startsWith(1)} {s.split(2).len} {s.replace(1, "x")} {s.slice("a", 2)} {n.min("a")} {(#FF0000).alpha("a")}")

@@ -541,3 +541,45 @@ View Main() { Text("{origin().x}") }
 type Point = { x: Int, label: Str? }
 fn at(n: Int) -> Point => { x: n }
 View Main() { Text("{at(3).x}") }
+
+//# case: a-function-refuses-a-wrong-type-for-a-record-or-enum
+//# edition: 2027
+//# error: ArgumentTypeMismatch
+//# diagnostics: 2
+type P = { name: Str }
+enum Status { a, b }
+fn take(p: P) -> Str => p.name
+fn pick(s: Status) -> Str => "{s}"
+View Main() { Text("{take(3)} {pick("b")}") }
+
+//# case: a-function-result-of-a-record-or-enum-refuses-a-scalar
+//# edition: 2027
+//# error: TypeMismatch
+//# diagnostics: 2
+type P = { name: Str }
+enum Status { a, b }
+fn make() -> P => 3
+fn pick() -> Status => "b"
+View Main() { Text("{make().name} {pick()}") }
+
+//# case: a-function-record-argument-is-judged-field-by-field
+//# edition: 2027
+//# error: UnknownField
+//# diagnostics: 1
+type P = { name: Str }
+fn take(p: P) -> Str => p.name
+View Main() { Text(take({ name: "Ada", extra: 1 })) }
+
+//# case: a-view-and-store-default-has-the-declared-type
+//# edition: 2027
+//# error: TypeMismatch
+//# diagnostics: 2
+type P = { name: Str }
+enum Status { a, b }
+store Prefs { status: Status = "b" }
+View Card(p: P = 3) { Text(p.name) }
+View Main() {
+    inject Prefs as prefs
+    Card()
+    Text("{prefs.status}")
+}

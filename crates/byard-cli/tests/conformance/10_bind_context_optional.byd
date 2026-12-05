@@ -723,3 +723,35 @@ View Main() {
     }
 }
 
+//# case: an-optional-record-or-enum-refuses-another-type
+//# edition: 2027
+//# error: TypeMismatch
+//# diagnostics: 4
+type P = { name: Str }
+enum Status { a, b }
+View Main() {
+    var p: P? = 3
+    var s: Status? = none
+    on mount => { s = "b" }
+    Text("{p ?? 3} {s ?? "b"}")
+}
+
+//# case: an-optional-list-of-records-takes-no-scalar
+//# edition: 2027
+//# error: TypeMismatch
+//# diagnostics: 1
+type P = { name: Str }
+View Main() {
+    var ps: List<P>? = [3]
+    Text("{ps ?? []}")
+}
+
+//# case: a-list-assigned-a-mixed-literal-checks-every-item
+//# edition: 2027
+//# fragment
+//# error: TypeMismatch
+//# diagnostics: 1
+var xs: List<Int> = []
+on mount => { xs = [1, "a"] }
+Text("{xs.len}")
+

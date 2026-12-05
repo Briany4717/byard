@@ -1007,7 +1007,9 @@ fn check_consts(
                 // a `let` in a view is.
                 if checker.writes_records(expected, &decl.init) {
                     checker.fit_quietly(expected, &decl.init);
-                } else if is_concrete(&found) && !assignable(expected, &found) {
+                } else if is_concrete(&found)
+                    && !checker.assignable_ty(expected, &found, decl.init.span())
+                {
                     checker.errors.push(CompileError::ConstantTypeMismatch {
                         span: decl.init.span(),
                         name: decl.name.as_str().to_string(),
@@ -1287,7 +1289,13 @@ impl Checker<'_> {
         // enum case in one is told here rather than when a call leaves it out.
         for param in &view.params {
             if let Some(default) = param.default.as_ref().filter(|d| !is_none(d)) {
-                self.value(default);
+                let found = self.value(default);
+                if typed_units(default.span()) {
+                    if let Some(ty) = &param.ty {
+                        let expected = plain_ty(ty);
+                        self.must_fit_expr(&expected, default, &found, default.span());
+                    }
+                }
             }
         }
         self.check_members(&view.body, true);
@@ -1334,7 +1342,7 @@ impl Checker<'_> {
             Ty::Optional(held) => held,
             ty => ty,
         };
-        if !fits(wanted, &given) {
+        if !self.fits_at(wanted, &given, at) {
             self.errors.push(CompileError::TypeMismatch {
                 span: at,
                 op: "=".to_string(),
@@ -1352,7 +1360,9 @@ impl Checker<'_> {
         self.nothings.extend(nothings);
         self.refuse_none(expected, body);
         let Ty::Optional(held) = expected else {
-            self.must_fit(expected, found, body.span());
+            if !self.returns_records(expected, body) {
+                self.must_fit(expected, found, body.span());
+            }
             self.check_returned(expected, body, true, false);
             return;
         };
@@ -1362,7 +1372,9 @@ impl Checker<'_> {
             Ty::Optional(given) => given,
             given => given,
         };
-        if !fits(&seen_at((**held).clone(), body.span()), given) {
+        if !self.returns_records(held, body)
+            && !self.fits_at(&seen_at((**held).clone(), body.span()), given, body.span())
+        {
             self.errors.push(CompileError::TypeMismatch {
                 span: body.span(),
                 op: "=".to_string(),
@@ -1371,6 +1383,18 @@ impl Checker<'_> {
             });
         }
         self.check_returned(expected, body, true, true);
+    }
+
+    /// Whether `body` returns a record literal where `expected` wants a
+    /// declared record, which [`Self::check_returned`] judges field by field
+    /// so [`Self::must_fit`] does not add a second error for the same mistake.
+    fn returns_records(&self, expected: &Ty, body: &Expr) -> bool {
+        match body {
+            Expr::Block(stmts, _) => stmts
+                .last()
+                .is_some_and(|last| self.returns_records(expected, last)),
+            literal => self.writes_records(expected, literal),
+        }
     }
 
     /// Judges the records written as the result of a `fn` that returns
@@ -1587,7 +1611,7 @@ impl Checker<'_> {
         let found = self.value(default);
         if let Some(ty) = &param.ty {
             let expected = plain_ty(ty);
-            self.must_fit(&expected, &found, default.span());
+            self.must_fit_expr(&expected, default, &found, default.span());
         }
     }
 
@@ -1742,7 +1766,11 @@ impl Checker<'_> {
             if !*nullable {
                 self.refuse_none(&wanted, &arg.value);
             }
-            if !assignable(&wanted, &value_ty) && !is_none(&arg.value) {
+            if typed_units(arg.value.span()) && self.writes_records(&wanted, &arg.value) {
+                self.fit_quietly(&wanted, &arg.value);
+            } else if !is_none(&arg.value)
+                && !self.assignable_ty(&wanted, &value_ty, arg.value.span())
+            {
                 self.errors.push(CompileError::ArgumentTypeMismatch {
                     span: arg.value.span(),
                     callee: name.as_str().to_string(),
@@ -1779,7 +1807,14 @@ impl Checker<'_> {
                     name: field.name.as_str().to_string(),
                 }),
                 Some(default) if !is_none(default) => {
-                    self.value(default);
+                    let found = self.value(default);
+                    if typed_units(default.span()) {
+                        let mut expected = plain_ty(&field.ty);
+                        if field.optional {
+                            expected = Ty::Optional(Box::new(expected));
+                        }
+                        self.must_fit_expr(&expected, default, &found, default.span());
+                    }
                 }
                 Some(_) => {}
             }
@@ -1875,7 +1910,7 @@ impl Checker<'_> {
                                 hint,
                             });
                         }
-                    } else if judged(held) {
+                    } else if self.is_judged(held, *at) {
                         self.errors.push(CompileError::TypeMismatch {
                             span: *at,
                             op: "match".to_string(),
@@ -1886,9 +1921,9 @@ impl Checker<'_> {
                 }
                 Pattern::Literal(e) => {
                     let found = self.check_expr(e);
-                    if (enum_name.is_some() || judged(held))
+                    if (enum_name.is_some() || self.is_judged(held, e.span()))
                         && is_concrete(&found)
-                        && !(assignable(held, &found) && enum_name.is_none())
+                        && !(self.assignable_ty(held, &found, e.span()) && enum_name.is_none())
                     {
                         self.errors.push(CompileError::TypeMismatch {
                             span: e.span(),
@@ -1926,7 +1961,7 @@ impl Checker<'_> {
             } else {
                 vec!["else".to_string()]
             }
-        } else if judged(held) {
+        } else if self.is_judged(held, span) {
             vec!["else".to_string()]
         } else {
             Vec::new()
@@ -2639,7 +2674,17 @@ impl Checker<'_> {
             if !param.optional {
                 self.refuse_none(&declared, value);
             }
-            if !assignable(&declared, ty) {
+            let passed = if param.optional {
+                match ty {
+                    Ty::Optional(inner) => inner.as_ref(),
+                    other => other,
+                }
+            } else {
+                ty
+            };
+            if typed_units(span) && self.writes_records(&declared, value) {
+                self.fit_quietly(&declared, value);
+            } else if !self.assignable_ty(&declared, passed, span) {
                 self.errors.push(CompileError::ArgumentTypeMismatch {
                     span,
                     callee: callee.to_string(),
@@ -2956,7 +3001,7 @@ impl Checker<'_> {
                 // so a misspelt field inside the loop is told.
                 let iterated = self.value(iter);
                 let iterated = self.read_as_it_is(iter, iterated);
-                if is_not_a_list(&iterated) {
+                if self.is_not_a_list_at(&iterated, iter.span()) {
                     self.errors.push(CompileError::TypeMismatch {
                         span: iter.span(),
                         op: "for".to_string(),
@@ -3069,11 +3114,9 @@ impl Checker<'_> {
             match (init, &expected) {
                 // A list is judged item by item, so the one that does not fit
                 // is the one the error points at.
-                (Expr::Array(elems, _), Ty::List(item))
-                    if judged(&expected) || matches!(**item, Ty::Named(_)) =>
-                {
+                (Expr::Array(elems, _), Ty::List(item)) => {
                     for elem in elems {
-                        let found = self.value(elem);
+                        let found = self.value_passed_on(elem, Some(item));
                         self.must_fit_expr(item, elem, &found, elem.span());
                     }
                 }
@@ -3082,7 +3125,7 @@ impl Checker<'_> {
                     for (k, v) in pairs {
                         let found = self.value(k);
                         self.must_fit(key, &found, k.span());
-                        let found = self.value(v);
+                        let found = self.value_passed_on(v, Some(value));
                         self.must_fit_expr(value, v, &found, v.span());
                     }
                 }
@@ -3142,7 +3185,7 @@ impl Checker<'_> {
     }
 
     fn must_be_bool(&mut self, found: &Ty, span: Span) {
-        if is_not_a_bool(found) {
+        if self.is_not_a_bool_at(found, span) {
             self.errors.push(CompileError::TypeMismatch {
                 span,
                 op: "cond".to_string(),
@@ -3165,7 +3208,7 @@ impl Checker<'_> {
             (Ty::Optional(wanted), given) if typed_units(span) => (wanted.as_ref(), given),
             other => other,
         };
-        if !fits(wanted, given) {
+        if !self.fits_at(wanted, given, span) {
             self.errors.push(CompileError::TypeMismatch {
                 span,
                 op: "=".to_string(),
@@ -3220,6 +3263,14 @@ impl Checker<'_> {
     /// The type of the `var` (or binding) an assignment writes, when the
     /// target is a name the checker knows the type of.
     fn written_ty(&self, target: &Expr) -> Option<Ty> {
+        let at = target.span();
+        let keeps = |ty: &Ty| match ty {
+            // Before 2027 only a record written into a `T?` is looked at.
+            Ty::Optional(held) => {
+                self.is_record(held) || (self.is_judged(held, at) && typed_units(at))
+            }
+            ty => self.is_judged(ty, at) || matches!(ty, Ty::Shape(_)) || self.is_record(ty),
+        };
         // A field of a store holds what it was declared to.
         if let Expr::Member { base, field, .. } = target {
             let Expr::Ident(handle, _) = &**base else {
@@ -3232,7 +3283,16 @@ impl Checker<'_> {
                 return None;
             }
             let (_, ty) = self.records.get(store)?.iter().find(|(f, _)| f == field)?;
-            return Some(plain_ty(ty)).filter(|ty| judged(ty) || self.is_record(ty));
+            let mut resolved = plain_ty(ty);
+            let nullable = self.lacks(store, field)
+                || self
+                    .contexts
+                    .get(store)
+                    .is_some_and(|c| c.iter().any(|(f, _, n)| f == field && *n));
+            if nullable {
+                resolved = Ty::Optional(Box::new(resolved));
+            }
+            return Some(resolved).filter(keeps);
         }
         let Expr::Ident(name, _) = target else {
             return None;
@@ -3240,13 +3300,7 @@ impl Checker<'_> {
         matches!(self.origins.get(name), Some(Origin::Var | Origin::Param))
             .then(|| self.env.get(name).cloned())
             .flatten()
-            .filter(|ty| match ty {
-                // Before 2027 only a record written into a `T?` is looked at.
-                Ty::Optional(held) => {
-                    self.is_record(held) || (judged(held) && typed_units(target.span()))
-                }
-                ty => judged(ty) || matches!(ty, Ty::Shape(_)) || self.is_record(ty),
-            })
+            .filter(keeps)
     }
 
     /// Whether `ty` is a record the program declares.
@@ -3272,7 +3326,7 @@ impl Checker<'_> {
                     let kinds_differ = a.len() == b.len()
                         && a.iter()
                             .zip(b.iter())
-                            .any(|((_, held), (_, written))| !fits(held, written));
+                            .any(|((_, held), (_, written))| !self.fits_at(held, written, span));
                     if names(a) != names(b) || kinds_differ {
                         self.errors.push(CompileError::TypeMismatch {
                             span,
@@ -3499,7 +3553,10 @@ impl Checker<'_> {
                 let mixed = *op == BinOp::Or
                     && matches!(rhs.as_ref(), Expr::Ternary { span: t, .. } if t.end == span.end);
                 if matches!(op, BinOp::And | BinOp::Or) && !mixed {
-                    if let Some(side) = [&l, &r].into_iter().find(|side| is_not_a_bool(side)) {
+                    if let Some(side) = [&l, &r]
+                        .into_iter()
+                        .find(|side| self.is_not_a_bool_at(side, *span))
+                    {
                         self.errors.push(CompileError::TypeMismatch {
                             span: *span,
                             op: op_str(*op).to_string(),
@@ -3536,9 +3593,13 @@ impl Checker<'_> {
                 let e = self.narrowed_in(when_false, |s| s.check_expr(els));
                 // The two arms are of one type, and an `Int` beside a `Float`
                 // is a `Float`.
-                if judged(&t) && judged(&e) && !(assignable(&t, &e) || assignable(&e, &t)) {
+                let at = expr.span();
+                if self.is_judged(&t, at)
+                    && self.is_judged(&e, at)
+                    && !(self.assignable_ty(&t, &e, at) || self.assignable_ty(&e, &t, at))
+                {
                     self.errors.push(CompileError::TypeMismatch {
-                        span: expr.span(),
+                        span: at,
                         op: "?:".to_string(),
                         lhs_ty: ty_name(&t),
                         rhs_ty: ty_name(&e),
@@ -3548,6 +3609,10 @@ impl Checker<'_> {
                     t
                 } else if matches!((&t, &e), (Ty::Int | Ty::Float, Ty::Int | Ty::Float)) {
                     Ty::Float
+                } else if matches!((&t, &e), (Ty::Named(_), Ty::Shape(_))) {
+                    t
+                } else if matches!((&t, &e), (Ty::Shape(_), Ty::Named(_))) {
+                    e
                 } else {
                     Ty::Unknown
                 }
@@ -3658,9 +3723,10 @@ impl Checker<'_> {
                     joined = Some(match joined {
                         None => ty,
                         Some(so_far) => {
-                            if judged(&so_far)
-                                && judged(&ty)
-                                && !(assignable(&so_far, &ty) || assignable(&ty, &so_far))
+                            if self.is_judged(&so_far, *span)
+                                && self.is_judged(&ty, *span)
+                                && !(self.assignable_ty(&so_far, &ty, *span)
+                                    || self.assignable_ty(&ty, &so_far, *span))
                             {
                                 self.errors.push(CompileError::TypeMismatch {
                                     span: *span,
@@ -3676,6 +3742,10 @@ impl Checker<'_> {
                                 (Ty::Int | Ty::Float, Ty::Int | Ty::Float)
                             ) {
                                 Ty::Float
+                            } else if matches!((&so_far, &ty), (Ty::Named(_), Ty::Shape(_))) {
+                                so_far
+                            } else if matches!((&so_far, &ty), (Ty::Shape(_), Ty::Named(_))) {
+                                ty
                             } else {
                                 Ty::Unknown
                             }
@@ -3903,7 +3973,7 @@ impl Checker<'_> {
             } => {
                 let iterated = self.value(iter);
                 let iterated = self.read_as_it_is(iter, iterated);
-                if is_not_a_list(&iterated) {
+                if self.is_not_a_list_at(&iterated, iter.span()) {
                     self.errors.push(CompileError::TypeMismatch {
                         span: iter.span(),
                         op: "for".to_string(),
@@ -4136,7 +4206,12 @@ impl Checker<'_> {
             let lacking = self
                 .optional_fields
                 .contains(&(record.clone(), name.clone()));
-            match self.optional_path(value).map(|_| self.infer_expr(value)) {
+            match self.optional_path(value).map(|_| {
+                self.lacking_field(value).map_or_else(
+                    || self.infer_expr(value),
+                    |(_, held)| Ty::Optional(Box::new(held)),
+                )
+            }) {
                 Some(Ty::Optional(held)) if lacking => {
                     self.must_fit(&expected, &held, value.span());
                 }
@@ -4187,7 +4262,7 @@ impl Checker<'_> {
             }
             (Expr::MapLit(pairs, _), Ty::Map(key, val)) => {
                 for (k, v) in pairs {
-                    let found = self.infer_expr(k);
+                    let found = self.silent_type(k);
                     self.must_fit(key, &found, k.span());
                     self.fit_quietly(val, v);
                 }
@@ -4195,10 +4270,22 @@ impl Checker<'_> {
             (Expr::Record { .. }, Ty::Named(record)) if self.records.contains_key(record) => {
                 self.check_record_literal(record, value);
             }
+            (e, Ty::Named(record))
+                if is_empty_braces(e)
+                    && typed_units(e.span())
+                    && self.records.contains_key(record) =>
+            {
+                let empty = Expr::Record {
+                    fields: Vec::new(),
+                    spread: None,
+                    span: e.span(),
+                };
+                self.check_record_literal(record, &empty);
+            }
             _ => {
                 // An optional name is judged by what it holds: whether it
                 // may be read here was told where it was checked.
-                let found = match self.infer_expr(value) {
+                let found = match self.silent_type(value) {
                     Ty::Optional(held)
                         if !matches!(expected, Ty::Optional(_))
                             && self.optional_path(value).is_some() =>
@@ -4218,6 +4305,9 @@ impl Checker<'_> {
     fn writes_records(&self, expected: &Ty, value: &Expr) -> bool {
         match (value, expected) {
             (Expr::Record { .. }, Ty::Named(record)) => self.records.contains_key(record),
+            (e, Ty::Named(record)) => {
+                is_empty_braces(e) && typed_units(e.span()) && self.records.contains_key(record)
+            }
             (Expr::Array(items, _), Ty::List(item)) => {
                 items.iter().any(|e| self.writes_records(item, e))
             }
@@ -4231,10 +4321,7 @@ impl Checker<'_> {
     /// Reports a `none` that `value` may give where `wanted` is a type that
     /// has no `?`. Before 2027 it was accepted, and was nothing.
     fn refuse_none(&mut self, wanted: &Ty, value: &Expr) {
-        let always_a_value = judged(wanted)
-            || matches!(wanted, Ty::Named(name)
-                if self.records.contains_key(name) || self.enums.contains_key(name));
-        if !always_a_value {
+        if !self.is_judged(wanted, value.span()) {
             return;
         }
         let mut written = Vec::new();
@@ -4272,6 +4359,23 @@ impl Checker<'_> {
         match (init, expected) {
             (Expr::Record { .. }, Ty::Named(record)) if self.records.contains_key(record) => {
                 self.check_record_literal(record, init);
+            }
+            (e, Ty::Named(record))
+                if is_empty_braces(e)
+                    && typed_units(e.span())
+                    && self.records.contains_key(record) =>
+            {
+                let empty = Expr::Record {
+                    fields: Vec::new(),
+                    spread: None,
+                    span: e.span(),
+                };
+                self.check_record_literal(record, &empty);
+            }
+            (Expr::Array(..), Ty::List(_)) | (Expr::MapLit(..), Ty::Map(..))
+                if self.writes_records(expected, init) || typed_units(span) =>
+            {
+                self.fit_quietly(expected, init);
             }
             // A literal written into a `T?` is judged as one written into a `T`.
             (Expr::Record { .. } | Expr::Array(..) | Expr::MapLit(..), Ty::Optional(inner)) => {
@@ -4386,6 +4490,19 @@ impl Checker<'_> {
         let record = case_record(name, field);
         if !self.records.contains_key(&record) {
             return None;
+        }
+        let declared = self.records.get(&record).cloned().unwrap_or_default();
+        for arg in args {
+            let wanted = arg.name.as_ref().and_then(|n| {
+                declared.iter().find(|(f, _)| f == n).map(|(_, t)| {
+                    let mut ty = plain_ty(t);
+                    if self.lacks(&record, n) {
+                        ty = Ty::Optional(Box::new(ty));
+                    }
+                    ty
+                })
+            });
+            self.value_passed_on(&arg.value, wanted.as_ref());
         }
         let fields: Vec<(Symbol, Expr)> = args
             .iter()
@@ -4562,11 +4679,17 @@ impl Checker<'_> {
             let mut subst: HashMap<Symbol, Ty> = HashMap::new();
             for ((param, expected, _), at) in sig.iter().zip(&given) {
                 let Some(i) = at else { continue };
-                let expected = &seen_at(expected.clone(), args[*i].value.span());
+                let arg_span = args[*i].value.span();
+                let expected = &seen_at(expected.clone(), arg_span);
                 self.refuse_none(expected, &args[*i].value);
-                if !unify(expected, &found[*i], &vars, &mut subst) {
+                if vars.is_empty()
+                    && typed_units(arg_span)
+                    && self.writes_records(expected, &args[*i].value)
+                {
+                    self.fit_quietly(expected, &args[*i].value);
+                } else if !self.unify(expected, &found[*i], &vars, &mut subst, arg_span) {
                     self.errors.push(CompileError::ArgumentTypeMismatch {
-                        span: args[*i].value.span(),
+                        span: arg_span,
                         callee: name.as_str().to_string(),
                         name: param.as_str().to_string(),
                         expected: ty_name(&substitute(expected, &subst)),
@@ -4593,7 +4716,11 @@ impl Checker<'_> {
         match self.env.get(name).cloned() {
             Some(Ty::Fn(params, _)) if self.origins.get(name) == Some(&Origin::Param) => {
                 for ((arg, ty), expected) in args.iter().zip(found).zip(&params) {
-                    if !fits(&seen_at(expected.clone(), arg.value.span()), ty) {
+                    if !self.fits_at(
+                        &seen_at(expected.clone(), arg.value.span()),
+                        ty,
+                        arg.value.span(),
+                    ) {
                         self.errors.push(CompileError::CallbackTypeMismatch {
                             span: arg.value.span(),
                             callee: self.view.as_str().to_string(),
@@ -4602,7 +4729,7 @@ impl Checker<'_> {
                     }
                 }
             }
-            Some(ty) if judged(&ty) => self.errors.push(CompileError::TypeMismatch {
+            Some(ty) if self.is_judged(&ty, span) => self.errors.push(CompileError::TypeMismatch {
                 span,
                 op: "()".to_string(),
                 lhs_ty: ty_name(&ty),
@@ -4886,8 +5013,7 @@ impl Checker<'_> {
                 let found = self.check_expr(&arg.value);
                 // `push` adds an item, which has to be one the list holds.
                 if let (Ty::List(item), "push", 0) = (recv, name.as_str(), i) {
-                    self.refuse_none(item, &arg.value);
-                    self.must_fit(item, &found, arg.value.span());
+                    self.must_fit_expr(item, &arg.value, &found, arg.value.span());
                 }
                 // A map is given keys and values of its types, a set items of
                 // its own.
@@ -4896,18 +5022,16 @@ impl Checker<'_> {
                         self.must_fit(key, &found, arg.value.span());
                     }
                     (Ty::Map(_, value), "set", 1) => {
-                        self.refuse_none(value, &arg.value);
-                        self.must_fit(value, &found, arg.value.span());
+                        self.must_fit_expr(value, &arg.value, &found, arg.value.span());
                     }
                     (Ty::Set(item), "add" | "remove" | "contains", 0) => {
-                        self.must_fit(item, &found, arg.value.span());
+                        self.must_fit_expr(item, &arg.value, &found, arg.value.span());
                     }
                     _ => {}
                 }
                 // `insertAt` and `updateAt` put an item the list holds.
                 if let (Ty::List(item), "insertAt" | "updateAt", 1) = (recv, name.as_str(), i) {
-                    self.refuse_none(item, &arg.value);
-                    self.must_fit(item, &found, arg.value.span());
+                    self.must_fit_expr(item, &arg.value, &found, arg.value.span());
                 }
                 // An item is found, and a list cut, by a whole number.
                 if let (
@@ -5086,9 +5210,18 @@ impl Checker<'_> {
             BinOp::Otherwise if matches!(l, Ty::Optional(_)) => self.defaulted(l, r, span),
             // Whichever side is known; when both are, they must agree.
             BinOp::Otherwise => {
-                let scalar = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Str | Ty::Bool);
-                if scalar(l) && scalar(r) && l != r && !(numeric(l) && numeric(r)) {
-                    mismatch(self);
+                if typed_units(span) {
+                    if self.is_judged(l, span)
+                        && self.is_judged(r, span)
+                        && !(self.assignable_ty(l, r, span) || self.assignable_ty(r, l, span))
+                    {
+                        mismatch(self);
+                    }
+                } else {
+                    let scalar = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Str | Ty::Bool);
+                    if scalar(l) && scalar(r) && l != r && !(numeric(l) && numeric(r)) {
+                        mismatch(self);
+                    }
                 }
                 if is_concrete(l) { l.clone() } else { r.clone() }
             }
@@ -5155,22 +5288,17 @@ impl Checker<'_> {
             wanted
         } else if numeric(&wanted) && numeric(&fallback) {
             join_numeric(&wanted, &fallback)
-        } else if assignable(&wanted, &fallback)
-            || matches!((&wanted, &fallback), (Ty::Named(_), Ty::Shape(_)))
+        } else if self.assignable_ty(&wanted, &fallback, span)
+            || (!typed_units(span) && matches!((&wanted, &fallback), (Ty::Named(_), Ty::Shape(_))))
         {
             wanted
-        } else if assignable(&fallback, &wanted) {
+        } else if self.assignable_ty(&fallback, &wanted, span) {
             fallback
         } else {
-            let plain = |t: &Ty| {
-                matches!(
-                    t,
-                    Ty::Int | Ty::Float | Ty::Str | Ty::Bool | Ty::Color | Ty::Duration | Ty::Angle
-                )
-            };
             // Before 2027 a default of another type than what the optional
             // holds was let through, and gave whichever of the two there was.
-            if typed_units(span) && plain(&wanted) && plain(&fallback) {
+            if typed_units(span) && self.is_judged(&wanted, span) && self.is_judged(&fallback, span)
+            {
                 self.errors.push(CompileError::TypeMismatch {
                     span,
                     op: op_str(BinOp::Otherwise).to_string(),
@@ -5435,6 +5563,204 @@ impl Checker<'_> {
             }
         }
     }
+
+    /// The type `expr` has, without keeping any diagnostic or metadata that
+    /// checking it again would add (it was checked where it is written).
+    fn silent_type(&mut self, expr: &Expr) -> Ty {
+        let errors = self.errors.len();
+        let map_loops = self.map_loops.len();
+        let decimal = self.decimal.len();
+        let whole = self.whole.len();
+        let shown = self.shown.len();
+        let nothings = self.nothings.len();
+        let ty = self.check_expr(expr);
+        self.errors.truncate(errors);
+        self.map_loops.truncate(map_loops);
+        self.decimal.truncate(decimal);
+        self.whole.truncate(whole);
+        self.shown.truncate(shown);
+        self.nothings.truncate(nothings);
+        ty
+    }
+
+    /// Whether `name` is a type the program declares (`type`, `enum`,
+    /// `context`, `store`) or a built-in record (`Window`, `Screen`, …), and
+    /// not a type parameter of the generic `fn` currently being checked.
+    fn is_declared(&self, name: &Symbol) -> bool {
+        !self.type_vars.contains(name)
+            && (self.records.contains_key(name)
+                || self.enums.contains_key(name)
+                || event_record_fields(name.as_str()).is_some())
+    }
+
+    /// Whether `t` is a type the checker judges a value against at `at`:
+    /// scalars and collections of them in every edition, and from 2027
+    /// declared records, enums, record literal shapes and optional items.
+    fn is_judged(&self, t: &Ty, at: Span) -> bool {
+        match t {
+            Ty::Int | Ty::Float | Ty::Str | Ty::Bool | Ty::Color | Ty::Duration | Ty::Angle => true,
+            Ty::Named(name) => typed_units(at) && self.is_declared(name),
+            Ty::Shape(_) => typed_units(at),
+            Ty::List(item) | Ty::Set(item) => {
+                self.is_judged(item, at)
+                    || **item == Ty::Unknown
+                    || (typed_units(at)
+                        && matches!(item.as_ref(), Ty::Optional(inner) if self.is_judged(inner, at)))
+            }
+            Ty::Map(key, value) => {
+                let ok = |part: &Ty| {
+                    self.is_judged(part, at)
+                        || *part == Ty::Unknown
+                        || (typed_units(at)
+                            && matches!(part, Ty::Optional(inner) if self.is_judged(inner, at)))
+                };
+                ok(key) && ok(value)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a value of type `found` may be where `expected` was written at
+    /// `at`, as far as the checker can tell.
+    fn fits_at(&self, expected: &Ty, found: &Ty, at: Span) -> bool {
+        !self.is_judged(expected, at)
+            || !is_concrete(found)
+            || self.assignable_ty(expected, found, at)
+    }
+
+    /// Whether a value of type `found` may be given where `expected` is
+    /// declared. What is not known is allowed, as everywhere in this check; an
+    /// `Int` goes where a `Float` is wanted, and a record literal shape fits a
+    /// declared record whose fields it satisfies.
+    fn assignable_ty(&self, expected: &Ty, found: &Ty, at: Span) -> bool {
+        match (expected, found) {
+            (Ty::Unknown | Ty::Fn(..), _)
+            | (_, Ty::Unknown | Ty::Fn(..))
+            // A colour is a number written as one, and an angle a decimal.
+            | (Ty::Float, Ty::Int | Ty::Angle)
+            | (Ty::Color, Ty::Int)
+            | (Ty::Int, Ty::Color)
+            | (Ty::Angle, Ty::Float | Ty::Int) => true,
+            (Ty::List(e), Ty::List(f))
+            | (Ty::Set(e), Ty::Set(f))
+            | (Ty::Optional(e), Ty::Optional(f)) => self.assignable_ty(e, f, at),
+            (Ty::Optional(e), f) => self.assignable_ty(e, f, at),
+            (Ty::Map(ke, ve), Ty::Map(kf, vf)) => {
+                self.assignable_ty(ke, kf, at) && self.assignable_ty(ve, vf, at)
+            }
+            (Ty::Shape(e), Ty::Shape(f)) => {
+                e.len() == f.len()
+                    && e.iter()
+                        .zip(f)
+                        .all(|((en, et), (fn_, ft))| en == fn_ && self.assignable_ty(et, ft, at))
+            }
+            (Ty::Named(record), Ty::Shape(fields)) if self.records.contains_key(record) => {
+                self.shape_fits_record(record, fields, at)
+            }
+            (Ty::Shape(fields), Ty::Named(record)) if self.records.contains_key(record) => {
+                self.record_fits_shape(record, fields, at)
+            }
+            _ => expected == found,
+        }
+    }
+
+    /// Whether a record literal with `fields` fits the declared record
+    /// `record`: every written field is one `record` declares of an assignable
+    /// type, and every required field of `record` is present.
+    fn shape_fits_record(&self, record: &Symbol, fields: &[(Symbol, Ty)], at: Span) -> bool {
+        let Some(declared) = self.records.get(record) else {
+            return false;
+        };
+        for (name, found) in fields {
+            let Some((_, ty)) = declared.iter().find(|(field, _)| field == name) else {
+                return false;
+            };
+            let mut expected = seen_at(plain_ty(ty), at);
+            if self.lacks(record, name) {
+                expected = Ty::Optional(Box::new(expected));
+            }
+            if !self.assignable_ty(&expected, found, at) {
+                return false;
+            }
+        }
+        declared.iter().all(|(name, _)| {
+            self.lacks(record, name) || fields.iter().any(|(field, _)| field == name)
+        })
+    }
+
+    /// Whether the declared record `record` has the fields of a literal shape.
+    fn record_fits_shape(&self, record: &Symbol, fields: &[(Symbol, Ty)], at: Span) -> bool {
+        let Some(declared) = self.records.get(record) else {
+            return false;
+        };
+        if declared.len() != fields.len() {
+            return false;
+        }
+        fields.iter().all(|(name, expected)| {
+            declared
+                .iter()
+                .find(|(field, _)| field == name)
+                .is_some_and(|(_, ty)| {
+                    let mut found = seen_at(plain_ty(ty), at);
+                    if self.lacks(record, name) {
+                        found = Ty::Optional(Box::new(found));
+                    }
+                    self.assignable_ty(expected, &found, at)
+                })
+        })
+    }
+
+    /// Whether `found` fits `pattern`, a parameter's type that may name type
+    /// parameters (`vars`): the first time one is met it is given the type of
+    /// what was passed, and after that what is passed must be that type.
+    fn unify(
+        &self,
+        pattern: &Ty,
+        found: &Ty,
+        vars: &[Symbol],
+        subst: &mut HashMap<Symbol, Ty>,
+        at: Span,
+    ) -> bool {
+        match (pattern, found) {
+            (Ty::Named(var), found) if vars.contains(var) => {
+                if !is_concrete(found) {
+                    return true;
+                }
+                if let Some(held) = subst.get(var) {
+                    return self.fits_at(held, found, at) || self.fits_at(found, held, at);
+                }
+                subst.insert(var.clone(), found.clone());
+                true
+            }
+            (Ty::List(p), Ty::List(f)) | (Ty::Optional(p), Ty::Optional(f)) => {
+                self.unify(p, f, vars, subst, at)
+            }
+            (Ty::Optional(p), found) => self.unify(p, found, vars, subst, at),
+            _ => self.fits_at(pattern, found, at),
+        }
+    }
+
+    /// Whether `t` is surely not a `Bool` at `at`: a number, a text, a list or
+    /// a record literal, and from 2027 also a map, a set, a unit or a declared
+    /// record or enum.
+    fn is_not_a_bool_at(&self, t: &Ty, at: Span) -> bool {
+        match t {
+            Ty::Int | Ty::Float | Ty::Str | Ty::List(_) | Ty::Shape(_) => true,
+            Ty::Map(..) | Ty::Set(_) | Ty::Color | Ty::Duration | Ty::Angle => typed_units(at),
+            Ty::Named(name) => typed_units(at) && self.is_declared(name),
+            _ => false,
+        }
+    }
+
+    /// Whether `t` is surely not a list, map or set at `at`.
+    fn is_not_a_list_at(&self, t: &Ty, at: Span) -> bool {
+        match t {
+            Ty::Int | Ty::Float | Ty::Str | Ty::Bool | Ty::Shape(_) => true,
+            Ty::Color | Ty::Duration | Ty::Angle => typed_units(at),
+            Ty::Named(name) => typed_units(at) && self.is_declared(name),
+            _ => false,
+        }
+    }
 }
 
 /// What gave `value`, for a message about it.
@@ -5480,6 +5806,17 @@ fn is_none(e: &Expr) -> bool {
     matches!(e, Expr::Ident(n, _) if n.as_str() == "none")
 }
 
+/// Whether `e` is empty braces `{}` (parsed as an empty action block, also
+/// written for a record whose fields are all optional).
+fn is_empty_braces(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Lambda { params, body, .. }
+            if params.is_empty()
+                && matches!(body.as_ref(), Expr::Block(stmts, _) if stmts.is_empty())
+    )
+}
+
 /// Whether a parameter is declared `: Slot` (RFC-0062).
 fn is_slot_param(p: &Param) -> bool {
     matches!(&p.ty, Some(Type::Named { name, .. }) if name.as_str() == "Slot")
@@ -5514,9 +5851,6 @@ fn plain_ty(ty: &Type) -> Ty {
     }
 }
 
-/// Whether a value of type `found` may be given where `expected` is declared.
-/// What is not known is allowed, as everywhere in this check; an `Int` goes
-/// where a `Float` is wanted.
 /// Whether two types are the same, a list's element included. An unknown
 /// element is the same as any.
 fn same_ty(a: &Ty, b: &Ty) -> bool {
@@ -5525,43 +5859,6 @@ fn same_ty(a: &Ty, b: &Ty) -> bool {
         (Ty::List(x), Ty::List(y)) | (Ty::Set(x), Ty::Set(y)) => same_ty(x, y),
         (Ty::Map(kx, vx), Ty::Map(ky, vy)) => same_ty(kx, ky) && same_ty(vx, vy),
         _ => a == b,
-    }
-}
-
-/// Whether `t` is a type the checker can judge a value against: the scalars,
-/// and lists of them. A record, an enum, a context or an optional waits for
-/// the step of the roadmap that checks it, and is let through until then.
-fn judged(t: &Ty) -> bool {
-    match t {
-        Ty::Int | Ty::Float | Ty::Str | Ty::Bool | Ty::Color | Ty::Duration | Ty::Angle => true,
-        Ty::List(item) | Ty::Set(item) => judged(item) || **item == Ty::Unknown,
-        Ty::Map(key, value) => {
-            (judged(key) || **key == Ty::Unknown) && (judged(value) || **value == Ty::Unknown)
-        }
-        _ => false,
-    }
-}
-
-/// Whether a value of type `found` may be where `expected` was written, as far
-/// as the checker can tell.
-/// Whether `found` fits `pattern`, a parameter's type that may name type
-/// parameters (`vars`): the first time one is met it is given the type of what
-/// was passed, and after that what is passed must be that type.
-fn unify(pattern: &Ty, found: &Ty, vars: &[Symbol], subst: &mut HashMap<Symbol, Ty>) -> bool {
-    match (pattern, found) {
-        (Ty::Named(var), found) if vars.contains(var) => {
-            if !is_concrete(found) {
-                return true;
-            }
-            if let Some(held) = subst.get(var) {
-                return fits(held, found) || fits(found, held);
-            }
-            subst.insert(var.clone(), found.clone());
-            true
-        }
-        (Ty::List(p), Ty::List(f)) | (Ty::Optional(p), Ty::Optional(f)) => unify(p, f, vars, subst),
-        (Ty::Optional(p), found) => unify(p, found, vars, subst),
-        _ => fits(pattern, found),
     }
 }
 
@@ -5582,38 +5879,6 @@ fn mentions(ty: &Ty, vars: &[Symbol]) -> bool {
         Ty::List(inner) | Ty::Optional(inner) => mentions(inner, vars),
         _ => false,
     }
-}
-
-fn fits(expected: &Ty, found: &Ty) -> bool {
-    !judged(expected) || !is_concrete(found) || assignable(expected, found)
-}
-
-fn assignable(expected: &Ty, found: &Ty) -> bool {
-    match (expected, found) {
-        (Ty::Unknown | Ty::Fn(..), _)
-        | (_, Ty::Unknown | Ty::Fn(..))
-        // A colour is a number written as one, and an angle a decimal.
-        | (Ty::Float, Ty::Int | Ty::Angle)
-        | (Ty::Color, Ty::Int)
-        | (Ty::Int, Ty::Color)
-        | (Ty::Angle, Ty::Float | Ty::Int) => true,
-        (Ty::List(e), Ty::List(f)) | (Ty::Set(e), Ty::Set(f)) => assignable(e, f),
-        (Ty::Map(ke, ve), Ty::Map(kf, vf)) => assignable(ke, kf) && assignable(ve, vf),
-        _ => expected == found,
-    }
-}
-
-/// Whether `t` is surely not a `Bool`: a number, a text, a list or a record.
-fn is_not_a_bool(t: &Ty) -> bool {
-    matches!(
-        t,
-        Ty::Int | Ty::Float | Ty::Str | Ty::List(_) | Ty::Shape(_)
-    )
-}
-
-/// Whether `t` is surely not a list.
-fn is_not_a_list(t: &Ty) -> bool {
-    matches!(t, Ty::Int | Ty::Float | Ty::Str | Ty::Bool | Ty::Shape(_))
 }
 
 /// Whether a type is concrete enough to trigger a diagnostic (i.e. not

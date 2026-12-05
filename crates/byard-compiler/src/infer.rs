@@ -20,8 +20,8 @@ use crate::diagnostics::{BindTarget, BindingProblem, CompileError, Span};
 use crate::edition::{Edition, EditionMap};
 use crate::interp::style::check_static;
 use crate::parser::ast::{
-    AssignOp, AttrKind, BinOp, ConstDecl, EnumDecl, Expr, FnDecl, Member, Param, Pattern,
-    PostfixOp, StrPart, Type, UnOp, ViewDecl,
+    AssignOp, AttrKind, BinOp, CHANGE_ITEM, ConstDecl, EnumDecl, Expr, FnDecl, Member, PUT_ITEM,
+    Param, Pattern, PostfixOp, StrPart, Type, UnOp, ViewDecl,
 };
 use crate::symbol::Symbol;
 
@@ -4973,6 +4973,9 @@ impl Checker<'_> {
         span: Span,
         args: &[crate::parser::ast::Arg],
     ) -> Ty {
+        if matches!(name.as_str(), PUT_ITEM | CHANGE_ITEM) {
+            return self.check_item_write(recv, name, span, args);
+        }
         let known = methods_of(recv);
         if let Some(known) = known {
             if !known.contains(&name.as_str()) {
@@ -5267,6 +5270,67 @@ impl Checker<'_> {
             (Ty::Map(_, value), "values") => Ty::List(value.clone()),
             _ => Ty::Unknown,
         }
+    }
+
+    /// Checks the write of an item, `xs[i] = v` or `m[k] = v`: a list takes it
+    /// as `updateAt` would and a map as `set` would, and nothing else that is
+    /// known has items to write. Only a list's item can be written into,
+    /// `xs[i] += 1`.
+    fn check_item_write(
+        &mut self,
+        recv: &Ty,
+        name: &Symbol,
+        span: Span,
+        args: &[crate::parser::ast::Arg],
+    ) -> Ty {
+        let method = match recv {
+            Ty::Map(..) if name.as_str() == PUT_ITEM => "set",
+            // A key may not be there, so there may be nothing to change.
+            Ty::Map(..) => {
+                for arg in args {
+                    self.check_expr(&arg.value);
+                }
+                // What is read back from under the key, to be added to or
+                // written into, is that same nothing: one fault.
+                self.errors.retain(|e| match e {
+                    CompileError::TypeMismatch { span: at, op, .. } => {
+                        *at != span || !matches!(op.as_str(), "+" | "-")
+                    }
+                    CompileError::NoneNotHandled { span: at, .. } => *at != span,
+                    _ => true,
+                });
+                self.errors.push(CompileError::TypeMismatch {
+                    span,
+                    op: CHANGE_ITEM.to_string(),
+                    lhs_ty: ty_name(recv),
+                    rhs_ty: ty_name(recv),
+                });
+                return recv.clone();
+            }
+            Ty::Set(_)
+            | Ty::Str
+            | Ty::Int
+            | Ty::Float
+            | Ty::Bool
+            | Ty::Color
+            | Ty::Duration
+            | Ty::Angle => {
+                for (i, arg) in args.iter().enumerate() {
+                    let found = self.check_expr(&arg.value);
+                    if i == 0 {
+                        self.errors.push(CompileError::TypeMismatch {
+                            span: arg.value.span(),
+                            op: PUT_ITEM.to_string(),
+                            lhs_ty: ty_name(recv),
+                            rhs_ty: ty_name(&found),
+                        });
+                    }
+                }
+                return recv.clone();
+            }
+            _ => "updateAt",
+        };
+        self.check_method(recv, &Symbol::intern(method), span, args)
     }
 
     /// Checks a binary operator's operand types (RFC-0027 §1), emitting

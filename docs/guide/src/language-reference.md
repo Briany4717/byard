@@ -552,6 +552,21 @@ values as lists, in its order. A `Set<T>` is made by `Set(["a", "b"])`, with eac
 once (`Set()` has none), and has `s.len`, `s.add(x)`, `s.remove(x)`, `s.contains(x)`,
 `s.union(other)`, `s.intersection(other)` and `s.difference(other)`.
 
+`m[k] = v` sets a key of a `var`, as `xs[i] = v` writes an item of a list: it means
+`m = m.set(k, v)`, so a key the map does not have is added. Nothing that goes further than the
+value is written that way, since the key may not be there: `m[k] += 1` and `m[k].qty = 2` are
+`TypeMismatch`, and are written by taking the value first, `m[k] = (m[k] ?? 0) + 1` or
+`if let item = m[k] { m[k] = { ..item, qty: 2 } }`. A set has no items to write, nor has a
+text (`TypeMismatch`).
+
+```byld,fragment
+var stock: Map<Str, Int> = ["A-100": 3]
+on mount => {
+    stock["B-200"] = 5
+}
+Text("{stock["B-200"] ?? 0}")
+```
+
 Both keep the order things were added in, so `for sku, qty in stock { … }` and
 `for tag in tags { … }` are the same every time; with one name over a map, it is the value.
 Methods return a new value and leave the old one, as a list's do. Two maps are equal when they

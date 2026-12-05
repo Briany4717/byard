@@ -62,19 +62,12 @@ This part closes that. Nothing here adds syntax.
 
 ### 1. One mistake, one error
 
-*Left:* one bullet, with no case yet. Its nine cases (`int-literal-too-large-is-an-error`,
-`identifier-unicode-is-rejected`, `string-interpolation-unclosed`, `attribute-with-equals`,
-`type-without-braces`, `lambda-without-a-body`, `one-mistake-is-one-error-in-a-call`,
+*Done.* Its nine cases (`int-literal-too-large-is-an-error`, `identifier-unicode-is-rejected`,
+`string-interpolation-unclosed`, `attribute-with-equals`, `type-without-braces`,
+`lambda-without-a-body`, `one-mistake-is-one-error-in-a-call`,
 `deeply-nested-interpolation-is-refused`, `constant-self-cycle-is-one-error`; issues #358 and
-#359) hold, and so do the cases added with them.
-
-- Report attribute errors in the same pass as the others, not after they are all fixed.
-  They come from lowering the program to elements, which `byard check` skips while the type
-  checks have found anything. Lowering anyway was tried, and it puts follow-on errors beside
-  the real ones (`ClockOutsideAction` beside `ImpureFunction`, `MissingParam` beside
-  `SlotArgument`). It wants either the attribute checks run without lowering, or a list of
-  the kinds lowering is allowed to add. Add a case, `attribute-error-beside-a-type-error`,
-  with it.
+#359) hold, and so do the cases added with them. Attribute errors are told in the same run as
+the others: where a view has another error, those that the element's own text settles.
 
 ### 2. Editions, and `byard fix`
 

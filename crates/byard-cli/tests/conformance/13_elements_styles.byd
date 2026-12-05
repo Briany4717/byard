@@ -360,10 +360,39 @@ View Main() {
     Card()
 }
 
-//# case: an-attribute-error-in-a-view-with-another-error-waits-for-it
+//# case: attribute-error-beside-a-type-error
 //# error: TypeMismatch
-//# diagnostics: 1
+//# error: UnknownAttribute
+//# diagnostics: 2
 View Main() {
     let n: Int = "x"
     Text("{n}") #[colr: 1]
+}
+
+//# case: attribute-error-beside-a-misspelt-name
+//# error: UnknownName
+//# error: UnknownAttribute
+//# diagnostics: 2
+View Main() {
+    Column {
+        Text("a") #[size: 0, colr: 0xFFFFFF]
+        Box #[bg: blak] {}
+    }
+}
+
+//# case: attribute-error-beside-an-error-of-a-function
+//# error: TypeMismatch
+//# error: UnknownAttribute
+//# diagnostics: 2
+fn broken() -> Int => "x"
+View Main() { Text("{broken()}") #[colr: 1] }
+
+//# case: an-attribute-of-a-view-that-could-not-be-read-waits-for-it
+//# error: UnexpectedToken
+//# diagnostics: 1
+View Main() {
+    Column {
+        Text("a") #[colr: 1]
+        let = 3
+    }
 }

@@ -1475,14 +1475,15 @@ What the parser does after a mistake is chosen so that nothing it reads next is 
 - Constants that read each other in a circle are one `ConstantCycle`; the names in it are
   not also unknown.
 
-Attribute errors, an unknown attribute, a value of the wrong kind, `:` where `=>` is wanted,
-are found by lowering a view to its elements, and are told with the other errors of the
-program. A view that has an error of its own is not lowered, since what it would draw is not
-known.
+Attribute errors are found by lowering a view to its elements, and are told in the same run
+as the other errors. In a view that has an error of its own, or in any view while there is one
+outside them all (in a `type`, a function or a constant), what is told is what the element's
+own text settles: an attribute it does not have, two that do not go together, one that needs
+focus or a role it lacks. What depends on a value there, an attribute given the wrong kind of
+one, waits until the view is clean, so that one mistake is not told twice.
 
-> **Not yet.** An attribute error in a view that has another error, or in a program with an
-> error outside every view (in a `type`, a function or a constant), is told once that error is
-> fixed. (`13_elements_styles.byd`)
+> **Not yet.** A view that could not be read, one with a syntax error in it, has nothing else
+> about its attributes told until it can be. (`13_elements_styles.byd`)
 
 No text, however malformed, makes the checker or a running program stop with a panic. The
 suite's last file is made of such texts.

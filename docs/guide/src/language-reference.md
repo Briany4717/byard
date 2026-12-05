@@ -241,7 +241,7 @@ another, and the only thing that changes is which value a `var` holds.
   type the list holds, a lambda given to `map`, `filter`, `find` or `sortBy` takes one
   parameter and one given to `reduce` two, and what `filter` and `find` give back is a `Bool`
   (`PredicateNotBool`). The parameter of such a lambda is of the item's type when the list is
-  of numbers, text or truth;
+  of numbers, text, truth, records or, from edition 2027, colours, durations or angles;
 - a record literal given where a declared record is wanted (a `var`'s first value or a later
   one, an item of a list) writes only fields the record has (`UnknownField`), of the types it
   has (`TypeMismatch`), and all the fields it needs, the ones not marked `?`;
@@ -549,8 +549,9 @@ Text("{brand} {brand.alpha(0.5)} {wait * 2} {wait + 1s} {turn * 2}")
 
 That draws `#3B82F6 #3B82F680 600ms 1300ms 180deg`. A `Duration` adds to and subtracts from a
 `Duration` and is multiplied and divided by a number (`200ms * n`, `n * 200ms`, `200ms / 2`),
-and a `Duration` divided by a `Duration` is a `Float`; it compares with a `Duration`. An
-`Angle` does the same. A `Color` has no arithmetic and is compared with `==` and `!=`, to a
+and a `Duration` divided by a `Duration` is a `Float`; it compares with a `Duration`. A
+`Duration` is a whole number of milliseconds, so a scaled one is rounded to the nearest, half
+away from zero (`300ms / 0.7` is `429ms`). An `Angle` has the same arithmetic. A `Color` has no arithmetic and is compared with `==` and `!=`, to a
 `Color` or to its number. It has `alpha(a)`, the colour at that opacity, `mix(other, t)`, the
 colour `t` of the way to `other` (`0` is itself, `1` is `other`), and `lighten(t)` and
 `darken(t)`, `t` of the way to white or to black. The mix is in OKLab, the space a colour

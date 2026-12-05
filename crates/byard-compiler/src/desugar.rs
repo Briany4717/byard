@@ -37,6 +37,7 @@ pub(crate) fn matches(views: &mut [ViewDecl], checked: &Inference) {
         .map(|(s, k)| ((s.start, s.end), *k))
         .collect();
     enums.decimal = checked.decimal.iter().map(|s| (s.start, s.end)).collect();
+    enums.whole = checked.whole.iter().map(|s| (s.start, s.end)).collect();
     let (mut helpers, mut consts): (Vec<FnDecl>, Vec<ConstDecl>) = views
         .first()
         .map(|v| ((*v.helpers).clone(), (*v.consts).clone()))
@@ -129,6 +130,12 @@ fn rewrite(e: &mut Expr, enums: &Enums) {
     // is in arithmetic that the two differ, so the arithmetic of a `Float` or
     // an `Angle` makes its left side one, which the right then follows.
     if let Expr::Binary { lhs, span, .. } = e {
+        if enums.whole.contains(&(span.start, span.end)) {
+            let at = *span;
+            let value = std::mem::replace(e, Expr::Error(at));
+            *e = builtin("__whole", value, at);
+            return;
+        }
         if enums.decimal.contains(&(span.start, span.end))
             && !matches!(**lhs, Expr::FloatLit(..) | Expr::AngleLit(..))
         {
@@ -268,6 +275,8 @@ pub(crate) struct Enums {
     shown: HashMap<(u32, u32), Shown>,
     /// The arithmetic done with decimals, by span.
     decimal: std::collections::HashSet<(u32, u32)>,
+    /// The arithmetic whose result is rounded to a whole number, by span.
+    whole: std::collections::HashSet<(u32, u32)>,
 }
 
 impl Enums {
@@ -296,6 +305,7 @@ impl Enums {
             map_loops: std::collections::HashSet::new(),
             shown: HashMap::new(),
             decimal: std::collections::HashSet::new(),
+            whole: std::collections::HashSet::new(),
         }
     }
 

@@ -534,6 +534,134 @@ fn a_hidden_navigation_container_hides_its_screens_and_their_overlays() {
     }
 }
 
+/// The names under each radio group, with the group's own name.
+fn radio_groups(run: &Run) -> Vec<(Option<String>, Vec<String>)> {
+    let tree = run.access();
+    tree.nodes
+        .iter()
+        .filter(|n| n.role == AccessRole::RadioGroup)
+        .map(|g| {
+            let inside = tree
+                .nodes
+                .iter()
+                .filter(|n| n.role == AccessRole::RadioButton)
+                .filter(|n| {
+                    let mut up = n.parent;
+                    while let Some(id) = up {
+                        if id == g.id {
+                            return true;
+                        }
+                        up = tree.node(id).and_then(|p| p.parent);
+                    }
+                    false
+                })
+                .map(|n| n.name.clone().unwrap_or_default())
+                .collect();
+            (g.name.clone(), inside)
+        })
+        .collect()
+}
+
+fn owned(groups: &[(Option<&str>, &[&str])]) -> Vec<(Option<String>, Vec<String>)> {
+    groups
+        .iter()
+        .map(|(name, inside)| {
+            (
+                name.map(String::from),
+                inside.iter().map(|s| (*s).to_string()).collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn radio_buttons_bound_to_one_var_are_one_group() {
+    let run = Run::start(
+        r#"View Main() {
+            var plan = "free"
+            var size = "s"
+            Column {
+                Column {
+                    for p in ["free", "pro"] {
+                        Row { RadioButton #[bind: plan, value: p, width: 24, height: 24] Text(p) }
+                    }
+                }
+                Text("Between")
+                Row {
+                    RadioButton #[bind: size, value: "s", width: 24, height: 24, a11y_label: "Small"]
+                    RadioButton #[bind: size, value: "l", width: 24, height: 24, a11y_label: "Large"]
+                }
+            }
+        }"#,
+    );
+    assert_eq!(
+        radio_groups(&run),
+        owned(&[(None, &["free", "pro"]), (None, &["Small", "Large"]),]),
+        "{}",
+        run.access().to_text()
+    );
+    assert_eq!(run.named("Between").parent, None);
+    // Parents precede their children, which the dump relies on.
+    let text = run.access().to_text();
+    let mut lines = text.lines().skip_while(|l| !l.starts_with("RadioGroup"));
+    lines.next();
+    assert!(
+        lines.next().is_some_and(|l| l.starts_with("  RadioButton")),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_radio_group_goes_inside_what_holds_it_and_a_written_one_is_left_alone() {
+    let run = Run::start(
+        r#"View Main() {
+            var a = "x"
+            var b = "x"
+            Column {
+                Box #[a11y_role: list, a11y_label: "Options", width: 200, height: 100] {
+                    RadioButton #[bind: a, value: "x", width: 24, height: 24, a11y_label: "One"]
+                    RadioButton #[bind: a, value: "y", width: 24, height: 24, a11y_label: "Two"]
+                }
+                Column #[a11y_role: radio_group, a11y_label: "Written"] {
+                    RadioButton #[bind: b, value: "x", width: 24, height: 24, a11y_label: "Three"]
+                }
+            }
+        }"#,
+    );
+    assert_eq!(
+        radio_groups(&run),
+        owned(&[(None, &["One", "Two"]), (Some("Written"), &["Three"])]),
+        "{}",
+        run.access().to_text()
+    );
+    let inner = run.role(AccessRole::RadioGroup);
+    assert_eq!(inner.parent, Some(run.named("Options").id));
+}
+
+#[test]
+fn two_groups_that_share_their_rows_each_take_their_own_buttons() {
+    let run = Run::start(
+        r#"View Main() {
+            var a = "x"
+            var b = "x"
+            Column {
+                for v in ["x", "y"] {
+                    Box #[a11y_role: list_item, a11y_label: "row {v}", width: 200, height: 40] {
+                        RadioButton #[bind: a, value: v, width: 24, height: 24, a11y_label: "a{v}"]
+                        RadioButton #[bind: b, value: v, width: 24, height: 24, a11y_label: "b{v}"]
+                    }
+                }
+            }
+        }"#,
+    );
+    assert_eq!(
+        radio_groups(&run),
+        owned(&[(None, &["ax", "ay"]), (None, &["bx", "by"])]),
+        "{}",
+        run.access().to_text()
+    );
+}
+
 #[test]
 fn the_attributes_are_checked_like_any_other() {
     let parsed = parse(

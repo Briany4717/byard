@@ -47,6 +47,9 @@ pub(super) struct AccessScratch {
     /// The overlays written inside an `a11y_hidden` element, by node and
     /// instance: they are painted after the walk, away from that element.
     hidden_overlays: Vec<(usize, AnimSlot)>,
+    /// The radio buttons of the frame: each one's place among the nodes and
+    /// the `var` it is bound to.
+    radios: Vec<(usize, SignalId)>,
     /// A modal overlay whose content is its own dialog gives no node of its
     /// own: the dialog it holds is the modal one (RFC-0066).
     pub(super) modal_pending: bool,
@@ -170,6 +173,7 @@ impl Interpreter {
             + scratch.containers.capacity()
             + scratch.owners.capacity()
             + scratch.hidden_overlays.capacity()
+            + scratch.radios.capacity()
     }
 
     /// Starts a frame's tree if the frame asked for one (RFC-0042 §1).
@@ -186,6 +190,7 @@ impl Interpreter {
         scratch.containers.clear();
         scratch.owners.clear();
         scratch.hidden_overlays.clear();
+        scratch.radios.clear();
     }
 
     /// Notes which overlays of the frame are written inside an `a11y_hidden`
@@ -270,6 +275,7 @@ impl Interpreter {
         }
         let focused = self.router.focused().map(AccessId);
         if let Some(tree) = frame.access_mut() {
+            super::radio_tree::group(tree, &self.access.radios);
             tree.focus = focused.filter(|id| tree.node(*id).is_some());
         }
     }
@@ -303,6 +309,13 @@ impl Interpreter {
                 x.is_some() || y.is_some()
             };
         let from_content = node.as_ref().is_some_and(|n| n.role.names_from_content());
+        // RFC-0018: the buttons bound to one `var` are one group.
+        let radio = b
+            .bound_sig
+            .filter(|_| base == Some(AccessRole::RadioButton) && node.is_some());
+        if let (Some(sig), Some(tree)) = (radio, frame.access()) {
+            self.access.radios.push((tree.nodes.len(), sig));
+        }
         self.open_scope(frame, node, b.name == "Row", from_content, scroller)
     }
 

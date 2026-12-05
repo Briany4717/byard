@@ -54,6 +54,7 @@ mod overlay;
 mod paint;
 mod popups;
 mod props;
+mod radio_tree;
 mod reach;
 mod retire;
 mod scroll;

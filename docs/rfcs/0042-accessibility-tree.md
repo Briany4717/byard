@@ -3,8 +3,7 @@
 - **Status:** Active, implemented 2026-10-25 (#341), behind the opt-in `a11y`
   cargo feature (§Resolved questions, Q4). Still open: Tab reaching a
   `Button`, `Toggle` and `Slider` (#347), a text field's caret and selection
-  (#349), radio groups (#351), and a checked run on real screen readers
-  (#353).
+  (#349), and a checked run on real screen readers (#353).
 - **Author(s):** Briany4717
 - **Created:** 2026-10-24
 - **Last updated:** 2026-12-05
@@ -124,6 +123,16 @@ can produce the same tree without any AT.
 | `Overlay` (modal) | Dialog | |
 | a user `View`, `Row`, `Column`, `Box`, `Grid`, `ZStack` | none: flattened | |
 | a native view (RFC-0039) | what it declares in its catalog entry, default Group | |
+
+The `RadioGroup` is not written: two or more `RadioButton`s that bind one `var`
+are in one. Its node goes inside the nearest ancestor that has a role and holds
+them all, around whatever of it holds a button; when that would take in buttons
+of another group, as in a table with a group per column, it takes its own
+buttons alone. It has no name. A program that names a group writes it, as an
+element with `a11y_role: radio_group` and `a11y_label:`, and what is inside one
+is not grouped again. `a11y_label` on a container with no role stays the error
+it is: it would name the group on one screen and nothing on the next, when the
+buttons moved.
 
 Layout containers are flattened: their children are attached to the nearest
 ancestor with a role. A screen reader gains nothing from fifty nested `Row`s,

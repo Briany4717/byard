@@ -54,6 +54,20 @@ A node needs a name, because a reader says the name. Byard looks for one in this
 
 The `Text` that named a control is not listed again, or a reader would say "Wi-Fi" twice.
 
+Radio buttons that bind the same `var` are one group, and a reader says where in it each one
+is. The group has no name of its own. To name it, give what holds the buttons the role
+`radio_group` and a label:
+
+```byld
+View Main() {
+    var plan = "free"
+    Column #[a11y_role: radio_group, a11y_label: "Plan"] {
+        Row { RadioButton #[bind: plan, value: "free"]  Text("Free") }
+        Row { RadioButton #[bind: plan, value: "pro"]  Text("Pro") }
+    }
+}
+```
+
 A control with no text, such as an icon button, has no name unless you give it one:
 
 ```byld,fragment

@@ -35,12 +35,27 @@ View Main() {
 
         // Each ActionButton is the *same* component with a *different* action.
         Row #[gap: 12] {
-            ActionButton(label: "− Decrement", accent: 0x964747, hover: 0xB25A5A, on_tap: { count-- })
-            ActionButton(label: "+ Increment", accent: 0x477A96, hover: 0x5A96B2, on_tap: { count++ })
+            ActionButton(
+                label: "− Decrement",
+                accent: 0x964747,
+                hover: 0xB25A5A,
+                on_tap: { count-- },
+            )
+            ActionButton(
+                label: "+ Increment",
+                accent: 0x477A96,
+                hover: 0x5A96B2,
+                on_tap: { count++ },
+            )
         }
         Row #[gap: 12] {
             ActionButton(label: "Reset", accent: 0x3C3C52, hover: 0x50506A, on_tap: { count = 0 })
-            ActionButton(label: "Set to 100", accent: 0x6750A4, hover: 0x7E63C4, on_tap: { count = 100 })
+            ActionButton(
+                label: "Set to 100",
+                accent: 0x6750A4,
+                hover: 0x7E63C4,
+                on_tap: { count = 100 },
+            )
         }
 
         // A second wrapper shape (`Stepper`) proving the pattern composes: it
@@ -63,7 +78,12 @@ View Main() {
 View TagList(tags: List<Str>, on_remove: Fn(Str) = {|_| }) {
     Row #[gap: 8] {
         for tag in tags {
-            ActionButton(label: "remove {tag}", accent: 0x3C3C52, hover: 0x50506A, on_tap: { on_remove(tag) })
+            ActionButton(
+                label: "remove {tag}",
+                accent: 0x3C3C52,
+                hover: 0x50506A,
+                on_tap: { on_remove(tag) },
+            )
         }
     }
 }

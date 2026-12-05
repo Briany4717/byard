@@ -1,4 +1,5 @@
-//! `byard fmt [path]… [--check]`, format `.byd` files in place (RFC-0044).
+//! `byard fmt [path]… [--check]`, format `.byd` files in place, and
+//! `byard fmt --stdin`, format one from standard input (RFC-0044).
 //!
 //! No options but `--check`: the layout is `byard_compiler::fmt`'s and is the
 //! same one the language server applies on save. A file that does not parse,
@@ -8,6 +9,7 @@
 use crate::deps::{byd_files_under, owned_source_files};
 use crate::manifest::Manifest;
 use crate::style;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 /// Formats the project in the current directory, or `paths`: a `.byd` file,
@@ -94,6 +96,38 @@ pub fn run(paths: &[PathBuf], check: bool) -> Result<(), String> {
     };
     style::ok(&summary, Some(started.elapsed()));
     Ok(())
+}
+
+/// Formats standard input to standard output. Nothing is written there when
+/// the source cannot be formatted, so a caller that replaces a buffer with the
+/// output never loses it.
+///
+/// With `check`, writes nothing and fails if the source is not formatted.
+pub fn run_stdin(check: bool) -> Result<(), String> {
+    let mut source = String::new();
+    std::io::stdin()
+        .read_to_string(&mut source)
+        .map_err(|e| format!("<stdin>: {e}"))?;
+    let formatted =
+        byard_compiler::fmt::format(&source).map_err(|e| reported(&format!("<stdin>:{e}")))?;
+    if check {
+        return if formatted == source {
+            Ok(())
+        } else {
+            Err(reported("error: <stdin> is not formatted"))
+        };
+    }
+    let mut out = std::io::stdout().lock();
+    out.write_all(formatted.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|e| format!("<stdout>: {e}"))
+}
+
+/// Says `message` on standard error, since standard output is for the source,
+/// and gives the error that adds nothing to it.
+fn reported(message: &str) -> String {
+    crate::statusline::log_stderr(message);
+    String::new()
 }
 
 /// The files to format, each once, in the order they were asked for.

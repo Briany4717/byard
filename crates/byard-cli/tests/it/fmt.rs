@@ -1,8 +1,9 @@
 //! `byard fmt` (RFC-0044): formats in place, `--check` lists and fails, a file
 //! it cannot format is reported and left alone.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 const MESSY: &str =
     "View Main(){\nvar n=0   // taps\nColumn #[gap:8,p:(horizontal:24)]{\nText(\"{n}\")\n}\n}\n";
@@ -192,4 +193,53 @@ fn the_shipped_examples_are_formatted() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     let out = byard(&examples, &["fmt", "--check", "."]);
     assert!(out.status.success(), "{}", text(&out));
+}
+
+/// `--stdin` formats one file's source for a caller that holds it in memory.
+#[test]
+fn stdin_is_formatted_to_stdout() {
+    let dir = scratch("stdin");
+    let run = |args: &[&str], input: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+            .args(args)
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run byard");
+        child
+            .stdin
+            .take()
+            .expect("a piped stdin")
+            .write_all(input.as_bytes())
+            .expect("write the source");
+        child.wait_with_output().expect("byard's output")
+    };
+
+    let out = run(&["fmt", "--stdin"], MESSY);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), TIDY);
+
+    let out = run(&["fmt", "--stdin", "--check"], TIDY);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    let out = run(&["fmt", "--stdin", "--check"], MESSY);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+
+    // Nothing is written for a source that cannot be formatted.
+    let out = run(&["fmt", "--stdin"], "View Main( {");
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("<stdin>:1:"),
+        "{}",
+        text(&out)
+    );
+
+    // It is one source: paths beside it are a mistake.
+    let out = run(&["fmt", "--stdin", "main.byd"], TIDY);
+    assert!(!out.status.success(), "{}", text(&out));
+    let _ = std::fs::remove_dir_all(&dir);
 }

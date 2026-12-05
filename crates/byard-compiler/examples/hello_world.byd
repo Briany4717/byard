@@ -359,7 +359,11 @@ View Main() {
                     focus => eventFocused = true,
                     blur => eventFocused = false,
                 ] {
-                    Text(eventFocused ? "focused, click, right-click, hold, or double-click" : "click to focus me")
+                    Text(
+                        eventFocused
+                            ? "focused, click, right-click, hold, or double-click"
+                            : "click to focus me",
+                    )
                         #[color: 0xFFFFFF, size: 14]
                 }
                 Text("pokes: {pokes} (click +1, double-tap +10, long-press +100, right-click resets)")

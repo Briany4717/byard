@@ -4,7 +4,12 @@
 // What `exportCsv` answers: how many rows it wrote, and where.
 type Exported = { rows: Int, path: Str }
 
-View Settings(products: List<Product>, min_default: Int, on_min: Fn(Int) = {|_| }, on_reset: Fn() = {}) {
+View Settings(
+    products: List<Product>,
+    min_default: Int,
+    on_min: Fn(Int) = {|_| },
+    on_reset: Fn() = {},
+) {
     inject Theme as t
     inject Stockroom as room
 
@@ -51,7 +56,10 @@ View Settings(products: List<Product>, min_default: Int, on_min: Fn(Int) = {|_| 
 
             Card {
                 Text("New products") #[typo: t.title, color: t.onSurface]
-                Label(text: "Default minimum stock for new products", error: minValid ? "" : "A whole number, 0 or more")
+                Label(
+                    text: "Default minimum stock for new products",
+                    error: minValid ? "" : "A whole number, 0 or more",
+                )
                 Row #[gap: 10, align: center] {
                     TextField #[
                         bind: minText,
@@ -78,7 +86,11 @@ View Settings(products: List<Product>, min_default: Int, on_min: Fn(Int) = {|_| 
                     color: t.onSurfaceVariant,
                 ]
                 Row {
-                    Action(label: "Reset to sample data", tone: "danger", on_tap: { confirming = true })
+                    Action(
+                        label: "Reset to sample data",
+                        tone: "danger",
+                        on_tap: { confirming = true },
+                    )
                 }
             }
         }

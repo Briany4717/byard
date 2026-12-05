@@ -48,7 +48,10 @@ View Main() {
             height: 48,
             radius: 24,
             bg: 0xFF000000,
-            gradient: on ? (angle: 90deg, from: 0xFFEF5350, to: 0xFFFFCA28) : (angle: 90deg, from: 0xFF3B82F6, to: 0xFF22D3EE) with anim.easeInOut(300ms),
+            gradient: on
+                ? (angle: 90deg, from: 0xFFEF5350, to: 0xFFFFCA28)
+                : (angle: 90deg, from: 0xFF3B82F6, to: 0xFF22D3EE)
+                with anim.easeInOut(300ms),
         ] {}
 
         // A shadow's colour and a canvas shape's fill.
@@ -57,7 +60,11 @@ View Main() {
             height: 48,
             radius: 12,
             bg: 0xFF2B2930,
-            shadow: (y: 6, blur: 16, color: on ? 0xFFEF5350 : 0xFF3B82F6 with anim.easeInOut(300ms)),
+            shadow: (
+                y: 6,
+                blur: 16,
+                color: on ? 0xFFEF5350 : 0xFF3B82F6 with anim.easeInOut(300ms),
+            ),
         ] {}
         Canvas #[width: 168, height: 48] {
             circle(cx: 24, cy: 24, r: 18,

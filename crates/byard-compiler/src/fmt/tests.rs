@@ -960,3 +960,199 @@ fn the_syntax_of_the_roadmap_steps_formats_and_keeps_its_meaning() {
     assert!(out.contains("area(h: 2, w: 3)"), "{out}");
     assert!(out.contains("[\"a\": 1]"), "{out}");
 }
+
+// ---- long lines ---------------------------------------------------------
+
+/// Formats one member of a view, given and returned without its indentation of
+/// four.
+fn member(source: &str) -> String {
+    let out = fmt_stable(&format!("View M() {{\n{source}\n}}\n"));
+    let inside = out
+        .strip_prefix("View M() {\n")
+        .and_then(|o| o.strip_suffix("}\n"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(
+        inside.lines().all(|l| l.chars().count() <= 100),
+        "overlong:\n{out}"
+    );
+    inside
+        .lines()
+        .map(|l| l.strip_prefix("    ").unwrap_or(l).to_string() + "\n")
+        .collect()
+}
+
+#[test]
+fn a_long_argument_list_takes_one_argument_a_line_with_a_trailing_comma() {
+    assert_eq!(
+        member(
+            "Action(label: \"Create the brand new product right now\", tone: \"tonal\", off: !ready, on_tap: { save() })"
+        ),
+        "Action(\n    label: \"Create the brand new product right now\",\n    tone: \"tonal\",\n    off: !ready,\n    on_tap: { save() },\n)\n"
+    );
+}
+
+/// The width is met exactly: 100 columns stay, 101 break.
+#[test]
+fn a_line_breaks_only_past_the_width() {
+    let make = |pad: usize| format!("f(a, \"{}\")", "x".repeat(pad));
+    let fits = 100 - "    f(a, \"\")".len();
+    assert_eq!(member(&make(fits)), format!("{}\n", make(fits)));
+    assert!(member(&make(fits + 1)).starts_with("f(\n    a,\n"));
+}
+
+#[test]
+fn a_long_condition_breaks_before_its_loosest_operators() {
+    assert_eq!(
+        member(
+            "let ready = skuError == \"\" && nameError == \"\" && quantityError == \"\" && minimumStockLevelError == \"\""
+        ),
+        "let ready = skuError == \"\"\n    && nameError == \"\"\n    && quantityError == \"\"\n    && minimumStockLevelError == \"\"\n"
+    );
+}
+
+#[test]
+fn a_long_ternary_breaks_before_its_two_signs() {
+    assert_eq!(
+        member(
+            "let message = quantity > minimum ? \"There is plenty enough of it in stock\" : \"It is time to order more\""
+        ),
+        "let message = quantity > minimum\n    ? \"There is plenty enough of it in stock\"\n    : \"It is time to order more\"\n"
+    );
+}
+
+#[test]
+fn an_operator_breaks_further_only_where_it_is_still_too_long() {
+    let out = member(
+        "let ok = firstConditionOfTheMany && secondConditionOfTheMany || thirdConditionOfTheMany && fourthConditionOfTheMany",
+    );
+    assert_eq!(
+        out,
+        "let ok = firstConditionOfTheMany && secondConditionOfTheMany\n    || thirdConditionOfTheMany && fourthConditionOfTheMany\n"
+    );
+}
+
+#[test]
+fn a_list_that_overruns_before_an_operator_breaks_before_the_operator_does() {
+    let out = member(
+        "let allTheMovements = [{ id: nextId, productId: id, kind: \"in\", qty: quantity, note: \"Opening\" }] + allTheMovements",
+    );
+    assert_eq!(
+        out,
+        "let allTheMovements = [\n    { id: nextId, productId: id, kind: \"in\", qty: quantity, note: \"Opening\" },\n] + allTheMovements\n"
+    );
+}
+
+#[test]
+fn a_long_table_of_literals_fills_its_lines() {
+    let numbers: Vec<String> = (100..160).map(|n| n.to_string()).collect();
+    let out = member(&format!("let table = [{}]", numbers.join(", ")));
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.first(), Some(&"let table = ["));
+    assert_eq!(lines.last(), Some(&"]"));
+    assert_eq!(lines.len(), 6, "{out}");
+    assert!(lines[4].ends_with("159,"), "{out}");
+}
+
+#[test]
+fn statements_written_side_by_side_come_apart_in_a_block_that_overruns() {
+    let out = member(
+        "Button(\"Dashboard\") #[bg: accent] => { onlyTheProductsRunningLow = false currentTab = \"dashboard\" count++ }",
+    );
+    assert_eq!(
+        out,
+        "Button(\"Dashboard\") #[bg: accent] => {\n    onlyTheProductsRunningLow = false\n    currentTab = \"dashboard\"\n    count++\n}\n"
+    );
+}
+
+#[test]
+fn long_parameters_and_records_break_and_generics_and_pipes_hold_together() {
+    let out = fmt_stable(
+        "View Dashboard(products: Map<Str, Int>, onOpen: Fn(Int, Str) = {|identifier, name| }, windowTitle: Str) {\n}\n",
+    );
+    assert_eq!(
+        out,
+        "View Dashboard(\n    products: Map<Str, Int>,\n    onOpen: Fn(Int, Str) = {|identifier, name| },\n    windowTitle: Str,\n) {\n}\n"
+    );
+}
+
+/// Two attributes of a `style` may be separated by a line break alone, so it
+/// gets no trailing comma.
+#[test]
+fn a_long_style_value_breaks_at_its_commas_and_gains_none_at_the_end() {
+    let out = member(
+        "let look = style { height: 40, bg: surfaceContainer, color: onSurface, radius: 10, border_width: 1 }",
+    );
+    assert!(out.ends_with("    border_width: 1\n}\n"), "{out}");
+}
+
+/// What cannot be broken is left long.
+#[test]
+fn a_long_string_alone_is_left_where_it_is() {
+    let source = format!("let a = \"{}\"", "x".repeat(120));
+    let out = fmt_stable(&format!("View M() {{\n    {source}\n}}\n"));
+    assert!(out.contains(&format!("    {source}\n")), "{out}");
+}
+
+#[test]
+fn a_comment_that_overruns_breaks_nothing() {
+    let source = format!("    f(a, b) // {}\n", "x".repeat(120));
+    let out = fmt_stable(&format!("View M() {{\n{source}}}\n"));
+    assert!(out.contains(&source), "{out}");
+}
+
+// ---- ranges -------------------------------------------------------------
+
+/// `source` with what formatting `lines` of it changes.
+fn range(source: &str, lines: std::ops::RangeInclusive<usize>) -> String {
+    let edits = match super::format_range(source, lines) {
+        Ok(edits) => edits,
+        Err(e) => panic!("{e}"),
+    };
+    let mut out = source.to_string();
+    for edit in edits.iter().rev() {
+        out.replace_range(edit.start..edit.end, &edit.text);
+    }
+    out
+}
+
+#[test]
+fn a_range_changes_only_the_lines_asked_for() {
+    let source = "View M() {\nvar  a=1\nvar  b=2\nvar  c=3\n}\n";
+    let out = range(source, 2..=2);
+    assert!(out.contains("\n    var b = 2\n"), "{out}");
+    assert!(out.starts_with("View M() {\nvar  a=1"), "{out}");
+    assert!(out.ends_with("var  c=3\n}\n"), "{out}");
+}
+
+#[test]
+fn a_range_over_the_whole_file_is_formatting_it() {
+    for (path, src) in repo_files() {
+        let flat: String = src
+            .lines()
+            .map(str::trim_start)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            range(&flat, 0..=usize::MAX),
+            fmt(&flat),
+            "{}",
+            path.display()
+        );
+    }
+}
+
+/// A trailing comma is part of the change that breaks the list.
+#[test]
+fn a_range_breaks_a_long_line_with_its_comma() {
+    let long = "x".repeat(90);
+    let source = format!("View M() {{\n    f(a, \"{long}\")\n}}\n");
+    assert_eq!(range(&source, 1..=1), fmt(&source));
+}
+
+#[test]
+fn a_range_of_a_file_that_does_not_parse_is_refused() {
+    assert!(matches!(
+        super::format_range("View M( {", 0..=0),
+        Err(FmtError::Syntax { .. })
+    ));
+}

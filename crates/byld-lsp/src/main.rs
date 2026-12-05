@@ -28,7 +28,7 @@ use lsp_types::notification::{
 };
 use lsp_types::request::{
     CodeActionRequest, Completion, DocumentSymbolRequest, Formatting, GotoDefinition, HoverRequest,
-    PrepareRenameRequest, Rename, Request as _, SemanticTokensFullRequest,
+    PrepareRenameRequest, RangeFormatting, Rename, Request as _, SemanticTokensFullRequest,
 };
 use lsp_types::{
     CodeActionOptions, CodeActionProviderCapability, CompletionOptions, HoverProviderCapability,
@@ -65,6 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             definition_provider: Some(OneOf::Left(true)),
             document_symbol_provider: Some(OneOf::Left(true)),
             document_formatting_provider: Some(OneOf::Left(true)),
+            document_range_formatting_provider: Some(OneOf::Left(true)),
             rename_provider: Some(OneOf::Right(RenameOptions {
                 prepare_provider: Some(true),
                 work_done_progress_options: lsp_types::WorkDoneProgressOptions::default(),
@@ -379,6 +380,20 @@ fn dispatch_request(connection: &Connection, document_store: &DocumentStore, req
             let edits = document_store
                 .get(&uri)
                 .and_then(|doc| capabilities::formatting::handle_formatting(&doc, &options));
+            send_response(connection, Response::new_ok(id, edits));
+        }
+        RangeFormatting::METHOD => {
+            let (id, params) = match cast_request::<RangeFormatting>(req) {
+                Ok(res) => res,
+                Err((id, err)) => {
+                    return send_invalid_params(connection, id, RangeFormatting::METHOD, err);
+                }
+            };
+            let edits = document_store
+                .get(&params.text_document.uri)
+                .and_then(|doc| {
+                    capabilities::formatting::handle_range_formatting(&doc, params.range)
+                });
             send_response(connection, Response::new_ok(id, edits));
         }
         PrepareRenameRequest::METHOD => {

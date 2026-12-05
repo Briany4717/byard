@@ -59,8 +59,10 @@ View Main() {
             // ── Tier 2: an SVG path fill (MSDF-rasterized) ────────────────
             Canvas #[width: 120, height: 120] {
                 circle(cx: 60, cy: 60, r: 52, fill: 0x1F1B24)
-                path(d: "M60 90 C30 70 22 48 34 38 C44 30 56 36 60 46 C64 36 76 30 86 38 C98 48 90 70 60 90 Z",
-                    fill: 0xF2B8B5)
+                path(
+                    d: "M60 90 C30 70 22 48 34 38 C44 30 56 36 60 46 C64 36 76 30 86 38 C98 48 90 70 60 90 Z",
+                    fill: 0xF2B8B5,
+                )
             }
         }
 

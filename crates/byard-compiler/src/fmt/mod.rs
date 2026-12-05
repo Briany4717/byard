@@ -25,6 +25,10 @@
 //! - An `#[ … ]` attribute list stays on one line when it fits in
 //!   [`MAX_WIDTH`] columns, else it takes one attribute per line with a
 //!   trailing comma.
+//! - Any other line that overruns [`MAX_WIDTH`] is broken at its outermost
+//!   level: before its loosest binary operators, or a list (arguments,
+//!   parameters, a list, map or record) into one item per line with a trailing
+//!   comma; and again until it fits or nothing is left to break.
 //! - Line breaks the author wrote stay (the language ignores them, but they
 //!   are how a person groups a statement); runs of blank lines become one,
 //!   and there is none after a `{` or before a `}`.
@@ -34,6 +38,7 @@
 //!   CRLF in, CRLF out.
 
 mod printer;
+mod range;
 
 #[cfg(test)]
 mod tests;
@@ -44,7 +49,9 @@ use crate::diagnostics::CompileError;
 use crate::parser::span_eq::parsed_files_span_eq;
 use crate::parser::{ParsedFile, parse};
 
-/// The width, in columns, an attribute list is kept within on one line. The
+pub use range::{Edit, format_range};
+
+/// The width, in columns, lines are kept within where they can be broken. The
 /// same as the workspace's Rust (`rustfmt`'s default `max_width`).
 pub const MAX_WIDTH: usize = 100;
 

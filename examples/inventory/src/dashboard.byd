@@ -1,7 +1,12 @@
 // The first screen: five numbers, the value of the stock by category, what is
 // running out, and what moved last.
 
-View Dashboard(products: List<Product>, movements: List<Movement>, on_open: Fn(Int) = {|_| }, on_low: Fn() = {}) {
+View Dashboard(
+    products: List<Product>,
+    movements: List<Movement>,
+    on_open: Fn(Int) = {|_| },
+    on_low: Fn() = {},
+) {
     inject Theme as t
 
     let units = products.reduce(0, (sum, p) => sum + p.qty)
@@ -10,7 +15,9 @@ View Dashboard(products: List<Product>, movements: List<Movement>, on_open: Fn(I
     let out = products.filter(p => stockState(p.qty, p.min) == "out")
     let attention = out.sortBy(p => p.name) + low.sortBy(p => p.qty)
     // Each category's value, and the biggest, so the bars are drawn to one scale.
-    let totals = categories().map(c => products.filter(p => p.category == c).reduce(0.0, (sum, p) => sum + p.qty * p.price))
+    let totals = categories().map(
+        c => products.filter(p => p.category == c).reduce(0.0, (sum, p) => sum + p.qty * p.price),
+    )
     let biggest = totals.max() ?? 0.0
     let recent = movements.slice(0, 10)
 

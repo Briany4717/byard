@@ -36,14 +36,19 @@ View ProductForm(
 
     let skuText = sku.trim()
     let skuError = skuText == "" ? "Required"
-        : products.filter(p => p.id != editing && p.sku.toLower() == skuText.toLower()).len > 0 ? "Already used by another product"
+        : products.filter(p => p.id != editing && p.sku.toLower() == skuText.toLower()).len > 0
+        ? "Already used by another product"
         : ""
     let nameError = name.trim() == "" ? "Required" : ""
     let qtyError = isNew && (qty < 0 || qty > 1000000000) ? "A whole number, 0 or more" : ""
     let minError = (min < 0 || min > 1000000000) ? "A whole number, 0 or more" : ""
     let priceError = (price < 0.0 || price > 1000000000.0) ? "A price, 0 or more" : ""
 
-    let ready = skuError == "" && nameError == "" && qtyError == "" && minError == "" && priceError == ""
+    let ready = skuError == ""
+        && nameError == ""
+        && qtyError == ""
+        && minError == ""
+        && priceError == ""
 
     let save = () => {
         if ready {
@@ -139,12 +144,18 @@ View ProductForm(
                 on_submit: { save() },
             )
             when !isNew {
-                Text("The quantity changes through Receive, Ship and Adjust, so the log stays true.")
+                Text(
+                    "The quantity changes through Receive, Ship and Adjust, so the log stays true.",
+                )
                     #[typo: t.caption, color: t.onSurfaceVariant]
             }
             Row #[gap: 10, m: (top: 6)] {
                 Action(label: "Cancel", tone: "tonal", on_tap: { on_cancel() })
-                Action(label: isNew ? "Create product" : "Save changes", off: !ready, on_tap: { save() })
+                Action(
+                    label: isNew ? "Create product" : "Save changes",
+                    off: !ready,
+                    on_tap: { save() },
+                )
             }
         }
     }

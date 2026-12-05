@@ -189,6 +189,7 @@ Formats `.byd` files in place, with the one layout there is. See [the dev loop](
 |------------------|-|
 | `[PATHS]...` | Files or directories to format. A project directory covers its entry directory and its path dependencies. Any other directory covers every `.byd` under it. Defaults to the current project. |
 | `--check` | Changes nothing. Lists the files that are not formatted, and exits 1 if there are any. |
+| `--stdin` | Reads one file's source from standard input and writes it formatted to standard output. Takes no paths. With `--check`, writes nothing and exits 1 if it is not formatted. |
 
 A file that does not parse, or that formatting would change the meaning of, is reported and left as it
 was, and the command exits 1. Finding no `.byd` file at all is an error.

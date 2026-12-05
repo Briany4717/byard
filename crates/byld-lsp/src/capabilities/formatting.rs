@@ -7,6 +7,32 @@ use lsp_types::{FormattingOptions, Position, Range, TextEdit};
 
 use crate::state::document::Document;
 
+/// Handles textDocument/rangeFormatting: the changes formatting would make on
+/// the lines of `range`, and none for a document that cannot be formatted.
+#[must_use]
+pub fn handle_range_formatting(doc: &Document, range: Range) -> Option<Vec<TextEdit>> {
+    // A range that ends at the start of a line does not take that line in.
+    let last = if range.end.character == 0 && range.end.line > range.start.line {
+        range.end.line - 1
+    } else {
+        range.end.line
+    };
+    let lines = range.start.line as usize..=last as usize;
+    let Ok(edits) = byard_compiler::fmt::format_range(&doc.content, lines) else {
+        return Some(Vec::new());
+    };
+    let position = |offset| doc.line_index.offset_to_position(&doc.content, offset);
+    Some(
+        edits
+            .into_iter()
+            .map(|e| TextEdit {
+                range: Range::new(position(e.start), position(e.end)),
+                new_text: e.text,
+            })
+            .collect(),
+    )
+}
+
 /// Handles textDocument/formatting request.
 ///
 /// Returns one edit replacing the whole file, or none when it is already
@@ -94,6 +120,23 @@ mod tests {
     #[test]
     fn a_formatted_document_has_no_edits() {
         assert_eq!(edits_for("View Main() {\n    Text(\"x\")\n}\n").len(), 0);
+    }
+
+    /// Only the lines asked for change.
+    #[test]
+    fn a_range_formats_only_its_lines() {
+        let uri: Uri = "file:///test.byd".parse().unwrap();
+        let content = "View Main() {\nText(\"a\")\n  var  x=1\nText(\"b\")\n}\n";
+        let doc = Document::new(uri, Some(1), content.to_string());
+        let range = Range::new(Position::new(2, 0), Position::new(3, 0));
+        let edits = handle_range_formatting(&doc, range).unwrap();
+        assert_ne!(edits.len(), 0);
+        for edit in &edits {
+            assert!(
+                edit.range.start.line <= 2 && edit.range.end.line >= 2,
+                "{edit:?}"
+            );
+        }
     }
 
     /// A file that does not parse is left to its diagnostics.

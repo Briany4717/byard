@@ -70,7 +70,8 @@ View Seg(label: Str, left: Bool = false, right: Bool = false, on_tap: Fn() = {})
         bg: t.primary,
         width: 80,
         height: 48,
-        radius: (left ? 24 : 4, right ? 24 : 4, right ? 24 : 4, left ? 24 : 4) with t.springSpatialFast,
+        radius: (left ? 24 : 4, right ? 24 : 4, right ? 24 : 4, left ? 24 : 4)
+            with t.springSpatialFast,
         align: center,
         justify: center,
         a11y_role: button,

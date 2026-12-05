@@ -120,8 +120,14 @@ View FormField(
     on change(value) => text = value
 
     let look = style {
-        height: 40, bg: t.surfaceContainer, color: t.onSurface, radius: 10, p: (horizontal: 12), typo: t.body
-        border: t.outlineVariant, border_width: 1
+        height: 40,
+        bg: t.surfaceContainer,
+        color: t.onSurface,
+        radius: 10,
+        p: (horizontal: 12),
+        typo: t.body
+        border: t.outlineVariant,
+        border_width: 1
         on focused { border: t.primary, border_width: 2 }
         on invalid { border: t.error, border_width: 2 }
     }

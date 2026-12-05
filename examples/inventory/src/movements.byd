@@ -10,8 +10,12 @@ View MovementLog(products: List<Product>, movements: List<Movement>) {
 
     let q = query.trim().toLower()
     // The ids of the products the text names, so a row need not look it up.
-    let named = products.filter(p => p.name.toLower().contains(q) || p.sku.toLower().contains(q)).map(p => p.id)
-    let shown = movements.filter(m => (kind == "" || m.kind == kind) && (q == "" || named.contains(m.productId)))
+    let named = products.filter(p => p.name.toLower().contains(q) || p.sku.toLower().contains(q)).map(
+        p => p.id,
+    )
+    let shown = movements.filter(
+        m => (kind == "" || m.kind == kind) && (q == "" || named.contains(m.productId)),
+    )
 
     Column #[p: (vertical: 24, horizontal: 28), gap: 14, grow: 1] {
         Heading(title: "Movements") {

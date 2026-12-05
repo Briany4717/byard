@@ -2219,9 +2219,9 @@ mod tests {
 
     /// Runs an animation for `run`, with a renderer that draws the latest
     /// frame every `draw_every` when there is one (`None`: no renderer, as
-    /// for a hidden window), and returns how many ticks the logic thread made
-    /// and how many frames the renderer drew.
-    fn animation_ticks(run: Duration, draw_every: Option<Duration>) -> (usize, usize) {
+    /// for a hidden window), and returns how many ticks the logic thread made,
+    /// how many frames the renderer drew and how long it all took.
+    fn animation_ticks(run: Duration, draw_every: Option<Duration>) -> (usize, usize, Duration) {
         let relay = Arc::new(Relay::new().unwrap());
         let ticks = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&ticks);
@@ -2246,21 +2246,23 @@ mod tests {
         relay.request_shutdown();
         relay.wake_logic();
         handle.join().unwrap();
-        (ticks.load(Ordering::SeqCst), drawn)
+        (ticks.load(Ordering::SeqCst), drawn, start.elapsed())
     }
 
     /// An animation ticks once per frame drawn, not as fast as the thread can
-    /// go and not slower: about as many ticks as frames the display drew.
-    /// Counted against the frames actually drawn, so a loaded machine that
-    /// draws fewer is held to fewer. (A tick can miss a frame drawn the
-    /// instant before it published, hence half.)
+    /// go and not slower. Each tick follows a frame drawn or, where none came
+    /// within [`FRAME_PACE`], that wait, so a loaded machine whose renderer
+    /// falls behind the pace ticks more than it draws, and no more than that.
+    /// (A tick can miss a frame drawn the instant before it published, hence
+    /// half.)
     #[test]
     fn an_animation_ticks_once_per_frame_drawn() {
-        let (ticks, drawn) =
+        let (ticks, drawn, took) =
             animation_ticks(Duration::from_millis(300), Some(Duration::from_millis(5)));
+        let paced = usize::try_from(took.as_millis() / FRAME_PACE.as_millis()).unwrap();
         assert!(
-            ticks <= drawn + 3 && ticks * 2 + 3 >= drawn,
-            "{ticks} ticks for {drawn} frames drawn"
+            ticks <= drawn + paced + 3 && ticks * 2 + 3 >= drawn,
+            "{ticks} ticks for {drawn} frames drawn in {took:?}"
         );
     }
 
@@ -2268,7 +2270,7 @@ mod tests {
     /// tick every `UNSEEN_PACE` instead of spinning.
     #[test]
     fn an_animation_nobody_sees_ticks_slowly() {
-        let (ticks, _) = animation_ticks(Duration::from_millis(500), None);
+        let (ticks, ..) = animation_ticks(Duration::from_millis(500), None);
         assert!((3..=8).contains(&ticks), "{ticks} ticks in 500 ms unseen");
     }
 
@@ -2276,7 +2278,7 @@ mod tests {
     /// the animation at its rate: a late frame is not an unseen one.
     #[test]
     fn a_slow_display_is_not_mistaken_for_a_hidden_window() {
-        let (ticks, drawn) =
+        let (ticks, drawn, _) =
             animation_ticks(Duration::from_millis(500), Some(Duration::from_millis(25)));
         assert!(
             ticks * 2 + 3 >= drawn,

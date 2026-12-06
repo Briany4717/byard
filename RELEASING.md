@@ -26,7 +26,14 @@ the version's notes followed by `ci/release-readme.md`, what a person trying it 
 binaries are not signed. A pull request that changes the workflow, and a run started by hand
 from the Actions tab, build all of it and publish nothing.
 
-A published pre-release is not replaced: a fix is the next number.
+A published pre-release is not replaced: a fix is the next number. A tag whose run failed
+before the release was created published nothing, so it can be deleted and pushed again on the
+commit that fixes it:
+
+```sh
+git tag -d v0.2.0-beta.2
+git push origin :refs/tags/v0.2.0-beta.2
+```
 
 ## Before
 

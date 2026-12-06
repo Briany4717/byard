@@ -43,7 +43,7 @@ jobs:
           version="$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'))['workspace']['package']['version'])")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: notes
           path: notes.md
@@ -123,7 +123,7 @@ jobs:
             tar -czf "$NAME.tar.gz" "$NAME"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: byard-${{ matrix.target }}
           path: |
@@ -149,7 +149,7 @@ jobs:
           test -f byard-guide/index.html
           zip -qr byard-guide.zip byard-guide
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: byard-guide
           path: byard-guide.zip
@@ -178,35 +178,63 @@ jobs:
       - name: Package
         run: npx --yes @vscode/vsce package --no-dependencies --out byld.vsix
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: byld-vsix
           path: editors/vscode/byld.vsix
           if-no-files-found: error
 
+  # Run on pull requests too, so that what only a tag would reach is tried
+  # before one: gathering what the jobs built, the checksums and the text.
+  # They are gathered under `release/`, which the repository does not have:
+  # in `assets/`, its own folder of that name was gathered with them.
+  assemble:
+    name: Assemble the release
+    needs: [notes, binaries, guide, extension]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: release/assets
+          pattern: "{byard-*,byld-vsix}"
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: notes
+          path: release
+
+      - name: Checksums and text
+        run: |
+          (cd release/assets && sha256sum -- * > SHA256SUMS)
+          { cat release/notes.md; echo; cat ci/release-readme.md; } > release/body.md
+          ls -l release/assets
+          test "$(ls release/assets | wc -l)" -eq 7
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: |
+            release/assets
+            release/body.md
+          if-no-files-found: error
+
   publish:
     name: Publish the release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [notes, binaries, guide, extension]
+    needs: assemble
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
-          path: assets
-          pattern: "{byard-*,byld-vsix}"
-          merge-multiple: true
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: notes
-          path: .
-
-      - name: Checksums
-        run: cd assets && sha256sum -- * > SHA256SUMS
+          name: release
+          path: release
 
       - name: Create the release
         env:
@@ -217,5 +245,4 @@ jobs:
           case "$TAG" in
             *-*) flags+=(--prerelease) ;;
           esac
-          { cat notes.md; echo; cat ci/release-readme.md; } > body.md
-          gh release create "$TAG" assets/* --verify-tag --title "Byard ${TAG#v}" --notes-file body.md "${flags[@]}"
+          gh release create "$TAG" release/assets/* --verify-tag --title "Byard ${TAG#v}" --notes-file release/body.md "${flags[@]}"

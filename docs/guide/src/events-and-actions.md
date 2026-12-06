@@ -80,9 +80,9 @@ View Main() {
 ```
 
 `if` works in any action: a button's, a lifecycle one, a reply arm. It needs braces
-around each branch. To do something for each item, write the loop in the
-view (`for`) and put the action on the element it makes, or change the list with
-`map` and `filter`.
+around each branch. `for item in items { … }` runs a block for each item of a
+list, and `return` ends the action early; see [actions](language-reference.md#actions).
+To change a list, write it back with `map` and `filter`.
 
 ## The events
 

@@ -72,9 +72,9 @@ making it. Two chords change what you see in the window:
 
 ### Faults
 
-When the running program does something with no right answer, such as dividing by a zero it
-computed or reading past the end of a list, `byard dev` prints it with its line, and the status
-line and the HUD count the places it has happened at since the last reload. See
+Sometimes the running program does something with no right answer, such as dividing by a zero
+it computed or reading past the end of a list. `byard dev` prints it with its line, and the
+status line and the HUD count the places it has happened at since the last reload. See
 [faults](language-reference.md#faults).
 
 ### Options
@@ -112,8 +112,8 @@ byard check
 
 `check` reads the whole project, entry file, siblings and packages, and reports
 every problem it can find without opening a window. It parses, resolves every
-name, checks types and attributes, and lowers every view the way the app would,
-including what is not on screen at the start: a tab that is not the active one, a
+name, checks types and attributes, and lowers every view the way the app would.
+That includes what is not on screen at the start: a tab that is not the active one, a
 route the first path does not match, both arms of a `when`, the body of a `for`
 over a list that has not loaded yet. It is what CI runs.
 
@@ -148,8 +148,8 @@ printed in full and counted separately (`0 errors, 1 warning`), and does not
 fail the check. Warnings are for things that are harmless but probably not what
 you meant.
 
-Here are two things it catches. Each of them checks clean in many frameworks
-and then draws nothing. The first is a misspelt name:
+Here are two mistakes it catches before they reach the screen. The first is a
+misspelt name:
 
 ```byld,fails
 View Main() {
@@ -210,19 +210,23 @@ picture. Every test of a screen can pass while the screen is wrong.
 |------|---------|--------------|
 | `--view <NAME>` | `Main` | Draw this view instead of the root |
 | `-o`, `--out <PNG>` | `shot.png` | Where to write the picture |
-| `--size <WIDTHxHEIGHT>` | `440x880` | The logical size of the window |
+| `--size <SIZE>` | `440x880` | The logical size of the window, as `WIDTHxHEIGHT` |
 | `--scale <SCALE>` | `2` | Device pixels per logical pixel |
 | `--at <MS>` | `1500` | Milliseconds of app time to run first, so animations settle |
 | `--now <ISO>` | the real clock | Fix the time `now()` reads, such as `2026-11-05T09:00:00`. `--at` advances it |
 | `--dark` / `--light` | the manifest's | Force a colour scheme |
 | `--tap <X,Y>` | none | Tap a logical point before the picture. Repeat it for more taps |
 | `--hold <X,Y>` | none | Press at a point and keep the button down for the picture. `--at` is how long. Repeatable |
+| `--release <X,Y>` | none | Let go at a point, ending a `--hold`. With a `--hover` between them, a drag. Repeatable |
 | `--hover <X,Y>` | none | Move the pointer to a point, pressing nothing. Repeatable |
 | `--drag <X,Y:X,Y>` | none | Drag between two points: a press, eight moves a frame apart, a release. Repeatable |
 | `--key <KEY>` | none | Press a key before the picture, such as `Left`, `shift+Left` or `mod+a`. Repeatable |
 | `--type <TEXT>` | none | Type text before the picture. Repeatable |
 | `--wait <MS>` | none | Let app time pass before the next input or the picture. Repeatable |
 | `--a11y <FILE>` | none | Write the accessibility tree as text. See [accessibility](accessibility.md) |
+
+The flags for a program of windows and panels, `--surface`, `--screens` and `--screen`, are in
+the [CLI reference](cli-reference.md#byard-shot).
 
 `--at` runs 16 ms frames, but only while something moves. When two frames in a row
 ask for no more, the shot goes to its last frame, which is the picture it would
@@ -239,7 +243,7 @@ byard shot --size 1000x700 --dark --tap 120,840 -o second-tab.png
 
 ### Taps, keys and typing
 
-`--tap`, `--key` and `--type` run in the order you write them on the command line, so a
+The inputs, `--tap` to `--wait`, run in the order you write them on the command line, so a
 picture can be taken after a whole interaction. This taps into a field, types a word with
 a typo in it, steps back three characters and selects two, so the picture shows a
 selection in a text field:
@@ -299,7 +303,7 @@ byard test gallery --filter switch
 
 `test` runs the scenarios in the project's `tests/*.toml`, with no window and no GPU. A scenario
 draws a view, presses and types as `shot` does, and checks the accessibility tree, the text
-`shot --a11y` writes. A package written in Byld is tested with it, on any system, with no Rust. Its
+`shot --a11y` writes. A package written in byld is tested with it, on any system, with no Rust. Its
 gallery is an app that depends on it, with a view a page (see [packages](packages.md#testing-a-package)).
 
 ```toml

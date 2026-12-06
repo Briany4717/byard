@@ -1352,6 +1352,9 @@ statement := target ("=" | "+=" | "-=") expr
            | target ("++" | "--")
            | "let" NAME (":" type)? "=" expr
            | "if" expr "{" statement* "}" ("else" ("if" … | "{" statement* "}"))?
+           | "for" NAME ("," NAME)? "in" expr "{" statement* "}"
+           | "return"
+           | match
            | call (("ok" NAME "=>" action)? ("err" NAME "=>" action)?)
 ```
 
@@ -1363,7 +1366,7 @@ answer, its `err` arm with the error, a record with a `kind` and a `message`; bo
 optional.
 
 Only an action may change anything or read the clock. An assignment, `now()` or a call with
-arms anywhere else — in a `let`, an attribute, a text, a `fn` — is an error
+arms anywhere else, in a `let`, an attribute, a text or a `fn`, is an error
 (`EffectInPureLambda`, `ClockOutsideAction`, `ImpureFunction`).
 
 ```byld,fragment

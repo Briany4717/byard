@@ -111,6 +111,7 @@ library package.
 | `--light` | | Forces the light scheme. |
 | `--tap <X,Y>` | | Taps a logical point before the picture. Repeat it to tap more than once. |
 | `--hold <X,Y>` | | Presses at a logical point and keeps the pointer down for the picture, so a press, a morph and a ripple show. `--at` is how long it is held. Repeatable. |
+| `--release <X,Y>` | | Releases the pointer at a logical point, ending a `--hold`. With a `--hover` between them, it is a drag. Repeatable. |
 | `--hover <X,Y>` | | Moves the pointer to a logical point without pressing, so `on hover` shows. Repeatable. |
 | `--drag <X,Y:X,Y>` | | Drags from one logical point to another: a press, eight moves a frame apart, a release. Repeatable. |
 | `--key <KEY>` | | Presses a key before the picture, such as `Left`, `shift+Left` or `mod+a`. Repeat it to press more. |
@@ -121,7 +122,7 @@ library package.
 | `--surface <NAME>` | | In a program of windows and panels, the surface to draw alone: its `as` name, else its namespace (a panel) or its title (a window). It is drawn at its own size, `--size` is not used, and the taps and keys are for it, in its own coordinates. A surface made once per screen needs `--screen` too. A program with no `Window` or `Panel` refuses it. |
 | `--a11y <FILE>` | | Writes the accessibility tree to a text file, one node a line. A control a screen reader could not name is marked `(unnamed)`. In a program of windows and panels, each surface starts with a `Window "title"`, `Panel "namespace" @ DP-1` or `Popup "name" @ DP-1` line and its tree is indented below it. |
 
-`--tap`, `--hold`, `--hover`, `--drag`, `--key`, `--type` and `--wait` run in the order they are written on the command line. A key is a single
+`--tap`, `--hold`, `--release`, `--hover`, `--drag`, `--key`, `--type` and `--wait` run in the order they are written on the command line. A key is a single
 character or one of `Left`, `Right`, `Up`, `Down`, `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Backspace`, `Delete`, `Enter`,
 `Tab`, `Escape` and `Space`, with any of `shift`, `ctrl`, `alt`, `meta` and `mod` before it, joined
 by `+`. `mod` is Command on macOS and Control elsewhere. With `--a11y`, the picture is drawn only if
@@ -164,11 +165,14 @@ Runs the scenario files `tests/*.toml` of a project: each test draws a view head
 with the inputs `shot` takes, and checks the accessibility tree. It opens no window and never needs a
 GPU. Output is one line per test and a summary, as `cargo test` prints; the exit status is 1 if any
 test failed or any scenario file is wrong. A project with no `tests/*.toml` is an error. The format is
-in [the dev loop](dev-loop.md#byard-test). In a program of windows and panels, it sees every surface:
-the dump starts each with a `Window "title"`, `Panel "namespace" @ DP-1` or `Popup "name" @ DP-1` line, a step that names an element finds it on whichever
-surface it is and taps it there, a step that gives a point is a point of the screens, and `--shots` writes the screens as
-`<file>-<name>.png` and a picture of each surface at its own size (`<file>-<name>-<surface>.png`). A
-`screens = "DP-1:1600x900, …"` key, in the file or in a test, says the screens, as `--screens` does; see [several windows](windows.md)
+in [the dev loop](dev-loop.md#byard-test).
+
+In a program of windows and panels, it sees every surface. The dump starts each with a
+`Window "title"`, `Panel "namespace" @ DP-1` or `Popup "name" @ DP-1` line. A step that names an
+element finds it on whichever surface it is and taps it there, and a step that gives a point is a
+point of the screens. `--shots` writes the screens as `<file>-<name>.png` and a picture of each
+surface at its own size (`<file>-<name>-<surface>.png`). A `screens = "DP-1:1600x900, …"` key, in
+the file or in a test, says the screens, as `--screens` does. See [several windows](windows.md)
 and [panels and screens](panels.md).
 
 | Argument or flag | Default | |
@@ -310,7 +314,7 @@ Removes `.byard/cache` and `.byard/generated` from the project. Package checkout
 ## `byard doc`
 
 ```text
-byard doc [PATH] [-o FILE]
+byard doc [OPTIONS] [PATH]
 ```
 
 Writes the Markdown page of the project or package: every view, function, type, enum, context,
@@ -321,7 +325,7 @@ declaration is the package's own and is left out.
 | Argument or flag | |
 |------------------|-|
 | `[PATH]` | The project directory or `byard.toml`. Defaults to the current project. |
-| `-o`, `--out FILE` | Where to write the page. Without it, the page is printed. |
+| `-o`, `--out <OUT>` | Where to write the page. Without it, the page is printed. |
 
 ## `byard explain`
 

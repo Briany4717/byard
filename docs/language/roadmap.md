@@ -15,7 +15,7 @@ So every step below ends the same way: **its cases lose their `gap:` line, the r
 loses its note, and this file loses the step.** When this file is empty and the suite has no
 gap, the language is where this document wanted it.
 
-As written, the suite has 849 cases, and every one holds: there are no gaps.
+As written, the suite has 1099 cases, and every one holds: there are no gaps.
 
 ```sh
 cargo test -p byard-cli --test it conformance -- --nocapture

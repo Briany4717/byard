@@ -18,7 +18,7 @@ You describe the interface in **byld**, a small typed language for views,
 styles and state, and write everything else (networking, storage, business
 rules) in ordinary Rust. The two halves meet through generated bindings, not a
 bridge or a serializer. While you work, `byard dev` reloads the window on every
-save and keeps your app's state.
+save and keeps your app's state through most edits.
 
 ```
 View Counter() {
@@ -35,8 +35,8 @@ View Counter() {
 
 Pre-alpha. The engine, the language and the tools work, and the repository
 builds a multi-screen reference app ([Aura Weather](examples/aura_weather)).
-0.1.0 is the first release. The language and the Rust APIs will still change
-before 1.0.
+0.1.0 is the first release, on crates.io, and 0.2.0-beta.1 is a pre-release on
+GitHub. The language and the Rust APIs will still change before 1.0.
 
 It runs on macOS, Linux and Windows. Mobile hosts do not exist yet.
 
@@ -74,7 +74,7 @@ cargo run -p byard-cli -- check crates/byard-cli/examples/todo
 cargo run -p byard-cli -- shot examples/aura_weather -o aura.png
 ```
 
-There are about forty small examples under
+There are about eighty small examples under
 [`crates/byard-cli/examples`](crates/byard-cli/examples), one per feature:
 `todo`, `navigation`, `theme`, `font_families`, `icon_font`, `text_input`, `text_editing`,
 `shape_morph`, `frosted_glass` and so on. Each one's `main.byd` starts with
@@ -100,10 +100,12 @@ what to look for when you run it.
 - **Data and I/O.** List operations in the language; HTTP, JSON, timers and
   persistent storage as built-in capabilities; your own Rust controllers for
   anything else, called asynchronously from a view.
+- **Windows and panels.** Several windows in one program, sharing its state, and
+  on Wayland, panels such as a bar or a dock.
 - **Packages.** Share views, fonts and a theme as a package, from a path, git,
-  or a registry directory (`byard publish`).
-- **Custom widgets in Rust.** A widget that needs its own drawing (a chart, a
-  map) is written in Rust and used from byld like any element.
+  or a registry, a directory or a URL (`byard publish`).
+- **Native views in Rust.** A widget that needs its own drawing (a chart, a
+  map) is a native view, written in Rust and used from byld like any element.
 
 ## A project
 
@@ -112,7 +114,7 @@ my_app/
   byard.toml     # name, entry view, theme, fonts, dependencies
   src/main.byd   # the view named Main is what runs
   src/*.byd      # other views, visible to each other without imports
-  src/main.rs    # only if the app has Rust controllers or widgets
+  src/main.rs    # only if the app has Rust controllers or native views
 ```
 
 `byard new` puts `main.byd` beside the manifest and not under `src/`. Both
@@ -143,13 +145,13 @@ Unchanged parts of a frame are not laid out or redrawn again.
 
 | Crate | What it is |
 |-------|------------|
-| `byard` | What an app depends on: `App`, the controller and widget APIs |
+| `byard` | What an app depends on: `App`, the controller and native view APIs |
 | `byard-core` | The engine: rendering, layout, text, the frame and threading |
 | `byard-compiler` | The byld parser, checker and interpreter |
 | `byard-project` | Reading a project: manifest, theme, packages, lockfile |
-| `byard-platform` | The window and input host (winit) |
+| `byard-platform` | The window and input host (winit, and Wayland for panels) |
 | `byard-cli` | The `byard` command |
-| `byard-macro` | The macros for controllers and native widgets |
+| `byard-macro` | The macros for controllers and native views |
 | `byld-lsp` | Editor support (early) |
 
 The design documents are in [`docs/rfcs`](docs/rfcs).
@@ -159,9 +161,9 @@ The design documents are in [`docs/rfcs`](docs/rfcs).
 See [CONTRIBUTING.md](CONTRIBUTING.md). Before opening a pull request, run
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
 ```
 
 and, if you changed how anything is drawn, run the affected example and look

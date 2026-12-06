@@ -1159,7 +1159,7 @@ error[MissingShapeParam]: `arc` is missing its required `r` parameter
 
 `a || b ? x : y`: in edition 2026, `?:` binds tighter than `||`, so this is `a || (b ? x : y)`, which is usually not what the writer meant. In edition 2027 `?:` is looser than `||`, the expression is `(a || b) ? x : y`, and there is no warning.
 
-```byld,fails
+```byld,fails,edition2026
 View Main() {
     var a = false
     var b = true

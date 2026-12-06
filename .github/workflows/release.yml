@@ -186,6 +186,8 @@ jobs:
 
   # Run on pull requests too, so that what only a tag would reach is tried
   # before one: gathering what the jobs built, the checksums and the text.
+  # They are gathered under `release/`, which the repository does not have:
+  # in `assets/`, its own folder of that name was gathered with them.
   assemble:
     name: Assemble the release
     needs: [notes, binaries, guide, extension]

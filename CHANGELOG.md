@@ -54,7 +54,7 @@ and this version's guide.
 - **A new project is written in the newest edition.** `byard new` writes `edition = "2027"` into the `byard.toml` it makes. A project that names no edition is still read in `2026`, and `byard fix` moves it.
 - **Soft edges keep what is behind them.** The anti-aliased edge of a shape now blends over the translucent boxes and shadows painted behind it, in paint order, instead of leaving a one-pixel dark or see-through outline (an opaque line on a translucent panel, a card on its own shadow).
 - **A view called `Panel` is now `IntrinsicShadowed`.** `Panel` is an element (RFC-0068), as `Window` is, so a program's own `View Panel` has to be called something else.
-- **For Rust code that drives `byard-core` directly: an `InputEvent` names its surface.** It has a `surface: SurfaceId` field, `SurfaceId::MAIN` for the one window every program has today, so an `InputEvent { … }` written out in full needs `surface: SurfaceId::MAIN` (or `..` from one that has it). `Engine` also gains `add_surface`, `resize_surface`, `drop_surface` and `render_surfaces` on a shared `Gpu`, the ground RFC-0068's windows and panels are built on. Apps written in Byld, and `byard::App`, see no change.
+- **For Rust code that drives `byard-core` directly: an `InputEvent` names its surface.** It has a `surface: SurfaceId` field, `SurfaceId::MAIN` for the one window every program has today, so an `InputEvent { … }` written out in full needs `surface: SurfaceId::MAIN` (or `..` from one that has it). `Engine` also gains `add_surface`, `resize_surface`, `drop_surface` and `render_surfaces` on a shared `Gpu`, the ground RFC-0068's windows and panels are built on. Apps written in byld, and `byard::App`, see no change.
 
 ### Fixed
 
@@ -125,7 +125,7 @@ The first release.
 - **A keyword chosen with `?:`.** `align: on ? center : end`, and the same for `justify`, `direction`, `align_self`, `alignment`, `fit`, `axis`, `snap`, `transition`, `blur_quality` and a nested conditional, uses the word the condition picks and follows it; it was ignored without a word. Every word in it is checked.
 - **A state-only `with` animates back.** `on pressed { radius: 8 with anim.spring() }` now returns to the resting value on the same curve when the press ends; it used to snap back.
 - **`shadow` from a `let`, a `?:` or with a `with`.** A list of shadow tuples kept in a `let`, chosen between with `?:`, or followed by `with` is drawn, and a `with` moves it; a value that is no shadow is an error.
-- **`byard test`, and `byard shot --view`.** `shot --view Settings` draws a named view instead of `Main`, and `--wait MS` lets time pass between inputs. `byard test` runs a project's `tests/*.toml`: each test draws a view, taps, holds, hovers, presses keys and types, and checks the accessibility tree after any step. It needs no window and no GPU, so a package written only in Byld can test its own gallery in CI; `--shots DIR` also writes each test's picture where there is a GPU. RFC-0058.
+- **`byard test`, and `byard shot --view`.** `shot --view Settings` draws a named view instead of `Main`, and `--wait MS` lets time pass between inputs. `byard test` runs a project's `tests/*.toml`: each test draws a view, taps, holds, hovers, presses keys and types, and checks the accessibility tree after any step. It needs no window and no GPU, so a package written only in byld can test its own gallery in CI; `--shots DIR` also writes each test's picture where there is a GPU. RFC-0058.
 - **`shrink` on every flex child.** `shrink: 0` keeps a fixed-size child, such as a 24 wide icon beside a growing sibling, from being squeezed. It is `1` by default, and a `width` is still a size to start from and not a floor.
 - **`align_self` on every flex child** (`start`, `center`, `end`, `stretch`), to place one child across the axis whatever its parent's `align` says.
 - **A bare `TextField` a design system can style.** A field with `grow` and no `width` has no width of its own, so `grow: 1` between two icons no longer squeezes them, and `indicator: none` leaves out the focus line along its bottom edge.
@@ -418,7 +418,7 @@ The first release.
   weekday was out of reach in `byld`, and month names were a table every app
   wrote. Tokens: `YYYY`, `MMMM`, `MMM`, `MM`, `M`, `DD`, `D`, `dddd`, `ddd`,
   `HH`, `H`, `mm`; anything else is kept. Text that is not a date reads as
-  nothing, so `?? "—"` gives it a default. English names only for now.
+  nothing, so `?? "unknown"` gives it a default. English names only for now.
 
 - **`App::hot_reload(true)` follows the project while an app runs.** An app
   with a Rust half (controllers, native views, shaders) could not be
@@ -924,7 +924,7 @@ The first release.
   `Canvas`, `TextField`, `Toggle`, `Slider`, `Checkbox`, `RadioButton`
   and `VectorIcon` laid themselves out from their own size and ignored it.
 
-- **A method is camelCase in Byld, wherever it comes from.** A controller's
+- **A method is camelCase in byld, wherever it comes from.** A controller's
   `fn export_csv` is now `room.exportCsv(...)`, and the animation curves
   `anim.ease_in`, `anim.ease_out` and `anim.ease_in_out` are now
   `anim.easeIn`, `anim.easeOut` and `anim.easeInOut`, and so is the easing word

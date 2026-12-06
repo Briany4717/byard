@@ -320,8 +320,33 @@ child is a control of your own that reads and writes the value, as a switch or a
 field does, declare the parameter [`bind`](views-and-parameters.md#binding-a-var)
 and pass the `var` itself.
 
-State that every view reads and writes, such as who is signed in, is a
-[`store`](language-reference.md#stores) declared outside the views, with one
-instance for the whole program. `persist` keeps a store between runs. Anything else
-that must outlive the app, such as a saved list, goes in the `Store` capability,
-which [Data and I/O](data-and-io.md#store) covers.
+State that every view reads and writes, such as who is signed in, goes in a `store`:
+
+```byld
+type User = { name: Str }
+store Session { user: User? = none }
+
+View Header() {
+    inject Session as session
+    Text(session.user?.name ?? "Guest")
+}
+
+View Main() {
+    inject Session as session
+
+    Column #[p: 24, gap: 8] {
+        Header()
+        Button("Sign in") => session.user = { name: "Ada" }
+    }
+}
+```
+
+A `store` is declared outside the views, and the whole program has one of it. Each field has
+a type and a default. A view reaches it with `inject`, and a write to a field is seen by every
+view that reads that field. `byard dev` keeps what a store holds when it reloads a file, as
+it keeps a `var`.
+
+`store Settings persist "settings" { … }` also keeps the store between runs, saved under that
+key of the app's `Store` capability. Anything else that must outlive the app, such as a saved
+list, goes in the `Store` capability itself, which [Data and I/O](data-and-io.md#store) covers.
+The [reference](language-reference.md#stores) has the rules.

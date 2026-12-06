@@ -26,9 +26,9 @@ engine and no JavaScript.
 
 An app has two parts, and each is written in the language that suits it.
 
-**The interface is written in byld.** Byld is a small typed language for views,
-state and styles. Its files end in `.byd`. A view says what is on the screen as
-a function of its state, and the engine keeps the screen in step with it.
+**The interface is written in byld.** It is a small typed language for views,
+state and styles, and its files end in `.byd`. A view says what is on the screen
+as a function of its state, and the engine keeps the screen in step with it.
 
 **Everything else is written in Rust.** Networking that is not plain HTTP, a
 database, business rules, a chart that needs its own drawing code: these are
@@ -59,18 +59,19 @@ Boxes, text, shadows, blur and vector shapes all go to the GPU. Animation runs
 there too: a property you animate does not trigger layout.
 
 **Developer experience.** `byard dev` reloads the window on every save and keeps
-your state through most edits. `byard check` reads a whole project and finds a misspelt name, a
-wrong type or an unknown attribute without opening a window, so CI can run it.
-`byard shot` draws a project to a PNG, also without a window, and `byard fmt` gives every file
-the same layout.
+your state through most edits. `byard check` reads a whole project and finds a
+misspelt name, a wrong type or an unknown attribute without opening a window, so CI can run it. `byard shot` draws
+a project to a PNG, also without a window, and `byard fmt` gives every file the
+same layout.
 
 ## Status
 
 Byard is pre-alpha. The engine, the language and the tools work, and the
 repository builds a multi-screen reference app,
 [Aura Weather](https://github.com/Briany4717/byard/tree/main/examples/aura_weather).
-0.1.0 is the first release, on crates.io. The language and the Rust APIs will
-still change before 1.0, and a minor version can break them.
+0.1.0 is the first release, on crates.io. 0.2.0-beta.1 is a pre-release on GitHub,
+for trying the language before 1.0. The language and the Rust APIs will still
+change before 1.0, and a minor version can break them.
 
 ## How to read this guide
 

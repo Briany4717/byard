@@ -42,8 +42,10 @@ anywhere a value is wanted, in a text, an attribute or a `let`.
 | Record | `{ name: "Ada", score: 3 }` |
 | Pair, quad | `(8, 16)`, `(top: 4, horizontal: 8)` |
 
-A colour is an `Int`. `0xRRGGBB` is opaque and `0xAARRGGBB` carries an alpha, so
-`0x80FF0000` is half-transparent red. Angles and durations are written with their
+A colour is written `0xRRGGBB`, which is opaque, or `0xAARRGGBB`, which carries an
+alpha, so `0x80FF0000` is half-transparent red. In edition 2026 a colour is an `Int`.
+From 2027 it is a [`Color`](language-reference.md#colours-durations-and-angles), and a
+number written where one is wanted is one. Angles and durations are written with their
 unit and mean something only where an angle or a duration is wanted, as in
 `rotate: 90deg` and `anim.linear(200ms)`.
 
@@ -66,9 +68,9 @@ From the loosest to the tightest:
 | `++` `--` | Add or subtract one, in actions only |
 | `.` `[ ]` `( )` | Field, index, call |
 
-`? :` binds tighter than `||`, unlike C and JavaScript, so `a || b ? x : y` is
-`a || (b ? x : y)`. That is almost never what was meant, so the checker warns about
-it. Write the parentheses you mean, `(a || b) ? x : y`:
+In edition 2026, `? :` binds tighter than `||`, unlike C and JavaScript, so
+`a || b ? x : y` is `a || (b ? x : y)`. That is almost never what was meant, so the
+checker warns about it. Write the parentheses you mean, `(a || b) ? x : y`:
 
 ```byld,fails
 View Main() {
@@ -82,12 +84,17 @@ View Main() {
 warning[MixedTernaryPrecedence]: `?:` binds tighter than `||`
 ```
 
+In edition 2027 the two swap, as in C: `a || b ? x : y` is `(a || b) ? x : y`, and
+there is no warning. `byard fix` writes the parentheses that keep an older program's
+meaning.
+
 `&&` and `||` stop as soon as the answer is known, so the right side may safely
 depend on the left: `xs.len > 0 && xs[0] > 5`.
 
 Arithmetic on two `Int`s gives an `Int`, so `7 / 2` is `3`. Make one side a
 `Float` for a fraction: `7 / 2.0` is `3.5`. Dividing by zero gives `0` and does
-not stop the app.
+not stop the app, and `byard dev` reports it as a
+[fault](language-reference.md#faults).
 
 `%` is the remainder, and is good for wrapping a counter or striping a list:
 `7 % 3` is `1`, `7.5 % 2` is `1.5`, and `n % 2 == 0` is true for even `n`. The
@@ -323,8 +330,9 @@ View Main() {
 
 A case is written `Size.large`. It can be compared with `==` and `!=`, chosen with `? :`, kept in a
 `var` and passed to a view. In a string it is its name, and that is also what a controller or JSON
-sees: an enum is text at run time. To show one thing for each case, use a chain of `when`s
-(see [`else when`](state.md#else-when)) or `? :`; there is no `match`.
+sees: an enum is text at run time. To show one thing for each case, use
+[`match`](language-reference.md#match), which checks that every case is covered, or a
+chain of `when`s (see [`else when`](state.md#else-when)).
 
 What an enum buys over a string is that a mistake is an error where it is written, with the
 closest case, instead of a value that is never equal to anything:
@@ -459,8 +467,10 @@ quantity from going below zero without a `fn`, and `n.max(0).min(10)` clamps it.
 `min` and `max` with no argument are still the ones of a list. To keep money
 exact, count it in whole cents as an `Int`; to show two decimals, use `{x:.2}`.
 
-`Int` arithmetic that goes past the largest `Int` wraps around without a
-warning today, so a sum of big numbers can come out negative.
+`Int` arithmetic that goes past the largest or smallest `Int` is a
+[fault](language-reference.md#faults). In edition 2027 the result stops at the
+largest or smallest `Int`. In 2026 it wraps around, so a sum of big numbers can
+come out negative.
 
 ```byld,fragment
 let moment = "2026-10-16T14:00"

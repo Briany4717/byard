@@ -83,8 +83,8 @@ when closed { Text("Closed") }
 ```
 
 A `Box` with a `tap` is read as a button too, and a pointer and a screen reader can press
-it, but the keyboard does not reach it until you say what it is: give it
-`a11y_role: button` (or the role it has), and Tab stops on it and Space and Enter press it.
+it. The keyboard does not reach it until you say what it is: give it `a11y_role: button`
+(or the role it has), and Tab stops on it and Space and Enter press it.
 A `Button` needs nothing.
 
 `a11y_label` is a string expression, so `a11y_label: "{count} unread"` is read out as the

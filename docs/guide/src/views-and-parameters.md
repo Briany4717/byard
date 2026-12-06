@@ -80,7 +80,7 @@ The types you will use:
 
 | Type | What it holds | Example |
 |------|---------------|---------|
-| `Int` | A whole number. Colours are `Int`s too. | `42`, `0x3B82F6` |
+| `Int` | A whole number. In edition 2026, colours are `Int`s too. | `42`, `0x3B82F6` |
 | `Float` | A number with a fraction | `0.5`, `-12.0` |
 | `Str` | Text | `"Ada"` |
 | `Bool` | `true` or `false` | `true` |
@@ -324,8 +324,8 @@ only be compared with a parameter that declared it (or `content`); comparing any
 ### Leaving a value out
 
 `Fn` and `Slot` may be left out with `= none`, and so may a value of any type: write
-the type with a `?`. `color: Color? = none` is a colour or nothing (a colour is an
-`Int`, and `Color` is the name for it).
+the type with a `?`. `color: Color? = none` is a colour or nothing. (`Color` is a type of
+its own from edition 2027, and another name for `Int` in 2026.)
 
 ```byld
 View Pill(label: Str, color: Color? = none) {

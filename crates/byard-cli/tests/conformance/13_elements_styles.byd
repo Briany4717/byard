@@ -396,3 +396,12 @@ View Main() {
         let = 3
     }
 }
+
+//# case: a-view-with-a-syntax-error-still-tells-its-attributes
+//# error: UnexpectedToken
+//# error: UnknownAttribute
+//# gap: a view that does not parse has nothing told about its attributes
+View Main() {
+    Text("a") #[bgg: 1]
+    let = 2
+}

@@ -826,6 +826,16 @@ impl PlatformHost for Host {
         );
     }
 
+    fn on_popup_done(&mut self, surface: byard_core::SurfaceId) {
+        self.push_on(
+            surface,
+            byard_core::EventKind::PopupDone,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            None,
+        );
+    }
+
     fn on_redraw(&mut self, surface: byard_core::SurfaceId) -> Result<(), ByardError> {
         let Some(engine) = self.engine.as_mut() else {
             return Ok(());

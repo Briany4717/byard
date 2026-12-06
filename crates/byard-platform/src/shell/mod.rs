@@ -19,12 +19,23 @@
 //! With nothing in flight nothing is committed and the loop sleeps in
 //! `poll(2)`: `WAYLAND_DEBUG=1` shows no traffic for a still bar.
 //!
+//! # Popups
+//!
+//! An anchored `Overlay` in a panel is a `SurfaceKind::Popup` (RFC-0068 §7),
+//! made here as an `xdg_popup` of its parent's surface: `get_popup` of the
+//! layer surface for a panel, the parent's `xdg_surface` for a window or for
+//! the popup a submenu opens from. Its positioner is the [`PopupSpec`] the
+//! interpreter worked out, and the compositor places it. A popup that is a
+//! focus scope takes the grab with the last press's serial, and a click
+//! outside it is the compositor's `popup_done`, which the program hears as
+//! `EventKind::PopupDone`.
+//!
+//! [`PopupSpec`]: byard_core::surface::PopupSpec
+//!
 //! # What is not here
 //!
 //! Text input (IME) and compose keys: a text field in a panel takes the keys
-//! the keymap gives and nothing an input method would add. Popups are the next
-//! step; `Backend::create` and `Backend::configure` are where a
-//! `SurfaceKind::Popup` arm goes.
+//! the keymap gives and nothing an input method would add.
 
 #[cfg(feature = "a11y")]
 mod a11y;
@@ -33,6 +44,7 @@ mod handlers;
 mod keys;
 mod layer;
 mod outputs;
+mod popup;
 mod region;
 mod seat;
 mod xkb;
@@ -66,6 +78,8 @@ use smithay_client_toolkit::seat::pointer::cursor_shape::CursorShapeManager;
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{LayerShell, LayerSurface};
 use smithay_client_toolkit::shell::xdg::XdgShell;
+use smithay_client_toolkit::shell::xdg::XdgSurface as _;
+use smithay_client_toolkit::shell::xdg::popup::Popup;
 use smithay_client_toolkit::shell::xdg::window::{Window, WindowDecorations};
 
 use crate::unsupported;
@@ -127,6 +141,8 @@ struct Surf {
     logical: (u32, u32),
     /// Whether the compositor has configured it, which is when it may draw.
     configured: bool,
+    /// The token of the last `xdg_popup.reposition` sent (popups only).
+    reposition: u32,
     /// Whether the engine has a wgpu surface for it.
     drawable: bool,
     /// Whether a newer frame than the last drawn is waiting for it.
@@ -145,6 +161,7 @@ struct Surf {
 enum Role {
     Layer(LayerSurface),
     Window(Window),
+    Popup(Popup),
 }
 
 impl Role {
@@ -152,6 +169,7 @@ impl Role {
         match self {
             Self::Layer(l) => l.commit(),
             Self::Window(w) => w.commit(),
+            Self::Popup(p) => p.wl_surface().commit(),
         }
     }
 }
@@ -486,6 +504,7 @@ impl Shell {
         match spec.kind {
             SurfaceKind::Panel => self.make_panel(id, spec),
             SurfaceKind::Window => self.make_toplevel(id, spec),
+            SurfaceKind::Popup => self.make_popup(id, spec),
             // A surface kind this backend has no way to make yet; a new
             // kind's arm goes above this one.
             _ => Err(format!(
@@ -614,6 +633,64 @@ impl Shell {
         Ok(())
     }
 
+    fn make_popup(&mut self, id: SurfaceId, spec: &SurfaceSpec) -> Result<(), String> {
+        let Some(xdg) = self.xdg.as_ref() else {
+            return Err(
+                "this compositor does not offer xdg_wm_base, so it cannot open a popup".to_string(),
+            );
+        };
+        let Some(wanted) = spec.popup.as_ref() else {
+            return Err("a popup has no positioner data".to_string());
+        };
+        // The interpreter opens a popup from a parent it has drawn, so the
+        // parent is open; one that is not is a bookkeeping mistake.
+        let Some(parent) = self.surfs.get(wanted.parent) else {
+            return Err(format!(
+                "a popup's parent {:?} is not an open surface",
+                wanted.parent
+            ));
+        };
+        let positioner = popup::positioner(xdg, wanted, spec.size)?;
+        let (wl, viewport, fractional) = self.new_wl_surface(id);
+        // It opens on its parent's screen, at its parent's scale.
+        let scale = parent.scale;
+        let parent_xdg = match &parent.role {
+            Role::Layer(_) => None,
+            Role::Window(w) => Some(w.xdg_surface()),
+            Role::Popup(p) => Some(p.xdg_surface()),
+        };
+        let made = Popup::from_surface(parent_xdg, &positioner, &self.qh, wl.clone(), xdg)
+            .map_err(|e| format!("a popup could not be made: {e}"))?;
+        if let Role::Layer(ls) = &parent.role {
+            ls.get_popup(made.xdg_popup());
+        }
+        if wanted.grab {
+            // A grab names the press that opened the popup. With no press yet
+            // (a popup opened by a timer) there is nothing to name, and the
+            // popup opens without one.
+            if let Some((seat, serial)) = self.seat.last_press() {
+                made.xdg_popup().grab(seat, serial);
+            }
+        }
+        // The initial commit, with no buffer: it asks for the first `configure`.
+        wl.commit();
+        #[cfg(feature = "a11y")]
+        self.a11y.attach(id, &self.a11y_tx);
+        self.surfs.insert(
+            id,
+            Surf::new(
+                spec.clone(),
+                None,
+                Role::Popup(made),
+                wl,
+                viewport,
+                fractional,
+                scale,
+            ),
+        );
+        Ok(())
+    }
+
     /// Makes the panels that were waiting for a screen that is there now.
     fn make_waiting(&mut self) {
         let waiting = std::mem::take(&mut self.waiting);
@@ -689,6 +766,22 @@ impl Shell {
                     apply_window_bounds(w, spec);
                     w.commit();
                 }
+            }
+            (Role::Popup(p), _) => {
+                let moved = spec.popup != surf.spec.popup || spec.size != surf.spec.size;
+                if moved && p.xdg_popup().version() >= popup::REPOSITION_SINCE {
+                    if let (Some(xdg), Some(wanted)) = (self.xdg.as_ref(), spec.popup.as_ref()) {
+                        match popup::positioner(xdg, wanted, spec.size) {
+                            Ok(positioner) => {
+                                surf.reposition = surf.reposition.wrapping_add(1);
+                                p.reposition(&positioner, surf.reposition);
+                            }
+                            Err(e) => eprintln!("  a popup could not be placed again: {e}"),
+                        }
+                    }
+                }
+                // Before version 3 a popup cannot be moved: it stays where it
+                // opened, and its content is laid out again at its new size.
             }
             (Role::Layer(_), None) => {}
         }
@@ -1014,6 +1107,7 @@ impl Surf {
             scale,
             logical: (0, 0),
             configured: false,
+            reposition: 0,
             drawable: false,
             // A surface made late (its screen was not there) has missed the
             // request the bookkeeping made for it when it was asked for.

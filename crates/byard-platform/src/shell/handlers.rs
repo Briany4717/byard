@@ -28,13 +28,15 @@ use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::wlr_layer::{
     LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
 };
+use smithay_client_toolkit::shell::xdg::popup::{Popup, PopupConfigure, PopupHandler};
 use smithay_client_toolkit::shell::xdg::window::{Window, WindowConfigure, WindowHandler};
 use smithay_client_toolkit::{
     delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_touch, delegate_xdg_shell, delegate_xdg_window, registry_handlers,
+    delegate_seat, delegate_touch, delegate_xdg_popup, delegate_xdg_shell, delegate_xdg_window,
+    registry_handlers,
 };
 
-use super::{Role, Shell, layer};
+use super::{Role, Shell, layer, popup};
 
 delegate_compositor!(Shell);
 delegate_output!(Shell);
@@ -44,6 +46,7 @@ delegate_touch!(Shell);
 delegate_layer!(Shell);
 delegate_xdg_shell!(Shell);
 delegate_xdg_window!(Shell);
+delegate_xdg_popup!(Shell);
 delegate_registry!(Shell);
 
 impl Shell {
@@ -52,6 +55,14 @@ impl Shell {
         self.surfs
             .iter()
             .find(|(_, s)| matches!(&s.role, Role::Layer(l) if l == layer))
+            .map(|(id, _)| id)
+    }
+
+    /// The surface that has `popup` as its role object.
+    fn find_popup(&self, popup: &Popup) -> Option<SurfaceId> {
+        self.surfs
+            .iter()
+            .find(|(_, s)| matches!(&s.role, Role::Popup(p) if p == popup))
             .map(|(id, _)| id)
     }
 
@@ -166,10 +177,10 @@ impl PointerHandler for Shell {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlPointer,
+        pointer: &WlPointer,
         events: &[PointerEvent],
     ) {
-        self.pointer_events(events);
+        self.pointer_events(pointer, events);
     }
 }
 
@@ -178,14 +189,14 @@ impl TouchHandler for Shell {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlTouch,
-        _: u32,
+        touch: &WlTouch,
+        serial: u32,
         _: u32,
         surface: WlSurface,
         id: i32,
         position: (f64, f64),
     ) {
-        self.touch_down(&surface, id, position);
+        self.touch_down(touch, serial, &surface, id, position);
     }
 
     fn up(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, _: u32, _: u32, id: i32) {
@@ -282,6 +293,34 @@ impl WindowHandler for Shell {
             opening,
         );
         self.configured(id, size);
+    }
+}
+
+impl PopupHandler for Shell {
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        popup: &Popup,
+        config: PopupConfigure,
+    ) {
+        let Some(id) = self.find_popup(popup) else {
+            return;
+        };
+        let asked = self.surfs.get(id).map_or((0.0, 0.0), |s| s.spec.size);
+        self.configured(
+            id,
+            popup::configured_size((config.width, config.height), asked),
+        );
+    }
+
+    fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup) {
+        // The compositor took the popup away (a click outside one with the
+        // grab). The program runs its overlay's `dismiss`, and destroys the
+        // surface when the overlay is gone.
+        if let Some(id) = self.find_popup(popup) {
+            self.host.on_popup_done(id);
+        }
     }
 }
 

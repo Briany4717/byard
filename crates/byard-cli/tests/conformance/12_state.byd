@@ -841,3 +841,25 @@ View Main() {
     on mount => { app.picked = "x" }
     Text("{app.picked ?? 0}")
 }
+
+//# case: private-view-only-a-packages-view-of-its-name-draws-is-unused
+//# warning: UnusedView
+use kit
+private View Badge() { Text("b") }
+View Main() { kit.Card() }
+//# package: kit
+View Badge() { Text("k") }
+View Card() { Badge() }
+
+//# case: var-only-a-packages-view-of-its-name-reads-is-unused
+//# warning: UnusedVariable
+use kit
+View Main() {
+    var label = "m"
+    kit.Card()
+}
+//# package: kit
+View Card() {
+    var label = "k"
+    Text(label)
+}

@@ -1150,8 +1150,6 @@ unused-view      = "allow"
 untyped-reply    = "allow"
 ```
 
-> **Not yet.** A name another view of a package never reads counts as used. (`12_state.byd`)
-
 ### Functions in a view
 
 A `fn` inside a view is as a shared one, and may also read the view's state. It is

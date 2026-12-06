@@ -632,6 +632,14 @@ pub trait PlatformHost {
     /// Defaults to a no-op.
     fn on_surface_close(&mut self, _surface: crate::SurfaceId) {}
 
+    /// Called when the compositor dismisses a popup (`xdg_popup.popup_done`,
+    /// RFC-0068 §7), as it does on a click outside a popup that has the grab:
+    /// the host passes it on to the program as an [`EventKind::PopupDone`] of
+    /// that surface, which runs the overlay's `dismiss`.
+    ///
+    /// Defaults to a no-op.
+    fn on_popup_done(&mut self, _surface: crate::SurfaceId) {}
+
     /// Called when a pointer (mouse) button changes state over `surface` at
     /// coordinates (x, y).
     ///

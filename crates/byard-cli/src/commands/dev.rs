@@ -1848,6 +1848,20 @@ impl PlatformHost for App {
         }
     }
 
+    fn on_popup_done(&mut self, surface: byard_core::SurfaceId) {
+        if let Some(engine) = &self.engine {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface,
+                kind: byard_core::platform::EventKind::PopupDone,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
+                payload: None,
+                time_ms: now_ms(),
+                mods: self.mods,
+            });
+        }
+    }
+
     /// Dev chords, consumed before the router ever sees them (RFC-0030 §V3).
     ///
     /// A chord that reached `dispatch_events` would be indistinguishable from

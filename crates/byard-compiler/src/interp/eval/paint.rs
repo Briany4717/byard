@@ -1094,7 +1094,7 @@ impl Interpreter {
                 // RFC-0037 clip masks: `Clip #[rrect: r]` clips its subtree
                 // to its own laid-out box. A zero (or absent) radius is a
                 // plain rectangular clip, which costs exactly what a
-                // `ScrollView`'s does — a scissor — so wrapping content in a
+                // `ScrollView`'s does, a scissor, so wrapping content in a
                 // square `Clip` is not a new expense.
                 // Clips are cut where their content is stored: inside a rotated
                 // group that is upright, and the composite turns clip and content

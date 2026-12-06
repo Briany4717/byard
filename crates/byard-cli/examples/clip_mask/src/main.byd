@@ -7,14 +7,14 @@
 //
 // Why this is not `radius:` on a box: a box's radius rounds the box's own
 // fill. It does nothing to the children painted over it, which keep their
-// square corners and spill past the curve. A clip is the other thing — it
+// square corners and spill past the curve. A clip is the other thing: it
 // decides which fragments of a *subtree* survive.
 //
 // What to verify visually:
 //   1. First card: the four coloured tiles are cut by the 28px curve. The
 //      corner tiles lose their outer corners, and nothing pokes past the arc.
 //   2. Second card: the same tiles, same layout, no clip. The corners are
-//      square and the tiles reach the edges. This is the control — the two
+//      square and the tiles reach the edges. This is the control: the two
 //      cards differ only by the `Clip` wrapper.
 //   3. Third card: `rrect` takes the same per-corner tuple `radius:` does, so
 //      only the top corners are rounded and the bottom edge stays flat.
@@ -61,7 +61,7 @@ View Main() {
             Tiles()
         }
 
-        Label("no clip — the control")
+        Label("no clip: the control")
         Box #[width: 180, height: 120] {
             Tiles()
         }

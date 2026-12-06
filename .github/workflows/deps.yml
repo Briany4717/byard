@@ -1,7 +1,7 @@
 name: Dependencies
 
 # The committed lockfile is what CI builds, which is the point of committing
-# it — but it also means nobody finds out that the ecosystem moved until
+# it, but it also means nobody finds out that the ecosystem moved until
 # somebody bumps something. This job goes and looks, on its own schedule.
 #
 # It exists because of a real morning: `tinyvec 1.13.0` shipped with a missing

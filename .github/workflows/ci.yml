@@ -74,7 +74,7 @@ jobs:
 
       # `--locked` on every cargo invocation that resolves. The lockfile is
       # committed, so a build that needs to change it is a build whose inputs
-      # nobody chose — CI must refuse it rather than quietly resolve something
+      # nobody chose. CI must refuse it rather than quietly resolve something
       # newer than what was reviewed.
       - name: test
         run: cargo test --locked --workspace

@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Byard: native apps in Rust and byld</title>
+<meta name="description" content="Byard is a UI framework for native apps, written in Rust and rendered straight to the GPU. You describe the interface in byld, a small typed language.">
+<link rel="icon" href="brand/byard-icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="./">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="brand/byard-mark-dark.svg">
+      <img src="brand/byard-mark-light.svg" alt="" width="32" height="32">
+    </picture>
+    <span>Byard</span>
+  </a>
+  <nav aria-label="Main">
+    <a href="guide/latest/">Guide</a>
+    <a href="#versions">Versions</a>
+    <a href="https://github.com/Briany4717/byard">GitHub</a>
+  </nav>
+</header>
+
+<main>
+  <section class="hero">
+    <h1>Native apps, drawn straight to the GPU.</h1>
+    <p class="lead">Byard is a UI framework written in Rust. You describe the interface in
+      <strong>byld</strong>, a small typed language for views, styles and state, and write
+      everything else in ordinary Rust. There is no web view, no browser engine and no
+      JavaScript.</p>
+    <p class="actions">
+      <a class="button primary" href="guide/latest/">Read the guide</a>
+      <a class="button" href="#install">Install</a>
+    </p>
+  </section>
+
+  <section class="sample" aria-labelledby="sample-title">
+    <h2 id="sample-title">A whole app</h2>
+    <pre><code>View Counter() {
+    var count = 0
+
+    Column #[gap: 20, p: 32, align: center] {
+        Text("{count} taps") #[size: 24]
+        Button("+") #[bg: 0x3B82F6, color: 0xFFFFFF, radius: 8] =&gt; count++
+    }
+}</code></pre>
+    <p>Tap the button and <code>count</code> goes up. The text reads <code>count</code>, so it
+      changes with it. There is no listener to attach and no state object to update.</p>
+  </section>
+
+  <section class="grid" aria-label="What you get">
+    <article>
+      <h3>Two halves</h3>
+      <p>The interface is byld. Networking beyond HTTP, a database or a chart that needs its own
+        drawing is Rust. They meet through generated bindings, not a bridge.</p>
+    </article>
+    <article>
+      <h3>Live reload</h3>
+      <p><code>byard dev</code> reloads the window on every save and keeps your app's state.</p>
+    </article>
+    <article>
+      <h3>Cheap when idle</h3>
+      <p>A frame redraws only what changed. When nothing moves, the app draws nothing and waits
+        for an input, a timer or a reply.</p>
+    </article>
+    <article>
+      <h3>Errors that help</h3>
+      <p>Every error names the line and suggests the fix. <code>byard fix</code> moves a project
+        to a newer language edition.</p>
+    </article>
+    <article>
+      <h3>Accessible</h3>
+      <p>Screen readers, keyboard focus and text input with a caret, selection, clipboard and
+        input methods.</p>
+    </article>
+    <article>
+      <h3>macOS, Linux, Windows</h3>
+      <p>Metal, Direct3D 12 and Vulkan or OpenGL, through <code>wgpu</code>. Layout is
+        <code>taffy</code>, text is <code>cosmic-text</code>.</p>
+    </article>
+  </section>
+
+  <section id="install" class="install">
+    <h2>Install</h2>
+    <p>Byard is a pre-release: the language and the Rust APIs will still change before 1.0.</p>
+    <h3>Without Rust</h3>
+    <p>Download the archive for your computer from the latest
+      <a href="https://github.com/Briany4717/byard/releases">release</a>. It holds the
+      <code>byard</code> command and the language server, and the release also has the editor
+      extension for VS Code.</p>
+    <h3>With Rust</h3>
+<pre><code>cargo install byard
+byard new hello
+cd hello
+byard dev</code></pre>
+  </section>
+
+  <section id="versions" class="versions">
+    <h2>Documentation by version</h2>
+    <p>Each release keeps the guide it shipped with. <em>Development</em> follows the main
+      branch and may describe things no release has yet.</p>
+    <ul id="version-list" class="version-list">
+      <li><a href="guide/latest/">Latest release</a></li>
+      <li><a href="guide/dev/">Development</a></li>
+    </ul>
+    <noscript><p>The full list of versions needs JavaScript. The two links above always work.</p></noscript>
+  </section>
+</main>
+
+<footer>
+  <p>Byard is licensed under either of the
+    <a href="https://github.com/Briany4717/byard/blob/main/LICENSE-APACHE">Apache License 2.0</a>
+    or the <a href="https://github.com/Briany4717/byard/blob/main/LICENSE-MIT">MIT license</a>, at
+    your option.</p>
+  <p><a href="https://github.com/Briany4717/byard">Source</a> ·
+    <a href="https://github.com/Briany4717/byard/releases">Releases</a> ·
+    <a href="https://github.com/Briany4717/byard/blob/main/CHANGELOG.md">Changelog</a> ·
+    <a href="https://crates.io/crates/byard">crates.io</a></p>
+</footer>
+<script src="versions.js" defer></script>
+</body>
+</html>

@@ -271,7 +271,7 @@ fn an_element_cannot_anchor_to_itself() {
 /// A computed anchor name resolves, and does so without interning it.
 ///
 /// The interner is process-global and append-only for the life of the process,
-/// so a name built per frame — `"row-{i}"` in a list, say — would grow memory
+/// so a name built per frame (`"row-{i}"` in a list, say) would grow memory
 /// without bound and take the interner's write lock on the logic thread every
 /// time a new one appeared. The lookup compares text instead.
 ///

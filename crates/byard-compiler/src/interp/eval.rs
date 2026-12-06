@@ -1140,7 +1140,7 @@ pub struct Interpreter {
     /// `as <name>` anchors and the rect each resolved to this frame (RFC-0036).
     ///
     /// Filled by the main render walk and read by the overlay pass, which runs
-    /// after it — which is the whole reason an overlay may only anchor to a
+    /// after it. That is the whole reason an overlay may only anchor to a
     /// name declared before it: by the time the overlay is placed, the anchor's
     /// rect is a fact rather than a prediction.
     anchor_rects: std::collections::HashMap<Symbol, crate::interp::intrinsics::Rect>,

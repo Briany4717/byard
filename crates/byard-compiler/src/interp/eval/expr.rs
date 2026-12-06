@@ -2431,7 +2431,7 @@ impl Interpreter {
                 other => other,
             })),
             // `iso.formatDate("ddd D MMM")`: an ISO date written out, or
-            // nothing when the text is not one (so `?? "—"` reads naturally).
+            // nothing when the text is not one (so `?? "unknown"` reads naturally).
             "formatDate" => {
                 let mut pattern = self.lower_expr(&args.first()?.value, payload_name);
                 Some(Box::new(move |ctx| {

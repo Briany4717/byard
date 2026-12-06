@@ -126,8 +126,8 @@ fn flipped_edge(edge: &str) -> &'static str {
 /// Default-on, because an autocomplete that renders off the bottom of the
 /// window is a bug in almost every case; `anchor_flip: false` opts out.
 ///
-/// A flip happens at most once. If both sides overflow — a viewport too small
-/// to hold the overlay either way — the side with more room wins and the box is
+/// A flip happens at most once. If both sides overflow (a viewport too small
+/// to hold the overlay either way), the side with more room wins and the box is
 /// clamped into view rather than rendered where nobody can reach it.
 #[must_use]
 fn anchor_placement_flipped(
@@ -327,7 +327,7 @@ impl Interpreter {
             // RFC-0036: an anchored child is positioned by the overlay pass,
             // so its wrapper must not stretch it. It has to arrive at its own
             // content size, because that size is exactly what the placement
-            // measures against — a panel stretched to the viewport would be
+            // measures against: a panel stretched to the viewport would be
             // "placed" correctly and still cover the screen.
             let style = if self.is_pass_placed(child) {
                 anchor_wrapper_style(Some("__anchored"))
@@ -555,8 +555,8 @@ impl Interpreter {
         for slot in &ol.children {
             // RFC-0036: an overlay child naming an anchor is moved from where
             // the viewport wrapper put it onto the anchor's rect. The shift
-            // rides both channels — the paint transform and the hit-rect shift
-            // — because a dropdown you can see but not click is not placed.
+            // rides both channels, the paint transform and the hit-rect shift,
+            // because a dropdown you can see but not click is not placed.
             let shift = self.anchor_shift(slot, width, height);
             let mut transform = byard_core::frame::Transform::IDENTITY;
             transform.translate[0] += shift.0;

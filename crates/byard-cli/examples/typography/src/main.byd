@@ -12,7 +12,7 @@
 // What to verify visually:
 //   1. The keyword column gets visibly heavier downward. If those four lines
 //      look the same, the property is inert again.
-//   2. The numeric column is *continuous*, not four steps in disguise — 600
+//   2. The numeric column is *continuous*, not four steps in disguise: 600
 //      sits between 500 and 700 rather than snapping to one of them.
 //   3. `bold` and `700` are indistinguishable. They are one axis, not two
 //      parallel notions of weight.

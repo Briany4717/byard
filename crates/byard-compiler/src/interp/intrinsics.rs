@@ -74,7 +74,7 @@ pub enum PropType {
     /// keywords, or an integer `100..=900`.
     ///
     /// Its own type rather than `Int`, because `Int` accepts a bare identifier
-    /// and would let `weight: chunky` through in silence — and a weight that
+    /// and would let `weight: chunky` through in silence, and a weight that
     /// is quietly ignored is the exact failure this property is being fixed
     /// for. Rather than an `Enum`, because the axis is genuinely numeric and
     /// a variable font's `wght` takes the number.
@@ -82,7 +82,7 @@ pub enum PropType {
     /// A font family declared in `[assets.fonts]` (RFC-0034).
     ///
     /// Written as a bare name (`font: display`) or a string, and checked
-    /// against the families the project actually declares — which cannot
+    /// against the families the project actually declares, which cannot
     /// happen here, because this check knows nothing of the theme. What this
     /// type rules out is a value that could never be a family name at all;
     /// the "is it declared" half is a separate pass with the theme in hand.
@@ -758,7 +758,7 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
         // RFC's bare `edge`/`align`/`gap`, because `align` and `gap` are
         // already layout properties on every container and a second meaning
         // for them would be decided by whether an overlay happened to be the
-        // parent — the kind of context-dependence this catalogue exists to
+        // parent: the kind of context-dependence this catalogue exists to
         // prevent.
         props.insert("anchor_to", lay(PropType::Str));
         props.insert("anchor_edge", lay(PropType::Enum(ANCHOR_EDGE)));

@@ -1689,7 +1689,7 @@ impl LayoutAtlas {
             // RFC-0034: the weight changes the shaped width, so a leaf whose
             // weight moved is a leaf that must re-measure. Left out of the
             // fingerprint it would keep last frame's line breaks at the new
-            // weight — the silent staleness this fingerprint exists to stop.
+            // weight: the silent staleness this fingerprint exists to stop.
             .f32(f32::from(spec.weight))
             // RFC-0034: and the family, for exactly the same reason. A leaf
             // that changed face and kept its fingerprint keeps last frame's

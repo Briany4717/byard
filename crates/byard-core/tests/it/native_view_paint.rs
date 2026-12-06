@@ -499,8 +499,8 @@ fn a_view_whose_output_changed_repaints_even_though_nothing_else_did() {
 /// carried on the batch and hashed into the invalidation digest, so every
 /// bookkeeping assertion about it passes whether or not a single fragment is
 /// discarded. Staging used to drop the shape before the draw, and because the
-/// batches are recorded straight after the core pools — which leave the GPU
-/// scissor at their last clip run — the view did not draw unclipped, it drew
+/// batches are recorded straight after the core pools, which leave the GPU
+/// scissor at their last clip run, the view did not draw unclipped, it drew
 /// under whatever rectangle the rest of the scene happened to leave behind.
 ///
 /// So the assertion is deliberately two-sided: inside the clip the view still

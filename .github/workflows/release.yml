@@ -1,0 +1,221 @@
+name: Release
+
+# A tag `v<version>` builds the `byard` command and the language server for each
+# platform, the editor extension and the guide, and publishes them as a GitHub
+# release (a pre-release when the version has a `-`). A pull request that changes
+# this workflow or what it packages builds everything and publishes nothing, and
+# so does a run started by hand. See RELEASING.md.
+on:
+  push:
+    # Not `v*`, which the extension's `vscode-v*` tags also match.
+    tags: ["v[0-9]*"]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "ci/release-notes.py"
+      - "ci/release-readme.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+
+jobs:
+  # Before anything is built: a tag that is not the workspace's version, or a
+  # version with no notes, is a release nobody can name.
+  notes:
+    name: Version and notes
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.notes.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - id: notes
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          python3 ci/release-notes.py ${TAG:+"$TAG"} > notes.md
+          version="$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'))['workspace']['package']['version'])")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notes
+          path: notes.md
+          if-no-files-found: error
+
+  binaries:
+    name: Build (${{ matrix.target }})
+    needs: notes
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu runner: the glibc it links is the oldest the
+          # binary will start on.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    env:
+      TARGET: ${{ matrix.target }}
+      NAME: byard-${{ needs.notes.outputs.version }}-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the toolchain
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add "$TARGET"
+        shell: bash
+
+      - name: Install Linux GPU dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev
+
+      # The C runtime is linked in on Windows, so a machine without the Visual
+      # C++ redistributable can run it.
+      - name: Build
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            export RUSTFLAGS="-C target-feature=+crt-static"
+          fi
+          cargo build --release --locked --target "$TARGET" -p byard -p byld-lsp
+
+      # What a person does first, with the file they will be given. Not for the
+      # Intel Mac, which the runner cannot be relied on to execute.
+      - name: Try it
+        if: matrix.target != 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          bin="$PWD/target/$TARGET/release/byard"
+          "$bin" --version
+          cd "$RUNNER_TEMP"
+          "$bin" new hello
+          "$bin" check hello
+
+      - name: Package
+        shell: bash
+        run: |
+          exe=""
+          if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+          mkdir -p "dist/$NAME"
+          cp "target/$TARGET/release/byard$exe" "target/$TARGET/release/byld-lsp$exe" "dist/$NAME/"
+          cp LICENSE-APACHE LICENSE-MIT "dist/$NAME/"
+          cp ci/release-readme.md "dist/$NAME/README.md"
+          cd dist
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a "$NAME.zip" "$NAME"
+          else
+            tar -czf "$NAME.tar.gz" "$NAME"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: byard-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  guide:
+    name: Guide
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the toolchain
+        run: rustup toolchain install --no-self-update
+
+      - name: Install mdbook
+        run: cargo install mdbook --version 0.5.4 --locked
+
+      - name: Build
+        run: |
+          mdbook build docs/guide -d "$PWD/byard-guide"
+          test -f byard-guide/index.html
+          zip -qr byard-guide.zip byard-guide
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: byard-guide
+          path: byard-guide.zip
+          if-no-files-found: error
+
+  extension:
+    name: Editor extension
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+
+      - run: npm ci
+
+      - name: Type check
+        run: npm run compile
+
+      - name: Package
+        run: npx --yes @vscode/vsce package --no-dependencies --out byld.vsix
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: byld-vsix
+          path: editors/vscode/byld.vsix
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [notes, binaries, guide, extension]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          pattern: "{byard-*,byld-vsix}"
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: notes
+          path: .
+
+      - name: Checksums
+        run: cd assets && sha256sum -- * > SHA256SUMS
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          flags=()
+          case "$TAG" in
+            *-*) flags+=(--prerelease) ;;
+          esac
+          { cat notes.md; echo; cat ci/release-readme.md; } > body.md
+          gh release create "$TAG" assets/* --verify-tag --title "Byard ${TAG#v}" --notes-file body.md "${flags[@]}"

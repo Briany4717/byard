@@ -148,7 +148,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "byard-compiler"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "byard-core",
  "bymsdfgen-core",
@@ -165,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "byard-core"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "arc-swap",
  "bumpalo",
@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "byard-project"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "byard-compiler",
  "byard-core",

@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "aura-weather"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "byard",
  "byard-compiler",
@@ -605,7 +605,7 @@ checksum = "5d20789868f4b01b2f2caec9f5c4e0213b41e3e5702a50157d699ae31ced2fcb"
 
 [[package]]
 name = "byard"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "byard-cli",
  "byard-compiler",
@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "byard-cli"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "byard",
  "byard-compiler",
@@ -645,7 +645,7 @@ dependencies = [
 
 [[package]]
 name = "byard-compiler"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "byard-core",
  "bymsdfgen-core",
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "byard-core"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "arc-swap",
  "bumpalo",
@@ -689,7 +689,7 @@ dependencies = [
 
 [[package]]
 name = "byard-macro"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "byard",
  "pollster",
@@ -700,7 +700,7 @@ dependencies = [
 
 [[package]]
 name = "byard-platform"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -722,7 +722,7 @@ dependencies = [
 
 [[package]]
 name = "byard-project"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "byard-compiler",
  "byard-core",
@@ -737,7 +737,7 @@ dependencies = [
 
 [[package]]
 name = "byard-test-gpu"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "pollster",
  "wgpu",
@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "byld-lsp"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "byard-compiler",
  "byard-project",
@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "controller-demo"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "byard",
  "tokio",
@@ -4087,7 +4087,7 @@ dependencies = [
 
 [[package]]
 name = "sparkline-view"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "byard",
  "image",
@@ -4117,7 +4117,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stockroom"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "byard",
  "byard-compiler",

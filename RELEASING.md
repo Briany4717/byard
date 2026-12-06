@@ -3,6 +3,31 @@
 What it takes to publish a version of Byard. The steps that need a crates.io
 token or push a tag are done by hand.
 
+## Pre-releases
+
+A pre-release is a numbered build for people to try, such as a beta. It goes to a GitHub
+release only, not to crates.io, where a version can be yanked and never removed.
+
+1. In a pull request, set the version in `Cargo.toml` (`[workspace.package]` and the internal
+   crates in `[workspace.dependencies]`) to one with a suffix, such as `0.2.0-beta.2`, run
+   `cargo update --workspace` here and in `fuzz/`, and give the version a section in
+   `CHANGELOG.md` under `[Unreleased]`, with its link at the foot.
+2. Merge, then tag the merge on `main` and push the tag:
+
+   ```sh
+   git tag -a v0.2.0-beta.2 -m "Byard 0.2.0-beta.2"
+   git push origin v0.2.0-beta.2
+   ```
+
+The `Release` workflow refuses a tag that is not the workspace's version or a version with no
+notes. It builds `byard` and `byld-lsp` for Linux, both kinds of Mac and Windows, the VS Code
+extension and the guide, and publishes them with their checksums as a pre-release whose text is
+the version's notes followed by `ci/release-readme.md`, what a person trying it is told. The
+binaries are not signed. A pull request that changes the workflow, and a run started by hand
+from the Actions tab, build all of it and publish nothing.
+
+A published pre-release is not replaced: a fix is the next number.
+
 ## Before
 
 - `main` is green on all three platforms.
@@ -27,6 +52,9 @@ token or push a tag are done by hand.
 
 ## Publish
 
+A version published to crates.io has no suffix. Its tag also runs the `Release` workflow, which
+makes the GitHub release.
+
 Dependencies first. Each one has to be on crates.io before the next can
 resolve it:
 
@@ -49,8 +77,8 @@ git tag -a v0.1.0 -m "Byard 0.1.0"
 git push origin v0.1.0
 ```
 
-and make the GitHub release from the tag, with that version's CHANGELOG
-section as its notes.
+The workflow makes the GitHub release from the tag, with that version's CHANGELOG section as
+its notes.
 
 ## After
 

@@ -55,6 +55,10 @@ pub(crate) fn record_drag_press(
 ///
 /// `traffic_lights_right` is the right edge of the rightmost button in window
 /// points; the margin is the gap `AppKit` leaves between them and content.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "only the macOS window chrome calls it")
+)]
 #[must_use]
 pub(crate) fn macos_insets(
     titlebar: Titlebar,
@@ -93,6 +97,10 @@ pub(crate) fn windows_insets(
 }
 
 /// The margin between the macOS traffic lights and content, logical pixels.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "only macos_insets uses this margin")
+)]
 const MACOS_MARGIN: f64 = 8.0;
 
 #[cfg(test)]

@@ -10,7 +10,7 @@
 //! macOS (--layout app)                 elsewhere (--layout dir)
 //! Name.app/Contents/                   name/
 //!   Info.plist                           exe
-//!   MacOS/exe                            register.reg (URL schemes and file types)
+//!   MacOS/exe                            register.reg (URL schemes, file types and the notification id)
 //!   Resources/icon.icns                  project/
 //!   Resources/project/                     byard.toml, src/, fonts/, ...
 //!     byard.toml, src/, fonts/, ...
@@ -330,7 +330,7 @@ fn write_bundle(
     if layout == Layout::Linux {
         write_linux_entries(manifest, naming, &exe.to_string_lossy(), &root)?;
     }
-    if layout == Layout::Dir && manifest.bundle.handles_anything() {
+    if layout == Layout::Dir {
         let path = root.join("register.reg");
         write_file(
             &path,
@@ -589,6 +589,19 @@ fn windows_registry(naming: &Naming, bundle: &BundleConfig, exe: &str) -> String
         }
         out.push('\n');
     };
+    // The identity Windows shows a toast under (RFC-0073 §5), the same id the
+    // window and the bundle carry.
+    section(
+        &mut out,
+        &format!(
+            "HKEY_CURRENT_USER\\Software\\Classes\\AppUserModelId\\{}",
+            naming.id
+        ),
+        &[
+            ("DisplayName", reg_string(&naming.name)),
+            ("IconUri", reg_string(exe)),
+        ],
+    );
     for scheme in &bundle.url_schemes.schemes {
         let path = format!("HKEY_CURRENT_USER\\Software\\Classes\\{scheme}");
         section(
@@ -1309,6 +1322,8 @@ mod tests {
         let reg = windows_registry(&naming_of("com.example.tj"), &handling_bundle(), "tj");
         for expected in [
             "Windows Registry Editor Version 5.00",
+            "[HKEY_CURRENT_USER\\Software\\Classes\\AppUserModelId\\com.example.tj]",
+            "\"DisplayName\"= \"Tom & Jerry\"",
             "[HKEY_CURRENT_USER\\Software\\Classes\\myapp]",
             "\"URL Protocol\"= \"\"",
             "[HKEY_CURRENT_USER\\Software\\Classes\\myapp\\shell\\open\\command]",

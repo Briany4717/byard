@@ -503,3 +503,24 @@ fn native_view_sets_cursor_from_on_event_while_pointer_is_over_view() {
         CursorIcon::Default
     );
 }
+
+#[test]
+fn dynamic_cursor_expression_rejects_unknown_keyword_with_hint() {
+    let src = r#"
+        View Main() {
+            var bad_cursor = "pointr"
+            Box #[width: 40, height: 40, cursor: bad_cursor]
+        }
+    "#;
+    let (mut interp, tree) = compile_and_lower(src);
+    let _ = step(&mut interp, &tree, &[]);
+    assert!(
+        interp.errors().iter().any(|e| matches!(
+            e,
+            CompileError::AttributeTypeMismatch { expected, .. }
+                if expected.contains("pointer") && expected.contains("pointr")
+        )),
+        "expected AttributeTypeMismatch hinting `pointer` for runtime `pointr`, got: {:?}",
+        interp.errors()
+    );
+}

@@ -570,7 +570,11 @@ impl Interpreter {
                 let Value::Str(text) = self.eval_pure(other) else {
                     return None;
                 };
-                byard_core::CursorIcon::from_keyword(&text)
+                let icon = byard_core::CursorIcon::from_keyword(&text);
+                if icon.is_none() {
+                    self.report_not_in_enum(other.span(), &text, &byard_core::CursorIcon::KEYWORDS);
+                }
+                icon
             }
         }
     }
@@ -654,17 +658,17 @@ impl Interpreter {
                 };
                 let role = AccessRole::from_keyword(&text);
                 if role.is_none() {
-                    self.report_not_a_role(other.span(), &text);
+                    self.report_not_in_enum(other.span(), &text, &AccessRole::KEYWORDS);
                 }
                 role
             }
         }
     }
 
-    /// A role that came to text which is no role: reported once per place, as
-    /// the checker reports a keyword outside the set, with the closest word.
-    fn report_not_a_role(&mut self, span: crate::diagnostics::Span, text: &str) {
-        let known = AccessRole::KEYWORDS;
+    /// An enum attribute that came to text outside its keyword set: reported
+    /// once per place, as the checker reports a literal keyword, with the
+    /// closest word.
+    fn report_not_in_enum(&mut self, span: crate::diagnostics::Span, text: &str, known: &[&str]) {
         let hint = crate::util::closest_match(text, known.iter().copied())
             .map(|h| format!(" (did you mean `{h}`?)"))
             .unwrap_or_default();

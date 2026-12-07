@@ -268,8 +268,8 @@ enum Command {
         file: Option<PathBuf>,
     },
     /// Write the Markdown page of the project or package: every view,
-    /// function, type, enum, store and constant it makes public, with its
-    /// signature and what its `///` comment says.
+    /// function, type, enum, context, store and constant it makes public,
+    /// with its signature and what its `///` comment says.
     Doc {
         /// The project directory or `byard.toml`. Defaults to the current
         /// project.

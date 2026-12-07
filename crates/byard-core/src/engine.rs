@@ -261,6 +261,8 @@ pub struct SurfaceTarget {
     scale_factor: f64,
     /// The persistent target and incremental-redraw state in the [`Gpu`].
     key: TargetKey,
+    /// Estimated swapchain allocation tracked under [`crate::gpu::Kind::Swapchain`].
+    swapchain: crate::gpu::Tracked<()>,
 }
 
 impl SurfaceTarget {
@@ -803,6 +805,10 @@ impl Engine {
         if let Some(tx) = self.pending_ack.take() {
             gpu.encoder.set_vector_ack_sender(tx);
         }
+        let swapchain = crate::gpu::Tracked::estimate(
+            crate::gpu::Kind::Swapchain,
+            crate::gpu::swapchain_bytes(&config),
+        );
         self.render = Some(Render {
             gpu,
             adapter,
@@ -812,6 +818,7 @@ impl Engine {
                 config,
                 scale_factor,
                 key,
+                swapchain,
             },
             others: Vec::new(),
         });
@@ -878,12 +885,17 @@ impl Engine {
             )));
         }
         let key = r.gpu.add_target(width, height, scale_factor);
+        let swapchain = crate::gpu::Tracked::estimate(
+            crate::gpu::Kind::Swapchain,
+            crate::gpu::swapchain_bytes(&config),
+        );
         r.others.push(SurfaceTarget {
             id,
             surface,
             config,
             scale_factor,
             key,
+            swapchain,
         });
         Ok(())
     }
@@ -1029,6 +1041,9 @@ impl Engine {
         target
             .surface
             .configure(gpu.encoder.device(), &target.config);
+        target
+            .swapchain
+            .resize(crate::gpu::swapchain_bytes(&target.config));
         gpu.resize_target(target.key, width, height, scale_factor)
     }
 

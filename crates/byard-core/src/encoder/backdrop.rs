@@ -139,7 +139,7 @@ pub type ScratchCache = std::collections::HashMap<usize, BlurScratch>;
 pub struct BlurScratch {
     /// Full-resolution copy of the region behind the pane.
     src_size: (u32, u32),
-    src: wgpu::Texture,
+    src: crate::gpu::Tracked<wgpu::Texture>,
     src_view: wgpu::TextureView,
     /// Downsampled ping/pong targets for the blur passes.
     scaled_size: (u32, u32),
@@ -154,8 +154,8 @@ pub struct BlurScratch {
     /// The two blur-pass bind groups, built against the arena's buffer.
     blur_bgs: Option<BlurBindGroups>,
     /// Keep the ping/pong textures alive alongside their views.
-    _a: wgpu::Texture,
-    _b: wgpu::Texture,
+    _a: crate::gpu::Tracked<wgpu::Texture>,
+    _b: crate::gpu::Tracked<wgpu::Texture>,
 }
 
 /// The bind groups of the two blur passes (horizontal reads `src`, vertical
@@ -437,23 +437,27 @@ fn scratch_texture(
     format: wgpu::TextureFormat,
     size: (u32, u32),
     label: &str,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width: size.0.max(1),
-            height: size.1.max(1),
-            depth_or_array_layers: 1,
+) -> (crate::gpu::Tracked<wgpu::Texture>, wgpu::TextureView) {
+    let tex = crate::gpu::Tracked::texture(
+        device,
+        crate::gpu::Kind::Layers,
+        &wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: size.0.max(1),
+                height: size.1.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
         },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
+    );
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     (tex, view)
 }

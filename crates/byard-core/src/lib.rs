@@ -34,6 +34,7 @@ pub mod encoder;
 pub mod engine;
 pub mod evaluator;
 pub mod frame;
+pub mod gpu;
 pub mod platform;
 pub mod relay;
 pub mod render;

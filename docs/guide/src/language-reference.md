@@ -1307,8 +1307,8 @@ included. `inject` reads the nearest provider above, or the context's defaults w
 is none, and follows it when the provided values change. A field may be an `Fn`, for an
 item to report to its container.
 
-`inject` also names a *capability*, a service in Rust: `Http`, `Json` and `Store` come with
-Byard, and an app adds its own. One the checker has not linked is a warning,
+`inject` also names a *capability*, a service in Rust: `Http`, `Json`, `Store` and `System`
+come with Byard, and an app adds its own. One the checker has not linked is a warning,
 `UncheckableInject`.
 
 ### Styles

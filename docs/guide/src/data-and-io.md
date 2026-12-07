@@ -45,7 +45,7 @@ View Main() {
 
 A real weather screen, and no Rust. byld reaches the network, JSON and storage
 through *capabilities*: Rust services the engine provides, that a view calls the
-same way it would call a controller of its own. This chapter covers the three that
+same way it would call a controller of its own. This chapter covers the four that
 come with Byard, then the two things that are part of the language and need no
 capability: timers and the clock.
 

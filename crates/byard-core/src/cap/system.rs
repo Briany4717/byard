@@ -15,9 +15,13 @@
 //! system.openFile(opts)     -> List<Str>, empty when cancelled
 //! system.saveFile(opts)     -> Str?, none when cancelled
 //! system.pickFolder(opts)   -> Str?, none when cancelled
+//! system.notify(n)          -> ok when posted; err denied when refused
+//! system.badge(text)        -> ok on macOS dock / Windows taskbar; err unsupported on Linux
+//! system.progress(fraction?) -> ok on macOS dock / Windows taskbar; err unsupported on Linux
 //! ```
 //!
 //! `opts` is `{ title?, directory?, name?, types?: List<Str>, multiple?: Bool }`.
+//! `n` is `{ title, body?, id? }`.
 //!
 //! ## Why `openUrl` has an allow-list
 //!
@@ -35,6 +39,9 @@
 //! answer arrives as a reply, exactly like an HTTP response. With the
 //! `dialogs` feature off, the panel methods answer `err unsupported` and the
 //! `rfd` dependency is not compiled at all.
+
+#[cfg(all(unix, not(target_os = "macos"), feature = "runtime-io"))]
+use super::linux_portal;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -85,16 +92,204 @@ enum Panels {
     Scripted(DialogAnswers),
 }
 
+/// A notification to post through [`System::notify`](System) (RFC-0073 §5).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Notification {
+    /// The notification's heading.
+    pub title: String,
+    /// Optional body text shown under the title.
+    pub body: Option<String>,
+    /// Optional identifier passed back to `on notification_click(id)`.
+    pub id: Option<String>,
+}
+
+impl Notification {
+    /// Reads `{ title, body?, id? }` from the record a view passed.
+    fn from_host(value: &HostValue) -> Result<Self, HostValue> {
+        let HostValue::Record(fields) = value else {
+            return Err(error(
+                "bad_argument",
+                "notify takes a record, like { title: \"Done\", body: \"Saved\", id: \"save\" }",
+            ));
+        };
+        let mut title: Option<String> = None;
+        let mut body: Option<String> = None;
+        let mut id: Option<String> = None;
+        for (name, value) in fields {
+            match name.as_str() {
+                "title" => {
+                    let HostValue::Str(s) = value else {
+                        return Err(error("bad_argument", "`title` is a string"));
+                    };
+                    title = Some(s.clone());
+                }
+                "body" => body = text(value, name)?,
+                "id" => id = text(value, name)?,
+                other => {
+                    return Err(error(
+                        "bad_argument",
+                        &format!("no notification field `{other}`; try title, body or id"),
+                    ));
+                }
+            }
+        }
+        let Some(title) = title else {
+            return Err(error("bad_argument", "notify requires a `title` string"));
+        };
+        Ok(Self { title, body, id })
+    }
+}
+
+/// Why a [`SystemBridge`] call failed (RFC-0073 §5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemErrorKind {
+    /// The user or system policy refused notification permission (`err` `denied`).
+    Denied,
+    /// The current platform or build has no equivalent (`err` `unsupported`).
+    Unsupported,
+    /// The platform call failed (`err` `failed`).
+    Failed,
+}
+
+impl SystemErrorKind {
+    /// The `kind` field exposed to `byld` `err` arms.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Denied => "denied",
+            Self::Unsupported => "unsupported",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// An error returned by a [`SystemBridge`] implementation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemError {
+    /// Machine-readable error kind.
+    pub kind: SystemErrorKind,
+    /// Human-readable explanation.
+    pub message: String,
+}
+
+impl SystemError {
+    /// Permission was denied by the user or OS policy.
+    #[must_use]
+    pub fn denied(message: impl Into<String>) -> Self {
+        Self {
+            kind: SystemErrorKind::Denied,
+            message: message.into(),
+        }
+    }
+
+    /// The platform has no equivalent for this operation.
+    #[must_use]
+    pub fn unsupported(message: impl Into<String>) -> Self {
+        Self {
+            kind: SystemErrorKind::Unsupported,
+            message: message.into(),
+        }
+    }
+
+    /// The OS call failed.
+    #[must_use]
+    pub fn failed(message: impl Into<String>) -> Self {
+        Self {
+            kind: SystemErrorKind::Failed,
+            message: message.into(),
+        }
+    }
+
+    /// Converts into the standard capability error record `{ kind, message }`.
+    #[must_use]
+    pub fn into_host_value(self) -> HostValue {
+        error(self.kind.as_str(), &self.message)
+    }
+}
+
+/// Platform host operations for [`System`] that require a windowing session or
+/// OS notification center: notifications, dock/taskbar badges and progress
+/// indicators (RFC-0073 §5).
+pub trait SystemBridge: Send + Sync {
+    /// Posts `notification`, requesting permission on first use.
+    fn notify(&self, notification: Notification) -> BoxFuture<'static, Result<(), SystemError>>;
+
+    /// Sets or clears (`None`) the app's dock or taskbar badge label.
+    fn set_badge(&self, text: Option<String>) -> BoxFuture<'static, Result<(), SystemError>>;
+
+    /// Sets (`Some(0.0..=1.0)`) or clears (`None`) the dock or taskbar
+    /// progress indicator.
+    fn set_progress(&self, fraction: Option<f64>) -> BoxFuture<'static, Result<(), SystemError>>;
+}
+
+/// Linux XDG notification portal bridge (RFC-0073 §5): notifications use
+/// `org.freedesktop.portal.Notification`, while dock/taskbar `badge` and
+/// `progress` return `unsupported`.
+#[cfg(all(unix, not(target_os = "macos"), feature = "runtime-io"))]
+struct LinuxPortalBridge {
+    client: Arc<linux_portal::PortalClient>,
+}
+
+#[cfg(all(unix, not(target_os = "macos"), feature = "runtime-io"))]
+impl SystemBridge for LinuxPortalBridge {
+    fn notify(&self, notification: Notification) -> BoxFuture<'static, Result<(), SystemError>> {
+        let client = Arc::clone(&self.client);
+        Box::pin(async move { client.notify(notification).await })
+    }
+
+    fn set_badge(&self, _text: Option<String>) -> BoxFuture<'static, Result<(), SystemError>> {
+        Box::pin(async {
+            Err(SystemError::unsupported(
+                "dock and taskbar badges are not supported on Linux",
+            ))
+        })
+    }
+
+    fn set_progress(&self, _fraction: Option<f64>) -> BoxFuture<'static, Result<(), SystemError>> {
+        Box::pin(async {
+            Err(SystemError::unsupported(
+                "dock and taskbar progress is not supported on Linux",
+            ))
+        })
+    }
+}
+
+/// Builds a [`SystemBridge`] backed by the Linux XDG Notification portal,
+/// invoking `on_click` with the notification `id` when clicked.
+#[cfg(all(unix, not(target_os = "macos"), feature = "runtime-io"))]
+#[must_use]
+pub fn linux_notify_bridge(
+    app_id: impl Into<String>,
+    on_click: Arc<dyn Fn(String) + Send + Sync>,
+) -> Arc<dyn SystemBridge> {
+    Arc::new(LinuxPortalBridge {
+        client: Arc::new(linux_portal::PortalClient::new(app_id.into(), on_click)),
+    })
+}
+
 /// The `System` capability (RFC-0073 §5).
 ///
-/// Holds the schemes `openUrl` may open besides `http` and `https`, and
-/// optionally a script that answers panels instead of the platform.
-#[derive(Clone, Debug, Default)]
+/// Holds the schemes `openUrl` may open besides `http` and `https`,
+/// optionally a script that answers panels instead of the platform, and
+/// optionally a [`SystemBridge`] for notifications, badges and progress.
+#[derive(Clone, Default)]
 pub struct System {
     /// `[system] open_schemes`, lowercase.
     open_schemes: Vec<String>,
     /// The panel backend.
     panels: Panels,
+    /// Platform notification, badge and progress backend.
+    bridge: Option<Arc<dyn SystemBridge>>,
+}
+
+impl std::fmt::Debug for System {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("System")
+            .field("open_schemes", &self.open_schemes)
+            .field("panels", &self.panels)
+            .field("has_bridge", &self.bridge.is_some())
+            .finish()
+    }
 }
 
 /// The options a panel takes, read from the record a view passes.
@@ -196,7 +391,15 @@ impl System {
         Self {
             open_schemes: Vec::new(),
             panels: Panels::Scripted(answers),
+            bridge: None,
         }
+    }
+
+    /// Attaches a [`SystemBridge`] for notifications, badges and progress.
+    #[must_use]
+    pub fn with_bridge(mut self, bridge: Arc<dyn SystemBridge>) -> Self {
+        self.bridge = Some(bridge);
+        self
     }
 
     /// Whether `scheme` may be handed to the platform.
@@ -425,6 +628,99 @@ pub const fn dialogs_available() -> bool {
     cfg!(feature = "dialogs")
 }
 
+impl System {
+    /// Posts `arg` as a notification through the attached [`SystemBridge`].
+    fn invoke_notify(
+        &self,
+        arg: Option<HostValue>,
+    ) -> BoxFuture<'static, Result<HostValue, HostValue>> {
+        let Some(arg) = arg else {
+            return Box::pin(async {
+                Err(error(
+                    "bad_argument",
+                    "`notify` takes { title, body?, id? }",
+                ))
+            });
+        };
+        let notification = match Notification::from_host(&arg) {
+            Ok(n) => n,
+            Err(e) => return Box::pin(async move { Err(e) }),
+        };
+        let Some(bridge) = self.bridge.clone() else {
+            return Box::pin(async {
+                Err(error(
+                    "unsupported",
+                    "notifications require a running window host",
+                ))
+            });
+        };
+        Box::pin(async move {
+            bridge
+                .notify(notification)
+                .await
+                .map(|()| HostValue::Unit)
+                .map_err(SystemError::into_host_value)
+        })
+    }
+
+    /// Sets or clears the dock or taskbar badge label.
+    fn invoke_badge(
+        &self,
+        arg: Option<HostValue>,
+    ) -> BoxFuture<'static, Result<HostValue, HostValue>> {
+        let text = match arg {
+            None | Some(HostValue::Unit) => None,
+            Some(HostValue::Str(s)) => (!s.is_empty()).then_some(s),
+            Some(_) => {
+                return Box::pin(async {
+                    Err(error("bad_argument", "`badge` takes a string or none"))
+                });
+            }
+        };
+        let Some(bridge) = self.bridge.clone() else {
+            return Box::pin(async { Err(error("unsupported", badge_unsupported_message())) });
+        };
+        Box::pin(async move {
+            bridge
+                .set_badge(text)
+                .await
+                .map(|()| HostValue::Unit)
+                .map_err(SystemError::into_host_value)
+        })
+    }
+
+    /// Sets or clears the dock or taskbar progress indicator.
+    fn invoke_progress(
+        &self,
+        arg: Option<&HostValue>,
+    ) -> BoxFuture<'static, Result<HostValue, HostValue>> {
+        let fraction = match arg {
+            None | Some(HostValue::Unit) => None,
+            Some(HostValue::Float(f)) if f.is_finite() => Some(f.clamp(0.0, 1.0)),
+            #[allow(clippy::cast_precision_loss)]
+            Some(HostValue::Int(i)) => Some((*i as f64).clamp(0.0, 1.0)),
+            Some(_) => {
+                return Box::pin(async {
+                    Err(error(
+                        "bad_argument",
+                        "`progress` takes a number between 0 and 1, or none",
+                    ))
+                });
+            }
+        };
+        let Some(bridge) = self.bridge.clone() else {
+            return Box::pin(async { Err(error("unsupported", progress_unsupported_message())) });
+        };
+        Box::pin(async move {
+            bridge
+                .set_progress(fraction)
+                .await
+                .map(|()| HostValue::Unit)
+                .map_err(SystemError::into_host_value)
+        })
+    }
+}
+
 impl Controller for System {
     fn type_name(&self) -> &'static str {
         "System"
@@ -436,8 +732,7 @@ impl Controller for System {
         args: Vec<HostValue>,
     ) -> BoxFuture<'static, Result<HostValue, HostValue>> {
         let mut args = args.into_iter();
-        let method = method.to_string();
-        match method.as_str() {
+        match method {
             "openUrl" => {
                 let Some(HostValue::Str(url)) = args.next() else {
                     return Box::pin(async {
@@ -473,36 +768,31 @@ impl Controller for System {
                         ))
                     });
                 }
-                match method.as_str() {
-                    "openFile" => {
-                        let this = self.clone();
-                        Box::pin(async move {
-                            let paths = this.open_file(opts).await;
-                            Ok(HostValue::List(
-                                paths.into_iter().map(HostValue::Str).collect(),
-                            ))
-                        })
-                    }
-                    "saveFile" => {
-                        let this = self.clone();
-                        Box::pin(async move {
-                            Ok(this
-                                .save_file(opts)
-                                .await
-                                .map_or(HostValue::Unit, HostValue::Str))
-                        })
-                    }
-                    _ => {
-                        let this = self.clone();
-                        Box::pin(async move {
-                            Ok(this
-                                .pick_folder(opts)
-                                .await
-                                .map_or(HostValue::Unit, HostValue::Str))
-                        })
-                    }
+                let this = self.clone();
+                match method {
+                    "openFile" => Box::pin(async move {
+                        let paths = this.open_file(opts).await;
+                        Ok(HostValue::List(
+                            paths.into_iter().map(HostValue::Str).collect(),
+                        ))
+                    }),
+                    "saveFile" => Box::pin(async move {
+                        Ok(this
+                            .save_file(opts)
+                            .await
+                            .map_or(HostValue::Unit, HostValue::Str))
+                    }),
+                    _ => Box::pin(async move {
+                        Ok(this
+                            .pick_folder(opts)
+                            .await
+                            .map_or(HostValue::Unit, HostValue::Str))
+                    }),
                 }
             }
+            "notify" => self.invoke_notify(args.next()),
+            "badge" => self.invoke_badge(args.next()),
+            "progress" => self.invoke_progress(args.next().as_ref()),
             other => {
                 let other = other.to_string();
                 Box::pin(async move {
@@ -510,12 +800,28 @@ impl Controller for System {
                         "unknown_method",
                         &format!(
                             "`System` has no method `{other}`; try openUrl, reveal, openFile, \
-                             saveFile or pickFolder"
+                             saveFile, pickFolder, notify, badge or progress"
                         ),
                     ))
                 })
             }
         }
+    }
+}
+
+fn badge_unsupported_message() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "dock and taskbar badges are not supported on Linux"
+    } else {
+        "dock and taskbar badges require a running window host"
+    }
+}
+
+fn progress_unsupported_message() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "dock and taskbar progress is not supported on Linux"
+    } else {
+        "dock and taskbar progress require a running window host"
     }
 }
 
@@ -654,5 +960,172 @@ mod tests {
             panic!("expected a message");
         };
         assert!(message.contains("openUrl"), "{message}");
+        assert!(message.contains("notify"), "{message}");
+        assert!(message.contains("badge"), "{message}");
+        assert!(message.contains("progress"), "{message}");
+    }
+
+    #[derive(Default)]
+    struct SpyBridge {
+        deny_notify: bool,
+        notified: Mutex<Vec<Notification>>,
+        badges: Mutex<Vec<Option<String>>>,
+        progresses: Mutex<Vec<Option<f64>>>,
+    }
+
+    impl SystemBridge for SpyBridge {
+        fn notify(
+            &self,
+            notification: Notification,
+        ) -> BoxFuture<'static, Result<(), SystemError>> {
+            let deny = self.deny_notify;
+            if !deny {
+                self.notified.lock().unwrap().push(notification);
+            }
+            Box::pin(async move {
+                if deny {
+                    Err(SystemError::denied("permission refused"))
+                } else {
+                    Ok(())
+                }
+            })
+        }
+
+        fn set_badge(&self, text: Option<String>) -> BoxFuture<'static, Result<(), SystemError>> {
+            self.badges.lock().unwrap().push(text);
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_progress(
+            &self,
+            fraction: Option<f64>,
+        ) -> BoxFuture<'static, Result<(), SystemError>> {
+            self.progresses.lock().unwrap().push(fraction);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[test]
+    fn notify_posts_via_bridge_and_reports_denied_when_refused() {
+        let spy = Arc::new(SpyBridge::default());
+        let sys = System::new().with_bridge(Arc::clone(&spy) as Arc<dyn SystemBridge>);
+        let res = call(
+            &sys,
+            "notify",
+            vec![HostValue::Record(vec![
+                ("title".into(), HostValue::Str("Download complete".into())),
+                ("body".into(), HostValue::Str("report.pdf".into())),
+                ("id".into(), HostValue::Str("dl-1".into())),
+            ])],
+        );
+        assert_eq!(res, Ok(HostValue::Unit));
+        assert_eq!(
+            *spy.notified.lock().unwrap(),
+            vec![Notification {
+                title: "Download complete".into(),
+                body: Some("report.pdf".into()),
+                id: Some("dl-1".into()),
+            }]
+        );
+
+        let denied_spy = Arc::new(SpyBridge {
+            deny_notify: true,
+            ..Default::default()
+        });
+        let denied_sys = System::new().with_bridge(denied_spy);
+        let err = call(
+            &denied_sys,
+            "notify",
+            vec![HostValue::Record(vec![(
+                "title".into(),
+                HostValue::Str("Blocked".into()),
+            )])],
+        )
+        .expect_err("denied");
+        assert_eq!(
+            err.field("kind"),
+            Some(&HostValue::Str("denied".into())),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn notify_validates_fields_and_requires_title() {
+        let sys = System::new();
+        for bad in [
+            vec![],
+            vec![HostValue::Str("hello".into())],
+            vec![HostValue::Record(vec![(
+                "body".into(),
+                HostValue::Str("no title".into()),
+            )])],
+            vec![HostValue::Record(vec![
+                ("title".into(), HostValue::Str("ok".into())),
+                ("sound".into(), HostValue::Bool(true)),
+            ])],
+        ] {
+            let err = call(&sys, "notify", bad).expect_err("bad argument");
+            assert_eq!(
+                err.field("kind"),
+                Some(&HostValue::Str("bad_argument".into()))
+            );
+        }
+    }
+
+    #[test]
+    fn badge_and_progress_forward_values_and_clear_on_empty_or_none() {
+        let spy = Arc::new(SpyBridge::default());
+        let sys = System::new().with_bridge(Arc::clone(&spy) as Arc<dyn SystemBridge>);
+
+        assert_eq!(
+            call(&sys, "badge", vec![HostValue::Str("3".into())]),
+            Ok(HostValue::Unit)
+        );
+        assert_eq!(
+            call(&sys, "badge", vec![HostValue::Str(String::new())]),
+            Ok(HostValue::Unit)
+        );
+        assert_eq!(
+            call(&sys, "badge", vec![HostValue::Unit]),
+            Ok(HostValue::Unit)
+        );
+        assert_eq!(
+            *spy.badges.lock().unwrap(),
+            vec![Some("3".into()), None, None]
+        );
+
+        assert_eq!(
+            call(&sys, "progress", vec![HostValue::Float(0.42)]),
+            Ok(HostValue::Unit)
+        );
+        assert_eq!(
+            call(&sys, "progress", vec![HostValue::Float(1.5)]),
+            Ok(HostValue::Unit)
+        );
+        assert_eq!(
+            call(&sys, "progress", vec![HostValue::Int(0)]),
+            Ok(HostValue::Unit)
+        );
+        assert_eq!(
+            call(&sys, "progress", vec![HostValue::Unit]),
+            Ok(HostValue::Unit)
+        );
+        assert_eq!(call(&sys, "progress", vec![]), Ok(HostValue::Unit));
+        assert_eq!(
+            *spy.progresses.lock().unwrap(),
+            vec![Some(0.42), Some(1.0), Some(0.0), None, None]
+        );
+
+        let bad_badge = call(&sys, "badge", vec![HostValue::Int(7)]).expect_err("bad");
+        assert_eq!(
+            bad_badge.field("kind"),
+            Some(&HostValue::Str("bad_argument".into()))
+        );
+        let bad_progress =
+            call(&sys, "progress", vec![HostValue::Float(f64::NAN)]).expect_err("bad");
+        assert_eq!(
+            bad_progress.field("kind"),
+            Some(&HostValue::Str("bad_argument".into()))
+        );
     }
 }

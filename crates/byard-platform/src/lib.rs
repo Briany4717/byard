@@ -20,6 +20,7 @@
 mod clipboard;
 #[cfg(target_os = "macos")]
 mod macos_open;
+mod notify;
 mod unsupported;
 mod windows;
 
@@ -119,6 +120,12 @@ enum UserEvent {
     /// which is the single-instance path.
     #[cfg(target_os = "macos")]
     Opened(byard_core::OpenItem),
+    /// The user clicked one of the app's system notifications (RFC-0073 §5),
+    /// carrying the id it was posted with.
+    NotificationClicked(String),
+    /// Work the System bridge needs on this thread, which is the only one
+    /// some of its platform APIs may run on.
+    Main(notify::MainTask),
 }
 
 #[cfg(feature = "a11y")]
@@ -214,6 +221,20 @@ impl WinitHost {
         let event_loop = EventLoop::<UserEvent>::with_user_event()
             .build()
             .map_err(|e| ByardError::Platform(e.to_string()))?;
+        // The System bridge (RFC-0073 §5): notifications, dock or taskbar
+        // badges and progress, the click callback that wakes this loop, and
+        // the way back to this thread for the APIs that only run here.
+        let click_proxy = event_loop.create_proxy();
+        let main_proxy = event_loop.create_proxy();
+        let system_bridge = notify::bridge(
+            &self.app_id,
+            Arc::new(move |id| {
+                let _ = click_proxy.send_event(UserEvent::NotificationClicked(id));
+            }),
+            Arc::new(move |task| {
+                let _ = main_proxy.send_event(UserEvent::Main(task));
+            }),
+        );
         // The delegate winit just installed does not forward opened URLs or
         // files; this adds the two methods to it (RFC-0073 §6).
         #[cfg(target_os = "macos")]
@@ -259,6 +280,10 @@ impl WinitHost {
             access_proxy,
             access: access::Bridges::new(),
         };
+
+        // Before the program starts, as `on_system_bridge` promises: the
+        // registry `inject System` resolves against is built after this.
+        app.host.on_system_bridge(system_bridge);
 
         event_loop
             .run_app(&mut app)
@@ -398,6 +423,7 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
             .map(Arc::new)
             .map_err(|e| e.to_string())?;
         app.attach_access(self.event_loop, &window, id);
+        crate::notify::set_main_window(&window);
         let Some(instance) = app.instance.take() else {
             return Err("the program has no graphics instance".to_string());
         };
@@ -526,6 +552,21 @@ impl<H: PlatformHost> WinitApp<H> {
         slot.ime_caret = want;
     }
 
+    /// Brings the app forward after a notification click (RFC-0073 §5): the
+    /// focused window of a program of several, else the first, else the one
+    /// window. A window that was hidden is shown again.
+    fn bring_forward(&mut self) {
+        let surface = if self.multi {
+            self.wins.focused().or_else(|| self.wins.ids().next())
+        } else {
+            Some(SurfaceId::MAIN)
+        };
+        if let Some(slot) = surface.and_then(|id| self.slots.get(id)) {
+            slot.window.set_visible(true);
+            slot.window.focus_window();
+        }
+    }
+
     /// The surface and window an event of `window_id` is about. The hidden
     /// anchor of a program of several windows is nobody's.
     fn locate(&self, window_id: WindowId) -> Option<(SurfaceId, Arc<Window>)> {
@@ -643,6 +684,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             }
         };
         self.attach_access(event_loop, &window, SurfaceId::MAIN);
+        crate::notify::set_main_window(&window);
 
         // create_surface requires the window to be Arc'd ('static bound).
         // No `unsafe` needed with wgpu 24+ + winit 0.30.
@@ -866,6 +908,13 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             #[cfg(target_os = "macos")]
             UserEvent::Opened(item) => {
                 self.host.on_open(item);
+            }
+            UserEvent::NotificationClicked(id) => {
+                self.bring_forward();
+                self.host.on_notification_click(id);
+            }
+            UserEvent::Main(task) => {
+                task.run();
             }
             #[cfg(feature = "a11y")]
             UserEvent::Access(event) => {

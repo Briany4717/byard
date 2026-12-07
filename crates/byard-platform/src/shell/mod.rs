@@ -331,6 +331,25 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         "  the Wayland shell backend cannot read the system's light or dark setting yet; \
          `scheme = \"system\"` uses the theme's own scheme"
     );
+    // Notification clicks arrive on the D-Bus reader task of the System
+    // bridge; this channel brings them onto the loop that owns the program.
+    let (notify_tx, notify_rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
+    loop_handle
+        .insert_source(notify_rx, |event, (), shell: &mut Shell| {
+            if let smithay_client_toolkit::reexports::calloop::channel::Event::Msg(id) = event {
+                shell.host.on_notification_click(id);
+            }
+        })
+        .map_err(|e| platform_error(e.error))?;
+    let system_bridge = crate::notify::bridge(
+        &shell.app_id,
+        Arc::new(move |id| {
+            let _ = notify_tx.send(id);
+        }),
+        // No platform here needs work on the Wayland thread to draw a badge.
+        Arc::new(|_| {}),
+    );
+    shell.host.on_system_bridge(system_bridge);
     shell.host.on_start(waker)?;
     shell.tell_screens();
 

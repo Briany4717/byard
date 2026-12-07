@@ -14,6 +14,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The `System` capability.** `system.openUrl(url)`, `reveal(path)`, `openFile(opts)`, `saveFile(opts)` and `pickFolder(opts)` open a link, show a file and ask for one with the platform's own panels, which never block the view. `openUrl` opens `http` and `https`, and any other scheme only when `[system] open_schemes` in `byard.toml` lists it. `byard test` answers a panel from a script with `{ answer_dialog = [...] }`. RFC-0073.
 - **URL schemes and file types in a bundle.** `[bundle.url_schemes]` and `[bundle.file_types.<name>]` are written into the macOS `Info.plist`, the Linux `.desktop` entry's `MimeType` and a Windows `register.reg`; `default_browser = true` claims `http` and `https`. `on open(item) => …` receives a URL or file the system opens into the app. RFC-0073.
+- **Notifications, dock and taskbar badges and progress.** `system.notify({ title, body, id })` posts a system notification, and a click brings the app forward and runs `on notification_click(id)`, also when the click is what relaunched it. `system.badge(text)` and `system.progress(fraction)` set or clear the dock badge and progress on macOS and the taskbar's on Windows; the free desktop has no equivalent and answers `unsupported`. Permission is asked on the first notification, and a refusal is `err` with kind `denied`. RFC-0073.
 
 ### Fixed
 

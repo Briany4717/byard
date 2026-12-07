@@ -173,6 +173,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         panels,
         title: title.clone(),
         namespace: manifest.name.clone(),
+        system_bridge: None,
     };
     if panels {
         return byard_platform::ShellHost::new(&title, "dev.byard.Byard")
@@ -1152,13 +1153,21 @@ struct App {
     title: String,
     /// The namespace of a panel that names none: the project's name.
     namespace: String,
+    /// The platform bridge for notifications, badges and progress, handed
+    /// over by the window host before the program starts (RFC-0073 §5).
+    system_bridge: Option<Arc<dyn byard_core::cap::system::SystemBridge>>,
 }
 
 impl App {
     /// The capabilities a `.byd` file may `inject`, with the project's
     /// `[http]` origins applied.
     fn capabilities(&self) -> byard_core::bridge::ControllerRegistry {
-        crate::capabilities::registry(&self.project, &self.http, &self.system)
+        crate::capabilities::registry(
+            &self.project,
+            &self.http,
+            &self.system,
+            self.system_bridge.clone(),
+        )
     }
 
     /// Starts the file watcher and returns the two channels the logic thread
@@ -1991,6 +2000,24 @@ impl PlatformHost for App {
                 pos: (0.0, 0.0),
                 delta: (0.0, 0.0),
                 payload: Some(byard_core::platform::InputPayload::Open(item)),
+                time_ms: now_ms(),
+                mods: byard_core::KeyModifiers::default(),
+            });
+        }
+    }
+
+    fn on_system_bridge(&mut self, bridge: Arc<dyn byard_core::cap::system::SystemBridge>) {
+        self.system_bridge = Some(bridge);
+    }
+
+    fn on_notification_click(&mut self, id: String) {
+        if let Some(engine) = &self.engine {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface: byard_core::SurfaceId::MAIN,
+                kind: byard_core::platform::EventKind::NotificationClick,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
+                payload: Some(byard_core::platform::InputPayload::NotificationClick(id)),
                 time_ms: now_ms(),
                 mods: byard_core::KeyModifiers::default(),
             });

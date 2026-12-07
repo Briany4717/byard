@@ -454,7 +454,13 @@ View Main() {
             system.pickFolder()
                 ok folder => { picked = folder ?? "cancelled" }
         }
+        Button("Download done") => {
+            system.notify({ title: "Download complete", body: "report.pdf", id: "dl-1" })
+        }
+        Button("Half way") => system.progress(0.5)
     }
+
+    on notification_click(id) => { picked = "clicked {id}" }
 }
 ```
 
@@ -477,6 +483,21 @@ View Main() {
 The panels are the native ones, and they never block the view: the answer arrives in the
 `ok` arm like any other capability reply. An app built without the `dialogs` feature
 answers `err` with kind `unsupported`.
+
+- `system.notify(n)` posts a notification, `n` being `{ title, body?, id? }`. The first one
+  asks the user for permission; a refusal answers `err` with kind `denied`. Clicking the
+  notification brings the app forward and runs every mounted `on notification_click(id)`
+  with the `id` it was posted with, also when the click is what started the app again.
+  Notifications need a bundle identity: on macOS a bundled app, on Windows the application
+  id `byard bundle` registers. Under `byard dev` they are written to standard error with a
+  note saying why instead.
+- `system.badge(text)` sets the dock badge on macOS or the taskbar badge on Windows; an
+  empty string or none clears it.
+- `system.progress(fraction?)` sets a progress indicator from 0 to 1 on the same dock or
+  taskbar; none clears it.
+
+A dock or taskbar badge and progress have no equivalent on the free desktop: on Linux they
+answer `err` with kind `unsupported`.
 
 In `byard test`, a panel is answered by a script instead of a person:
 

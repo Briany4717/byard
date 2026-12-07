@@ -22,6 +22,11 @@
 pub mod http;
 #[cfg(feature = "json")]
 pub mod json;
+#[cfg(any(
+    all(unix, not(target_os = "macos"), feature = "runtime-io"),
+    all(test, unix, feature = "runtime-io")
+))]
+mod linux_portal;
 #[cfg(feature = "storage")]
 pub mod store;
 pub mod system;
@@ -110,10 +115,24 @@ pub fn default_registry(app: &str) -> crate::bridge::ControllerRegistry {
 /// A registry without `System` (an app that opted out of the defaults) is left
 /// alone, like [`configure_http`].
 pub fn configure_system(registry: &mut crate::bridge::ControllerRegistry, open_schemes: &[String]) {
+    configure_system_with(registry, open_schemes, None);
+}
+
+/// Points the registry's `System` at `[system] open_schemes` and attaches
+/// `bridge` for notifications, dock/taskbar badges and progress (RFC-0073 §5).
+///
+/// A registry without `System` is left alone.
+pub fn configure_system_with(
+    registry: &mut crate::bridge::ControllerRegistry,
+    open_schemes: &[String],
+    bridge: Option<std::sync::Arc<dyn system::SystemBridge>>,
+) {
     if registry.contains("System") {
-        registry.insert(std::sync::Arc::new(
-            System::new().with_open_schemes(open_schemes.iter().cloned()),
-        ));
+        let mut sys = System::new().with_open_schemes(open_schemes.iter().cloned());
+        if let Some(bridge) = bridge {
+            sys = sys.with_bridge(bridge);
+        }
+        registry.insert(std::sync::Arc::new(sys));
     }
 }
 

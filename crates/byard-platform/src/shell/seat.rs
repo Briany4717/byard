@@ -65,6 +65,9 @@ pub(crate) struct Devices {
     modifiers: KeyModifiers,
     /// The finger that is acting as the pointer, and the surface it is on.
     touch: Option<(i32, SurfaceId, (f32, f32))>,
+    /// The seat and the serial of the last press of a button, a key or a
+    /// finger: what `xdg_popup.grab` names as the input that opened a popup.
+    last_press: Option<(WlSeat, u32)>,
 }
 
 impl Devices {
@@ -92,6 +95,20 @@ impl Devices {
             touch: None,
         });
         self.seats.last_mut().expect("just pushed")
+    }
+
+    /// The seat and the serial of the last press, for a popup's grab.
+    pub(crate) fn last_press(&self) -> Option<(&WlSeat, u32)> {
+        self.last_press
+            .as_ref()
+            .map(|(seat, serial)| (seat, *serial))
+    }
+
+    /// Notes a press by `device`, if it is one of a seat's.
+    fn pressed(&mut self, serial: u32, device: impl Fn(&Seat) -> bool) {
+        if let Some(seat) = self.seats.iter().find(|s| device(s)) {
+            self.last_press = Some((seat.proxy.clone(), serial));
+        }
     }
 
     fn keyboard_mut(&mut self, proxy: &WlKeyboard) -> Option<&mut Keyboard> {
@@ -181,7 +198,7 @@ impl Shell {
         clippy::cast_possible_truncation,
         reason = "surface coordinates are far inside f32's range"
     )]
-    pub(crate) fn pointer_events(&mut self, events: &[PointerEvent]) {
+    pub(crate) fn pointer_events(&mut self, pointer: &WlPointer, events: &[PointerEvent]) {
         for event in events {
             let Some(id) = self.find(&event.surface) else {
                 continue;
@@ -200,7 +217,10 @@ impl Shell {
                     self.host.on_cursor_moved(id, OFF_SURFACE, OFF_SURFACE);
                 }
                 PointerEventKind::Motion { .. } => self.host.on_cursor_moved(id, x, y),
-                PointerEventKind::Press { button, .. } => {
+                PointerEventKind::Press { button, serial, .. } => {
+                    self.seat.pressed(serial, |s| {
+                        s.pointer.as_ref().is_some_and(|p| &p.proxy == pointer)
+                    });
                     self.host.on_pointer_input(
                         id,
                         keys::pointer_button(button),
@@ -255,7 +275,16 @@ impl Shell {
         clippy::cast_possible_truncation,
         reason = "surface coordinates are far inside f32's range"
     )]
-    pub(crate) fn touch_down(&mut self, surface: &WlSurface, finger: i32, position: (f64, f64)) {
+    pub(crate) fn touch_down(
+        &mut self,
+        touch: &WlTouch,
+        serial: u32,
+        surface: &WlSurface,
+        finger: i32,
+        position: (f64, f64),
+    ) {
+        self.seat
+            .pressed(serial, |s| s.touch.as_ref() == Some(touch));
         if self.seat.touch.is_some() {
             return;
         }
@@ -345,10 +374,17 @@ impl Shell {
                     self.lose_keyboard_focus();
                 }
             }
-            wl_keyboard::Event::Key { key, state, .. } => {
+            wl_keyboard::Event::Key {
+                key, state, serial, ..
+            } => {
                 let code = keys::xkb_keycode(key);
                 match state {
-                    WEnum::Value(KeyState::Pressed) => self.key_pressed(proxy, code),
+                    WEnum::Value(KeyState::Pressed) => {
+                        self.seat.pressed(serial, |s| {
+                            s.keyboard.as_ref().is_some_and(|k| &k.proxy == proxy)
+                        });
+                        self.key_pressed(proxy, code);
+                    }
                     WEnum::Value(KeyState::Released) => self.key_released(proxy, code),
                     _ => {}
                 }

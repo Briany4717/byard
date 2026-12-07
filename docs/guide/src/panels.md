@@ -238,6 +238,11 @@ What it does for you:
   touch reach the panel under them in its own coordinates.
 - A `Window` in a program with panels is an ordinary window on the same connection, so a
   settings window opens next to the bar.
+- A popup is an `xdg_popup` of its panel (of the popup it opens from, for a submenu),
+  placed by the compositor from what its overlay's anchor attributes say. A popup with the
+  grab takes it with the press that opened it, and the compositor's `popup_done` runs its
+  `dismiss`. When its anchor moves it is placed again, on a compositor whose `xdg_wm_base` is
+  version 3 or later; on an older one it stays where it opened.
 - With the `a11y` feature, each panel and window is a window under the program's AT-SPI
   root.
 
@@ -247,9 +252,8 @@ edge pixels of letters can be up to 25% see-through (alpha 0.75 at half coverage
 shapes, images and everything else Byard draws keep full alpha there.
 
 What it does not do yet: **a text field in a panel takes the keys the keymap gives it, but not
-an input method** (no IME, no dead-key composition). Typing Japanese, or an accent by compose
-key, does not work there, and a text field in a `Window` of the same program has the same
-limit on this backend. Popups from a panel are a later step: an anchored `Overlay` is drawn
-inside the panel for now. The app's appearance does not follow the desktop's light or dark
+an input method** (no IME, no dead-key composition), so typing Japanese or an accent by
+compose key does not work there; a text field in a `Window` of the same program has the same
+limit on this backend. The app's appearance does not follow the desktop's light or dark
 setting on this backend (reading it needs a D-Bus client Byard does not carry): `scheme =
 "system"` uses the theme's own scheme, and the terminal says so once at startup.

@@ -303,6 +303,11 @@ pub enum EventKind {
     /// to an element; the program of several windows draws the surface again
     /// at it and its `window.width` and `window.height` follow.
     SurfaceResized,
+    /// Where the platform's window buttons are, in logical pixels, from each
+    /// edge (RFC-0073 §1): in `InputEvent.payload` as `InputPayload::Insets`.
+    /// All zero in full screen. Not routed to an element; the interpreter
+    /// writes the signals behind `window.safe_insets`.
+    SafeInsets,
     /// The platform's list of connected screens changed (RFC-0068 §4): the new
     /// list, in the order `screens` reads it, is in `InputEvent.payload` as
     /// `InputPayload::Screens`. Not routed to an element; the interpreter
@@ -357,6 +362,7 @@ impl EventKind {
             | Self::WindowFocus
             | Self::CloseRequest
             | Self::SurfaceResized
+            | Self::SafeInsets
             | Self::Screens
             | Self::PopupDone => false,
         }
@@ -392,6 +398,9 @@ pub enum InputPayload {
     Key(String),
     /// The connected screens, as the host lists them (RFC-0068 §4).
     Screens(Vec<crate::surface::ScreenInfo>),
+    /// Where the platform's window buttons are (RFC-0073 §1), in logical
+    /// pixels from each edge; all zero in full screen.
+    Insets(crate::surface::SafeInsets),
     /// An IME preedit and its cursor, a byte range inside it (RFC-0040).
     Preedit {
         /// The text being composed.
@@ -659,6 +668,17 @@ pub trait PlatformHost {
     ///
     /// Defaults to a no-op.
     fn on_system_scheme(&mut self, _dark: bool) {}
+
+    /// Called with where the platform's window buttons are over `surface`
+    /// (RFC-0073 §1), in logical pixels from each edge, when the window opens,
+    /// when it is resized or its title bar changes, and whenever it enters or
+    /// leaves full screen (where the answer is all zeros). A host forwards it
+    /// as [`EventKind::SafeInsets`] with [`InputPayload::Insets`], which
+    /// updates `window.safe_insets`.
+    ///
+    /// Defaults to a no-op, so a host that does not compute insets leaves
+    /// `window.safe_insets` at zero.
+    fn on_safe_insets(&mut self, _surface: crate::SurfaceId, _insets: crate::SafeInsets) {}
 
     /// Called when the cursor moves to coordinates (x, y) of `surface`.
     ///

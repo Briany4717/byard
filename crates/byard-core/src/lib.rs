@@ -49,7 +49,10 @@ pub use platform::{
     EventKind, ImeEvent, InputEvent, InputPayload, KeyModifiers, PlatformHost, PointerButton,
     PointerState, WindowSize,
 };
-pub use surface::{PerSurface, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec};
+pub use surface::{
+    PerSurface, SafeInsets, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec,
+    Titlebar,
+};
 
 /// Trait representing a logic tick execution runner.
 pub trait LogicRuntime {

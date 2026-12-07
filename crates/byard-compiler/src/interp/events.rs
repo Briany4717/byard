@@ -2459,11 +2459,19 @@ impl EventRouter {
                             | EventKind::LongPress
                             | EventKind::DoubleTap
                             | EventKind::Secondary
+                            | EventKind::DragOver
+                            | EventKind::DragLeave
+                            | EventKind::Drop
                     )
             })
             .map(|h| bounds(h.rect, h.frame));
         let hovers = self.hover_regions.iter().map(|(_, r, f)| bounds(*r, *f));
-        handlers.chain(hovers).collect()
+        let drops = self
+            .drop_targets
+            .iter()
+            .filter(|t| !t.through)
+            .map(|t| bounds(t.rect, t.frame));
+        handlers.chain(hovers).chain(drops).collect()
     }
 
     /// Returns `true` while a pointer is held down (between `PointerDown` and

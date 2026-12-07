@@ -494,6 +494,7 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             guarded: false,
             fns: top_fns.clone(),
             declared: HashSet::new(),
+            anchors: HashSet::new(),
             views: &names,
             view_params: &view_params,
             records: &records,
@@ -561,6 +562,7 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             guarded: false,
             fns: top_fns.clone(),
             declared: HashSet::new(),
+            anchors: HashSet::new(),
             views: &names,
             view_params: &view_params,
             records: &records,
@@ -607,6 +609,37 @@ struct Declared<'a> {
     contexts: &'a Contexts,
     enums: &'a HashMap<Symbol, Vec<Symbol>>,
     type_names: &'a HashSet<Symbol>,
+}
+
+/// Every `as` name in `members`, nested bodies included: the names a command
+/// call may use as its receiver (RFC-0070 §4).
+fn anchors_in(members: &[Member], out: &mut HashSet<Symbol>) {
+    for member in members {
+        match member {
+            Member::Element(el) => {
+                if let Some(name) = &el.anchor_name {
+                    out.insert(name.clone());
+                }
+                anchors_in(&el.children, out);
+                for slot in el.slot_members() {
+                    anchors_in(slot, out);
+                }
+            }
+            Member::When { then, els, .. } => {
+                anchors_in(then, out);
+                if let Some(els) = els {
+                    anchors_in(els, out);
+                }
+            }
+            Member::For { body, .. } | Member::Route { body, .. } => anchors_in(body, out),
+            Member::Match { arms, .. } => {
+                for arm in arms {
+                    anchors_in(&arm.body, out);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The names some view holds: its parameters and what it declares.
@@ -768,6 +801,7 @@ fn check_top_fns(
         // The constants are names a function may read, public or private;
         // their types are not known yet (they may call these functions).
         declared: consts.iter().map(|c| c.name.clone()).collect(),
+        anchors: HashSet::new(),
         views: &no_views,
         view_params: &no_view_params,
         records,
@@ -988,6 +1022,7 @@ fn check_consts(
                 guarded: false,
                 fns: fns.clone(),
                 declared: untyped.clone(),
+                anchors: HashSet::new(),
                 views: &no_views,
                 view_params: &no_view_params,
                 records,
@@ -1175,6 +1210,10 @@ struct Checker<'a> {
     /// Every name the view declares at its top level, whatever the order: a
     /// `let` may read a `var` written below it.
     declared: HashSet<Symbol>,
+    /// Every `as` name in the view's body (RFC-0036): not a value, but the
+    /// receiver a command call names (RFC-0070 §4), so it is in scope for
+    /// reading.
+    anchors: HashSet<Symbol>,
     /// The program's views, whose call arguments are values.
     views: &'a HashSet<Symbol>,
     /// The declared parameters of those views.
@@ -1234,6 +1273,8 @@ type Contexts = HashMap<Symbol, Vec<(Symbol, Type, bool)>>;
 
 impl Checker<'_> {
     fn check_view(&mut self, view: &ViewDecl) {
+        self.anchors.clear();
+        anchors_in(&view.body, &mut self.anchors);
         // View parameters must be annotated (D9).
         self.optional.clear();
         self.provided.clear();
@@ -1551,6 +1592,7 @@ impl Checker<'_> {
     fn knows(&self, name: &Symbol) -> bool {
         self.env.contains_key(name)
             || self.declared.contains(name)
+            || self.anchors.contains(name)
             || self.fns.contains_key(name)
             || self.consts.contains_key(name)
             || BUILT_IN_NAMES.contains(&name.as_str())
@@ -1572,6 +1614,7 @@ impl Checker<'_> {
                     .chain(self.declared.iter())
                     .chain(self.fns.keys())
                     .chain(self.consts.keys())
+                    .chain(self.anchors.iter())
                     .map(Symbol::as_str),
             )
             .map(str::to_string)

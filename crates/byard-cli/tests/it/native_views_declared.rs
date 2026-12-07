@@ -29,6 +29,13 @@ fn project(name: &str, manifest_tail: &str, body: &str) -> PathBuf {
 
 const GAUGE: &str = "[native_views.Gauge]\nvalue = \"float\"\ntint = \"color\"\n";
 
+/// The same element, with commands, as `[native_views.Gauge.commands]` declares
+/// them (RFC-0070 §4).
+const GAUGE_COMMANDS: &str = "[native_views.Gauge]\nvalue = \"float\"\n\n\
+     [native_views.Gauge.commands]\n\
+     reset = {}\n\
+     label = { args = [\"str\"], returns = \"int\" }\n";
+
 fn check(dir: &Path) -> (bool, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
         .arg("check")
@@ -108,4 +115,71 @@ fn a_misspelt_name_as_a_number_property_is_an_error() {
         !ok && text.contains("levl") && text.contains("level"),
         "{text}"
     );
+}
+
+#[test]
+fn a_declared_command_checks_by_its_name_and_types() {
+    let dir = project(
+        "commands-clean",
+        GAUGE_COMMANDS,
+        "Gauge #[value: level, width: 120, height: 40] as gauge\n    \
+         Button(\"reset\") => gauge.reset()\n    \
+         Button(\"label\") => gauge.label(\"x\")",
+    );
+    let (ok, text) = check(&dir);
+    assert!(ok && text.contains("0 errors"), "{text}");
+}
+
+#[test]
+fn an_unknown_command_is_an_error_with_the_nearest_one() {
+    let dir = project(
+        "commands-unknown",
+        GAUGE_COMMANDS,
+        "Gauge #[value: level, width: 120, height: 40] as gauge\n    \
+         Button(\"reset\") => gauge.resett()",
+    );
+    let (ok, text) = check(&dir);
+    assert!(
+        !ok && text.contains("UnknownCommand") && text.contains("reset"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_command_with_the_wrong_argument_count_is_an_error() {
+    let dir = project(
+        "commands-arity",
+        GAUGE_COMMANDS,
+        "Gauge #[value: level, width: 120, height: 40] as gauge\n    \
+         Button(\"label\") => gauge.label()",
+    );
+    let (ok, text) = check(&dir);
+    assert!(!ok && text.contains("ArityMismatch"), "{text}");
+}
+
+#[test]
+fn a_command_with_the_wrong_argument_type_is_an_error() {
+    let dir = project(
+        "commands-type",
+        GAUGE_COMMANDS,
+        "Gauge #[value: level, width: 120, height: 40] as gauge\n    \
+         Button(\"label\") => gauge.label(3)",
+    );
+    let (ok, text) = check(&dir);
+    assert!(
+        !ok && text.contains("CommandArgumentTypeMismatch"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_command_through_a_name_that_is_not_a_native_view_is_an_error() {
+    let dir = project(
+        "commands-not-a-view",
+        GAUGE_COMMANDS,
+        "Box #[width: 20, height: 20] as gauge\n    \
+         Button(\"reset\") => gauge.reset()",
+    );
+    let (ok, text) = check(&dir);
+    assert!(!ok && text.contains("NotACommandTarget"), "{text}");
 }

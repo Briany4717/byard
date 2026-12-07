@@ -135,6 +135,7 @@ impl NativeViewMeta for Map {
             layout: false,
         }],
         events: &[],
+        commands: &[],
     };
 
     fn create() -> Box<dyn NativeView> {

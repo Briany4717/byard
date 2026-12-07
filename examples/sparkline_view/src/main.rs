@@ -90,11 +90,21 @@ impl Sparkline {
     }
 }
 
+#[byard::commands]
 impl NativeView for Sparkline {
     /// Fills whatever the layout gives it, which is what a chart wants: the
     /// card decides how much room the data gets, not the data.
     fn measure(&self, known: Measure) -> Measure {
         known.keep()
+    }
+
+    /// The largest value drawn, the number the bars are scaled against. A
+    /// command rather than a prop because it is a question asked of the view,
+    /// not state pushed into it: byld calls `chart.peakValue()` and reads the
+    /// answer in an `ok` arm.
+    #[command]
+    fn peak_value(&mut self) -> f32 {
+        self.peak()
     }
 
     fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
@@ -414,6 +424,21 @@ impl NativeView for Glow {
 #[cfg(test)]
 mod tests {
     use super::MeanLine;
+
+    /// The chart's command, through the dispatch byld reaches: the name is the
+    /// manifest's `peakValue`, and the answer is the largest bar's value.
+    #[test]
+    fn the_peak_command_answers_the_largest_bar() {
+        use byard::render::NativeView;
+        let mut chart = super::Sparkline {
+            data: vec![-4.0, 3.0, 8.0],
+            ..super::Sparkline::default()
+        };
+        assert_eq!(
+            chart.invoke_command("peakValue", Vec::new()),
+            Ok(byard::bridge::HostValue::Float(8.0))
+        );
+    }
 
     #[test]
     fn the_mean_is_asked_for_again_when_a_value_moves() {

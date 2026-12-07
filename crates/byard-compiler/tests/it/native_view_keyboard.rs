@@ -41,6 +41,7 @@ impl NativeViewMeta for Greedy {
         name: "TestGreedy",
         props: &[],
         events: &[],
+        commands: &[],
     };
 
     fn create() -> Box<dyn NativeView> {

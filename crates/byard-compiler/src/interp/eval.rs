@@ -37,6 +37,7 @@ mod access;
 mod animation;
 pub(crate) use animation::gradient_stop_count;
 mod canvas;
+mod commands;
 mod context;
 mod controller;
 mod controls;
@@ -1096,6 +1097,15 @@ pub struct Interpreter {
     /// records where each view ended up, and `dispatch_events` routes the
     /// tick's input against it.
     native_targets: Vec<NativeTarget>,
+    /// What each `as` name's element is, by element identity, so a command
+    /// call (`page.goBack()`) resolves the name to the view it means
+    /// (RFC-0070 §4). Cleared with the tree it describes.
+    command_targets: std::collections::HashMap<u32, commands::CommandTarget>,
+    /// Commands raised by actions and not yet run by
+    /// [`drain_commands`](Interpreter::drain_commands). `Rc`, so it is
+    /// structurally incapable of leaving the logic thread, as the controller
+    /// call queue is.
+    command_queue: std::rc::Rc<std::cell::RefCell<Vec<commands::PendingCommand>>>,
     /// The drag-to-scroll gesture in flight, if any (RFC-0005). Set when a
     /// pointer press lands on inert `ScrollView` content; each move writes the
     /// offset so the content tracks the pointer; cleared on release.
@@ -1558,6 +1568,10 @@ impl Interpreter {
 
     /// Runs one tick: begins an epoch and pulls all dirty scopes.
     pub fn tick(&mut self) {
+        // A command raised by an action runs first, on the logic thread
+        // between frames, and its arm's writes are part of this tick's pull
+        // (RFC-0070 §4).
+        self.drain_commands();
         // Anything an action raised since the last tick reaches the pool
         // before the pull, so a call placed by a tap is in flight during the
         // very frame that tap produced (RFC-0028 §5 step 2).
@@ -2747,6 +2761,11 @@ impl Interpreter {
             entry.view.on_unmount();
         }
         self.native_call_owners.clear();
+        // The names and queued commands of the old tree go with it: a command
+        // still queued would run against a view that no longer exists, and its
+        // `err` arm after a reload is not something the program asked for.
+        self.command_targets.clear();
+        self.command_queue.borrow_mut().clear();
         self.native_generation = self.native_generation.wrapping_add(1);
         // Lowered standalone (by `check`, or as an app's root) nothing calls
         // the view, so nothing binds its parameters. They go into scope as

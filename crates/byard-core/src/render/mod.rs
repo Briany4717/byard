@@ -48,7 +48,10 @@ pub use ctx::{
     NativeCall, OwnedTextureSource, PipelineHandle, RenderCtx, TextureHandle, TextureRequest,
     TextureSource,
 };
-pub use registry::{NativeProp, NativePropType, NativeViewInfo, NativeViewMeta};
+pub use registry::{
+    DeclaredCommand, DeclaredProp, NativeCommand, NativeProp, NativePropType, NativeViewInfo,
+    NativeViewMeta,
+};
 pub use view::{AttachCtx, Event, Handled, Layout, Measure, NativeProps, NativeView, RequestKey};
 
 // ── What a package needs to draw with, in one import ──────────────────────

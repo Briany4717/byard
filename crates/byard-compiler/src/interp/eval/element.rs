@@ -319,6 +319,19 @@ impl Interpreter {
             // implementation behind it instead of an intrinsic.
             name if byard_core::render::registry::info(name).is_some() => {
                 let slot = self.mount_native_view(name, el.span);
+                // The name an action calls commands through now reaches this
+                // instance (RFC-0070 §4). A `when` branch that is not shown
+                // keeps the `None` slot the declaration recorded.
+                if el.anchor_name.is_some() {
+                    self.command_targets.insert(
+                        uid,
+                        super::commands::CommandTarget {
+                            view: el.name.clone(),
+                            slot: Some(slot),
+                            generation: self.native_generation,
+                        },
+                    );
+                }
                 RenderNode::Native {
                     name: el.name.clone(),
                     attrs,

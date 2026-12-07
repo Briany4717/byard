@@ -1335,6 +1335,54 @@ fn check_declared_views(
                 ),
             }));
         }
+        // The commands, checked the same way: a declaration is what the
+        // checker resolves a call against, and the Rust type is what runs it.
+        let registered_commands: Vec<registry::DeclaredCommand> = info
+            .commands
+            .iter()
+            .map(|c| registry::DeclaredCommand {
+                name: c.name.to_string(),
+                args: c.args.to_vec(),
+                returns: c.returns,
+            })
+            .collect();
+        let describe_commands = |commands: &[registry::DeclaredCommand]| {
+            let mut all: Vec<String> = commands
+                .iter()
+                .map(|c| {
+                    let args: Vec<String> = c.args.iter().map(|a| format!("{a:?}")).collect();
+                    format!(
+                        "{}({}) -> {}",
+                        c.name,
+                        args.join(", "),
+                        c.returns
+                            .map_or_else(|| "unit".to_string(), |r| format!("{r:?}"))
+                    )
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        let (written, real) = (
+            describe_commands(&view.commands),
+            describe_commands(&registered_commands),
+        );
+        if written != real {
+            return Err(ByardError::project(ProjectError::Manifest {
+                path: manifest.to_path_buf(),
+                line: None,
+                message: format!(
+                    "byard.toml declares `{}` with the commands [{}], and the view registered \
+                     under that name has [{}]. `[native_views.{}.commands]` is what \
+                     `byard check` and the editor go by, so it has to say what the view \
+                     exposes.",
+                    view.name,
+                    written.join(", "),
+                    real.join(", "),
+                    view.name
+                ),
+            }));
+        }
     }
     Ok(())
 }
@@ -1654,11 +1702,13 @@ mod tests {
                 ty: NativePropType::Float,
                 layout: false,
             }],
+            &[],
         );
         let declared = |props: Vec<DeclaredProp>| {
             vec![NativeViewDecl {
                 name: "DriftGauge".into(),
                 props,
+                commands: Vec::new(),
             }]
         };
         let prop = |name: &str, ty| DeclaredProp {
@@ -1700,8 +1750,66 @@ mod tests {
         let other = vec![NativeViewDecl {
             name: "NobodyRegisteredThis".into(),
             props: Vec::new(),
+            commands: Vec::new(),
         }];
         assert!(check_declared_views(&other, manifest).is_ok());
+    }
+
+    /// A command declaration that has drifted from the view registered under
+    /// its name stops the app too: `byard check` resolves calls against the
+    /// declaration and the app runs the Rust type.
+    #[test]
+    fn a_command_declaration_that_does_not_match_its_view_is_refused() {
+        use byard_core::render::registry::{self, DeclaredCommand, NativePropType};
+        use byard_project::manifest::NativeViewDecl;
+
+        registry::declare(
+            "DriftCommandGauge",
+            &[],
+            &[DeclaredCommand {
+                name: "reset".into(),
+                args: Vec::new(),
+                returns: Some(NativePropType::Int),
+            }],
+        );
+        let declared = |commands: Vec<DeclaredCommand>| {
+            vec![NativeViewDecl {
+                name: "DriftCommandGauge".into(),
+                props: Vec::new(),
+                commands,
+            }]
+        };
+        let command = |name: &str, returns| DeclaredCommand {
+            name: name.into(),
+            args: Vec::new(),
+            returns,
+        };
+        let manifest = Path::new("byard.toml");
+
+        assert!(
+            check_declared_views(
+                &declared(vec![command("reset", Some(NativePropType::Int))]),
+                manifest
+            )
+            .is_ok()
+        );
+        let unknown = check_declared_views(
+            &declared(vec![command("reload", Some(NativePropType::Int))]),
+            manifest,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            unknown.contains("DriftCommandGauge")
+                && unknown.contains("reload")
+                && unknown.contains("reset"),
+            "{unknown}"
+        );
+        let retyped = check_declared_views(
+            &declared(vec![command("reset", Some(NativePropType::Str))]),
+            manifest,
+        );
+        assert!(retyped.is_err(), "a different type is a different command");
     }
 
     /// A shipped app reads its project as `byard dev` does: the theme's

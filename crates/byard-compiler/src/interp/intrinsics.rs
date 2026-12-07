@@ -690,19 +690,23 @@ fn parse_grid_track(t: &str) -> Option<byard_core::atlas::GridTrack> {
 /// Layout, decoration, transform and effect props come with it, so a native
 /// view can be given a `width`, a `bg` or an `opacity` like anything else; the
 /// declared props are added on top, with the classes the view declared.
-fn native_view(info: &byard_core::render::NativeViewInfo) -> Intrinsic {
+pub(crate) fn native_value_type(ty: byard_core::render::NativePropType) -> PropType {
     use byard_core::render::NativePropType as N;
+    match ty {
+        N::Int => PropType::Int,
+        N::Float => PropType::Float,
+        N::Bool => PropType::Bool,
+        N::Str => PropType::Str,
+        N::Color => PropType::Color,
+        N::Vec2 => PropType::Vec2,
+        N::Floats => PropType::List,
+    }
+}
+
+fn native_view(info: &byard_core::render::NativeViewInfo) -> Intrinsic {
     let mut props = props_from(&[LAYOUT, DECORATION, EFFECTS, TRANSFORM]);
     for prop in info.props {
-        let ty = match prop.ty {
-            N::Int => PropType::Int,
-            N::Float => PropType::Float,
-            N::Bool => PropType::Bool,
-            N::Str => PropType::Str,
-            N::Color => PropType::Color,
-            N::Vec2 => PropType::Vec2,
-            N::Floats => PropType::List,
-        };
+        let ty = native_value_type(prop.ty);
         props.insert(
             prop.name,
             PropDef {
@@ -2161,7 +2165,7 @@ fn check_animated_gradient(value: &Expr, errs: &mut Vec<CompileError>) {
 /// Light, false-positive-averse type check: only clear scalar-literal
 /// mismatches and unknown enum tokens are flagged; identifiers/members (which
 /// may resolve to a reactive `var`) are accepted.
-fn check_value_type(ty: PropType, value: &Expr) -> Option<CompileError> {
+pub(crate) fn check_value_type(ty: PropType, value: &Expr) -> Option<CompileError> {
     let span = value.span();
     let mismatch = |what: &str| {
         Some(CompileError::AttributeTypeMismatch {

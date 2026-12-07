@@ -319,6 +319,28 @@ View Main() {
 error[ClockOutsideAction]: `now()` reads the clock once, when an action runs; to show the time, write it to a `var` in an action, such as `every 1s => time = now()`
 ```
 
+## CommandArgumentTypeMismatch
+
+An argument of a command call has a type the command does not take. The command's declaration in `byard.toml` says what each one is.
+
+```toml,native_views
+[native_views.ErrorWebView]
+
+[native_views.ErrorWebView.commands]
+find = { args = ["str"], returns = "int" }
+```
+
+```byld,fails
+View Main() {
+    ErrorWebView as page
+    Button("Find") => page.find(42)
+}
+```
+
+```diagnostic
+error[CommandArgumentTypeMismatch]: `ErrorWebView.find`: a string
+```
+
 ## ConflictingGroupMode
 
 Both `fuse:` and `morph:` on one `Canvas`. They cannot be combined: morphing between fused groups would need groups inside groups, and a group is kept flat so the cost of drawing it stays bounded.
@@ -1257,6 +1279,10 @@ View Main() {
 error[NestingTooDeep]: nested more than 256 levels deep: move the inner part into a `let`, a `fn` or a view of its own
 ```
 
+## NonDataCommandArg
+
+A command was given a signal, a callback or another handle. Only data crosses to a native view, as only data crosses to a controller: pass the value, not the thing holding it.
+
 ## NonDataControllerArg
 
 A controller call is passed something that is not data: a `Signal`, a memo, a callback, a theme or another controller handle. A controller runs on another thread and receives values only; pass the value the signal holds.
@@ -1337,6 +1363,21 @@ View Main() {
 
 ```diagnostic
 error[NoneNotHandled]: what `.get()` gives may be none. Give it a value for when it is: `… ?? fallback`, or name it and test the name: `let x = …`, then `when x != none { … }`
+```
+
+## NotACommandTarget
+
+A command was called through an `as` name that belongs to something which is not a native view, such as a `Box` or a user view.
+
+```byld,fails
+View Main() {
+    Box as target
+    Button("Back") => target.goBack()
+}
+```
+
+```diagnostic
+error[NotACommandTarget]: `target` names a `Box`
 ```
 
 ## NotAStyle
@@ -1881,6 +1922,21 @@ View Main() {
 
 ```diagnostic
 error[UnknownBreakpoint]: no breakpoint `huge` is declared; add it to `[theme.breakpoints]` in byard.toml, or write a width in logical pixels
+```
+
+## UnknownCommand
+
+A command call named a command the native view does not expose. The view's commands are declared in `byard.toml`, and the nearest one is suggested when there is one.
+
+```byld,fails
+View Main() {
+    ErrorWebView as page
+    Button("Find") => page.fnd("rust")
+}
+```
+
+```diagnostic
+error[UnknownCommand]: `ErrorWebView` has no command `fnd`
 ```
 
 ## UnknownContext

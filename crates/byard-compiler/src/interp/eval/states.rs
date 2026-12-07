@@ -454,13 +454,13 @@ impl Interpreter {
         reuse: bool,
     ) {
         use crate::parser::ast::Member;
-        fn scan(members: &[Member], names: &mut Vec<(Symbol, bool)>, in_when: bool) {
+        fn scan(members: &[Member], names: &mut Vec<(Symbol, bool, Symbol)>, in_when: bool) {
             for member in members {
                 match member {
                     Member::Element(el) => {
                         if let Some(name) = &el.anchor_name {
-                            if !names.iter().any(|(n, _)| n == name) {
-                                names.push((name.clone(), in_when));
+                            if !names.iter().any(|(n, _, _)| n == name) {
+                                names.push((name.clone(), in_when, el.name.clone()));
                             }
                         }
                         scan(&el.children, names, in_when);
@@ -477,7 +477,7 @@ impl Interpreter {
         }
         let mut names = Vec::new();
         scan(members, &mut names, false);
-        for (name, in_when) in names {
+        for (name, in_when, element) in names {
             let key = Symbol::intern(&format!("@{}", name.as_str()));
             let hoisted = Symbol::intern(&format!("@^{}", name.as_str()));
             if reuse && self.env.lookup(&hoisted).is_some() && self.env.lookup(&key).is_some() {
@@ -485,6 +485,16 @@ impl Interpreter {
             }
             self.state_uses.names = true;
             let uid = self.fresh_elem_uid();
+            // What a command call on this name reaches (RFC-0070 §4). The slot
+            // is filled when the element lowers; a branch that never shows
+            // keeps `None`, which is an ordinary `not_mounted` answer.
+            self.command_targets
+                .entry(uid)
+                .or_insert(super::commands::CommandTarget {
+                    view: element,
+                    slot: None,
+                    generation: self.native_generation,
+                });
             self.env.push(key, Value::Int(i64::from(uid)));
             if in_when {
                 self.env.push(hoisted, Value::Unit);

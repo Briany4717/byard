@@ -181,6 +181,66 @@ between two frames are coalesced into one frame, and a wake after the view unmou
 after the app exits is a no-op with no panic and no leak. An app that never wakes keeps
 zero idle work.
 
+## Commands
+
+A prop is state pushed into the view and an event is state reported out. Some things are neither: go back, reload, find this text, seek to 1:20. Those are methods on the view, and a *command* is how byld calls one by name.
+
+Declare the commands on the view's `impl NativeView` block, with `#[byard::commands]` around it and `#[command]` on each method:
+
+```rust,ignore,excerpt
+#[byard::commands]
+impl NativeView for Sparkline {
+    #[command]
+    fn peak_value(&mut self) -> f32 {
+        self.peak()
+    }
+}
+```
+
+A command takes `&mut self` and runs on the logic thread between frames, never inside `render`, so it may change the view and read its state without a lock. It may return a value byld can read, `()` or a `Result`: an `Ok` reaches the `ok` arm and an `Err` the `err` arm. A `String` error arrives as a record with `kind` and `message`, and so do the engine's own errors: a command on an element that is not mounted answers `kind: "not_mounted"` rather than failing. A command that has to wait does it through the view's own async path, a controller call or a thread that wakes the view, and returns.
+
+The Rust name is camelCase in byld, as a controller method is (`peak_value` is `peakValue`); `#[byard(rename = "…")]` overrides it.
+
+Tell the tools as well, beside the props:
+
+```toml,native_views
+[native_views.WebView]
+url = "str"
+
+[native_views.WebView.commands]
+goBack = { returns = "bool" }
+find = { args = ["str"], returns = "int" }
+```
+
+The argument and return types are the prop types above, plus `unit` for a command that returns nothing.
+
+Then it is called through the element's `as` name, the same tag `anchor_to` uses. The call is an ordinary action with `ok` and `err` arms, like a controller call; a command whose answer nobody reads is called without them:
+
+```byld
+View Main() {
+    var matches = 0
+    WebView #[url: "https://example.com"] as page
+    Button("Back") => page.goBack()
+    Button("Find") => page.find("rust") ok n => { matches = n } err e => { matches = 0 }
+    Text("matches: {matches}")
+}
+```
+
+`byard check` checks a command's name, how many arguments it is given and their types, suggests the nearest name when one is misspelt, and says when an `as` name belongs to something that is not a native view:
+
+```byld,fails
+View Main() {
+    WebView as page
+    Button("Find") => page.fnd("rust")
+}
+```
+
+```diagnostic
+error[UnknownCommand]: `WebView` has no command `fnd`
+```
+
+The app refuses to start when a declaration stops matching the Rust view, as it does for props.
+
 ## Registering it
 
 ```rust,ignore,excerpt

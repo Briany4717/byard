@@ -1,6 +1,7 @@
 //! Procedural macros for byard: `#[byard_controller]`, the boundary marker
-//! (RFC-0028 §2, correcting erratum CB1), and `#[native_view]`, which declares
-//! a package-authored widget (RFC-0039).
+//! (RFC-0028 §2, correcting erratum CB1), `#[native_view]`, which declares
+//! a package-authored widget (RFC-0039), and `#[commands]`, which exposes the
+//! command methods of a native view to byld (RFC-0070 §4).
 //!
 //! `#[byard_controller]` has two forms, distinguished by what it annotates:
 //!
@@ -27,6 +28,7 @@ use quote::quote;
 use syn::ext::IdentExt as _;
 use syn::{DeriveInput, Fields, Item, ReturnType, Type, parse_macro_input};
 
+mod command_view;
 mod host_value;
 mod names;
 mod native_view;
@@ -97,6 +99,38 @@ fn derive(
 #[proc_macro_attribute]
 pub fn native_view(attr: TokenStream, item: TokenStream) -> TokenStream {
     native_view::expand(attr, item)
+}
+
+/// Exposes a native view's commands to `byld` (RFC-0070 §4): `#[command]`
+/// methods on the `impl NativeView` block become `name.method(args)` calls,
+/// with their byld names, argument types and return type in the view's
+/// catalog.
+///
+/// ```
+/// # use byard::bridge::HostValue;
+/// # use byard::render::{Layout, NativeView, RenderCtx};
+/// # #[byard::native_view(name = "WebView")]
+/// # #[derive(Default)]
+/// # struct WebView { history: Vec<String> }
+/// #[byard::commands]
+/// impl NativeView for WebView {
+///     fn render(&mut self, _layout: Layout, _cx: &mut RenderCtx<'_>) {}
+///
+///     /// Goes back one page, answering whether there was one.
+///     #[command]
+///     fn go_back(&mut self) -> bool {
+///         self.history.pop().is_some()
+///     }
+/// }
+/// ```
+///
+/// A command takes `&mut self`, runs on the logic thread between frames, and
+/// returns a value byld can read (`i64`, `f64`, `bool`, `String`, …), `()` or
+/// a `Result` of one. A `Result`'s error reaches the call's `err` arm; a
+/// `String` error arrives as a record with `kind` and `message`.
+#[proc_macro_attribute]
+pub fn commands(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    command_view::expand(item.into()).into()
 }
 
 /// Marks a Rust struct, or its `impl` block, as a byard controller (RFC-0028
@@ -438,7 +472,7 @@ fn refuse(errors: &mut Option<syn::Error>, e: syn::Error) {
 
 /// The name a view calls `f` by: its `#[byard(rename = "…")]`, or its Rust name
 /// in camelCase.
-fn method_name(f: &syn::ImplItemFn) -> syn::Result<String> {
+pub(crate) fn method_name(f: &syn::ImplItemFn) -> syn::Result<String> {
     let mut rename: Option<String> = None;
     for attr in f.attrs.iter().filter(|a| a.path().is_ident("byard")) {
         attr.parse_nested_meta(|meta| {

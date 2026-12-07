@@ -11,6 +11,9 @@
 //
 // Try it:
 //   • press add / reset, and the widget follows the data;
+//   • press peak, and the chart itself is asked for its largest value: a
+//     command is a method byld calls on the element by its `as` name, and the
+//     answer arrives in the `ok` arm;
 //   • hover the bars, and the one under the pointer lights up. That hit test
 //     happens inside the Rust view, in its own coordinates, and never becomes
 //     an event handler here.
@@ -20,6 +23,7 @@
 View Main() {
     var series = [12.0, 30.0, 18.0, 44.0, 26.0, 51.0, 33.0]
     var next = 20.0
+    var peak = 0.0
 
     Column #[bg: 0x14141C, p: 32, gap: 24, width: 760] {
         Column #[gap: 6] {
@@ -46,7 +50,7 @@ View Main() {
                     gap: 6.0,
                     width: 680,
                     height: 220,
-                ]
+                ] as chart
                 MeanLine #[of: series, stroke: 0xFFD479, width: 680, height: 220]
             }
         }
@@ -70,6 +74,16 @@ View Main() {
                 series = [12.0, 30.0, 18.0, 44.0, 26.0, 51.0, 33.0]
                 next = 20.0
             }
+            // A command: a question asked of the view by name, answered in an
+            // arm. The chart is `as chart`, and `peakValue` is a `#[command]`
+            // method of the Rust view.
+            Button("peak") #[
+                bg: 0x2A2A38,
+                color: 0xF2F2F7,
+                p: (vertical: 10, horizontal: 20),
+                radius: 10,
+            ] => chart.peakValue() ok p => { peak = p }
+            Text("peak: {peak}") #[size: 15, color: 0x9A9AA8]
             Spacer()
             Text("bars: {series.len}") #[size: 15, color: 0x9A9AA8]
         }

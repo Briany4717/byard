@@ -1242,6 +1242,50 @@ pub enum CompileError {
         /// The controller method being called.
         method: String,
     },
+    /// A command call named a command the native view does not expose
+    /// (RFC-0070 §4). Checked against the view's declaration, `byard.toml` in
+    /// the tools and the Rust type in the app, so it is known before a run.
+    UnknownCommand {
+        /// Source range of the method name.
+        span: Span,
+        /// The native view's element name.
+        view: String,
+        /// The command as written.
+        name: String,
+        /// The closest declared command, if any.
+        hint: Option<String>,
+    },
+    /// A command was called through an `as` name that is not a native view
+    /// (RFC-0070 §4): an intrinsic, or a user view.
+    NotACommandTarget {
+        /// Source range of the call.
+        span: Span,
+        /// The `as` name written as the receiver.
+        name: String,
+        /// The element the name belongs to.
+        element: String,
+    },
+    /// An argument of a command call does not have the type the command
+    /// declares (RFC-0070 §4).
+    CommandArgumentTypeMismatch {
+        /// Source range of the argument.
+        span: Span,
+        /// The native view's element name.
+        view: String,
+        /// The command called.
+        command: String,
+        /// What the command takes there.
+        expected: String,
+    },
+    /// A command was passed something with no data form, a `Signal`, a memo,
+    /// a callback, a theme or a controller handle (RFC-0070 §4), the same rule
+    /// a controller call follows.
+    NonDataCommandArg {
+        /// Source range of the offending argument.
+        span: Span,
+        /// The command being called.
+        command: String,
+    },
     /// A `path { … }` body's first command is not a `move` (RFC-0037).
     ///
     /// A path has to start somewhere. Choosing for the author, the canvas
@@ -1785,6 +1829,10 @@ impl CompileError {
             | Self::UnknownControllerMethod { span, .. }
             | Self::ControllerCallFailed { span, .. }
             | Self::NonDataControllerArg { span, .. }
+            | Self::UnknownCommand { span, .. }
+            | Self::NotACommandTarget { span, .. }
+            | Self::CommandArgumentTypeMismatch { span, .. }
+            | Self::NonDataCommandArg { span, .. }
             | Self::NonDataViewProp { span, .. }
             | Self::PathMustStartWithMove { span }
             | Self::EffectInPureContext { span, .. }
@@ -1959,6 +2007,10 @@ impl CompileError {
             | Self::UnknownControllerMethod { span, .. }
             | Self::ControllerCallFailed { span, .. }
             | Self::NonDataControllerArg { span, .. }
+            | Self::UnknownCommand { span, .. }
+            | Self::NotACommandTarget { span, .. }
+            | Self::CommandArgumentTypeMismatch { span, .. }
+            | Self::NonDataCommandArg { span, .. }
             | Self::NonDataViewProp { span, .. }
             | Self::PathMustStartWithMove { span }
             | Self::EffectInPureContext { span, .. }
@@ -2141,6 +2193,10 @@ impl CompileError {
             Self::UnknownControllerMethod { .. } => "UnknownControllerMethod",
             Self::ControllerCallFailed { .. } => "ControllerCallFailed",
             Self::NonDataControllerArg { .. } => "NonDataControllerArg",
+            Self::UnknownCommand { .. } => "UnknownCommand",
+            Self::NotACommandTarget { .. } => "NotACommandTarget",
+            Self::CommandArgumentTypeMismatch { .. } => "CommandArgumentTypeMismatch",
+            Self::NonDataCommandArg { .. } => "NonDataCommandArg",
             Self::NonDataViewProp { .. } => "NonDataViewProp",
             Self::PathMustStartWithMove { .. } => "PathMustStartWithMove",
             Self::EffectInPureContext { .. } => "EffectInPureContext",
@@ -2373,6 +2429,25 @@ impl CompileError {
             Self::NonDataControllerArg { method, .. } => format!(
                 "`{method}` was passed a value with no data form; only data \
                  (numbers, strings, lists, records) crosses the controller boundary"
+            ),
+            Self::UnknownCommand {
+                view, name, hint, ..
+            } => with_hint(format!("`{view}` has no command `{name}`"), hint.as_deref()),
+            Self::NotACommandTarget { name, element, .. } => format!(
+                "`{name}` names a `{element}`, which is not a native view: only a native \
+                 view has commands"
+            ),
+            Self::CommandArgumentTypeMismatch {
+                view,
+                command,
+                expected,
+                ..
+            } => {
+                format!("`{view}.{command}`: {expected}")
+            }
+            Self::NonDataCommandArg { command, .. } => format!(
+                "`{command}` was passed a value with no data form; a command takes data \
+                 (numbers, strings, lists, records)"
             ),
             Self::PathMustStartWithMove { .. } => {
                 "a `path` body starts with `move(x, y)`: the first command says where the \

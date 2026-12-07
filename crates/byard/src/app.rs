@@ -50,6 +50,7 @@ use byard_core::bridge::{Controller, ControllerRegistry};
 use byard_core::frame::{RenderFrame, TargetId};
 use byard_core::relay::IoResult;
 use byard_core::telemetry::trace::TraceWriter;
+use byard_core::window::WindowViews;
 use byard_project::ProjectError;
 
 use crate::report::{ByardErrorExt as _, CompileReport, Fault, FaultHook, FaultLog};
@@ -109,6 +110,8 @@ pub struct App {
     trace: Option<PathBuf>,
     /// What else to do with a fault: see [`on_fault`](App::on_fault).
     pub(crate) on_fault: Option<FaultHook>,
+    /// The views this app tells about its windows (RFC-0069 §1).
+    views: WindowViews,
 }
 
 /// The program a running app reloads into, and the watcher that sends it.
@@ -152,6 +155,7 @@ impl App {
             hot_reload: false,
             trace: None,
             on_fault: None,
+            views: WindowViews::new(),
         }
     }
 
@@ -319,6 +323,41 @@ impl App {
         self
     }
 
+    /// Registers a view that is told about the window it is drawn in
+    /// (RFC-0069 §1).
+    ///
+    /// A view that draws through the engine is told of its window through the
+    /// frame. A view that draws in the window itself (the Rust half of an
+    /// embedded OS view, a video layer, a map SDK) or a controller that wants
+    /// to place something in it needs the window's handle: to share a texture
+    /// with it, anchor a share sheet to it, ask the platform for its own view
+    /// of the world. This registers such a view, which [`run`](App::run) then
+    /// tells, when its window is made, and tells it is going, before the
+    /// window is dropped.
+    ///
+    /// The view is not `Send`: it is told on the thread that owns the window,
+    /// the main thread, which is the thread a [`WindowContext`](byard_core::window::WindowContext)
+    /// is borrowed on. A controller reaches a window by its `as` name with
+    /// [`byard::on_main`](crate::on_main) instead.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), byard::ByardError> {
+    /// struct WebView;
+    /// impl byard::WindowView for WebView {
+    ///     fn window_attached(&mut self, _window: &byard::WindowContext<'_>) {}
+    ///     fn window_destroyed(&mut self, _window: &byard::WindowContext<'_>) {}
+    /// }
+    /// byard::App::new("src/main.byd")
+    ///     .window_view::<WebView>()
+    ///     .run()
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn window_view<V: byard_core::window::WindowView + 'static>(mut self) -> Self {
+        self.views.add(V);
+        self
+    }
+
     /// Registers a shader of the app's own, so a native view can draw
     /// through it (RFC-0039).
     ///
@@ -462,6 +501,11 @@ impl App {
             title: self.title.clone(),
             app_id: window_id.clone(),
         };
+
+        // The views this app told about windows, so the host can hand the
+        // window a view is drawn in when its window is made (RFC-0069 §1).
+        let views = self.views;
+
         if shape.has_panel {
             // Panels are layer surfaces, which only the Wayland shell backend
             // makes (RFC-0068 §8): the program says it can't where it can't.
@@ -470,7 +514,9 @@ impl App {
             // asked for it, and an app that never enabled panels must not
             // link it for that (RFC-0068 §10).
             #[cfg(feature = "wayland-shell")]
-            return byard_platform::ShellHost::new(self.title.clone(), window_id).run(host);
+            return byard_platform::ShellHost::new(self.title.clone(), window_id)
+                .with_window_views(views)
+                .run(host);
             #[cfg(not(feature = "wayland-shell"))]
             {
                 drop(host);
@@ -478,7 +524,8 @@ impl App {
             }
         }
         let mut window = byard_platform::WinitHost::new(self.title.clone(), width, height)
-            .with_app_id(window_id);
+            .with_app_id(window_id)
+            .with_window_views(views);
         if let Some((rgba, w, h)) = icon {
             window = window.with_icon(rgba, w, h);
         }

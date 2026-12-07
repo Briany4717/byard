@@ -183,6 +183,71 @@ verified, because they depend on Rust the checker has not linked. A call to a ca
 the engine provides, `Http`, `Json` and `Store`, is checked, and a misspelt method is an
 error. A call to your own controller is checked when the app runs.
 
+## Streams
+
+A call answers once. When Rust has values that keep coming (a download's bytes, a web
+page's title, a socket's messages), the method returns a *stream* instead. It is written
+like any other method, with a stream as its return type:
+
+```rust,ignore,excerpt
+    /// Counts down from `from` to zero, one value every 150 ms, as a stream.
+    ///
+    /// A stream is a method that produces values over time instead of one
+    /// answer. The view writes `each n => …` for each value and `done => …`
+    /// for the end; when the view goes away, this future is dropped and the
+    /// `send` below fails.
+    fn countdown(&self, from: i64) -> impl byard::Stream<Item = i64> {
+        byard::feed(move |tx| async move {
+            for n in (0..=from).rev() {
+                if tx.send(n).await.is_err() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+        })
+    }
+```
+
+`byard::Stream` is the stream trait, re-exported so an app needs no dependency of its own,
+and `byard::feed` builds one from a closure that pushes items. The closure gets a
+`byard::Sender`; `send` waits while the queue is full, so a producer cannot run away with
+memory, and returns an error once the view that was reading has gone, which is the signal
+to stop. A method may also return any stream it likes, `impl byard::Stream<Item = T>`, and
+`Result<impl Stream<…>, E>` to fail before the first item.
+
+The view writes the call it would write for a one-shot method, with `each` and `done`
+instead of `ok` and `err`:
+
+```byld,fails
+View Main() {
+    inject Greeter as greeter
+    var count = 0
+    var message = ""
+    on mount => {
+        greeter.countdown(5)
+            each n => { count = n }
+            done => { count = 0 }
+            err e => { message = "{e}" }
+    }
+    Text("{count} {message}")
+}
+```
+
+```diagnostic
+warning[UncheckableInject]: `Greeter` is not an ambient value here
+```
+
+`each n => …` runs once per item, in the order they were sent, with the item bound to `n`.
+`done => …` runs once when the stream ends, and `err e => …` if it fails. All three are
+optional. The subscription belongs to the block it is written in, as a timer does: when
+that block unmounts, the stream is dropped and its producer sees the closed sender.
+
+A stream that changes faster than the screen can show it needs only its newest value
+(progress, a title, a cursor): mark the method `#[byard(latest)]` and the items of one
+tick are coalesced to the last. Without it every item is kept, up to the queue bound, so
+a log or a chat loses nothing. A call marked `#[byard(complete)]` is not cancelled when
+its block unmounts, for a write that must finish.
+
 ## What crosses
 
 Arguments and replies cross as a `HostValue`, which owns only plain data and can be sent

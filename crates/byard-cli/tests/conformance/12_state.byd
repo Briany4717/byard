@@ -863,3 +863,19 @@ View Card() {
     var label = "k"
     Text(label)
 }
+
+//# case: stream-arms-on-a-controller
+//# fragment
+//# warning: UncheckableInject
+//# text: 0
+inject Downloads as downloads
+var got = 0
+var _finished = false
+var _message = ""
+on mount => {
+    downloads.progress(1)
+        each p => { got = p }
+        done => { _finished = true }
+        err e => { _message = e }
+}
+Text("{got}")

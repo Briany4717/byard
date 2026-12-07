@@ -517,4 +517,28 @@ mod tests {
         );
         assert_eq!(found, ["Bogus6"]);
     }
+
+    #[test]
+    fn a_stream_arm_needs_a_call_it_belongs_to() {
+        // `each` and `done` attach to a call, and a call to something that is
+        // not an injected controller is refused rather than silently losing
+        // the arm.
+        for arm in ["each v => { x = v }", "done => { x = x + 1 }"] {
+            let errs = check_source(&format!(
+                "View Main() {{ var x = 0  let f = () => 1
+                    Button(\"b\") => {{ f() {arm} }} }}"
+            ));
+            assert!(
+                errs.iter()
+                    .any(|e| matches!(e, CompileError::UnknownControllerMethod { .. })),
+                "`{arm}`: {errs:?}"
+            );
+        }
+        // An arm word that is not one of the four is not an arm at all.
+        let errs = check_source(
+            "View Main() { inject Http as http  var n = 0
+                Button(\"b\") => { http.get(\"x\") eech v => { n = v } } }",
+        );
+        assert!(!errs.is_empty(), "a misspelt arm must be refused: {errs:?}");
+    }
 }

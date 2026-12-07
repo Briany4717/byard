@@ -319,8 +319,12 @@ future, so a call that asks for a handle is a call that gets one:
 
 ```rust,ignore,excerpt
 let has_window = byard::on_main(|windows| {
-    windows.get("settings").map(|w| w.surface().index())
-}).await;
+    windows
+        .get("settings")
+        .and_then(|window| window.window_handle().ok())
+        .is_some()
+})
+.await;
 ```
 
 The closure gets the `Windows` a host builds for one call, and looks one up by the `as`

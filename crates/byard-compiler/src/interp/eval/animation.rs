@@ -1356,7 +1356,7 @@ impl Interpreter {
             born_seq: seq,
             retargeted: false,
         });
-        if seq.saturating_sub(clock.last_seen_seq) > 1 {
+        if !self.surface_revealing && seq.saturating_sub(clock.last_seen_seq) > 1 {
             clock.start_ms = clock
                 .start_ms
                 .saturating_add(now.saturating_sub(clock.last_seen_ms));

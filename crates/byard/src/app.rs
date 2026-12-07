@@ -54,9 +54,12 @@ use byard_project::ProjectError;
 
 use crate::report::{ByardErrorExt as _, CompileReport, Fault, FaultHook, FaultLog};
 use byard_core::{
-    ByardError, Engine, InputEvent, LogicRuntime, PlatformHost, PointerButton, PointerState,
-    WindowSize,
+    ByardError, Engine, InputEvent, LogicRuntime, MemoryPressure, PlatformHost, PointerButton,
+    PointerState, WindowSize,
 };
+
+/// Callback registered with [`App::on_memory_pressure`].
+pub(crate) type MemoryPressureHook = Box<dyn FnMut(MemoryPressure) + Send + 'static>;
 
 /// A Byard application: a `.byd` entry view, the controllers it may `inject`,
 /// and the window it runs in.
@@ -109,6 +112,9 @@ pub struct App {
     trace: Option<PathBuf>,
     /// What else to do with a fault: see [`on_fault`](App::on_fault).
     pub(crate) on_fault: Option<FaultHook>,
+    /// What the Rust half frees when memory is short: see
+    /// [`on_memory_pressure`](App::on_memory_pressure).
+    pub(crate) on_memory_pressure: Option<MemoryPressureHook>,
 }
 
 /// The program a running app reloads into, and the watcher that sends it.
@@ -152,6 +158,7 @@ impl App {
             hot_reload: false,
             trace: None,
             on_fault: None,
+            on_memory_pressure: None,
         }
     }
 
@@ -193,6 +200,26 @@ impl App {
     #[must_use]
     pub fn on_fault(mut self, hook: impl FnMut(&Fault) + Send + 'static) -> Self {
         self.on_fault = Some(Box::new(hook));
+        self
+    }
+
+    /// Registers a Rust callback to run when the operating system reports
+    /// memory pressure (`Moderate` or `Critical`), after the engine trims its
+    /// internal caches and mounted `on memory_pressure` view handlers run.
+    ///
+    /// Use it to evict or shrink Rust-side caches that the view tree does not
+    /// own directly.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), byard::ByardError> {
+    /// byard::App::new(env!("CARGO_MANIFEST_DIR"))
+    ///     .on_memory_pressure(|level| eprintln!("pressure: {level}"))
+    ///     .run()
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn on_memory_pressure(mut self, hook: impl FnMut(MemoryPressure) + Send + 'static) -> Self {
+        self.on_memory_pressure = Some(Box::new(hook));
         self
     }
 
@@ -457,6 +484,7 @@ impl App {
                 source_map,
                 hook: self.on_fault,
             },
+            on_memory_pressure: self.on_memory_pressure,
             mods: byard_core::KeyModifiers::default(),
             multi: shape.is_multi(),
             title: self.title.clone(),
@@ -672,6 +700,9 @@ struct Host {
     /// What to do with the program's faults: taken by the logic thread when it
     /// starts.
     faults: FaultLog,
+    /// Optional Rust memory-pressure callback: taken by the logic thread when
+    /// it starts.
+    on_memory_pressure: Option<MemoryPressureHook>,
     /// The modifier keys held now, stamped onto the events this host creates
     /// (RFC-0041 §2).
     mods: byard_core::KeyModifiers,
@@ -1004,6 +1035,12 @@ impl PlatformHost for Host {
             None,
         );
     }
+
+    fn on_memory_pressure(&mut self, level: MemoryPressure) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.on_memory_pressure(level);
+        }
+    }
 }
 
 impl Host {
@@ -1035,9 +1072,13 @@ impl Host {
         let title = self.title.clone();
         let app_id = self.app_id.clone();
         let faults = std::mem::take(&mut self.faults);
+        let on_memory_pressure = self.on_memory_pressure.take();
 
         engine.start_logic_from_view(move |_arena| {
             let mut interp = Interpreter::new();
+            if let Some(hook) = on_memory_pressure {
+                interp.set_memory_pressure_hook(hook);
+            }
             interp.set_dispatcher(dispatcher);
             interp.set_asset_root(assets);
             // Copy, cut and paste in a `TextField` (RFC-0041 §3). Opens

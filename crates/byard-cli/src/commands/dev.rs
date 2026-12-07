@@ -1788,6 +1788,12 @@ impl PlatformHost for App {
         }
     }
 
+    fn on_memory_pressure(&mut self, level: byard_core::MemoryPressure) {
+        if let Some(e) = self.engine.as_mut() {
+            e.on_memory_pressure(level);
+        }
+    }
+
     fn on_surface_created(
         &mut self,
         instance: &wgpu::Instance,

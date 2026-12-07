@@ -18,11 +18,13 @@
 //! connected. See `access`.
 
 mod clipboard;
+pub mod pressure;
 mod unsupported;
 pub mod visibility;
 mod windows;
 
 pub use clipboard::SystemClipboard;
+pub use pressure::PressureMonitor;
 pub use visibility::VisibilityTracker;
 
 /// What a program with a `Panel` is told when the build that runs it has no
@@ -121,6 +123,8 @@ enum UserEvent {
     /// connected or left, or asked a node to act.
     #[cfg(feature = "a11y")]
     Access(accesskit_winit::Event),
+    /// OS memory pressure notification (RFC-0072 §4).
+    MemoryPressure(byard_core::MemoryPressure),
 }
 
 #[cfg(feature = "a11y")]
@@ -230,6 +234,12 @@ impl WinitHost {
         // `EventLoopProxy` is, satisfying the `FrameWaker` bound; the lock is
         // only ever taken by the single logic thread, so it never contends.
         let access_proxy = event_loop.create_proxy();
+        let pressure_proxy = Mutex::new(event_loop.create_proxy());
+        let _pressure = pressure::PressureMonitor::start(move |level| {
+            if let Ok(proxy) = pressure_proxy.lock() {
+                let _ = proxy.send_event(UserEvent::MemoryPressure(level));
+            }
+        });
         let proxy = Mutex::new(event_loop.create_proxy());
         let waker: FrameWaker = std::sync::Arc::new(move || {
             if let Ok(proxy) = proxy.lock() {
@@ -923,6 +933,10 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::FramePublished => {}
+            UserEvent::MemoryPressure(level) => {
+                self.host.on_memory_pressure(level);
+                return;
+            }
             #[cfg(feature = "a11y")]
             UserEvent::Access(event) => {
                 // The window id on the event names the surface.

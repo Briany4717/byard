@@ -327,6 +327,18 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         })
         .map_err(|e| platform_error(e.error))?;
 
+    let (pressure_tx, pressure_rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
+    loop_handle
+        .insert_source(pressure_rx, |event, (), shell: &mut Shell| {
+            if let smithay_client_toolkit::reexports::calloop::channel::Event::Msg(level) = event {
+                shell.host.on_memory_pressure(level);
+            }
+        })
+        .map_err(|e| platform_error(e.error))?;
+    let _pressure = crate::pressure::PressureMonitor::start(move |level| {
+        let _ = pressure_tx.send(level);
+    });
+
     // winit reads no system appearance on Wayland either, and the portal that
     // does needs a D-Bus client the tree does not have: say so, once.
     eprintln!(

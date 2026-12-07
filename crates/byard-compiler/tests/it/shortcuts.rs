@@ -475,8 +475,8 @@ fn a_menu_can_read_the_mounted_chords() {
     assert_eq!(
         chords,
         [
-            KeyChord::parse("mod+t").expect("a chord"),
             KeyChord::parse("mod+shift+w").expect("a chord"),
+            KeyChord::parse("mod+t").expect("a chord"),
         ]
     );
     // And nothing for a program that declares none.

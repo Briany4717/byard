@@ -20,6 +20,7 @@ mod fringe_readback;
 mod gradient_kinds_readback;
 mod group_opacity_example_readback;
 mod group_opacity_readback;
+mod hidden_surfaces;
 mod icon_variation_readback;
 mod late_mark_keeps_dirty_bits;
 mod looping_animation_readback;

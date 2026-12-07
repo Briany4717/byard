@@ -464,6 +464,8 @@ impl Interpreter {
             input: false,
             structure_moved: false,
             a11y_hidden: false,
+            hidden: false,
+            revealed: false,
             caret_seen: false,
             access_hash: None,
             paints: 0,

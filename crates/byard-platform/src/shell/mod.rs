@@ -50,7 +50,7 @@ mod seat;
 mod xkb;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use byard_core::relay::FrameWaker;
 use byard_core::surface::InputRegion;
@@ -204,6 +204,7 @@ pub(crate) struct Shell {
     cursor_shape: Option<CursorShapeManager>,
     wins: Windows,
     surfs: PerSurface<Surf>,
+    visibility: crate::visibility::VisibilityTracker,
     waiting: Vec<Waiting>,
     /// Surfaces that may be able to draw this round.
     queued: Vec<SurfaceId>,
@@ -287,6 +288,7 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         cursor_shape: CursorShapeManager::bind(&globals, &qh).ok(),
         wins: Windows::for_shell(),
         surfs: PerSurface::new(),
+        visibility: crate::visibility::VisibilityTracker::new(),
         waiting: Vec::new(),
         queued: Vec::new(),
         retry: false,
@@ -335,7 +337,23 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
     shell.tell_screens();
 
     while !shell.done && shell.fatal.is_none() {
-        let timeout = shell.retry.then_some(Duration::ZERO);
+        let now = Instant::now();
+        for (id, vis) in shell.visibility.check_wayland_stalls(now) {
+            shell.host.on_surface_visibility(id, vis);
+        }
+        shell.host.release_hidden_surfaces(now);
+        let timeout = if shell.retry {
+            Some(Duration::ZERO)
+        } else {
+            let next = [
+                shell.visibility.next_stall_deadline(),
+                shell.host.next_visibility_deadline(),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            next.map(|at| at.saturating_duration_since(now))
+        };
         shell.retry = false;
         event_loop
             .dispatch(timeout, &mut shell)
@@ -589,6 +607,7 @@ impl Shell {
                 scale,
             ),
         );
+        self.visibility.register(id);
         Ok(())
     }
 
@@ -630,6 +649,7 @@ impl Shell {
                 scale,
             ),
         );
+        self.visibility.register(id);
         Ok(())
     }
 
@@ -688,6 +708,7 @@ impl Shell {
                 scale,
             ),
         );
+        self.visibility.register(id);
         Ok(())
     }
 
@@ -796,6 +817,7 @@ impl Shell {
         let Some(surf) = self.surfs.remove(id) else {
             return;
         };
+        self.visibility.unregister(id);
         if surf.drawable {
             self.host.on_surface_destroyed(id);
         }
@@ -1006,11 +1028,13 @@ impl Shell {
         }
         // The frame request goes in before the commit that presenting makes,
         // so its callback is that frame's.
+        let now = Instant::now();
         for &id in &ids {
             if let Some(s) = self.surfs.get_mut(id) {
                 s.want_draw = false;
                 s.callback_pending = true;
                 s.wl.frame(&self.qh, s.wl.clone());
+                self.visibility.on_wayland_frame_pending(id, now);
             }
         }
         if let Err(e) = self.host.on_redraw_round(&ids) {
@@ -1072,6 +1096,10 @@ impl Shell {
         };
         if let Some(s) = self.surfs.get_mut(id) {
             s.callback_pending = false;
+            if let Some(vis) = self.visibility.on_wayland_frame_done(id) {
+                self.host.on_surface_visibility(id, vis);
+                s.want_draw = true;
+            }
             if s.want_draw {
                 self.queue(id);
             }

@@ -676,6 +676,7 @@ impl Interpreter {
                 continue;
             };
             let st = self.bind_surface(index);
+            self.current_surface = id;
             self.dispatch_events_bound(&group);
             self.unbind_surface(index, st);
             if let Some(s) = self.surfaces.as_mut() {
@@ -837,6 +838,7 @@ impl Interpreter {
         self.popup.frame = popup;
         self.popup.a11y_hidden = live.a11y_hidden;
         let id = live.id;
+        self.current_surface = id;
         // A panel that takes every key while it is shown is a focus scope
         // (RFC-0068 §3): focus goes into it when it appears, to its
         // `autofocus` or the first element Tab reaches.

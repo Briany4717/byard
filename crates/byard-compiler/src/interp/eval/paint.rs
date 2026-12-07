@@ -149,6 +149,11 @@ impl Interpreter {
         window: Option<WindowSpec>,
         pools: Pools<'_>,
     ) {
+        // RFC-0071 §3: a native host draws the menus itself, so they are not
+        // in this surface's paint walk at all (and have no flat id).
+        if matches!(node, RenderNode::Box { name, .. } if self.host_draws_menu(name.as_str())) {
+            return;
+        }
         let mut hit = inherited_transform;
         hit.translate[0] -= scroll_shift.0;
         hit.translate[1] -= scroll_shift.1;
@@ -967,17 +972,64 @@ impl Interpreter {
                             let has_event_attrs = attrs
                                 .iter()
                                 .any(|a| matches!(a.kind, AttrKind::Event { .. }));
+                            // RFC-0071 §3: a `ContextMenu` child makes its
+                            // parent answer a secondary press by opening it at
+                            // the pointer.
+                            let context_uid = self.menus.as_ref().and_then(|m| {
+                                m.context_parents
+                                    .get(&(self.current_surface, *uid))
+                                    .copied()
+                            });
                             let is_interactive = matches!(element_name, "Button")
                                 || has_event_attrs
-                                || action.is_some();
+                                || action.is_some()
+                                || context_uid.is_some();
 
                             if is_interactive {
-                                self.register_event_attrs(
-                                    attrs,
-                                    hit_rect,
-                                    shifted_rect(current_rect, scroll_shift),
-                                    elem_idx,
-                                );
+                                if context_uid.is_some() {
+                                    let user = attrs
+                                        .iter()
+                                        .find(|a| a.name.as_str() == "secondary")
+                                        .and_then(|attr| match &attr.kind {
+                                            AttrKind::Event { payload, action } => {
+                                                self.lower_action(action, payload.clone()).ok()
+                                            }
+                                            AttrKind::Prop { .. } | AttrKind::Spread { .. } => None,
+                                        });
+                                    if let Some(idx) = elem_idx {
+                                        let mut user = user;
+                                        let owner = *uid;
+                                        self.router.on(
+                                            idx,
+                                            hit_rect,
+                                            crate::interp::events::EventKind::Secondary,
+                                            Box::new(move |ctx, payload| {
+                                                super::menus::set_pending_context(
+                                                    owner,
+                                                    crate::interp::events::CURRENT_EVENT_POS
+                                                        .with(std::cell::Cell::get),
+                                                );
+                                                if let Some(action) = user.as_mut() {
+                                                    action(ctx, payload);
+                                                }
+                                            }),
+                                        );
+                                    }
+                                    self.register_event_attrs_except(
+                                        attrs,
+                                        hit_rect,
+                                        shifted_rect(current_rect, scroll_shift),
+                                        elem_idx,
+                                        &["secondary"],
+                                    );
+                                } else {
+                                    self.register_event_attrs(
+                                        attrs,
+                                        hit_rect,
+                                        shifted_rect(current_rect, scroll_shift),
+                                        elem_idx,
+                                    );
+                                }
 
                                 if let Some(action_expr) = action {
                                     if let Ok(action_closure) = self.lower_action(action_expr, None)

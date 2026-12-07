@@ -258,7 +258,7 @@ View Main() {
     Text("body")
 }
 "#;
-        assert!(errors(src).is_empty());
+        assert_eq!(errors(src), Vec::new());
     }
 
     #[test]
@@ -289,7 +289,7 @@ View Main() {
     }
 }
 "#;
-        assert!(errors(src).is_empty());
+        assert_eq!(errors(src), Vec::new());
     }
 
     #[test]
@@ -326,11 +326,11 @@ View Main() {
 
     #[test]
     fn a_context_menu_is_a_menu_and_may_hold_items() {
-        assert!(
+        assert_eq!(
             errors(
                 "View Main() {\n    Row { Text(\"x\") ContextMenu { MenuItem(\"Copy\") } }\n}\n"
-            )
-            .is_empty()
+            ),
+            Vec::new()
         );
         assert_eq!(
             names("View Main() {\n    ContextMenu { MenuItem(\"Copy\") }\n}\n"),
@@ -352,15 +352,18 @@ View Main() {
             names("View Main() {\n    Overlay #[popup: true] { Column { Text(\"x\") } }\n}\n"),
             ["PopupNeedsAnchor"]
         );
-        assert!(
+        assert_eq!(
             errors(
                 "View Main() {\n    Column as c { Overlay #[popup: true] \
                  { Column #[anchor_to: c] { Text(\"x\") } } }\n}\n"
-            )
-            .is_empty()
+            ),
+            Vec::new()
         );
         // Not a popup: no anchor needed.
-        assert!(errors("View Main() {\n    Overlay { Column { Text(\"x\") } }\n}\n").is_empty());
+        assert_eq!(
+            errors("View Main() {\n    Overlay { Column { Text(\"x\") } }\n}\n"),
+            Vec::new()
+        );
     }
 
     #[test]

@@ -271,6 +271,14 @@ impl Interpreter {
                     uid,
                 }
             }
+            // RFC-0071 §3: the menu elements. They are not laid out as
+            // ordinary content (a native host draws them, Linux draws them
+            // itself), so they lower to their own nodes carrying their title
+            // or label, their reactive attributes and, for an item, its
+            // action's structural effect.
+            "MenuBar" | "Menu" | "MenuItem" | "Separator" | "ContextMenu" => {
+                self.lower_menu_element(el, attrs, uid, el_children, known_views)
+            }
             // Value widgets: resolve bound signal and keep as leaf nodes.
             // `Checkbox` (RFC-0018) joins them: a `bind: Bool` leaf that owns its
             // square-plus-checkmark visual and flips on tap/Space.

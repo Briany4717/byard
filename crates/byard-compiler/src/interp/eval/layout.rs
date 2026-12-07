@@ -1369,6 +1369,12 @@ impl Interpreter {
         let enclosing = self.anim_slot;
         for c in concrete {
             self.anim_slot = c.slot;
+            // RFC-0071 §3: a native host draws the menus, so they take no
+            // room and have no layout node at all.
+            if matches!(c.node, RenderNode::Box { name, .. } if self.host_draws_menu(name.as_str()))
+            {
+                continue;
+            }
             if let Ok(id) = self.build_layout_tree(c.node, pools, flat_ids) {
                 ids.push(id);
             }
@@ -1388,6 +1394,7 @@ impl Interpreter {
     /// expanded, so their live subtree is counted (RFC-0018).
     pub(super) fn flat_len(&self, node: &RenderNode, pools: Pools<'_>) -> usize {
         match node {
+            RenderNode::Box { name, .. } if self.host_draws_menu(name.as_str()) => 0,
             RenderNode::Box { children, .. } => {
                 1 + self
                     .expand_concrete(children, pools)

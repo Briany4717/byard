@@ -1,0 +1,447 @@
+//! Menus (RFC-0071 §3): the description a program's `MenuBar` and
+//! `ContextMenu` build, the shortcuts a `MenuItem` binds, the commands a
+//! platform sends back, and the reactive updates while a menu is open.
+
+use byard_compiler::interp::env::Value;
+use byard_compiler::interp::eval::{Interpreter, RenderNode};
+use byard_compiler::parser::parse;
+use byard_compiler::symbol::Symbol;
+use byard_core::frame::RenderFrame;
+use byard_core::menu::{MenuChange, MenuCommand, MenuEntry, MenuItemId, MenuRole};
+use byard_core::{EventKind, InputEvent, InputPayload, KeyModifiers, SurfaceId};
+
+/// A program running headlessly in one window, with the menus it built.
+struct App {
+    interp: Interpreter,
+    tree: Vec<RenderNode>,
+    t: u64,
+}
+
+impl App {
+    fn start(source: &str) -> Self {
+        let parsed = parse(source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let checked: Vec<_> = byard_compiler::infer::check_views(&parsed.views)
+            .errors
+            .into_iter()
+            .filter(|d| !d.is_warning())
+            .collect();
+        assert!(checked.is_empty(), "the type checker: {checked:?}");
+        let mut interp = Interpreter::new();
+        interp.load_views(&parsed.views);
+        let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
+        let root = byard_compiler::parser::ast::root_view(&parsed.views).unwrap();
+        let tree = interp.lower_view(root, &known);
+        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+        let mut app = Self { interp, tree, t: 0 };
+        app.send(&[]);
+        app
+    }
+
+    fn send(&mut self, events: &[InputEvent]) {
+        self.interp.dispatch_events(events);
+        self.interp.tick();
+        let mut frame = RenderFrame::new();
+        self.interp.render(&self.tree, &mut frame, 400.0, 600.0);
+    }
+
+    fn var(&self, name: &str) -> Value {
+        let sig = self
+            .interp
+            .var_signal(&Symbol::intern(name))
+            .expect("a declared var");
+        self.interp.peek(sig)
+    }
+
+    fn set(&mut self, name: &str, value: Value) {
+        let sig = self
+            .interp
+            .var_signal(&Symbol::intern(name))
+            .expect("a declared var");
+        self.interp.write_var(sig, value);
+        self.send(&[]);
+    }
+
+    fn key(&mut self, chord: &str) {
+        let (mods, name) = KeyModifiers::parse_chord(chord).unwrap();
+        self.t += 10;
+        let down = InputEvent {
+            surface: SurfaceId::MAIN,
+            kind: EventKind::KeyDown,
+            pos: (0.0, 0.0),
+            delta: (0.0, 0.0),
+            payload: Some(InputPayload::Key(name)),
+            time_ms: self.t,
+            mods,
+        };
+        let mut up = down.clone();
+        up.kind = EventKind::KeyUp;
+        self.send(&[down, up]);
+    }
+
+    /// A secondary press at `pos`, as a host sends it.
+    fn right_click(&mut self, pos: (f32, f32)) {
+        self.t += 10;
+        let down = InputEvent {
+            surface: SurfaceId::MAIN,
+            kind: EventKind::PointerDown,
+            pos,
+            delta: (0.0, 0.0),
+            payload: Some(InputPayload::Bool(true)),
+            time_ms: self.t,
+            mods: KeyModifiers::default(),
+        };
+        let mut up = down.clone();
+        up.kind = EventKind::PointerUp;
+        up.payload = None;
+        self.send(&[down, up]);
+    }
+
+    fn command(&mut self, command: MenuCommand) {
+        self.t += 10;
+        self.send(&[InputEvent {
+            surface: SurfaceId::MAIN,
+            kind: EventKind::MenuCommand,
+            pos: (0.0, 0.0),
+            delta: (0.0, 0.0),
+            payload: Some(InputPayload::Menu(command)),
+            time_ms: self.t,
+            mods: KeyModifiers::default(),
+        }]);
+    }
+
+    fn changes(&mut self) -> Vec<MenuChange> {
+        self.interp.take_menu_changes()
+    }
+
+    fn bar(&self) -> &byard_core::MenuBarDesc {
+        self.interp
+            .menu_bar(SurfaceId::MAIN)
+            .expect("a menu bar was built")
+    }
+
+    /// The item with this label, wherever it is.
+    fn item(&self, label: &str) -> &byard_core::MenuItemDesc {
+        fn find<'a>(entries: &'a [MenuEntry], label: &str) -> Option<&'a byard_core::MenuItemDesc> {
+            for entry in entries {
+                match entry {
+                    MenuEntry::Item(item) if item.label == label => return Some(item),
+                    MenuEntry::Submenu(menu) => {
+                        if let Some(found) = find(&menu.entries, label) {
+                            return Some(found);
+                        }
+                    }
+                    MenuEntry::Item(_) | MenuEntry::Separator => {}
+                }
+            }
+            None
+        }
+        self.bar()
+            .menus
+            .iter()
+            .find_map(|m| find(&m.entries, label))
+            .unwrap_or_else(|| panic!("no item labelled {label}: {:?}", self.bar()))
+    }
+}
+
+const BAR: &str = r#"
+View Main() {
+    var can_close = false
+    var pinned = true
+    var title = "File"
+    MenuBar {
+        Menu(title) {
+            MenuItem("New Tab") #[shortcut: "mod+t"] => { }
+            MenuItem("Close Tab") #[shortcut: "mod+w", enabled: can_close] => { }
+            Separator
+            Menu("Zoom") {
+                MenuItem("Zoom In") #[shortcut: "mod+="] => { }
+            }
+        }
+        Menu("View") {
+            MenuItem("Pin") #[checked: pinned] => { pinned = !pinned }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_menu_bar_is_a_title_per_menu_and_an_entry_per_item() {
+    let app = App::start(BAR);
+    let bar = app.bar();
+    assert_eq!(bar.menus.len(), 2);
+    assert_eq!(bar.menus[0].title, "File");
+    assert_eq!(bar.menus[1].title, "View");
+    assert_eq!(app.item("New Tab").shortcut.as_ref().unwrap().label(), {
+        let chord = byard_core::KeyChord::parse("mod+t").unwrap();
+        chord.label()
+    });
+    assert!(app.item("New Tab").enabled);
+    assert!(
+        !app.item("Close Tab").enabled,
+        "enabled: can_close is false"
+    );
+    assert_eq!(app.item("Pin").checked, Some(true));
+    let separators = app
+        .bar()
+        .menus
+        .iter()
+        .flat_map(|m| &m.entries)
+        .filter(|e| matches!(e, MenuEntry::Separator))
+        .count();
+    assert_eq!(separators, 1);
+}
+
+#[test]
+fn a_menu_item_updates_reactively_and_the_change_is_sent() {
+    let mut app = App::start(BAR);
+    app.changes();
+    app.set("can_close", Value::Bool(true));
+    assert!(app.item("Close Tab").enabled);
+    let sent = app.changes();
+    assert!(
+        sent.iter().any(|c| matches!(c, MenuChange::SetMenuBar { bar: Some(bar), .. } if bar.menus[0].entries.iter().any(|e| matches!(e, MenuEntry::Item(i) if i.label == "Close Tab" && i.enabled)))),
+        "{sent:?}"
+    );
+
+    app.set("pinned", Value::Bool(false));
+    assert_eq!(app.item("Pin").checked, Some(false));
+
+    app.set("title", Value::Str("Document".to_string()));
+    assert_eq!(app.bar().menus[0].title, "Document");
+
+    // An unchanged bar sends nothing.
+    app.changes();
+    app.send(&[]);
+    assert_eq!(app.changes(), Vec::new());
+}
+
+#[test]
+fn a_menu_items_shortcut_fires_with_the_menu_closed() {
+    let mut app = App::start(
+        r#"
+View Main() {
+    var hits = 0
+    MenuBar {
+        Menu("File") {
+            MenuItem("Hit") #[shortcut: "mod+t"] => { hits = hits + 1 }
+        }
+    }
+}
+"#,
+    );
+    app.key("mod+t");
+    assert_eq!(app.var("hits"), Value::Int(1));
+    app.key("mod+t");
+    assert_eq!(app.var("hits"), Value::Int(2));
+}
+
+#[test]
+fn a_menu_items_shortcut_stops_when_its_menu_unmounts() {
+    let mut app = App::start(
+        r#"
+View Main() {
+    var shown = true
+    var hits = 0
+    when shown {
+        MenuBar {
+            Menu("File") {
+                MenuItem("Hit") #[shortcut: "mod+t"] => { hits = hits + 1 }
+            }
+        }
+    }
+}
+"#,
+    );
+    app.key("mod+t");
+    assert_eq!(app.var("hits"), Value::Int(1));
+    app.set("shown", Value::Bool(false));
+    app.key("mod+t");
+    assert_eq!(app.var("hits"), Value::Int(1), "unmounted, it stops");
+}
+
+#[test]
+fn a_menu_command_runs_the_items_action_by_id() {
+    let mut app = App::start(
+        r#"
+View Main() {
+    var hits = 0
+    MenuBar {
+        Menu("File") {
+            MenuItem("Hit") => { hits = hits + 1 }
+        }
+    }
+}
+"#,
+    );
+    let id = app.item("Hit").id;
+    app.command(MenuCommand::Activate(id));
+    assert_eq!(app.var("hits"), Value::Int(1));
+    // An id nobody owns runs nothing.
+    app.command(MenuCommand::Activate(MenuItemId(u32::MAX)));
+    assert_eq!(app.var("hits"), Value::Int(1));
+}
+
+#[test]
+fn a_disabled_item_does_not_run_from_its_command() {
+    let mut app = App::start(
+        r#"
+View Main() {
+    var on = false
+    var hits = 0
+    MenuBar {
+        Menu("File") {
+            MenuItem("Hit") #[enabled: on] => { hits = hits + 1 }
+        }
+    }
+}
+"#,
+    );
+    let id = app.item("Hit").id;
+    app.command(MenuCommand::Activate(id));
+    assert_eq!(app.var("hits"), Value::Int(0));
+    app.set("on", Value::Bool(true));
+    app.command(MenuCommand::Activate(id));
+    assert_eq!(app.var("hits"), Value::Int(1));
+}
+
+#[test]
+fn an_edit_command_reaches_the_focused_text_field() {
+    let mut app = App::start(
+        r#"
+View Main() {
+    var q: Str = "hello"
+    Column #[width: 300, height: 100] {
+        TextField #[bind: q, autofocus: true, width: 200, height: 40]
+    }
+}
+"#,
+    );
+    app.command(MenuCommand::Edit(byard_core::EditCommand::SelectAll));
+    app.t += 10;
+    app.send(&[InputEvent {
+        surface: SurfaceId::MAIN,
+        kind: EventKind::TextInput,
+        pos: (0.0, 0.0),
+        delta: (0.0, 0.0),
+        payload: Some(InputPayload::Key("!".to_string())),
+        time_ms: app.t,
+        mods: KeyModifiers::default(),
+    }]);
+    assert_eq!(
+        app.var("q"),
+        Value::Str("!".to_string()),
+        "the selection was replaced"
+    );
+}
+
+#[test]
+fn a_role_is_read_from_the_item() {
+    let app = App::start(
+        r#"
+View Main() {
+    MenuBar {
+        Menu("Edit") {
+            MenuItem("Copy") #[role: copy] => { }
+        }
+    }
+}
+"#,
+    );
+    assert_eq!(app.item("Copy").role, Some(MenuRole::Copy));
+}
+
+#[test]
+fn a_secondary_press_opens_the_context_menu_at_the_pointer() {
+    let mut app = App::start(
+        r#"
+View Main() {
+    Column #[width: 200, height: 100] {
+        ContextMenu {
+            MenuItem("Duplicate") => { }
+            MenuItem("Pin") #[checked: true] => { }
+            Separator
+            Menu("More") {
+                MenuItem("Close") => { }
+            }
+        }
+    }
+}
+"#,
+    );
+    app.changes();
+    app.right_click((20.0, 30.0));
+    let sent = app.changes();
+    let open = sent
+        .iter()
+        .find_map(|c| match c {
+            MenuChange::OpenContextMenu { surface, pos, menu } => Some((*surface, *pos, menu)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no context menu opened: {sent:?}"));
+    assert_eq!(open.0, SurfaceId::MAIN);
+    assert_eq!(open.1, (20.0, 30.0), "at the pointer");
+    assert_eq!(open.2.entries.len(), 4);
+    assert_eq!(app.interp.context_menu_surface(), Some(SurfaceId::MAIN));
+}
+
+#[test]
+fn an_open_context_menu_is_updated_when_its_items_change() {
+    let mut app = App::start(
+        r#"
+View Main() {
+    var pinned = false
+    Column #[width: 200, height: 100] {
+        ContextMenu {
+            MenuItem("Pin") #[checked: pinned] => { pinned = !pinned }
+        }
+    }
+}
+"#,
+    );
+    app.right_click((10.0, 10.0));
+    app.changes();
+    app.set("pinned", Value::Bool(true));
+    let sent = app.changes();
+    assert!(
+        sent.iter().any(|c| matches!(c, MenuChange::UpdateContextMenu { menu, .. }
+            if menu.entries.iter().any(|e| matches!(e, MenuEntry::Item(i) if i.checked == Some(true))))),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn choosing_an_item_closes_the_open_context_menu() {
+    let mut app = App::start(
+        r#"
+View Main() {
+    var hits = 0
+    Column #[width: 200, height: 100] {
+        ContextMenu {
+            MenuItem("Run") => { hits = hits + 1 }
+        }
+    }
+}
+"#,
+    );
+    app.right_click((10.0, 10.0));
+    let id = app
+        .changes()
+        .into_iter()
+        .find_map(|c| match c {
+            MenuChange::OpenContextMenu { menu, .. } => match &menu.entries[0] {
+                MenuEntry::Item(i) => Some(i.id),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("an item id");
+    app.command(MenuCommand::Activate(id));
+    assert_eq!(app.var("hits"), Value::Int(1));
+    assert_eq!(app.interp.context_menu_surface(), None);
+    assert!(
+        app.changes()
+            .iter()
+            .any(|c| matches!(c, MenuChange::CloseContextMenu { .. }))
+    );
+}

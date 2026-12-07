@@ -2028,6 +2028,23 @@ impl EventRouter {
         claimed
     }
 
+    /// Applies an Edit command's key to the focused element, as if it had been
+    /// typed with the shortcut modifier held (RFC-0071 §3): the standard Edit
+    /// menu routes to the focused `TextField` this way, through the same key
+    /// table a press uses. Returns whether the element took it.
+    pub fn apply_edit_key(
+        &mut self,
+        ctx: &mut ReactiveCtx,
+        key: &str,
+        mods: byard_core::KeyModifiers,
+    ) -> bool {
+        let was = CURRENT_EVENT_MODS.replace(mods);
+        let claimed =
+            self.fire_focused(ctx, EventKind::KeyDown, Some(&Value::Str(key.to_string())));
+        CURRENT_EVENT_MODS.set(was);
+        claimed
+    }
+
     /// Advances keyboard focus to the next (or previous) focusable element
     /// (Tab traversal), skipping disabled ones: a control that cannot be used is
     /// not somewhere focus can rest.

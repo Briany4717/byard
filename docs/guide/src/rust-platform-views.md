@@ -59,7 +59,9 @@ and a prop's type is one of the same ones (`int`, `float`, `bool`, `str`, `color
   view: a web page would lose its scroll, its form and its process if it were destroyed
   on every navigation. Use it to throttle, and unmount the element to destroy it.
 - **`focus`** is called when Tab reaches the view, from the start or the end.
-- **`command`** receives a command the program sent to the view.
+- **`command`** receives a command the program sent to the view, from `page.goBack()` in byld.
+- **`snapshot`** returns a picture to draw in the view's place when there is no window, such
+  as `App::shot`. Without one a placeholder panel is drawn instead.
 - **`destroy`** is called when the element unmounts, before the OS view is released.
 
 The `Host` gives `parent()` (the OS view to fill), `window()` (the native window,
@@ -78,11 +80,13 @@ in `byard.toml`, with its properties, exactly as a native view is declared:
 ```toml
 [platform_views.WebView]
 url = "str"
+events = ["title", "progress"]
 ```
 
 The types are `int`, `float`, `bool`, `str`, `color`, `vec2` and `floats`, and
-`layout = true` says a change can move geometry. Register the real view with
-`App::platform_view::<WebView>()`.
+`layout = true` says a change can move geometry. `events` lists the events the
+view raises, so a `title(t) => …` handler checks without linking the Rust.
+Register the real view with `App::platform_view::<WebView>()`.
 
 ## Using it
 
@@ -125,6 +129,26 @@ applied inside the `CATransaction` that presents the frame, so the OS view and t
 content around it move together and never one frame apart. Other hosts get the same
 element and the same Rust trait; one that cannot embed an OS view yet draws the
 element's placeholder and runs the program.
+
+## Without a window
+
+`byard shot`, `App::shot` and `byard test` have no window, so no OS view can be made.
+Every platform view draws a faint placeholder panel at its rect instead, with its name
+and its `str` props. `App::shot` replaces it with the view's `snapshot()` when that
+returns a picture, which is how a shot of an app shows something meaningful where a web
+page would be. `byard test` can raise the view's events and read the commands the
+program sent it:
+
+```toml
+[[test]]
+steps = [
+    { emit = { view = "web", event = "title", value = "Docs" } },
+    { expect_commands = { view = "web", calls = ["goBack()"] } },
+]
+```
+
+`view` is the element's `as` name. The `--a11y` tree names the placeholder too:
+`platform view WebView "web"`. See [the dev loop](dev-loop.md#byard-test).
 
 ## Cost
 

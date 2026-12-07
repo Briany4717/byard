@@ -8,14 +8,16 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use byard_compiler::interp::env::Value;
-use byard_compiler::interp::eval::Interpreter;
+use byard_compiler::interp::env::{SignalId, Value};
+use byard_compiler::interp::eval::{Interpreter, RenderNode};
 use byard_compiler::parser::parse;
 use byard_compiler::symbol::Symbol;
+use byard_core::encoder::TargetKey;
 use byard_core::engine::Gpu;
 use byard_core::gpu::{Kind, Tracked};
 use byard_core::relay::Relay;
 use byard_core::{SurfaceChange, SurfaceId};
+use byard_test_gpu::Turn;
 
 const CHILD_ENV: &str = "BYARD_PLATFORM_MEMORY_CHILD";
 const REPORT_PREFIX: &str = "platform-memory:";
@@ -149,7 +151,36 @@ fn make_swapchain_tex(device: &wgpu::Device, width: u32, height: u32) -> wgpu::T
     })
 }
 
-fn measure() -> Measured {
+struct Scene {
+    relay: Relay,
+    interp: Interpreter,
+    tree: Vec<RenderNode>,
+    open_sig: SignalId,
+    main_id: SurfaceId,
+}
+
+struct GpuBench {
+    device: Arc<wgpu::Device>,
+    _queue: Arc<wgpu::Queue>,
+    _turn: Turn,
+    gpu: Gpu,
+    main_key: TargetKey,
+    main_tex: wgpu::Texture,
+    _main_swapchain: Tracked<()>,
+}
+
+struct SecondWindow {
+    id: SurfaceId,
+    gpu: Option<SecondGpu>,
+}
+
+struct SecondGpu {
+    key: TargetKey,
+    tex: wgpu::Texture,
+    swapchain: Tracked<()>,
+}
+
+fn setup_scene() -> Scene {
     let parsed = parse(TWO_WINDOW_SCENE);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
 
@@ -174,36 +205,131 @@ fn measure() -> Measured {
         })
         .expect("Main window surface created");
 
-    let gpu_device = byard_test_gpu::device(byard_core::engine::device_limits);
-    let mut gpu_ctx = gpu_device.map(|(device, queue, turn)| {
-        let gpu = pollster::block_on(Gpu::new(
-            Arc::clone(&device),
-            Arc::clone(&queue),
-            wgpu::TextureFormat::Rgba8Unorm,
-            (800, 600, 1.0),
-            false,
-        ))
-        .expect("gpu init");
-        let main_key = gpu.first_target();
-        let main_tex = make_swapchain_tex(&device, 800, 600);
-        let main_swapchain = Tracked::estimate(Kind::Swapchain, 800 * 600 * 4 * 2);
-        (device, queue, turn, gpu, main_key, main_tex, main_swapchain)
-    });
+    Scene {
+        relay,
+        interp,
+        tree,
+        open_sig,
+        main_id,
+    }
+}
 
-    if let Some((device, _, _, gpu, main_key, main_tex, _)) = gpu_ctx.as_mut() {
-        for _ in 0..3 {
-            interp.tick();
-            let _ = interp.render_surfaces_to(&tree, &relay);
-            if let Some(frame) = relay.current_for(main_id) {
-                gpu.begin_round();
-                gpu.render_target(*main_key, main_tex, &frame)
-                    .expect("render main");
-                gpu.end_round();
-                let _ = device.poll(wgpu::PollType::wait_indefinitely());
-            }
+fn setup_gpu() -> Option<GpuBench> {
+    let (device, queue, turn) = byard_test_gpu::device(byard_core::engine::device_limits)?;
+    let gpu = pollster::block_on(Gpu::new(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        (800, 600, 1.0),
+        false,
+    ))
+    .expect("gpu init");
+    let main_key = gpu.first_target();
+    let main_tex = make_swapchain_tex(&device, 800, 600);
+    let main_swapchain = Tracked::estimate(Kind::Swapchain, 800 * 600 * 4 * 2);
+    Some(GpuBench {
+        device,
+        _queue: queue,
+        _turn: turn,
+        gpu,
+        main_key,
+        main_tex,
+        _main_swapchain: main_swapchain,
+    })
+}
+
+fn warm_up(scene: &mut Scene, gpu: Option<&mut GpuBench>) {
+    let Some(gpu) = gpu else { return };
+    for _ in 0..3 {
+        scene.interp.tick();
+        let _ = scene.interp.render_surfaces_to(&scene.tree, &scene.relay);
+        if let Some(frame) = scene.relay.current_for(scene.main_id) {
+            gpu.gpu.begin_round();
+            gpu.gpu
+                .render_target(gpu.main_key, &gpu.main_tex, &frame)
+                .expect("render main");
+            gpu.gpu.end_round();
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
         }
     }
+}
 
+fn open_second(scene: &mut Scene, gpu: Option<&mut GpuBench>) -> SecondWindow {
+    scene.interp.write_var(scene.open_sig, Value::Bool(true));
+    scene.interp.tick();
+    let _ = scene.interp.render_surfaces_to(&scene.tree, &scene.relay);
+    let changes: Vec<SurfaceChange> = scene.relay.drain_surface_changes().collect();
+    let second_id = changes
+        .iter()
+        .find_map(|c| match c {
+            SurfaceChange::Create { id, .. } => Some(*id),
+            _ => None,
+        })
+        .expect("second window created");
+
+    let gpu = gpu.map(|bench| {
+        let second_key = bench.gpu.add_target(640, 480, 1.0);
+        let second_tex = make_swapchain_tex(&bench.device, 640, 480);
+        let second_swapchain = Tracked::estimate(Kind::Swapchain, 640 * 480 * 4 * 2);
+        for _ in 0..2 {
+            scene.interp.tick();
+            let _ = scene.interp.render_surfaces_to(&scene.tree, &scene.relay);
+            bench.gpu.begin_round();
+            if let Some(f1) = scene.relay.current_for(scene.main_id) {
+                bench
+                    .gpu
+                    .render_target(bench.main_key, &bench.main_tex, &f1)
+                    .expect("render main");
+            }
+            if let Some(f2) = scene.relay.current_for(second_id) {
+                bench
+                    .gpu
+                    .render_target(second_key, &second_tex, &f2)
+                    .expect("render second");
+            }
+            bench.gpu.end_round();
+            let _ = bench.device.poll(wgpu::PollType::wait_indefinitely());
+        }
+        SecondGpu {
+            key: second_key,
+            tex: second_tex,
+            swapchain: second_swapchain,
+        }
+    });
+
+    SecondWindow { id: second_id, gpu }
+}
+
+fn close_second(scene: &mut Scene, gpu: Option<&mut GpuBench>, second: SecondWindow, cycle: usize) {
+    scene.interp.write_var(scene.open_sig, Value::Bool(false));
+    scene.interp.tick();
+    let _ = scene.interp.render_surfaces_to(&scene.tree, &scene.relay);
+    let changes: Vec<SurfaceChange> = scene.relay.drain_surface_changes().collect();
+    assert!(
+        changes
+            .iter()
+            .any(|c| matches!(c, SurfaceChange::Destroy { id } if *id == second.id)),
+        "second window destroyed on cycle {cycle}"
+    );
+    scene.relay.remove_surface(second.id);
+
+    if let (Some(bench), Some(second_gpu)) = (gpu, second.gpu) {
+        assert!(bench.gpu.drop_target(second_gpu.key));
+        drop(second_gpu.tex);
+        drop(second_gpu.swapchain);
+        if let Some(f1) = scene.relay.current_for(scene.main_id) {
+            bench.gpu.begin_round();
+            bench
+                .gpu
+                .render_target(bench.main_key, &bench.main_tex, &f1)
+                .expect("render main after close");
+            bench.gpu.end_round();
+        }
+        let _ = bench.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+}
+
+fn run_cycles(scene: &mut Scene, mut gpu: Option<&mut GpuBench>) -> Measured {
     // Warm up three open/close cycles so driver command/descriptor pools (up
     // to 3 frames in flight) and glyph caches reach steady state before
     // measuring leak return.
@@ -220,83 +346,18 @@ fn measure() -> Measured {
             rss_start = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
             gpu_start = byard_core::gpu::total_bytes();
         }
-        interp.write_var(open_sig, Value::Bool(true));
-        interp.tick();
-        let _ = interp.render_surfaces_to(&tree, &relay);
-        let changes: Vec<SurfaceChange> = relay.drain_surface_changes().collect();
-        let second_id: SurfaceId = changes
-            .iter()
-            .find_map(|c| match c {
-                SurfaceChange::Create { id, .. } => Some(*id),
-                _ => None,
-            })
-            .expect("second window created");
-
-        let mut second_gpu = gpu_ctx
-            .as_mut()
-            .map(|(device, _, _, gpu, main_key, main_tex, _)| {
-                let second_key = gpu.add_target(640, 480, 1.0);
-                let second_tex = make_swapchain_tex(device, 640, 480);
-                let second_swapchain = Tracked::estimate(Kind::Swapchain, 640 * 480 * 4 * 2);
-                for _ in 0..2 {
-                    interp.tick();
-                    let _ = interp.render_surfaces_to(&tree, &relay);
-                    gpu.begin_round();
-                    if let Some(f1) = relay.current_for(main_id) {
-                        gpu.render_target(*main_key, main_tex, &f1)
-                            .expect("render main");
-                    }
-                    if let Some(f2) = relay.current_for(second_id) {
-                        gpu.render_target(second_key, &second_tex, &f2)
-                            .expect("render second");
-                    }
-                    gpu.end_round();
-                    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-                }
-                (second_key, second_tex, second_swapchain)
-            });
-
+        let second = open_second(scene, gpu.as_deref_mut());
         if cycle == warmup_cycles {
             rss_with_second =
                 byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
             gpu_with_second = byard_core::gpu::total_bytes();
         }
-
-        // Close the second window and drop all of its surface resources.
-        interp.write_var(open_sig, Value::Bool(false));
-        interp.tick();
-        let _ = interp.render_surfaces_to(&tree, &relay);
-        let changes: Vec<SurfaceChange> = relay.drain_surface_changes().collect();
-        assert!(
-            changes
-                .iter()
-                .any(|c| matches!(c, SurfaceChange::Destroy { id } if *id == second_id)),
-            "second window destroyed on cycle {cycle}"
-        );
-        relay.remove_surface(second_id);
-
-        if let (
-            Some((device, _, _, gpu, main_key, main_tex, _)),
-            Some((second_key, second_tex, second_swapchain)),
-        ) = (gpu_ctx.as_mut(), second_gpu.take())
-        {
-            assert!(gpu.drop_target(second_key));
-            drop(second_tex);
-            drop(second_swapchain);
-            if let Some(f1) = relay.current_for(main_id) {
-                gpu.begin_round();
-                gpu.render_target(*main_key, main_tex, &f1)
-                    .expect("render main after close");
-                gpu.end_round();
-            }
-            let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        }
+        close_second(scene, gpu.as_deref_mut(), second, cycle);
     }
 
     let rss_after_50 = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
     let gpu_after_50 = byard_core::gpu::total_bytes();
-    let has_gpu = gpu_ctx.is_some();
-    drop(gpu_ctx);
+    let has_gpu = gpu.is_some();
 
     Measured {
         rss_start,
@@ -307,6 +368,13 @@ fn measure() -> Measured {
         gpu_after_50,
         has_gpu,
     }
+}
+
+fn measure() -> Measured {
+    let mut scene = setup_scene();
+    let mut gpu = setup_gpu();
+    warm_up(&mut scene, gpu.as_mut());
+    run_cycles(&mut scene, gpu.as_mut())
 }
 
 fn measure_in_child_process() -> Measured {

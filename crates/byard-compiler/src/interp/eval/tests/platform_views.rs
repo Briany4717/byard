@@ -189,6 +189,23 @@ fn a_platform_view_mounts_and_follows_its_layout_rect() {
 }
 
 #[test]
+fn a_translated_ancestor_moves_the_os_view() {
+    // The path a NavStack transition takes: the screen slides through an
+    // inherited transform, and the OS view has to slide with it.
+    let (mut interp, tree, _rx) = wired(
+        "View V() {
+            Box #[translate: (x: 30, y: 10)] {
+                Probe #[width: 50, height: 50]
+            }
+        }",
+    );
+    let frame = render(&mut interp, &tree);
+    let p = frame.placements().first().expect("a placement");
+    assert!((p.rect.x - 30.0).abs() < 0.5, "{:?}", p.rect);
+    assert!((p.rect.y - 10.0).abs() < 0.5, "{:?}", p.rect);
+}
+
+#[test]
 fn an_unchanged_prop_is_sent_once() {
     let (mut interp, tree, rx) = wired(
         "View V() {

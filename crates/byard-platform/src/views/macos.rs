@@ -580,12 +580,28 @@ mod tests {
         // The scale factor changes: the OS view's frame is in points and does
         // not move, but the size the view is told is physical, so it doubles.
         hosts.backend.windows[0].scale = 1.0;
-        hosts.present(byard_core::SurfaceId::MAIN, &[], &[placement], &mut || {});
+        hosts.present(
+            byard_core::SurfaceId::MAIN,
+            &[],
+            &[placement.clone()],
+            &mut || {},
+        );
         assert!(
             LOG.lock().unwrap().iter().any(|l| l == "resized 100x50"),
             "a new scale is a new physical size: {:?}",
             LOG.lock().unwrap()
         );
+
+        // Hidden: the OS view is hidden and told, so a web engine can
+        // throttle itself without being destroyed.
+        let mut hidden = placement.clone();
+        hidden.visible = false;
+        hosts.present(byard_core::SurfaceId::MAIN, &[], &[hidden], &mut || {});
+        {
+            let log = LOG.lock().unwrap();
+            assert!(log.iter().any(|l| l == "visible false"), "{log:?}");
+        }
+        assert!(hosts.live[0].host.outer.isHidden());
 
         hosts.present(
             byard_core::SurfaceId::MAIN,

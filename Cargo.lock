@@ -683,6 +683,7 @@ dependencies = [
  "swash",
  "taffy",
  "tokio",
+ "toml",
  "ttf-parser",
  "wgpu",
 ]

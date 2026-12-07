@@ -71,3 +71,11 @@ search_keystroke_ms = 400
 # `budgets` step in ci.yml).
 calls_1000_ms = 500
 calls_1000_over_10_percent = 500
+
+[texture]
+# Bytes uploaded again for a persistent texture that did not change: the 60
+# frames after the first one of an unchanged 1024x1024 texture (RFC-0069
+# section 10a). Zero, because the engine keeps it: a view showing one image for
+# a minute uploads it once. Read by
+# crates/byard-core/tests/it/persistent_texture.rs.
+persistent_reupload_bytes = 0

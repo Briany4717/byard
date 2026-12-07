@@ -27,6 +27,21 @@ fn try_device() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>, byard_test_gpu::
     byard_test_gpu::device(byard_core::engine::device_limits)
 }
 
+/// One integer of `ci/budgets.toml`, the resource budgets (RFC-0046). A
+/// missing file, section or key fails the test that reads it, so a ceiling
+/// cannot quietly stop applying.
+fn budget(section: &str, key: &str) -> u64 {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/budgets.toml");
+    let text = std::fs::read_to_string(&path).expect("ci/budgets.toml is in the repository root");
+    let budgets: toml::Table = text.parse().expect("ci/budgets.toml is TOML");
+    budgets
+        .get(section)
+        .and_then(|value| value.get(key))
+        .and_then(toml::Value::as_integer)
+        .and_then(|value| u64::try_from(value).ok())
+        .unwrap_or_else(|| panic!("ci/budgets.toml has no non-negative integer [{section}] {key}"))
+}
+
 fn encoder(device: &Arc<wgpu::Device>, queue: &Arc<wgpu::Queue>) -> EncoderSubsystem {
     let mut enc = pollster::block_on(EncoderSubsystem::init(
         Arc::clone(device),
@@ -224,10 +239,12 @@ fn an_unchanged_persistent_texture_uploads_nothing_after_the_first_frame() {
         1024 * 1024 * 4,
         "the first frame uploads the whole texture once"
     );
-    assert_eq!(
-        enc.persistent_texture_uploads(),
-        first_uploads,
-        "sixty frames of an unchanged texture must upload 0 bytes after the first"
+    let allowed = budget("texture", "persistent_reupload_bytes");
+    let again = enc.persistent_texture_uploads() - first_uploads;
+    assert!(
+        again <= allowed,
+        "sixty frames of an unchanged texture uploaded {again} bytes again, over \\
+         the {allowed} of ci/budgets.toml [texture] persistent_reupload_bytes"
     );
     let first_image = first_image.expect("the first frame was read back");
     let last_image = last_image.expect("the sixtieth frame was read back");
@@ -414,6 +431,32 @@ fn the_same_key_with_a_new_description_replaces_the_texture() {
     );
     assert_eq!(enc.persistent_texture_count(), 1);
     assert_eq!(enc.persistent_texture_view_bytes(id), 16 * 16 * 4);
+}
+
+#[test]
+fn a_texture_the_device_cannot_make_is_refused_and_takes_nothing_down() {
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping persistent texture limit test");
+        return;
+    };
+    let mut enc = encoder(&device, &queue);
+    let target = target(&device);
+    let max = device.limits().max_texture_dimension_2d;
+    // One pixel past the device's largest texture: `create_texture` would
+    // raise a validation error, which is a panic by default, so the store
+    // has to refuse it before that.
+    let desc = TextureDesc::new((max.saturating_add(1), 1), TextureFormat::Rgba8Srgb);
+    let mut view = Image::new(TextureKey::new(1), desc);
+    let id = NativeViewId::new(50);
+
+    let mut frame = RenderFrame::new();
+    frame.render_native(id, &mut view, Layout::new(RECT));
+    frame.request_full_redraw();
+    let _ = draw(&mut enc, &device, &queue, &target, &mut frame);
+
+    assert_eq!(enc.persistent_texture_bytes(), 0);
+    assert_eq!(enc.persistent_texture_count(), 0);
+    assert_eq!(enc.persistent_texture_view_bytes(id), 0);
 }
 
 #[test]

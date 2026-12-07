@@ -1,0 +1,44 @@
+// RFC-0073 §2: a tab dragged out of the window opens a new `Window` for it.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/tab_tearoff
+//
+// Drag a tab out of the window and let go: `drag_end(e)` says `e.outside` and
+// where on the screen it was, and the tab gets a window of its own. Inside the
+// window the same gesture is an ordinary drag, so the strip could reorder.
+View Main() {
+    var tabs = ["Docs", "News"]
+    var torn = ""
+
+    Window #[title: "Tabs", width: 420, height: 260] as main {
+        Column #[p: 16, gap: 12, bg: 0xFFFBFE, grow: 1] {
+            Text("Tabs") #[size: 20, weight: 600, color: 0x1D1B20]
+            Row #[gap: 8] {
+                for t in tabs key t {
+                    Box #[
+                        width: 100,
+                        height: 36,
+                        radius: 8,
+                        bg: 0xE8DEF8,
+                        drag_out: { kind: .text, value: t },
+                        drag_end(e) => { if e.outside { torn = t } },
+                    ] {
+                        Text(t) #[color: 0x1D1B20]
+                    }
+                }
+            }
+            Text(torn == "" ? "Drag a tab out of the window." : "Tore off {torn}")
+                #[color: 0x49454F]
+        }
+    }
+
+    when torn != "" {
+        Window #[title: "Torn off: {torn}", width: 320, height: 200] as torn_window {
+            Column #[p: 16, gap: 8, bg: 0xECE6F0, grow: 1] {
+                Text("{torn}") #[size: 20, weight: 600, color: 0x1D1B20]
+                Text("This window was opened where the tab was dropped.")
+                    #[color: 0x49454F]
+            }
+        }
+    }
+}

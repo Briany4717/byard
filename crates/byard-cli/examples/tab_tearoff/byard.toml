@@ -1,0 +1,3 @@
+[project]
+name = "tab_tearoff"
+entry = "src/main.byd"

@@ -1,0 +1,7 @@
+[[test]]
+name = "a tab dragged out of the window opens one for it"
+size = "420x260"
+steps = [
+    { drag = ["66,70", "500,300"] },
+    { expect = "Torn off: Docs" },
+]

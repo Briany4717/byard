@@ -173,6 +173,50 @@ so is naming a value on an event that has none: `tap` can come from a key, so `t
 error that points to `pointer_down(e)`. A `pointer_down`, `key_down` or `change` written on a
 built-in `Slider` runs before the slider's own handling.
 
+A drag that is released outside the window says so: `drag_end(e)` has `e.outside`, and
+`e.screen`, the pointer in screen coordinates (`e.screen.x`, `e.screen.y`), so an app can
+open a new window where something was dropped.
+
+### Drag and drop
+
+An element takes a drop when it lists the kinds it accepts: files, URLs, text or an image.
+`drop(d)` runs when the drop is released on it, `drag_over(d)` while it hovers, and
+`drag_leave` when it goes. `d` is `{ files, urls, text, image, at }`: the file paths and
+URLs as lists of text, the text or image if there was one, and the pointer relative to the
+element. The style state `drop_target` is on while an accepted drop hovers, so
+`on drop_target { … }` can highlight it.
+
+```byld
+View Main() {
+    var status = "Nothing dropped"
+
+    Column #[p: 16, gap: 12] {
+        Box #[
+            width: 240, height: 120, radius: 12, bg: 0xE8DEF8,
+            drop_accept: [.files, .urls, .text],
+            drag_over(d) => status = "Over {d.at.x}, {d.at.y}",
+            drag_leave => status = "Nothing dropped",
+            drop(d) => status = d.files[0] ?? d.urls[0] ?? d.text ?? "Something else",
+        ] {
+            Text(status)
+        }
+    }
+}
+```
+
+An element with `drag_out: { kind: .file, value: path }` (or `.url` or `.text`) offers that
+item to another app when a drag on it leaves the window; inside the window it is an
+ordinary drag, so a tab strip can still reorder.
+
+```byld
+View Main() {
+    Box #[width: 160, height: 40, bg: 0x6750A4,
+          drag_out: { kind: .text, value: "a tab" }] {
+        Text("Drag me out") #[color: 0xFFFFFF]
+    }
+}
+```
+
 ### Handlers that take a value
 
 A handler can name what it is told. On a `TextField`, `input` and `change` run after

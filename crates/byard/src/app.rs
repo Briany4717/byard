@@ -1041,7 +1041,7 @@ impl Host {
             let mut interp = Interpreter::new();
             // macOS has a real menu bar; elsewhere Byard draws it in the
             // window (RFC-0071 §3).
-            interp.set_native_menus(cfg!(target_os = "macos"));
+            interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
             interp.set_dispatcher(dispatcher);
             interp.set_asset_root(assets);
             // Copy, cut and paste in a `TextField` (RFC-0041 §3). Opens

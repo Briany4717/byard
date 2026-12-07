@@ -14,11 +14,16 @@ use byard_core::{EventKind, InputEvent, InputPayload, KeyModifiers, SurfaceId};
 struct App {
     interp: Interpreter,
     tree: Vec<RenderNode>,
+    frame: RenderFrame,
     t: u64,
 }
 
 impl App {
     fn start(source: &str) -> Self {
+        Self::start_with(source, false)
+    }
+
+    fn start_with(source: &str, native: bool) -> Self {
         let parsed = parse(source);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let checked: Vec<_> = byard_compiler::infer::check_views(&parsed.views)
@@ -28,12 +33,18 @@ impl App {
             .collect();
         assert!(checked.is_empty(), "the type checker: {checked:?}");
         let mut interp = Interpreter::new();
+        interp.set_native_menus(native);
         interp.load_views(&parsed.views);
         let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
         let root = byard_compiler::parser::ast::root_view(&parsed.views).unwrap();
         let tree = interp.lower_view(root, &known);
         assert!(interp.errors().is_empty(), "{:?}", interp.errors());
-        let mut app = Self { interp, tree, t: 0 };
+        let mut app = Self {
+            interp,
+            tree,
+            frame: RenderFrame::new(),
+            t: 0,
+        };
         app.send(&[]);
         app
     }
@@ -41,8 +52,30 @@ impl App {
     fn send(&mut self, events: &[InputEvent]) {
         self.interp.dispatch_events(events);
         self.interp.tick();
-        let mut frame = RenderFrame::new();
-        self.interp.render(&self.tree, &mut frame, 400.0, 600.0);
+        self.frame.clear();
+        self.interp
+            .render(&self.tree, &mut self.frame, 400.0, 600.0);
+    }
+
+    fn texts(&self) -> Vec<String> {
+        self.frame.texts().iter().map(|t| t.text.clone()).collect()
+    }
+
+    /// A primary click at `pos`, down and up.
+    fn click(&mut self, pos: (f32, f32)) {
+        self.t += 10;
+        let down = InputEvent {
+            surface: SurfaceId::MAIN,
+            kind: EventKind::PointerDown,
+            pos,
+            delta: (0.0, 0.0),
+            payload: None,
+            time_ms: self.t,
+            mods: KeyModifiers::default(),
+        };
+        let mut up = down.clone();
+        up.kind = EventKind::PointerUp;
+        self.send(&[down, up]);
     }
 
     fn var(&self, name: &str) -> Value {
@@ -353,7 +386,7 @@ View Main() {
 
 #[test]
 fn a_secondary_press_opens_the_context_menu_at_the_pointer() {
-    let mut app = App::start(
+    let mut app = App::start_with(
         r#"
 View Main() {
     Column #[width: 200, height: 100] {
@@ -368,6 +401,7 @@ View Main() {
     }
 }
 "#,
+        true,
     );
     app.changes();
     app.right_click((20.0, 30.0));
@@ -387,7 +421,7 @@ View Main() {
 
 #[test]
 fn an_open_context_menu_is_updated_when_its_items_change() {
-    let mut app = App::start(
+    let mut app = App::start_with(
         r#"
 View Main() {
     var pinned = false
@@ -398,6 +432,7 @@ View Main() {
     }
 }
 "#,
+        true,
     );
     app.right_click((10.0, 10.0));
     app.changes();
@@ -412,7 +447,7 @@ View Main() {
 
 #[test]
 fn choosing_an_item_closes_the_open_context_menu() {
-    let mut app = App::start(
+    let mut app = App::start_with(
         r#"
 View Main() {
     var hits = 0
@@ -423,6 +458,7 @@ View Main() {
     }
 }
 "#,
+        true,
     );
     app.right_click((10.0, 10.0));
     let id = app
@@ -444,4 +480,86 @@ View Main() {
             .iter()
             .any(|c| matches!(c, MenuChange::CloseContextMenu { .. }))
     );
+}
+
+const DRAWN: &str = r#"
+View Main() {
+    var hits = 0
+    MenuBar {
+        Menu("File") {
+            MenuItem("Open") => { hits = hits + 1 }
+            Separator
+            MenuItem("Quit") => { }
+        }
+    }
+    Text("body")
+}
+"#;
+
+#[test]
+fn a_drawn_menu_bar_is_a_row_of_titles_with_a_dropdown() {
+    let mut app = App::start(DRAWN);
+    assert!(
+        app.texts().contains(&"File".to_string()),
+        "{:?}",
+        app.texts()
+    );
+    assert!(
+        !app.texts().contains(&"Open".to_string()),
+        "the menu is closed"
+    );
+    // The title sits in the 30 px bar, after its 6 px bar padding and 8 px
+    // title padding.
+    app.click((20.0, 15.0));
+    assert!(
+        app.texts().contains(&"Open".to_string()),
+        "{:?}",
+        app.texts()
+    );
+    // The dropdown starts under the bar: 4 px padding, then the first 28 px
+    // item.
+    app.click((30.0, 44.0));
+    assert_eq!(app.var("hits"), Value::Int(1));
+    assert!(
+        !app.texts().contains(&"Open".to_string()),
+        "choosing an item closes the menu: {:?}",
+        app.texts()
+    );
+}
+
+#[test]
+fn a_native_host_lays_no_menu_out() {
+    let app = App::start_with(DRAWN, true);
+    assert!(
+        !app.texts().iter().any(|t| t == "File"),
+        "the host draws the menu, not the window: {:?}",
+        app.texts()
+    );
+    assert!(app.texts().iter().any(|t| t == "body"), "{:?}", app.texts());
+    assert_eq!(app.bar().menus.len(), 1, "but the description is built");
+}
+
+#[test]
+fn a_drawn_context_menu_opens_at_the_pointer() {
+    let mut app = App::start(
+        r#"
+View Main() {
+    var hits = 0
+    Column #[width: 200, height: 100] {
+        ContextMenu {
+            MenuItem("Run") => { hits = hits + 1 }
+        }
+    }
+}
+"#,
+    );
+    app.right_click((20.0, 30.0));
+    assert!(
+        app.texts().contains(&"Run".to_string()),
+        "{:?}",
+        app.texts()
+    );
+    // The menu is at the press: 4 px padding, the item's 28 px.
+    app.click((30.0, 44.0));
+    assert_eq!(app.var("hits"), Value::Int(1));
 }

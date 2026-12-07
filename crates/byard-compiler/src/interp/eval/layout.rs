@@ -1369,12 +1369,6 @@ impl Interpreter {
         let enclosing = self.anim_slot;
         for c in concrete {
             self.anim_slot = c.slot;
-            // RFC-0071 §3: a native host draws the menus, so they take no
-            // room and have no layout node at all.
-            if matches!(c.node, RenderNode::Box { name, .. } if self.host_draws_menu(name.as_str()))
-            {
-                continue;
-            }
             if let Ok(id) = self.build_layout_tree(c.node, pools, flat_ids) {
                 ids.push(id);
             }
@@ -1394,7 +1388,6 @@ impl Interpreter {
     /// expanded, so their live subtree is counted (RFC-0018).
     pub(super) fn flat_len(&self, node: &RenderNode, pools: Pools<'_>) -> usize {
         match node {
-            RenderNode::Box { name, .. } if self.host_draws_menu(name.as_str()) => 0,
             RenderNode::Box { children, .. } => {
                 1 + self
                     .expand_concrete(children, pools)
@@ -1727,6 +1720,14 @@ impl Interpreter {
                 uid,
                 ..
             } => {
+                // RFC-0071 §3: a host that draws the menus itself gives them
+                // no room: a 0x0 leaf keeps the flat-id cursor aligned while
+                // the paint walk skips the subtree.
+                if self.host_draws_menu(name.as_str()) {
+                    let id = self.atlas.add_leaf(LeafSize::new(0.0, 0.0))?;
+                    flat_ids.push(id);
+                    return Ok(id);
+                }
                 // RFC-0016 responsive variants reach layout here, one pass ahead
                 // of paint and with no interaction state, so only viewport
                 // blocks can apply. An interaction block's layout properties

@@ -1077,6 +1077,7 @@ impl Interpreter {
         // A secondary press on an element with a `ContextMenu` recorded where
         // it happened; the menu is built now that the tree is settled.
         self.take_pending_context_menu();
+        self.take_pending_menu_activation();
         self.router.forget_address();
         self.reveal_focus(focused);
         // RFC-0040 §6: routing may have moved focus away from a composition.

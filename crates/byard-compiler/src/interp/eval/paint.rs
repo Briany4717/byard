@@ -1048,6 +1048,42 @@ impl Interpreter {
                         }
                     }
 
+                    // RFC-0071 §3: the drawn menu's own presses. A title
+                    // toggles its dropdown, an item asks for its effect to run
+                    // after the event (so `enabled:` is checked in one place).
+                    if !self.native_menus {
+                        if element_name == "Menu" {
+                            let toggle =
+                                self.menus.as_ref().and_then(|m| m.titles.get(uid).copied());
+                            if let (Some(sig), Some(idx)) = (toggle, elem_idx) {
+                                self.router.on(
+                                    idx,
+                                    hit_rect,
+                                    crate::interp::events::EventKind::Tap,
+                                    Box::new(move |ctx, _| {
+                                        let on = matches!(
+                                            ctx.peek_signal(sig),
+                                            crate::interp::env::Value::Bool(true)
+                                        );
+                                        ctx.write_signal(sig, crate::interp::env::Value::Bool(!on));
+                                    }),
+                                );
+                            }
+                        } else if element_name == "MenuItem" {
+                            if let Some(idx) = elem_idx {
+                                let uid = *uid;
+                                self.router.on(
+                                    idx,
+                                    hit_rect,
+                                    crate::interp::events::EventKind::Tap,
+                                    Box::new(move |_, _| {
+                                        super::menus::set_pending_activation(uid);
+                                    }),
+                                );
+                            }
+                        }
+                    }
+
                     // ── `focused:` reflected prop → register as focusable ──
                     // TextField, Checkbox, RadioButton, Toggle and Slider register
                     // their own focusable inside their render fns (they are

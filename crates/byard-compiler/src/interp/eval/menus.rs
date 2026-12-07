@@ -34,10 +34,10 @@ use byard_core::{KeyChord, KeyModifiers, SurfaceId};
 
 use super::animation::AnimSlot;
 use super::controller::EffectKind;
-use super::layout::Pools;
+use super::layout::{Pools, WhenPool};
 use super::{Interpreter, RenderNode};
-use crate::interp::env::Value;
-use crate::parser::ast::{Attr, AttrKind, Expr};
+use crate::interp::env::{SignalId, Value};
+use crate::parser::ast::{Attr, AttrKind, Expr, Member};
 use crate::symbol::Symbol;
 
 /// The element that is a menu bar.
@@ -55,12 +55,28 @@ const CONTEXT_MENU: &str = "ContextMenu";
 /// lowering from the element's `( … )` content.
 const LABEL: &str = "label";
 
+/// The node a drawn menu's model is hidden in: its members lowered once for
+/// their effects, never laid out or painted.
+const MENU_MODEL: &str = "MenuModel";
+
+/// The environment marker set while a drawn menu's popup branch is lowered:
+/// its items are copies of the model's, so they bind no second shortcut.
+const POPUP_MARK: &str = "$menu_popup";
+
 thread_local! {
     /// A secondary press on an element with a `ContextMenu`: the menu's uid and
     /// where the press was. Set by the handler the paint walk registered and
     /// read right after the events are routed, when the interpreter can build
     /// the menu.
     static PENDING_CONTEXT: Cell<Option<(u32, (f32, f32))>> = const { Cell::new(None) };
+    /// A press on a Byard-drawn `MenuItem`: its uid. Read right after the
+    /// events are routed, which runs the item's effect (enabled checked there).
+    static PENDING_ACTIVATE: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// Records that Byard-drawn menu item `uid` was pressed.
+pub(super) fn set_pending_activation(uid: u32) {
+    PENDING_ACTIVATE.with(|pending| pending.set(Some(uid)));
 }
 
 /// Records that the element owning `context_uid` was secondary-pressed at
@@ -99,6 +115,15 @@ pub(super) struct Menus {
     pub(super) open: Option<OpenContext>,
     /// The menu bar last sent for each surface.
     pub(super) sent_bars: HashMap<SurfaceId, MenuBarDesc>,
+    /// The signal a Byard-drawn menu title toggles, by the title's uid.
+    pub(super) titles: HashMap<u32, SignalId>,
+    /// The open, x and y signals of each Byard-drawn `ContextMenu`, by its uid.
+    pub(super) context_signals: HashMap<u32, (SignalId, SignalId, SignalId)>,
+    /// The uid of each menu element by its source span. A drawn menu lowers its
+    /// members twice (the hidden model and the popup's copy), and both copies
+    /// must be the same item: the shortcut, the effect and the label are keyed
+    /// by it.
+    pub(super) menu_uids: HashMap<(u32, u32), u32>,
 }
 
 /// Whether `name` is a menu element.
@@ -110,7 +135,7 @@ impl Interpreter {
     /// Whether the host draws this element's menu itself, so Byard neither
     /// lays it out nor paints it.
     pub(super) fn host_draws_menu(&self, name: &str) -> bool {
-        self.native_menus && is_menu_name(name)
+        name == MENU_MODEL || (self.native_menus && is_menu_name(name))
     }
 }
 
@@ -185,18 +210,34 @@ impl Interpreter {
         members: &[crate::parser::ast::Member],
         known_views: &[&str],
     ) -> RenderNode {
+        // The same menu written once may be lowered twice (a drawn popup is a
+        // copy of the menu it opens from); both copies are one item.
+        let uid = {
+            let key = (el.span.start, el.span.end);
+            let menus = self.menus_mut();
+            if let Some(id) = menus.menu_uids.get(&key) {
+                *id
+            } else {
+                menus.menu_uids.insert(key, uid);
+                uid
+            }
+        };
         // The title or label is content, kept as an ordinary attribute so the
         // menu builder reads it in the environment it was written in, on the
         // frame it draws (a label that reads a `var` follows it).
-        if let Some(content) = el.content.first() {
+        let label = el.content.first().map(|content| content.value.clone());
+        if let Some(label) = &label {
             attrs.push(Attr {
                 name: Symbol::intern(LABEL),
                 axis: None,
                 kind: AttrKind::Prop {
-                    value: content.value.clone(),
+                    value: label.clone(),
                 },
-                span: content.value.span(),
+                span: label.span(),
             });
+        }
+        if !self.native_menus {
+            return self.lower_drawn_menu(el, attrs, label, uid, members, known_views);
         }
         let mut children = self.lower_members(members, known_views);
         if el.name.as_str() == MENU_ITEM {
@@ -217,6 +258,450 @@ impl Interpreter {
             uid,
             inst: self.cur_inst,
             clip_path: None,
+        }
+    }
+
+    // ── the drawn menu (Linux, and every shot) ──────────────────────────
+
+    /// A synthetic attribute `name: value`.
+    fn menu_attr(name: &str, value: Expr, span: crate::diagnostics::Span) -> Attr {
+        Attr {
+            name: Symbol::intern(name),
+            axis: None,
+            kind: AttrKind::Prop { value },
+            span,
+        }
+    }
+
+    /// A synthetic integer attribute, `height: 28`.
+    fn menu_int(name: &str, n: i64, span: crate::diagnostics::Span) -> Attr {
+        Self::menu_attr(name, Expr::IntLit(n, span), span)
+    }
+
+    /// A synthetic keyword attribute, `align: center`.
+    fn menu_word(name: &str, word: &str, span: crate::diagnostics::Span) -> Attr {
+        Self::menu_attr(name, Expr::Ident(Symbol::intern(word), span), span)
+    }
+
+    /// A synthetic colour attribute from a theme role.
+    fn menu_color(&self, name: &str, role: &str, span: crate::diagnostics::Span) -> Attr {
+        let hex = self.theme.color(role, self.theme_is_dark()).unwrap_or(0);
+        #[allow(clippy::cast_possible_wrap)]
+        Self::menu_attr(name, Expr::IntLit(hex, span), span)
+    }
+
+    /// A `Text` node whose content is `value`, with `attrs`.
+    fn menu_text(&mut self, value: &Expr, attrs: Vec<Attr>) -> RenderNode {
+        RenderNode::Text {
+            attrs,
+            state_blocks: Vec::new(),
+            content: self.bind_value(value),
+            env_snapshot: Vec::new(),
+            inst: self.cur_inst,
+            uid: None,
+        }
+    }
+
+    /// Lowers a menu element for a host that does not draw menus itself: a
+    /// real menu bar, real dropdowns and real items, in the window's own tree.
+    ///
+    /// A `Menu` is its title and a `when` on a signal the title toggles whose
+    /// branch is an `Overlay` anchored under the title. That is the ordinary
+    /// overlay machinery, so the dropdown is placed, flipped, focused and
+    /// dismissed like any other, and on Wayland becomes an `xdg_popup` with
+    /// `popup: true` (RFC-0071 §4). Nothing here is special-cased in layout
+    /// beyond the element names' default styles.
+    fn lower_drawn_menu(
+        &mut self,
+        el: &crate::parser::ast::ElementNode,
+        attrs: Vec<Attr>,
+        label: Option<Expr>,
+        uid: u32,
+        members: &[Member],
+        known_views: &[&str],
+    ) -> RenderNode {
+        let span = el.span;
+        let name = el.name.as_str();
+        let in_popup = matches!(
+            self.env.lookup(&Symbol::intern(POPUP_MARK)),
+            Some(Value::Bool(true))
+        );
+        let mut node_attrs = attrs;
+        let mut anchor_name = el.anchor_name.clone();
+        match name {
+            MENU_BAR => {
+                let children = self.lower_members(members, known_views);
+                node_attrs.push(self.menu_color("bg", "surface", span));
+                node_attrs.push(Self::menu_int("height", 30, span));
+                node_attrs.push(Self::menu_int("gap", 2, span));
+                node_attrs.push(Self::menu_int("pl", 6, span));
+                node_attrs.push(Self::menu_int("pr", 6, span));
+                node_attrs.push(Self::menu_word("align", "center", span));
+                node_attrs.push(Self::menu_word("a11y_role", "menu_bar", span));
+                return Self::menu_box(MENU_BAR, node_attrs, None, children, uid, self.cur_inst);
+            }
+            MENU if in_popup => {
+                // A submenu of an open dropdown is drawn inline under its
+                // title, indented: a second popup surface for a menu inside a
+                // menu buys little on the platform that draws menus itself.
+                let text = self.menu_title_text(label, span);
+                let mut children = vec![text];
+                children.extend(self.lower_members(members, known_views));
+                node_attrs.push(Self::menu_int("height", 26, span));
+                node_attrs.push(Self::menu_int("pl", 20, span));
+                node_attrs.push(Self::menu_word("align", "center", span));
+                node_attrs.push(Self::menu_word("a11y_role", "menu", span));
+                return Self::menu_box(MENU, node_attrs, None, children, uid, self.cur_inst);
+            }
+            MENU => {
+                let base = self.env.len();
+                // The model: the menu lowered once, for its shortcut effects
+                // and for the description the host reads. It is never drawn.
+                let model = self.lower_members(members, known_views);
+                let title_uid = self.fresh_elem_uid();
+                let open = self.ctx.create_signal(Value::Bool(false));
+                let open_name = Symbol::intern(&format!("$menu_open_{title_uid}"));
+                let anchor = Symbol::intern(&format!("$menu_anchor_{title_uid}"));
+                self.env.push(open_name.clone(), Value::Signal(open));
+                self.env.push(
+                    Symbol::intern(&format!("@{}", anchor.as_str())),
+                    Value::Int(i64::from(title_uid)),
+                );
+                let cond = self.bind_value(&Expr::Ident(open_name.clone(), span));
+                self.env.push(Symbol::intern(POPUP_MARK), Value::Bool(true));
+                let env_snapshot = self.capture_env_snapshot();
+                let popup = self.menu_popup_ast(&anchor, members, Some(open_name), span);
+                let pool = self.alloc_when_pool(WhenPool {
+                    cond,
+                    branch_spans: (span, crate::diagnostics::Span::new(0, 0)),
+                    then_ast: vec![Member::Element(popup)],
+                    els_ast: Vec::new(),
+                    known_views: known_views.iter().map(|s| (*s).to_string()).collect(),
+                    env_snapshot,
+                    inst: self.cur_inst,
+                    slots: self.slot_stack.last().cloned(),
+                    ctx: self.ctx_chain.clone(),
+                    views: self.views.clone(),
+                    then: None,
+                    els: None,
+                    then_scopes: Vec::new(),
+                    els_scopes: Vec::new(),
+                    last_take: None,
+                    leaving: None,
+                });
+                let text = self.menu_title_text(label.clone(), span);
+                let label = label.unwrap_or_else(|| Expr::StrLit(Vec::new(), span));
+                node_attrs.push(Self::menu_int("height", 26, span));
+                node_attrs.push(Self::menu_int("pl", 8, span));
+                node_attrs.push(Self::menu_int("pr", 8, span));
+                node_attrs.push(Self::menu_word("align", "center", span));
+                node_attrs.push(Self::menu_word("a11y_role", "menu", span));
+                node_attrs.push(Self::menu_attr("a11y_label", label, span));
+                anchor_name = Some(anchor);
+                self.menus_mut().titles.insert(title_uid, open);
+                let env_snapshot = self.capture_env_snapshot();
+                self.env.truncate(base);
+                let children = vec![
+                    text,
+                    RenderNode::When { cond, pool },
+                    Self::menu_model(model),
+                ];
+                return RenderNode::Box {
+                    name: Symbol::intern(MENU),
+                    attrs: node_attrs,
+                    state_blocks: Vec::new(),
+                    anchor_name,
+                    children,
+                    action: None,
+                    bound_sig: None,
+                    env_snapshot,
+                    measure: None,
+                    uid: title_uid,
+                    inst: self.cur_inst,
+                    clip_path: None,
+                };
+            }
+            MENU_ITEM => {
+                let effect = if in_popup {
+                    None
+                } else {
+                    self.lower_menu_item_effect(uid, &node_attrs, el.action.as_ref())
+                        .map(|index| RenderNode::Effect { index })
+                };
+                let label = label.unwrap_or_else(|| Expr::StrLit(Vec::new(), span));
+                let color = self.menu_color("color", "on_surface", span);
+                let text = self.menu_text(&label, vec![color]);
+                let mut children = vec![text];
+                let chord = self
+                    .menus
+                    .as_ref()
+                    .and_then(|m| m.shortcuts.get(&uid))
+                    .map(KeyChord::label);
+                if let Some(chord) = chord {
+                    children.push(RenderNode::Spacer {
+                        attrs: vec![Self::menu_int("grow", 1, span)],
+                        inst: self.cur_inst,
+                    });
+                    let color = self.menu_color("color", "on_surface_variant", span);
+                    children.push(self.menu_text(
+                        &Expr::StrLit(vec![crate::parser::ast::StrPart::Text(chord)], span),
+                        vec![color],
+                    ));
+                }
+                if let Some(effect) = effect {
+                    children.push(effect);
+                }
+                node_attrs.push(Self::menu_int("height", 28, span));
+                node_attrs.push(Self::menu_int("pl", 12, span));
+                node_attrs.push(Self::menu_int("pr", 12, span));
+                node_attrs.push(Self::menu_int("gap", 16, span));
+                node_attrs.push(Self::menu_word("align", "center", span));
+                node_attrs.push(Self::menu_word("a11y_role", "menu_item", span));
+                node_attrs.push(Self::menu_attr("a11y_label", label, span));
+                return Self::menu_box(MENU_ITEM, node_attrs, None, children, uid, self.cur_inst);
+            }
+            SEPARATOR => {
+                node_attrs.push(Self::menu_int("height", 1, span));
+                node_attrs.push(Self::menu_int("my", 4, span));
+                node_attrs.push(Self::menu_int("mx", 6, span));
+                node_attrs.push(self.menu_color("bg", "outline_variant", span));
+                node_attrs.push(Self::menu_word("a11y_hidden", "true", span));
+                return Self::menu_box(SEPARATOR, node_attrs, None, Vec::new(), uid, self.cur_inst);
+            }
+            CONTEXT_MENU => {
+                let base = self.env.len();
+                let model = self.lower_members(members, known_views);
+                let open = self.ctx.create_signal(Value::Bool(false));
+                let x = self.ctx.create_signal(Value::Float(0.0));
+                let y = self.ctx.create_signal(Value::Float(0.0));
+                let open_name = Symbol::intern(&format!("$ctx_open_{uid}"));
+                let x_name = Symbol::intern(&format!("$ctx_x_{uid}"));
+                let y_name = Symbol::intern(&format!("$ctx_y_{uid}"));
+                self.env.push(open_name.clone(), Value::Signal(open));
+                self.env.push(x_name.clone(), Value::Signal(x));
+                self.env.push(y_name.clone(), Value::Signal(y));
+                let cond = self.bind_value(&Expr::Ident(open_name.clone(), span));
+                self.env.push(Symbol::intern(POPUP_MARK), Value::Bool(true));
+                let env_snapshot = self.capture_env_snapshot();
+                let popup = self.context_popup_ast(members, &x_name, &y_name, open_name, span);
+                let pool = self.alloc_when_pool(WhenPool {
+                    cond,
+                    branch_spans: (span, crate::diagnostics::Span::new(0, 0)),
+                    then_ast: vec![Member::Element(popup)],
+                    els_ast: Vec::new(),
+                    known_views: known_views.iter().map(|s| (*s).to_string()).collect(),
+                    env_snapshot,
+                    inst: self.cur_inst,
+                    slots: self.slot_stack.last().cloned(),
+                    ctx: self.ctx_chain.clone(),
+                    views: self.views.clone(),
+                    then: None,
+                    els: None,
+                    then_scopes: Vec::new(),
+                    els_scopes: Vec::new(),
+                    last_take: None,
+                    leaving: None,
+                });
+                self.menus_mut().context_signals.insert(uid, (open, x, y));
+                let env_snapshot = self.capture_env_snapshot();
+                self.env.truncate(base);
+                let children = vec![RenderNode::When { cond, pool }, Self::menu_model(model)];
+                return RenderNode::Box {
+                    name: Symbol::intern(CONTEXT_MENU),
+                    attrs: node_attrs,
+                    state_blocks: Vec::new(),
+                    anchor_name,
+                    children,
+                    action: None,
+                    bound_sig: None,
+                    env_snapshot,
+                    measure: None,
+                    uid,
+                    inst: self.cur_inst,
+                    clip_path: None,
+                };
+            }
+            _ => {}
+        }
+        Self::menu_box(
+            name,
+            node_attrs,
+            anchor_name,
+            Vec::new(),
+            uid,
+            self.cur_inst,
+        )
+    }
+
+    /// A menu element node with no extra lowering.
+    fn menu_box(
+        name: &str,
+        attrs: Vec<Attr>,
+        anchor_name: Option<Symbol>,
+        children: Vec<RenderNode>,
+        uid: u32,
+        inst: u32,
+    ) -> RenderNode {
+        RenderNode::Box {
+            name: Symbol::intern(name),
+            attrs,
+            state_blocks: Vec::new(),
+            anchor_name,
+            children,
+            action: None,
+            bound_sig: None,
+            env_snapshot: Vec::new(),
+            measure: None,
+            uid,
+            inst,
+            clip_path: None,
+        }
+    }
+
+    /// The model of a drawn menu: the menu's members lowered once for their
+    /// effects and their description, wrapped in a node the walk never draws.
+    fn menu_model(children: Vec<RenderNode>) -> RenderNode {
+        Self::menu_box(MENU_MODEL, Vec::new(), None, children, 0, 0)
+    }
+
+    /// The `Text` of a menu title.
+    fn menu_title_text(
+        &mut self,
+        label: Option<Expr>,
+        span: crate::diagnostics::Span,
+    ) -> RenderNode {
+        let label = label.unwrap_or_else(|| Expr::StrLit(Vec::new(), span));
+        let color = self.menu_color("color", "on_surface", span);
+        self.menu_text(&label, vec![color])
+    }
+
+    /// The `Overlay` AST a drawn menu opens into: an anchored column of the
+    /// menu's own members, dismissed by writing `open` back to false.
+    fn menu_popup_ast(
+        &mut self,
+        anchor: &Symbol,
+        members: &[crate::parser::ast::Member],
+        open: Option<Symbol>,
+        span: crate::diagnostics::Span,
+    ) -> crate::parser::ast::ElementNode {
+        let mut column_attrs = vec![
+            Self::menu_attr("anchor_to", Expr::Ident(anchor.clone(), span), span),
+            Self::menu_word("anchor_edge", "below", span),
+            Self::menu_word("anchor_align", "start", span),
+            Self::menu_int("min_width", 180, span),
+            Self::menu_int("p", 4, span),
+            self.menu_color("bg", "surface_container", span),
+            Self::menu_int("radius", 8, span),
+            Self::menu_word("a11y_role", "menu", span),
+        ];
+        // A menu of the window is not a popup surface; a menu of a panel is
+        // (RFC-0068 §7), and `popup: true` would make it one anywhere (it is
+        // only written when the anchor is a child's, which the checker wants).
+        column_attrs.push(Self::menu_word("anchor_flip", "true", span));
+        let dismiss = open.map(|open| Attr {
+            name: Symbol::intern("dismiss"),
+            axis: None,
+            kind: AttrKind::Event {
+                payload: None,
+                action: Expr::Assign {
+                    target: Box::new(Expr::Ident(open, span)),
+                    op: crate::parser::ast::AssignOp::Assign,
+                    value: Box::new(Expr::Ident(Symbol::intern("false"), span)),
+                    span,
+                },
+            },
+            span,
+        });
+        let mut overlay_attrs = vec![
+            Self::menu_word("modal", "false", span),
+            Self::menu_word("dismiss_on_outside", "true", span),
+        ];
+        if let Some(dismiss) = dismiss {
+            overlay_attrs.push(dismiss);
+        }
+        crate::parser::ast::ElementNode {
+            name: Symbol::intern("Overlay"),
+            content: Vec::new(),
+            attrs: overlay_attrs,
+            action: None,
+            children: vec![Member::Element(crate::parser::ast::ElementNode {
+                name: Symbol::intern("Column"),
+                content: Vec::new(),
+                attrs: column_attrs,
+                action: None,
+                children: members.to_vec(),
+                anchor_name: None,
+                span,
+            })],
+            anchor_name: None,
+            span,
+        }
+    }
+
+    /// The `Overlay` AST a drawn `ContextMenu` opens into, at the pointer.
+    fn context_popup_ast(
+        &mut self,
+        members: &[crate::parser::ast::Member],
+        x: &Symbol,
+        y: &Symbol,
+        open: Symbol,
+        span: crate::diagnostics::Span,
+    ) -> crate::parser::ast::ElementNode {
+        let at = Expr::Tuple(
+            vec![
+                crate::parser::ast::Arg {
+                    name: None,
+                    value: Expr::Ident(x.clone(), span),
+                    bind: false,
+                },
+                crate::parser::ast::Arg {
+                    name: None,
+                    value: Expr::Ident(y.clone(), span),
+                    bind: false,
+                },
+            ],
+            span,
+        );
+        let column = crate::parser::ast::ElementNode {
+            name: Symbol::intern("Column"),
+            content: Vec::new(),
+            attrs: vec![
+                Self::menu_attr("at", at, span),
+                Self::menu_int("min_width", 180, span),
+                Self::menu_int("p", 4, span),
+                self.menu_color("bg", "surface_container", span),
+                Self::menu_int("radius", 8, span),
+                Self::menu_word("a11y_role", "menu", span),
+            ],
+            action: None,
+            children: members.to_vec(),
+            anchor_name: None,
+            span,
+        };
+        crate::parser::ast::ElementNode {
+            name: Symbol::intern("Overlay"),
+            content: Vec::new(),
+            attrs: vec![
+                Self::menu_word("modal", "false", span),
+                Attr {
+                    name: Symbol::intern("dismiss"),
+                    axis: None,
+                    kind: AttrKind::Event {
+                        payload: None,
+                        action: Expr::Assign {
+                            target: Box::new(Expr::Ident(open, span)),
+                            op: crate::parser::ast::AssignOp::Assign,
+                            value: Box::new(Expr::Ident(Symbol::intern("false"), span)),
+                            span,
+                        },
+                    },
+                    span,
+                },
+            ],
+            action: None,
+            children: vec![Member::Element(column)],
+            anchor_name: None,
+            span,
         }
     }
 
@@ -329,7 +814,7 @@ impl Interpreter {
             let RenderNode::Box {
                 name,
                 attrs,
-                children: _,
+                children: entries,
                 env_snapshot,
                 uid,
                 ..
@@ -374,6 +859,9 @@ impl Interpreter {
                     }
                 }
                 SEPARATOR => out.push(MenuEntry::Separator),
+                // A drawn menu keeps its members lowered once in a hidden
+                // model; the description is of those, not of the popup's copy.
+                MENU_MODEL => out.extend(self.build_menu_entries(entries, pools, concrete.slot)),
                 _ => {}
             }
         }
@@ -548,6 +1036,21 @@ impl Interpreter {
         else {
             return;
         };
+        // A Byard-drawn menu is opened by moving its own signals, not by the
+        // host: the popup is part of this surface's tree.
+        if !self.native_menus {
+            let signals = self
+                .menus
+                .as_ref()
+                .and_then(|m| m.context_signals.get(&uid))
+                .copied();
+            if let Some((open, x, y)) = signals {
+                self.ctx.write_signal(open, Value::Bool(true));
+                self.ctx.write_signal(x, Value::Float(f64::from(pos.0)));
+                self.ctx.write_signal(y, Value::Float(f64::from(pos.1)));
+            }
+            return;
+        }
         let Some(desc) = self
             .menus
             .as_ref()
@@ -578,6 +1081,32 @@ impl Interpreter {
             surface,
             sent: desc,
         });
+    }
+
+    /// A Byard-drawn menu item was pressed: runs its effect (which checks
+    /// `enabled:`) and closes every open drawn menu.
+    pub(super) fn take_pending_menu_activation(&mut self) {
+        let Some(uid) = PENDING_ACTIVATE.with(Cell::take) else {
+            return;
+        };
+        if self.run_menu_item(MenuItemId(uid)) {
+            let titles: Vec<SignalId> = self
+                .menus
+                .as_ref()
+                .map(|m| {
+                    m.titles
+                        .values()
+                        .copied()
+                        .chain(m.context_signals.values().map(|(open, _, _)| *open))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for signal in titles {
+                if matches!(self.ctx.peek_signal(signal), Value::Bool(true)) {
+                    self.ctx.write_signal(signal, Value::Bool(false));
+                }
+            }
+        }
     }
 
     /// A secondary press was recorded while the events were routed: open the

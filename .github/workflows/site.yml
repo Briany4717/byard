@@ -1,0 +1,72 @@
+name: Site
+
+# The website: a home page and the guide of the main branch and of every release,
+# on GitHub Pages. A pull request that touches what it is made of builds it and
+# publishes nothing. A release is published by the Release workflow, and this one
+# runs after it, so the new version's guide is added: a tag cannot deploy to Pages
+# itself, whose environment only takes the default branch. See RELEASING.md.
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  pull_request:
+    paths:
+      - ".github/workflows/site.yml"
+      - "ci/site.py"
+      - "site/**"
+      - "assets/brand/**"
+      - "docs/guide/**"
+      - "crates/byard-compiler/errors.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.event_name == 'pull_request' && github.ref || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build
+    # After a release run, only one that published: a tag that was pushed.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    steps:
+      # Every tag, since each release's guide is built from its own tag.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Install the toolchain
+        run: rustup toolchain install --no-self-update
+
+      - name: Install mdbook
+        run: cargo install mdbook --version 0.5.4 --locked
+
+      - name: Build
+        run: python3 ci/site.py "$RUNNER_TEMP/site"
+
+      - uses: actions/upload-pages-artifact@v5
+        if: github.event_name != 'pull_request'
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    name: Deploy
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

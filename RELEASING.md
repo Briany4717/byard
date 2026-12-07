@@ -92,6 +92,24 @@ its notes.
 `cargo install byard` on a clean machine, `byard new hello`, `cd hello`,
 `byard dev`. That is the path the README promises, so it is the one to try.
 
+## The website
+
+`site/` is the home page and `ci/site.py` builds the whole site: the home page, the guide of the
+main branch under `guide/dev/`, and the guide of every `v<version>` tag under `guide/<version>/`,
+each built from its own tag, so a release keeps the documentation it shipped with. `guide/latest/`
+is a copy of the newest release, a pre-release only while there is no other. The version picker in
+the guide and the list on the home page read `versions.json`, which the build writes. Nothing here
+needs editing when a release is made.
+
+The Site workflow publishes it to GitHub Pages when `main` changes and after a Release run that
+published a tag. A tag cannot deploy to Pages itself, which is why it waits for the Release run.
+On a pull request it only builds. To build it by hand, install `mdbook` 0.5.4, fetch the tags and
+run `python3 ci/site.py <a folder that does not exist yet>`.
+
+One time, by hand: in the repository's Settings, Pages, set the source to GitHub Actions. A custom
+domain is set there too and needs no change to the site, whose links are all relative. A tag whose
+guide does not build fails the run and the site is not replaced.
+
 ## VS Code extension
 
 The extension in `editors/vscode` is published on its own tag, `vscode-v<version>`,

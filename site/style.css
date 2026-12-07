@@ -1,0 +1,347 @@
+/* The home page, in Byard's identity: warm paper, near-black ink, one orange
+   signal, and shapes that keep one sharp corner (bottom right, where the
+   mark's orange square sits). The tokens follow the design system's names. */
+
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("fonts/SpaceGrotesk-Variable.ttf") format("truetype");
+  font-weight: 300 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Manrope";
+  src: url("fonts/Manrope-Variable.ttf") format("truetype");
+  font-weight: 200 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Space Mono";
+  src: url("fonts/SpaceMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Space Mono";
+  src: url("fonts/SpaceMono-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+
+  --paper-000: #fbfaf7;
+  --paper-100: #f3f1ec;
+  --paper-200: #e8e5dd;
+  --ink-100: #101114;
+  --ink-200: #45474d;
+  --ink-300: #64666c;
+  --line-100: #cfcabd;
+  --line-200: #64666c;
+  --signal-100: #fbdccc;
+  --signal-500: #e0531a;
+  --signal-600: #b23f0c;
+  --on-signal: #101114;
+  --cobalt-500: #2a56e0;
+  --shadow-hard-sm: 2px 2px 0 #101114;
+  --shadow-hard-md: 4px 4px 0 #101114;
+  --shadow-hard-lg: 8px 8px 0 #101114;
+  --shadow-signal: 6px 6px 0 #e0531a;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+
+  --radius-1: 2px;
+  --radius-full: 999px;
+  --shape-ticket: 16px 16px 0 16px;
+  --shape-card: 28px 28px 0 28px;
+  --shape-leaf: 28px 0;
+  --shape-leaf-alt: 0 28px;
+
+  --border-hair: 1px;
+  --border-line: 1.5px;
+  --border-frame: 2.5px;
+  --border-heavy: 3px;
+
+  --duration-snap: 90ms;
+  --duration-quick: 160ms;
+  --duration-base: 260ms;
+  --ease-snap: cubic-bezier(0.2, 0, 0, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  --font-display: "Space Grotesk", system-ui, sans-serif;
+  --font-ui: "Manrope", system-ui, sans-serif;
+  --font-mono: "Space Mono", ui-monospace, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper-000: #1b1c21;
+    --paper-100: #101114;
+    --paper-200: #08090b;
+    --ink-100: #f3f1ec;
+    --ink-200: #bdbab1;
+    --ink-300: #94928b;
+    --line-100: #33353c;
+    --line-200: #94928b;
+    --signal-100: #3d1e10;
+    --signal-500: #ff6a2b;
+    --signal-600: #ff8f5c;
+    --cobalt-500: #86a2ff;
+    --shadow-hard-sm: 2px 2px 0 #f3f1ec;
+    --shadow-hard-md: 4px 4px 0 #f3f1ec;
+    --shadow-hard-lg: 8px 8px 0 #f3f1ec;
+    --shadow-signal: 6px 6px 0 #ff6a2b;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--paper-100);
+  color: var(--ink-100);
+  font: 400 15px/24px var(--font-ui);
+}
+
+a { color: var(--signal-600); text-underline-offset: 0.18em; }
+a:focus-visible, .button:focus-visible, select:focus-visible {
+  outline: var(--border-frame) solid var(--cobalt-500);
+  outline-offset: var(--space-1);
+}
+
+main, .top, footer {
+  width: min(100% - 2 * var(--space-5), 64rem);
+  margin-inline: auto;
+}
+
+/* The bar at the top. */
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding-block: var(--space-5);
+  border-bottom: var(--border-hair) solid var(--line-100);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--ink-100);
+  font: 700 24px/30px var(--font-display);
+  letter-spacing: -0.02em;
+  text-decoration: none;
+}
+
+.top nav { display: flex; flex-wrap: wrap; gap: var(--space-5); }
+.top nav a {
+  color: var(--ink-100);
+  font: 600 13px/16px var(--font-ui);
+  letter-spacing: 0.01em;
+  text-decoration: none;
+  transition: color var(--duration-quick) linear;
+}
+.top nav a:hover { color: var(--signal-600); }
+
+/* Type. */
+
+h1, h2, h3 { font-family: var(--font-display); margin: 0; }
+h1 {
+  font-size: clamp(40px, 7vw, 64px);
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  margin-bottom: var(--space-5);
+}
+h2 {
+  font-size: 32px;
+  line-height: 36px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  margin-bottom: var(--space-4);
+}
+h3 { font-size: 20px; line-height: 26px; font-weight: 600; margin: var(--space-5) 0 var(--space-2); }
+
+p { max-width: 70ch; }
+
+.overline {
+  display: block;
+  margin-bottom: var(--space-3);
+  color: var(--ink-200);
+  font: 700 11px/14px var(--font-mono);
+  letter-spacing: 0.06em;
+}
+
+section { margin-block: var(--space-8); }
+
+/* The hero: the claim on the left, the cover's blocks on the right. */
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-7);
+  margin-top: var(--space-8);
+}
+.hero .lead { font: 400 18px/28px var(--font-ui); color: var(--ink-200); }
+.hero .art { width: 280px; height: auto; }
+.art .ink { fill: var(--ink-100); }
+.art .paper { fill: var(--paper-100); }
+.art .tint { fill: var(--signal-100); }
+.art .signal { fill: var(--signal-500); }
+.art .cobalt { fill: var(--cobalt-500); }
+.art .frame { fill: none; stroke: var(--ink-100); stroke-width: var(--border-frame); opacity: 0.45; }
+.art .marker { fill: var(--paper-100); stroke: var(--ink-100); stroke-width: var(--border-heavy); }
+
+@media (max-width: 760px) {
+  .hero { grid-template-columns: 1fr; }
+  .hero .art { display: none; }
+}
+
+/* Buttons: a ticket with a hard shadow, that rounds on hover and lands on press. */
+
+.actions { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-6); }
+
+.button {
+  display: inline-block;
+  padding: var(--space-3) var(--space-5);
+  border: var(--border-line) solid var(--line-200);
+  border-radius: var(--shape-ticket);
+  color: var(--ink-100);
+  font: 700 15px/20px var(--font-ui);
+  text-decoration: none;
+  transition:
+    border-radius var(--duration-base) var(--ease-spring),
+    transform var(--duration-base) var(--ease-spring),
+    box-shadow var(--duration-base) var(--ease-spring),
+    background-color var(--duration-quick) linear;
+}
+.button:hover { background: var(--signal-100); box-shadow: var(--shadow-hard-sm); }
+.button.primary {
+  background: var(--signal-500);
+  border: var(--border-heavy) solid var(--ink-100);
+  color: var(--on-signal);
+  box-shadow: var(--shadow-hard-md);
+}
+.button.primary:hover {
+  border-radius: var(--radius-full);
+  transform: translate(-2px, -2px);
+  box-shadow: var(--shadow-hard-lg);
+}
+.button:active, .button.primary:active {
+  border-radius: 0;
+  transform: translate(4px, 4px);
+  box-shadow: none;
+  transition-duration: var(--duration-snap);
+  transition-timing-function: var(--ease-snap);
+}
+
+/* Code. */
+
+pre {
+  margin: 0 0 var(--space-5);
+  padding: var(--space-5);
+  overflow-x: auto;
+  background: var(--paper-200);
+  color: var(--ink-100);
+  border-radius: var(--shape-card);
+  font: 400 14px/22px var(--font-mono);
+}
+code { font-family: var(--font-mono); }
+p code, li code, article code {
+  padding: 0.1em 0.35em;
+  background: var(--paper-200);
+  border-radius: var(--radius-1);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* The sample is the one element with the signal shadow. */
+
+.sample pre {
+  max-width: 64ch;
+  background: var(--paper-000);
+  border: var(--border-frame) solid var(--ink-100);
+  box-shadow: var(--shadow-signal);
+}
+
+/* What you get: leaves that mirror their neighbours. */
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--space-6);
+}
+.grid article {
+  padding: var(--space-5);
+  background: var(--paper-000);
+  border: var(--border-hair) solid var(--line-100);
+  border-radius: var(--shape-leaf);
+  transition:
+    border-radius var(--duration-base) var(--ease-spring),
+    transform var(--duration-base) var(--ease-spring),
+    box-shadow var(--duration-quick) var(--ease-snap);
+}
+.grid article:nth-child(even) { border-radius: var(--shape-leaf-alt); }
+.grid article:hover {
+  border-radius: var(--shape-leaf-alt);
+  transform: translate(-2px, -2px);
+  box-shadow: var(--shadow-hard-md);
+}
+.grid article:nth-child(even):hover { border-radius: var(--shape-leaf); }
+.grid h3 { margin-top: 0; }
+.grid p { margin: 0; color: var(--ink-200); }
+
+/* Versions. */
+
+.version-list { padding: 0; list-style: none; display: grid; gap: var(--space-2); max-width: 40rem; }
+.version-list li {
+  display: flex;
+  gap: var(--space-4);
+  align-items: baseline;
+  padding: var(--space-3) var(--space-4);
+  background: var(--paper-000);
+  border: var(--border-line) solid var(--line-200);
+  border-radius: var(--shape-ticket);
+}
+.version-list a { font-weight: 700; }
+.version-list .tag {
+  color: var(--ink-200);
+  font: 700 11px/14px var(--font-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+footer {
+  padding-block: var(--space-6) var(--space-7);
+  border-top: var(--border-hair) solid var(--line-100);
+  color: var(--ink-200);
+  font: 400 13px/20px var(--font-ui);
+}
+
+/* The version picker that versions.js adds to the guide's menu bar. */
+.version-picker {
+  align-self: center;
+  margin-inline: var(--space-2);
+  max-width: 11rem;
+  font: inherit;
+  font-size: 0.85em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button, .grid article { transition: background-color var(--duration-quick) linear, color var(--duration-quick) linear; }
+  .button:hover, .button:active, .button.primary:hover, .button.primary:active,
+  .grid article:hover { transform: none; }
+  .button.primary:hover, .button:active, .button.primary:active { border-radius: var(--shape-ticket); }
+  .grid article:hover { border-radius: var(--shape-leaf); }
+  .grid article:nth-child(even):hover { border-radius: var(--shape-leaf-alt); }
+}

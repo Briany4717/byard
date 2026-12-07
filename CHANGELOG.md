@@ -10,6 +10,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Hidden and minimised windows stop drawing and release GPU targets.** A window that is occluded, minimised, app-hidden, or a Wayland surface whose frame callbacks stop arriving no longer paints frames or advances animations, waking nothing until an event, a wall-clock timer or reveal arrives. After a two-second grace period it drops its incremental redraw target, and a minimised window also reconfigures its swapchain to 1x1 while an occluded one keeps its swapchain for window switchers. Becoming visible redraws the current state in the first frame, and native views hear the change through `NativeView::on_visibility`. RFC-0072 section 3.
+
 ### Fixed
 
 - **Popups from a panel on Wayland.** An anchored `Overlay` in a `Panel` opened a popup the Wayland backend could not make, and the program stopped. It is an `xdg_popup` now, placed by the compositor; one with the grab closes on a click outside it.

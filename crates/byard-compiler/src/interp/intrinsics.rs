@@ -1417,11 +1417,8 @@ fn describe_member(m: &Member) -> String {
         Member::Timer { every, .. } => {
             format!("an `{}` timer", if *every { "every" } else { "after" })
         }
-        Member::Lifecycle { on_mount, .. } => {
-            format!(
-                "an `on {}` effect",
-                if *on_mount { "mount" } else { "unmount" }
-            )
+        Member::Lifecycle { kind, .. } => {
+            format!("an `on {}` effect", kind.as_str())
         }
         Member::Measure { .. } => "an `on measure` event".to_string(),
         Member::Change { .. } => "an `on change` effect".to_string(),

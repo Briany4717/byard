@@ -1274,7 +1274,7 @@ for i, name in ["Ada", "Bo"] key name {
 
 ```text
 lifecycle := "on" ("mount" | "unmount") "=>" action
-           | "on" "open" ["(" ident ")"] "=>" action
+           | "on" ("open" | "notification_click") ["(" ident ")"] "=>" action
            | "on" "change" "(" expr ("," expr)* ")" "=>" action
            | "on" "measure" "=>" action
 timer     := ("every" | "after") expr "=>" action
@@ -1285,6 +1285,11 @@ timer     := ("every" | "after") expr "=>" action
   a double click or the platform's open-with. `item` is `{ url: Str?, path: Str? }`, and the
   handler stops with the scope it is written in. A URL also routes any `NavStack` with
   `deep_link: true`, as `--deep-link` does.
+- `on notification_click(id)` runs when the user clicks a system notification the app
+  posted with `system.notify`, `id` being the text it was posted with. It runs while its
+  scope is mounted, and also when the click relaunched the app, with the id the launch
+  carried. The app is brought forward first. A notification with no `id` delivers an
+  empty text.
 - `on change(a, b)` runs when the value of any of them becomes different from what it was.
   It does not run for the values they have when the view appears, nor for what `on mount`
   wrote. An action that writes what it watches runs again until the value settles.

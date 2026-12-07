@@ -407,20 +407,18 @@ impl SpanEq for Member {
             ) => kind == k2 && pattern == p2 && params == q2 && body.span_eq(b2),
             (
                 Self::Lifecycle {
-                    on_mount,
-                    open,
+                    kind,
                     binding,
                     action,
                     span: _,
                 },
                 Self::Lifecycle {
-                    on_mount: m2,
-                    open: o2,
+                    kind: k2,
                     binding: b2,
                     action: a2,
                     span: _,
                 },
-            ) => on_mount == m2 && open == o2 && binding == b2 && action.span_eq(a2),
+            ) => kind == k2 && binding == b2 && action.span_eq(a2),
             (
                 Self::Timer {
                     every,

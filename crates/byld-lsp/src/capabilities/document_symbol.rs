@@ -345,11 +345,11 @@ fn collect_member_symbols(doc: &Document, members: &[Member], out: &mut Vec<Docu
                     },
                 });
             }
-            Member::Lifecycle { on_mount, span, .. } => {
+            Member::Lifecycle { kind, span, .. } => {
                 let range = doc.line_index.span_to_range(&doc.content, *span);
                 #[allow(deprecated)]
                 out.push(DocumentSymbol {
-                    name: if *on_mount { "on mount" } else { "on unmount" }.to_string(),
+                    name: format!("on {}", kind.as_str()),
                     detail: Some("Lifecycle effect".to_string()),
                     kind: SymbolKind::EVENT,
                     tags: None,

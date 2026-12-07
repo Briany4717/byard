@@ -237,6 +237,10 @@ pub struct BundleConfig {
     /// `[bundle.file_types.<name>]`: the file types the app opens, in the order
     /// they were written.
     pub file_types: Vec<FileType>,
+    /// `single_instance`: whether a second launch forwards its arguments to the
+    /// running instance on Windows and Linux (RFC-0073 §6). Defaults to `true`
+    /// when the bundle declares URL schemes or file types, `false` otherwise.
+    pub single_instance: Option<bool>,
 }
 
 /// `[bundle.url_schemes]`: what a link can name the app by.
@@ -339,6 +343,17 @@ impl BundleConfig {
         !self.url_schemes.schemes.is_empty()
             || self.url_schemes.default_browser
             || !self.file_types.is_empty()
+    }
+
+    /// Whether a second launch forwards its arguments to the running instance
+    /// instead of opening a second window (RFC-0073 §6).
+    ///
+    /// True by default when [`handles_anything`](Self::handles_anything) is
+    /// true, and overridable with `[bundle] single_instance`.
+    #[must_use]
+    pub fn is_single_instance(&self) -> bool {
+        self.single_instance
+            .unwrap_or_else(|| self.handles_anything())
     }
 }
 
@@ -763,6 +778,13 @@ fn parse_bundle(table: &toml::Table) -> Result<BundleConfig, String> {
             }
             "file_types" => {
                 bundle.file_types = parse_file_types(value)?;
+                continue;
+            }
+            "single_instance" => {
+                let flag = value.as_bool().ok_or_else(|| {
+                    "byard.toml: [bundle] `single_instance` is true or false".to_string()
+                })?;
+                bundle.single_instance = Some(flag);
                 continue;
             }
             "categories" => {
@@ -2980,6 +3002,44 @@ mod tests {
             let err = Manifest::discover(Some(&dir)).err().unwrap().to_string();
             assert!(err.contains(what), "{bad}: {err}");
         }
+    }
+
+    #[test]
+    fn single_instance_defaults_to_whether_the_bundle_handles_anything() {
+        let plain = project_with("si-plain", "", &[]);
+        let plain_bundle = Manifest::discover(Some(&plain)).unwrap().bundle;
+        assert!(!plain_bundle.handles_anything());
+        assert!(!plain_bundle.is_single_instance());
+
+        let handles = project_with(
+            "si-handles",
+            "[bundle.url_schemes]\nschemes = [\"myapp\"]\n",
+            &[],
+        );
+        let handles_bundle = Manifest::discover(Some(&handles)).unwrap().bundle;
+        assert!(handles_bundle.handles_anything());
+        assert!(handles_bundle.is_single_instance());
+
+        let opted_out = project_with(
+            "si-opt-out",
+            "[bundle]\nsingle_instance = false\n[bundle.url_schemes]\nschemes = [\"myapp\"]\n",
+            &[],
+        );
+        let opted_out_bundle = Manifest::discover(Some(&opted_out)).unwrap().bundle;
+        assert!(opted_out_bundle.handles_anything());
+        assert!(!opted_out_bundle.is_single_instance());
+
+        let opted_in = project_with("si-opt-in", "[bundle]\nsingle_instance = true\n", &[]);
+        assert!(
+            Manifest::discover(Some(&opted_in))
+                .unwrap()
+                .bundle
+                .is_single_instance()
+        );
+
+        let bad = project_with("si-bad", "[bundle]\nsingle_instance = \"yes\"\n", &[]);
+        let err = Manifest::discover(Some(&bad)).err().unwrap().to_string();
+        assert!(err.contains("true or false"), "{err}");
     }
 
     #[test]

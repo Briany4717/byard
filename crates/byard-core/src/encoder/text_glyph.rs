@@ -1588,10 +1588,15 @@ mod tests {
 
         // The control, and the reason this test cannot pass vacuously: with
         // the table withheld from the paint side, the same line falls back to
-        // the system font and the widths part company. If this assertion ever
-        // fails, the one above proves nothing.
-        let unregistered =
-            painted_width(&crate::frame::FontTable::default(), Some(&resolved), text);
+        // the system font and the widths part company. The family is one no
+        // system can have, so an installed copy of the real font cannot make
+        // the control measure it anyway. If this assertion ever fails, the
+        // one above proves nothing.
+        let unregistered = painted_width(
+            &crate::frame::FontTable::default(),
+            Some("Byard Unregistered Control"),
+            text,
+        );
         assert!(
             (from_layout - unregistered).abs() > 0.01,
             "a family the paint side never loaded still measured {unregistered}, \

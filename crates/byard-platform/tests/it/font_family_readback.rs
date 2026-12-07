@@ -225,11 +225,14 @@ fn an_unregistered_family_does_not_paint_as_the_registered_one() {
     let mut a = encoder(&device, &queue);
     let with = render(&mut a, &device, &queue, &frame_in(&fonts, Some(&display)));
     let mut b = encoder(&device, &queue);
+    // A family no system can have: asking for the real one with no table
+    // would still find it if it happened to be installed, and the control
+    // would pass for the wrong reason.
     let without = render(
         &mut b,
         &device,
         &queue,
-        &frame_in(&FontTable::default(), Some(&display)),
+        &frame_in(&FontTable::default(), Some("Byard Unregistered Control")),
     );
     assert!(
         differing(&with, &without) > 0,

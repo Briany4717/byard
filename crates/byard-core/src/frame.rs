@@ -2580,6 +2580,20 @@ impl RenderFrame {
             clip.mask_bounds.x += dx;
             clip.mask_bounds.y += dy;
         }
+        // A path clip's coverage mesh is in the same logical space as the clip
+        // that names it, so it moves with it (the mesh may be cached and shared
+        // with another frame, `make_mut` copies only then).
+        for mask in &mut self.clip_masks {
+            let mesh = std::sync::Arc::make_mut(&mut mask.mesh);
+            for vertex in &mut mesh.vertices {
+                vertex.pos[0] += dx;
+                vertex.pos[1] += dy;
+            }
+            mesh.bounds[0] += dx;
+            mesh.bounds[1] += dy;
+            mask.bounds.x += dx;
+            mask.bounds.y += dy;
+        }
         for group in &mut self.groups {
             group.pivot[0] += dx;
             group.pivot[1] += dy;

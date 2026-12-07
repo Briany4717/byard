@@ -1289,6 +1289,9 @@ pub(super) struct PlatformEntry {
     pub(super) shown: Option<Placement>,
     /// The rect last sent, kept to hide with when the element stops drawing.
     pub(super) rect: Option<byard_core::frame::Rect>,
+    /// The element index it was drawn as, for focus and the accessibility tree
+    /// (RFC-0069 §7, §8).
+    pub(super) elem: Option<u32>,
     /// The approximated attributes already warned about, so one warning per
     /// view per attribute, not per frame.
     pub(super) warned: std::collections::HashSet<String>,

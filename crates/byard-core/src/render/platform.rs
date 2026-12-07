@@ -27,6 +27,7 @@ use std::ptr::NonNull;
 use std::sync::RwLock;
 
 use crate::Wake;
+use crate::access::{AccessAction, NativeAccessible};
 use crate::bridge::HostValue;
 use crate::window::WindowContext;
 
@@ -390,6 +391,24 @@ impl PlatformEmitter {
             mods: crate::platform::KeyModifiers::default(),
         });
     }
+
+    /// Reports that the OS view let keyboard focus go (RFC-0069 §7), so the
+    /// logic thread moves Byard's focus to the next (`true`) or previous
+    /// (`false`) stop.
+    pub fn focus_left(&self, forward: bool) {
+        self.input.send(crate::platform::InputEvent {
+            surface: self.surface,
+            kind: crate::platform::EventKind::PlatformFocusLeft,
+            pos: (0.0, 0.0),
+            delta: (0.0, 0.0),
+            payload: Some(crate::platform::InputPayload::FocusLeft {
+                view: self.view,
+                forward,
+            }),
+            time_ms: 0,
+            mods: crate::platform::KeyModifiers::default(),
+        });
+    }
 }
 
 /// What a platform view is handed each time Byard calls it (RFC-0069 §2).
@@ -544,6 +563,20 @@ pub trait PlatformView: NativeProps + 'static {
     /// A command from the program reached the view (RFC-0070 §4).
     fn command(&mut self, name: &str, args: &HostValue, host: &mut Host<'_>) {
         let _ = (name, args, host);
+    }
+
+    /// What this view says about its OS accessibility tree, or `None` for
+    /// nothing of its own (RFC-0069 §8). The OS view keeps its own tree; this
+    /// only adds a role or a name Byard can place.
+    fn accessibility(&self, host: &Host<'_>) -> Option<NativeAccessible> {
+        let _ = host;
+        None
+    }
+
+    /// An assistive technology asked this view's OS accessibility tree to act
+    /// (RFC-0069 §8). Most views leave it to the OS view and say nothing.
+    fn on_access_action(&mut self, action: AccessAction, host: &mut Host<'_>) {
+        let _ = (action, host);
     }
 
     /// The element unmounted: release the OS view.
@@ -714,6 +747,19 @@ pub enum PlatformViewChange {
         /// Its arguments.
         args: HostValue,
     },
+    /// Keyboard focus moved into the view (RFC-0069 §7): call `focus`, and if
+    /// the OS view lets focus go past its end, report that back.
+    Focus {
+        /// Which view.
+        view: PlatformViewId,
+        /// Which end focus entered from.
+        from: FocusFrom,
+    },
+    /// Keyboard focus moved out of the view: the OS view is told to let it go.
+    Blur {
+        /// Which view.
+        view: PlatformViewId,
+    },
     /// The element unmounted: call `destroy` and release the OS view.
     Destroy {
         /// Which view.
@@ -729,6 +775,8 @@ impl PlatformViewChange {
             Self::Create { view, .. }
             | Self::Props { view, .. }
             | Self::Command { view, .. }
+            | Self::Focus { view, .. }
+            | Self::Blur { view }
             | Self::Destroy { view } => *view,
         }
     }
@@ -994,6 +1042,11 @@ mod tests {
         let id = PlatformViewId::new(9);
         let changes = [
             PlatformViewChange::Destroy { view: id },
+            PlatformViewChange::Focus {
+                view: id,
+                from: FocusFrom::Start,
+            },
+            PlatformViewChange::Blur { view: id },
             PlatformViewChange::Props {
                 view: id,
                 name: "url".into(),
@@ -1003,6 +1056,27 @@ mod tests {
         for change in &changes {
             assert_eq!(change.view(), id);
         }
+    }
+
+    #[test]
+    fn a_focus_departure_is_an_input_event_for_the_view() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let id = PlatformViewId::new(4);
+        let emitter = PlatformEmitter::new(
+            id,
+            crate::SurfaceId::MAIN,
+            crate::relay::InputSender::new(tx),
+        );
+        emitter.focus_left(false);
+        let event = rx.try_recv().unwrap();
+        assert_eq!(event.kind, crate::platform::EventKind::PlatformFocusLeft);
+        assert_eq!(
+            event.payload,
+            Some(crate::platform::InputPayload::FocusLeft {
+                view: id,
+                forward: false,
+            })
+        );
     }
 
     #[test]

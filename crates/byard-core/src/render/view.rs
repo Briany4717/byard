@@ -26,6 +26,7 @@
 
 use super::ctx::RenderCtx;
 use crate::Wake;
+use crate::access::{AccessAction, NativeAccessible};
 use crate::bridge::HostValue;
 
 /// What layout knows about a view's box, and what the view answers with.
@@ -279,6 +280,31 @@ pub trait NativeView: NativeProps + 'static {
     /// result whose owner is gone rather than looking for somewhere to put it.
     fn on_result(&mut self, key: RequestKey, value: &HostValue) {
         let _ = (key, value);
+    }
+
+    /// What this view says about itself to a screen reader, or `None` for
+    /// nothing of its own (RFC-0069 §8).
+    ///
+    /// Asked only while an assistive technology is listening, so a program
+    /// with none never runs it. The engine already describes the element: its
+    /// `a11y_label` when written, the role declared on the view or with
+    /// `a11y_role`, and the actions its handlers allow. What this returns adds
+    /// to that: its role and name where the element wrote neither, its value
+    /// and state, and children with their rectangles, for a chart's bars or a
+    /// map's pins.
+    fn accessibility(&self, layout: Layout) -> Option<NativeAccessible> {
+        let _ = layout;
+        None
+    }
+
+    /// An assistive technology asked this view to act (RFC-0069 §8), for the
+    /// node it described with [`accessibility`](Self::accessibility).
+    ///
+    /// Runs on the logic thread, in the same tick order as a tap. The action
+    /// is the reader's whole request: a press, a focus, a value it set, an
+    /// increment, or a scroll into view.
+    fn on_access_action(&mut self, action: AccessAction) {
+        let _ = action;
     }
 }
 

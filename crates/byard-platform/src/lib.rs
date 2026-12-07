@@ -18,10 +18,12 @@
 //! connected. See `access`.
 
 mod clipboard;
+pub mod cursor;
 mod unsupported;
 mod windows;
 
 pub use clipboard::SystemClipboard;
+pub use cursor::{CursorSink, CursorTracker};
 
 /// What a program with a `Panel` is told when the build that runs it has no
 /// Wayland shell backend (RFC-0068 §3): `PanelsUnsupported`, the platform,
@@ -268,6 +270,9 @@ struct Slot {
     /// The caret last handed to this window's IME, `None` while it is off
     /// (RFC-0040 §4). Kept so the window is only told when something changed.
     ime_caret: Option<byard_core::frame::Rect>,
+    /// The cursor last applied to this window (RFC-0073 §4). Kept so moving
+    /// within one element makes no platform call.
+    cursor: cursor::CursorTracker,
 }
 
 impl Slot {
@@ -276,6 +281,7 @@ impl Slot {
             window,
             cursor_pos: (0.0, 0.0),
             ime_caret: None,
+            cursor: cursor::CursorTracker::new(),
         }
     }
 }
@@ -515,6 +521,17 @@ impl<H: PlatformHost> WinitApp<H> {
         slot.ime_caret = want;
     }
 
+    /// Applies the resolved cursor of `surface`'s frame to its window, only
+    /// when it differs from the cursor last applied (RFC-0073 §4).
+    fn sync_cursor(&mut self, surface: SurfaceId) {
+        let want = self.host.cursor(surface);
+        let Some(slot) = self.slots.get_mut(surface) else {
+            return;
+        };
+        let mut sink = cursor::WinitWindowSink(&slot.window);
+        slot.cursor.sync(want, &mut sink);
+    }
+
     /// The surface and window an event of `window_id` is about. The hidden
     /// anchor of a program of several windows is nobody's.
     fn locate(&self, window_id: WindowId) -> Option<(SurfaceId, Arc<Window>)> {
@@ -584,6 +601,7 @@ impl<H: PlatformHost> WinitApp<H> {
         }
         for id in ids {
             self.sync_ime(id);
+            self.sync_cursor(id);
             if let (Some(access), Some(slot)) = (self.access.get_mut(id), self.slots.get(id)) {
                 access.sync(&self.host, &slot.window);
             }
@@ -739,6 +757,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                     return;
                 }
                 self.sync_ime(surface);
+                self.sync_cursor(surface);
                 // RFC-0042: sends the screen reader the tree the frame just
                 // presented carries, if it differs from the last one sent. A
                 // window with no reader connected does nothing here.

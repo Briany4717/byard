@@ -1038,6 +1038,7 @@ impl Shell {
             }
         }
         self.refresh_keyboard_modes(&ids);
+        self.sync_cursor();
         #[cfg(feature = "a11y")]
         self.sync_access(&ids);
         let _ = self.conn.flush();

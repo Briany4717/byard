@@ -233,6 +233,22 @@ fn a_call_on_a_controller_handle_is_not_checked() {
 }
 
 #[test]
+fn the_system_capabilitys_methods_are_checked() {
+    assert_clean(
+        "inject System as system\n\
+         Button(\"docs\") => { system.openUrl(\"https://byard.dev\") }\n\
+         Button(\"file\") => {\n\
+             system.openFile({ title: \"Open\", multiple: true })\n\
+                 ok paths => { system.reveal(paths[0]) }\n\
+         }",
+    );
+    let found = unknown_methods(
+        "inject System as system\nButton(\"go\") => { system.openUr(\"https://byard.dev\") }",
+    );
+    assert_eq!(found, one("openUr", Some("openUrl")));
+}
+
+#[test]
 fn a_call_on_a_record_or_an_untyped_value_is_not_checked() {
     assert_clean(
         // A record is not asked about its methods. (The type of a field of a

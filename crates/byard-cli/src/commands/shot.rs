@@ -369,6 +369,12 @@ pub struct Scene {
     /// The windows of a program that has them (RFC-0068 §9); `None` for the
     /// one implicit window, which is `frame` above.
     windows: Option<Windows>,
+    /// The answers a scripted panel gives, and the relay their replies arrive
+    /// on (RFC-0073 §5). Both `None` unless a test answers a dialog.
+    dialog_answers: Option<byard_core::cap::system::DialogAnswers>,
+    relay: Option<byard_core::relay::Relay>,
+    /// Whether an answer was pushed and its reply not applied yet.
+    dialog_waiting: bool,
 }
 
 /// What a [`Scene`] keeps of a program with surfaces: the last frame each was
@@ -435,6 +441,10 @@ pub struct SceneOptions<'a> {
     /// The simulated screens of a program of windows and panels; one
     /// `screen-1` of `size` when absent (RFC-0068 §9).
     pub screens: Option<Vec<ScreenInfo>>,
+    /// The answers a scripted `System` panel gives, when a test answers one
+    /// (RFC-0073 §5). `None` keeps the platform out of it: an unanswered call
+    /// is dropped as every capability call is in a headless scene.
+    pub dialog_answers: Option<byard_core::cap::system::DialogAnswers>,
 }
 
 /// How long a frame waits for work on another thread before it draws
@@ -460,6 +470,23 @@ impl Scene {
         // As `check` does: the framework's own capabilities resolve, so a view
         // that injects `Http` renders its not-yet-loaded state instead of failing.
         interp.declare_controllers(&byard_core::cap::provided_names());
+        // A test that answers a panel gets a real dispatcher for the scripted
+        // `System` and a relay its reply arrives on (RFC-0073 §5). Nothing
+        // else is registered: the other capabilities stay unbound, as they
+        // are in a headless scene.
+        let mut relay = None;
+        if let Some(answers) = &options.dialog_answers {
+            let io = byard_core::relay::Relay::new().map_err(|e| e.to_string())?;
+            let mut registry = byard_core::bridge::ControllerRegistry::new();
+            registry.insert(Arc::new(byard_core::cap::System::scripted(answers.clone())));
+            let dispatcher = byard_core::bridge::Dispatcher::new(
+                registry,
+                io.io_handle(),
+                io.io_result_sender(),
+            );
+            interp.set_dispatcher(dispatcher);
+            relay = Some(io);
+        }
         interp.set_theme(project.manifest.theme.clone());
         interp.set_asset_root(project.root());
         if let Some(dark) = options.dark {
@@ -509,6 +536,9 @@ impl Scene {
                 explicit_screens: options.screens.is_some(),
                 comp: Compositor::new(screens),
             }),
+            dialog_answers: options.dialog_answers.clone(),
+            relay,
+            dialog_waiting: false,
         };
         scene.frame_with(&[]);
         Ok(scene)
@@ -674,6 +704,45 @@ impl Scene {
             .unwrap_or(SurfaceId::MAIN)
     }
 
+    /// Queues the paths the next scripted panel answers with (RFC-0073 §5).
+    ///
+    /// A `byard test` step calls this; the next `System` panel call takes the
+    /// answer instead of showing a dialog, and its reply lands a frame later.
+    pub fn answer_dialog(&mut self, paths: Vec<String>) {
+        if let Some(answers) = &self.dialog_answers {
+            answers.push(paths);
+            self.dialog_waiting = true;
+        }
+    }
+
+    /// Applies a scripted panel's reply. When an answer was queued, waits for
+    /// the reply (the call is dispatched to the runtime, so it lands a moment
+    /// after the frame that placed it) rather than checking a view that has
+    /// not seen it yet.
+    fn drain_dialog_reply(&mut self) {
+        if self.relay.is_none() {
+            return;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let mut results = Vec::new();
+            if let Some(relay) = self.relay.as_ref() {
+                while let Some(result) = relay.try_recv_io_result() {
+                    results.push(result);
+                }
+            }
+            if !results.is_empty() {
+                let _ = self.interp.apply_io_results(results);
+                self.dialog_waiting = false;
+                return;
+            }
+            if !self.dialog_waiting || std::time::Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     /// One frame: the events, a tick, a full render. 16 ms pass.
     fn frame_with(&mut self, events: &[InputEvent]) {
         // A field the last frame asked for lands on this one, on any machine.
@@ -681,6 +750,7 @@ impl Scene {
         self.interp.set_now_ms(self.now);
         self.interp.dispatch_events(events);
         self.interp.tick();
+        self.drain_dialog_reply();
         if self.windows.is_some() {
             self.surface_frames();
             self.now += 16;
@@ -1058,6 +1128,7 @@ pub fn run(args: &ShotArgs<'_>) -> Result<(), String> {
             wall_clock: args.wall_clock,
             access: args.a11y.is_some(),
             screens: args.screens.map(<[ScreenInfo]>::to_vec),
+            dialog_answers: None,
         },
     )
     .map_err(|e| format!("--{e}"))?;

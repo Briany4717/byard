@@ -125,6 +125,7 @@ const LIST_METHODS: [&str; 32] = [
 /// type are not modelled, so nothing is claimed of them.
 fn methods_of(ty: &Ty) -> Option<&'static [&'static str]> {
     match ty {
+        Ty::Named(name) if name.as_str() == "System" => Some(&SYSTEM_METHODS),
         Ty::List(_) => Some(&LIST_METHODS),
         Ty::Map(..) => Some(&MAP_METHODS),
         Ty::Color => Some(&COLOR_METHODS),
@@ -138,6 +139,8 @@ fn methods_of(ty: &Ty) -> Option<&'static [&'static str]> {
 
 /// The methods of a `Map`, and of a `Set`.
 const MAP_METHODS: [&str; 4] = ["set", "remove", "keys", "values"];
+/// The methods of the `System` capability (RFC-0073 §5).
+const SYSTEM_METHODS: [&str; 5] = ["openUrl", "reveal", "openFile", "saveFile", "pickFolder"];
 /// The methods of a `Color`.
 const COLOR_METHODS: [&str; 4] = ["alpha", "mix", "lighten", "darken"];
 const SET_METHODS: [&str; 6] = [

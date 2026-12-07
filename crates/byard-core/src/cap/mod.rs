@@ -16,6 +16,7 @@
 //! | `json` | on | [`Json`], and the `.json` field on an HTTP response |
 //! | `net` | on | [`Http`] (reqwest + rustls) |
 //! | `storage` | on | [`Store`], durable key/value in the OS data dir |
+//! | `dialogs` | on | the open and save panels of [`System`] |
 
 #[cfg(feature = "net")]
 pub mod http;
@@ -23,6 +24,7 @@ pub mod http;
 pub mod json;
 #[cfg(feature = "storage")]
 pub mod store;
+pub mod system;
 
 #[cfg(feature = "net")]
 pub use http::Http;
@@ -30,6 +32,7 @@ pub use http::Http;
 pub use json::Json;
 #[cfg(feature = "storage")]
 pub use store::{Store, data_dir};
+pub use system::System;
 
 /// The type names the framework reserves for its own capabilities
 /// (RFC-0029 §7).
@@ -39,7 +42,7 @@ pub use store::{Store, data_dir};
 /// and defines its own `Http` would break the moment someone turned the
 /// feature back on, and the failure would look like a dependency problem
 /// rather than a name collision.
-pub const RESERVED_NAMES: &[&str] = &["Http", "Json", "Store", "Timer"];
+pub const RESERVED_NAMES: &[&str] = &["Http", "Json", "Store", "Timer", "System"];
 
 /// The capability names this build actually **provides**, as opposed to those
 /// it merely reserves (RFC-0029 §7, §8).
@@ -63,6 +66,7 @@ pub fn provided_names() -> Vec<&'static str> {
             "Json" => cfg!(feature = "json"),
             "Http" => cfg!(feature = "net"),
             "Store" => cfg!(feature = "storage"),
+            "System" => true,
             // `Timer` is reserved because `every`/`after` own the word; there
             // is no controller behind it and never will be.
             _ => false,
@@ -96,7 +100,21 @@ pub fn default_registry(app: &str) -> crate::bridge::ControllerRegistry {
     registry.insert(std::sync::Arc::new(Http::new()));
     #[cfg(feature = "storage")]
     registry.insert(std::sync::Arc::new(Store::for_app(app)));
+    registry.insert(std::sync::Arc::new(System::new()));
     registry
+}
+
+/// Points the registry's `System` at the project's `[system] open_schemes`:
+/// the schemes `system.openUrl` may open besides `http` and `https`.
+///
+/// A registry without `System` (an app that opted out of the defaults) is left
+/// alone, like [`configure_http`].
+pub fn configure_system(registry: &mut crate::bridge::ControllerRegistry, open_schemes: &[String]) {
+    if registry.contains("System") {
+        registry.insert(std::sync::Arc::new(
+            System::new().with_open_schemes(open_schemes.iter().cloned()),
+        ));
+    }
 }
 
 /// Points the registry's built-in `Http` at the project's `[http]` origins:

@@ -333,12 +333,14 @@ impl App {
             views,
             theme,
             http,
+            system,
             assets,
             source_map,
             ..
         } = load_program(&self.entry).map_err(announced)?;
         let mut registry = self.registry();
         byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
+        byard_core::cap::configure_system(&mut registry, &system.open_schemes);
 
         let relay = Relay::new()?;
         let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());

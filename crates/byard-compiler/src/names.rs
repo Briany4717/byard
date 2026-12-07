@@ -514,6 +514,20 @@ fn http_handles(body: &[Member]) -> HashSet<Symbol> {
         .collect()
 }
 
+/// The names a view binds a `System` to (`inject System as system`).
+fn system_handles(body: &[Member]) -> HashSet<Symbol> {
+    body.iter()
+        .filter_map(|m| match m {
+            Member::Inject {
+                ty: Type::Named { name: ty, .. },
+                name,
+                ..
+            } if ty.as_str() == "System" => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The handle a controller call is made on: `http` in `http.get(url)`.
 fn handle_of(call: &Expr) -> Option<&Symbol> {
     let Expr::Call { callee, .. } = call else {
@@ -530,6 +544,7 @@ fn handle_of(call: &Expr) -> Option<&Symbol> {
 
 fn lint_view(view: &ViewDecl, drawn: &HashSet<Symbol>, out: &mut Vec<CompileError>) {
     let http = http_handles(&view.body);
+    let system = system_handles(&view.body);
     for member in &view.body {
         let mut copy = member.clone();
         walk::member_exprs(&mut copy, &mut |e| {
@@ -539,7 +554,13 @@ fn lint_view(view: &ViewDecl, drawn: &HashSet<Symbol>, out: &mut Vec<CompileErro
                 ..
             } = e
             {
-                let on_http = handle_of(call).is_some_and(|h| http.contains(h));
+                let handle = handle_of(call);
+                // A `System` reply is a list of paths or one path, both built
+                // by the framework, so there is no untyped field to warn about.
+                if handle.is_some_and(|h| system.contains(h)) {
+                    return;
+                }
+                let on_http = handle.is_some_and(|h| http.contains(h));
                 untyped_reads(&arm.binding, on_http, &arm.action, out);
             }
         });

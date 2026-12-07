@@ -421,6 +421,7 @@ impl App {
             views,
             theme,
             http,
+            system,
             icon,
             bundle_id,
             assets,
@@ -433,6 +434,7 @@ impl App {
         };
         let mut registry = self.registry();
         byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
+        byard_core::cap::configure_system(&mut registry, &system.open_schemes);
         let trace = self.trace.as_deref().map(trace_to).transpose()?;
 
         let (width, height) = self.size;
@@ -560,6 +562,8 @@ pub(crate) struct Program {
     pub(crate) theme: byard_compiler::interp::theme::Theme,
     /// The `[http]` origins, for the built-in `Http` (RFC-0029).
     pub(crate) http: byard_project::manifest::HttpConfig,
+    /// The `[system]` schemes, for the built-in `System` (RFC-0073 §5).
+    pub(crate) system: byard_project::manifest::SystemConfig,
     /// `[bundle] id`, the id the app's window carries when it names one.
     pub(crate) bundle_id: Option<String>,
     /// The project's directory, where a relative path to a picture or an icon
@@ -634,6 +638,7 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
         theme: manifest.theme,
         assets: manifest.project_root,
         http: manifest.http,
+        system: manifest.system,
         bundle_id: manifest.bundle.id,
         source_map: program.source_map,
     })

@@ -427,9 +427,74 @@ The file belongs to the app by its *identity*. Under `byard dev` that is the pro
 name. In a shipped app it is the executable's name, or the `app_id` you set in Rust, never
 the name of the entry file. See [the Rust half](rust-app.md).
 
+## System
+
+`System` is the window's way out: open a link, show a file where the file manager is,
+and ask for a file or a folder with the platform's own panel.
+
+```byld
+View Main() {
+    inject System as system
+    var picked = "none"
+
+    Column #[gap: 8] {
+        Text(picked)
+        Button("Open the guide") => system.openUrl("https://byard.dev")
+        Button("Show in the file manager") => system.reveal("/tmp")
+        Button("Pick a file") => {
+            system.openFile({ title: "Open", multiple: true })
+                ok paths => { picked = paths.join(", ") }
+                err e => { picked = e.kind }
+        }
+        Button("Save as") => {
+            system.saveFile({ name: "note.txt", types: ["txt"] })
+                ok path => { picked = path ?? "cancelled" }
+        }
+        Button("Pick a folder") => {
+            system.pickFolder()
+                ok folder => { picked = folder ?? "cancelled" }
+        }
+    }
+}
+```
+
+- `system.openUrl(url)` opens `http` and `https` with the platform's handler. Any other
+  scheme is refused unless `byard.toml` lists it:
+
+  ```toml
+  [system]
+  open_schemes = ["mailto", "myapp"]
+  ```
+
+  That is what keeps a page or a message the app shows from making it open `file:` or a
+  custom scheme the app never agreed to.
+- `system.reveal(path)` selects the file in the file manager.
+- `system.openFile(opts)` answers with a `List<Str>`, empty when the panel was cancelled.
+- `system.saveFile(opts)` and `system.pickFolder(opts)` answer with a `Str?`, none when
+  cancelled.
+
+`opts` is a record: `title`, `directory`, `name`, `types` (extensions) and `multiple`.
+The panels are the native ones, and they never block the view: the answer arrives in the
+`ok` arm like any other capability reply. An app built without the `dialogs` feature
+answers `err` with kind `unsupported`.
+
+In `byard test`, a panel is answered by a script instead of a person:
+
+```toml
+[[test]]
+name = "picking a file fills the field"
+steps = [
+  { answer_dialog = ["/tmp/a.txt", "/tmp/b.txt"] },
+  { tap = "Button \"Pick a file\"" },
+]
+expect = "/tmp/a.txt, /tmp/b.txt"
+```
+
+`answer_dialog` takes the paths the next panel picks; an empty list is a cancel.
+
 ## Your own capabilities
 
-`Http`, `Json`, `Store` and `Timer` are reserved names. An app cannot provide a Rust
+`Http`, `Json`, `Store`, `System` and `Timer` are reserved names. An app cannot provide a Rust
 controller under one of them, so `inject Http as http` means the same in every project.
 `Timer` is reserved and is not a capability: timers are the `every` and `after` lines,
 and there is nothing to inject.

@@ -141,6 +141,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         engine: None,
         project: manifest.name.clone(),
         http: manifest.http.clone(),
+        system: manifest.system.clone(),
         header: Some(header),
         dev: manifest.dev.clone(),
         want_profile: profile,
@@ -1055,6 +1056,8 @@ struct App {
     project: String,
     /// The manifest's `[http]` table (RFC-0029).
     http: byard_project::manifest::HttpConfig,
+    /// The manifest's `[system]` table (RFC-0073 §5).
+    system: byard_project::manifest::SystemConfig,
     width_bits: Option<Arc<AtomicU32>>,
     height_bits: Option<Arc<AtomicU32>>,
     /// Mirror of the logic thread's active-animation set (RFC-0010), read by the
@@ -1154,7 +1157,7 @@ impl App {
     /// The capabilities a `.byd` file may `inject`, with the project's
     /// `[http]` origins applied.
     fn capabilities(&self) -> byard_core::bridge::ControllerRegistry {
-        crate::capabilities::registry(&self.project, &self.http)
+        crate::capabilities::registry(&self.project, &self.http, &self.system)
     }
 
     /// Starts the file watcher and returns the two channels the logic thread

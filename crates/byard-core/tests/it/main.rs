@@ -14,6 +14,7 @@ mod instrumentation;
 mod native_view_paint;
 mod package_shader;
 mod paint_transform;
+mod persistent_texture;
 mod scroll_cost;
 mod srgb_transfer;
 mod surface_targets;

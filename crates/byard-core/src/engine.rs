@@ -232,6 +232,12 @@ impl Gpu {
         self.encoder.end_round();
     }
 
+    /// Trims shared GPU and CPU encoder caches under memory pressure
+    /// (RFC-0072 §4).
+    pub fn trim_memory_pressure(&mut self, level: crate::MemoryPressure) {
+        self.encoder.trim_memory_pressure(level);
+    }
+
     /// Encodes `frame` for `key` into `texture` (the surface's current texture,
     /// or any texture of the target's size and format) and submits it.
     ///
@@ -1250,6 +1256,17 @@ impl Engine {
     ///
     /// Returns the number of surfaces that released resources in this call.
     pub fn release_hidden_surfaces(&mut self, now: Instant) -> usize {
+        self.release_hidden_matching(|since| now.saturating_duration_since(since) >= HIDDEN_GRACE)
+    }
+
+    /// Immediately releases GPU targets of every currently hidden or minimised
+    /// surface without waiting for [`HIDDEN_GRACE`] (used on critical memory
+    /// pressure, RFC-0072 §4).
+    pub fn release_hidden_surfaces_now(&mut self) -> usize {
+        self.release_hidden_matching(|_| true)
+    }
+
+    fn release_hidden_matching(&mut self, mut due: impl FnMut(Instant) -> bool) -> usize {
         let Some(Render {
             gpu, main, others, ..
         }) = self.render.as_mut()
@@ -1261,7 +1278,7 @@ impl Engine {
             let Some(since) = target.hidden_since else {
                 continue;
             };
-            if now.saturating_duration_since(since) < HIDDEN_GRACE {
+            if !due(since) {
                 continue;
             }
             let mut did_release = false;
@@ -1287,6 +1304,39 @@ impl Engine {
             }
         }
         released
+    }
+
+    /// Responds to system memory pressure (RFC-0072 §4):
+    ///
+    /// 1. On the render thread, trims encoder caches (and on `Critical`,
+    ///    rebuilds atlases to the last frame's working set and releases hidden
+    ///    surfaces' incremental redraw targets immediately).
+    /// 2. Delivers [`EventKind::MemoryPressure`] to the logic thread and wakes
+    ///    it so logic caches trim and mounted `on memory_pressure` handlers,
+    ///    `App::on_memory_pressure`, and native view hooks run.
+    pub fn on_memory_pressure(&mut self, level: crate::MemoryPressure) {
+        if level == crate::MemoryPressure::Critical {
+            self.release_hidden_surfaces_now();
+        }
+        if let Some(r) = self.render.as_mut() {
+            r.gpu.trim_memory_pressure(level);
+        }
+        self.relay.push_input(InputEvent {
+            surface: SurfaceId::MAIN,
+            kind: EventKind::MemoryPressure,
+            pos: (0.0, 0.0),
+            delta: (0.0, 0.0),
+            payload: Some(InputPayload::MemoryPressure(level)),
+            time_ms: 0,
+            mods: KeyModifiers::default(),
+        });
+        self.relay.wake_logic();
+    }
+
+    /// Test seam to inject a synthetic memory pressure level into the engine
+    /// (RFC-0072 §4). Behaves identically to an OS pressure notification.
+    pub fn inject_memory_pressure(&mut self, level: crate::MemoryPressure) {
+        self.on_memory_pressure(level);
     }
 
     /// The current visibility state of surface `id`, if it exists.

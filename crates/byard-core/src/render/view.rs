@@ -261,6 +261,16 @@ pub trait NativeView: NativeProps + 'static {
     fn on_visibility(&mut self, visible: bool) {
         let _ = visible;
     }
+
+    /// Called when the system reports memory pressure (`moderate` or
+    /// `critical`), after the engine's own caches, mounted `on memory_pressure`
+    /// view blocks, and `App::on_memory_pressure` have run (RFC-0072 §4).
+    ///
+    /// A view that holds rebuildable tiles or decoded buffers can drop what is
+    /// off-screen or non-essential here. The default does nothing.
+    fn on_memory_pressure(&mut self, level: crate::MemoryPressure) {
+        let _ = level;
+    }
 }
 
 #[cfg(test)]

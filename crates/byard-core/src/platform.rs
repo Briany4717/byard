@@ -318,6 +318,11 @@ pub enum EventKind {
     /// means hidden or minimised. Not routed to an element; the interpreter
     /// pauses paint and motion for hidden surfaces and notifies native views.
     SurfaceVisibility,
+    /// The system reported memory pressure (RFC-0072 §4): `InputEvent.payload`
+    /// carries `InputPayload::MemoryPressure`. Not routed to an element; the
+    /// interpreter trims logic caches and notifies mounted views, `App`, and
+    /// native views.
+    MemoryPressure,
 }
 
 impl EventKind {
@@ -364,7 +369,8 @@ impl EventKind {
             | Self::SurfaceResized
             | Self::Screens
             | Self::PopupDone
-            | Self::SurfaceVisibility => false,
+            | Self::SurfaceVisibility
+            | Self::MemoryPressure => false,
         }
     }
 }
@@ -405,6 +411,37 @@ pub enum InputPayload {
         /// The IME's cursor; `None` hides it.
         cursor: Option<(usize, usize)>,
     },
+    /// System memory pressure level (RFC-0072 §4).
+    MemoryPressure(MemoryPressure),
+}
+
+/// System memory pressure severity delivered to the engine and application
+/// (RFC-0072 §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MemoryPressure {
+    /// Moderate pressure: trim rebuildable slack and idle off-screen caches.
+    Moderate,
+    /// Critical pressure: rebuild atlases to the last frame's working set,
+    /// release hidden surfaces' redraw targets at once, and drop all
+    /// rebuildable caches.
+    Critical,
+}
+
+impl MemoryPressure {
+    /// The lowercase case name matching byld's `MemoryPressure` enum.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Moderate => "moderate",
+            Self::Critical => "critical",
+        }
+    }
+}
+
+impl std::fmt::Display for MemoryPressure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// An input-method event, independent of any windowing library (RFC-0040
@@ -886,6 +923,16 @@ pub trait PlatformHost {
     /// [`Engine::release_hidden_surfaces`](crate::engine::Engine::release_hidden_surfaces).
     /// Defaults to a no-op.
     fn release_hidden_surfaces(&mut self, _now: std::time::Instant) {}
+
+    // ── Memory pressure (RFC-0072 §4) ───────────────────────────────────
+
+    /// Called when the operating system reports memory pressure (`moderate` or
+    /// `critical`) or a test injects one.
+    ///
+    /// A host forwards this to
+    /// [`Engine::on_memory_pressure`](crate::engine::Engine::on_memory_pressure).
+    /// Defaults to a no-op.
+    fn on_memory_pressure(&mut self, _level: MemoryPressure) {}
 }
 
 #[cfg(test)]

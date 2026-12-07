@@ -516,6 +516,16 @@ pub struct EncoderSubsystem {
     /// directly, this is the only place `Queue::write_texture` is called for
     /// it).
     vector_atlas: VectorAtlas,
+    /// Kept so [`VectorAtlas`] can rebuild its bind group when compacted on
+    /// critical memory pressure or expanded again on new uploads.
+    vector_atlas_layout: wgpu::BindGroupLayout,
+    vector_sampler: wgpu::Sampler,
+    /// `VectorInstance`s from the most recently encoded frame, used on critical
+    /// memory pressure to retain only the working set in [`vector_atlas`].
+    last_vectors: Vec<VectorInstance>,
+    /// Clip count from the most recently encoded frame, used to bound
+    /// `clip_buffer` when trimming staging slack.
+    last_clip_count: u32,
     /// Reports applied-upload ids back to whoever is re-sending unconfirmed
     /// `AtlasUpload`s (the dev JIT cache), installed via
     /// [`set_vector_ack_sender`](Self::set_vector_ack_sender). `None` skips
@@ -925,6 +935,10 @@ impl EncoderSubsystem {
             blur_scratch: backdrop::ScratchCache::new(),
             blur_auto_capable: false,
             vector_atlas,
+            vector_atlas_layout,
+            vector_sampler,
+            last_vectors: Vec::new(),
+            last_clip_count: 0,
             vector_ack_tx: None,
             io: None,
             surface_format,
@@ -1328,6 +1342,7 @@ impl EncoderSubsystem {
     /// instance arena makes.
     fn upload_clips(&mut self, table: &[crate::frame::ClipRect]) {
         let needed = u32::try_from(table.len() + 1).unwrap_or(u32::MAX);
+        self.last_clip_count = needed;
         if needed > self.clip_capacity {
             let capacity = needed.next_power_of_two();
             self.clip_buffer = crate::gpu::Tracked::buffer(
@@ -1567,7 +1582,13 @@ impl EncoderSubsystem {
                     }
                 }
             }
-            let applied = self.vector_atlas.apply_uploads(&self.queue, atlas_uploads);
+            let applied = self.vector_atlas.apply_uploads(
+                &self.device,
+                &self.queue,
+                &self.vector_atlas_layout,
+                &self.vector_sampler,
+                atlas_uploads,
+            );
             if let Some(tx) = &self.vector_ack_tx {
                 for id in applied {
                     // The dev JIT cache may have already dropped this entry (a
@@ -1910,6 +1931,9 @@ impl EncoderSubsystem {
             },
         );
 
+        self.last_vectors.clear();
+        self.last_vectors.extend_from_slice(vectors);
+
         // RFC-0030 §I1 sub-scope. Recording every primitive's bounds for next
         // frame's scissor is another whole-pool linear pass that used to sit
         // in `encode.frame`'s unexplained self-time, next to `encode.scissor`
@@ -2143,6 +2167,84 @@ impl EncoderSubsystem {
             decoded,
         );
     }
+
+    /// Trims GPU and CPU encoder caches in response to system memory pressure
+    /// (RFC-0072 §4).
+    ///
+    /// - `Moderate`: trims off-screen decoded images above budget (0-frame idle
+    ///   threshold), shrinks CPU staging scratch and clip buffer slack, trims
+    ///   instance arena capacity above the 60-frame high-water mark, and trims
+    ///   the glyph atlas.
+    /// - `Critical`: all of `Moderate`, plus evicts all off-screen decoded
+    ///   images, rebuilds the glyph and vector atlases to the last frame's
+    ///   working set, and releases off-screen group and backdrop scratch layers.
+    pub fn trim_memory_pressure(&mut self, level: crate::MemoryPressure) {
+        self.texture_cache.trim_pressure(level);
+        self.staging.release();
+        self.gpu_samples_scratch.clear();
+        self.gpu_samples_scratch.shrink_to_fit();
+
+        if self.arena.trim_slack(&self.device) {
+            self.canvas_records.refresh(&self.device, &self.arena);
+        }
+
+        let min_clips = self.last_clip_count.max(16).next_power_of_two();
+        if self.clip_capacity > min_clips {
+            self.clip_buffer = crate::gpu::Tracked::buffer(
+                &self.device,
+                crate::gpu::Kind::Staging,
+                &wgpu::BufferDescriptor {
+                    label: Some("ByardCore - Clip Table"),
+                    size: CLIP_STRIDE * u64::from(min_clips),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            );
+            self.clip_capacity = min_clips;
+            self.viewport_bind_group = build_viewport_bind_group(
+                &self.device,
+                &self.viewport_layout,
+                &self.viewport_buffer,
+                &self.clip_buffer,
+                &self.clip_masks,
+            );
+        }
+
+        self.text_pipeline
+            .trim_pressure(&self.device, &self.queue, level);
+
+        if level == crate::MemoryPressure::Critical {
+            self.vector_atlas.rebuild_to_working_set(
+                &self.device,
+                &self.queue,
+                &self.vector_atlas_layout,
+                &self.vector_sampler,
+                &self.last_vectors,
+            );
+            self.last_vectors.shrink_to_fit();
+            self.groups.release_target();
+            self.blur_scratch.clear();
+            self.blur_scratch.shrink_to_fit();
+
+            self.t.viewport_dirty = true;
+            self.t.needs_full_redraw = true;
+            for parked in &mut self.parked {
+                parked.viewport_dirty = true;
+                parked.needs_full_redraw = true;
+                if parked.persistent.is_none()
+                    && let Some(text) = parked.text.as_mut()
+                {
+                    TextGlyphPipeline::clear_parked_target(text);
+                }
+            }
+        }
+    }
+
+    /// Physical edge length of the MSDF vector atlas texture, for tests.
+    #[must_use]
+    pub const fn vector_atlas_size(&self) -> u32 {
+        self.vector_atlas.physical_size()
+    }
 }
 
 /// Updates the structural-change bookkeeping consulted by
@@ -2281,6 +2383,7 @@ pub(crate) struct FrameStaging {
 pub(crate) struct StagingScratch {
     decorated: Vec<decorated_box::DecoratedInstance>,
     canvas: Vec<canvas_shape::CanvasShapeInstance>,
+    vectors: Vec<VectorInstance>,
     depth: Vec<f32>,
 }
 
@@ -2361,6 +2464,8 @@ impl FrameStaging {
         self.scratch.decorated.shrink_to_fit();
         self.scratch.canvas.clear();
         self.scratch.canvas.shrink_to_fit();
+        self.scratch.vectors.clear();
+        self.scratch.vectors.shrink_to_fit();
         self.scratch.depth.clear();
         self.scratch.depth.shrink_to_fit();
     }
@@ -2596,7 +2701,18 @@ fn stage_segment(
         sub_slice(primitives.canvas_depths, &seg.canvas),
         record_base,
     );
-    out.vector = arena.push_vertex(&primitives.vectors[seg.vector.clone()]);
+    out.vector = if primitives.vector_atlas.is_compacted() {
+        let slice = &primitives.vectors[seg.vector.clone()];
+        scratch.vectors.clear();
+        scratch.vectors.extend(
+            slice
+                .iter()
+                .map(|&inst| primitives.vector_atlas.remap_instance(inst)),
+        );
+        arena.push_vertex(&scratch.vectors)
+    } else {
+        arena.push_vertex(&primitives.vectors[seg.vector.clone()])
+    };
     canvas_fill::stage(
         arena,
         &mut out.fills,

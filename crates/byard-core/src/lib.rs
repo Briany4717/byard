@@ -47,8 +47,8 @@ pub use encoder::BoxInstance;
 pub use encoder::text_glyph::TextLine;
 pub use engine::{Census, Engine, Gpu, SurfaceTarget};
 pub use platform::{
-    EventKind, ImeEvent, InputEvent, InputPayload, KeyModifiers, PlatformHost, PointerButton,
-    PointerState, WindowSize,
+    EventKind, ImeEvent, InputEvent, InputPayload, KeyModifiers, MemoryPressure, PlatformHost,
+    PointerButton, PointerState, WindowSize,
 };
 pub use surface::{
     HIDDEN_GRACE, PerSurface, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec,

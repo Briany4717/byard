@@ -50,29 +50,26 @@ impl Chrome {
     pub(crate) fn apply(&mut self, window: &Window, spec: &SurfaceSpec) {
         let titlebar = spec.titlebar;
         let offset = spec.titlebar_buttons_offset;
-        let applied = self.applied_offset;
-        let changed = self.titlebar != titlebar;
-        let moved = offset != applied;
-        if !changed && !moved {
-            return;
-        }
+        let delta = (
+            offset.0 - self.applied_offset.0,
+            offset.1 - self.applied_offset.1,
+        );
+        let moved = delta != (0.0, 0.0);
         self.titlebar = titlebar;
         self.applied_offset = offset;
         let _ = with_ns_window(window, |ns| {
-            if changed {
-                let hidden = titlebar == Titlebar::Hidden;
-                ns.setTitlebarAppearsTransparent(hidden);
-                ns.setTitleVisibility(if hidden {
-                    NSWindowTitleVisibility::NSWindowTitleHidden
-                } else {
-                    NSWindowTitleVisibility::NSWindowTitleVisible
-                });
-                let mut mask = ns.styleMask();
-                mask.set(NSWindowStyleMask::FullSizeContentView, hidden);
-                ns.setStyleMask(mask);
-            }
+            let hidden = titlebar == Titlebar::Hidden;
+            ns.setTitlebarAppearsTransparent(hidden);
+            ns.setTitleVisibility(if hidden {
+                NSWindowTitleVisibility::NSWindowTitleHidden
+            } else {
+                NSWindowTitleVisibility::NSWindowTitleVisible
+            });
+            let mut mask = ns.styleMask();
+            mask.set(NSWindowStyleMask::FullSizeContentView, hidden);
+            ns.setStyleMask(mask);
             if moved {
-                move_buttons(ns, (offset.0 - applied.0, offset.1 - applied.1));
+                move_buttons(ns, delta);
             }
         });
     }

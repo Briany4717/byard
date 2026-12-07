@@ -49,7 +49,9 @@ View Main() {
             Column #[p: 24, gap: 10, grow: 1] {
                 Text(active) #[size: 28, weight: 600, color: 0x1D1B20]
                 Text("Drag the bar above to move the window. Its buttons still work.")
-                Text("Safe insets: {window.safe_insets.left} left, {window.safe_insets.right} right")
+                Text(
+                    "Safe insets: {window.safe_insets.left} left, {window.safe_insets.right} right",
+                )
             }
         }
     }

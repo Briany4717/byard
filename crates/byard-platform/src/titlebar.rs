@@ -18,7 +18,7 @@ pub(crate) fn macos_insets(
     fullscreen: bool,
     traffic_lights_right: f64,
 ) -> SafeInsets {
-    if titlebar != Titlebar::Hidden || fullscreen {
+    if titlebar != Titlebar::Hidden || fullscreen || traffic_lights_right <= 0.0 {
         return SafeInsets::ZERO;
     }
     #[allow(clippy::cast_possible_truncation)]

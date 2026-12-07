@@ -1243,6 +1243,10 @@ impl LogicRuntime for AppRuntime {
         self.interp.apply_io_results(results)
     }
 
+    fn on_texture_lost(&mut self, lost: &[byard_core::render::TextureLost]) {
+        self.interp.on_texture_lost(lost);
+    }
+
     fn wants_another_frame(&self) -> bool {
         self.interp.needs_another_frame() || self.reloaded.take()
     }

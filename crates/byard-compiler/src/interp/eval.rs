@@ -1029,6 +1029,18 @@ pub struct Interpreter {
     /// mount and unmount the element's own lifetime rather than a second thing
     /// for a package author to get right.
     native_views: Vec<Box<dyn byard_core::render::NativeView>>,
+    /// The identity of each entry in [`native_views`](Self::native_views),
+    /// parallel to it. The engine scopes a view's persistent textures by it
+    /// (RFC-0069 §10a), and it is never reused, so a late notice cannot land
+    /// in a view that took an old slot.
+    native_view_ids: Vec<byard_core::render::NativeViewId>,
+    /// The next identity [`mount_native_view`](Self::mount_native_view) hands
+    /// out.
+    next_native_view_id: u64,
+    /// Views that unmounted since the last frame was drawn, whose persistent
+    /// textures the encoder must release (RFC-0069 §10a). Drained into the next
+    /// frame, because an unmount happens outside drawing.
+    pending_texture_releases: Vec<byard_core::render::NativeViewId>,
     /// Tessellated path meshes, keyed by a fingerprint of the commands that
     /// produced them (RFC-0037).
     ///
@@ -2065,6 +2077,24 @@ impl Interpreter {
         self.drain_closure_diagnostics();
     }
 
+    /// Hands evicted persistent textures to the views that owned them
+    /// (RFC-0069 §10a, RFC-0072 section 4).
+    ///
+    /// Called on the logic thread by the runtime that drains the render
+    /// thread's notices. A notice for a view that unmounted in the meantime
+    /// finds no id and is dropped, the same rule a late controller reply
+    /// follows.
+    pub fn on_texture_lost(&mut self, lost: &[byard_core::render::TextureLost]) {
+        for item in lost {
+            let Some(slot) = self.native_view_ids.iter().position(|id| *id == item.view) else {
+                continue;
+            };
+            if let Some(view) = self.native_views.get_mut(slot) {
+                view.on_texture_lost(item.key);
+            }
+        }
+    }
+
     /// Hands back the scopes the previous frame's painting opened. Called once
     /// this frame has cleared the handlers they belonged to.
     ///
@@ -2107,6 +2137,12 @@ impl Interpreter {
         // that returns before layout.
         self.measure_fired = false;
         self.elem_uids.clear();
+        // Persistent textures of views that unmounted since the last frame are
+        // released in this one (RFC-0069 §10a). The first surface of a
+        // multi-surface tick carries them; the list is drained either way.
+        for view in self.pending_texture_releases.drain(..) {
+            frame.release_native_textures(view);
+        }
 
         // RFC-0034: the registered families ride every frame, not just the one
         // after registration. The relay keeps only the latest frame, so a pool
@@ -2707,6 +2743,11 @@ impl Interpreter {
         // their unmount. Each is told, in mount order, and the generation
         // moves so a reply still in flight for one of them finds the door
         // closed rather than the next widget to take its slot.
+        for id in self.native_view_ids.drain(..) {
+            // Their persistent textures are the encoder's to free, on the
+            // next frame (RFC-0069 §10a).
+            self.pending_texture_releases.push(id);
+        }
         for view in &mut self.native_views {
             view.on_unmount();
         }

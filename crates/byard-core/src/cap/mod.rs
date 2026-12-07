@@ -35,6 +35,26 @@ pub mod system;
 pub use http::Http;
 #[cfg(feature = "json")]
 pub use json::Json;
+
+/// The shape every capability's `err` arm receives (RFC-0029 §2): a record
+/// with a machine-readable `kind` and a human-readable `message`, so a view
+/// can branch on the first and show the second.
+///
+/// Lives here, not in one capability, because every capability answers with
+/// it, including the ones that do not need JSON.
+#[must_use]
+pub fn error(kind: &str, message: &str) -> crate::bridge::HostValue {
+    crate::bridge::HostValue::Record(vec![
+        (
+            "kind".to_string(),
+            crate::bridge::HostValue::Str(kind.to_string()),
+        ),
+        (
+            "message".to_string(),
+            crate::bridge::HostValue::Str(message.to_string()),
+        ),
+    ])
+}
 #[cfg(feature = "storage")]
 pub use store::{Store, data_dir};
 pub use system::System;

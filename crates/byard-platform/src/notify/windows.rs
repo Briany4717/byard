@@ -244,6 +244,12 @@ fn set_badge(text: Option<&str>) -> Result<(), SystemError> {
         None => {
             unsafe { list.SetOverlayIcon(hwnd, HICON::default(), &HSTRING::new()) }
                 .map_err(|e| SystemError::failed(format!("the taskbar badge: {e}")))?;
+            let old = BADGE.replace(0);
+            if old != 0 {
+                unsafe {
+                    let _ = DeleteObject(HGDIOBJ(old as *mut core::ffi::c_void));
+                }
+            }
         }
     }
     Ok(())

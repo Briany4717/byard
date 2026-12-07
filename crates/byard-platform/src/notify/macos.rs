@@ -14,6 +14,7 @@
 
 #![allow(unsafe_code)]
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::poll_fn;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -105,6 +106,12 @@ impl Waiter {
         })
         .await
     }
+}
+
+thread_local! {
+    /// The notification center's delegate. The center keeps it weakly, and it
+    /// lives on the main thread for as long as the app.
+    static DELEGATE: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
 }
 
 /// The state of the one permission question.
@@ -416,9 +423,8 @@ fn install_delegate() {
     // run time cannot be at the type level; the object does implement the two
     // methods the protocol asks for, so it is handed over as itself.
     let _: () = unsafe { objc2::msg_send![&center, setDelegate: &*delegate] };
-    // The center keeps its delegate weakly, and this one lives as long as the
-    // process: one object, deliberately not reclaimed.
-    std::mem::forget(delegate);
+    // The center keeps its delegate weakly, so this thread keeps it strongly.
+    DELEGATE.with(|slot| *slot.borrow_mut() = Some(delegate));
 }
 
 /// The delegate class, made once.

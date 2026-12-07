@@ -2989,7 +2989,9 @@ fn validate_canvas_body(members: &[Member], errs: &mut Vec<CompileError>, theme:
             Member::Provide { span, .. } => push_non_shape(errs, *span, "provide"),
             Member::Style { span, .. } => push_non_shape(errs, *span, "style"),
             Member::Route { kind, span, .. } => push_non_shape(errs, *span, kind.as_str()),
-            Member::Lifecycle { span, .. } => push_non_shape(errs, *span, "on mount"),
+            Member::Lifecycle { kind, span, .. } => {
+                push_non_shape(errs, *span, &format!("on {}", kind.as_str()));
+            }
             Member::Timer { span, .. } => push_non_shape(errs, *span, "a timer"),
             Member::Measure { span, .. } => push_non_shape(errs, *span, "on measure"),
             Member::Change { span, .. } => push_non_shape(errs, *span, "on change"),

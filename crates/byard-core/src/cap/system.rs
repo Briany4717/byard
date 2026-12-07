@@ -47,7 +47,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::bridge::{BoxFuture, Controller, HostValue};
-use crate::cap::json::error;
+use crate::cap::error;
 
 /// The paths a scripted dialog answers with, shared between the test that
 /// writes them and the [`System`] that reads them (RFC-0073 §5).

@@ -15,9 +15,7 @@ use winit::platform::macos::WindowAttributesExtMacOS;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes};
 
-/// The gap between the traffic lights' trailing edge and app content, logical
-/// pixels. The platform's own margin around them is about this wide.
-const TRAFFIC_LIGHT_MARGIN: f64 = 8.0;
+use crate::titlebar::macos_insets;
 
 /// Applies the title bar style to a window being made. Winit's macOS
 /// attributes are the only way to set the three flags before the window
@@ -83,22 +81,10 @@ impl Chrome {
     /// pixels. All zero when the title bar is the platform's, and in full
     /// screen, where the buttons are gone.
     pub(crate) fn insets(&self, window: &Window) -> SafeInsets {
-        if self.titlebar != Titlebar::Hidden || window.fullscreen().is_some() {
-            return SafeInsets::ZERO;
-        }
-        with_ns_window(window, traffic_light_inset).map_or(SafeInsets::ZERO, insets_from_left)
-    }
-}
-
-/// The safe insets of a window whose traffic lights end at `left`, before the
-/// platform margin: the pure part of [`Chrome::insets`], testable without a
-/// window. The other edges are nothing on macOS.
-#[must_use]
-pub(crate) fn insets_from_left(left: f64) -> SafeInsets {
-    #[allow(clippy::cast_possible_truncation)]
-    SafeInsets {
-        left: (left + TRAFFIC_LIGHT_MARGIN) as f32,
-        ..SafeInsets::ZERO
+        let fullscreen = window.fullscreen().is_some();
+        with_ns_window(window, traffic_light_inset).map_or(SafeInsets::ZERO, |right| {
+            macos_insets(self.titlebar, fullscreen, right)
+        })
     }
 }
 
@@ -151,18 +137,4 @@ fn with_ns_window<R>(window: &Window, f: impl FnOnce(&NSWindow) -> R) -> Option<
     let view = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
     let ns = view.window()?;
     Some(f(&ns))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_safe_inset_is_the_traffic_lights_plus_the_margin() {
-        let insets = insets_from_left(52.0);
-        assert_eq!(insets.left, 60.0);
-        assert_eq!(insets.top, 0.0);
-        assert_eq!(insets.right, 0.0);
-        assert_eq!(insets.bottom, 0.0);
-    }
 }

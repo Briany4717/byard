@@ -18,6 +18,7 @@
 //! connected. See `access`.
 
 mod clipboard;
+mod titlebar;
 mod unsupported;
 mod windows;
 
@@ -32,22 +33,39 @@ use macos::Chrome;
 /// buttons when it hides the title bar; on Windows the caption's stay.
 #[cfg(not(target_os = "macos"))]
 mod chrome {
-    use byard_core::{SafeInsets, SurfaceSpec};
+    use byard_core::{SafeInsets, SurfaceSpec, Titlebar};
     use winit::window::Window;
 
-    /// Nothing to keep: the platform owns the chrome.
+    /// The title bar style, for the inset it implies: the platform owns
+    /// everything else.
     #[derive(Debug, Default)]
-    pub(crate) struct Chrome;
+    pub(crate) struct Chrome {
+        titlebar: Titlebar,
+    }
 
     impl Chrome {
         pub(crate) fn new() -> Self {
-            Self
+            Self::default()
         }
 
-        pub(crate) fn apply(&mut self, _window: &Window, _spec: &SurfaceSpec) {}
+        pub(crate) fn apply(&mut self, _window: &Window, spec: &SurfaceSpec) {
+            self.titlebar = spec.titlebar;
+        }
 
-        pub(crate) fn insets(&self, _window: &Window) -> SafeInsets {
-            SafeInsets::ZERO
+        pub(crate) fn insets(&self, window: &Window) -> SafeInsets {
+            let fullscreen = window.fullscreen().is_some();
+            // The caption buttons stay native on Windows, so their width is
+            // reserved. On Wayland and X11 the app draws its own, so there is
+            // nothing the platform covers.
+            #[cfg(windows)]
+            {
+                return crate::titlebar::windows_insets(self.titlebar, fullscreen, 138.0);
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (self.titlebar, fullscreen);
+                SafeInsets::ZERO
+            }
         }
     }
 }

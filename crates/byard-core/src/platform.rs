@@ -685,6 +685,17 @@ pub trait PlatformHost {
     /// Defaults to a no-op.
     fn on_cursor_moved(&mut self, _surface: crate::SurfaceId, _x: f32, _y: f32) {}
 
+    /// Whether a press at `(x, y)` of `surface` starts a window drag
+    /// (RFC-0073 §1): the latest frame says it landed on a `drag_region` with
+    /// no element taking the press over it. A host asks this on the press,
+    /// before forwarding it, and moves the window instead of delivering it.
+    ///
+    /// Defaults to `false`, so a host that does not implement drag regions
+    /// forwards every press as it did.
+    fn window_drag_at(&self, _surface: crate::SurfaceId, _x: f32, _y: f32) -> bool {
+        false
+    }
+
     /// Called when a keyboard key is pressed or released in `surface`.
     ///
     /// `key` is the logical key name (e.g. `"a"`, `"Enter"`, `"Backspace"`,

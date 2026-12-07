@@ -21,6 +21,40 @@ mod clipboard;
 mod unsupported;
 mod windows;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(target_os = "macos")]
+use macos::Chrome;
+
+/// Off macOS the window chrome is the platform's own: nothing to move, and
+/// no inset to report (RFC-0073 §1). On Wayland and X11 the app draws its own
+/// buttons when it hides the title bar; on Windows the caption's stay.
+#[cfg(not(target_os = "macos"))]
+mod chrome {
+    use byard_core::{SafeInsets, SurfaceSpec};
+    use winit::window::Window;
+
+    /// Nothing to keep: the platform owns the chrome.
+    #[derive(Debug, Default)]
+    pub(crate) struct Chrome;
+
+    impl Chrome {
+        pub(crate) fn new() -> Self {
+            Self
+        }
+
+        pub(crate) fn apply(&mut self, _window: &Window, _spec: &SurfaceSpec) {}
+
+        pub(crate) fn insets(&self, _window: &Window) -> SafeInsets {
+            SafeInsets::ZERO
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+use chrome::Chrome;
+
 pub use clipboard::SystemClipboard;
 
 /// What a program with a `Panel` is told when the build that runs it has no
@@ -268,6 +302,12 @@ struct Slot {
     /// The caret last handed to this window's IME, `None` while it is off
     /// (RFC-0040 §4). Kept so the window is only told when something changed.
     ime_caret: Option<byard_core::frame::Rect>,
+    /// The title bar style and button placement the window has (RFC-0073 §1).
+    chrome: Chrome,
+    /// The last press on a drag region, so a second one nearby toggles
+    /// maximised on Linux, where the window manager does not do it for us.
+    #[cfg(target_os = "linux")]
+    last_drag_press: Option<(std::time::Instant, (f32, f32))>,
 }
 
 impl Slot {
@@ -276,7 +316,42 @@ impl Slot {
             window,
             cursor_pos: (0.0, 0.0),
             ime_caret: None,
+            chrome: Chrome::new(),
+            #[cfg(target_os = "linux")]
+            last_drag_press: None,
         }
+    }
+}
+
+/// Whether the platform draws the window's decorations, from what the spec
+/// asks (RFC-0073 §1).
+///
+/// macOS keeps them when the title bar is hidden: they are what the traffic
+/// lights live in. On Wayland and X11 hiding the title bar means no
+/// decorations at all, and the app draws its own buttons. Windows keeps them
+/// too, so the caption buttons and Snap Layouts stay native.
+fn decorations(spec: &byard_core::SurfaceSpec) -> bool {
+    if spec.titlebar == byard_core::Titlebar::Hidden && cfg!(target_os = "linux") {
+        false
+    } else {
+        spec.decorations
+    }
+}
+
+/// Applies the title bar style to a window being made, where the platform's
+/// attribute extensions are the only way to set it before the window exists.
+fn titlebar_attributes(
+    attrs: winit::window::WindowAttributes,
+    spec: &byard_core::SurfaceSpec,
+) -> winit::window::WindowAttributes {
+    #[cfg(target_os = "macos")]
+    {
+        macos::apply_attributes(attrs, spec)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = spec;
+        attrs
     }
 }
 
@@ -306,10 +381,11 @@ fn window_attributes(
             f64::from(spec.size.1),
         ))
         .with_resizable(spec.resizable)
-        .with_decorations(spec.decorations)
+        .with_decorations(decorations(spec))
         .with_transparent(spec.transparent)
         .with_window_icon(icon)
         .with_visible(!access::NEEDS_HIDDEN_START);
+    attrs = titlebar_attributes(attrs, spec);
     if let Some(min) = bound_size(spec.min_size, 0.0) {
         attrs = attrs.with_min_inner_size(min);
     }
@@ -410,21 +486,32 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
                     .on_system_scheme(theme == winit::window::Theme::Dark);
             }
         }
-        app.slots.insert(id, Slot::new(window));
+        let mut slot = Slot::new(window);
+        slot.chrome.apply(&slot.window, spec);
+        let insets = slot.chrome.insets(&slot.window);
+        app.slots.insert(id, slot);
+        app.host.on_safe_insets(id, insets);
         Ok(())
     }
 
     fn configure(&mut self, id: SurfaceId, spec: &byard_core::SurfaceSpec) {
-        let Some(slot) = self.app.slots.get(id) else {
-            return;
+        let insets = {
+            let Some(slot) = self.app.slots.get_mut(id) else {
+                return;
+            };
+            let w = &slot.window;
+            w.set_title(&spec.title);
+            w.set_min_inner_size(bound_size(spec.min_size, 0.0));
+            w.set_max_inner_size(bound_size(spec.max_size, 1.0e6));
+            w.set_resizable(spec.resizable);
+            w.set_decorations(decorations(spec));
+            w.set_transparent(spec.transparent);
+            // RFC-0073 §1: the title bar style and the buttons' offset, then
+            // the inset the new placement leaves.
+            slot.chrome.apply(w, spec);
+            slot.chrome.insets(w)
         };
-        let w = &slot.window;
-        w.set_title(&spec.title);
-        w.set_min_inner_size(bound_size(spec.min_size, 0.0));
-        w.set_max_inner_size(bound_size(spec.max_size, 1.0e6));
-        w.set_resizable(spec.resizable);
-        w.set_decorations(spec.decorations);
-        w.set_transparent(spec.transparent);
+        self.app.host.on_safe_insets(id, insets);
     }
 
     fn destroy(&mut self, id: SurfaceId) {
@@ -714,6 +801,13 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             WindowEvent::Resized(new_size) => {
                 let size = to_window_size(new_size, window.scale_factor());
                 self.host.on_resize(surface, size);
+                // RFC-0073 §1: entering or leaving full screen moves the
+                // traffic lights away and back, and resizing can change their
+                // place in a taller bar.
+                if let Some(slot) = self.slots.get(surface) {
+                    let insets = slot.chrome.insets(&slot.window);
+                    self.host.on_safe_insets(surface, insets);
+                }
                 window.request_redraw();
             }
 
@@ -723,6 +817,10 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let size = to_window_size(window.inner_size(), scale_factor);
                 self.host.on_resize(surface, size);
+                if let Some(slot) = self.slots.get(surface) {
+                    let insets = slot.chrome.insets(&slot.window);
+                    self.host.on_safe_insets(surface, insets);
+                }
                 window.request_redraw();
             }
 
@@ -768,6 +866,37 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
 
             WindowEvent::MouseInput { state, button, .. } => {
                 let (x, y) = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
+                // RFC-0073 §1: a press on a drag region with nothing over it
+                // moves the window instead of reaching the program.
+                if state == ElementState::Pressed
+                    && button == MouseButton::Left
+                    && self.host.window_drag_at(surface, x, y)
+                {
+                    // Linux window managers do not treat a second press on a
+                    // client-side bar as a maximise, so Byard does (macOS and
+                    // Windows hand it to the platform's own title bar drag).
+                    #[cfg(target_os = "linux")]
+                    {
+                        let maximize = self.slots.get_mut(surface).is_some_and(|slot| {
+                            let now = std::time::Instant::now();
+                            let double = slot.last_drag_press.is_some_and(|(at, (px, py))| {
+                                now.duration_since(at) < std::time::Duration::from_millis(300)
+                                    && (x - px).abs() < 5.0
+                                    && (y - py).abs() < 5.0
+                            });
+                            slot.last_drag_press = Some((now, (x, y)));
+                            double
+                        });
+                        if maximize {
+                            window.set_maximized(!window.is_maximized());
+                            redraw(&window);
+                            return;
+                        }
+                    }
+                    let _ = window.drag_window();
+                    redraw(&window);
+                    return;
+                }
                 self.host.on_pointer_input(
                     surface,
                     to_pointer_button(button),

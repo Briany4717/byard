@@ -224,10 +224,9 @@ fn host_seam_covers_macos_windows_x11_and_wayland_visibility() {
     // Wayland: frame callback stalled for HIDDEN_GRACE hides; frame_done reveals.
     let t0 = Instant::now();
     tracker.on_wayland_frame_pending(panel, t0);
-    assert!(
-        tracker
-            .check_wayland_stalls(t0 + HIDDEN_GRACE - Duration::from_millis(1))
-            .is_empty()
+    assert_eq!(
+        tracker.check_wayland_stalls(t0 + Duration::from_millis(1999)),
+        Vec::new()
     );
     assert_eq!(
         tracker.check_wayland_stalls(t0 + HIDDEN_GRACE),
@@ -276,7 +275,7 @@ impl LogicRuntime for LoopingRuntime {
 
 #[test]
 fn hidden_window_with_looping_animation_produces_zero_frames_and_zero_logic_wakes() {
-    let src = r#"
+    let src = r"
 View Main() {
     Box #[width: 320, height: 120, bg: #111111] {
         Box #[
@@ -287,7 +286,7 @@ View Main() {
         ]
     }
 }
-"#;
+";
     let relay = Arc::new(Relay::new().unwrap());
     let renderer_wakes = Arc::new(AtomicUsize::new(0));
     let wakes_cb = Arc::clone(&renderer_wakes);
@@ -334,14 +333,14 @@ View Main() {
 
     let renders_before = renders.load(Ordering::SeqCst);
     let wakes_before = renderer_wakes.load(Ordering::SeqCst);
-    let version_before = relay.current().map(|f| f.version()).unwrap_or(0);
+    let version_before = relay.current().map_or(0, |f| f.version());
 
     // Watch for a full second: 0 frames published, 0 renders, 0 renderer wakes.
     std::thread::sleep(Duration::from_secs(1));
 
     let renders_after = renders.load(Ordering::SeqCst);
     let wakes_after = renderer_wakes.load(Ordering::SeqCst);
-    let version_after = relay.current().map(|f| f.version()).unwrap_or(0);
+    let version_after = relay.current().map_or(0, |f| f.version());
 
     assert_eq!(
         renders_after - renders_before,
@@ -436,11 +435,12 @@ fn hidden_surface_releases_redraw_target_after_grace_and_minimised_drops_gpu_byt
 // ── 4. First frame after reveal is pixel-identical to never-hidden ─────────
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "end-to-end GPU readback comparison")]
 fn revealed_window_first_frame_is_pixel_identical_to_never_hidden_window() {
     let Some((device, queue, _turn)) = try_device() else {
         return;
     };
-    let src = r#"
+    let src = r"
 View Main() {
     var moved = false
     on mount => moved = true
@@ -458,7 +458,7 @@ View Main() {
         ]
     }
 }
-"#;
+";
     let phys_w = (LOGICAL_W * SCALE) as u32;
     let phys_h = (LOGICAL_H * SCALE) as u32;
     let fmt = wgpu::TextureFormat::Bgra8Unorm;

@@ -352,10 +352,9 @@ mod tests {
         assert_eq!(tracker.next_stall_deadline(), Some(t0 + HIDDEN_GRACE));
 
         // Before the grace period, still visible.
-        assert!(
-            tracker
-                .check_wayland_stalls(t0 + Duration::from_secs(1))
-                .is_empty()
+        assert_eq!(
+            tracker.check_wayland_stalls(t0 + Duration::from_secs(1)),
+            Vec::new()
         );
         assert!(!tracker.is_hidden(panel));
 

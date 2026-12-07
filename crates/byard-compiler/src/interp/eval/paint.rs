@@ -897,6 +897,9 @@ impl Interpreter {
                         if tracks_pointer_states || has_ripple {
                             self.router.track_region(idx, hit_rect);
                         }
+                        // RFC-0073 §2: what the element takes from a drop,
+                        // and what it offers to drag out.
+                        self.register_drag_extras(attrs, idx, hit_rect);
                     }
 
                     // ── Widget-specific visual lowering & handler registration ──

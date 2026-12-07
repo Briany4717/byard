@@ -165,6 +165,7 @@ fn state_bit(kind: StyleStateKind) -> crate::interp::events::StyleState {
         StyleStateKind::FocusWithin => StyleState::FOCUS_WITHIN,
         StyleStateKind::Enter => StyleState::ENTERING,
         StyleStateKind::Leave => StyleState::LEAVING,
+        StyleStateKind::DropTarget => StyleState::DROP_TARGET,
     }
 }
 

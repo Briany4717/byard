@@ -755,6 +755,8 @@ pub enum StyleStateKind {
     /// The element is leaving, kept drawn until its motion ends: the values it
     /// goes to (RFC-0066 §3).
     Leave,
+    /// An accepted drop is hovering the element (RFC-0073 §2).
+    DropTarget,
 }
 
 impl StyleStateKind {
@@ -778,6 +780,7 @@ impl StyleStateKind {
             "focus_within" => Some(Self::FocusWithin),
             "enter" => Some(Self::Enter),
             "leave" => Some(Self::Leave),
+            "drop_target" => Some(Self::DropTarget),
             _ => None,
         }
     }
@@ -799,11 +802,12 @@ impl StyleStateKind {
             Self::FocusWithin => "focus_within",
             Self::Enter => "enter",
             Self::Leave => "leave",
+            Self::DropTarget => "drop_target",
         }
     }
 
     /// Every state name, for `closest_match` suggestions.
-    pub const NAMES: [&'static str; 13] = [
+    pub const NAMES: [&'static str; 14] = [
         "hover",
         "pressed",
         "focused",
@@ -817,6 +821,7 @@ impl StyleStateKind {
         "focus_within",
         "enter",
         "leave",
+        "drop_target",
     ];
 }
 

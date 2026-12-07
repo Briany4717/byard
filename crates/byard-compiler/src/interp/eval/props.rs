@@ -363,6 +363,15 @@ impl Interpreter {
         }
     }
 
+    /// [`enum_token`](Self::enum_token), also reading the short enum form
+    /// `.case`, which the parser keeps as a class reference.
+    pub(super) fn keyword_token(value: &Expr) -> Option<&str> {
+        match value {
+            Expr::ClassRef(name, _) => Some(name.as_str()),
+            other => Self::enum_token(other),
+        }
+    }
+
     /// RFC-0059: the keyword attributes (`align`, `justify`, `fit`, `axis`, ...)
     /// read their word from the syntax, which a `?:` is not. This is the one
     /// place that turns a conditional into the word its condition picks, to any

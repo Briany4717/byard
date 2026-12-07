@@ -100,13 +100,27 @@ pub enum EventKind {
     /// by the navigation machinery once the transition completes, with the new
     /// path as its payload.
     RouteChange,
+    // ── RFC-0073 §2 drag and drop ────────────────────────────────────────
+    /// A drop hovers an element that accepts one of its kinds (RFC-0073 §2).
+    /// **Internal**: fired by the router on the accepting element, with the
+    /// drop record as its value.
+    DragOver,
+    /// The drop that hovered an element left it, or was released (RFC-0073
+    /// §2). **Internal**: fired by the router on the element that accepted it.
+    DragLeave,
+    /// A drop was released over an element that accepts one of its kinds
+    /// (RFC-0073 §2), with the drop record as its value.
+    Drop,
 }
 
 impl EventKind {
     /// Whether this is a continuous (coalescible) event (E7).
     #[must_use]
     pub fn is_continuous(self) -> bool {
-        matches!(self, Self::PointerMove | Self::Scroll | Self::Wheel)
+        matches!(
+            self,
+            Self::PointerMove | Self::Scroll | Self::Wheel | Self::DragOver
+        )
     }
 
     /// Whether this is a press gesture: the kinds one element owns outright
@@ -198,6 +212,76 @@ thread_local! {
     /// (RFC-0063). The event's own position when no press is held.
     pub static CURRENT_PRESS_POS: std::cell::Cell<(f32, f32)> =
         const { std::cell::Cell::new((0.0, 0.0)) };
+    /// Whether the drag that is ending was released outside the window
+    /// (RFC-0073 §2), for `drag_end`'s `outside`.
+    pub static CURRENT_DRAG_OUTSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The pointer in screen coordinates for the drag that is ending
+    /// (RFC-0073 §2), for `drag_end`'s `screen`.
+    pub static CURRENT_SCREEN_POS: std::cell::Cell<(f32, f32)> =
+        const { std::cell::Cell::new((0.0, 0.0)) };
+}
+
+/// The kinds a drop target accepts (RFC-0073 §2), as a bit set.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct DropAccept(u8);
+
+impl DropAccept {
+    /// Accepts file paths.
+    pub const FILES: Self = Self(1);
+    /// Accepts URLs.
+    pub const URLS: Self = Self(1 << 1);
+    /// Accepts text.
+    pub const TEXT: Self = Self(1 << 2);
+    /// Accepts images.
+    pub const IMAGE: Self = Self(1 << 3);
+
+    /// The bit for one kind.
+    #[must_use]
+    pub const fn of(kind: byard_core::DropKind) -> Self {
+        match kind {
+            byard_core::DropKind::Files => Self::FILES,
+            byard_core::DropKind::Urls => Self::URLS,
+            byard_core::DropKind::Text => Self::TEXT,
+            byard_core::DropKind::Image => Self::IMAGE,
+        }
+    }
+
+    /// Adds a kind.
+    pub fn insert(&mut self, kind: byard_core::DropKind) {
+        self.0 |= Self::of(kind).0;
+    }
+
+    /// Whether `kind` is accepted.
+    #[must_use]
+    pub const fn contains(self, kind: byard_core::DropKind) -> bool {
+        self.0 & Self::of(kind).0 != 0
+    }
+
+    /// Whether any kind is accepted.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether a drop carrying `data` has a kind this target accepts.
+    #[must_use]
+    pub fn accepts(self, data: &byard_core::DropData) -> bool {
+        use byard_core::DropKind;
+        [
+            DropKind::Files,
+            DropKind::Urls,
+            DropKind::Text,
+            DropKind::Image,
+        ]
+        .into_iter()
+        .any(|kind| self.contains(kind) && data.has(kind))
+    }
+
+    /// Whether the two sets share a kind.
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
 }
 
 /// A handler's reactive action. Receives the context (for `var` mutation) and
@@ -229,6 +313,49 @@ struct Focusable {
     /// How many handlers were registered before this one: where it sits in the
     /// paint order relative to them, for deciding who owns a press.
     after: usize,
+}
+
+/// An element that takes drops (RFC-0073 §2): what it accepts, and where.
+struct DropTarget {
+    elem: u32,
+    rect: Rect,
+    frame: Option<Transform>,
+    accept: DropAccept,
+    /// See [`Handler::through`].
+    through: bool,
+}
+
+/// What an element offers to drag out to another app (RFC-0073 §2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DragOut {
+    /// What is dragged: a file, a URL or text.
+    pub kind: DragOutKind,
+    /// The path, URL or text.
+    pub value: String,
+}
+
+/// The kinds of item `drag_out` can offer (RFC-0073 §2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragOutKind {
+    /// A file path.
+    File,
+    /// A URL.
+    Url,
+    /// Plain text.
+    Text,
+}
+
+impl DragOutKind {
+    /// The kind a `drag_out` `kind:` keyword names.
+    #[must_use]
+    pub fn from_keyword(word: &str) -> Option<Self> {
+        match word.trim_start_matches('.') {
+            "file" => Some(Self::File),
+            "url" => Some(Self::Url),
+            "text" => Some(Self::Text),
+            _ => None,
+        }
+    }
 }
 
 struct DownState {
@@ -343,6 +470,8 @@ impl StyleState {
     /// The element is leaving, kept drawn until its motion settles (RFC-0066
     /// `on leave`). Not reported by the router: the paint walk adds it.
     pub const LEAVING: StyleState = StyleState(1 << 12);
+    /// An accepted drop is hovering the element (RFC-0073 §2).
+    pub const DROP_TARGET: StyleState = StyleState(1 << 13);
 
     /// The empty state (no interaction flags).
     #[must_use]
@@ -511,6 +640,21 @@ pub struct EventRouter {
     /// focus that moves by itself shows its ring only then, as a Tab after a
     /// click does (RFC-0052). Gesture state, kept across the render rebuild.
     key_modality: bool,
+    /// The elements that take drops this frame (RFC-0073 §2), in paint order.
+    /// Rebuilt every render.
+    drop_targets: Vec<DropTarget>,
+    /// The element an accepted drop hovers, for `drag_over`/`drag_leave` and
+    /// the `drop_target` style state. Gesture state, kept across the rebuild.
+    drop_hover: Option<u32>,
+    /// The elements offering a drag out this frame, by element (RFC-0073 §2).
+    /// Rebuilt every render.
+    drag_out: std::collections::HashMap<u32, DragOut>,
+    /// The surface's size in logical pixels, for telling a drag that ends
+    /// outside the window (RFC-0073 §2). Set by the interpreter each dispatch.
+    surface_size: (f32, f32),
+    /// The window's top-left corner in screen coordinates (RFC-0073 §2), from
+    /// [`EventKind::WindowPosition`]. Starts at the origin.
+    window_origin: (f32, f32),
 }
 
 /// A focus scope mounted this frame (RFC-0066 §1): an overlay that is modal, or
@@ -572,6 +716,8 @@ impl EventRouter {
         self.submenu_openers.clear();
         self.escapes.clear();
         self.light_seq = 0;
+        self.drop_targets.clear();
+        self.drag_out.clear();
     }
 
     /// Marks what is registered next as leaving (RFC-0066 §3), or not, and
@@ -1016,6 +1162,71 @@ impl EventRouter {
         self.hover_regions.push((elem, rect, self.current_frame));
     }
 
+    /// Registers `elem` as taking drops of `accept` over `rect` (RFC-0073 §2).
+    /// Rebuilt every render, like the handler set.
+    pub fn drop_target(&mut self, elem: u32, rect: Rect, accept: DropAccept) {
+        if self.inert || accept.is_empty() {
+            return;
+        }
+        self.drop_targets.push(DropTarget {
+            elem,
+            rect,
+            frame: self.current_frame,
+            accept,
+            through: self.pass_through > 0,
+        });
+    }
+
+    /// Registers what `elem` offers to drag out to another app (RFC-0073 §2).
+    pub fn set_drag_out(&mut self, elem: u32, drag: DragOut) {
+        if self.inert {
+            return;
+        }
+        self.drag_out.insert(elem, drag);
+    }
+
+    /// What `elem` offers to drag out, if anything (RFC-0073 §2).
+    #[must_use]
+    pub fn drag_out_of(&self, elem: u32) -> Option<&DragOut> {
+        self.drag_out.get(&elem)
+    }
+
+    /// The surface's size in logical pixels, for telling whether a drag ended
+    /// outside the window (RFC-0073 §2).
+    pub fn set_surface_size(&mut self, size: (f32, f32)) {
+        self.surface_size = size;
+    }
+
+    /// Where the window is on the desktop, for `drag_end`'s screen point
+    /// (RFC-0073 §2).
+    pub fn set_window_origin(&mut self, origin: (f32, f32)) {
+        self.window_origin = origin;
+    }
+
+    /// Where the window is on the desktop, in screen coordinates.
+    #[must_use]
+    pub const fn window_origin(&self) -> (f32, f32) {
+        self.window_origin
+    }
+
+    /// Whether `pos` is outside the surface's rectangle (RFC-0073 §2).
+    #[must_use]
+    fn outside_surface(&self, pos: (f32, f32)) -> bool {
+        let (w, h) = self.surface_size;
+        w > 0.0 && h > 0.0 && (pos.0 < 0.0 || pos.1 < 0.0 || pos.0 > w || pos.1 > h)
+    }
+
+    /// The innermost element that takes a drop of `kinds` at `pos`
+    /// (RFC-0073 §2): the topmost registered target that accepts one of them,
+    /// with `interactive: false` passing the pointer through.
+    fn drop_target_at(&self, pos: (f32, f32), kinds: DropAccept) -> Option<u32> {
+        self.drop_targets
+            .iter()
+            .rev()
+            .find(|t| !t.through && t.accept.intersects(kinds) && hits(t.rect, t.frame, pos))
+            .map(|t| t.elem)
+    }
+
     /// Marks `elem` disabled for this tick (RFC-0012 S5): it reports the
     /// `DISABLED` [`StyleState`] and its handlers never fire. Rebuilt every
     /// render, so an element re-enabled by a `var` flip simply isn't re-marked.
@@ -1053,6 +1264,9 @@ impl EventRouter {
         }
         if self.dragging == Some(elem) {
             s.insert(StyleState::DRAGGING);
+        }
+        if self.drop_hover == Some(elem) {
+            s.insert(StyleState::DROP_TARGET);
         }
         s
     }
@@ -1215,6 +1429,7 @@ impl EventRouter {
             || self.down.is_some()
             || self.dragging.is_some()
             || self.hovered.is_some()
+            || self.drop_hover.is_some()
     }
 
     /// Moves the pointer's elements (the press, the drag, the hover, the last
@@ -1226,6 +1441,7 @@ impl EventRouter {
         }
         self.dragging = self.dragging.and_then(to);
         self.hovered = self.hovered.and_then(to);
+        self.drop_hover = self.drop_hover.and_then(to);
         if let Some((_, e)) = &mut self.last_tap {
             *e = e.and_then(to);
         }
@@ -1399,6 +1615,16 @@ impl EventRouter {
                     .dragging
                     .filter(|_| self.down.as_ref().is_some_and(|d| !d.secondary))
                 {
+                    // RFC-0073 §2: a drag that ends outside the window says
+                    // so, with the screen point an app can open a window at.
+                    let outside = self.outside_surface(ev.pos);
+                    CURRENT_DRAG_OUTSIDE.with(|c| c.set(outside));
+                    CURRENT_SCREEN_POS.with(|c| {
+                        c.set((
+                            ev.pos.0 + self.window_origin.0,
+                            ev.pos.1 + self.window_origin.1,
+                        ));
+                    });
                     self.fire_on_elem(ctx, Some(elem), EventKind::DragEnd, ev.pos, None);
                 }
                 // The gesture ends, clear the drag latch (RFC-0024).
@@ -1518,6 +1744,39 @@ impl EventRouter {
             | EventKind::DoubleTap
             | EventKind::Secondary => {
                 self.fire(ctx, atlas, ev.kind, ev.pos, None);
+            }
+            // RFC-0073 §2: a drop goes to the innermost element under the
+            // pointer that accepts one of its kinds, and the element it
+            // hovers hears when the drop leaves it.
+            EventKind::DragOver | EventKind::Drop => {
+                let kinds = ev
+                    .value
+                    .as_ref()
+                    .map_or(DropAccept::default(), drop_kinds_of);
+                let target = if kinds.is_empty() {
+                    None
+                } else {
+                    self.drop_target_at(ev.pos, kinds)
+                };
+                if self.drop_hover != target {
+                    if let Some(old) = self.drop_hover.take() {
+                        self.fire_on_elem(ctx, Some(old), EventKind::DragLeave, ev.pos, None);
+                    }
+                    self.drop_hover = target;
+                }
+                if let Some(elem) = target {
+                    self.fire_on_elem(ctx, Some(elem), ev.kind, ev.pos, ev.value.as_ref());
+                }
+                if ev.kind == EventKind::Drop {
+                    if let Some(old) = self.drop_hover.take() {
+                        self.fire_on_elem(ctx, Some(old), EventKind::DragLeave, ev.pos, None);
+                    }
+                }
+            }
+            EventKind::DragLeave => {
+                if let Some(old) = self.drop_hover.take() {
+                    self.fire_on_elem(ctx, Some(old), EventKind::DragLeave, ev.pos, None);
+                }
             }
             // Keyboard events are routed to the focused element.
             EventKind::KeyDown => {
@@ -2244,6 +2503,30 @@ pub fn write_back_action(sig: SignalId) -> Action {
 
 fn contains(r: Rect, p: (f32, f32)) -> bool {
     p.0 >= r.x && p.0 <= r.x + r.w && p.1 >= r.y && p.1 <= r.y + r.h
+}
+
+/// The kinds a drop record carries (RFC-0073 §2), from its fields: a non-empty
+/// list of files or URLs, text or an image that is not nothing.
+fn drop_kinds_of(value: &Value) -> DropAccept {
+    use byard_core::DropKind;
+    let mut kinds = DropAccept::default();
+    let Value::Record(fields) = value else {
+        return kinds;
+    };
+    for (name, value) in fields {
+        match name.as_str() {
+            "files" if matches!(value, Value::List(items) if !items.is_empty()) => {
+                kinds.insert(DropKind::Files);
+            }
+            "urls" if matches!(value, Value::List(items) if !items.is_empty()) => {
+                kinds.insert(DropKind::Urls);
+            }
+            "text" if !matches!(value, Value::Unit) => kinds.insert(DropKind::Text),
+            "image" if !matches!(value, Value::Unit) => kinds.insert(DropKind::Image),
+            _ => {}
+        }
+    }
+    kinds
 }
 
 /// Whether `p` lands in `r` as it is drawn under `frame` (RFC-0011).

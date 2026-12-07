@@ -70,6 +70,7 @@ impl Interpreter {
                 RenderNode::Native { slot, .. } => {
                     if let Some(mut entry) = self.native_views.get_mut(slot).and_then(Option::take)
                     {
+                        self.pending_texture_releases.push(entry.id);
                         entry.view.on_unmount();
                     }
                 }

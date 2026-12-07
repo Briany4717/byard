@@ -55,6 +55,9 @@ a11y = ["byard-platform/a11y", "byard-cli?/a11y"]
 # command has it through `cli`, so `cargo install byard` runs panels; an app is
 # not charged for that, since only this feature lets `App::run` reach it.
 wayland-shell = ["byard-platform/wayland-shell", "byard-cli?/wayland-shell"]
+# RFC-0069 §10b: zero-copy external GPU textures (`IOSurface`, `dmabuf`,
+# DXGI shared handle). Opt-in; nothing of it is compiled when off.
+external-textures = ["byard-core/external-textures"]
 
 [lints]
 workspace = true

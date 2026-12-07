@@ -106,6 +106,14 @@ fn shaders() -> Vec<(&'static str, String)> {
             ),
         ),
         (
+            "texture_quad",
+            format!(
+                "{}\n{CLIP}\n{}",
+                transfer(),
+                include_str!("../../src/encoder/texture_quad.wgsl")
+            ),
+        ),
+        (
             "vector_msdf",
             format!(
                 "{}\n{CLIP}\n{}",

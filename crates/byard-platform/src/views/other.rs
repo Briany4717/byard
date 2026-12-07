@@ -20,6 +20,8 @@ impl HostView {
         HostParent::new(std::ptr::NonNull::dangling(), HostKind::Layer)
     }
 
+    pub(super) fn place(&self, _placement: &Placement) {}
+
     pub(super) fn remove(&self) {}
 }
 
@@ -28,7 +30,7 @@ impl Backend {
 
     pub(super) fn detach(&mut self) {}
 
-    pub(super) fn scale(&self) -> f64 {
+    pub(super) fn scale(&self, _surface: byard_core::SurfaceId) -> f64 {
         1.0
     }
 
@@ -39,11 +41,9 @@ impl Backend {
         None
     }
 
-    pub(super) fn make_host(&mut self) -> Option<HostView> {
+    pub(super) fn make_host(&mut self, _surface: byard_core::SurfaceId) -> Option<HostView> {
         None
     }
-
-    pub(super) fn place(&self, _host: &HostView, _placement: &Placement) {}
 
     pub(super) fn begin(&self) {}
 

@@ -774,14 +774,14 @@ impl Engine {
         // when the backend allows it; `GpuTimer::new` checks the resulting
         // `device.features()` and degrades to unavailable otherwise (P5).
         let optional_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("ByardCore - Engine Device"),
-                required_features: optional_features,
-                required_limits: device_limits(&adapter),
-                memory_hints: wgpu::MemoryHints::Performance,
-                ..Default::default()
-            })
+        let desc = wgpu::DeviceDescriptor {
+            label: Some("ByardCore - Engine Device"),
+            required_features: optional_features,
+            required_limits: device_limits(&adapter),
+            memory_hints: wgpu::MemoryHints::Performance,
+            ..Default::default()
+        };
+        let (device, queue) = request_device_with_external_textures(&adapter, &desc)
             .await
             .map_err(|_| ByardError::UnsupportedBackend)?;
 
@@ -829,6 +829,19 @@ impl Engine {
                 self.relay.renderer_wake(),
             ),
         );
+        // Evicted persistent textures come back to the logic thread on this
+        // channel, to the views that owned them (RFC-0069 §10a).
+        gpu.encoder
+            .set_texture_lost_sender(self.relay.texture_lost_sender());
+        #[cfg(feature = "external-textures")]
+        {
+            let support = crate::render::ExternalSupport::from_adapter_and_device(
+                &adapter,
+                gpu.encoder.device(),
+            );
+            gpu.encoder.set_external_support(support.clone());
+            self.relay.set_external_support(support);
+        }
         if let Some(tx) = self.pending_ack.take() {
             gpu.encoder.set_vector_ack_sender(tx);
         }
@@ -1558,6 +1571,76 @@ impl Drop for Engine {
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 fn logical_viewport(phys_w: u32, phys_h: u32, scale: f64) -> Viewport {
     Viewport::new(phys_w as f32 / scale as f32, phys_h as f32 / scale as f32)
+}
+
+/// Requests a `wgpu::Device` and `wgpu::Queue`, enabling the Vulkan `dmabuf`
+/// modifier and external-semaphore extensions on Linux when the `external-textures`
+/// feature is enabled and the adapter supports them (RFC-0069 §10b).
+///
+/// # Errors
+///
+/// Returns `wgpu::RequestDeviceError` if device creation fails.
+pub async fn request_device_with_external_textures(
+    adapter: &wgpu::Adapter,
+    desc: &wgpu::DeviceDescriptor<'_>,
+) -> Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError> {
+    #[cfg(all(feature = "external-textures", target_os = "linux"))]
+    {
+        if let Some(res) = vulkan_device::try_open_with_external_extensions(adapter, desc) {
+            return res;
+        }
+    }
+    adapter.request_device(desc).await
+}
+
+#[cfg(all(feature = "external-textures", target_os = "linux"))]
+#[allow(unsafe_code)]
+mod vulkan_device {
+    pub(super) fn try_open_with_external_extensions(
+        adapter: &wgpu::Adapter,
+        desc: &wgpu::DeviceDescriptor<'_>,
+    ) -> Option<Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError>> {
+        // SAFETY: `adapter.as_hal` borrows the underlying Vulkan physical
+        // device adapter without destroying or transferring ownership.
+        let hal_adapter = unsafe { adapter.as_hal::<wgpu::hal::api::Vulkan>() }?;
+        let caps = hal_adapter.physical_device_capabilities();
+        let has_mod = caps.supports_extension(ash::ext::image_drm_format_modifier::NAME);
+        let has_sem = caps.supports_extension(ash::khr::external_semaphore_fd::NAME);
+        if !has_mod && !has_sem {
+            return None;
+        }
+        let open_res = unsafe {
+            hal_adapter.open_with_callback(
+                desc.required_features,
+                &desc.required_limits,
+                &desc.memory_hints,
+                Some(Box::new(move |args| {
+                    if has_mod
+                        && !args
+                            .extensions
+                            .contains(&ash::ext::image_drm_format_modifier::NAME)
+                    {
+                        args.extensions
+                            .push(ash::ext::image_drm_format_modifier::NAME);
+                    }
+                    if has_sem
+                        && !args
+                            .extensions
+                            .contains(&ash::khr::external_semaphore_fd::NAME)
+                    {
+                        args.extensions.push(ash::khr::external_semaphore_fd::NAME);
+                    }
+                })),
+            )
+        };
+        let open = match open_res {
+            Ok(open) => open,
+            Err(_) => return None,
+        };
+        // SAFETY: `open` was produced by `hal_adapter.open_with_callback` with
+        // `desc.required_features` and `desc.required_limits`.
+        Some(unsafe { adapter.create_device_from_hal::<wgpu::hal::api::Vulkan>(open, desc) })
+    }
 }
 
 #[cfg(test)]

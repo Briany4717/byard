@@ -71,3 +71,10 @@ search_keystroke_ms = 400
 # `budgets` step in ci.yml).
 calls_1000_ms = 500
 calls_1000_over_10_percent = 500
+
+[external_texture]
+# Steady-state allocations on a frame drawing an unchanged external texture
+# chain (RFC-0069 §10b, §12). Read by crates/byard-core/tests/external_texture_budget.rs.
+steady_frame_allocations = 0
+# CPU readback/upload bytes on a 4K external texture frame (RFC-0069 §10b, §12).
+readback_bytes = 0

@@ -1854,6 +1854,7 @@ impl Interpreter {
                             self.rendered_native_slots.push(*slot);
                         }
                         let outcome = frame.render_native(
+                            entry.id,
                             entry.view.as_mut(),
                             byard_core::render::Layout::new([
                                 rect.x,

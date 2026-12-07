@@ -786,6 +786,12 @@ impl Interpreter {
                 | CoreKind::PopupDone => {
                     consumed[i] = true;
                 }
+                CoreKind::MemoryPressure => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::MemoryPressure(level)) = ev.payload.as_ref() {
+                        self.handle_memory_pressure(*level);
+                    }
+                }
                 _ => {}
             }
         }
@@ -825,7 +831,8 @@ impl Interpreter {
                     | CoreKind::SurfaceResized
                     | CoreKind::Screens
                     | CoreKind::PopupDone
-                    | CoreKind::SurfaceVisibility => {
+                    | CoreKind::SurfaceVisibility
+                    | CoreKind::MemoryPressure => {
                         unreachable!(
                             "composition, window focus, scheme and accessibility events are consumed before routing"
                         )
@@ -844,6 +851,7 @@ impl Interpreter {
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
                     // Only `Screens` carries one, and it is consumed.
                     InputPayload::Screens(_) => Value::Str(String::new()),
+                    InputPayload::MemoryPressure(level) => Value::Str(level.as_str().to_string()),
                 });
                 CompEvent {
                     kind,

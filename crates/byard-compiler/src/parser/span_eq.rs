@@ -450,6 +450,20 @@ impl SpanEq for Member {
                     span: _,
                 },
             ) => watched.span_eq(w2) && action.span_eq(a2),
+            (
+                Self::MemoryPressure {
+                    param,
+                    param_span: _,
+                    action,
+                    span: _,
+                },
+                Self::MemoryPressure {
+                    param: p2,
+                    param_span: _,
+                    action: a2,
+                    span: _,
+                },
+            ) => param == p2 && action.span_eq(a2),
             (Self::Style { rules, span: _ }, Self::Style { rules: r2, span: _ }) => {
                 rules.span_eq(r2)
             }

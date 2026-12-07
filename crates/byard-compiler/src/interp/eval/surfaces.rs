@@ -694,6 +694,12 @@ impl Interpreter {
                         self.set_surface_visibility(ev.surface, *visible);
                     }
                 }
+                // System memory pressure (RFC-0072 §4).
+                CoreKind::MemoryPressure => {
+                    if let Some(InputPayload::MemoryPressure(level)) = ev.payload.as_ref() {
+                        self.handle_memory_pressure(*level);
+                    }
+                }
                 _ => match groups.iter_mut().find(|(id, _)| *id == ev.surface) {
                     Some((_, group)) => group.push(ev.clone()),
                     None => groups.push((ev.surface, vec![ev.clone()])),

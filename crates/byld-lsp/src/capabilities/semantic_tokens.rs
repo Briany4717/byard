@@ -376,6 +376,24 @@ fn collect_member_tokens(members: &[Member], out: &mut Vec<RawToken>) {
                 }
                 collect_expr_tokens(action, out);
             }
+            Member::MemoryPressure {
+                param_span,
+                action,
+                span,
+                ..
+            } => {
+                out.push(RawToken {
+                    span: Span::new(span.start, span.start + 2), // "on"
+                    token_type: 0,                               // KEYWORD
+                    modifiers: 0,
+                });
+                out.push(RawToken {
+                    span: *param_span,
+                    token_type: 3, // VARIABLE
+                    modifiers: 1,  // DECLARATION
+                });
+                collect_expr_tokens(action, out);
+            }
             Member::Provide { span, fields, .. } => {
                 out.push(RawToken {
                     span: Span::new(span.start, span.start + 7), // "provide"

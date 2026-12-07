@@ -112,7 +112,9 @@ fn member_in(member: &mut Member, f: &mut dyn FnMut(&mut Expr), deep: bool) {
             expr_in(dur, f, deep);
             expr_in(action, f, deep);
         }
-        Member::Lifecycle { action, .. } | Member::Measure { action, .. } => {
+        Member::Lifecycle { action, .. }
+        | Member::Measure { action, .. }
+        | Member::MemoryPressure { action, .. } => {
             expr_in(action, f, deep);
         }
         Member::Change {

@@ -264,6 +264,22 @@ pub struct EnumDecl {
     pub span: Span,
 }
 
+/// The built-in `MemoryPressure` enum (`moderate`, `critical`), available in
+/// every program (RFC-0072 §4).
+#[must_use]
+pub(crate) fn memory_pressure_enum() -> EnumDecl {
+    EnumDecl {
+        name: Symbol::intern("MemoryPressure"),
+        cases: vec![
+            (Symbol::intern("moderate"), Span::new(0, 0)),
+            (Symbol::intern("critical"), Span::new(0, 0)),
+        ],
+        fields: Vec::new(),
+        private: false,
+        span: Span::new(0, 0),
+    }
+}
+
 /// One field of a [`RecordDecl`]: `name: Type`, or `name: Type?` for one a
 /// value may leave out.
 #[derive(Clone, Debug, PartialEq)]
@@ -498,6 +514,19 @@ pub enum Member {
         /// The values watched. The action runs when any of them differs from
         /// what it was the last time the scope settled.
         watched: Vec<Expr>,
+        /// The action to run.
+        action: Expr,
+        /// Source span.
+        span: Span,
+    },
+    /// `on memory_pressure(level) => action`, a lifecycle effect run when
+    /// the system reports memory pressure (`MemoryPressure.moderate` or
+    /// `MemoryPressure.critical`), after the engine's own trim (RFC-0072 §4).
+    MemoryPressure {
+        /// The parameter name bound to the `MemoryPressure` enum value.
+        param: Symbol,
+        /// Source span of the parameter name.
+        param_span: Span,
         /// The action to run.
         action: Expr,
         /// Source span.

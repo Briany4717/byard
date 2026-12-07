@@ -1551,6 +1551,19 @@ error[RecursiveView]: recursive view cycle without a `when`/`for` guard: A → B
 
 An app registered a controller under a name the framework reserves for one of its own capabilities.
 
+## ReservedTypeName
+
+A declaration tried to define a type or enum under a name the framework reserves for a built-in type (`MemoryPressure`).
+
+```byld,fails
+enum MemoryPressure { low, high }
+View Main() { Text("x") }
+```
+
+```diagnostic
+error[ReservedTypeName]: `MemoryPressure` is a built-in type name and cannot be declared
+```
+
 ## ShapeMismatch
 
 A value written into a `var` of a record type does not have that type's shape: a reply the server sent without a field the type requires. Raised at runtime, where the value arrives, once per assignment.

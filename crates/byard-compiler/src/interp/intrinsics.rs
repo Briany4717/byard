@@ -1425,6 +1425,7 @@ fn describe_member(m: &Member) -> String {
         }
         Member::Measure { .. } => "an `on measure` event".to_string(),
         Member::Change { .. } => "an `on change` effect".to_string(),
+        Member::MemoryPressure { .. } => "an `on memory_pressure` effect".to_string(),
         Member::Expr(_) => "an expression".to_string(),
     }
 }
@@ -1446,6 +1447,7 @@ fn member_span(m: &Member) -> crate::diagnostics::Span {
         | Member::Timer { span, .. }
         | Member::Measure { span, .. }
         | Member::Change { span, .. }
+        | Member::MemoryPressure { span, .. }
         | Member::Style { span, .. } => *span,
         Member::Element(e) => e.span,
         Member::Expr(e) => e.span(),
@@ -2996,6 +2998,9 @@ fn validate_canvas_body(members: &[Member], errs: &mut Vec<CompileError>, theme:
             Member::Timer { span, .. } => push_non_shape(errs, *span, "a timer"),
             Member::Measure { span, .. } => push_non_shape(errs, *span, "on measure"),
             Member::Change { span, .. } => push_non_shape(errs, *span, "on change"),
+            Member::MemoryPressure { span, .. } => {
+                push_non_shape(errs, *span, "on memory_pressure");
+            }
             Member::Expr(e) => push_non_shape(errs, e.span(), "an expression"),
         }
     }

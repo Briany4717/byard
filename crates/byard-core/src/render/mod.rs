@@ -33,6 +33,7 @@
 
 pub mod batch;
 pub mod ctx;
+pub mod platform;
 pub mod registry;
 pub mod view;
 
@@ -47,6 +48,11 @@ pub use bytemuck;
 pub use ctx::{
     NativeCall, OwnedTextureSource, PipelineHandle, RenderCtx, TextureHandle, TextureRequest,
     TextureSource,
+};
+pub use platform::{
+    FocusFrom, Host, HostKind, HostParent, PhysicalRect, PhysicalSize, Placement, PlatformClip,
+    PlatformEmitter, PlatformView, PlatformViewChange, PlatformViewError, PlatformViewId,
+    PlatformViewInfo, PlatformViewMeta,
 };
 pub use registry::{NativeProp, NativePropType, NativeViewInfo, NativeViewMeta};
 pub use view::{AttachCtx, Event, Handled, Layout, Measure, NativeProps, NativeView, RequestKey};

@@ -375,6 +375,12 @@ pub struct Relay {
     decode_result_rx: Mutex<UnboundedReceiver<DecodeResult>>,
     input_tx: crossbeam_channel::Sender<InputEvent>,
     input_rx: crossbeam_channel::Receiver<InputEvent>,
+    /// What the logic thread asks the main thread to do to a platform view
+    /// (RFC-0069 §2), in order. A change must not be lost when frames are
+    /// skipped, which is why it is a queue of its own and not carried by a
+    /// frame.
+    platform_tx: crossbeam_channel::Sender<crate::render::PlatformViewChange>,
+    platform_rx: crossbeam_channel::Receiver<crate::render::PlatformViewChange>,
     // Invoked by the logic thread after it publishes a frame that changed in
     // response to input, so a `Wait`-mode (event-driven) render loop knows to
     // wake and present it. `None` until a host installs one via
@@ -556,6 +562,30 @@ impl Wake {
 /// show, no busy polling, no stale frame after an input.
 pub type FrameWaker = Arc<dyn Fn() + Send + Sync>;
 
+/// A `Send` handle that pushes an input event into the logic thread's queue
+/// (RFC-0069 §2).
+///
+/// A platform view is made on the main thread but its events belong to the
+/// element in the logic thread's tree, so the handle it raises them with
+/// crosses back through the same queue a pointer event does.
+#[derive(Clone, Debug)]
+pub struct InputSender {
+    tx: crossbeam_channel::Sender<InputEvent>,
+}
+
+impl InputSender {
+    /// A handle over `tx`, the relay's input queue.
+    #[must_use]
+    pub fn new(tx: crossbeam_channel::Sender<InputEvent>) -> Self {
+        Self { tx }
+    }
+
+    /// Queues `event` for the next logic tick.
+    pub fn send(&self, event: InputEvent) {
+        let _ = self.tx.send(event);
+    }
+}
+
 impl Relay {
     /// Creates a new `Relay` with an empty frame slot, a seeded recycle
     /// pool, and a freshly started multi-threaded Tokio runtime for async
@@ -593,6 +623,7 @@ impl Relay {
         let (decode_result_tx, decode_result_rx) = mpsc::unbounded_channel();
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let (surface_tx, surface_rx) = crossbeam_channel::unbounded();
+        let (platform_tx, platform_rx) = crossbeam_channel::unbounded();
         let idle = Arc::new(IdleGate::default());
         let wake_hub = Arc::new(WakeHub::with_idle(Arc::clone(&idle)));
 
@@ -601,6 +632,8 @@ impl Relay {
             others: RwLock::new(Vec::new()),
             surface_tx,
             surface_rx,
+            platform_tx,
+            platform_rx,
             recycle_tx,
             recycle_rx,
             shutdown: AtomicBool::new(false),
@@ -623,6 +656,30 @@ impl Relay {
     /// Pushes an input event into the logic queue.
     pub fn push_input(&self, event: InputEvent) {
         let _ = self.input_tx.send(event);
+    }
+
+    /// A `Send` handle that pushes into the same input queue
+    /// [`push_input`](Self::push_input) does, for a platform view raising its
+    /// events from the main thread (RFC-0069 §2).
+    #[must_use]
+    pub fn input_sender(&self) -> InputSender {
+        InputSender::new(self.input_tx.clone())
+    }
+
+    /// Queues one change to a platform view for the main thread, in order
+    /// (RFC-0069 §2).
+    pub fn push_platform_change(&self, change: crate::render::PlatformViewChange) {
+        let _ = self.platform_tx.send(change);
+    }
+
+    /// Takes every platform-view change queued since the last drain, in the
+    /// order the logic thread made them.
+    pub fn drain_platform_changes(&self) -> Vec<crate::render::PlatformViewChange> {
+        let mut changes = Vec::new();
+        while let Ok(change) = self.platform_rx.try_recv() {
+            changes.push(change);
+        }
+        changes
     }
 
     /// Installs the callback fired after the logic thread publishes a frame

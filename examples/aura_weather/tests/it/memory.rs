@@ -21,6 +21,14 @@ const TOURS: usize = 50;
 
 const TABS: [&str; 5] = ["10 days", "Air", "Trends", "Map", "Now"];
 
+type GpuContext = (
+    Arc<wgpu::Device>,
+    Arc<wgpu::Queue>,
+    byard_test_gpu::Turn,
+    EncoderSubsystem,
+    wgpu::Texture,
+);
+
 #[derive(Debug, Clone, Copy)]
 struct Measured {
     idle_rss: u64,
@@ -60,16 +68,7 @@ fn make_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture 
     })
 }
 
-fn render_to_gpu(
-    app: &App,
-    gpu: &mut Option<(
-        Arc<wgpu::Device>,
-        Arc<wgpu::Queue>,
-        byard_test_gpu::Turn,
-        EncoderSubsystem,
-        wgpu::Texture,
-    )>,
-) {
+fn render_to_gpu(app: &App, gpu: &mut Option<GpuContext>) {
     if let Some((device, queue, _, enc, target)) = gpu.as_mut() {
         let cmd = enc
             .encode_frame_from_relay(target, &app.frame)
@@ -79,17 +78,7 @@ fn render_to_gpu(
     }
 }
 
-fn run_tour(
-    app: &mut App,
-    gpu: &mut Option<(
-        Arc<wgpu::Device>,
-        Arc<wgpu::Queue>,
-        byard_test_gpu::Turn,
-        EncoderSubsystem,
-        wgpu::Texture,
-    )>,
-    full_settle: bool,
-) {
+fn run_tour(app: &mut App, gpu: &mut Option<GpuContext>, full_settle: bool) {
     for tab in TABS {
         app.tap(tab);
         app.answer_all();

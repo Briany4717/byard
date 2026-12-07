@@ -342,6 +342,10 @@ pub struct Relay {
     /// program.
     surface_tx: Sender<SurfaceChange>,
     surface_rx: Receiver<SurfaceChange>,
+    /// What the logic thread asks the main thread to do about menus
+    /// (RFC-0071 §3), in order. Nothing is ever sent by a program with no menu.
+    menu_tx: Sender<crate::menu::MenuChange>,
+    menu_rx: Receiver<crate::menu::MenuChange>,
     recycle_tx: Sender<RenderFrame>,
     recycle_rx: Receiver<RenderFrame>,
     shutdown: AtomicBool,
@@ -431,12 +435,15 @@ impl Relay {
         let (decode_result_tx, decode_result_rx) = mpsc::unbounded_channel();
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let (surface_tx, surface_rx) = crossbeam_channel::unbounded();
+        let (menu_tx, menu_rx) = crossbeam_channel::unbounded();
 
         Ok(Self {
             main: FrameSlot::default(),
             others: RwLock::new(Vec::new()),
             surface_tx,
             surface_rx,
+            menu_tx,
+            menu_rx,
             recycle_tx,
             recycle_rx,
             shutdown: AtomicBool::new(false),
@@ -744,6 +751,20 @@ impl Relay {
     /// check, for a single-surface program.
     pub fn drain_surface_changes(&self) -> impl Iterator<Item = SurfaceChange> + '_ {
         self.surface_rx.try_iter()
+    }
+
+    /// Asks the main thread to install, update or clear a menu bar, or to
+    /// open, update or close a context menu (RFC-0071 §3), and wakes it.
+    /// Changes are applied in the order they are pushed.
+    pub fn push_menu_change(&self, change: crate::menu::MenuChange) {
+        let _ = self.menu_tx.send(change);
+        self.wake_renderer();
+    }
+
+    /// Takes every menu change queued so far, in order, without blocking.
+    /// Empty, and one channel check, for a program with no menu.
+    pub fn drain_menu_changes(&self) -> impl Iterator<Item = crate::menu::MenuChange> + '_ {
+        self.menu_rx.try_iter()
     }
 
     /// Returns a sender that lets a consumer (e.g. the render thread, after
@@ -1360,6 +1381,59 @@ mod tests {
             ]
         );
         assert_eq!(relay.drain_surface_changes().count(), 0, "drained once");
+    }
+
+    /// RFC-0071 §3: a menu change travels the same way a surface change does,
+    /// in order, and wakes an event-driven host.
+    #[test]
+    fn menu_changes_reach_the_main_thread_in_order_and_wake_it() {
+        use crate::menu::{ContextMenuDesc, MenuChange};
+
+        let relay = Relay::new().unwrap();
+        let woken = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&woken);
+        relay.set_frame_waker(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        let surface = SurfaceId::MAIN;
+        let menu = ContextMenuDesc {
+            enabled: true,
+            entries: Vec::new(),
+        };
+        relay.push_menu_change(MenuChange::SetMenuBar {
+            surface,
+            bar: Some(crate::MenuBarDesc::default()),
+        });
+        relay.push_menu_change(MenuChange::OpenContextMenu {
+            surface,
+            pos: (3.0, 4.0),
+            menu: menu.clone(),
+        });
+        relay.push_menu_change(MenuChange::UpdateContextMenu {
+            surface,
+            menu: menu.clone(),
+        });
+        relay.push_menu_change(MenuChange::CloseContextMenu { surface });
+        assert_eq!(woken.load(Ordering::SeqCst), 4);
+
+        let drained: Vec<_> = relay.drain_menu_changes().collect();
+        assert_eq!(
+            drained,
+            vec![
+                MenuChange::SetMenuBar {
+                    surface,
+                    bar: Some(crate::MenuBarDesc::default())
+                },
+                MenuChange::OpenContextMenu {
+                    surface,
+                    pos: (3.0, 4.0),
+                    menu: menu.clone()
+                },
+                MenuChange::UpdateContextMenu { surface, menu },
+                MenuChange::CloseContextMenu { surface },
+            ]
+        );
+        assert_eq!(relay.drain_menu_changes().count(), 0, "drained once");
     }
 
     /// A surface's slot can be published to from the logic thread while the

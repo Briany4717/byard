@@ -34,6 +34,7 @@ pub mod encoder;
 pub mod engine;
 pub mod evaluator;
 pub mod frame;
+pub mod menu;
 pub mod platform;
 pub mod relay;
 pub mod render;
@@ -45,6 +46,10 @@ pub use clipboard::{Clipboard, MemoryClipboard};
 pub use encoder::BoxInstance;
 pub use encoder::text_glyph::TextLine;
 pub use engine::{Census, Engine, Gpu, SurfaceTarget};
+pub use menu::{
+    ContextMenuDesc, EditCommand, MenuBarDesc, MenuChange, MenuCommand, MenuDesc, MenuEntry,
+    MenuId, MenuItemDesc, MenuItemId, MenuRole,
+};
 pub use platform::{
     EventKind, ImeEvent, InputEvent, InputPayload, KeyChord, KeyModifiers, PlatformHost,
     PointerButton, PointerState, WindowSize,

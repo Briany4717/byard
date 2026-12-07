@@ -102,6 +102,20 @@ impl KeyModifiers {
         }
     }
 
+    /// The platform's shortcut key alone: `Cmd` on macOS, `Ctrl` elsewhere.
+    ///
+    /// What a menu command is carried with when it is handed to a focused
+    /// field as the editing key it means (RFC-0071 §3).
+    #[must_use]
+    pub const fn default_shortcut() -> Self {
+        Self {
+            shift: false,
+            ctrl: !cfg!(target_os = "macos"),
+            alt: false,
+            meta: cfg!(target_os = "macos"),
+        }
+    }
+
     /// Whether the modifier that moves the caret by a word is held: `Option`
     /// on macOS, `Ctrl` everywhere else (RFC-0041 §Q5).
     ///
@@ -422,6 +436,11 @@ pub enum EventKind {
     /// element: the popup's overlay runs its `dismiss`, as a press outside runs
     /// it in a window.
     PopupDone,
+    /// The platform's menu sent a command (RFC-0071 §3): a `MenuItem` was
+    /// chosen, or a standard Edit command was. The command is in
+    /// `InputEvent.payload` as [`InputPayload::Menu`]. Not routed to an
+    /// element: the interpreter runs the item's action or applies the edit.
+    MenuCommand,
 }
 
 impl EventKind {
@@ -467,7 +486,8 @@ impl EventKind {
             | Self::CloseRequest
             | Self::SurfaceResized
             | Self::Screens
-            | Self::PopupDone => false,
+            | Self::PopupDone
+            | Self::MenuCommand => false,
         }
     }
 }
@@ -508,6 +528,8 @@ pub enum InputPayload {
         /// The IME's cursor; `None` hides it.
         cursor: Option<(usize, usize)>,
     },
+    /// What a platform menu item sent (RFC-0071 §3).
+    Menu(crate::menu::MenuCommand),
 }
 
 /// An input-method event, independent of any windowing library (RFC-0040
@@ -920,6 +942,23 @@ pub trait PlatformHost {
         Vec::new()
     }
 
+    /// Takes the menu changes the logic thread queued, in order (RFC-0071
+    /// §3). A host installs its native menu bar, or opens a context menu, to
+    /// match them.
+    ///
+    /// Defaults to none, a host with no menus.
+    fn take_menu_changes(&mut self) -> Vec<crate::menu::MenuChange> {
+        Vec::new()
+    }
+
+    /// The platform's menu chose something (RFC-0071 §3): a `MenuItem` by its
+    /// id, or a standard Edit command. A host passes it on as an
+    /// [`InputEvent`] of [`EventKind::MenuCommand`], so the action runs on the
+    /// logic thread in the next tick.
+    ///
+    /// Defaults to a no-op.
+    fn on_menu_command(&mut self, _surface: crate::SurfaceId, _command: crate::menu::MenuCommand) {}
+
     /// Called when the host made a window for `surface`, with the `wgpu`
     /// surface of it (`size` is the window's own size, physical, and
     /// `transparent` whether it is to blend with what is behind it). The first
@@ -1025,6 +1064,11 @@ mod tests {
         let mut host = DefaultsOnlyHost;
         assert!(!host.is_multi_surface());
         assert_eq!(host.take_surface_changes().len(), 0);
+        assert_eq!(host.take_menu_changes().len(), 0);
+        host.on_menu_command(
+            crate::SurfaceId::MAIN,
+            crate::menu::MenuCommand::Edit(crate::menu::EditCommand::Copy),
+        );
         assert_eq!(host.frame_version(crate::SurfaceId::MAIN), None);
         assert!(host.access_frame(crate::SurfaceId::new(1)).is_none());
     }

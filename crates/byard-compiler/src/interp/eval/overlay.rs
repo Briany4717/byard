@@ -224,7 +224,7 @@ impl Interpreter {
     /// overlay's own children, so a nested overlay is collected as its own later
     ///, hence higher, stack entry.
     pub(super) fn collect_overlays<'a>(
-        &self,
+        &mut self,
         nodes: &'a [RenderNode],
         pools: Pools<'a>,
         out: &mut Vec<(&'a RenderNode, super::animation::AnimSlot)>,
@@ -237,7 +237,7 @@ impl Interpreter {
     /// the surface's overlays, nor is anything inside it: it goes to `popups`
     /// when the caller wants them, and is dropped otherwise.
     pub(super) fn collect_overlays_in<'a>(
-        &self,
+        &mut self,
         nodes: &'a [RenderNode],
         pools: Pools<'a>,
         slot: super::animation::AnimSlot,
@@ -246,10 +246,16 @@ impl Interpreter {
     ) {
         for concrete in self.expand_concrete_in(nodes, pools, slot) {
             match concrete.node {
-                RenderNode::Overlay { children, .. } => {
-                    if self.popup.host && self.is_popup_overlay(children, pools, concrete.slot) {
+                RenderNode::Overlay {
+                    attrs, children, ..
+                } => {
+                    if self.is_popup_overlay(attrs, children, pools, concrete.slot) {
                         if let Some(popups) = popups.as_deref_mut() {
                             popups.push((concrete.node, concrete.slot));
+                        } else if !self.popup.host {
+                            // A window's own overlay that opted in: the popup
+                            // pass has something to find this draw.
+                            self.popup.opt_in_seen = true;
                         }
                         continue;
                     }

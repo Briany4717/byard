@@ -788,7 +788,13 @@ impl Interpreter {
                 self.settle_panel(index, children, pools, force);
             }
             let drew = self.draw_surface(index, children, pools, force, None, new_frame, out);
-            if is_panel {
+            let has_popups = self.surfaces.as_ref().is_some_and(|s| {
+                let id = s.live[index].id;
+                s.live
+                    .iter()
+                    .any(|l| l.popup.as_ref().is_some_and(|p| p.parent == id))
+            });
+            if is_panel || self.popup.opt_in_seen || has_popups {
                 let slot = super::animation::AnimSlot::default();
                 self.sync_popups(index, children, pools, slot, drew, force, new_frame, out);
             }
@@ -835,6 +841,8 @@ impl Interpreter {
         let structure_moved = structure_moved || popup.is_some();
         // A panel or a popup is where an anchored overlay becomes a popup.
         self.popup.host = live.panel.is_some() || live.popup.is_some();
+        self.popup.opt_in = true;
+        self.popup.opt_in_seen = false;
         self.popup.frame = popup;
         self.popup.a11y_hidden = live.a11y_hidden;
         let id = live.id;
@@ -878,10 +886,11 @@ impl Interpreter {
             || !self.ripples.is_empty();
         let blink = self.blink.is_some();
         let region = self.panel_region(index);
-        let anchors = self
-            .popup
-            .host
-            .then(|| super::popups::HostAnchors::of(self));
+        // Every surface may host a popup now (a `popup: true` overlay of a
+        // window, RFC-0071 §4), so the anchors are kept whenever there are
+        // any; the check is two emptiness tests for a program with none.
+        let anchors = super::popups::HostAnchors::of(self);
+        let anchors = (!anchors.is_empty()).then_some(anchors);
         self.popup.host = false;
         self.popup.frame = None;
         self.popup.a11y_hidden = false;

@@ -61,6 +61,17 @@ impl App {
         self.frame.texts().iter().map(|t| t.text.clone()).collect()
     }
 
+    /// The accessibility tree of the next frame, as text.
+    fn access_text(&mut self) -> String {
+        let mut frame = RenderFrame::new();
+        frame.set_access_wanted(true);
+        self.interp.render(&self.tree, &mut frame, 400.0, 600.0);
+        frame
+            .access()
+            .map(byard_core::access::AccessTree::to_text)
+            .unwrap_or_default()
+    }
+
     /// A primary click at `pos`, down and up.
     fn click(&mut self, pos: (f32, f32)) {
         self.t += 10;
@@ -562,4 +573,38 @@ View Main() {
     // The menu is at the press: 4 px padding, the item's 28 px.
     app.click((30.0, 44.0));
     assert_eq!(app.var("hits"), Value::Int(1));
+}
+
+#[test]
+fn a_menu_bar_that_unmounts_clears_the_host_bar() {
+    let mut app = App::start(
+        r#"
+View Main() {
+    var shown = true
+    when shown {
+        MenuBar { Menu("File") { MenuItem("New") } }
+    }
+}
+"#,
+    );
+    app.changes();
+    app.set("shown", Value::Bool(false));
+    assert!(
+        app.changes()
+            .iter()
+            .any(|c| matches!(c, MenuChange::SetMenuBar { bar: None, .. })),
+        "the host is told the bar is gone"
+    );
+}
+
+#[test]
+fn a_drawn_menu_is_in_the_accessibility_tree() {
+    let mut app = App::start(DRAWN);
+    let text = app.access_text();
+    assert!(text.contains("MenuBar"), "{text}");
+    assert!(text.contains("Menu \"File\""), "{text}");
+    // An item is in the tree once its menu is open.
+    app.click((20.0, 15.0));
+    let text = app.access_text();
+    assert!(text.contains("MenuItem"), "{text}");
 }

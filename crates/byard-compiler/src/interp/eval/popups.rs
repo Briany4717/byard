@@ -94,6 +94,13 @@ pub(super) struct PopupCtx {
     pub(super) frame: Option<PopupFrame>,
     /// Whether the surface being drawn is out of the accessibility tree.
     pub(super) a11y_hidden: bool,
+    /// Whether an anchored `Overlay #[popup: true]` was met this draw: the
+    /// surface only pays for the popup search when one is there (RFC-0071 §4).
+    pub(super) opt_in_seen: bool,
+    /// Whether `popup: true` makes an anchored overlay a popup here. Set while
+    /// a surface's overlays are read, so a window collects only the overlays
+    /// that opted in while a panel collects every anchored one.
+    pub(super) opt_in: bool,
 }
 
 /// Where the elements a popup can anchor to landed the last time their surface
@@ -105,6 +112,11 @@ pub(super) struct HostAnchors {
 }
 
 impl HostAnchors {
+    /// Whether nothing anchorable was recorded.
+    pub(super) fn is_empty(&self) -> bool {
+        self.uids.is_empty() && self.names.is_empty()
+    }
+
     /// What the frame that was just drawn recorded. Empty, and nothing is
     /// copied, for a surface that has no `as` name to anchor to.
     pub(super) fn of(it: &Interpreter) -> Self {
@@ -129,6 +141,17 @@ impl HostAnchors {
     }
 }
 
+/// Whether the overlay wrote `popup: true` (RFC-0071 §4). Read from the syntax,
+/// like the drawn menu's open state, because the structural decision is made in
+/// a read-only pass.
+fn has_popup_prop(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| {
+        a.name.as_str() == "popup"
+            && matches!(&a.kind, AttrKind::Prop { value }
+                if matches!(value, crate::parser::ast::Expr::Ident(w, _) if w.as_str() == "true"))
+    })
+}
+
 /// Whole pixels around `r`, at least one wide: a positioner wants an integer
 /// anchor rectangle with a width.
 #[allow(clippy::cast_possible_truncation)]
@@ -143,16 +166,19 @@ impl Interpreter {
     /// `anchor_to` (RFC-0068 §7).
     pub(super) fn is_popup_overlay(
         &self,
+        attrs: &[Attr],
         children: &[RenderNode],
         pools: Pools<'_>,
         slot: AnimSlot,
     ) -> bool {
-        self.expand_concrete_in(children, pools, slot)
+        let anchored = self
+            .expand_concrete_in(children, pools, slot)
             .first()
             .is_some_and(|c| {
                 matches!(c.node, RenderNode::Box { attrs, .. }
                     if attrs.iter().any(|a| a.name.as_str() == "anchor_to"))
-            })
+            });
+        anchored && (self.popup.host || (self.popup.opt_in && has_popup_prop(attrs)))
     }
 
     /// The popups mounted in `children`, in the surface they are drawn in: the
@@ -162,10 +188,12 @@ impl Interpreter {
         children: &'a [RenderNode],
         pools: Pools<'a>,
         slot: AnimSlot,
+        always_anchored: bool,
     ) -> Vec<(&'a RenderNode, AnimSlot)> {
         let mut popups = Vec::new();
         let mut inside = Vec::new();
-        self.popup.host = true;
+        self.popup.host = always_anchored;
+        self.popup.opt_in = true;
         self.collect_overlays_in(children, pools, slot, &mut inside, Some(&mut popups));
         self.popup.host = false;
         popups
@@ -194,9 +222,11 @@ impl Interpreter {
         };
         let live = &surfaces.live[host];
         // Its anchors are known once it has been drawn, and a popup can only
-        // hang from a surface the host has been told about.
-        let announced = live.panel.as_ref().is_some_and(|p| p.announced)
-            || live.popup.as_ref().is_some_and(|p| p.announced);
+        // hang from a surface the host has been told about. A window is always
+        // announced; a panel or popup once its size is known.
+        let announced = live.drawn_size.is_some()
+            && live.panel.as_ref().is_none_or(|p| p.announced)
+            && live.popup.as_ref().is_none_or(|p| p.announced);
         if !announced || live.drawn_size.is_none() {
             return;
         }
@@ -209,7 +239,8 @@ impl Interpreter {
             return;
         }
         let under = live.a11y_hidden;
-        let found = self.find_popups(children, pools, slot);
+        let always = live.panel.is_some() || live.popup.is_some();
+        let found = self.find_popups(children, pools, slot, always);
         // A popup's overlay is written in this surface's tree, which its own
         // surface does not walk.
         let mut hidden = Vec::new();

@@ -1319,6 +1319,43 @@ shortcut := "shortcut" STRING ("#[" attrs "]")? "=>" action
   false) lets a held chord fire again; without it a held chord fires once.
 - `byard shot --key` and `byard test`'s `{ key = … }` press the same chord.
 
+### Menus
+
+```text
+MenuBar     := "MenuBar" "{" menu-members "}"
+Menu        := "Menu" "(" STRING ")" ("#[" attrs "]")? "{" menu-members "}"
+MenuItem    := "MenuItem" "(" STRING ")" ("#[" attrs "]")? ("=>" action)?
+Separator   := "Separator"
+ContextMenu := "ContextMenu" ("#[" attrs "]")? "{" menu-members "}"
+menu-members := (Menu | MenuItem | Separator | when | for | match)*
+```
+
+- `MenuBar` is the menu bar of a window. It goes at the surface level, the top of
+  a single-window program's entry view or inside a `Window` (RFC-0068), and a
+  surface has one. `Menu` is a top-level menu in it, a submenu in another
+  `Menu`, or the entries of a `ContextMenu`.
+- `MenuItem` is one entry. `=> action` is what choosing it runs.
+- `MenuItem` attributes: `shortcut: Str` (a chord, RFC-0071 §1), `enabled:
+  Bool`, `checked: Bool`, `role: <keyword>` and `icon: Str`. All are reactive,
+  the label too: a menu that is open follows a `var` they read.
+- `role:` is one of `about`, `quit`, `hide`, `hide_others`, `show_all`,
+  `preferences`, `undo`, `redo`, `cut`, `copy`, `paste`, `select_all`,
+  `minimize`, `zoom`, `fullscreen`, `close_window`: the item is the platform's
+  standard one, placed as that platform places it.
+- A `shortcut` on an item is the same binding a `shortcut` member is: it fires
+  with the menu closed, and the chord the menu shows is the one it bound.
+- `ContextMenu` is written inside the element it belongs to. A secondary press
+  (right click, Ctrl-click on macOS, a long press) opens it at the pointer.
+- `MenuItem` or `Separator` outside a `Menu` or `ContextMenu` is
+  `MenuItemOutsideMenu`; a `Menu` outside a bar or menu is
+  `MenuOutsideMenuBar`; a `MenuBar` that is not at the surface level is
+  `MisplacedMenuBar`, and two in one surface are `DuplicateMenuBar`.
+- macOS and Windows draw the menus natively. Linux has no common global menu,
+  so Byard draws the bar at the top of the window and the menus as popups of it;
+  `byard shot` draws them the same way on every platform.
+- On macOS an app that writes no `MenuBar` still gets the App (About, Hide,
+  Quit), Edit (Undo, Redo, Cut, Copy, Paste, Select All) and Window menus.
+
 ### `provide` and `inject`
 
 ```text

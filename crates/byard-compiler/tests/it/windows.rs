@@ -947,3 +947,68 @@ fn a_user_view_named_window_is_told_it_shadows_the_element() {
         "{errors:?}"
     );
 }
+
+/// RFC-0071 §4: an anchored `Overlay #[popup: true]` in a `Window` is a surface
+/// of its own, placed against its anchor, not a box drawn inside the window.
+#[test]
+fn a_popup_overlay_of_a_window_is_a_surface_of_its_own() {
+    let mut w = Windows::new(
+        r#"
+View Main() {
+    Window #[title: "A", width: 300, height: 200] {
+        Column #[width: 100, height: 40] as field { Text("field") }
+        Overlay #[popup: true] {
+            Column #[anchor_to: field, anchor_edge: below, width: 120] {
+                Text("menu")
+            }
+        }
+    }
+}
+"#,
+    );
+    w.settle();
+    let popup = w
+        .changes
+        .iter()
+        .find_map(|c| match c {
+            SurfaceChange::Create { id, spec } if spec.kind == byard_core::SurfaceKind::Popup => {
+                Some((*id, spec.clone()))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no popup surface: {:?}", w.changes));
+    assert_eq!(popup.1.popup.as_ref().unwrap().parent, w.surface("A"));
+    assert!(
+        !w.texts("A").contains(&"menu".to_string()),
+        "the popup's content is not drawn inside the window: {:?}",
+        w.texts("A")
+    );
+}
+
+/// The same `Overlay` without `popup: true` stays in the window.
+#[test]
+fn an_anchored_overlay_without_popup_stays_in_the_window() {
+    let mut w = Windows::new(
+        r#"
+View Main() {
+    Window #[title: "A", width: 300, height: 200] {
+        Column #[width: 100, height: 40] as field { Text("field") }
+        Overlay {
+            Column #[anchor_to: field, anchor_edge: below, width: 120] {
+                Text("inside")
+            }
+        }
+    }
+}
+"#,
+    );
+    w.settle();
+    assert!(
+        !w.changes
+            .iter()
+            .any(|c| matches!(c, SurfaceChange::Create { spec, .. } if spec.kind == byard_core::SurfaceKind::Popup)),
+        "{:?}",
+        w.changes
+    );
+    assert!(w.texts("A").contains(&"inside".to_string()));
+}

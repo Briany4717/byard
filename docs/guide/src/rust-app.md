@@ -137,11 +137,15 @@ fn main() -> Result<(), byard::ByardError> {
 The same program `run` opens, with its controllers, native views and shaders, is run for a stretch
 of real time and drawn into a PNG. Calls to controllers are really made, and their answers really
 applied, so a screen that loads data shows the data. `Shot::after(ms)` says how long to run. The
-plan can also script what happens first: `.tap(x, y)` opens the screen you want, `.wait(ms)` waits
-for what a tap started, `.drag(from, to, frames)` pans or scrolls, `.system_dark(true)` reports a
-dark system appearance to an app whose theme follows it, `.now("2026-11-05T09:00:00")` fixes the
-clock `now()` reads (the same as `byard shot --now`, and app time still advances it), and
-`.trace(path)` writes a trace of the run.
+plan can also script what happens first:
+
+- `.tap(x, y)` opens the screen you want.
+- `.wait(ms)` waits for what a tap started.
+- `.drag(from, to, frames)` pans or scrolls.
+- `.system_dark(true)` reports a dark system appearance to an app whose theme follows it.
+- `.now("2026-11-05T09:00:00")` fixes the clock `now()` reads, as `byard shot --now` does, and
+  app time still advances it.
+- `.trace(path)` writes a trace of the run.
 
 Because it needs no window, it runs in a test:
 

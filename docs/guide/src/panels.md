@@ -1,12 +1,5 @@
 # Panels and screens
 
-A `Panel` is a surface that sits against the edges of a screen instead of being a window:
-a bar, a dock, a launcher, an on-screen display. It is a Wayland layer surface
-(`zwlr_layer_surface_v1`), and like a `Window` it is an element written at the top of the
-program, sharing the program's state with every other surface.
-
-The smallest bar is three lines:
-
 ```byld
 View Main() {
     Panel #[edge: top] {
@@ -15,9 +8,14 @@ View Main() {
 }
 ```
 
-That is a whole program. The panel sits against the top of the screen, across all of it,
-as tall as its text, and windows make room for it. Everything below is something to add
-when the default stops being enough.
+That is a whole program: a bar. The panel sits against the top of the screen, across all
+of it, as tall as its text, and windows make room for it.
+
+A `Panel` is a surface that sits against the edges of a screen instead of being a window:
+a bar, a dock, a launcher, an on-screen display. It is a Wayland layer surface
+(`zwlr_layer_surface_v1`), and like a `Window` it is an element written at the top of the
+program, sharing the program's state with every other surface. Everything below is
+something to add when the default stops being enough.
 
 A panel's background is transparent: only what the program draws is drawn, and the
 pointer goes through to whatever is below wherever the program put nothing that takes it.
@@ -85,8 +83,8 @@ the panel and makes it again, with its state. The checker warns when they read a
 
 With `input: auto`, the part of a panel that takes the pointer is where the program put
 something that does: a `tap` or `long_press` handler, a pointer or drag handler, a `hover`
-block, a `ScrollView`, a `TextField`, a `Slider`, and a modal overlay's scrim, but not
-anything inside an `interactive: false` element. The rest of the panel lets the pointer
+block, a `ScrollView`, a `TextField`, a `Slider`, and a modal overlay's scrim. Nothing inside
+an `interactive: false` element counts. The rest of the panel lets the pointer
 through. It is worked out when the panel is drawn and sent to the compositor only when it
 changed. `input: all` takes every press on the panel, and `input: none` takes none, for an
 on-screen display.
@@ -154,9 +152,9 @@ overlay mounts, and destroyed after its `on leave` motion has settled, so a popu
 fades out stays until it has.
 
 A popup that is a focus scope (the overlay is modal, or its first element with a role is a
-`menu` or a `dialog`) has the grab: it takes the keyboard, Escape and a click outside it
-run its `dismiss`, as a press outside does in a window, and the keyboard goes back to the
-panel when it closes. A popup that is not one, a tooltip, never takes the keyboard. A
+`menu` or a `dialog`) has the grab. It takes the keyboard, and Escape or a click outside it
+runs its `dismiss`, as a press outside does in a window. The keyboard goes back to the panel
+when it closes. A popup that is not one, a tooltip, never takes the keyboard. A
 `dismiss` that does not close the overlay leaves it open, although the compositor has
 already dismissed it.
 
@@ -183,13 +181,13 @@ byard shot crates/byard-cli/examples/shell_demo --screens "DP-1:1600x900, HDMI-A
 `--surface` draws one surface alone, by its `as` name, else its `namespace`, at the size it
 was given, with transparent pixels where nothing was drawn; `--screen` says which screen's
 instance of a bar made once per screen. Without `--surface`, `--tap` and the others take
-points of the screens and go to the topmost surface whose input region holds the point, so
-a tap on a panel's transparent part reaches the window below it; a tap outside the popup
+points of the screens and go to the topmost surface whose input region holds the point. A
+tap on a panel's transparent part reaches the window below it, and a tap outside the popup
 that has the grab closes it, as the compositor would. See [the CLI reference](cli-reference.md#screens).
 
-`byard test` sees every surface: its dump has a `Panel "namespace" @ DP-1` line (a `Popup
-"name" @ DP-1` line for a popup) with the tree indented below, a step that names an element
-finds it on whichever surface it is on, and `screens = "DP-1:1600x900, HDMI-A-1:1280x720"`
+`byard test` sees every surface. Its dump has a `Panel "namespace" @ DP-1` line (a `Popup
+"name" @ DP-1` line for a popup) with the tree indented below, and a step that names an
+element finds it on whichever surface it is on. `screens = "DP-1:1600x900, HDMI-A-1:1280x720"`
 at the top of a scenario file, or in one test, says the screens.
 
 A program that has a view called `Panel` must call it something else, as `Panel` is the
@@ -223,13 +221,13 @@ runs panels as it is.
 It works on compositors that offer `zwlr_layer_shell_v1`: Hyprland, Sway, river, niri,
 labwc, Wayfire, KDE Plasma and the other wlroots-style ones. It does not work on GNOME,
 whose compositor has no layer shell, nor on X11, Windows or macOS. A panel never falls back
-to an ordinary window, since a bar that opens as a window is broken in a confusing way, so
-there the program stops at startup with `PanelsUnsupported` and says what is missing: the
+to an ordinary window, since a bar that opens as a window is broken in a confusing way.
+There the program stops at startup with `PanelsUnsupported` and says what is missing: the
 Wayland session, or the `zwlr_layer_shell_v1` the compositor does not offer.
 
 What it does for you:
 
-- Each panel draws only when its own frame callback fires and it has something new, so a bar
+- Each panel draws only when its own frame callback fires and it has something new. A bar
   on a screen that is off, or behind a full-screen window, costs nothing, and a still bar
   commits nothing: with `WAYLAND_DEBUG=1` the terminal stays quiet while nothing changes.
 - Each screen is read from `wl_output` (its connector name, and `xdg_output`'s position and

@@ -11,7 +11,7 @@
 //! source before compiling, so a box gradient and a path gradient are the same
 //! instructions rather than two implementations that agree today. And the clip
 //! mask (RFC-0037 clip masks): every clippable pipeline prepends `clip.wgsl`,
-//! so a clip cuts the same curve in all of them — if each spelled the test
+//! so a clip cuts the same curve in all of them: if each spelled the test
 //! itself, a clip would round one pipeline's corners and not another's.
 //!
 //! What is validated here is therefore the shader **as the pipeline assembles

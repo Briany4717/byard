@@ -9,7 +9,7 @@ A pre-release is a numbered build for people to try, such as a beta. It goes to 
 release only, not to crates.io, where a version can be yanked and never removed.
 
 1. In a pull request, set the version in `Cargo.toml` (`[workspace.package]` and the internal
-   crates in `[workspace.dependencies]`) to one with a suffix, such as `0.2.0-beta.2`, run
+   crates in `[workspace.dependencies]`) to one with a suffix, such as `0.2.0-beta.2`. Run
    `cargo update --workspace` here and in `fuzz/`, and give the version a section in
    `CHANGELOG.md` under `[Unreleased]`, with its link at the foot.
 2. Merge, then tag the merge on `main` and push the tag:

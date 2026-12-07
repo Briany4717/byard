@@ -2,7 +2,7 @@
 //!
 //! The claim is narrow and entirely visual: content inside a rounded clip
 //! survives, and the corner the clip rounds off does not. Nothing short of a
-//! readback settles it — the clip is carried as frame data, uploaded as a
+//! readback settles it: the clip is carried as frame data, uploaded as a
 //! uniform, and selected by a dynamic offset, and every one of those steps can
 //! be correct while the fragment shader still paints the corner.
 //!
@@ -151,7 +151,7 @@ fn render(
 }
 
 /// A frame with one box filling `AREA`, drawn inside a clip over the same
-/// rectangle — square-cornered or rounded.
+/// rectangle, square-cornered or rounded.
 fn framed(radii: [f32; 4]) -> RenderFrame {
     let mut frame = RenderFrame::new();
     frame.request_full_redraw();
@@ -193,7 +193,7 @@ fn a_rounded_clip_cuts_the_corner_and_keeps_the_middle() {
     let [x, y, w, h] = AREA;
     // Deliberately asymmetric, so the sample never lands on the box's own
     // diagonal. A solid box loses a one-pixel diagonal from its top-left
-    // corner to its centre on D3D12 — see #234; it reproduces
+    // corner to its centre on D3D12 (see #234); it reproduces
     // with no clip in the frame at all, so it is not this feature's and this
     // file must not fail for it.
     //
@@ -242,10 +242,10 @@ fn the_clipped_corner_is_antialiased() {
     // Scan the whole top-left corner quadrant rather than one diagonal
     // through it. The fade is a single pixel wide by construction, so a line
     // can cross the arc between two pixel centres and find only fully-in and
-    // fully-out samples on either side — a real antialiased edge would then
+    // fully-out samples on either side, and a real antialiased edge would then
     // read as jagged purely because of where the line was drawn.
     // Scanned strictly *inside* the box's own edges. The box fills `AREA`
-    // exactly, so its left and top edges are antialiased too — an earlier
+    // exactly, so its left and top edges are antialiased too. An earlier
     // version of this started at the box corner and would have passed on a
     // frame where the clip did nothing at all, reporting the box's own fringe
     // as the clip's arc.
@@ -268,8 +268,8 @@ fn the_clipped_corner_is_antialiased() {
 ///
 /// `ScrollView` clips every frame it scrolls and never has corners, so the
 /// zero-radius case has to stay exactly what it was: a scissor. This asserts
-/// the observable half of that — an unrounded clip's own corner is fully
-/// painted — which fails the moment a radius leaks into the default.
+/// the observable half of that, that an unrounded clip's own corner is fully
+/// painted, which fails the moment a radius leaks into the default.
 #[test]
 fn a_square_clip_stays_square() {
     let Some((device, queue, _turn)) = try_device() else {
@@ -281,7 +281,7 @@ fn a_square_clip_stays_square() {
     let image = render(&mut enc, &device, &queue, &framed([0.0; 4]));
 
     // The control: the identical box with no clip opened at all. If a defect
-    // shows in both, it is not the clip's — and the clip is the only thing
+    // shows in both, it is not the clip's, and the clip is the only thing
     // this file is entitled to accuse.
     let mut bare = RenderFrame::new();
     bare.request_full_redraw();
@@ -298,7 +298,7 @@ fn a_square_clip_stays_square() {
     // A coarse alpha map in the failure message. Two guesses at this from the
     // outside were both wrong, and the assertions sample four points, which
     // cannot distinguish "the clip cut the corners" from "nothing painted at
-    // all" — the distinction the whole diagnosis turns on.
+    // all", the distinction the whole diagnosis turns on.
     let map_of = |img: &[u8], title: &str| {
         let mut out = format!("\n{title}\n");
         for gy in 0..(SIZE / 8) {

@@ -42,8 +42,10 @@ anywhere a value is wanted, in a text, an attribute or a `let`.
 | Record | `{ name: "Ada", score: 3 }` |
 | Pair, quad | `(8, 16)`, `(top: 4, horizontal: 8)` |
 
-A colour is an `Int`. `0xRRGGBB` is opaque and `0xAARRGGBB` carries an alpha, so
-`0x80FF0000` is half-transparent red. Angles and durations are written with their
+A colour is written `0xRRGGBB`, which is opaque, or `0xAARRGGBB`, which carries an
+alpha, so `0x80FF0000` is half-transparent red. In edition 2026 a colour is an `Int`.
+From 2027 it is a [`Color`](language-reference.md#colours-durations-and-angles), and a
+number written where one is wanted is one. Angles and durations are written with their
 unit and mean something only where an angle or a duration is wanted, as in
 `rotate: 90deg` and `anim.linear(200ms)`.
 
@@ -66,9 +68,9 @@ From the loosest to the tightest:
 | `++` `--` | Add or subtract one, in actions only |
 | `.` `[ ]` `( )` | Field, index, call |
 
-`? :` binds tighter than `||`, unlike C and JavaScript, so `a || b ? x : y` is
-`a || (b ? x : y)`. That is almost never what was meant, so the checker warns about
-it. Write the parentheses you mean, `(a || b) ? x : y`:
+In edition 2026, `? :` binds tighter than `||`, unlike C and JavaScript, so
+`a || b ? x : y` is `a || (b ? x : y)`. That is almost never what was meant, so the
+checker warns about it. Write the parentheses you mean, `(a || b) ? x : y`:
 
 ```byld,fails
 View Main() {
@@ -82,12 +84,17 @@ View Main() {
 warning[MixedTernaryPrecedence]: `?:` binds tighter than `||`
 ```
 
+In edition 2027 the two swap, as in C: `a || b ? x : y` is `(a || b) ? x : y`, and
+there is no warning. `byard fix` writes the parentheses that keep an older program's
+meaning.
+
 `&&` and `||` stop as soon as the answer is known, so the right side may safely
 depend on the left: `xs.len > 0 && xs[0] > 5`.
 
 Arithmetic on two `Int`s gives an `Int`, so `7 / 2` is `3`. Make one side a
 `Float` for a fraction: `7 / 2.0` is `3.5`. Dividing by zero gives `0` and does
-not stop the app.
+not stop the app, and `byard dev` reports it as a
+[fault](language-reference.md#faults).
 
 `%` is the remainder, and is good for wrapping a counter or striping a list:
 `7 % 3` is `1`, `7.5 % 2` is `1.5`, and `n % 2 == 0` is true for even `n`. The
@@ -181,6 +188,45 @@ error[UnknownMethod]: `List<Int>` has no method `pusj` (did you mean `push`?)
 
 To show a list on screen, use `for`, as [layout](layout.md) does.
 
+## Maps and sets
+
+```byld
+View Main() {
+    var stock: Map<Str, Int> = ["A-100": 3, "B-200": 0]
+    var tags: Set<Str> = Set(["new", "sale"])
+
+    Column #[p: 24, gap: 6] {
+        Text("A-100: {stock["A-100"] ?? 0}, {stock.len} items")
+        Text("on sale: {tags.contains("sale")}")
+        for sku, qty in stock {
+            Text("{sku}: {qty}")
+        }
+        Button("Restock C-300") => stock["C-300"] = 12
+        Button("Tag clearance") => tags = tags.add("clearance")
+    }
+}
+```
+
+A `Map<K, V>` holds each key once, with its value. It is written `["key": value, …]`, and
+`[:]` with its type written for an empty one. `stock["A-100"]` is the value, or nothing when
+the key is not there, so give it a default with `??`. `stock["C-300"] = 12` adds a key or
+changes it.
+
+A `Set<T>` holds each item once. It is made with `Set([…])`, and `Set()` has nothing in it.
+`contains(x)` asks if an item is there.
+
+| Method | Result |
+|--------|--------|
+| `m.set(k, v)` | The map with `k` set to `v` |
+| `m.remove(k)` | The map without `k` |
+| `m.keys()`, `m.values()` | Its keys or its values, as a list |
+| `s.add(x)`, `s.remove(x)` | The set with or without `x` |
+| `s.union(t)`, `s.intersection(t)`, `s.difference(t)` | What both hold, what each holds, what `s` holds and `t` does not |
+
+Both keep the order things were added in, so a `for` over one goes the same way every time.
+Like a list's, their methods return a new value. A lookup takes the same time however many
+keys there are. The [reference](language-reference.md#maps-and-sets) has the rest.
+
 ## Records
 
 A record is a set of named values. It is what JSON becomes, and what you use for
@@ -260,6 +306,38 @@ one name are an error. A reply from a server is compared with the declared type
 when it is written into a `var`, and the first difference is reported, such as
 "item 3 has no `country`". See [data and I/O](data-and-io.md).
 
+## Values that may be missing
+
+```byld
+type User = { name: Str }
+
+View Main() {
+    var user: User? = none
+
+    Column #[p: 24, gap: 8] {
+        Text(user?.name ?? "Signed out")
+        when let u = user {
+            Button("Sign out {u.name}") => user = none
+        } else {
+            Button("Sign in") => user = { name: "Ada" }
+        }
+    }
+}
+```
+
+A `?` after a type says the value may be nothing: `var user: User? = none`. Before it is used,
+something has to answer for the nothing, and the checker says so when nothing does:
+
+- `a ?? b` gives a default.
+- `a?.b` reads a field, and is nothing when `a` is.
+- `when let u = user { … } else { … }` draws the first block with `u` holding the value, and the
+  `else` block when there is none. In an action, `if let` does the same.
+- `when user != none { … }` tests it.
+
+Writing `none` is not a read, so `user = none` needs no answer. `xs.get(i)` is the item at
+`i`, or nothing past the end, where `xs[i]` is the item itself. The
+[reference](language-reference.md#optional-values) says what each edition checks.
+
 ## Constants
 
 A `let` at the top of a file, outside any view, is a *constant*: a value with a name,
@@ -323,8 +401,7 @@ View Main() {
 
 A case is written `Size.large`. It can be compared with `==` and `!=`, chosen with `? :`, kept in a
 `var` and passed to a view. In a string it is its name, and that is also what a controller or JSON
-sees: an enum is text at run time. To show one thing for each case, use a chain of `when`s
-(see [`else when`](state.md#else-when)) or `? :`; there is no `match`.
+sees: an enum is text at run time.
 
 What an enum buys over a string is that a mistake is an error where it is written, with the
 closest case, instead of a value that is never equal to anything:
@@ -345,6 +422,67 @@ A case is a different type from text. Comparing one with a string, or passing a 
 the parameter is an enum, is a type error, and so is comparing two different enums. Cases are
 separated by commas or by line breaks. [Views and parameters](views-and-parameters.md#enum-parameters)
 shows an enum as a parameter, with the short form `variant: .tonal`.
+
+### `match`
+
+```byld
+enum Load { idle, loading, failed }
+
+View Main() {
+    var state = Load.idle
+
+    Column #[p: 24, gap: 8] {
+        match state {
+            .idle    => { Button("Load") => state = Load.loading }
+            .loading => Text("Loading")
+            .failed  => Text("Could not load")
+        }
+        Text(match state { .failed => "try again", else => "" })
+    }
+}
+```
+
+`match` does one thing for each case. Among the elements of a view it draws the arm that
+holds, in an action it runs it, and anywhere a value goes it gives one. A pattern is a case
+(`.idle`), a literal (`true`, `3`, `"a"`) or `else`.
+
+Every case has to be covered, or there has to be an `else`. A `match` that leaves a case out
+is an error that names it, so adding a case to an enum shows every place that has to handle
+it:
+
+```byld,fails
+enum Load { idle, loading, failed }
+
+View Main() {
+    var state = Load.idle
+    Text(match state { .idle => "idle", .loading => "loading" })
+}
+```
+
+```diagnostic
+error[NonExhaustive]
+```
+
+### Cases that carry values
+
+A case may carry values, named and typed as a record's fields are:
+
+```byld
+enum Load { idle, failed(message: Str), ready(count: Int) }
+
+View Main() {
+    var state = Load.failed(message: "offline")
+
+    Text(match state {
+        .idle => "Nothing yet"
+        .failed(message) => "Failed: {message}"
+        .ready(count) => "{count} items"
+    })
+}
+```
+
+The case is built with its fields by name, `Load.failed(message: "offline")`, and its values
+are read only through `match`, which binds them in the order they were declared.
 
 ## Lambdas
 
@@ -459,8 +597,10 @@ quantity from going below zero without a `fn`, and `n.max(0).min(10)` clamps it.
 `min` and `max` with no argument are still the ones of a list. To keep money
 exact, count it in whole cents as an `Int`; to show two decimals, use `{x:.2}`.
 
-`Int` arithmetic that goes past the largest `Int` wraps around without a
-warning today, so a sum of big numbers can come out negative.
+`Int` arithmetic that goes past the largest or smallest `Int` is a
+[fault](language-reference.md#faults). In edition 2027 the result stops at the
+largest or smallest `Int`. In 2026 it wraps around, so a sum of big numbers can
+come out negative.
 
 ```byld,fragment
 let moment = "2026-10-16T14:00"

@@ -33,7 +33,7 @@ struct ClipEntry {
     ///
     /// Honest provenance: this arrived while chasing a Windows failure that
     /// turned out to be #234, a pre-existing defect in `solid_box`, not this.
-    /// So the wider binding is not known to be *required* — it is correct,
+    /// So the wider binding is not known to be *required*: it is correct,
     /// it costs nothing, and the smaller one was never seen green on D3D12.
     _pad: array<vec4<f32>, 12>,
 };
@@ -48,8 +48,8 @@ struct ClipEntry {
 
 /// Signed distance to the clip's rounded rectangle: negative inside.
 ///
-/// Deliberately the same construction as `decorated_box.wgsl`'s corner SDF —
-/// a box distance with the corner's radius subtracted — so a clip's corner and
+/// Deliberately the same construction as `decorated_box.wgsl`'s corner SDF
+/// (a box distance with the corner's radius subtracted), so a clip's corner and
 /// a box's corner of the same radius land on the same curve. If they diverged,
 /// an image clipped to a card's radius would show a hairline of background
 /// against the card it sits in.
@@ -66,7 +66,7 @@ fn clip_sdf(p: vec2<f32>) -> f32 {
     if (q.x < 0.0 && q.y > 0.0) { r = clip_entry.radii.w; }
 
     // A radius past half the box folds the field in on itself, so it is
-    // clamped where it is consumed — the same rule, and the same reason, as
+    // clamped where it is consumed: the same rule, and the same reason, as
     // the decorated box's corners.
     r = min(r, min(half.x, half.y));
 
@@ -88,7 +88,7 @@ fn clip_coverage(p: vec2<f32>) -> f32 {
     // for a derivative to tell us that the units do not already say.
     //
     // An earlier version called `fwidth` here and was changed on the theory
-    // that it explained a Windows failure. It did not — that was #234 — so
+    // that it explained a Windows failure. It did not (that was #234), so
     // this stands on the reasoning above and not on that story.
     let d = clip_sdf(p);
     let rounded = saturate(1.0 - smoothstep(-0.5, 0.5, d));

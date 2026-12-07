@@ -5,7 +5,7 @@
 //   cd crates/byard-cli/examples/anchored_overlay
 //   cargo run -p byard-cli -- dev
 //
-// RFC-0017 could already float a panel in the viewport — centred, or pinned to
+// RFC-0017 could already float a panel in the viewport, centred or pinned to
 // an edge. What it could not say is "directly under *this* field". That is the
 // difference between a dialog and an autocomplete, and it is what `as` plus
 // `anchor_to` adds: an element names itself, and an overlay points at the name.

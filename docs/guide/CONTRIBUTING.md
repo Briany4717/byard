@@ -3,6 +3,9 @@
 The guide is an [mdBook](https://rust-lang.github.io/mdBook/). Its pages are in
 `src/`, its table of contents is `src/SUMMARY.md`, and `book.toml` configures it.
 
+Its look is Byard's own: `byard.css` sets the colours and the type, the fonts are in
+`src/byard-fonts/` with their licences, and `theme/` holds only the favicon.
+
 To read it as a book:
 
 ```sh

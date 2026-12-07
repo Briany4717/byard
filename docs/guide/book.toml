@@ -9,5 +9,8 @@ src = "src"
 build-dir = "book"
 
 [output.html]
+default-theme = "light"
+preferred-dark-theme = "coal"
+additional-css = ["byard.css"]
 git-repository-url = "https://github.com/Briany4717/byard"
 edit-url-template = "https://github.com/Briany4717/byard/edit/main/docs/guide/{path}"

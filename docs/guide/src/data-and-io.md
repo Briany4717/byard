@@ -43,7 +43,7 @@ View Main() {
 }
 ```
 
-A real weather screen, and no Rust. Byld reaches the network, JSON and storage
+A real weather screen, and no Rust. byld reaches the network, JSON and storage
 through *capabilities*: Rust services the engine provides, that a view calls the
 same way it would call a controller of its own. This chapter covers the three that
 come with Byard, then the two things that are part of the language and need no
@@ -108,9 +108,9 @@ error. JSON has records and lists and no maps or sets: `res.json as Map<Str, Int
 object, checks each value, and from there it is a `Map` of its keys, and `as Set<Str>` takes a
 list and is a `Set` of its items, each once. A field of a `type` written `Map` or `Set` is read
 the same way. A field whose type is an `enum` takes the name of one of its cases, as JSON writes a
-case (`"status": "open"`), or for a case that carries values a record naming the case in `case`
-with every declared field of its type (`{ "case": "failed", "message": "timeout" }`); any other
-value or missing or mistyped field does not fit, and an unknown case lists the enum's cases. An
+case (`"status": "open"`). A case that carries values is a record naming the case in `case`,
+with every declared field of its type (`{ "case": "failed", "message": "timeout" }`). Any other
+value, or a missing or mistyped field, does not fit, and an unknown case lists the enum's cases. An
 optional type (`T?`) accepts `none` (JSON `null`) or a value that fits `T`. Reading a field of a
 reply that was not given a type, `res.json.current.temperature_2m`, is the warning `untyped-reply`,
 which says to write the type; `[lints]` in `byard.toml` switches it off.
@@ -365,7 +365,7 @@ same time with a `Z`. Without `--now` a shot reads the real clock. In a Rust tes
 
 ## Store
 
-A *store* keeps values between runs. It is one JSON file, in the data directory your
+The `Store` capability keeps values between runs. It is one JSON file, in the data directory your
 platform gives the app, and you can open it and read it:
 
 ```byld
@@ -419,6 +419,9 @@ Writes are atomic: a crash halfway through leaves the old file or the new one, n
 of each. A file that has been damaged loads empty, the failure is reported, and the next
 write replaces it. Quitting waits for a write that is still running, so one asked for as
 the app closes is kept.
+
+A [`store` declaration](language-reference.md#stores) with `persist` keeps its fields in
+this same file, under the key it names, and needs no `get` or `set`.
 
 The file belongs to the app by its *identity*. Under `byard dev` that is the project's
 name. In a shipped app it is the executable's name, or the `app_id` you set in Rust, never

@@ -1,0 +1,171 @@
+/* The guide in Byard's identity: warm paper, near-black ink and one orange
+   signal, Space Grotesk for headings, Manrope for text and Space Mono for
+   code. The light and Rust themes take the paper; Coal, Navy and Ayu take
+   the dark ground. The fonts are in src/byard-fonts/, with their licences. */
+
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("byard-fonts/SpaceGrotesk-Variable.ttf") format("truetype");
+  font-weight: 300 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Manrope";
+  src: url("byard-fonts/Manrope-Variable.ttf") format("truetype");
+  font-weight: 200 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Space Mono";
+  src: url("byard-fonts/SpaceMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Space Mono";
+  src: url("byard-fonts/SpaceMono-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  --mono-font: "Space Mono", ui-monospace, monospace;
+  --code-font-size: 0.86em;
+  --font-display: "Space Grotesk", system-ui, sans-serif;
+  --font-ui: "Manrope", system-ui, sans-serif;
+  --shape-card: 28px 28px 0 28px;
+  --shape-ticket: 16px 16px 0 16px;
+}
+
+.light, .rust, html:not(.js) {
+  --paper-000: #fbfaf7;
+  --paper-200: #e8e5dd;
+  --ink-200: #45474d;
+  --line-100: #cfcabd;
+  --signal-100: #fbdccc;
+  --signal-500: #e0531a;
+  --signal-600: #b23f0c;
+  --cobalt-500: #2a56e0;
+
+  --bg: #f3f1ec;
+  --fg: #101114;
+  --sidebar-bg: #e8e5dd;
+  --sidebar-fg: #101114;
+  --sidebar-non-existant: #64666c;
+  --sidebar-active: #b23f0c;
+  --sidebar-spacer: #cfcabd;
+  --scrollbar: #64666c;
+  --icons: #45474d;
+  --icons-hover: #101114;
+  --links: #b23f0c;
+  --inline-code-color: #101114;
+  --theme-popup-bg: #fbfaf7;
+  --theme-popup-border: #64666c;
+  --theme-hover: #fbdccc;
+  --quote-bg: #fbfaf7;
+  --quote-border: #e0531a;
+  --table-border-color: #cfcabd;
+  --table-header-bg: #e8e5dd;
+  --table-alternate-bg: #fbfaf7;
+  --searchbar-border-color: #64666c;
+  --searchbar-bg: #fbfaf7;
+  --searchbar-fg: #101114;
+  --searchbar-shadow-color: #101114;
+  --searchresults-header-fg: #45474d;
+  --searchresults-border-color: #cfcabd;
+  --searchresults-li-bg: #fbfaf7;
+  --search-mark-bg: #fbdccc;
+  --color-scheme: light;
+}
+
+.coal, .navy, .ayu {
+  --paper-000: #1b1c21;
+  --paper-200: #08090b;
+  --ink-200: #bdbab1;
+  --line-100: #33353c;
+  --signal-100: #3d1e10;
+  --signal-500: #ff6a2b;
+  --signal-600: #ff8f5c;
+  --cobalt-500: #86a2ff;
+
+  --bg: #101114;
+  --fg: #f3f1ec;
+  --sidebar-bg: #08090b;
+  --sidebar-fg: #f3f1ec;
+  --sidebar-non-existant: #94928b;
+  --sidebar-active: #ff8f5c;
+  --sidebar-spacer: #33353c;
+  --scrollbar: #94928b;
+  --icons: #bdbab1;
+  --icons-hover: #f3f1ec;
+  --links: #ff8f5c;
+  --inline-code-color: #f3f1ec;
+  --theme-popup-bg: #1b1c21;
+  --theme-popup-border: #94928b;
+  --theme-hover: #3d1e10;
+  --quote-bg: #1b1c21;
+  --quote-border: #ff6a2b;
+  --table-border-color: #33353c;
+  --table-header-bg: #1b1c21;
+  --table-alternate-bg: #15161a;
+  --searchbar-border-color: #94928b;
+  --searchbar-bg: #1b1c21;
+  --searchbar-fg: #f3f1ec;
+  --searchbar-shadow-color: #f3f1ec;
+  --searchresults-header-fg: #bdbab1;
+  --searchresults-border-color: #33353c;
+  --searchresults-li-bg: #1b1c21;
+  --search-mark-bg: #3d1e10;
+  --color-scheme: dark;
+}
+
+html { font-family: var(--font-ui); }
+body { font-size: 1.6rem; line-height: 1.6; }
+
+.content h1, .content h2, .content h3, .content h4, .menu-title {
+  font-family: var(--font-display);
+  letter-spacing: -0.01em;
+}
+.content h1 { font-weight: 700; letter-spacing: -0.03em; }
+.content h2, .content h3 { font-weight: 600; }
+
+.content a:focus-visible, .sidebar a:focus-visible, button:focus-visible {
+  outline: 2.5px solid var(--cobalt-500);
+  outline-offset: 4px;
+}
+
+/* Code blocks: a card on a sunken surface. Inline code: a barely rounded tag. */
+pre, pre > code.hljs, .hljs {
+  background: var(--paper-200);
+}
+pre {
+  border-radius: var(--shape-card);
+  overflow: hidden;
+}
+pre > code { padding: 1.4rem 1.8rem; }
+:not(pre) > code {
+  padding: 0.1em 0.35em;
+  background: var(--paper-200);
+  border-radius: 2px;
+}
+
+/* The chapter in the sidebar that is open is marked with the signal. */
+.sidebar .chapter li.chapter-item a.active {
+  color: var(--sidebar-active);
+  font-weight: 700;
+}
+
+blockquote {
+  border-block: none;
+  border-inline-start: 3px solid var(--quote-border);
+  border-radius: 0 16px 16px 0;
+}
+
+table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.nav-chapters {
+  border-radius: var(--shape-ticket);
+}

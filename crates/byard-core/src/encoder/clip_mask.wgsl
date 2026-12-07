@@ -2,7 +2,7 @@
 //
 // One job, and deliberately the smallest shader in the engine: take the
 // triangles of a tessellated path and write full coverage where they land.
-// The antialiasing is not done here — it comes from the multisampled
+// The antialiasing is not done here: it comes from the multisampled
 // attachment this draws into, which is resolved down to the single-sample
 // coverage texture the clip test samples.
 //

@@ -571,7 +571,7 @@ fn resolve(in: VertexOutput, kind: u32, cap: u32, half_w: f32) -> Resolved {
 /// This is the whole reason the arc is not left to the shared `conic_t`. That
 /// one measures a full turn about the centre of a box, so a 270° gauge would
 /// spend three quarters of its ramp on the ring and throw the rest away behind
-/// it — which looks *nearly* right, and is how a wrong gradient survives
+/// it, which looks *nearly* right, and is how a wrong gradient survives
 /// review.
 ///
 /// The arc supplies the centre; the gradient's own `start` (`axis.z`) is an

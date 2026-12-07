@@ -9,7 +9,7 @@
 //!
 //! So the claim here is deliberately the narrow one a readback can carry: two
 //! families produce **different** pixels, and one family produces the same
-//! pixels twice. Not which is wider, and not how much ink — that would be a
+//! pixels twice. Not which is wider, and not how much ink: that would be a
 //! measurement of whichever fonts the machine happens to have.
 //!
 //! Skips cleanly when no GPU adapter is available.

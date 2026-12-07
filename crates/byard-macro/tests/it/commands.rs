@@ -39,19 +39,27 @@ impl NativeView for CommandChart {
         self.total = at;
         at > 0
     }
+
+    /// A multiword Rust name, to pin the camelCase spelling byld calls:
+    /// `zoom_in` is `zoomIn`, as a controller method is.
+    #[command]
+    fn zoom_in(&mut self) {
+        self.total = 0;
+    }
 }
 
 #[test]
 fn the_catalog_is_read_off_the_command_methods() {
     let commands = <CommandChart as NativeView>::commands();
     let names: Vec<&str> = commands.iter().map(|c| c.name).collect();
-    assert_eq!(names, ["bump", "fail", "ping", "seekTo"]);
+    assert_eq!(names, ["bump", "fail", "ping", "seekTo", "zoomIn"]);
     assert_eq!(commands[0].args, &[NativePropType::Int]);
     assert_eq!(commands[0].returns, Some(NativePropType::Int));
     assert_eq!(commands[1].returns, Some(NativePropType::Int));
     assert_eq!(commands[2].returns, None, "`()` returns nothing");
     assert_eq!(commands[3].args, &[NativePropType::Int]);
     assert_eq!(commands[3].returns, Some(NativePropType::Bool));
+    assert_eq!(commands[4].returns, None);
 }
 
 #[test]
@@ -61,8 +69,9 @@ fn registering_a_view_keeps_its_commands_in_the_catalog() {
         assert!(byard::render::registry::register::<CommandChart>());
     });
     let info: NativeViewInfo = byard::render::registry::info("CommandChart").expect("registered");
-    assert_eq!(info.commands.len(), 4);
+    assert_eq!(info.commands.len(), 5);
     assert_eq!(info.commands[3].name, "seekTo");
+    assert_eq!(info.commands[4].name, "zoomIn");
 }
 
 #[test]

@@ -425,6 +425,21 @@ impl NativeView for Glow {
 mod tests {
     use super::MeanLine;
 
+    /// The chart's command, through the dispatch byld reaches: the name is the
+    /// manifest's `peakValue`, and the answer is the largest bar's value.
+    #[test]
+    fn the_peak_command_answers_the_largest_bar() {
+        use byard::render::NativeView;
+        let mut chart = super::Sparkline {
+            data: vec![-4.0, 3.0, 8.0],
+            ..super::Sparkline::default()
+        };
+        assert_eq!(
+            chart.invoke_command("peakValue", Vec::new()),
+            Ok(byard::bridge::HostValue::Float(8.0))
+        );
+    }
+
     #[test]
     fn the_mean_is_asked_for_again_when_a_value_moves() {
         let mut line = MeanLine {

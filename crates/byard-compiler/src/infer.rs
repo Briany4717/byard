@@ -632,6 +632,11 @@ fn anchors_in(members: &[Member], out: &mut HashSet<Symbol>) {
                 }
             }
             Member::For { body, .. } | Member::Route { body, .. } => anchors_in(body, out),
+            Member::Match { arms, .. } => {
+                for arm in arms {
+                    anchors_in(&arm.body, out);
+                }
+            }
             _ => {}
         }
     }

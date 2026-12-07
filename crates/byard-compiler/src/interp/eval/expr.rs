@@ -967,6 +967,11 @@ impl Interpreter {
                     return Box::new(|_| Value::Unit);
                 };
                 let _ = call_span;
+                if let Some(lowered) =
+                    self.lower_command_call(callee, args, ok.as_ref(), err.as_ref(), *span)
+                {
+                    return lowered;
+                }
                 self.lower_controller_call(callee, args, ok.as_ref(), err.as_ref(), *span)
                     .unwrap_or_else(|| {
                         // Arms were written on a receiver that resolves to
@@ -1925,6 +1930,15 @@ impl Interpreter {
             {
                 return self.lower_clock_read(name, callee.span());
             }
+        }
+        // A call on an element's `as` name: a native view's command
+        // (RFC-0070 §4), checked against the view's declaration. Before the
+        // collection methods, which answer to a method name alone: `add` is
+        // both a `Set`'s and a command's, and the receiver decides. A name
+        // bound as a value is not an element, which is what keeps
+        // `xs.add(x)` the `Set` method.
+        if let Some(lowered) = self.lower_command_call(callee, args, None, None, callee.span()) {
+            return lowered;
         }
         // Collection method calls (RFC-0027 §4): `xs.push(v)`, `.removeAt(i)`,
         // `.contains(v)`, `.map(f)`, `.filter(f)`, each pure and value-returning.

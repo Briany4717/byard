@@ -638,6 +638,7 @@ impl Interpreter {
             };
             dispatcher.spawn_call(call.controller, call.method, call.args, continuation);
         }
+        self.drain_platform_commands();
     }
 
     /// Applies everything the pool completed since the last tick (RFC-0028 §5

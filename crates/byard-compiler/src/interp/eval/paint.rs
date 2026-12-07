@@ -1771,6 +1771,7 @@ impl Interpreter {
                         view_rect,
                         opacity,
                         transform,
+                        elem_idx,
                     );
                     // Events: the same hit-rect rules an intrinsic follows, so
                     // a standard pointer handler on a platform view works as

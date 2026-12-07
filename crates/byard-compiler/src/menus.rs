@@ -106,6 +106,12 @@ impl<'a> Walk<'a, '_> {
         for member in members {
             match member {
                 Member::Element(el) => {
+                    // A call of one of the program's own views is content, not
+                    // a menu element, even if it is named `MenuItem`.
+                    if let Some(view) = self.view(el) {
+                        self.enter_view(view, place, region, surface);
+                        continue;
+                    }
                     let name = el.name.as_str();
                     let mut child_place = place;
                     let mut child_region = region;

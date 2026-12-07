@@ -719,6 +719,7 @@ dependencies = [
  "smithay-client-toolkit",
  "wayland-backend",
  "wgpu",
+ "windows",
  "winit",
  "xkbcommon-dl",
 ]

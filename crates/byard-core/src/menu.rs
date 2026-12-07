@@ -617,9 +617,6 @@ mod tests {
 
     #[test]
     fn menu_ids_are_unique_within_the_default_bar() {
-        let bar = default_macos_menu_bar("App", true);
-        let mut menus: Vec<MenuId> = Vec::new();
-        let mut items: Vec<MenuItemId> = Vec::new();
         fn walk(menu: &MenuDesc, menus: &mut Vec<MenuId>, items: &mut Vec<MenuItemId>) {
             menus.push(menu.id);
             for entry in &menu.entries {
@@ -630,6 +627,9 @@ mod tests {
                 }
             }
         }
+        let bar = default_macos_menu_bar("App", true);
+        let mut menus: Vec<MenuId> = Vec::new();
+        let mut items: Vec<MenuItemId> = Vec::new();
         for menu in &bar.menus {
             walk(menu, &mut menus, &mut items);
         }

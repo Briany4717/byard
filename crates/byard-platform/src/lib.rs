@@ -205,7 +205,15 @@ impl WinitHost {
     pub fn run<H: PlatformHost>(self, host: H) -> Result<(), ByardError> {
         // A user-event loop so the logic thread can wake it via a proxy when it
         // publishes a changed frame (see `FramePublished` / the frame waker).
-        let event_loop = EventLoop::<UserEvent>::with_user_event()
+        let mut builder = EventLoop::<UserEvent>::with_user_event();
+        // RFC-0071 §3: a Win32 menu reports its choice as `WM_COMMAND`, which
+        // only a message hook sees before winit.
+        #[cfg(target_os = "windows")]
+        {
+            use winit::platform::windows::EventLoopBuilderExtWindows;
+            builder.with_msg_hook(menus::msg_hook);
+        }
+        let event_loop = builder
             .build()
             .map_err(|e| ByardError::Platform(e.to_string()))?;
         // Poll mode for live-reload dev tools; Wait mode for shipped applications

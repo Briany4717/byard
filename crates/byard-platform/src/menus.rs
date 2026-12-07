@@ -34,7 +34,9 @@ impl Menus {
     pub(crate) fn attach(&mut self, surface: SurfaceId, window: &winit::window::Window) {
         #[cfg(target_os = "macos")]
         self.mac.attach(surface, window);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        win32::attach(surface, window);
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let _ = (surface, window);
     }
 
@@ -42,7 +44,9 @@ impl Menus {
     pub(crate) fn detach(&mut self, surface: SurfaceId) {
         #[cfg(target_os = "macos")]
         self.mac.detach(surface);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        win32::detach(surface);
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let _ = surface;
     }
 
@@ -59,7 +63,9 @@ impl Menus {
     pub(crate) fn apply(&mut self, changes: Vec<MenuChange>) {
         #[cfg(target_os = "macos")]
         self.mac.apply(changes);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        win32::apply(changes);
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         drop(changes);
     }
 
@@ -70,7 +76,11 @@ impl Menus {
         {
             macos::take_commands()
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            win32::take_commands()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             Vec::new()
         }
@@ -624,6 +634,284 @@ mod macos {
             );
             assert_eq!(role_selector(MenuRole::Copy), None);
             assert_eq!(role_selector(MenuRole::Preferences), None);
+        }
+    }
+}
+
+/// The message hook of a Win32 menu (see [`win32::msg_hook`]).
+#[cfg(target_os = "windows")]
+pub(crate) fn msg_hook(msg: *const core::ffi::c_void) -> bool {
+    win32::msg_hook(msg)
+}
+
+#[cfg(target_os = "windows")]
+mod win32 {
+    #![allow(unsafe_code)]
+
+    use std::sync::Mutex;
+
+    use byard_core::SurfaceId;
+    use byard_core::menu::{
+        ContextMenuDesc, EditCommand, MenuBarDesc, MenuChange, MenuCommand, MenuDesc, MenuEntry,
+        MenuItemId, MenuRole,
+    };
+    use windows::Win32::Foundation::{HWND, POINT};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreateMenu, CreatePopupMenu, DestroyMenu, GetMenu, HMENU, MF_CHECKED,
+        MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, SetMenu, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
+        TPM_TOPALIGN, TrackPopupMenuEx, WM_COMMAND,
+    };
+    use windows::core::PCWSTR;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    /// Commands raised by Win32 menu items, waiting for the event loop.
+    static COMMANDS: Mutex<Vec<(SurfaceId, MenuCommand)>> = Mutex::new(Vec::new());
+
+    /// The window handle and scale of each surface.
+    static WINDOWS: Mutex<Vec<(isize, SurfaceId, f32)>> = Mutex::new(Vec::new());
+
+    /// Where an edit command starts in a command id; ids below it are items.
+    const EDIT_TAG: i64 = 0x8000_0000;
+
+    const EDITS: [EditCommand; 6] = [
+        EditCommand::Undo,
+        EditCommand::Redo,
+        EditCommand::Cut,
+        EditCommand::Copy,
+        EditCommand::Paste,
+        EditCommand::SelectAll,
+    ];
+
+    fn edit_index(edit: EditCommand) -> i64 {
+        EDITS
+            .iter()
+            .position(|e| *e == edit)
+            .map_or(0, |i| i64::try_from(i).unwrap_or(0))
+    }
+
+    fn edit_at(index: i64) -> Option<EditCommand> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| EDITS.get(i).copied())
+    }
+
+    pub(crate) fn attach(surface: SurfaceId, window: &winit::window::Window) {
+        let Ok(handle) = window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::Win32(h) = handle.as_raw() else {
+            return;
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let scale = window.scale_factor() as f32;
+        if let Ok(mut windows) = WINDOWS.lock() {
+            windows.retain(|(_, s, _)| *s != surface);
+            windows.push((h.window.get(), surface, scale));
+        }
+    }
+
+    pub(crate) fn detach(surface: SurfaceId) {
+        if let Ok(mut windows) = WINDOWS.lock() {
+            windows.retain(|(_, s, _)| *s != surface);
+        }
+    }
+
+    fn window_of(surface: SurfaceId) -> Option<(isize, f32)> {
+        WINDOWS
+            .lock()
+            .ok()?
+            .iter()
+            .find(|(_, s, _)| *s == surface)
+            .map(|(h, _, scale)| (*h, *scale))
+    }
+
+    fn surface_of(hwnd: isize) -> Option<SurfaceId> {
+        WINDOWS
+            .lock()
+            .ok()?
+            .iter()
+            .find(|(h, _, _)| *h == hwnd)
+            .map(|(_, s, _)| *s)
+    }
+
+    pub(crate) fn take_commands() -> Vec<(SurfaceId, MenuCommand)> {
+        COMMANDS
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default()
+    }
+
+    fn queue(surface: SurfaceId, command: MenuCommand) {
+        if let Ok(mut queue) = COMMANDS.lock() {
+            queue.push((surface, command));
+        }
+    }
+
+    /// The message hook: a `WM_COMMAND` from a menu of ours becomes a command.
+    /// Returns whether winit's own dispatch is disabled, which it never is.
+    pub(crate) fn msg_hook(msg: *const core::ffi::c_void) -> bool {
+        let msg = unsafe { &*(msg as *const MSG) };
+        if msg.message != WM_COMMAND {
+            return false;
+        }
+        let id = i64::from(msg.wParam.0 as u32 & 0xFFFF);
+        let Some(surface) = surface_of(msg.hwnd.0 as isize) else {
+            return false;
+        };
+        let command = if id >= EDIT_TAG {
+            edit_at(id - EDIT_TAG).map(MenuCommand::Edit)
+        } else {
+            u32::try_from(id)
+                .ok()
+                .map(|id| MenuCommand::Activate(MenuItemId(id)))
+        };
+        if let Some(command) = command {
+            queue(surface, command);
+        }
+        false
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn append(
+        menu: HMENU,
+        flags: windows::Win32::UI::WindowsAndMessaging::MENU_ITEM_FLAGS,
+        id: usize,
+        text: &str,
+    ) {
+        let text = wide(text);
+        unsafe {
+            let _ = AppendMenuW(menu, flags, id, PCWSTR::from_raw(text.as_ptr()));
+        }
+    }
+
+    /// One menu description as a Win32 menu. `top` makes a menu bar's menu
+    /// (`CreateMenu`), anything else a popup (`CreatePopupMenu`).
+    fn build_menu(desc: &MenuDesc, surface: SurfaceId, top: bool) -> HMENU {
+        let menu =
+            unsafe { if top { CreateMenu() } else { CreatePopupMenu() } }.unwrap_or_default();
+        for entry in &desc.entries {
+            match entry {
+                MenuEntry::Separator => append(menu, MF_SEPARATOR, 0, ""),
+                MenuEntry::Submenu(sub) => {
+                    let child = build_menu(sub, surface, false);
+                    let title = wide(&sub.title);
+                    unsafe {
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_POPUP,
+                            child.0 as usize,
+                            PCWSTR::from_raw(title.as_ptr()),
+                        );
+                    }
+                }
+                MenuEntry::Item(item) => {
+                    let mut flags = MF_STRING;
+                    if !item.enabled {
+                        flags |= MF_GRAYED;
+                    }
+                    if item.checked == Some(true) {
+                        flags |= MF_CHECKED;
+                    }
+                    let mut label = item.label.clone();
+                    if let Some(chord) = &item.shortcut {
+                        label.push('\t');
+                        label.push_str(&chord.label());
+                    }
+                    let low = match item.role.and_then(MenuRole::edit_command) {
+                        Some(edit) => EDIT_TAG + edit_index(edit),
+                        None => i64::from(item.id.0),
+                    };
+                    let _ = surface;
+                    append(menu, flags, low as usize, &label);
+                }
+            }
+        }
+        menu
+    }
+
+    fn install(surface: SurfaceId, bar: Option<&MenuBarDesc>) {
+        let Some((hwnd, _)) = window_of(surface) else {
+            return;
+        };
+        let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+        let old = unsafe { GetMenu(hwnd) };
+        let old = (!old.is_invalid()).then_some(old);
+        let Some(bar) = bar else {
+            unsafe {
+                let _ = SetMenu(hwnd, None);
+                if let Some(old) = old {
+                    let _ = DestroyMenu(old);
+                }
+            }
+            return;
+        };
+        let menu = unsafe { CreateMenu() }.unwrap_or_default();
+        for desc in &bar.menus {
+            let sub = build_menu(desc, surface, false);
+            let title = wide(&desc.title);
+            unsafe {
+                let _ = AppendMenuW(
+                    menu,
+                    MF_POPUP,
+                    sub.0 as usize,
+                    PCWSTR::from_raw(title.as_ptr()),
+                );
+            }
+        }
+        unsafe {
+            let _ = SetMenu(hwnd, Some(menu));
+            if let Some(old) = old {
+                let _ = DestroyMenu(old);
+            }
+        }
+    }
+
+    fn open_context(surface: SurfaceId, pos: (f32, f32), menu: &ContextMenuDesc) {
+        let Some((hwnd, scale)) = window_of(surface) else {
+            return;
+        };
+        if !menu.enabled || menu.entries.is_empty() {
+            return;
+        }
+        let desc = MenuDesc {
+            id: byard_core::menu::MenuId(0),
+            title: String::new(),
+            enabled: true,
+            entries: menu.entries.clone(),
+        };
+        let hmenu = build_menu(&desc, surface, false);
+        let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+        let mut point = POINT {
+            x: (pos.0 * scale) as i32,
+            y: (pos.1 * scale) as i32,
+        };
+        unsafe {
+            let _ = ClientToScreen(hwnd, &mut point);
+            let _ = TrackPopupMenuEx(
+                hmenu,
+                (TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON).0,
+                point.x,
+                point.y,
+                hwnd,
+                None,
+            );
+            let _ = DestroyMenu(hmenu);
+        }
+    }
+
+    pub(crate) fn apply(changes: Vec<MenuChange>) {
+        for change in changes {
+            match change {
+                MenuChange::SetMenuBar { surface, bar } => install(surface, bar.as_ref()),
+                MenuChange::OpenContextMenu { surface, pos, menu } => {
+                    open_context(surface, pos, &menu);
+                }
+                MenuChange::UpdateContextMenu { .. } | MenuChange::CloseContextMenu { .. } => {}
+            }
         }
     }
 }

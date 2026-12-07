@@ -117,7 +117,8 @@ View Main() {
 }
 ```
 
-`popup: true` makes the overlay a surface of its own, placed against the
-anchor: an `NSPanel` on macOS, an owned popup window on Windows, an `xdg_popup`
-on Wayland and an override-redirect window on X11. Without it an overlay is
-drawn inside its window as before.
+`popup: true` makes the overlay a surface of its own when the program has
+surfaces to make it of (a `Window` or a `Panel`), placed against the anchor:
+an `xdg_popup` on Wayland, an owned popup window on Windows and macOS. In the
+one implicit window of a single-window program it is drawn inside, as before.
+Without `popup: true` an overlay is always drawn inside its window.

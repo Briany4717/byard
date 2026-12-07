@@ -1964,6 +1964,11 @@ impl EncoderSubsystem {
             }
         } else {
             for t in textures {
+                // Already resident: uploaded by the host, as a platform view's
+                // snapshot is, so there is no file to decode.
+                if self.texture_cache.mark_used(&t.src) {
+                    continue;
+                }
                 let decoded = texture_sampler::DecodedImage {
                     src: t.src.clone(),
                     result: texture_sampler::decode_rgba(&t.src),

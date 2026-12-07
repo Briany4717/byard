@@ -300,6 +300,12 @@ impl App {
             frame.request_full_redraw();
             frame.set_access_wanted(plan.access.is_some());
             interp.render(&tree, &mut frame, w, h);
+            // A platform view's picture comes from its Rust type, not a file:
+            // upload it before the frame that names it is encoded (RFC-0069
+            // §11).
+            for (src, image) in interp.take_snapshots() {
+                target.upload_snapshot(src, image);
+            }
             faults.tell(interp.take_faults());
             // Every frame is drawn, not only the last: a layer a view wrote on
             // an earlier frame has to reach the texture it lives in.
@@ -490,6 +496,20 @@ impl Target {
         // Through the encoder, which also asks for the frame's GPU timings.
         self.encoder.submit(commands);
         Ok(())
+    }
+
+    /// Uploads one platform view snapshot under the source its frame names it
+    /// by, so the encoder draws it instead of decoding a file.
+    fn upload_snapshot(&mut self, src: String, image: byard_core::render::Image) {
+        let decoded = byard_core::encoder::DecodedImage {
+            src,
+            result: Ok(byard_core::encoder::texture_sampler::DecodedRgba {
+                width: image.width(),
+                height: image.height(),
+                bytes: image.into_rgba(),
+            }),
+        };
+        self.encoder.apply_decoded(decoded);
     }
 
     /// The picture, as tightly packed opaque RGBA8 rows.
@@ -741,6 +761,70 @@ mod tests {
         // Frames at 0, 16, 32, 48 and 64 ms.
         assert_eq!(text.matches("\"encode.frame\"").count(), 5, "{text}");
         assert_eq!(text.matches("\"interp.render\"").count(), 5, "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A platform view's `snapshot` is drawn in its place: the headless shot
+    /// has no OS view, so the picture is what the Rust type returns (RFC-0069
+    /// §11). Skipped where there is no GPU.
+    #[test]
+    fn a_shot_draws_a_platform_views_snapshot() {
+        use byard_core::render::{
+            Host, Image, NativeProps, PlatformView, PlatformViewError, PlatformViewInfo,
+            PlatformViewMeta,
+        };
+
+        #[derive(Default)]
+        struct Solid;
+
+        impl NativeProps for Solid {}
+
+        impl PlatformView for Solid {
+            fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
+                Ok(())
+            }
+
+            fn snapshot(&self) -> Option<Image> {
+                Some(Image::solid(2, 2, [255, 0, 0, 255]))
+            }
+        }
+
+        impl PlatformViewMeta for Solid {
+            const INFO: PlatformViewInfo = PlatformViewInfo {
+                name: "ShotSolidProbe",
+                props: &[],
+                events: &[],
+            };
+
+            fn create() -> Box<dyn PlatformView> {
+                Box::new(Self)
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("byard-shot-snapshot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("main.byd"),
+            "View Main() { ShotSolidProbe #[width: 40, height: 20] }\n",
+        )
+        .unwrap();
+        let png = dir.join("shot.png");
+        let result = App::new(dir.join("main.byd"))
+            .size(100, 50)
+            .platform_view::<Solid>()
+            .shot(&png, &Shot::after(0));
+        if let Err(ByardError::Platform(message)) = &result {
+            if message.starts_with("no GPU") {
+                return;
+            }
+        }
+        result.unwrap();
+        let image = image::open(&png).unwrap().to_rgba8();
+        // The element is 40x20 at the top left, the shot is 2 device pixels
+        // per logical pixel: its middle is red, the picture's corner outside
+        // it is not.
+        assert_eq!(image.get_pixel(40, 20).0, [255, 0, 0, 255]);
+        assert_ne!(image.get_pixel(180, 80).0, [255, 0, 0, 255]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -78,3 +78,18 @@ calls_1000_over_10_percent = 500
 steady_frame_allocations = 0
 # CPU readback/upload bytes on a 4K external texture frame (RFC-0069 §10b, §12).
 readback_bytes = 0
+
+[web_shell]
+# Wakes of the logic thread per second in examples/web_shell with its two
+# starting tabs settled (one showing, one asleep): an idle shell sleeps.
+# Read by examples/web_shell/tests/budgets.rs.
+idle_logic_wakes_per_second = 0
+# Resident set of the process running that shell with one page element
+# mounted, the Byard side only: the chrome, the interpreter and one tab. A web
+# engine's own memory is its process's, not Byard's. Read by the same test.
+idle_rss_bytes = 64000000
+# How much of a sleeping tab's memory is released. On a real engine that is
+# its web content process, measured on macOS; here it is the page view the
+# shell owns, hidden when the tab sleeps and placed again when it wakes, with
+# the tab's address and history kept in Byard. Read by the same test.
+hidden_tab_release_percent = 90

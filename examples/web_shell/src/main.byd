@@ -1,0 +1,427 @@
+// Web Shell: a browser whose chrome is Byard and whose page is an OS view.
+//
+// Run it from the repository root:
+//   cargo run -p web-shell
+//
+// The page is a platform view (`WebView` in src/webview.rs): Byard lays it out
+// and the OS composites it. This file is the chrome around it: the tab strip,
+// the address field with its suggestions, the toolbar, the context menu and
+// the status line. Everything a tab keeps (its address, its history, whether
+// it is asleep) lives here, so sleeping a tab only throws away its page view.
+//
+// Try it:
+//   - type in the address field, and pick a suggestion;
+//   - press the menu, or right-click the page, for back, forward, reload,
+//     sleep, a new tab and close;
+//   - click another tab: the one you left sleeps, and its page view is
+//     destroyed. Click it again and it is made fresh from the address it kept;
+//   - paste a link into the strip at the bottom and press Enter.
+
+type Tab = {
+    id: Int,
+    title: Str,
+    url: Str,
+    history: List<Str>,
+    at: Int,
+    progress: Float,
+    sleeping: Bool,
+}
+
+// The host of an address, for a page title: "https://a.b/c" is "a.b".
+fn hostOf(url: Str) -> Str =>
+    url.replace("https://", "").replace("http://", "").split("/")[0]
+
+fn titleOf(url: Str) -> Str =>
+    url.startsWith("about:") ? "New tab" : hostOf(url) == "" ? "New tab" : hostOf(url)
+
+// An address as a browser takes it: what has a scheme keeps it, and what does
+// not gets https.
+fn fullUrl(url: Str) -> Str =>
+    (url.contains("://") || url.startsWith("about:")) ? url : "https://{url}"
+
+// One tab, changed. Every change is a new list, the way the language's list
+// methods are, so the write is what the screen sees.
+fn setTitle(tabs: List<Tab>, id: Int, title: Str) -> List<Tab> =>
+    tabs.map(t => t.id == id ? { ..t, title: title } : t)
+
+fn setProgress(tabs: List<Tab>, id: Int, progress: Float) -> List<Tab> =>
+    tabs.map(t => t.id == id ? { ..t, progress: progress } : t)
+
+fn setSleeping(tabs: List<Tab>, id: Int, sleeping: Bool) -> List<Tab> =>
+    tabs.map(t => t.id == id ? { ..t, sleeping: sleeping } : t)
+
+// Awake `id`, asleep everywhere else: a background tab gives its OS view back.
+fn onlyAwake(tabs: List<Tab>, id: Int) -> List<Tab> =>
+    tabs.map(t => t.id == id ? { ..t, sleeping: false } : { ..t, sleeping: true })
+
+// A new visit: the forward history is dropped, as a browser does.
+fn visit(tabs: List<Tab>, id: Int, url: Str) -> List<Tab> =>
+    tabs.map(
+        t => t.id == id
+            ? {
+                ..t,
+                url: url,
+                title: titleOf(url),
+                history: t.history.slice(0, t.at + 1) + [url],
+                at: t.at + 1,
+                progress: 0.1,
+                sleeping: false,
+            }
+            : t,
+    )
+
+fn atHistory(tabs: List<Tab>, id: Int, step: Int) -> List<Tab> =>
+    tabs.map(
+        t => t.id == id && t.at + step >= 0 && t.at + step < t.history.len
+            ? {
+                ..t,
+                at: t.at + step,
+                url: t.history[t.at + step],
+                title: titleOf(t.history[t.at + step]),
+                progress: 0.1,
+                sleeping: false,
+            }
+            : t,
+    )
+
+View Main() {
+    var nextId = 3
+    var active = 1
+    var tabs: List<Tab> = [
+        {
+            id: 1,
+            title: "byard.dev",
+            url: "https://byard.dev",
+            history: ["https://byard.dev"],
+            at: 0,
+            progress: 1.0,
+            sleeping: false,
+        },
+        {
+            id: 2,
+            title: "docs.rs/byard",
+            url: "https://docs.rs/byard",
+            history: ["https://docs.rs/byard"],
+            at: 0,
+            progress: 1.0,
+            sleeping: true,
+        },
+    ]
+    var address = "https://byard.dev"
+    var typing = false
+    var menu = false
+    var dropped = ""
+
+    let current = tabs.find(t => t.id == active) ?? {
+        id: 0,
+        title: "New tab",
+        url: "about:blank",
+        history: [],
+        at: 0,
+        progress: 1.0,
+        sleeping: false,
+    }
+
+    // What the address field offers: the fixed shelf, narrowed by what is
+    // typed, and never more than four.
+    let shelf = ["byard.dev", "docs.rs/byard", "github.com/Briany4717/byard", "wikipedia.org"]
+    let shown = shelf.filter(s => address == "" || s.contains(address.replace("https://", "")))
+    let suggestions = shown.slice(0, 4)
+
+    let go = (url: Str) => {
+        let full = fullUrl(url)
+        tabs = visit(tabs, active, full)
+        address = full
+        typing = false
+    }
+
+    let open = (url: Str) => {
+        let full = fullUrl(url)
+        let id = nextId
+        nextId = nextId + 1
+        tabs = onlyAwake(
+            tabs.push({
+                id: id,
+                title: titleOf(full),
+                url: full,
+                history: [full],
+                at: 0,
+                progress: 0.1,
+                sleeping: false,
+            }),
+            id,
+        )
+        active = id
+        address = full
+        typing = false
+    }
+
+    let select = (id: Int) => {
+        active = id
+        tabs = onlyAwake(tabs, id)
+        address = tabs.find(t => t.id == id).url ?? address
+    }
+
+    let close = (id: Int) => {
+        tabs = tabs.filter(t => t.id != id)
+        if tabs.len == 0 {
+            open("about:blank")
+        } else if active == id {
+            select(tabs[0].id)
+        }
+    }
+
+    let back = () => {
+        tabs = atHistory(tabs, active, -1)
+        address = tabs.find(t => t.id == active).url ?? address
+    }
+
+    let forward = () => {
+        tabs = atHistory(tabs, active, 1)
+        address = tabs.find(t => t.id == active).url ?? address
+    }
+
+    let reload = () => {
+        tabs = tabs.map(t => t.id == active ? { ..t, progress: 0.1, sleeping: false } : t)
+    }
+
+    let sleep = () => tabs = setSleeping(tabs, active, true)
+
+    // A page that is loading finishes in two steps. The timers live in the
+    // branches, so they are armed again by the next visit and stop when the
+    // page has arrived.
+    when current.progress > 0.0 && current.progress < 0.5 {
+        after 250ms => tabs = tabs.map(
+            t => t.progress > 0.0 && t.progress < 0.5 ? { ..t, progress: 0.6 } : t,
+        )
+    }
+    when current.progress >= 0.5 && current.progress < 1.0 {
+        after 350ms => tabs = tabs.map(
+            t => t.progress >= 0.5 && t.progress < 1.0 ? { ..t, progress: 1.0 } : t,
+        )
+    }
+
+    Column #[grow: 1, bg: 0x0E1116] {
+        // ── The title bar: one chip per tab ──────────────────────────────
+        Row #[height: 42, bg: 0x171B22, align: center, gap: 3, pl: 8, pr: 10] {
+            for t in tabs key t.id {
+                Box #[
+                    height: 30, radius: 8, pl: 10, pr: 10, gap: 6, align: center,
+                    bg: t.id == active ? 0x232936 : 0x171B22,
+                    tap => select(t.id),
+                    a11y_role: tab,
+                    a11y_label: t.title,
+                ] {
+                    Text(t.sleeping ? "z {t.title}" : t.title)
+                        #[size: 12, color: t.id == active ? 0xE8ECF3 : 0x9AA2B1]
+                }
+            }
+            Box #[
+                width: 26, height: 26, radius: 6, align: center, justify: center,
+                tap => open("about:blank"),
+                a11y_role: button,
+                a11y_label: "Open new tab",
+            ] {
+                Text("+") #[size: 16, color: 0xE8ECF3]
+            }
+            Spacer()
+            Text("Web Shell") #[size: 11, color: 0x6E7686]
+        }
+
+        // ── The toolbar ─────────────────────────────────────────────────
+        Row #[height: 46, bg: 0x1B2029, align: center, gap: 6, pl: 10, pr: 10] {
+            Box #[
+                width: 30, height: 30, radius: 7, align: center, justify: center,
+                bg: 0x252C38, tap => back(),
+                a11y_role: button,
+                a11y_label: "Back",
+            ] {
+                Text("<") #[size: 15, color: current.at > 0 ? 0xE8ECF3 : 0x5A6270]
+            }
+            Box #[
+                width: 30, height: 30, radius: 7, align: center, justify: center,
+                bg: 0x252C38, tap => forward(),
+                a11y_role: button,
+                a11y_label: "Forward",
+            ] {
+                Text(">") #[size: 15, color: current.at + 1 < current.history.len ? 0xE8ECF3 : 0x5A6270]
+            }
+            Box #[
+                width: 30, height: 30, radius: 7, align: center, justify: center,
+                bg: 0x252C38, tap => reload(),
+                a11y_role: button,
+                a11y_label: "Reload page",
+            ] {
+                Text("R") #[size: 13, color: 0xE8ECF3]
+            }
+
+            TextField #[
+                bind: address,
+                placeholder: "Address",
+                grow: 1,
+                height: 32,
+                bg: 0x11151C,
+                color: 0xE8ECF3,
+                radius: 8,
+                p: (horizontal: 10),
+                focus_in => typing = true,
+                focus_out => typing = false,
+                submit => go(address),
+            ] as addr
+
+            Box #[
+                width: 30, height: 30, radius: 7, align: center, justify: center,
+                bg: 0x252C38, tap => menu = !menu,
+                a11y_role: button,
+                a11y_label: "Menu",
+            ] {
+                Text("...") #[size: 13, color: 0xE8ECF3]
+            }
+        }
+
+        // A hairline of progress under the toolbar.
+        Row #[height: 2, bg: 0x1B2029] {
+            Box #[grow: current.progress, height: 2, bg: 0x5B8DEF] {}
+            Box #[grow: 1.0 - current.progress, height: 2] {}
+        }
+
+        // ── The page ────────────────────────────────────────────────────
+        Box #[grow: 1, secondary => menu = true] as page {
+            // What Byard draws under the OS view: in a window the page covers
+            // it, and headless (a shot, a test) it is what you see.
+            Column #[grow: 1, bg: 0xF6F7F9] {
+                Row #[height: 40, bg: 0xE9EDF2, align: center, pl: 16, gap: 8] {
+                    Text("o") #[size: 11, color: 0x3C7D4C]
+                    Text(current.url) #[size: 12, color: 0x525A66]
+                }
+                Column #[p: 32, gap: 16] {
+                    Text(hostOf(current.url) == "" ? "A new tab" : hostOf(current.url))
+                        #[size: 30, weight: bold, color: 0x1E2430]
+                    Text("This page is drawn by Byard. In a window, the page above it is an OS view: a platform view byld places, and the OS composites.")
+                        #[size: 14, color: 0x525A66, width: 620]
+                    Row #[gap: 12] {
+                        Column #[width: 220, height: 110, bg: 0xFFFFFF, radius: 10, p: 14, gap: 6] {
+                            Text("Platform view") #[size: 13, weight: bold, color: 0x1E2430]
+                            Text("The web engine keeps its own process and pixels; Byard never sees them.")
+                                #[size: 11, color: 0x6A7280]
+                        }
+                        Column #[width: 220, height: 110, bg: 0xFFFFFF, radius: 10, p: 14, gap: 6] {
+                            Text("External texture") #[size: 13, weight: bold, color: 0x1E2430]
+                            Text("The producer's frames arrive as GPU memory Byard draws like any quad.")
+                                #[size: 11, color: 0x6A7280]
+                        }
+                    }
+                    Text("Tabs here sleep: a hidden tab's OS view is destroyed, and its address and history stay in Byard's state.")
+                        #[size: 13, color: 0x525A66, width: 620]
+                }
+            }
+
+            // The page itself. `when` unmounts it, which destroys the OS view;
+            // waking the tab mounts a fresh one from the state kept above.
+            when !current.sleeping {
+                WebView #[
+                    url: current.url,
+                    title: current.title,
+                    progress: current.progress,
+                ]
+            } else {
+                Column #[grow: 1, bg: 0x141922, align: center, justify: center, gap: 14] {
+                    Text("This tab is asleep") #[size: 20, color: 0xE8ECF3]
+                    Text("Its page view is gone; the address, the title and the history are kept.")
+                        #[size: 13, color: 0x9AA2B1]
+                    Row #[gap: 10] {
+                        Button("Wake it") #[bg: 0x5B8DEF, color: 0x0B0F16, radius: 8, p: (vertical: 8, horizontal: 16)]
+                            => select(active)
+                        Button("Close it") #[bg: 0x252C38, color: 0xE8ECF3, radius: 8, p: (vertical: 8, horizontal: 16)]
+                            => close(active)
+                    }
+                }
+            }
+        }
+
+        // ── The status line ────────────────────────────────────────────
+        Row #[height: 26, bg: 0x171B22, align: center, pl: 10, pr: 10, gap: 8] {
+            Text(current.sleeping ? "asleep" : current.progress < 1.0 ? "loading" : "ready")
+                #[size: 10, color: 0x9AA2B1]
+            Text("{current.title}") #[size: 10, color: 0x6E7686]
+            Spacer()
+            Text("{tabs.len} tabs, {tabs.filter(t => t.sleeping).len} asleep")
+                #[size: 10, color: 0x6E7686]
+        }
+
+        // ── The link strip: a dropped link would land here ──────────────
+        Row #[height: 34, bg: 0x12161D, align: center, gap: 8, pl: 10, pr: 10] {
+            Text("Drop a link:") #[size: 10, color: 0x6E7686]
+            TextField #[
+                bind: dropped,
+                placeholder: "paste it here and press Enter",
+                grow: 1,
+                height: 24,
+                bg: 0x0E1116,
+                color: 0xE8ECF3,
+                radius: 6,
+                p: (horizontal: 8),
+                submit => {
+                    open(dropped)
+                    dropped = ""
+                },
+            ]
+        }
+
+        // ── Overlays: above the page, as RFC-0069 section 6 says ───────
+        when typing && address != "" {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: addr,
+                    anchor_edge: below,
+                    anchor_align: start,
+                    anchor_gap: 4,
+                    width: match(addr),
+                    bg: 0x1F2530,
+                    radius: 8,
+                    p: 6,
+                    gap: 2,
+                    dismiss => typing = false,
+                ] {
+                    for s in suggestions key s {
+                        Button(s) #[
+                            bg: 0x1F2530,
+                            color: 0xE8ECF3,
+                            radius: 6,
+                            p: (vertical: 8, horizontal: 10),
+                        ] => go(s)
+                    }
+                    Button("Search for \"{address}\"") #[
+                        bg: 0x1F2530,
+                        color: 0x9AA2B1,
+                        radius: 6,
+                        p: (vertical: 8, horizontal: 10),
+                    ] => go(address)
+                }
+            }
+        }
+
+        when menu {
+            Overlay #[modal: false] {
+                Column #[
+                    anchor_to: addr,
+                    anchor_edge: below,
+                    anchor_align: end,
+                    anchor_gap: 4,
+                    width: 220,
+                    bg: 0x1F2530,
+                    radius: 10,
+                    p: 6,
+                    gap: 2,
+                    a11y_role: menu,
+                    dismiss => menu = false,
+                ] {
+                    Button("New tab") #[bg: 0x1F2530, color: 0xE8ECF3, radius: 6, p: (vertical: 7, horizontal: 10)] => { open("about:blank") menu = false }
+                    Button("Close tab") #[bg: 0x1F2530, color: 0xE8ECF3, radius: 6, p: (vertical: 7, horizontal: 10)] => { close(active) menu = false }
+                    Button(current.sleeping ? "Wake tab" : "Sleep tab") #[bg: 0x1F2530, color: 0xE8ECF3, radius: 6, p: (vertical: 7, horizontal: 10)] => { sleep() menu = false }
+                    Button("Reload") #[bg: 0x1F2530, color: 0xE8ECF3, radius: 6, p: (vertical: 7, horizontal: 10)] => { reload() menu = false }
+                }
+            }
+        }
+    }
+}

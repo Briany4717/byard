@@ -1,0 +1,92 @@
+# The shell's own chrome, driven the way a person drives it: no window, no
+# Rust half, and the page element is the placeholder the manifest declares.
+# Run from the repository root:
+#   cargo run -p byard-cli -- test examples/web_shell
+
+view = "Main"
+size = "1100x760"
+
+[[test]]
+name = "the shell opens on the first tab, with the second asleep"
+steps = [
+    { expect = [
+        'Tab "byard.dev"',
+        'Tab "docs.rs/byard"',
+        'TextInput "Address" = "https://byard.dev"',
+        '2 tabs, 1 asleep',
+    ] },
+]
+
+[[test]]
+name = "choosing a sleeping tab wakes it"
+steps = [
+    { tap = 'Tab "docs.rs/byard"' },
+]
+expect = [
+    'TextInput "Address" = "https://docs.rs/byard"',
+    '2 tabs, 1 asleep',
+    'Label "ready"',
+]
+
+[[test]]
+name = "a new tab opens on about:blank and the others sleep"
+steps = [
+    { tap = 'Button "Open new tab"' },
+]
+expect = ['Tab "New tab"', 'TextInput "Address" = "about:blank"', '3 tabs, 2 asleep']
+
+[[test]]
+name = "typing an address offers suggestions and one navigates"
+steps = [
+    { tap = 'TextInput "Address"' },
+    { key = "ctrl+a" },
+    { type = "byard" },
+    { expect = ['Button "byard.dev"', 'Button "docs.rs/byard"'] },
+    { tap = 'Button "byard.dev"' },
+]
+expect = ['TextInput "Address" = "https://byard.dev"']
+
+[[test]]
+name = "the menu closes the active tab and the next one takes over"
+steps = [
+    { tap = 'Button "Menu"' },
+    { expect = ['Button "New tab"', 'Button "Close tab"', 'Button "Sleep tab"'] },
+    { tap = 'Button "Close tab"' },
+]
+expect = ['Tab "docs.rs/byard"', '1 tabs, 0 asleep']
+
+[[test]]
+name = "a dropped link opens in a new tab"
+steps = [
+    { tap = 'TextInput "paste it here and press Enter"' },
+    { type = "example.com" },
+    { key = "Enter" },
+]
+expect = [
+    'Tab "example.com"',
+    'TextInput "Address" = "https://example.com"',
+    '3 tabs, 2 asleep',
+]
+
+[[test]]
+name = "back walks the history of the active tab"
+steps = [
+    { tap = 'TextInput "Address"' },
+    { key = "ctrl+a" },
+    { type = "example.com" },
+    { key = "Enter" },
+    { tap = 'Button "Back"' },
+]
+expect = ['TextInput "Address" = "https://byard.dev"']
+
+[[test]]
+name = "sleeping the active tab from the menu keeps its address"
+steps = [
+    { tap = 'Button "Menu"' },
+    { tap = 'Button "Sleep tab"' },
+]
+expect = [
+    'Label "This tab is asleep"',
+    '2 tabs, 2 asleep',
+    'TextInput "Address" = "https://byard.dev"',
+]

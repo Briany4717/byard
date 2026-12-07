@@ -268,7 +268,7 @@ again. A text wider than the field scrolls to keep the caret in view. The caret 
 while the field and the window have focus.
 
 A field keeps its focus, its caret, its selection and its undo history for as long as
-it is on screen, however the things around it change: a message that appears above it
+it is on screen, however the things around it change. A message that appears above it
 as you type, or a list before it that grows or shrinks, does not move any of that.
 A field that a `when` removes lets go of focus, and its `focused:` var goes back to
 `false`.
@@ -446,10 +446,10 @@ attribute tells a reader.
 
 ## Moving focus yourself
 
-`autofocus: true` names the element focus goes to when its [overlay opens](layout.md#where-focus-goes);
-on one that is not in an overlay it takes focus the first time it is drawn, if nothing has it,
-and in an overlay that is already open, the first time it is drawn, if nothing in the overlay has it. It
-is `AutofocusNeedsFocus` on an element nothing can focus. `focused: v` goes both ways: a write of
+`autofocus: true` names the element focus goes to when its [overlay opens](layout.md#where-focus-goes).
+Outside an overlay, the element takes focus the first time it is drawn, if nothing has it. In an
+overlay that is already open, it takes focus the first time it is drawn, if nothing in the overlay
+has it. It is `AutofocusNeedsFocus` on an element nothing can focus. `focused: v` goes both ways: a write of
 `true` to `v` focuses the element if it can take focus and is drawn, `false` blurs it, and when
 several are written in one frame the last wins.
 

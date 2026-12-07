@@ -102,7 +102,9 @@ View Main() {
 `fn name(parameters) -> Type => expression` is a function whose body is one
 expression. Its parameters and its return type must both be written, because
 nothing else would tell the checker what they are. The body may read the view's
-own state.
+own state. A body can also be a block of `let`s that ends in the result, and a
+parameter can have a default: the
+[reference](language-reference.md#shared-functions) has both.
 
 ## Named actions
 
@@ -308,14 +310,43 @@ one name are an error.
 
 ## Sharing state between views
 
-There is no global state, and no top-level `var`. A top-level `let` is a
+There is no top-level `var`. A top-level `let` is a
 [constant](expressions.md#constants), worked out once and never changed, so it is
-not state. When two views need the same value that can change, hold it in a view above both, and pass it down as a parameter. Pass an
-action down, as a `Fn()` parameter, for the child to change it. This is the same
+not state. When two views need the same value that can change, hold it in a view
+above both, and pass it down as a parameter. Pass an action down, as a `Fn()`
+parameter, for the child to change it. This is the same
 move a callback makes in [views and parameters](views-and-parameters.md). When the
 child is a control of your own that reads and writes the value, as a switch or a
 field does, declare the parameter [`bind`](views-and-parameters.md#binding-a-var)
 and pass the `var` itself.
 
-Anything that must outlive the app, such as a saved list, goes in a *store*, which
-[Data and I/O](data-and-io.md) covers.
+State that every view reads and writes, such as who is signed in, goes in a `store`:
+
+```byld
+type User = { name: Str }
+store Session { user: User? = none }
+
+View Header() {
+    inject Session as session
+    Text(session.user?.name ?? "Guest")
+}
+
+View Main() {
+    inject Session as session
+
+    Column #[p: 24, gap: 8] {
+        Header()
+        Button("Sign in") => session.user = { name: "Ada" }
+    }
+}
+```
+
+A `store` is declared outside the views, and the whole program has one of it. Each field has
+a type and a default. A view reaches it with `inject`, and a write to a field is seen by every
+view that reads that field. `byard dev` keeps what a store holds when it reloads a file, as
+it keeps a `var`.
+
+`store Settings persist "settings" { … }` also keeps the store between runs, saved under that
+key of the app's `Store` capability. Anything else that must outlive the app, such as a saved
+list, goes in the `Store` capability itself, which [Data and I/O](data-and-io.md#store) covers.
+The [reference](language-reference.md#stores) has the rules.

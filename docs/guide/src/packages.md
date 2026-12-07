@@ -303,7 +303,7 @@ A registry directory is written into `byard.toml` relative to the project, howev
 spelled (`/work/registry` from anywhere becomes `../registry`), so the manifest and the lock say the
 same on every machine. A registry URL is written as given, with or without a trailing slash, and may
 have a path: a static site such as a GitHub Pages project works with
-`byard add material --registry https://packages.byard.dev`. If `byard.toml` already
+`byard add material --registry https://<user>.github.io/registry`. If `byard.toml` already
 names a registry directory by an absolute path, `byard get` warns that it only works on this machine.
 
 ## `byard get` and the lockfile

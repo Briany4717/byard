@@ -1157,7 +1157,7 @@ error[MissingShapeParam]: `arc` is missing its required `r` parameter
 
 *A warning*: the program still runs.
 
-`a || b ? x : y`: `?:` binds tighter than `||` and `&&` in Byld, so this is `a || (b ? x : y)`, which is usually not what the writer meant.
+`a || b ? x : y`: in edition 2026, `?:` binds tighter than `||`, so this is `a || (b ? x : y)`, which is usually not what the writer meant. In edition 2027 `?:` is looser than `||`, the expression is `(a || b) ? x : y`, and there is no warning.
 
 ```byld,fails
 View Main() {

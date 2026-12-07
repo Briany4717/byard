@@ -317,7 +317,7 @@ whole unless the manifest lists them:
 symbols = { path = "fonts/MaterialSymbolsRounded.ttf", icons = true, icons_include = ["favorite", "home"] }
 ```
 
-`byard run` and `byard shot` load the whole font. The sample `examples/icon_font` uses a 3 KB
+`byard dev` and `byard shot` load the whole font. The sample `examples/icon_font` uses a 3 KB
 stand-in and says how to point it at the real one.
 
 ## The window's icon

@@ -164,6 +164,46 @@ impl NativeView for Thumbnail {
   next time it has the pixels. The engine budgets them per view, so one view with many
   pictures does not spend every other view's share.
 
+## Sharing GPU memory without a copy (`external-textures`)
+
+When another renderer (a web engine, a video decoder, a camera, or a separate GPU
+device) already produces frames on the GPU, copying pixels through the CPU wastes
+memory and bandwidth. Enable the opt-in `external-textures` feature on `byard` (apps that
+do not enable it compile none of this code) and hand the shared GPU handle to
+`RenderCtx::import_texture`, `RenderCtx::import`, or a double/triple-buffered
+`ExternalChain`:
+
+```rust,ignore
+use byard::render::{ExternalChain, ImageFit, Layout, NativeView, RenderCtx};
+
+struct SharedVideo {
+    chain: ExternalChain,
+}
+
+impl NativeView for SharedVideo {
+    fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
+        if let Some(frame) = cx.external(&self.chain) {
+            cx.draw_texture(frame, layout, ImageFit::Fill);
+        }
+    }
+}
+```
+
+- **Backends.** macOS imports `IOSurface` with `MTLSharedEvent` fences; Linux imports
+  `dmabuf` with DRM format modifiers via `VK_EXT_external_memory_dma_buf` and `sync_file`
+  or timeline semaphore fences; Windows imports DXGI shared NT handles with
+  `ID3D12Fence`.
+- **No blocking.** On the render thread, Byard checks the producer's fence without
+  waiting and draws the newest completed buffer in the chain (or the previous complete
+  frame if the producer stalls). When Byard's GPU work finishes reading a buffer
+  (`Queue::on_submitted_work_done`), the chain notifies the producer's release callback so
+  the slot can be reused safely.
+- **Device loss and fallback.** If either side loses its GPU device, the view receives
+  `NativeView::on_texture_lost`, draws a placeholder, and re-imports when the producer
+  re-shares. When external import is unavailable (wrong backend, missing Vulkan
+  extension, or a software adapter), `import_texture` and `import` return `ImportError`
+  naming why; fall back to `RenderCtx::texture` and `write_texture`.
+
 ## Asking for data
 
 A native view never waits or touches a thread. When it needs something, it calls a

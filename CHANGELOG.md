@@ -10,6 +10,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Native views take part in focus and input.** A native view with a `focusable` prop (or its own `focusable`) joins the Tab order and takes focus on a click, and while focused it receives keys, text and input-method composition. Its event carries the modifiers, button, pointer id, click count, wheel phase and precision, physical key and key repeat, and it can place the IME candidate window with `cx.set_ime_area`. For Rust code: `NativeProps::focusable`, `PhysicalKey`, `PointerId`, `ScrollPhase`, `ClickCount`, the new `InputEvent` and `Event` fields, and `PlatformHost`'s pointer, key, wheel and scroll callbacks carry them.
+
 ### Fixed
 
 - **Popups from a panel on Wayland.** An anchored `Overlay` in a `Panel` opened a popup the Wayland backend could not make, and the program stopped. It is an `xdg_popup` now, placed by the compositor; one with the grab closes on a click outside it.

@@ -119,6 +119,49 @@ linear colour with straight alpha, as the engine's own do; the engine encodes it
 the way out, so it blends like everything else. An error in the WGSL names `fs_main` and the
 line you wrote.
 
+## Keeping a texture across frames
+
+`cx.upload_texture` is for a picture shown once: it is uploaded again every frame it is
+asked for, and the handle cannot outlive the frame. A favicon, a tab thumbnail, a decoded
+frame or a map tile is shown for many frames, so it is a *persistent* texture instead.
+
+```rust,ignore
+// A sketch: `Thumbnail` is a native view holding one texture between frames.
+struct Thumbnail {
+    key: TextureKey,
+    size: (u32, u32),
+    pixels_to_write: Option<Vec<u8>>,
+    kept: Option<PersistentTexture>,
+}
+
+impl NativeView for Thumbnail {
+    fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
+        let desc = TextureDesc::new(self.size, TextureFormat::Rgba8Srgb);
+        let texture = cx.texture(self.key, desc);
+        if let Some(pixels) = self.pixels_to_write.take() {
+            // Only this rectangle is uploaded, not the whole texture.
+            cx.write_texture(self.key, (0, 0, self.size.0, self.size.1), pixels);
+        }
+        cx.draw_texture(texture, layout, ImageFit::Contain);
+        self.kept = Some(texture);
+    }
+}
+```
+
+- `cx.texture(key, desc)` makes the texture the first time and keeps it after that. Asking
+  again with the same key and description is free. The key is yours, so use a different one
+  for each picture; two views may use the same number, they are separate textures.
+- `cx.write_texture(key, rect, pixels)` uploads only `rect`, so a blinking cursor or one
+  changed tile costs a fraction of a full upload. `pixels` is tightly packed RGBA.
+- `cx.draw_texture(texture, rect, fit)` draws it. `fit` is `Fill`, `Contain`, `Cover` or
+  `None`.
+- `cx.drop_texture(key)` frees it while the view stays mounted. Unmounting the view frees
+  everything it kept, so there is nothing to remember at the end.
+- When the engine is short of memory it may evict a texture of a view that is not on screen.
+  `NativeView::on_texture_lost` is told which key went, and the view uploads it again the
+  next time it has the pixels. The engine budgets them per view, so one view with many
+  pictures does not spend every other view's share.
+
 ## Asking for data
 
 A native view never waits or touches a thread. When it needs something, it calls a

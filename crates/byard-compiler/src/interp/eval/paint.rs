@@ -1765,7 +1765,9 @@ impl Interpreter {
                         rect.height,
                     );
                     if let Some(view) = self.native_views.get_mut(*slot) {
+                        let view_id = self.native_view_ids[*slot];
                         let outcome = frame.render_native(
+                            view_id,
                             view.as_mut(),
                             byard_core::render::Layout::new([
                                 rect.x,

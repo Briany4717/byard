@@ -186,6 +186,9 @@ impl Interpreter {
         span: crate::diagnostics::Span,
     ) -> usize {
         let slot = self.native_views.len();
+        let id = byard_core::render::NativeViewId::new(self.next_native_view_id);
+        self.next_native_view_id = self.next_native_view_id.wrapping_add(1);
+        self.native_view_ids.push(id);
         if let Some(view) = byard_core::render::registry::create(name) {
             self.native_views.push(view);
         } else {

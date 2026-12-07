@@ -4,9 +4,11 @@
 //!
 //! # What it exposes, and why the list is short
 //!
-//! `pipeline`, `emit`, `upload_texture`, `clip`, `request_repaint`. That is
-//! the whole surface. It hands out no `wgpu::Device`, no `Queue`, no buffer,
-//! and nothing that outlives the `render` call it was passed to.
+//! `pipeline`, `emit`, `upload_texture`, `clip`, `request_repaint`, and the
+//! persistent texture calls of RFC-0069 §10a (`texture`, `write_texture`,
+//! `draw_texture`, `drop_texture`). That is the whole surface. It hands out no
+//! `wgpu::Device`, no `Queue`, no buffer, and nothing that outlives the
+//! `render` call it was passed to.
 //!
 //! The reason is not caution about what an extension might do wrong. Byard's
 //! memory guarantees, bounded VRAM and release of a view's resources in one
@@ -15,11 +17,14 @@
 //! conditional on every package author's discipline, which is the same as not
 //! having them. Here they are properties of the types: a [`TextureHandle`]
 //! borrows the frame, so the borrow checker, not a review, is what stops it
-//! being stored in the view.
+//! being stored in the view. A [`PersistentTexture`] is the other half of the
+//! same rule: it is a plain key, the engine keeps the GPU texture and frees it
+//! at unmount, so the view may hold the handle without holding a resource.
 
 use std::marker::PhantomData;
 
 use super::batch::{ClipShape, NativeBatches, PipelineKey};
+use super::view::Layout;
 use crate::encoder::pipeline::RenderPipeline;
 
 /// A handle to a registered pipeline, obtained from
@@ -76,17 +81,21 @@ pub enum TextureSource<'a> {
 /// and cannot put one in a field of itself. The engine owns the
 /// texture; this is a way to name it, not a way to keep it.
 ///
+/// For a picture shown for more than one frame, use [`PersistentTexture`]
+/// instead: it is a plain key the view may keep, while the engine holds the
+/// GPU texture across frames.
+///
 /// A view that tries to keep one does not compile, which is the whole
 /// mechanism:
 ///
 /// ```compile_fail
-/// use byard_core::render::{NativeBatches, RenderCtx, TextureHandle, TextureSource};
+/// use byard_core::render::{NativeBatches, NativeViewId, RenderCtx, TextureHandle, TextureSource};
 ///
 /// fn escapes() -> TextureHandle<'static> {
 ///     let mut pool = NativeBatches::new();
 ///     let mut textures = Vec::new();
 ///     let mut calls = Vec::new();
-///     let mut cx = RenderCtx::new(&mut pool, &mut textures, &mut calls, 0.0);
+///     let mut cx = RenderCtx::new(&mut pool, &mut textures, &mut calls, 0.0, NativeViewId::new(0));
 ///     cx.upload_texture(&TextureSource::Path("tile.png"))
 /// }
 /// ```
@@ -94,12 +103,13 @@ pub enum TextureSource<'a> {
 /// Within the frame it belongs to, it is as usable as any other id:
 ///
 /// ```
-/// use byard_core::render::{NativeBatches, RenderCtx, TextureSource};
+/// # #![allow(deprecated)]
+/// use byard_core::render::{NativeBatches, NativeViewId, RenderCtx, TextureSource};
 ///
 /// let mut pool = NativeBatches::new();
 /// let mut textures = Vec::new();
 /// let mut calls = Vec::new();
-/// let mut cx = RenderCtx::new(&mut pool, &mut textures, &mut calls, 0.0);
+/// let mut cx = RenderCtx::new(&mut pool, &mut textures, &mut calls, 0.0, NativeViewId::new(0));
 /// let tile = cx.upload_texture(&TextureSource::Path("tile.png"));
 /// assert_eq!(tile.id(), 0);
 /// ```
@@ -118,6 +128,163 @@ impl TextureHandle<'_> {
     }
 }
 
+/// Identifies one mounted native view, for the textures it owns
+/// (RFC-0069 §10a).
+///
+/// A `TextureKey` is the view's own counter and two views may use the same
+/// number, so the engine scopes persistent textures by the view that named
+/// them. The identity is the engine's, handed to `RenderCtx` when it is
+/// opened, and never part of what a view writes in byld.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NativeViewId(u64);
+
+impl NativeViewId {
+    /// Creates an id from the engine's own counter.
+    #[must_use]
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// The raw id.
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// Identifies one persistent texture: the view that owns it and the key the
+/// view chose (RFC-0069 §10a).
+///
+/// This is what a `texture_quad` batch names, so the encoder can find the GPU
+/// texture and its bind group when it draws the batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PersistentTextureId {
+    /// The view that owns the texture.
+    pub view: NativeViewId,
+    /// The view's own key for it.
+    pub key: TextureKey,
+}
+
+/// Identifies one persistent texture a native view owns (RFC-0069 §10a).
+///
+/// The engine keeps the GPU texture for as long as the view that named the key
+/// holds it, and releases it when the view unmounts or drops it (see
+/// [`RenderCtx::drop_texture`]). The key is the view's own counter for the
+/// texture it is showing, so two views may own textures with the same number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TextureKey(u64);
+
+impl TextureKey {
+    /// Creates a key from the view's own counter.
+    #[must_use]
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// The raw key.
+    #[must_use]
+    pub const fn raw(&self) -> u64 {
+        self.0
+    }
+}
+
+/// The pixel format of a persistent texture (RFC-0069 §10a).
+///
+/// The engine's own enum rather than a `wgpu` one: a native view never sees a
+/// `wgpu` type, and the formats a view may ask for are the ones the engine can
+/// sample and draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextureFormat {
+    /// 8-bit sRGB RGBA, four bytes a pixel, which is what a decoded image is.
+    Rgba8Srgb,
+}
+
+impl TextureFormat {
+    /// The bytes one pixel takes in this format.
+    #[must_use]
+    pub const fn bytes_per_pixel(self) -> u32 {
+        match self {
+            Self::Rgba8Srgb => 4,
+        }
+    }
+
+    /// The `wgpu` format the engine allocates this as.
+    #[must_use]
+    pub(crate) const fn to_wgpu(self) -> wgpu::TextureFormat {
+        match self {
+            Self::Rgba8Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
+        }
+    }
+}
+
+/// The size and pixel format of a persistent texture (RFC-0069 §10a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextureDesc {
+    /// Width and height in physical pixels.
+    pub size: (u32, u32),
+    /// The format the engine allocates the texture in.
+    pub format: TextureFormat,
+}
+
+impl TextureDesc {
+    /// A description of `size` pixels in `format`.
+    #[must_use]
+    pub const fn new(size: (u32, u32), format: TextureFormat) -> Self {
+        Self { size, format }
+    }
+
+    /// How many bytes the GPU texture holds, saturating rather than wrapping
+    /// for a size no device would accept.
+    #[must_use]
+    pub const fn bytes(&self) -> u64 {
+        (self.size.0 as u64)
+            .saturating_mul(self.size.1 as u64)
+            .saturating_mul(self.format.bytes_per_pixel() as u64)
+    }
+}
+
+/// A handle to a persistent texture the engine keeps for a view (RFC-0069
+/// §10a).
+///
+/// Unlike [`TextureHandle`], which borrows the frame it came from and so can
+/// never be stored by a view, this one belongs to the view: the engine holds the
+/// GPU texture and this handle names it, so the view may keep it in a field for
+/// as long as the element that declared it is mounted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PersistentTexture {
+    key: TextureKey,
+    desc: TextureDesc,
+}
+
+impl PersistentTexture {
+    /// The key this handle names, the identity the engine keeps the texture
+    /// under and releases on unmount or drop.
+    #[must_use]
+    pub const fn key(&self) -> TextureKey {
+        self.key
+    }
+
+    /// The description the engine allocated the texture for.
+    #[must_use]
+    pub const fn desc(&self) -> TextureDesc {
+        self.desc
+    }
+}
+
+/// One persistent texture the engine evicted, reported to the view that owned
+/// it so it can upload again (RFC-0069 §10a, RFC-0072 section 4).
+///
+/// Arrives at [`NativeView::on_texture_lost`](super::NativeView::on_texture_lost)
+/// on the logic thread. The view's handle is now stale: asking
+/// [`RenderCtx::texture`] for the same key and description makes a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextureLost {
+    /// The view that owned it.
+    pub view: NativeViewId,
+    /// Its key.
+    pub key: TextureKey,
+}
+
 /// One texture a view asked the engine to make available this frame.
 ///
 /// Recorded rather than uploaded on the spot, because uploading is a `Queue`
@@ -126,9 +293,10 @@ impl TextureHandle<'_> {
 /// worked this way.
 #[derive(Debug)]
 pub struct TextureRequest {
-    /// The id handed back to the view.
+    /// The id handed back to the view for a one-frame upload. Persistent
+    /// requests are named by their view and key, so they leave it at zero.
     pub id: u32,
-    /// What to upload.
+    /// What to upload, keep, touch or release.
     pub source: OwnedTextureSource,
 }
 
@@ -155,6 +323,98 @@ pub enum OwnedTextureSource {
         /// Tightly packed 8-bit sRGB RGBA, exactly one layer's worth.
         pixels: Vec<u8>,
     },
+    /// Keep the persistent texture `key` of `view`, making it with `desc` if
+    /// the engine does not hold it (RFC-0069 §10a).
+    Texture {
+        /// The view that owns it.
+        view: NativeViewId,
+        /// Its key within that view.
+        key: TextureKey,
+        /// The size and format to make it in, if it is not there.
+        desc: TextureDesc,
+    },
+    /// The view still uses the persistent texture `key`, without changing it
+    /// (RFC-0069 §10a). A draw of it says this, so a texture drawn every frame
+    /// is never the one an eviction picks.
+    Touch {
+        /// The view that owns it.
+        view: NativeViewId,
+        /// Its key within that view.
+        key: TextureKey,
+    },
+    /// Write `pixels` into `rect` of the persistent texture `key`
+    /// (RFC-0069 §10a).
+    Write {
+        /// The view that owns it.
+        view: NativeViewId,
+        /// Its key within that view.
+        key: TextureKey,
+        /// `[x, y, width, height]` in physical pixels.
+        rect: (u32, u32, u32, u32),
+        /// Tightly packed pixels for that rectangle, row-major.
+        pixels: Vec<u8>,
+    },
+    /// Release the persistent texture `key` of `view` (RFC-0069 §10a).
+    Release {
+        /// The view that owned it.
+        view: NativeViewId,
+        /// Its key within that view.
+        key: TextureKey,
+    },
+    /// Release every persistent texture of `view`, which unmounted
+    /// (RFC-0069 §10a).
+    ReleaseView {
+        /// The view that unmounted.
+        view: NativeViewId,
+    },
+}
+
+impl OwnedTextureSource {
+    /// A clone of what a later frame still owes when this frame is dropped:
+    /// the relay is latest-wins, and a texture made once, a write and a
+    /// release are not repeated by the next frame.
+    ///
+    /// One-frame uploads are not owed: they are asked again every frame by
+    /// definition, which is what one frame means.
+    pub(crate) fn carried_over(&self) -> Option<Self> {
+        match self {
+            Self::Layer {
+                pipeline,
+                layer,
+                pixels,
+            } => Some(Self::Layer {
+                pipeline: *pipeline,
+                layer: *layer,
+                pixels: pixels.clone(),
+            }),
+            Self::Texture { view, key, desc } => Some(Self::Texture {
+                view: *view,
+                key: *key,
+                desc: *desc,
+            }),
+            Self::Touch { view, key } => Some(Self::Touch {
+                view: *view,
+                key: *key,
+            }),
+            Self::Write {
+                view,
+                key,
+                rect,
+                pixels,
+            } => Some(Self::Write {
+                view: *view,
+                key: *key,
+                rect: *rect,
+                pixels: pixels.clone(),
+            }),
+            Self::Release { view, key } => Some(Self::Release {
+                view: *view,
+                key: *key,
+            }),
+            Self::ReleaseView { view } => Some(Self::ReleaseView { view: *view }),
+            Self::Rgba8 { .. } | Self::Path(_) => None,
+        }
+    }
 }
 
 /// One controller request a view issued this frame (RFC-0039 §"Async across
@@ -185,20 +445,23 @@ pub struct NativeCall {
 /// between an invariant and a request:
 ///
 /// ```compile_fail
-/// use byard_core::render::{NativeBatches, RenderCtx};
+/// use byard_core::render::{NativeBatches, NativeViewId, RenderCtx};
 ///
 /// fn only_takes_send<T: Send>(_: T) {}
 ///
 /// let mut pool = NativeBatches::new();
 /// let mut textures = Vec::new();
 /// let mut calls = Vec::new();
-/// let cx = RenderCtx::new(&mut pool, &mut textures, &mut calls, 0.0);
+/// let cx = RenderCtx::new(&mut pool, &mut textures, &mut calls, 0.0, NativeViewId::new(0));
 /// only_takes_send(cx);
 /// ```
 pub struct RenderCtx<'frame> {
     batches: &'frame mut NativeBatches,
     textures: &'frame mut Vec<TextureRequest>,
     calls: &'frame mut Vec<NativeCall>,
+    /// Which mounted view this context draws for, the scope its persistent
+    /// textures are keyed by (RFC-0069 §10a).
+    view: NativeViewId,
     /// Where this view's calls start in `calls`, so the engine can tell whose
     /// they are without the view having to know its own identity.
     calls_base: usize,
@@ -216,7 +479,8 @@ pub struct RenderCtx<'frame> {
 }
 
 impl<'frame> RenderCtx<'frame> {
-    /// Opens a context over a frame's native-view pools.
+    /// Opens a context over a frame's native-view pools, for the mounted view
+    /// `view`.
     ///
     /// Called by the engine once per view per frame, never by a view.
     pub fn new(
@@ -224,12 +488,14 @@ impl<'frame> RenderCtx<'frame> {
         textures: &'frame mut Vec<TextureRequest>,
         calls: &'frame mut Vec<NativeCall>,
         depth: f32,
+        view: NativeViewId,
     ) -> Self {
         let calls_base = calls.len();
         Self {
             batches,
             textures,
             calls,
+            view,
             calls_base,
             clip: None,
             depth,
@@ -348,6 +614,12 @@ impl<'frame> RenderCtx<'frame> {
     /// The returned handle borrows `self`, which is what stops a view from
     /// keeping it: it cannot outlive the `render` call, so a texture can never
     /// be retained past the frame that asked for it.
+    ///
+    /// For anything shown more than once, use [`texture`](Self::texture)
+    /// instead: this one uploads again every frame it is asked, by design.
+    #[deprecated(
+        note = "one frame only; use `RenderCtx::texture` for a texture kept across frames"
+    )]
     pub fn upload_texture(&mut self, source: &TextureSource<'_>) -> TextureHandle<'_> {
         let id = u32::try_from(self.textures.len()).unwrap_or(u32::MAX);
         let source = match *source {
@@ -367,6 +639,110 @@ impl<'frame> RenderCtx<'frame> {
             id,
             _frame: PhantomData,
         }
+    }
+
+    /// Asks the engine to keep the persistent texture `key` for this view until
+    /// it unmounts or drops it (RFC-0069 §10a).
+    ///
+    /// The engine holds the GPU texture and this handle names it, so a view can
+    /// keep the handle in a field for as long as the element that declared it is
+    /// mounted, and draw it again without re-uploading: a frame that asks again
+    /// with the same key and description is free, because the engine already
+    /// holds the texture it made the first time, and a different description
+    /// replaces it.
+    pub fn texture(&mut self, key: TextureKey, desc: TextureDesc) -> PersistentTexture {
+        self.textures.push(TextureRequest {
+            id: 0,
+            source: OwnedTextureSource::Texture {
+                view: self.view,
+                key,
+                desc,
+            },
+        });
+        PersistentTexture { key, desc }
+    }
+
+    /// Writes `pixels` into the persistent texture `key`, uploading only `rect`
+    /// (RFC-0069 §10a).
+    ///
+    /// `rect` is `[x, y, width, height]` in physical pixels of the texture the
+    /// key names, and `pixels` is tightly packed 8-bit sRGB RGBA, `width *
+    /// height * 4` bytes. `pixels` may be a borrowed slice (copied once into
+    /// the frame's request, which crosses to the render thread) or an owned
+    /// `Vec` (moved, with no copy at all). The upload on the render thread moves
+    /// only this rectangle, so a cursor blink into a large texture uploads a
+    /// fraction of what a whole upload would, and a view that shows one image
+    /// for a minute uploads it once rather than once per frame.
+    pub fn write_texture(
+        &mut self,
+        key: TextureKey,
+        rect: (u32, u32, u32, u32),
+        pixels: impl Into<Vec<u8>>,
+    ) {
+        self.textures.push(TextureRequest {
+            id: 0,
+            source: OwnedTextureSource::Write {
+                view: self.view,
+                key,
+                rect,
+                pixels: pixels.into(),
+            },
+        });
+    }
+
+    /// Draws `texture` into `dest` with `fit` (RFC-0069 §10a).
+    ///
+    /// Emits one instance into the core `texture_quad` pipeline, which draws
+    /// one texture per draw call with a sampler and the fit mode. The draw also
+    /// says the texture was used this frame, so it is never what an eviction
+    /// picks while it is on screen.
+    pub fn draw_texture(
+        &mut self,
+        texture: PersistentTexture,
+        dest: Layout,
+        fit: crate::frame::ImageFit,
+    ) {
+        let spec = texture.desc();
+        let uv = crate::encoder::texture_sampler::uv_transform(
+            fit,
+            spec.size.0,
+            spec.size.1,
+            dest.rect[2],
+            dest.rect[3],
+        );
+        self.textures.push(TextureRequest {
+            id: 0,
+            source: OwnedTextureSource::Touch {
+                view: self.view,
+                key: texture.key(),
+            },
+        });
+        let handle = self.pipeline::<crate::encoder::texture_quad::TextureQuadPipeline>();
+        self.emit(
+            handle,
+            &[crate::encoder::texture_quad::TextureQuadInstance::new(
+                dest.rect, uv,
+            )],
+        );
+        self.batches.set_last_texture(PersistentTextureId {
+            view: self.view,
+            key: texture.key(),
+        });
+    }
+
+    /// Drops the persistent texture `key`, releasing the GPU texture the engine
+    /// kept for it (RFC-0069 §10a).
+    ///
+    /// Unmounting the view releases everything it kept, so a view only needs
+    /// this for a texture it stops showing while it stays mounted.
+    pub fn drop_texture(&mut self, key: TextureKey) {
+        self.textures.push(TextureRequest {
+            id: 0,
+            source: OwnedTextureSource::Release {
+                view: self.view,
+                key,
+            },
+        });
     }
 
     /// Runs `draw` with everything it emits clipped to `shape`.
@@ -443,7 +819,13 @@ mod tests {
         let mut pool = NativeBatches::new();
         let mut textures = Vec::new();
         let mut calls = Vec::new();
-        let mut cx = RenderCtx::new(&mut pool, &mut textures, &mut calls, 0.5);
+        let mut cx = RenderCtx::new(
+            &mut pool,
+            &mut textures,
+            &mut calls,
+            0.5,
+            NativeViewId::new(0),
+        );
         let instances = boxes(3);
         let handle = cx.pipeline::<SolidBoxPipeline>();
         cx.emit(handle, &instances);
@@ -465,7 +847,13 @@ mod tests {
         let mut pool = NativeBatches::new();
         let mut textures = Vec::new();
         let mut calls = Vec::new();
-        let mut cx = RenderCtx::new(&mut pool, &mut textures, &mut calls, 0.0);
+        let mut cx = RenderCtx::new(
+            &mut pool,
+            &mut textures,
+            &mut calls,
+            0.0,
+            NativeViewId::new(0),
+        );
         let handle = cx.pipeline::<SolidBoxPipeline>();
         cx.emit(handle, &[]);
         assert!(pool.is_empty(), "an empty emit is not an empty batch");
@@ -476,7 +864,13 @@ mod tests {
         let mut pool = NativeBatches::new();
         let mut textures = Vec::new();
         let mut calls = Vec::new();
-        let mut cx = RenderCtx::new(&mut pool, &mut textures, &mut calls, 0.0);
+        let mut cx = RenderCtx::new(
+            &mut pool,
+            &mut textures,
+            &mut calls,
+            0.0,
+            NativeViewId::new(0),
+        );
         let handle = cx.pipeline::<SolidBoxPipeline>();
         let outer = ClipShape::Rect([0.0, 0.0, 100.0, 100.0]);
         let inner = ClipShape::Rect([50.0, 50.0, 100.0, 100.0]);
@@ -503,11 +897,21 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        deprecated,
+        reason = "the one-frame API is kept working; that is what this tests"
+    )]
     fn a_texture_request_is_recorded_for_the_encoder_to_drain() {
         let mut pool = NativeBatches::new();
         let mut textures = Vec::new();
         let mut calls = Vec::new();
-        let mut cx = RenderCtx::new(&mut pool, &mut textures, &mut calls, 0.0);
+        let mut cx = RenderCtx::new(
+            &mut pool,
+            &mut textures,
+            &mut calls,
+            0.0,
+            NativeViewId::new(0),
+        );
         let first = cx.upload_texture(&TextureSource::Rgba8 {
             width: 1,
             height: 1,
@@ -520,17 +924,116 @@ mod tests {
     }
 
     #[test]
+    fn a_persistent_texture_is_kept_written_drawn_and_dropped_under_its_view() {
+        let mut pool = NativeBatches::new();
+        let mut textures = Vec::new();
+        let mut calls = Vec::new();
+        let view = NativeViewId::new(3);
+        let mut cx = RenderCtx::new(&mut pool, &mut textures, &mut calls, 0.5, view);
+        let key = TextureKey::new(7);
+        let desc = TextureDesc::new((16, 16), TextureFormat::Rgba8Srgb);
+        let handle = cx.texture(key, desc);
+        assert_eq!(handle.key(), key);
+        assert_eq!(handle.desc(), desc);
+        cx.write_texture(key, (0, 0, 16, 16), vec![9u8; 16 * 16 * 4]);
+        cx.draw_texture(
+            handle,
+            Layout::new([0.0, 0.0, 10.0, 10.0]),
+            crate::frame::ImageFit::Fill,
+        );
+        cx.drop_texture(key);
+
+        assert_eq!(
+            textures.len(),
+            4,
+            "keep, write, touch and release; the draw itself is a batch"
+        );
+        let id = PersistentTextureId { view, key };
+        assert!(matches!(
+            &textures[0].source,
+            OwnedTextureSource::Texture { view: v, key: k, desc: d } if *v == view && *k == key && *d == desc
+        ));
+        assert!(matches!(
+            &textures[1].source,
+            OwnedTextureSource::Write { view: v, key: k, rect: (0, 0, 16, 16), pixels } if *v == view && *k == key && pixels.len() == 1024
+        ));
+        assert!(matches!(
+            &textures[2].source,
+            OwnedTextureSource::Touch { view: v, key: k } if *v == view && *k == key
+        ));
+        assert!(matches!(
+            &textures[3].source,
+            OwnedTextureSource::Release { view: v, key: k } if *v == view && *k == key
+        ));
+        assert_eq!(
+            pool.batches()[0].texture,
+            Some(id),
+            "the batch names the texture it draws"
+        );
+    }
+
+    #[test]
+    fn a_skipped_frames_persistent_requests_are_carried_over_and_one_frame_uploads_are_not() {
+        let view = NativeViewId::new(1);
+        let key = TextureKey::new(2);
+        let write = OwnedTextureSource::Write {
+            view,
+            key,
+            rect: (1, 2, 3, 4),
+            pixels: vec![5; 3 * 4 * 4],
+        };
+        match write.carried_over() {
+            Some(OwnedTextureSource::Write {
+                view: v,
+                key: k,
+                rect,
+                pixels,
+            }) => {
+                assert_eq!((v, k, rect), (view, key, (1, 2, 3, 4)));
+                assert_eq!(pixels, vec![5; 3 * 4 * 4], "the pixels moved, not aliased");
+            }
+            _ => panic!("a write the frame never rendered is owed to the next one"),
+        }
+        assert!(matches!(
+            OwnedTextureSource::Release { view, key }.carried_over(),
+            Some(OwnedTextureSource::Release { .. })
+        ));
+        assert!(
+            OwnedTextureSource::Rgba8 {
+                width: 1,
+                height: 1,
+                pixels: vec![0; 4]
+            }
+            .carried_over()
+            .is_none(),
+            "a one-frame upload is asked again every frame by definition"
+        );
+    }
+
+    #[test]
     fn a_repaint_request_is_for_the_next_frame_and_not_a_subscription() {
         let mut pool = NativeBatches::new();
         let mut textures = Vec::new();
         let mut calls = Vec::new();
-        let mut cx = RenderCtx::new(&mut pool, &mut textures, &mut calls, 0.0);
+        let mut cx = RenderCtx::new(
+            &mut pool,
+            &mut textures,
+            &mut calls,
+            0.0,
+            NativeViewId::new(0),
+        );
         assert!(!cx.wants_repaint());
         cx.request_repaint();
         assert!(cx.wants_repaint());
 
         // The next frame's context is a new one, and starts unasked.
-        let mut next = RenderCtx::new(&mut pool, &mut textures, &mut calls, 0.0);
+        let mut next = RenderCtx::new(
+            &mut pool,
+            &mut textures,
+            &mut calls,
+            0.0,
+            NativeViewId::new(0),
+        );
         assert!(
             !next.wants_repaint(),
             "asking once must not keep the app awake forever"

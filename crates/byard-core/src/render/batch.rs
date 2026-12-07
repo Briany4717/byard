@@ -126,6 +126,10 @@ pub struct NativeBatch {
     /// Draw-order depth (NDC z), stamped by the frame so a native view sorts
     /// against core primitives rather than always over or always under them.
     pub depth: f32,
+    /// The persistent texture this batch draws, when it is a `texture_quad`
+    /// batch (RFC-0069 §10a). The pipeline binds it before the draw, so one
+    /// batch is one texture.
+    pub texture: Option<crate::render::PersistentTextureId>,
 }
 
 impl NativeBatch {
@@ -141,6 +145,7 @@ impl NativeBatch {
             count: 0,
             clip: None,
             depth: 0.0,
+            texture: None,
         }
     }
 }
@@ -220,9 +225,20 @@ impl NativeBatches {
         entry.count = count;
         entry.clip = clip;
         entry.depth = depth;
+        // A retained entry may have drawn a persistent texture last frame;
+        // this frame's batch names its own or none.
+        entry.texture = None;
         entry.bytes.clear();
         write(&mut entry.bytes);
         self.live += 1;
+    }
+
+    /// Names the persistent texture the batch just pushed draws
+    /// (RFC-0069 §10a).
+    pub(crate) fn set_last_texture(&mut self, texture: crate::render::PersistentTextureId) {
+        if let Some(batch) = self.entries.get_mut(self.live.saturating_sub(1)) {
+            batch.texture = Some(texture);
+        }
     }
 }
 
@@ -322,6 +338,36 @@ mod tests {
         let bounds = a.intersect(b).bounds();
         assert_eq!(bounds[2], 0.0);
         assert_eq!(bounds[3], 0.0);
+    }
+
+    #[test]
+    fn a_reused_batch_forgets_the_persistent_texture_the_last_one_named() {
+        // The pool keeps the buffer, not the draw: the batch refilled into it
+        // must not inherit the texture the previous frame's batch bound.
+        let mut pool = NativeBatches::new();
+        pool.begin_frame();
+        pool.push_with(
+            PipelineKey::of::<crate::encoder::texture_quad::TextureQuadPipeline>(),
+            4,
+            1,
+            None,
+            0.0,
+            |b| b.extend_from_slice(&[1, 2, 3, 4]),
+        );
+        pool.set_last_texture(crate::render::PersistentTextureId {
+            view: crate::render::NativeViewId::new(1),
+            key: crate::render::TextureKey::new(2),
+        });
+        pool.begin_frame();
+        pool.push_with(
+            PipelineKey::of::<crate::encoder::SolidBoxPipeline>(),
+            4,
+            1,
+            None,
+            0.0,
+            |b| b.extend_from_slice(&[1, 2, 3, 4]),
+        );
+        assert_eq!(pool.batches()[0].texture, None);
     }
 
     #[test]

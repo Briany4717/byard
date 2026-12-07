@@ -243,6 +243,21 @@ pub trait NativeView: NativeProps + 'static {
     /// forgets to implement this leaks nothing.
     fn on_unmount(&mut self) {}
 
+    /// The engine evicted the persistent texture `key` this view owned, under
+    /// memory pressure (RFC-0069 §10a, RFC-0072 section 4).
+    ///
+    /// The handle the view kept is stale from here: a later
+    /// [`RenderCtx::texture`] with the same key and description makes a new
+    /// one, and the view uploads again when it next has the pixels. The
+    /// default ignores it, which is right for a view that re-asks every frame
+    /// and wrong for one that keeps a handle and never checks, so a view that
+    /// keeps one should implement this.
+    ///
+    /// [`RenderCtx::texture`]: super::RenderCtx::texture
+    fn on_texture_lost(&mut self, key: super::TextureKey) {
+        let _ = key;
+    }
+
     /// Delivers the result of a controller request this view issued.
     ///
     /// On the logic thread, keyed by whatever the view asked with. A view that
@@ -258,6 +273,7 @@ pub trait NativeView: NativeProps + 'static {
 mod tests {
     use super::*;
     use crate::platform::EventKind;
+    use crate::render::NativeViewId;
     use crate::render::batch::NativeBatches;
 
     struct Quad {
@@ -328,7 +344,13 @@ mod tests {
         let mut pool = NativeBatches::new();
         let mut textures = Vec::new();
         let mut calls = Vec::new();
-        let mut cx = RenderCtx::new(&mut pool, &mut textures, &mut calls, 0.25);
+        let mut cx = RenderCtx::new(
+            &mut pool,
+            &mut textures,
+            &mut calls,
+            0.25,
+            NativeViewId::new(0),
+        );
         let layout = Layout::new([10.0, 20.0, 100.0, 50.0]);
         view.render(layout, &mut cx);
 

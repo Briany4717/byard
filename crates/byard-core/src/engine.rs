@@ -800,6 +800,10 @@ impl Engine {
                 self.relay.renderer_wake(),
             ),
         );
+        // Evicted persistent textures come back to the logic thread on this
+        // channel, to the views that owned them (RFC-0069 §10a).
+        gpu.encoder
+            .set_texture_lost_sender(self.relay.texture_lost_sender());
         if let Some(tx) = self.pending_ack.take() {
             gpu.encoder.set_vector_ack_sender(tx);
         }

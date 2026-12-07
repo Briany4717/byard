@@ -465,6 +465,12 @@ pub struct BatchDraw<'a> {
     pub records_bind_group: &'a wgpu::BindGroup,
     /// The MSDF atlas the vector pipeline samples (group 1).
     pub vector_atlas: &'a super::VectorAtlas,
+    /// The persistent texture this batch draws, for `texture_quad`
+    /// (RFC-0069 §10a). `None` for every other pipeline.
+    pub texture: Option<crate::render::PersistentTextureId>,
+    /// The persistent textures the engine holds, which `texture_quad` binds
+    /// `texture` from.
+    pub persistent_textures: &'a super::persistent_texture::PersistentTextureStore,
 }
 
 /// A pipeline whose shader failed to compile names itself.
@@ -654,6 +660,10 @@ mod tests {
             (
                 "texture_sampler",
                 super::super::texture_sampler::TextureInstance::layout(),
+            ),
+            (
+                "texture_quad",
+                super::super::texture_quad::TextureQuadInstance::layout(),
             ),
             ("vector_msdf", super::super::vector_msdf::instance_layout()),
         ] {

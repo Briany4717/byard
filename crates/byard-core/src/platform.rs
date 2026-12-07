@@ -1059,6 +1059,18 @@ mod tests {
 
     use super::*;
 
+    /// RFC-0073 §4: every keyword the language lists parses back to the same
+    /// keyword, so the attribute's vocabulary and the platform type cannot
+    /// drift apart.
+    #[test]
+    fn every_cursor_keyword_round_trips_through_the_enum() {
+        for keyword in CursorIcon::KEYWORDS {
+            let icon = CursorIcon::from_keyword(keyword).expect("listed keyword parses");
+            assert_eq!(icon.as_keyword(), keyword);
+        }
+        assert_eq!(CursorIcon::from_keyword("flibber"), None);
+    }
+
     /// Minimal `PlatformHost` that exercises only the trait's default
     /// methods, so the default `on_close_requested` body is covered without
     /// needing a real `wgpu`/window environment.

@@ -56,11 +56,11 @@ impl SurfaceState {
 
     fn sync(&mut self, app_hidden: bool) -> Option<SurfaceVisibility> {
         let now = self.effective(app_hidden);
-        if now != self.last_reported {
+        if now == self.last_reported {
+            None
+        } else {
             self.last_reported = now;
             Some(now)
-        } else {
-            None
         }
     }
 }

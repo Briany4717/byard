@@ -111,6 +111,10 @@ impl HostView {
         }
     }
 
+    /// The `CATransaction` applies the placement with the present, so there is
+    /// nothing left to do after it.
+    pub(super) fn after_present(&self) {}
+
     pub(super) fn parent(&self) -> HostParent {
         HostParent::new(
             std::ptr::NonNull::from(&*self.inner).cast(),
@@ -160,8 +164,9 @@ impl Backend {
         }
     }
 
-    pub(super) fn detach(&mut self) {
-        self.windows.clear();
+    pub(super) fn detach(&mut self, window: &byard_core::WindowContext<'_>) {
+        let surface = window.surface();
+        self.windows.retain(|w| w.surface != surface);
     }
 
     /// The surface's scale factor, read from the live window when there is

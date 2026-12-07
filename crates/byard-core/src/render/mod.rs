@@ -36,6 +36,7 @@ pub mod ctx;
 pub mod registry;
 pub mod view;
 
+pub use crate::Wake;
 pub use crate::encoder::package_shader::{
     Lane, Layers, Shader, ShaderPipeline, register as register_shader,
 };
@@ -49,7 +50,7 @@ pub use ctx::{
     TextureRequest, TextureSource,
 };
 pub use registry::{NativeProp, NativePropType, NativeViewInfo, NativeViewMeta};
-pub use view::{Event, Handled, Layout, Measure, NativeProps, NativeView, RequestKey};
+pub use view::{AttachCtx, Event, Handled, Layout, Measure, NativeProps, NativeView, RequestKey};
 
 /// How a texture is fitted into the rectangle it is drawn in, for
 /// [`RenderCtx::draw_texture`].

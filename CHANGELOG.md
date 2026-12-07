@@ -13,6 +13,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **Persistent textures for native views.** `RenderCtx::texture` keeps a GPU texture for a view across frames, `write_texture` uploads only the rectangle that changed, `draw_texture` draws it through the new `texture_quad` pipeline, and `drop_texture` frees it early; unmounting the view frees the rest. The engine budgets them per view, evicts the textures of views that are not on screen when a budget is exceeded, and tells the view through `NativeView::on_texture_lost` so it can upload again. `upload_texture` and `TextureHandle` still work and point here for anything shown more than once. RFC-0069 §10a.
+- **`byard::Wake` and `NativeView::attach`.** A native view receives a `Send + Sync + Clone` [`Wake`] handle in `attach(&mut self, cx: &AttachCtx<'_>)` after mount on the logic thread, so a worker thread can ask for the view (`wake.view()`) or the program (`wake.frame()`) to render again. Wakes between two frames coalesce into one frame, and waking after unmount or exit is a no-op.
 
 ### Deprecated
 

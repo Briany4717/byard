@@ -106,6 +106,8 @@ impl NativeView for Sparkline {
 - **`on_event`** handles a routed input event, in the view's own coordinates, and says
   whether it took it. Declining passes the event on to whatever is behind.
 - **`on_mount`** and **`on_unmount`** mark the element appearing and going.
+- **`attach`** runs once after mount on the logic thread and hands over an `AttachCtx` with
+  a [`Wake`](https://docs.rs/byard/latest/byard/struct.Wake.html) handle.
 - **`on_result`** receives the answer to a controller call the view made.
 
 The context hands out no device, no queue and no texture to keep. A view that needs a frame
@@ -171,6 +173,56 @@ exactly this: it notices its data changed, asks the `Stats` controller for the m
 draws the last answer it was given until a better one arrives. Nothing blocks the frame.
 
 A controller hands a view a picture as `HostValue::Bytes`.
+
+## Waking from another thread
+
+`cx.request_repaint()` only exists inside `render`, on the logic thread. When another thread
+produces values of its own, such as a decoder, a sensor or a stream of frames, ask for a
+`Wake` in `attach`:
+
+```rust,ignore,excerpt
+#[byard::native_view(name = "LiveMeter")]
+#[derive(Default)]
+struct LiveMeter {
+    #[prop]
+    color: u32,
+    latest: Arc<AtomicU64>,
+    running: Arc<AtomicBool>,
+}
+
+impl NativeView for LiveMeter {
+    fn attach(&mut self, cx: &AttachCtx<'_>) {
+        let wake = cx.wake();
+        let latest = Arc::clone(&self.latest);
+        let running = Arc::clone(&self.running);
+        running.store(true, Ordering::Release);
+        std::thread::spawn(move || {
+            let mut n = 1_u64;
+            while running.load(Ordering::Acquire) {
+                latest.store(n, Ordering::Release);
+                wake.view();
+                n += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+    }
+
+    fn on_unmount(&mut self) {
+        self.running.store(false, Ordering::Release);
+    }
+
+    fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
+        let value = self.latest.load(Ordering::Acquire);
+        // …
+    }
+}
+```
+
+`Wake` is `Send + Sync + Clone`. Calling `wake.view()` asks for this view to be rendered
+again in the next frame; `wake.frame()` asks for a frame across the whole program. Calls
+between two frames are coalesced into one frame, and a wake after the view unmounts or
+after the app exits is a no-op with no panic and no leak. An app that never wakes keeps
+zero idle work.
 
 ## Registering it
 

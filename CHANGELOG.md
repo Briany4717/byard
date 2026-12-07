@@ -13,6 +13,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **`byard::Wake` and `NativeView::attach`.** A native view receives a `Send + Sync + Clone` [`Wake`] handle in `attach(&mut self, cx: &AttachCtx<'_>)` after mount on the logic thread, so a worker thread can ask for the view (`wake.view()`) or the program (`wake.frame()`) to render again. Wakes between two frames coalesce into one frame, and waking after unmount or exit is a no-op.
+- **Commands on a native view.** `#[byard::commands]` on a view's `impl NativeView` block exposes every `#[command]` method to byld, which calls it through the element's `as` name with `ok`/`err` arms: `page.goBack()`, `page.find("rust") ok n => { … }`. A command runs on the logic thread between frames and may return a value or an error; an element that is not mounted answers with `kind: "not_mounted"`. They are declared in `byard.toml` beside the props, and `byard check` validates the name, the argument count and the types, with the nearest name suggested. `examples/sparkline_view` has one. RFC-0070 §4.
 
 ### Fixed
 

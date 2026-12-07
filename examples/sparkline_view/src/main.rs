@@ -90,11 +90,21 @@ impl Sparkline {
     }
 }
 
+#[byard::commands]
 impl NativeView for Sparkline {
     /// Fills whatever the layout gives it, which is what a chart wants: the
     /// card decides how much room the data gets, not the data.
     fn measure(&self, known: Measure) -> Measure {
         known.keep()
+    }
+
+    /// The largest value drawn, the number the bars are scaled against. A
+    /// command rather than a prop because it is a question asked of the view,
+    /// not state pushed into it: byld calls `chart.peakValue()` and reads the
+    /// answer in an `ok` arm.
+    #[command]
+    fn peak_value(&mut self) -> f32 {
+        self.peak()
     }
 
     fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {

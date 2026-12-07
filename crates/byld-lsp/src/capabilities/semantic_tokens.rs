@@ -616,9 +616,16 @@ fn collect_expr_tokens(expr: &Expr, out: &mut Vec<RawToken>) {
             collect_expr_tokens(value, out);
         }
         Expr::Postfix { target, .. } => collect_expr_tokens(target, out),
-        Expr::ControllerCall { call, ok, err, .. } => {
+        Expr::ControllerCall {
+            call,
+            each,
+            done,
+            ok,
+            err,
+            ..
+        } => {
             collect_expr_tokens(call, out);
-            for arm in [ok, err].into_iter().flatten() {
+            for arm in [each, done, ok, err].into_iter().flatten() {
                 collect_expr_tokens(&arm.action, out);
             }
         }

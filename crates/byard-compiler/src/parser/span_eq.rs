@@ -694,17 +694,27 @@ impl SpanEq for Expr {
             (
                 Self::ControllerCall {
                     call,
+                    each,
+                    done,
                     ok,
                     err,
                     span: _,
                 },
                 Self::ControllerCall {
                     call: c2,
+                    each: a2,
+                    done: d2,
                     ok: o2,
                     err: e2,
                     span: _,
                 },
-            ) => call.span_eq(c2) && ok.span_eq(o2) && err.span_eq(e2),
+            ) => {
+                call.span_eq(c2)
+                    && each.span_eq(a2)
+                    && done.span_eq(d2)
+                    && ok.span_eq(o2)
+                    && err.span_eq(e2)
+            }
             (
                 Self::Lambda {
                     params,

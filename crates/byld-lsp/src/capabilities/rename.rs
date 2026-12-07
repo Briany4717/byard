@@ -270,9 +270,16 @@ fn collect_name_spans_in_expr(expr: &Expr, target_name: &str, out: &mut Vec<Span
                 collect_name_spans_in_expr(&arg.value, target_name, out);
             }
         }
-        Expr::ControllerCall { call, ok, err, .. } => {
+        Expr::ControllerCall {
+            call,
+            each,
+            done,
+            ok,
+            err,
+            ..
+        } => {
             collect_name_spans_in_expr(call, target_name, out);
-            for arm in [ok, err].into_iter().flatten() {
+            for arm in [each, done, ok, err].into_iter().flatten() {
                 collect_name_spans_in_expr(&arm.action, target_name, out);
             }
         }

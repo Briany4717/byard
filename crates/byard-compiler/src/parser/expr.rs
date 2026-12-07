@@ -521,25 +521,37 @@ impl Parser<'_> {
         }
     }
 
-    /// True when the cursor is on the result arm named `keyword` (RFC-0028 §4):
-    /// the keyword, the name its payload binds to, and the `=>` that opens the
-    /// body. All three are required, so a call followed by an unrelated
-    /// identifier is still just a call.
-    fn at_result_arm(&self, keyword: &str) -> bool {
+    /// True when the cursor is on the result arm named `keyword` (RFC-0028 §4,
+    /// RFC-0070 §1): the keyword, the name its payload binds to when the arm has
+    /// one (`each`, `ok`, `err`), and the `=>` that opens the body. All of them
+    /// are required, so a call followed by an unrelated identifier is still
+    /// just a call.
+    fn at_result_arm(&self, keyword: &str, binds: bool) -> bool {
         matches!(self.cur(), Some(Token::Ident(s)) if s.as_str() == keyword)
-            && matches!(self.peek2(), Some(Token::Ident(_)))
-            && matches!(self.peek3(), Some(Token::Arrow))
+            && if binds {
+                matches!(self.peek2(), Some(Token::Ident(_)))
+                    && matches!(self.peek3(), Some(Token::Arrow))
+            } else {
+                matches!(self.peek2(), Some(Token::Arrow))
+            }
     }
 
-    /// Parses `keyword IDENT "=>" action`, or returns `None` if the arm is not
-    /// written (both arms are optional, RFC-0028 §4).
-    fn parse_result_arm(&mut self, keyword: &str) -> Option<super::ast::ResultArm> {
-        if !self.at_result_arm(keyword) {
+    /// Parses `keyword IDENT "=>" action` (`keyword "=>" action` for `done`),
+    /// or returns `None` if the arm is not written (every arm is optional,
+    /// RFC-0028 §4, RFC-0070 §1).
+    fn parse_result_arm(&mut self, keyword: &str, binds: bool) -> Option<super::ast::ResultArm> {
+        if !self.at_result_arm(keyword, binds) {
             return None;
         }
         let start = self.cur_span();
-        self.advance(); // ok | err
-        let binding = self.expect_ident("the name the result binds to")?;
+        self.advance(); // each | done | ok | err
+        // `done` has no payload; the empty name can never be written, so it
+        // binds nothing the arm could read.
+        let binding = if binds {
+            self.expect_ident("the name the result binds to")?
+        } else {
+            Symbol::intern("")
+        };
         self.expect(&Token::Arrow, "'=>'");
         let action = self.parse_expr(0);
         Some(super::ast::ResultArm {
@@ -1086,15 +1098,25 @@ impl Parser<'_> {
                     span: self.span_from(start),
                 };
                 // RFC-0028 §4: `ok r => …` / `err e => …` immediately after a
-                // call are its result arms. Contextual, like `on <state>`: the
-                // trigger is `IDENT IDENT "=>"` right after a call, a sequence
-                // no other production can produce, so `ok` and `err` stay
-                // ordinary identifiers everywhere else in the language.
-                if self.at_result_arm("ok") || self.at_result_arm("err") {
-                    let ok = self.parse_result_arm("ok");
-                    let err = self.parse_result_arm("err");
+                // call are its result arms; RFC-0070 §1 adds `each v => …`
+                // and `done => …` for a stream. Contextual, like `on
+                // <state>`: the trigger is a known arm word in arm shape
+                // right after a call, a sequence no other production can
+                // produce, so the words stay ordinary identifiers everywhere
+                // else in the language.
+                if self.at_result_arm("each", true)
+                    || self.at_result_arm("done", false)
+                    || self.at_result_arm("ok", true)
+                    || self.at_result_arm("err", true)
+                {
+                    let each = self.parse_result_arm("each", true);
+                    let done = self.parse_result_arm("done", false);
+                    let ok = self.parse_result_arm("ok", true);
+                    let err = self.parse_result_arm("err", true);
                     return Expr::ControllerCall {
                         call: Box::new(call),
+                        each,
+                        done,
                         ok,
                         err,
                         span: self.span_from(start),

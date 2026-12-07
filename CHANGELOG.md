@@ -12,7 +12,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Drag and drop.** `drop_accept: [.files, .urls, .text, .image]` makes an element a drop target, with `drag_over(d)`, `drag_leave` and `drop(d)` giving `{ files, urls, text, image, at }`, and `on drop_target { … }` styles it while an accepted drop hovers. `drag_out: { kind: .file, value: … }` (or `.url`, `.text`) offers an item to another app when its drag leaves the window, and `drag_end(e)` gains `e.outside` and `e.screen` for a drag that ends outside it. File drops from the platform reach the program, and `byard test` simulates one with `{ drop = { files = ["a.txt"], at = [x, y] } }`. RFC-0073 §2.
+- **Drag and drop.** `drop_accept: [.files, .urls, .text, .image]` makes an element a drop target, with `drag_over(d)`, `drag_leave` and `drop(d)` giving `{ files, urls, text, image, at }`, and `on drop_target { … }` styles it while an accepted drop hovers. `drag_out: { kind: .file, value: … }` (or `.url`, `.text`) offers an item to another app when its drag leaves the window, `drag_end(e)` gains `e.outside` and `e.screen` for a drag that ends outside it, and `Window #[position: …]` places a new window in screen coordinates (ignored on Wayland). Drops and drag-out are wired on macOS (`NSDraggingDestination` / `beginDraggingSessionWithItems`) and Wayland (`wl_data_device`), with file drops on X11 and Windows through winit; `byard test` simulates one with `{ drop = { files = ["a.txt"], at = [x, y] } }`. RFC-0073 §2.
 
 ### Fixed
 

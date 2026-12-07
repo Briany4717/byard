@@ -206,7 +206,9 @@ View Main() {
 
 An element with `drag_out: { kind: .file, value: path }` (or `.url` or `.text`) offers that
 item to another app when a drag on it leaves the window; inside the window it is an
-ordinary drag, so a tab strip can still reorder.
+ordinary drag, so a tab strip can still reorder. When a drag ends outside every window,
+`drag_end(e)` reports `e.outside` and `e.screen`, which a `Window #[position: (e.screen.x, e.screen.y)]`
+can open at (Wayland ignores `position`, since the compositor places windows).
 
 ```byld
 View Main() {

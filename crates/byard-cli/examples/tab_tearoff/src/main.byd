@@ -9,6 +9,8 @@
 View Main() {
     var tabs = ["Docs", "News"]
     var torn = ""
+    var drop_x = 0.0
+    var drop_y = 0.0
 
     Window #[title: "Tabs", width: 420, height: 260] as main {
         Column #[p: 16, gap: 12, bg: 0xFFFBFE, grow: 1] {
@@ -21,7 +23,13 @@ View Main() {
                         radius: 8,
                         bg: 0xE8DEF8,
                         drag_out: { kind: .text, value: t },
-                        drag_end(e) => { if e.outside { torn = t } },
+                        drag_end(e) => {
+                            if e.outside {
+                                torn = t
+                                drop_x = e.screen.x
+                                drop_y = e.screen.y
+                            }
+                        },
                     ] {
                         Text(t) #[color: 0x1D1B20]
                     }
@@ -33,7 +41,12 @@ View Main() {
     }
 
     when torn != "" {
-        Window #[title: "Torn off: {torn}", width: 320, height: 200] as torn_window {
+        Window #[
+            title: "Torn off: {torn}",
+            width: 320,
+            height: 200,
+            position: (drop_x, drop_y),
+        ] as torn_window {
             Column #[p: 16, gap: 8, bg: 0xECE6F0, grow: 1] {
                 Text("{torn}") #[size: 20, weight: 600, color: 0x1D1B20]
                 Text("This window was opened where the tab was dropped.")

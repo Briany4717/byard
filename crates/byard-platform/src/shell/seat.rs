@@ -23,6 +23,8 @@ use smithay_client_toolkit::reexports::client::{Proxy, WEnum};
 use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
     Shape, WpCursorShapeDeviceV1,
 };
+use smithay_client_toolkit::reexports::protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1;
+use smithay_client_toolkit::reexports::protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1;
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind};
 use smithay_client_toolkit::seat::Capability;
 
@@ -44,6 +46,32 @@ struct Seat {
 struct Pointer {
     proxy: WlPointer,
     shape: Option<WpCursorShapeDeviceV1>,
+    /// RFC-0073 §3 gestures, when the compositor provides the protocol.
+    pinch: Option<ZwpPointerGesturePinchV1>,
+    swipe: Option<ZwpPointerGestureSwipeV1>,
+}
+
+/// A pinch in flight on the shell backend: the surface and the last absolute
+/// scale the protocol reported (it is since the gesture began, while a byld
+/// handler reads the factor since the last event).
+struct Pinch {
+    surface: SurfaceId,
+    scale: f64,
+    /// Whether any rotation arrived, so its end is only sent if it began.
+    rotated: bool,
+}
+
+/// A swipe in flight, its accumulated travel and whether it has been reported
+/// as begun (its direction is only known once it moves).
+struct Swipe {
+    surface: SurfaceId,
+    travel: (f32, f32),
+    begun: bool,
+}
+
+/// Which way a travel went, the dominant axis.
+fn direction(travel: (f32, f32)) -> byard_core::SwipeDirection {
+    crate::swipe_direction(travel)
 }
 
 struct Keyboard {
@@ -68,6 +96,13 @@ pub(crate) struct Devices {
     /// The seat and the serial of the last press of a button, a key or a
     /// finger: what `xdg_popup.grab` names as the input that opened a popup.
     last_press: Option<(WlSeat, u32)>,
+    /// Where the pointer last was, in the focused surface, so a gesture
+    /// (which has no position of its own) is routed where the pointer is.
+    pointer_pos: (f32, f32),
+    /// The pinch in flight, if any.
+    pinch: Option<Pinch>,
+    /// The swipe in flight, if any.
+    swipe: Option<Swipe>,
 }
 
 impl Devices {
@@ -133,7 +168,22 @@ impl Shell {
                     .cursor_shape
                     .as_ref()
                     .map(|m| m.get_shape_device(&proxy, &self.qh));
-                self.seat.seat_mut(seat).pointer = Some(Pointer { proxy, shape });
+                // The gestures of this pointer, when the compositor has the
+                // protocol (RFC-0073 §3).
+                let pinch = self
+                    .gestures
+                    .as_ref()
+                    .map(|g| g.get_pinch_gesture(&proxy, &self.qh, ()));
+                let swipe = self
+                    .gestures
+                    .as_ref()
+                    .map(|g| g.get_swipe_gesture(&proxy, &self.qh, ()));
+                self.seat.seat_mut(seat).pointer = Some(Pointer {
+                    proxy,
+                    shape,
+                    pinch,
+                    swipe,
+                });
             }
             Capability::Keyboard => {
                 let proxy = seat.get_keyboard(&self.qh, ());
@@ -161,6 +211,12 @@ impl Shell {
         match capability {
             Capability::Pointer => {
                 if let Some(p) = s.pointer.take() {
+                    if let Some(g) = p.pinch {
+                        g.destroy();
+                    }
+                    if let Some(g) = p.swipe {
+                        g.destroy();
+                    }
                     if p.proxy.version() >= 3 {
                         p.proxy.release();
                     }
@@ -207,6 +263,7 @@ impl Shell {
             match event.kind {
                 PointerEventKind::Enter { serial } => {
                     self.seat.pointer_focus = Some(id);
+                    self.seat.pointer_pos = (x, y);
                     self.set_default_cursor(serial);
                     self.host.on_cursor_moved(id, x, y);
                 }
@@ -216,7 +273,10 @@ impl Shell {
                     }
                     self.host.on_cursor_moved(id, OFF_SURFACE, OFF_SURFACE);
                 }
-                PointerEventKind::Motion { .. } => self.host.on_cursor_moved(id, x, y),
+                PointerEventKind::Motion { .. } => {
+                    self.seat.pointer_pos = (x, y);
+                    self.host.on_cursor_moved(id, x, y);
+                }
                 PointerEventKind::Press { button, serial, .. } => {
                     self.seat.pressed(serial, |s| {
                         s.pointer.as_ref().is_some_and(|p| &p.proxy == pointer)
@@ -248,13 +308,168 @@ impl Shell {
                         discrete: a.discrete,
                     };
                     match keys::scroll(axis(horizontal), axis(vertical)) {
-                        Some(keys::Scroll::Wheel(dx, dy)) => self.host.on_wheel(id, dx, dy, x, y),
-                        Some(keys::Scroll::Pixels(dx, dy)) => self.host.on_scroll(id, dx, dy, x, y),
+                        Some(keys::Scroll::Wheel(dx, dy)) => self.host.on_wheel(
+                            id,
+                            dx,
+                            dy,
+                            x,
+                            y,
+                            byard_core::GesturePhase::Changed,
+                            false,
+                        ),
+                        Some(keys::Scroll::Pixels(dx, dy)) => {
+                            self.host.on_scroll(id, dx, dy, x, y);
+                            self.host.on_wheel(
+                                id,
+                                dx,
+                                dy,
+                                x,
+                                y,
+                                byard_core::GesturePhase::Changed,
+                                true,
+                            );
+                        }
                         None => {}
                     }
                 }
             }
         }
+    }
+
+    // ── pointer gestures (RFC-0073 §3) ─────────────────────────────────
+
+    /// A pinch began: the protocol's scale is absolute from here.
+    pub(crate) fn pinch_begin(&mut self, surface: &WlSurface) {
+        let Some(id) = self.find(surface) else {
+            return;
+        };
+        let (x, y) = self.seat.pointer_pos;
+        self.seat.pinch = Some(Pinch {
+            surface: id,
+            scale: 1.0,
+            rotated: false,
+        });
+        self.host
+            .on_pinch(id, 1.0, byard_core::GesturePhase::Began, x, y);
+    }
+
+    /// A pinch moved: `scale` is absolute since it began, so the event carries
+    /// the factor since the last one; `rotation` is already relative, in
+    /// degrees.
+    pub(crate) fn pinch_update(&mut self, scale: f64, rotation: f64) {
+        let Some(pinch) = self.seat.pinch.as_mut() else {
+            return;
+        };
+        let factor = crate::pinch_factor(pinch.scale, scale);
+        pinch.scale = scale;
+        if rotation != 0.0 {
+            pinch.rotated = true;
+        }
+        let id = pinch.surface;
+        let (x, y) = self.seat.pointer_pos;
+        self.host
+            .on_pinch(id, factor, byard_core::GesturePhase::Changed, x, y);
+        if rotation != 0.0 {
+            self.host
+                .on_rotate(id, rotation, byard_core::GesturePhase::Changed, x, y);
+        }
+    }
+
+    /// A pinch ended, or was cancelled by the compositor.
+    pub(crate) fn pinch_end(&mut self, cancelled: bool) {
+        let Some(pinch) = self.seat.pinch.take() else {
+            return;
+        };
+        let (x, y) = self.seat.pointer_pos;
+        let phase = if cancelled {
+            byard_core::GesturePhase::Cancelled
+        } else {
+            byard_core::GesturePhase::Ended
+        };
+        self.host.on_pinch(pinch.surface, 1.0, phase, x, y);
+        if pinch.rotated {
+            self.host.on_rotate(pinch.surface, 0.0, phase, x, y);
+        }
+    }
+
+    /// A swipe began; its direction is known once it moves.
+    pub(crate) fn swipe_begin(&mut self, surface: &WlSurface) {
+        let Some(id) = self.find(surface) else {
+            return;
+        };
+        self.seat.swipe = Some(Swipe {
+            surface: id,
+            travel: (0.0, 0.0),
+            begun: false,
+        });
+    }
+
+    /// A swipe moved: the accumulated travel is its progress, over the
+    /// surface's width (the transition follows it).
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "a gesture delta and a surface size are small, and a fraction is enough"
+    )]
+    pub(crate) fn swipe_update(&mut self, dx: f64, dy: f64) {
+        let Some(swipe) = self.seat.swipe.as_mut() else {
+            return;
+        };
+        swipe.travel.0 += dx as f32;
+        swipe.travel.1 += dy as f32;
+        let travel = swipe.travel;
+        if travel.0.hypot(travel.1) < 1.0 {
+            return;
+        }
+        let surface = swipe.surface;
+        let phase = if swipe.begun {
+            byard_core::GesturePhase::Changed
+        } else {
+            swipe.begun = true;
+            byard_core::GesturePhase::Began
+        };
+        let width = self
+            .surfs
+            .get(surface)
+            .map_or(200.0, |s| s.logical.0 as f32);
+        let progress = crate::swipe_progress(travel, width);
+        let (x, y) = self.seat.pointer_pos;
+        self.host
+            .on_swipe(surface, direction(travel), phase, progress, x, y);
+    }
+
+    /// A swipe ended, or was cancelled.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "a gesture delta and a surface size are small, and a fraction is enough"
+    )]
+    pub(crate) fn swipe_end(&mut self, cancelled: bool) {
+        let Some(swipe) = self.seat.swipe.take() else {
+            return;
+        };
+        if !swipe.begun {
+            return;
+        }
+        let width = self
+            .surfs
+            .get(swipe.surface)
+            .map_or(200.0, |s| s.logical.0 as f32);
+        let progress = crate::swipe_progress(swipe.travel, width);
+        let phase = if cancelled {
+            byard_core::GesturePhase::Cancelled
+        } else {
+            byard_core::GesturePhase::Ended
+        };
+        let (x, y) = self.seat.pointer_pos;
+        self.host.on_swipe(
+            swipe.surface,
+            direction(swipe.travel),
+            phase,
+            progress,
+            x,
+            y,
+        );
     }
 
     /// The arrow, which a surface that sets no cursor would otherwise show as

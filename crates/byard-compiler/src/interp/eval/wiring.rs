@@ -42,6 +42,22 @@ impl byard_core::render::NativeView for MissingNativeView {
     }
 }
 
+/// A gesture event's record, from its field names and values (RFC-0073 §3):
+/// the same shape as any other byld record, so `e.phase` is an ordinary field.
+fn gesture_record(fields: &[(&str, Value)]) -> Value {
+    Value::Record(
+        fields
+            .iter()
+            .map(|(name, value)| (crate::symbol::Symbol::intern(name), value.clone()))
+            .collect(),
+    )
+}
+
+/// A gesture phase as the text a handler compares with `.began` and the rest.
+fn phase_name(phase: byard_core::GesturePhase) -> Value {
+    Value::Str(phase.as_str().to_string())
+}
+
 /// One outstanding controller request a native view issued (RFC-0039).
 #[derive(Clone, Copy)]
 pub(super) struct NativeRequest {
@@ -343,6 +359,11 @@ impl Interpreter {
                     "pointer_move" => super::events::EventKind::PointerMove,
                     "scroll" => super::events::EventKind::Scroll,
                     "wheel" => super::events::EventKind::Wheel,
+                    // RFC-0073 §3: the trackpad gestures.
+                    "pinch" => super::events::EventKind::Pinch,
+                    "rotate" => super::events::EventKind::Rotate,
+                    "swipe" => super::events::EventKind::Swipe,
+                    "smart_zoom" => super::events::EventKind::SmartZoom,
                     // RFC-0021 advanced scroll behaviours (engine-fired).
                     "end_reached" => super::events::EventKind::EndReached,
                     "page_change" => super::events::EventKind::PageChange,
@@ -793,6 +814,10 @@ impl Interpreter {
                     CoreKind::LongPress => CompKind::LongPress,
                     CoreKind::DoubleTap => CompKind::DoubleTap,
                     CoreKind::Secondary => CompKind::Secondary,
+                    CoreKind::Pinch => CompKind::Pinch,
+                    CoreKind::Rotate => CompKind::Rotate,
+                    CoreKind::Swipe => CompKind::Swipe,
+                    CoreKind::SmartZoom => CompKind::SmartZoom,
                     // Consumed by `apply_composition` above, never routed.
                     CoreKind::Composition
                     | CoreKind::CompositionCommit
@@ -824,6 +849,38 @@ impl Interpreter {
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
                     // Only `Screens` carries one, and it is consumed.
                     InputPayload::Screens(_) => Value::Str(String::new()),
+                    // RFC-0073 §3: the gesture records a handler reads as
+                    // `e.phase`, `e.scale`, `e.direction`, ...
+                    InputPayload::Wheel { phase, precise } => gesture_record(&[
+                        ("dx", Value::Float(f64::from(ev.delta.0))),
+                        ("dy", Value::Float(f64::from(ev.delta.1))),
+                        ("phase", phase_name(*phase)),
+                        ("precise", Value::Bool(*precise)),
+                    ]),
+                    InputPayload::Pinch { scale, phase } => gesture_record(&[
+                        ("scale", Value::Float(*scale)),
+                        ("phase", phase_name(*phase)),
+                    ]),
+                    InputPayload::Rotate { angle, phase } => gesture_record(&[
+                        ("angle", Value::Float(*angle)),
+                        ("phase", phase_name(*phase)),
+                    ]),
+                    InputPayload::Swipe {
+                        direction,
+                        phase,
+                        progress,
+                    } => gesture_record(&[
+                        ("direction", Value::Str(direction.as_str().to_string())),
+                        ("phase", phase_name(*phase)),
+                        ("progress", Value::Float(*progress)),
+                    ]),
+                    InputPayload::SmartZoom { at } => gesture_record(&[(
+                        "at",
+                        gesture_record(&[
+                            ("x", Value::Float(f64::from(at.0))),
+                            ("y", Value::Float(f64::from(at.1))),
+                        ]),
+                    )]),
                 });
                 CompEvent {
                     kind,
@@ -842,6 +899,14 @@ impl Interpreter {
         // per-line step); trackpad `Scroll` deltas are already pixels. Done here,
         // before the render, so the same tick paints the new offset (paint-time
         // translate, no relayout).
+        // A precise wheel arrives as a `wheel` and, for the apps that still
+        // listen to the older event, as a `scroll` too (RFC-0012 §A). The view
+        // must move once, so the `scroll` copies are skipped when the wheel
+        // that stands for them is in the same batch (RFC-0073 §3).
+        let precise_wheel = events.iter().any(|e| {
+            e.kind == CoreKind::Wheel
+                && matches!(e.payload, Some(InputPayload::Wheel { precise: true, .. }))
+        });
         for (i, ev) in events.iter().enumerate() {
             if consumed[i] {
                 // A native view took this wheel event (a chart panning its own
@@ -849,7 +914,16 @@ impl Interpreter {
                 // scroll on it.
                 continue;
             }
+            if ev.kind == CoreKind::Scroll && precise_wheel {
+                continue;
+            }
+            // A precise wheel is already in pixels; a line wheel is not.
+            let (phase, precise) = match ev.payload {
+                Some(InputPayload::Wheel { phase, precise }) => (Some(phase), precise),
+                _ => (None, false),
+            };
             let step = match ev.kind {
+                CoreKind::Wheel if precise => 1.0,
                 CoreKind::Wheel => WHEEL_LINE_PX,
                 CoreKind::Scroll => 1.0,
                 _ => continue,
@@ -904,10 +978,66 @@ impl Interpreter {
             if let Some(elem) = t.elem {
                 self.scroll_quiet.insert(elem, self.frame_seq);
                 self.snap_anims.remove(&elem);
-                if let Some((axis, _)) = Self::scrollable_axis(&t) {
+                if phase == Some(byard_core::GesturePhase::Momentum) {
+                    // The platform's inertia is the deltas themselves
+                    // (RFC-0073 §3): measuring them as velocity would fling
+                    // the view a second time when the settle runs.
+                    self.scroll_vel.remove(&elem);
+                    self.scroll_vel_last.remove(&elem);
+                } else if let Some((axis, _)) = Self::scrollable_axis(&t) {
                     let off = self.peek_scroll(axis.sig);
                     self.record_scroll_velocity(elem, off, ev.time_ms);
                 }
+                // A precise scroll that ended where the view cannot move any
+                // further has nowhere to glide: stop now, not after the
+                // settle's quiet frames.
+                if phase == Some(byard_core::GesturePhase::Ended)
+                    && precise
+                    && !self.can_nudge(&t, dx, dy)
+                {
+                    self.snap_anims.remove(&elem);
+                    self.scroll_vel.remove(&elem);
+                    self.scroll_vel_last.remove(&elem);
+                }
+            }
+        }
+
+        // RFC-0073 §3: a two-finger swipe on a `NavStack` with `gestures: true`
+        // drives the same interactive pop the edge swipe does, the transition
+        // following the gesture's progress and cancelling under halfway when
+        // it is released.
+        for ev in events {
+            if ev.kind != CoreKind::Swipe {
+                continue;
+            }
+            let Some(InputPayload::Swipe {
+                direction,
+                phase,
+                progress,
+            }) = ev.payload
+            else {
+                continue;
+            };
+            match phase {
+                byard_core::GesturePhase::Began => {
+                    if direction == byard_core::SwipeDirection::Right {
+                        self.begin_nav_gesture(ev.pos);
+                    }
+                }
+                byard_core::GesturePhase::Changed => self.drive_nav_gesture(progress),
+                byard_core::GesturePhase::Ended => {
+                    if self.nav_swipe.is_some() {
+                        self.drive_nav_gesture(progress);
+                        self.release_nav_swipe();
+                    }
+                }
+                byard_core::GesturePhase::Cancelled => {
+                    if self.nav_swipe.is_some() {
+                        self.drive_nav_gesture(0.0);
+                        self.release_nav_swipe();
+                    }
+                }
+                byard_core::GesturePhase::Momentum => {}
             }
         }
 

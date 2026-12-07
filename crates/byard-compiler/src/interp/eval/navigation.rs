@@ -124,6 +124,10 @@ pub(super) struct NavShared {
 /// projection each frame and reconciles its history stack to match, which is
 /// what makes `navPath = "/detail/42"` a push and `navPath = "/"` a pop with no
 /// controller object anywhere (RFC-0003: no widget references).
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch per independent navigation option, each read on its own"
+)]
 pub(super) struct NavPool {
     /// Stack or tabs.
     pub(super) kind: NavKind,
@@ -135,6 +139,8 @@ pub(super) struct NavPool {
     pub(super) transition: crate::interp::nav::NavTransition,
     /// RFC-0026 `swipe_back`: the Cupertino interactive edge-pop gesture.
     pub(super) swipe_back: bool,
+    /// RFC-0073 §3 `gestures`: a two-finger trackpad swipe pops this stack.
+    gestures: bool,
     /// RFC-0026 `deep_link`: this stack accepts OS URL intents.
     deep_link: bool,
     /// RFC-0026 `max_depth` (default 10, `0` disables): the runaway-push guard.
@@ -202,6 +208,7 @@ impl NavPool {
         self.slots = None;
         self.live = Vec::new();
         self.anim = None;
+        self.gestures = false;
         self.current = 0;
         self.last_path = None;
         self.pending_change = None;
@@ -414,6 +421,8 @@ impl Interpreter {
             });
         let swipe_back =
             kind == NavKind::Stack && self.eval_bool_prop(attrs, "swipe_back").unwrap_or(false);
+        let gestures =
+            kind == NavKind::Stack && self.eval_bool_prop(attrs, "gestures").unwrap_or(false);
         let deep_link = self.eval_bool_prop(attrs, "deep_link").unwrap_or(false);
         #[allow(clippy::cast_sign_loss)]
         let max_depth = self
@@ -431,6 +440,7 @@ impl Interpreter {
             state_blocks,
             transition,
             swipe_back,
+            gestures,
             deep_link,
             max_depth,
             path_sig,
@@ -1016,6 +1026,44 @@ impl Interpreter {
         }) else {
             return false;
         };
+        if !self.nav_pools[pool].swipe_back || !self.start_nav_swipe(pool) {
+            return false;
+        }
+        self.nav_swipe = Some((pool, px));
+        true
+    }
+
+    /// Starts a two-finger trackpad swipe-back on the innermost `NavStack`
+    /// under `pos` that allows it with `gestures: true` (RFC-0073 §3), the
+    /// interactive pop the edge swipe is, driven by the gesture's own
+    /// progress instead of pointer travel.
+    ///
+    /// Returns `true` if a transition began, so the caller knows the gesture
+    /// is spoken for.
+    pub(super) fn begin_nav_gesture(&mut self, pos: (f32, f32)) -> bool {
+        let (px, py) = pos;
+        // A trackpad gesture has no pointer of its own, so the stack under the
+        // cursor answers, and when none is there the topmost one does.
+        let pool = self
+            .nav_targets
+            .iter()
+            .rev()
+            .find(|(r, _)| px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h)
+            .or_else(|| self.nav_targets.last())
+            .map(|&(_, pool)| pool);
+        let Some(pool) = pool else {
+            return false;
+        };
+        if !self.nav_pools[pool].gestures || !self.start_nav_swipe(pool) {
+            return false;
+        }
+        self.nav_swipe = Some((pool, px));
+        true
+    }
+
+    /// Puts `pool` into the gesture-driven pop both swipe paths share: the
+    /// entry below is current at once and the transition follows the gesture.
+    fn start_nav_swipe(&mut self, pool: usize) -> bool {
         let from = self.nav_pools[pool].current;
         if from == 0 || self.nav_pools[pool].anim.is_some() {
             return false;
@@ -1029,9 +1077,22 @@ impl Interpreter {
             gesture: true,
             gesture_p: 0.0,
         });
-        self.nav_swipe = Some((pool, px));
         self.sync_nav_shared(pool);
         true
+    }
+
+    /// Sets a gesture-driven pop's progress, `0.0` to `1.0` (RFC-0073 §3).
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a transition progress is a fraction, kept as f32 geometry"
+    )]
+    pub(super) fn drive_nav_gesture(&mut self, progress: f64) {
+        let Some((pool, _)) = self.nav_swipe else {
+            return;
+        };
+        if let Some(anim) = self.nav_pools[pool].anim.as_mut() {
+            anim.gesture_p = progress.clamp(0.0, 1.0) as f32;
+        }
     }
 
     /// Tracks a live edge swipe: the pop's progress is the fraction of the

@@ -901,6 +901,133 @@ fn swipe_back_is_off_unless_asked_for() {
     assert_eq!(app.texts(), ["detail"]);
 }
 
+// ── trackpad gestures (RFC-0073 §3) ─────────────────────────────────────────
+
+const GESTURES: &str = r#"
+View App() {
+    var navPath = "/"
+    NavStack(path: navPath) #[grow: 1, gestures: true] {
+        route "/" { Text("home") }
+        route "/detail" { Text("detail") }
+    }
+}
+"#;
+
+fn swipe(
+    direction: byard_core::SwipeDirection,
+    phase: byard_core::GesturePhase,
+    progress: f64,
+    t: u64,
+) -> InputEvent {
+    InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind: EventKind::Swipe,
+        pos: (W / 2.0, H / 2.0),
+        delta: (0.0, 0.0),
+        payload: Some(byard_core::platform::InputPayload::Swipe {
+            direction,
+            phase,
+            progress,
+        }),
+        time_ms: t,
+        mods: byard_core::KeyModifiers::default(),
+    }
+}
+
+#[test]
+fn a_trackpad_swipe_pops_a_stack_that_allows_gestures() {
+    use byard_core::{GesturePhase, SwipeDirection};
+    let mut app = App::new(GESTURES);
+    app.at(0);
+    app.set("navPath", "/detail");
+    app.at(1);
+    app.at(2_000);
+    assert_eq!(app.texts(), ["detail"]);
+
+    app.interp.dispatch_events(&[
+        swipe(SwipeDirection::Right, GesturePhase::Began, 0.0, 0),
+        swipe(SwipeDirection::Right, GesturePhase::Changed, 0.4, 16),
+    ]);
+    // Mid-gesture the transition follows the progress: both screens are alive.
+    let dragging = app.at(2_016);
+    let texts: Vec<&str> = dragging.texts().iter().map(|t| t.text.as_str()).collect();
+    assert!(
+        texts.contains(&"home") && texts.contains(&"detail"),
+        "{texts:?}"
+    );
+
+    app.interp.dispatch_events(&[
+        swipe(SwipeDirection::Right, GesturePhase::Changed, 0.7, 32),
+        swipe(SwipeDirection::Right, GesturePhase::Ended, 0.7, 48),
+    ]);
+    app.interp.tick();
+    app.at(4_000);
+    assert_eq!(app.texts(), ["home"], "the pop completed");
+    assert_eq!(app.get("navPath"), "/");
+    assert_eq!(app.interp.nav_depths(), [1]);
+}
+
+#[test]
+fn a_short_trackpad_swipe_cancels_under_halfway() {
+    use byard_core::{GesturePhase, SwipeDirection};
+    let mut app = App::new(GESTURES);
+    app.at(0);
+    app.set("navPath", "/detail");
+    app.at(1);
+    app.at(2_000);
+
+    app.interp.dispatch_events(&[
+        swipe(SwipeDirection::Right, GesturePhase::Began, 0.0, 0),
+        swipe(SwipeDirection::Right, GesturePhase::Changed, 0.2, 16),
+        swipe(SwipeDirection::Right, GesturePhase::Ended, 0.2, 32),
+    ]);
+    app.interp.tick();
+    app.at(4_000);
+    assert_eq!(app.texts(), ["detail"], "back where it started");
+    assert_eq!(app.get("navPath"), "/detail");
+    assert_eq!(app.interp.nav_depths(), [2], "and nothing was discarded");
+}
+
+#[test]
+fn a_cancelled_trackpad_swipe_springs_back() {
+    use byard_core::{GesturePhase, SwipeDirection};
+    let mut app = App::new(GESTURES);
+    app.at(0);
+    app.set("navPath", "/detail");
+    app.at(1);
+    app.at(2_000);
+
+    app.interp.dispatch_events(&[
+        swipe(SwipeDirection::Right, GesturePhase::Began, 0.0, 0),
+        swipe(SwipeDirection::Right, GesturePhase::Changed, 0.6, 16),
+        swipe(SwipeDirection::Right, GesturePhase::Cancelled, 0.6, 32),
+    ]);
+    app.interp.tick();
+    app.at(4_000);
+    assert_eq!(app.texts(), ["detail"], "a cancelled gesture never pops");
+    assert_eq!(app.get("navPath"), "/detail");
+}
+
+#[test]
+fn a_trackpad_swipe_is_off_without_gestures() {
+    use byard_core::{GesturePhase, SwipeDirection};
+    // `SWIPEABLE` has the pointer edge gesture on, but not the trackpad one.
+    let mut app = App::new(SWIPEABLE);
+    app.at(0);
+    app.set("navPath", "/detail");
+    app.at(1);
+    app.at(2_000);
+
+    app.interp.dispatch_events(&[
+        swipe(SwipeDirection::Right, GesturePhase::Began, 0.0, 0),
+        swipe(SwipeDirection::Right, GesturePhase::Changed, 0.9, 16),
+        swipe(SwipeDirection::Right, GesturePhase::Ended, 0.9, 32),
+    ]);
+    app.interp.tick();
+    app.at(4_000);
+    assert_eq!(app.texts(), ["detail"]);
+}
+
 // ── guards & diagnostics ─────────────────────────────────────────────────────
 
 #[test]

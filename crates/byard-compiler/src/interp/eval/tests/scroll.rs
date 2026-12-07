@@ -75,6 +75,45 @@ fn wheel_over_a_scrollview_scrolls_and_clamps_the_offset() {
     assert!(top.abs() < 1.0, "scroll must clamp at 0, got {top}");
 }
 
+/// RFC-0073 §3: a `wheel(e)` handler reads the phase and whether the delta
+/// is precise, the two things a trackpad adds to a wheel.
+#[test]
+fn a_wheel_handler_reads_its_phase_and_precision() {
+    use byard_core::GesturePhase;
+    use byard_core::platform::EventKind as K;
+    let src = "View V() { var seen = \"\" \
+             Box #[width: 100, height: 100, \
+                   wheel(e) => seen = e.phase + (e.precise ? \" precise\" : \"\")] {} }";
+    let parsed = parse(src);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    let tree = interp.lower_view(&parsed.views[0], &[]);
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    interp.tick();
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    let seen = interp.var_signal(&Symbol::intern("seen")).unwrap();
+
+    let wheel = |phase, precise| byard_core::platform::InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind: K::Wheel,
+        pos: (10.0, 10.0),
+        delta: (0.0, -3.0),
+        payload: Some(byard_core::platform::InputPayload::Wheel { phase, precise }),
+        time_ms: 0,
+        mods: byard_core::KeyModifiers::default(),
+    };
+    interp.dispatch_events(&[wheel(GesturePhase::Began, true)]);
+    interp.tick();
+    assert_eq!(interp.peek(seen), Value::Str("began precise".into()));
+    interp.dispatch_events(&[wheel(GesturePhase::Momentum, true)]);
+    interp.tick();
+    assert_eq!(interp.peek(seen), Value::Str("momentum precise".into()));
+    interp.dispatch_events(&[wheel(GesturePhase::Ended, false)]);
+    interp.tick();
+    assert_eq!(interp.peek(seen), Value::Str("ended".into()));
+}
+
 /// RFC-0005 emission culling: a `ScrollView` child scrolled entirely out of
 /// the viewport is never pushed to the frame (only its visible slice costs
 /// anything), while the flat-id cursor stays aligned so siblings still paint.
@@ -630,6 +669,62 @@ fn momentum_scroll_does_not_snap_until_it_goes_quiet() {
     assert!(
         (peek_f(&interp) - 100.0).abs() < 1.0,
         "once quiet, it snaps to page 1 (100), got {}",
+        peek_f(&interp)
+    );
+}
+
+/// RFC-0073 §3: a recorded precise-wheel sequence, its momentum included. The
+/// platform's inertia is the momentum deltas themselves, so their velocity is
+/// not measured again: the settle snaps to the nearest page (0), not one page
+/// ahead in the fling direction (100).
+#[test]
+fn platform_momentum_is_not_flung_a_second_time() {
+    use byard_core::GesturePhase;
+    use byard_core::platform::EventKind as K;
+    let parsed = parse(page_snap_view());
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    let tree = interp.lower_view(&parsed.views[0], &[]);
+    interp.tick();
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    let off = interp.var_signal(&Symbol::intern("offX")).unwrap();
+    let peek_f = |i: &Interpreter| match i.peek(off) {
+        Value::Float(f) => f as f32,
+        Value::Int(n) => n as f32,
+        _ => 0.0,
+    };
+    let wheel = |phase, dx: f32, t: u64| byard_core::platform::InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind: K::Wheel,
+        pos: (50.0, 50.0),
+        delta: (dx, 0.0),
+        payload: Some(byard_core::platform::InputPayload::Wheel {
+            phase,
+            precise: true,
+        }),
+        time_ms: t,
+        mods: byard_core::KeyModifiers::default(),
+    };
+    // The gesture moves 45 px fast, then the platform's momentum arrives with
+    // no further travel and ends.
+    for ev in [
+        wheel(GesturePhase::Began, 0.0, 0),
+        wheel(GesturePhase::Changed, -45.0, 16),
+        wheel(GesturePhase::Ended, 0.0, 32),
+        wheel(GesturePhase::Momentum, 0.0, 48),
+        wheel(GesturePhase::Momentum, 0.0, 64),
+        wheel(GesturePhase::Ended, 0.0, 80),
+    ] {
+        interp.dispatch_events(&[ev]);
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+    }
+    for _ in 0..8 {
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+    }
+    assert!(
+        peek_f(&interp).abs() < 1.0,
+        "momentum must not be re-flung from its own velocity; snapped to {}, want 0",
         peek_f(&interp)
     );
 }

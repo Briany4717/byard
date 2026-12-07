@@ -975,13 +975,88 @@ impl PlatformHost for Host {
         );
     }
 
-    fn on_wheel(&mut self, surface: byard_core::SurfaceId, dx: f32, dy: f32, x: f32, y: f32) {
+    fn on_wheel(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        dx: f32,
+        dy: f32,
+        x: f32,
+        y: f32,
+        phase: byard_core::GesturePhase,
+        precise: bool,
+    ) {
         self.push_on(
             surface,
             byard_core::EventKind::Wheel,
             (x, y),
             (dx, dy),
-            None,
+            Some(byard_core::InputPayload::Wheel { phase, precise }),
+        );
+    }
+
+    fn on_pinch(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        scale: f64,
+        phase: byard_core::GesturePhase,
+        x: f32,
+        y: f32,
+    ) {
+        self.push_on(
+            surface,
+            byard_core::EventKind::Pinch,
+            (x, y),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Pinch { scale, phase }),
+        );
+    }
+
+    fn on_rotate(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        angle: f64,
+        phase: byard_core::GesturePhase,
+        x: f32,
+        y: f32,
+    ) {
+        self.push_on(
+            surface,
+            byard_core::EventKind::Rotate,
+            (x, y),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Rotate { angle, phase }),
+        );
+    }
+
+    fn on_swipe(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        direction: byard_core::SwipeDirection,
+        phase: byard_core::GesturePhase,
+        progress: f64,
+        x: f32,
+        y: f32,
+    ) {
+        self.push_on(
+            surface,
+            byard_core::EventKind::Swipe,
+            (x, y),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Swipe {
+                direction,
+                phase,
+                progress,
+            }),
+        );
+    }
+
+    fn on_smart_zoom(&mut self, surface: byard_core::SurfaceId, x: f32, y: f32) {
+        self.push_on(
+            surface,
+            byard_core::EventKind::SmartZoom,
+            (x, y),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::SmartZoom { at: (x, y) }),
         );
     }
 }

@@ -100,6 +100,15 @@ pub enum EventKind {
     /// by the navigation machinery once the transition completes, with the new
     /// path as its payload.
     RouteChange,
+    // ── Trackpad gestures (RFC-0073 §3) ──────────────────────────────────
+    /// A pinch, with `{ scale, phase }` as its payload.
+    Pinch,
+    /// A rotation, with `{ angle, phase }` as its payload.
+    Rotate,
+    /// A two-finger swipe, with `{ direction, phase, progress }` as its payload.
+    Swipe,
+    /// A smart zoom, with `{ at: { x, y } }` as its payload.
+    SmartZoom,
 }
 
 impl EventKind {
@@ -1316,7 +1325,13 @@ impl EventRouter {
             if ev.kind.is_continuous() {
                 let elem = self.hit_any(atlas, ev.pos);
                 let key = (ev.kind, elem);
-                if let Some((_, idx)) = coalesced.iter().find(|(k, _)| *k == key) {
+                // A phase is part of what an event is: a wheel's `began` and
+                // its momentum in one tick must not merge into one event, or
+                // the app would never see the transition (RFC-0073 §3).
+                if let Some((_, idx)) = coalesced
+                    .iter()
+                    .find(|(k, idx)| *k == key && ordered[*idx].value == ev.value)
+                {
                     let slot = &mut ordered[*idx];
                     slot.pos = ev.pos; // latest absolute position
                     slot.delta.0 += ev.delta.0; // summed deltas
@@ -1447,7 +1462,7 @@ impl EventRouter {
             EventKind::Change => {
                 self.fire(ctx, atlas, EventKind::Change, ev.pos, ev.value.as_ref());
             }
-            EventKind::PointerMove | EventKind::Scroll | EventKind::Wheel => {
+            EventKind::PointerMove | EventKind::Scroll => {
                 self.fire(ctx, atlas, ev.kind, ev.pos, None);
                 if ev.kind == EventKind::PointerMove {
                     // Synthesize PointerDrag when the button is held (Slider).
@@ -1505,6 +1520,15 @@ impl EventRouter {
                         }
                     }
                 }
+            }
+            // The gesture events carry their record (a wheel's phase and
+            // precision, a pinch's scale, ...) to the handler (RFC-0073 §3).
+            EventKind::Wheel
+            | EventKind::Pinch
+            | EventKind::Rotate
+            | EventKind::Swipe
+            | EventKind::SmartZoom => {
+                self.fire(ctx, atlas, ev.kind, ev.pos, ev.value.as_ref());
             }
             EventKind::Tap
             | EventKind::PointerDrag

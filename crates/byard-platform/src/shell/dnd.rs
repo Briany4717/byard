@@ -7,7 +7,7 @@
 
 use std::io::{Read, Write};
 
-use byard_core::{DragOutKind, DragOutRequest, DropData, SurfaceId};
+use byard_core::{DragOutKind, DragOutRequest, SurfaceId};
 use smithay_client_toolkit::data_device_manager::WritePipe;
 use smithay_client_toolkit::data_device_manager::data_device::{
     DataDevice, DataDeviceData, DataDeviceHandler,
@@ -176,7 +176,16 @@ impl DataDeviceHandler for Shell {
             active.offer.destroy();
             return;
         };
-        if let Ok(mut pipe) = active.offer.receive(mime.clone()) {
+        if let Some(active_source) = self.dnd.active_source.as_ref() {
+            // Same-process drag: `send_request` runs on this same event loop
+            // thread, so reading `offer.receive` synchronously would deadlock.
+            let bytes =
+                wayland_dnd::format_source_payload(active_source.kind, &active_source.value, &mime);
+            let data = wayland_dnd::drop_data_from_bytes(&mime, bytes, active.at);
+            if !data.is_empty() {
+                self.host.on_drop(active.surface, data);
+            }
+        } else if let Ok(mut pipe) = active.offer.receive(mime.clone()) {
             let _ = conn.flush();
             let mut bytes = Vec::new();
             let _ = pipe.read_to_end(&mut bytes);

@@ -44,11 +44,16 @@ pub use batch::{ClipShape, NativeBatch, NativeBatches, PipelineKey};
 /// so an app needs no dependency of its own to write one.
 pub use bytemuck;
 pub use ctx::{
-    NativeCall, OwnedTextureSource, PipelineHandle, RenderCtx, TextureHandle, TextureRequest,
-    TextureSource,
+    NativeCall, NativeViewId, OwnedTextureSource, PersistentTexture, PersistentTextureId,
+    PipelineHandle, RenderCtx, TextureDesc, TextureFormat, TextureHandle, TextureKey, TextureLost,
+    TextureRequest, TextureSource,
 };
 pub use registry::{NativeProp, NativePropType, NativeViewInfo, NativeViewMeta};
 pub use view::{Event, Handled, Layout, Measure, NativeProps, NativeView, RequestKey};
+
+/// How a texture is fitted into the rectangle it is drawn in, for
+/// [`RenderCtx::draw_texture`].
+pub use crate::frame::ImageFit;
 
 // ── What a package needs to draw with, in one import ──────────────────────
 //

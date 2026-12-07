@@ -20,11 +20,10 @@ use smithay_client_toolkit::reexports::client::protocol::wl_seat::WlSeat;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::reexports::client::protocol::wl_touch::WlTouch;
 use smithay_client_toolkit::reexports::client::{Proxy, WEnum};
-use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
-    Shape, WpCursorShapeDeviceV1,
-};
-use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind};
 use smithay_client_toolkit::seat::Capability;
+use smithay_client_toolkit::seat::pointer::{
+    PointerEvent, PointerEventKind, ThemeSpec, ThemedPointer,
+};
 
 use super::{Shell, keys, xkb};
 
@@ -36,14 +35,9 @@ const OFF_SURFACE: f32 = -1.0e6;
 /// One seat and the devices taken from it.
 struct Seat {
     proxy: WlSeat,
-    pointer: Option<Pointer>,
+    pointer: Option<ThemedPointer>,
     keyboard: Option<Keyboard>,
     touch: Option<WlTouch>,
-}
-
-struct Pointer {
-    proxy: WlPointer,
-    shape: Option<WpCursorShapeDeviceV1>,
 }
 
 struct Keyboard {
@@ -60,9 +54,6 @@ pub(crate) struct Devices {
     seats: Vec<Seat>,
     /// The surface the pointer is over.
     pointer_focus: Option<SurfaceId>,
-    /// The `wl_pointer.enter` serial for the current pointer focus, required
-    /// by `wp_cursor_shape_device_v1.set_shape` and `wl_pointer.set_cursor`.
-    enter_serial: Option<u32>,
     /// The cursor last applied on the focused surface, so moving within one
     /// element makes no Wayland request (RFC-0073 §4).
     applied_cursor: Option<CursorIcon>,
@@ -81,7 +72,6 @@ impl Devices {
     pub(crate) fn surface_gone(&mut self, id: SurfaceId) {
         if self.pointer_focus == Some(id) {
             self.pointer_focus = None;
-            self.enter_serial = None;
             self.applied_cursor = None;
         }
         if self.keyboard_focus == Some(id) {
@@ -134,14 +124,16 @@ impl Shell {
     pub(crate) fn add_capability(&mut self, seat: &WlSeat, capability: Capability) {
         match capability {
             Capability::Pointer => {
-                let Ok(proxy) = self.seats.get_pointer(&self.qh, seat) else {
+                let Ok(pointer) = self.seats.get_pointer_with_theme(
+                    &self.qh,
+                    seat,
+                    self.shm.wl_shm(),
+                    self.compositor.create_surface(&self.qh),
+                    ThemeSpec::default(),
+                ) else {
                     return;
                 };
-                let shape = self
-                    .cursor_shape
-                    .as_ref()
-                    .map(|m| m.get_shape_device(&proxy, &self.qh));
-                self.seat.seat_mut(seat).pointer = Some(Pointer { proxy, shape });
+                self.seat.seat_mut(seat).pointer = Some(pointer);
             }
             Capability::Keyboard => {
                 let proxy = seat.get_keyboard(&self.qh, ());
@@ -169,12 +161,11 @@ impl Shell {
         match capability {
             Capability::Pointer => {
                 if let Some(p) = s.pointer.take() {
-                    if p.proxy.version() >= 3 {
-                        p.proxy.release();
+                    if p.pointer().version() >= 3 {
+                        p.pointer().release();
                     }
                 }
                 self.seat.pointer_focus = None;
-                self.seat.enter_serial = None;
                 self.seat.applied_cursor = None;
             }
             Capability::Keyboard => {
@@ -215,17 +206,15 @@ impl Shell {
             };
             let (x, y) = (event.position.0 as f32, event.position.1 as f32);
             match event.kind {
-                PointerEventKind::Enter { serial } => {
+                PointerEventKind::Enter { .. } => {
                     self.seat.pointer_focus = Some(id);
-                    self.seat.enter_serial = Some(serial);
                     self.seat.applied_cursor = None;
-                    self.apply_cursor_icon(serial, self.host.cursor(id));
+                    self.apply_cursor_icon(self.host.cursor(id));
                     self.host.on_cursor_moved(id, x, y);
                 }
                 PointerEventKind::Leave { .. } => {
                     if self.seat.pointer_focus == Some(id) {
                         self.seat.pointer_focus = None;
-                        self.seat.enter_serial = None;
                         self.seat.applied_cursor = None;
                     }
                     self.host.on_cursor_moved(id, OFF_SURFACE, OFF_SURFACE);
@@ -233,7 +222,7 @@ impl Shell {
                 PointerEventKind::Motion { .. } => self.host.on_cursor_moved(id, x, y),
                 PointerEventKind::Press { button, serial, .. } => {
                     self.seat.pressed(serial, |s| {
-                        s.pointer.as_ref().is_some_and(|p| &p.proxy == pointer)
+                        s.pointer.as_ref().is_some_and(|p| p.pointer() == pointer)
                     });
                     self.host.on_pointer_input(
                         id,
@@ -274,31 +263,30 @@ impl Shell {
     /// Syncs the pointer cursor on the currently focused surface, issuing a
     /// Wayland request only when the resolved cursor changed (RFC-0073 §4).
     pub(crate) fn sync_cursor(&mut self) {
-        let (Some(id), Some(serial)) = (self.seat.pointer_focus, self.seat.enter_serial) else {
+        let Some(id) = self.seat.pointer_focus else {
             return;
         };
         let want = self.host.cursor(id);
         if self.seat.applied_cursor == Some(want) {
             return;
         }
-        self.apply_cursor_icon(serial, want);
+        self.apply_cursor_icon(want);
     }
 
-    /// Sends `icon` to every seat's pointer using `wp_cursor_shape_v1` (or
-    /// `wl_pointer.set_cursor(serial, None, 0, 0)` for [`CursorIcon::None`]).
-    fn apply_cursor_icon(&mut self, serial: u32, icon: CursorIcon) {
+    /// Sends `icon` to every seat's pointer using `wp_cursor_shape_v1` with
+    /// `wl_shm` theme fallback via `ThemedPointer` (or `hide_cursor` for
+    /// [`CursorIcon::None`]).
+    fn apply_cursor_icon(&mut self, icon: CursorIcon) {
         for s in &self.seat.seats {
             let Some(pointer) = s.pointer.as_ref() else {
                 continue;
             };
-            match wayland_cursor_shape(icon) {
-                Some(shape) => {
-                    if let Some(device) = pointer.shape.as_ref() {
-                        device.set_shape(serial, shape);
-                    }
+            match crate::cursor::to_winit_cursor(icon) {
+                Some(winit_icon) => {
+                    let _ = pointer.set_cursor(&self.conn, winit_icon);
                 }
                 None => {
-                    pointer.proxy.set_cursor(serial, None, 0, 0);
+                    let _ = pointer.hide_cursor();
                 }
             }
         }
@@ -566,43 +554,5 @@ impl Shell {
                 self.host.on_text(surface, text);
             }
         }
-    }
-}
-
-/// Maps a [`CursorIcon`] onto its `wp_cursor_shape_v1` shape, or `None` for
-/// [`CursorIcon::None`] (which hides the cursor with `wl_pointer.set_cursor`).
-const fn wayland_cursor_shape(icon: CursorIcon) -> Option<Shape> {
-    match icon {
-        CursorIcon::Default => Some(Shape::Default),
-        CursorIcon::Pointer => Some(Shape::Pointer),
-        CursorIcon::Text => Some(Shape::Text),
-        CursorIcon::VerticalText => Some(Shape::VerticalText),
-        CursorIcon::Crosshair => Some(Shape::Crosshair),
-        CursorIcon::Move => Some(Shape::Move),
-        CursorIcon::Grab => Some(Shape::Grab),
-        CursorIcon::Grabbing => Some(Shape::Grabbing),
-        CursorIcon::NotAllowed => Some(Shape::NotAllowed),
-        CursorIcon::Wait => Some(Shape::Wait),
-        CursorIcon::Progress => Some(Shape::Progress),
-        CursorIcon::Help => Some(Shape::Help),
-        CursorIcon::Copy => Some(Shape::Copy),
-        CursorIcon::Alias => Some(Shape::Alias),
-        CursorIcon::ZoomIn => Some(Shape::ZoomIn),
-        CursorIcon::ZoomOut => Some(Shape::ZoomOut),
-        CursorIcon::ResizeN => Some(Shape::NResize),
-        CursorIcon::ResizeS => Some(Shape::SResize),
-        CursorIcon::ResizeE => Some(Shape::EResize),
-        CursorIcon::ResizeW => Some(Shape::WResize),
-        CursorIcon::ResizeNe => Some(Shape::NeResize),
-        CursorIcon::ResizeNw => Some(Shape::NwResize),
-        CursorIcon::ResizeSe => Some(Shape::SeResize),
-        CursorIcon::ResizeSw => Some(Shape::SwResize),
-        CursorIcon::ResizeEw => Some(Shape::EwResize),
-        CursorIcon::ResizeNs => Some(Shape::NsResize),
-        CursorIcon::ResizeNesw => Some(Shape::NeswResize),
-        CursorIcon::ResizeNwse => Some(Shape::NwseResize),
-        CursorIcon::ResizeCol => Some(Shape::ColResize),
-        CursorIcon::ResizeRow => Some(Shape::RowResize),
-        CursorIcon::None => None,
     }
 }

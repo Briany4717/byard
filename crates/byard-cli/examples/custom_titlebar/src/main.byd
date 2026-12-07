@@ -1,0 +1,56 @@
+// RFC-0073 §1: the app's own title bar.
+//
+// `titlebar: .hidden` draws the content under where the title bar was and
+// keeps the platform's buttons (the traffic lights on macOS, the caption
+// buttons on Windows). The row is a `drag_region`, so a press on its empty
+// part moves the window, while the tab buttons inside it still take theirs.
+// `window.safe_insets` pads the row past the platform's buttons, and
+// `titlebar_buttons_offset` moves the macOS traffic lights down to centre
+// them in a taller bar.
+//
+//   byard shot crates/byard-cli/examples/custom_titlebar -o titlebar.png
+//   byard test crates/byard-cli/examples/custom_titlebar
+View Main() {
+    var tabs = ["Docs", "Search"]
+    var active = "Docs"
+
+    Window #[
+        title: "Custom title bar",
+        titlebar: .hidden,
+        titlebar_buttons_offset: (0, 4),
+        width: 720,
+        height: 420,
+    ] {
+        Column #[grow: 1, bg: 0xFAFAFC] {
+            Row #[
+                drag_region: true,
+                height: 44,
+                gap: 4,
+                align: center,
+                p: (left: window.safe_insets.left, right: window.safe_insets.right),
+            ] {
+                for t in tabs key t {
+                    Button(t) #[
+                        height: 30,
+                        p: (horizontal: 12),
+                        radius: 8,
+                        bg: t == active ? 0xE8DEF8 : 0x00000000,
+                        color: 0x1D1B20,
+                    ] => active = t
+                }
+                Button("+") #[
+                    width: 30,
+                    height: 30,
+                    radius: 8,
+                    bg: 0x00000000,
+                    color: 0x49454F,
+                ] => tabs = tabs + ["Tab {tabs.len}"]
+            }
+            Column #[p: 24, gap: 10, grow: 1] {
+                Text(active) #[size: 28, weight: 600, color: 0x1D1B20]
+                Text("Drag the bar above to move the window. Its buttons still work.")
+                Text("Safe insets: {window.safe_insets.left} left, {window.safe_insets.right} right")
+            }
+        }
+    }
+}

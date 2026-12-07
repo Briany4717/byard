@@ -2285,7 +2285,9 @@ fn check_value_type(ty: PropType, value: &Expr) -> Option<CompileError> {
                 })
             }
         }
-        (PropType::Enum(set), Expr::Ident(sym, _)) => {
+        // A keyword is written bare (`hidden`) or with its leading dot
+        // (`.hidden`), which the parser reads as a class reference.
+        (PropType::Enum(set), Expr::Ident(sym, _) | Expr::ClassRef(sym, _)) => {
             let tok = sym.as_str();
             if tok == "true" || tok == "false" || set.contains(&tok) {
                 None

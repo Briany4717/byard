@@ -213,6 +213,11 @@ as the default browser. The user still chooses it in the system's settings. A br
 `LSHandlerRank` in its URL types, on Windows the `StartMenuInternet` capabilities in the registry
 file, and on Linux `x-scheme-handler/http` and `x-scheme-handler/https`.
 
+Apps that declare URL schemes or file types are single-instance by default on Linux: a second
+launch forwards its arguments to the running instance over an abstract Unix socket keyed by the
+bundle id and exits, so the link or file reaches `on open` in the existing window. Set
+`single_instance = false` under `[bundle]` to opt out.
+
 `system.openUrl` opens `http` and `https` always. Any other scheme has to be allowed by the app as
 well as declared:
 

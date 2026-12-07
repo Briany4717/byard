@@ -208,6 +208,12 @@ enum Command {
         /// Repeatable, in order with `--tap`.
         #[arg(long, value_name = "X,Y:X,Y", value_parser = parse_drag)]
         drag: Vec<commands::shot::Drag>,
+        /// Drop something at a point before the picture,
+        /// `KIND:VALUE@X,Y`: `files:a.txt,b.txt@10,20`,
+        /// `urls:https://byard.dev@10,20`, `text:hello@10,20` or
+        /// `image:1,2,3@10,20`. Repeatable, in order with `--tap`.
+        #[arg(long, value_name = "KIND:VALUE@X,Y", value_parser = parse_drop)]
+        drop: Vec<byard_core::DropData>,
         /// Press a key before the picture, like `Left`, `shift+Left` or
         /// `mod+a`; repeatable. Applied in order with `--tap` and `--type`.
         #[arg(long, value_name = "KEY", value_parser = parse_key)]
@@ -332,6 +338,52 @@ fn parse_drag(s: &str) -> Result<commands::shot::Drag, String> {
     Ok((parse_point(from)?, parse_point(to)?))
 }
 
+/// `KIND:VALUE@X,Y`, for `byard shot --drop`: what is dropped, and where.
+fn parse_drop(s: &str) -> Result<byard_core::DropData, String> {
+    let shape = || "expected KIND:VALUE@X,Y, like files:a.txt@10,20".to_string();
+    let (head, at) = s.rsplit_once('@').ok_or_else(shape)?;
+    let at = parse_point(at)?;
+    let (kind, value) = head.split_once(':').ok_or_else(shape)?;
+    let mut data = byard_core::DropData {
+        at,
+        ..byard_core::DropData::default()
+    };
+    let list = |value: &str| -> Vec<String> {
+        value
+            .split(',')
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    match kind {
+        "files" => data.files = list(value),
+        "urls" => data.urls = list(value),
+        "text" => data.text = Some(value.to_string()),
+        "image" => {
+            data.image = Some(
+                value
+                    .split(',')
+                    .map(|b| {
+                        b.trim()
+                            .parse::<u8>()
+                            .map_err(|_| format!("`{b}` is not a byte (0 to 255)"))
+                    })
+                    .collect::<Result<Vec<u8>, String>>()?,
+            );
+        }
+        other => {
+            return Err(format!(
+                "`{other}` is not a drop kind; use files, urls, text or image"
+            ));
+        }
+    }
+    if data.is_empty() {
+        return Err("the drop carries nothing".to_string());
+    }
+    Ok(data)
+}
+
 /// A key chord, for `byard shot --key`.
 fn parse_key(s: &str) -> Result<commands::shot::Key, String> {
     let (mods, name) = byard_core::KeyModifiers::parse_chord(s)?;
@@ -349,6 +401,7 @@ fn shot_steps(
     releases: &[(f32, f32)],
     hovers: &[(f32, f32)],
     drags: &[commands::shot::Drag],
+    drops: &[byard_core::DropData],
     keys: &[commands::shot::Key],
     typed: &[String],
     waits: &[u32],
@@ -392,6 +445,12 @@ fn shot_steps(
             .into_iter()
             .zip(drags)
             .map(|(i, &(from, to))| (i, Step::Drag(from, to))),
+    );
+    steps.extend(
+        at("drop")
+            .into_iter()
+            .zip(drops)
+            .map(|(i, d)| (i, Step::Drop(d.clone()))),
     );
     steps.extend(
         at("key")
@@ -499,6 +558,7 @@ pub fn main() {
             release,
             hover,
             drag,
+            drop,
             key,
             type_text,
             wait,
@@ -529,7 +589,7 @@ pub fn main() {
                 None
             },
             steps: &shot_steps(
-                &matches, &tap, &hold, &release, &hover, &drag, &key, &type_text, &wait,
+                &matches, &tap, &hold, &release, &hover, &drag, &drop, &key, &type_text, &wait,
             ),
         }),
         Command::Test {
@@ -575,6 +635,7 @@ mod tests {
             release,
             hover,
             drag,
+            drop,
             key,
             type_text,
             wait,
@@ -584,7 +645,7 @@ mod tests {
             panic!("a shot");
         };
         shot_steps(
-            &matches, &tap, &hold, &release, &hover, &drag, &key, &type_text, &wait,
+            &matches, &tap, &hold, &release, &hover, &drag, &drop, &key, &type_text, &wait,
         )
     }
 
@@ -685,6 +746,38 @@ mod tests {
                 Step::Wait(5)
             ]
         );
+    }
+
+    /// RFC-0073 §2: a drop is a step in the order written, carrying what it
+    /// dropped and where.
+    #[test]
+    fn a_drop_is_a_step_in_the_order_written() {
+        assert_eq!(
+            steps_of(&[
+                "shot",
+                "--tap",
+                "1,2",
+                "--drop",
+                "files:a.txt,b.txt@10,20",
+                "--drop",
+                "text:hello@3,4",
+            ]),
+            [
+                Step::Tap(1.0, 2.0),
+                Step::Drop(byard_core::DropData {
+                    files: vec!["a.txt".into(), "b.txt".into()],
+                    at: (10.0, 20.0),
+                    ..byard_core::DropData::default()
+                }),
+                Step::Drop(byard_core::DropData {
+                    text: Some("hello".into()),
+                    at: (3.0, 4.0),
+                    ..byard_core::DropData::default()
+                }),
+            ]
+        );
+        assert!(parse_drop("file:a.txt@1,2").is_err());
+        assert!(parse_drop("files:a.txt").is_err());
     }
 
     /// RFC-0058: a wait is a step in the order written.

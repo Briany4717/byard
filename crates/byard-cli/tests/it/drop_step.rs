@@ -85,3 +85,22 @@ fn a_drop_step_reports_an_unknown_key_with_the_nearest_one() {
         "{text}"
     );
 }
+
+#[test]
+fn shot_drop_reaches_the_tree() {
+    let dir = project("shot");
+    let tree = dir.join("tree.txt");
+    let (ok, text) = run(
+        &dir,
+        &[
+            "shot",
+            "--drop",
+            "files:a.txt@20,20",
+            "--a11y",
+            tree.to_str().unwrap(),
+        ],
+    );
+    assert!(ok, "{text}");
+    let tree = std::fs::read_to_string(tree).unwrap();
+    assert!(tree.contains("a.txt"), "{tree}");
+}

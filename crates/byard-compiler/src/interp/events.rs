@@ -413,6 +413,15 @@ pub struct EventRouter {
     /// pointer state a purely-declarative interactive style depends on. Rebuilt
     /// every render like the handler set.
     hover_regions: Vec<(u32, Rect, Option<Transform>)>,
+    /// The `drag_region` elements of this frame (RFC-0073 §1), with the paint
+    /// order they were registered in. Rebuilt every render.
+    drag_regions: Vec<(Rect, Option<Transform>, u32)>,
+    /// The elements that take a press this frame (RFC-0073 §1): a drag region
+    /// does not steal a press from one drawn over it. Rebuilt every render.
+    press_regions: Vec<(Rect, Option<Transform>, u32)>,
+    /// The paint order of the next region registered this frame, shared by
+    /// drag and press regions so the two compare.
+    region_seq: u32,
     /// The paint transform of the ancestors of whatever is being registered
     /// right now (RFC-0011 hierarchical transforms). Set by the render walk
     /// per node; every region registered while it is set remembers it.
@@ -553,6 +562,9 @@ impl EventRouter {
         self.focusables.clear();
         self.disabled.clear();
         self.hover_regions.clear();
+        self.drag_regions.clear();
+        self.press_regions.clear();
+        self.region_seq = 0;
         self.current_frame = None;
         self.modal_floor = 0;
         self.focusable_floor = 0;
@@ -1014,6 +1026,61 @@ impl EventRouter {
             return;
         }
         self.hover_regions.push((elem, rect, self.current_frame));
+        // RFC-0073 §1: an element styled for a press state takes the press,
+        // so a drag region around it does not move the window there.
+        self.region_seq = self.region_seq.wrapping_add(1);
+        self.press_regions
+            .push((rect, self.current_frame, self.region_seq));
+    }
+
+    /// Registers a `drag_region` element of this frame (RFC-0073 §1): a press
+    /// here that no element above takes moves the window. Rebuilt every
+    /// render.
+    pub fn drag_region(&mut self, rect: Rect) {
+        if self.inert || self.pass_through > 0 {
+            return;
+        }
+        self.region_seq = self.region_seq.wrapping_add(1);
+        self.drag_regions
+            .push((rect, self.current_frame, self.region_seq));
+    }
+
+    /// Whether a press at `pos` starts a window drag (RFC-0073 §1): it is on a
+    /// drag region and no element that takes the press is drawn over it
+    /// there.
+    #[must_use]
+    pub fn drag_region_at(&self, pos: (f32, f32)) -> bool {
+        self.drag_regions
+            .iter()
+            .rev()
+            .find(|(rect, frame, _)| hits(*rect, *frame, pos))
+            .is_some_and(|(_, _, order)| {
+                !self
+                    .press_regions
+                    .iter()
+                    .any(|(rect, frame, press)| press > order && hits(*rect, *frame, pos))
+            })
+    }
+
+    /// Writes this frame's drag and press regions to `frame`, so the platform
+    /// can ask [`RenderFrame::starts_window_drag`](byard_core::frame::RenderFrame::starts_window_drag)
+    /// on a press. A frame with no drag region carries nothing.
+    pub fn publish_window_regions(&self, frame: &mut byard_core::frame::RenderFrame) {
+        if self.drag_regions.is_empty() {
+            return;
+        }
+        let region =
+            |(rect, frame, order): &(Rect, Option<Transform>, u32)| byard_core::frame::HitRegion {
+                rect: byard_core::frame::Rect::new(rect.x, rect.y, rect.w, rect.h),
+                frame: *frame,
+                order: *order,
+            };
+        for drag in &self.drag_regions {
+            frame.push_drag_region(region(drag));
+        }
+        for press in &self.press_regions {
+            frame.push_press_region(region(press));
+        }
     }
 
     /// Marks `elem` disabled for this tick (RFC-0012 S5): it reports the
@@ -1068,6 +1135,13 @@ impl EventRouter {
     pub fn on(&mut self, elem: u32, rect: Rect, kind: EventKind, action: Action) {
         if self.inert {
             return;
+        }
+        // RFC-0073 §1: whatever takes a press keeps a drag region under it
+        // from moving the window.
+        if kind.is_press() {
+            self.region_seq = self.region_seq.wrapping_add(1);
+            self.press_regions
+                .push((rect, self.current_frame, self.region_seq));
         }
         self.handlers.push(Handler {
             elem,

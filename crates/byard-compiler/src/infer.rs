@@ -333,8 +333,10 @@ fn event_record_fields(record: &str) -> Option<&'static [&'static str]> {
     match record {
         "PointerEvent" => Some(&["x", "y", "width", "height"]),
         "DragEvent" => Some(&["x", "y", "width", "height", "dx", "dy"]),
-        // RFC-0067: the built-in `window`.
-        "Window" => Some(&["width", "height"]),
+        // RFC-0067: the built-in `window`. RFC-0073 §1 adds the platform's
+        // safe insets, a record of its own.
+        "Window" => Some(&["width", "height", "safe_insets"]),
+        "Insets" => Some(&["top", "left", "bottom", "right"]),
         // RFC-0068 §4: a screen of `screens`. `name` and `description` are
         // text (see `screen_field_ty`), the rest are `Float`.
         "Screen" => Some(&["name", "description", "x", "y", "width", "height", "scale"]),
@@ -4489,6 +4491,11 @@ impl Checker<'_> {
         if !self.records.contains_key(record) {
             if let Some(fields) = event_record_fields(record.as_str()) {
                 if fields.contains(&field.as_str()) {
+                    // RFC-0073 §1: `window.safe_insets` is a record, not a
+                    // number, so a field of it reads through its own type.
+                    if record.as_str() == "Window" && field.as_str() == "safe_insets" {
+                        return Ty::Named(Symbol::intern("Insets"));
+                    }
                     return if record.as_str() == "Screen"
                         && matches!(field.as_str(), "name" | "description")
                     {

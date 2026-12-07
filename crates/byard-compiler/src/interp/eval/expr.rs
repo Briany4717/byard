@@ -1334,6 +1334,22 @@ impl Interpreter {
                 if let Some(extent) = self.window_extent(expr, payload_name) {
                     return Box::new(move |ctx| ctx.read_signal(extent));
                 }
+                // `window.safe_insets.<edge>` (RFC-0073 §1): each edge is its
+                // own reactive signal. The record on its own is a snapshot.
+                if let Some(inset) = self.window_inset(expr, payload_name) {
+                    return Box::new(move |ctx| ctx.read_signal(inset));
+                }
+                if self.is_window_safe_insets(expr, payload_name) {
+                    let [top, left, bottom, right] = self.safe_inset_signals();
+                    return Box::new(move |ctx| {
+                        Value::Record(vec![
+                            (Symbol::intern("top"), ctx.read_signal(top)),
+                            (Symbol::intern("left"), ctx.read_signal(left)),
+                            (Symbol::intern("bottom"), ctx.read_signal(bottom)),
+                            (Symbol::intern("right"), ctx.read_signal(right)),
+                        ])
+                    });
+                }
                 if let Some(lowered) = self.lower_enum_case(base, field, payload_name) {
                     return lowered;
                 }
@@ -1414,6 +1430,58 @@ impl Interpreter {
         }
         let (w, h) = self.window_signals();
         Some(if field.as_str() == "width" { w } else { h })
+    }
+
+    /// Whether `expr` is `window.safe_insets` itself (RFC-0073 §1).
+    fn is_window_safe_insets(&self, expr: &Expr, payload_name: Option<&Symbol>) -> bool {
+        let Expr::Member { base, field, .. } = expr else {
+            return false;
+        };
+        let Expr::Ident(name, _) = base.as_ref() else {
+            return false;
+        };
+        field.as_str() == "safe_insets" && self.is_builtin_window(name, payload_name)
+    }
+
+    /// The signal `window.safe_insets.<edge>` reads, or `None` when `expr` is
+    /// not one (RFC-0073 §1).
+    fn window_inset(&mut self, expr: &Expr, payload_name: Option<&Symbol>) -> Option<SignalId> {
+        let Expr::Member { base, field, .. } = expr else {
+            return None;
+        };
+        if !self.is_window_safe_insets(base, payload_name) {
+            return None;
+        }
+        let index = match field.as_str() {
+            "top" => 0,
+            "left" => 1,
+            "bottom" => 2,
+            "right" => 3,
+            _ => return None,
+        };
+        Some(self.safe_inset_signals()[index])
+    }
+
+    /// The four signals behind `window.safe_insets` of the window being
+    /// lowered, in `top, left, bottom, right` order, made on first read for the
+    /// implicit window (RFC-0073 §1).
+    fn safe_inset_signals(&mut self) -> [SignalId; 4] {
+        if let Some(signals) = self.enclosing_safe_insets() {
+            return signals;
+        }
+        if let Some(signals) = self.safe_insets {
+            return signals;
+        }
+        let value = self.safe_insets_value;
+        let signals = [
+            Value::Float(f64::from(value.top)),
+            Value::Float(f64::from(value.left)),
+            Value::Float(f64::from(value.bottom)),
+            Value::Float(f64::from(value.right)),
+        ]
+        .map(|v| self.ctx.create_signal(v));
+        self.safe_insets = Some(signals);
+        signals
     }
 
     /// A comparison of `window.width` or `window.height` with a bare name

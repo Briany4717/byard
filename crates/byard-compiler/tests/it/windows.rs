@@ -103,10 +103,17 @@ impl Windows {
             .unwrap_or_else(|| panic!("no window titled {title:?}"))
     }
 
-    fn texts(&self, title: &str) -> Vec<String> {
+    fn frame(&self, title: &str) -> &RenderFrame {
         let id = self.surface(title);
-        let (_, frame) = self.frames.iter().find(|(i, _)| *i == id).unwrap();
-        frame.texts().iter().map(|t| t.text.clone()).collect()
+        &self.frames.iter().find(|(i, _)| *i == id).unwrap().1
+    }
+
+    fn texts(&self, title: &str) -> Vec<String> {
+        self.frame(title)
+            .texts()
+            .iter()
+            .map(|t| t.text.clone())
+            .collect()
     }
 
     fn event(&mut self, surface: SurfaceId, kind: EventKind, pos: (f32, f32)) -> InputEvent {
@@ -935,6 +942,122 @@ View Main() {
     assert!(new != one && new != two && new.index() > 2);
     assert_eq!(w.changes.len(), 1, "{:?}", w.changes);
     assert!(matches!(&w.changes[0], SurfaceChange::Create { id, .. } if *id == new));
+}
+
+// ── RFC-0073 §1: the title bar, drag regions and safe insets ──────────
+
+#[test]
+fn a_hidden_titlebar_and_a_button_offset_reach_the_spec() {
+    let mut w = Windows::new(
+        r#"
+View Main() {
+    Window #[title: "Chrome", titlebar: .hidden,
+            titlebar_buttons_offset: (4, 6), width: 300, height: 200] {
+        Text("x")
+    }
+}
+"#,
+    );
+    let spec = w.interp.surface_spec(w.surface("Chrome")).unwrap();
+    assert_eq!(spec.titlebar, byard_core::Titlebar::Hidden);
+    assert_eq!(spec.titlebar_buttons_offset, (4.0, 6.0));
+
+    // The default is the platform's title bar, in its place.
+    w.reload(
+        r#"
+View Main() {
+    Window #[title: "Chrome", width: 300, height: 200] { Text("x") }
+}
+"#,
+    );
+    let spec = w.interp.surface_spec(w.surface("Chrome")).unwrap();
+    assert_eq!(spec.titlebar, byard_core::Titlebar::Visible);
+    assert_eq!(spec.titlebar_buttons_offset, (0.0, 0.0));
+}
+
+#[test]
+fn safe_insets_follow_the_platform_and_are_zero_in_full_screen() {
+    let mut w = Windows::new(
+        r#"
+View Main() {
+    Window #[title: "Chrome", titlebar: .hidden, width: 300, height: 200] {
+        Text("l:{window.safe_insets.left} r:{window.safe_insets.right}")
+    }
+}
+"#,
+    );
+    assert!(w.texts("Chrome").iter().any(|t| t.contains("l:0 r:0")));
+
+    let id = w.surface("Chrome");
+    let mut event = w.event(id, EventKind::SafeInsets, (0.0, 0.0));
+    event.payload = Some(byard_core::InputPayload::Insets(byard_core::SafeInsets {
+        top: 0.0,
+        left: 78.0,
+        bottom: 0.0,
+        right: 0.0,
+    }));
+    w.step(&[event]);
+    w.settle();
+    assert!(
+        w.texts("Chrome").iter().any(|t| t.contains("l:78 r:0")),
+        "{:?}",
+        w.texts("Chrome")
+    );
+
+    // Full screen: the platform's buttons are gone, so every edge is zero.
+    let mut event = w.event(id, EventKind::SafeInsets, (0.0, 0.0));
+    event.payload = Some(byard_core::InputPayload::Insets(
+        byard_core::SafeInsets::ZERO,
+    ));
+    w.step(&[event]);
+    w.settle();
+    assert!(w.texts("Chrome").iter().any(|t| t.contains("l:0 r:0")));
+}
+
+#[test]
+fn a_button_inside_a_drag_region_still_takes_its_press() {
+    let mut w = Windows::new(
+        r#"
+View Main() {
+    var hits = 0
+    Window #[title: "Chrome", titlebar: .hidden, width: 400, height: 200] {
+        Row #[drag_region: true, width: 300, height: 40] {
+            Button("tab") #[width: 60, height: 30] => hits += 1
+            Text("{hits}")
+        }
+    }
+}
+"#,
+    );
+    // The empty part of the row is the window's to drag.
+    assert!(w.frame("Chrome").starts_window_drag(200.0, 15.0));
+    // The button drawn over it keeps its press.
+    assert!(!w.frame("Chrome").starts_window_drag(20.0, 15.0));
+
+    w.tap("Chrome", 20.0, 15.0);
+    assert!(
+        w.texts("Chrome").iter().any(|t| t == "1"),
+        "{:?}",
+        w.texts("Chrome")
+    );
+    w.tap("Chrome", 200.0, 15.0);
+    assert!(
+        w.texts("Chrome").iter().any(|t| t == "1"),
+        "{:?}",
+        w.texts("Chrome")
+    );
+}
+
+#[test]
+fn a_program_without_a_drag_region_publishes_none() {
+    let w = Windows::new(
+        r#"
+View Main() {
+    Window #[title: "Plain", width: 300, height: 200] { Text("x") }
+}
+"#,
+    );
+    assert_eq!(w.frame("Plain").drag_regions(), []);
 }
 
 #[test]

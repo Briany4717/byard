@@ -759,6 +759,14 @@ impl Interpreter {
                         }
                     }
                 }
+                // Where the platform's window buttons are (RFC-0073 §1): the
+                // signals behind `window.safe_insets`, nothing to route.
+                CoreKind::SafeInsets => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Insets(insets)) = ev.payload {
+                        self.set_safe_insets(ev.surface, insets);
+                    }
+                }
                 // A surface's close request is the program's, not an
                 // element's (RFC-0068 §2).
                 CoreKind::CloseRequest
@@ -804,6 +812,7 @@ impl Interpreter {
                     | CoreKind::AccessSelect
                     | CoreKind::CloseRequest
                     | CoreKind::SurfaceResized
+                    | CoreKind::SafeInsets
                     | CoreKind::Screens
                     | CoreKind::PopupDone => {
                         unreachable!(
@@ -822,8 +831,11 @@ impl Interpreter {
                     InputPayload::Key(k) => Value::Str(k.clone()),
                     // Only a `Composition` carries one, and those are consumed.
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
-                    // Only `Screens` carries one, and it is consumed.
-                    InputPayload::Screens(_) => Value::Str(String::new()),
+                    // Only `Screens` and `SafeInsets` carry one, and both are
+                    // consumed before routing.
+                    InputPayload::Screens(_) | InputPayload::Insets(_) => {
+                        Value::Str(String::new())
+                    }
                 });
                 CompEvent {
                     kind,

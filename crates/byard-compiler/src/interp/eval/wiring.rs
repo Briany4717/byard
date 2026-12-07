@@ -1006,8 +1006,8 @@ impl Interpreter {
         // drives the same interactive pop the edge swipe does, the transition
         // following the gesture's progress and cancelling under halfway when
         // it is released.
-        for ev in events {
-            if ev.kind != CoreKind::Swipe {
+        for (i, ev) in events.iter().enumerate() {
+            if consumed[i] || ev.kind != CoreKind::Swipe {
                 continue;
             }
             let Some(InputPayload::Swipe {

@@ -797,7 +797,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                     ScrollOrigin::Scroll(dx, dy) => (dx, dy, true),
                 };
                 let now = u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
-                let phase = self.wheel_phases.next(phase, precise, dy, now);
+                let phase = self.wheel_phases.next(phase, precise, dx, dy, now);
                 self.host.on_wheel(surface, dx, dy, x, y, phase, precise);
                 // The older `scroll` event keeps its meaning for an app that
                 // listens to it: a trackpad's pixel scroll (RFC-0012 §A).
@@ -1140,8 +1140,6 @@ const SWIPE_FULL_PX: f32 = 200.0;
 struct LastWheel {
     /// The phase reported for it.
     phase: GesturePhase,
-    /// Its vertical delta, whose sign momentum keeps.
-    dy: f32,
     /// When it arrived, in milliseconds.
     at_ms: u64,
 }
@@ -1159,6 +1157,10 @@ struct LastWheel {
 #[derive(Default)]
 struct WheelPhases {
     last: Option<LastWheel>,
+    /// The last non-zero delta of the stream in flight, kept across a
+    /// zero-delta `Ended` event (which macOS sends when fingers lift) so
+    /// momentum still knows which way the gesture went.
+    last_delta: (f32, f32),
     /// Whether the stream now running is the platform's momentum.
     momentum: bool,
     /// Whether the stream that just ended was momentum, so the next one is a
@@ -1168,16 +1170,23 @@ struct WheelPhases {
 
 impl WheelPhases {
     /// The phase to report for one wheel event: `phase` is winit's,
-    /// `precise` whether the delta is in pixels, `dy` the vertical delta and
+    /// `precise` whether the delta is in pixels, `(dx, dy)` the delta and
     /// `now_ms` the host's monotonic clock.
-    fn next(&mut self, phase: TouchPhase, precise: bool, dy: f32, now_ms: u64) -> GesturePhase {
+    fn next(
+        &mut self,
+        phase: TouchPhase,
+        precise: bool,
+        dx: f32,
+        dy: f32,
+        now_ms: u64,
+    ) -> GesturePhase {
         if !precise {
             self.momentum = false;
             self.just_momentum = false;
+            self.last_delta = (dx, dy);
             let out = to_gesture_phase(phase);
             self.last = Some(LastWheel {
                 phase: out,
-                dy,
                 at_ms: now_ms,
             });
             return out;
@@ -1185,15 +1194,15 @@ impl WheelPhases {
         let out = match phase {
             TouchPhase::Started => {
                 let last = self.last;
+                let same_dir = self.last_delta.0 * dx + self.last_delta.1 * dy > 0.0;
                 self.momentum = last.is_some_and(|l| {
                     l.phase == GesturePhase::Ended
                         && !self.just_momentum
                         && now_ms.saturating_sub(l.at_ms) <= MOMENTUM_GAP_MS
-                        && l.dy != 0.0
-                        && dy != 0.0
-                        && l.dy.signum() == dy.signum()
+                        && same_dir
                 });
                 self.just_momentum = false;
+                self.last_delta = (dx, dy);
                 if self.momentum {
                     GesturePhase::Momentum
                 } else {
@@ -1201,6 +1210,9 @@ impl WheelPhases {
                 }
             }
             TouchPhase::Moved => {
+                if dx != 0.0 || dy != 0.0 {
+                    self.last_delta = (dx, dy);
+                }
                 if self.momentum {
                     GesturePhase::Momentum
                 } else {
@@ -1208,6 +1220,9 @@ impl WheelPhases {
                 }
             }
             TouchPhase::Ended => {
+                if dx != 0.0 || dy != 0.0 {
+                    self.last_delta = (dx, dy);
+                }
                 self.just_momentum = self.momentum;
                 self.momentum = false;
                 GesturePhase::Ended
@@ -1215,12 +1230,12 @@ impl WheelPhases {
             TouchPhase::Cancelled => {
                 self.momentum = false;
                 self.just_momentum = false;
+                self.last_delta = (0.0, 0.0);
                 GesturePhase::Cancelled
             }
         };
         self.last = Some(LastWheel {
             phase: out,
-            dy,
             at_ms: now_ms,
         });
         out
@@ -1341,7 +1356,11 @@ fn pinch_scale(delta: f64) -> f64 {
 /// The pinch a Ctrl+wheel stands for on a precision touchpad outside macOS
 /// (RFC-0073 §3): a notch of a line delta is ten percent, a pixel delta is a
 /// hundredth of its pixels, so a fine scroll zooms finely.
-fn ctrl_wheel_pinch(dy: f32, precise: bool) -> f64 {
+#[cfg_attr(
+    target_os = "macos",
+    allow(dead_code, reason = "only non-macOS hosts map Ctrl+wheel to pinch")
+)]
+pub(crate) fn ctrl_wheel_pinch(dy: f32, precise: bool) -> f64 {
     let step = if precise { 0.01 } else { 0.1 };
     (1.0 + f64::from(dy) * step).clamp(0.01, 100.0)
 }
@@ -1617,7 +1636,7 @@ mod tests {
         let mut play = |events: &[(TouchPhase, f32, u64)]| {
             events
                 .iter()
-                .map(|&(phase, dy, at)| phases.next(phase, true, dy, at))
+                .map(|&(phase, dy, at)| phases.next(phase, true, 0.0, dy, at))
                 .collect::<Vec<_>>()
         };
 
@@ -1651,19 +1670,44 @@ mod tests {
             ]
         );
 
+        // A zero-delta Ended (which macOS sends when fingers lift) still
+        // hands its direction to momentum, both vertically and horizontally.
+        let mut phases = WheelPhases::default();
+        assert_eq!(
+            phases.next(Started, true, 10.0, 0.0, 0),
+            GesturePhase::Began
+        );
+        assert_eq!(phases.next(Ended, true, 0.0, 0.0, 16), GesturePhase::Ended);
+        assert_eq!(
+            phases.next(Started, true, 4.0, 0.0, 32),
+            GesturePhase::Momentum
+        );
+
         // A gesture after a pause, or in the other direction, is new.
         let mut phases = WheelPhases::default();
-        assert_eq!(phases.next(Started, true, 5.0, 0), GesturePhase::Began);
-        assert_eq!(phases.next(Ended, true, 1.0, 10), GesturePhase::Ended);
-        assert_eq!(phases.next(Started, true, 5.0, 500), GesturePhase::Began);
-        assert_eq!(phases.next(Ended, true, 1.0, 510), GesturePhase::Ended);
-        assert_eq!(phases.next(Started, true, -5.0, 520), GesturePhase::Began);
+        assert_eq!(phases.next(Started, true, 0.0, 5.0, 0), GesturePhase::Began);
+        assert_eq!(phases.next(Ended, true, 0.0, 1.0, 10), GesturePhase::Ended);
+        assert_eq!(
+            phases.next(Started, true, 0.0, 5.0, 500),
+            GesturePhase::Began
+        );
+        assert_eq!(phases.next(Ended, true, 0.0, 1.0, 510), GesturePhase::Ended);
+        assert_eq!(
+            phases.next(Started, true, 0.0, -5.0, 520),
+            GesturePhase::Began
+        );
 
         // A line wheel has no momentum phase of its own to tell apart.
         let mut phases = WheelPhases::default();
-        assert_eq!(phases.next(Started, false, 1.0, 0), GesturePhase::Began);
-        assert_eq!(phases.next(Ended, false, 1.0, 10), GesturePhase::Ended);
-        assert_eq!(phases.next(Started, false, 1.0, 20), GesturePhase::Began);
+        assert_eq!(
+            phases.next(Started, false, 0.0, 1.0, 0),
+            GesturePhase::Began
+        );
+        assert_eq!(phases.next(Ended, false, 0.0, 1.0, 10), GesturePhase::Ended);
+        assert_eq!(
+            phases.next(Started, false, 0.0, 1.0, 20),
+            GesturePhase::Began
+        );
     }
 
     /// RFC-0073 §3: a horizontal precise wheel drives the swipe, with progress

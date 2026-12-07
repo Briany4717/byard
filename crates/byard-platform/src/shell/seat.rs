@@ -307,29 +307,31 @@ impl Shell {
                         absolute: a.absolute,
                         discrete: a.discrete,
                     };
-                    match keys::scroll(axis(horizontal), axis(vertical)) {
-                        Some(keys::Scroll::Wheel(dx, dy)) => self.host.on_wheel(
-                            id,
-                            dx,
-                            dy,
-                            x,
-                            y,
-                            byard_core::GesturePhase::Changed,
-                            false,
-                        ),
+                    let (dx, dy, precise) = match keys::scroll(axis(horizontal), axis(vertical)) {
+                        Some(keys::Scroll::Wheel(dx, dy)) => (dx, dy, false),
                         Some(keys::Scroll::Pixels(dx, dy)) => {
                             self.host.on_scroll(id, dx, dy, x, y);
-                            self.host.on_wheel(
-                                id,
-                                dx,
-                                dy,
-                                x,
-                                y,
-                                byard_core::GesturePhase::Changed,
-                                true,
-                            );
+                            (dx, dy, true)
                         }
-                        None => {}
+                        None => continue,
+                    };
+                    self.host.on_wheel(
+                        id,
+                        dx,
+                        dy,
+                        x,
+                        y,
+                        byard_core::GesturePhase::Changed,
+                        precise,
+                    );
+                    if self.seat.modifiers.ctrl {
+                        self.host.on_pinch(
+                            id,
+                            crate::ctrl_wheel_pinch(dy, precise),
+                            byard_core::GesturePhase::Changed,
+                            x,
+                            y,
+                        );
                     }
                 }
             }

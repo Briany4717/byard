@@ -938,6 +938,11 @@ impl Interpreter {
     ) {
         use byard_core::platform::{EventKind as CoreKind, InputPayload};
         for (i, ev) in events.iter().enumerate() {
+            // A native view with focus took this one (RFC-0069 §10c), so the
+            // text field's composition must not also act on it.
+            if consumed[i] {
+                continue;
+            }
             match ev.kind {
                 CoreKind::Composition => {
                     consumed[i] = true;

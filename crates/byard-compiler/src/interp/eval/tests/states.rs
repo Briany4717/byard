@@ -294,6 +294,7 @@ fn hover_state_block_recolours_after_pointer_enters() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp.tick();
     let mut frame2 = byard_core::frame::RenderFrame::new();

@@ -41,6 +41,7 @@ fn run(src: &str, taps: usize) -> (Vec<String>, Vec<CompileError>) {
             payload: None,
             time_ms: time,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         let time = 100 + t as u64 * 100;
         interp.dispatch_events(&[

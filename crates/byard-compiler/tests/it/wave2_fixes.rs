@@ -70,6 +70,7 @@ impl App {
             payload: None,
             time_ms: t,
             mods: KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         self.interp
             .dispatch_events(&[ev(EventKind::PointerDown, 0), ev(EventKind::PointerUp, 8)]);
@@ -503,6 +504,7 @@ impl App {
             payload: None,
             time_ms: t,
             mods: KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         self.interp.dispatch_events(&[ev]);
         self.render();

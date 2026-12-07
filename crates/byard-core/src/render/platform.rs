@@ -376,19 +376,19 @@ impl PlatformEmitter {
 
     /// Raises `event` with `value` on the view.
     pub fn emit(&self, event: &str, value: HostValue) {
-        self.input.send(crate::platform::InputEvent {
-            surface: self.surface,
-            kind: crate::platform::EventKind::PlatformEvent,
-            pos: (0.0, 0.0),
-            delta: (0.0, 0.0),
-            payload: Some(crate::platform::InputPayload::Platform {
+        self.input.send(crate::platform::InputEvent::new(
+            self.surface,
+            crate::platform::EventKind::PlatformEvent,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            Some(crate::platform::InputPayload::Platform {
                 view: self.view,
                 event: event.to_string(),
                 value,
             }),
-            time_ms: 0,
-            mods: crate::platform::KeyModifiers::default(),
-        });
+            0,
+            crate::platform::KeyModifiers::default(),
+        ));
     }
 }
 

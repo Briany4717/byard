@@ -1917,6 +1917,25 @@ impl EventRouter {
             .map(|(_, f)| f.elem)
     }
 
+    /// Moves focus to the focusable under `pos`, as a press does (E3), without
+    /// firing the press (RFC-0069 §10c).
+    ///
+    /// For a native view that took the press itself: it is still an element in
+    /// the Tab order, so a click on it focuses it like a click on a button.
+    pub(crate) fn focus_at(
+        &mut self,
+        ctx: &mut ReactiveCtx,
+        atlas: Option<&byard_core::atlas::layout::LayoutAtlas>,
+        pos: (f32, f32),
+    ) {
+        if let Some(f) = self.focusable_at(atlas, pos) {
+            // Only a text entry shows focus whichever way it was reached;
+            // a view or a button shows it when a click reached it, as they do.
+            let visible = self.text_entries.contains(&f);
+            self.steal_focus(ctx, Some(f), visible);
+        }
+    }
+
     /// Fires the handler of `kind` registered on the currently focused element,
     /// if any (keyboard routing).
     fn fire_focused(&mut self, ctx: &mut ReactiveCtx, kind: EventKind, payload: Option<&Value>) {

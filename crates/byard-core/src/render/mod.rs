@@ -33,6 +33,8 @@
 
 pub mod batch;
 pub mod ctx;
+#[cfg(feature = "external-textures")]
+pub mod external;
 pub mod registry;
 pub mod view;
 
@@ -48,6 +50,12 @@ pub use ctx::{
     NativeCall, NativeViewId, OwnedTextureSource, PersistentTexture, PersistentTextureId,
     PipelineHandle, RenderCtx, TextureDesc, TextureFormat, TextureHandle, TextureKey, TextureLost,
     TextureRequest, TextureSource,
+};
+#[cfg(feature = "external-textures")]
+pub use external::{
+    DmaBufPlane, ExternalBackend, ExternalChain, ExternalFd, ExternalKey, ExternalSource,
+    ExternalSupport, ExternalSync, ExternalTexture, ExternalWinHandle, ImportError,
+    IoSurfaceHandle, SharedEventHandle, SyncFile, drm_fourcc,
 };
 pub use registry::{NativeProp, NativePropType, NativeViewInfo, NativeViewMeta};
 pub use view::{AttachCtx, Event, Handled, Layout, Measure, NativeProps, NativeView, RequestKey};

@@ -216,6 +216,13 @@ fn an_unregistered_family_does_not_paint_as_the_registered_one() {
         return;
     };
     let (fonts, display, _) = table();
+    // The paint side falls back to the system's fonts, so on a machine with
+    // the family installed a frame without it still finds it, and the
+    // comparison would be between two identical faces.
+    if system_has_family(&display) {
+        eprintln!("`{display}` is installed on this machine, skipping the fallback control");
+        return;
+    }
     // A fresh pipeline for each, and that is the point rather than an
     // inconvenience: the paint `FontSystem` keeps every face it has ever been
     // given, and its glyph cache keeps every run it has ever shaped. Reusing
@@ -236,4 +243,13 @@ fn an_unregistered_family_does_not_paint_as_the_registered_one() {
         "a family the frame never carried painted identically to one it did, \
          so the table is not what is selecting the face"
     );
+}
+
+/// Whether the system's own fonts, which the paint side falls back to,
+/// include `family`.
+fn system_has_family(family: &str) -> bool {
+    let mut db = glyphon::cosmic_text::fontdb::Database::new();
+    db.load_system_fonts();
+    db.faces()
+        .any(|face| face.families.iter().any(|(name, _)| name == family))
 }

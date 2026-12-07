@@ -1545,7 +1545,15 @@ mod tests {
     /// Shapes `text` the way the paint side does, on a `FontSystem` prepared
     /// the way the paint side prepares one, and returns the run's width.
     fn painted_width(fonts: &crate::frame::FontTable, family: Option<&str>, text: &str) -> f32 {
-        let mut fs = FontSystem::new();
+        painted_width_in(FontSystem::new(), fonts, family, text)
+    }
+
+    fn painted_width_in(
+        mut fs: FontSystem,
+        fonts: &crate::frame::FontTable,
+        family: Option<&str>,
+        text: &str,
+    ) -> f32 {
         let mut loaded = std::collections::HashSet::new();
         load_missing(fs.db_mut(), &mut loaded, fonts);
         let mut buf = Buffer::new(&mut fs, Metrics::new(32.0, 38.4));
@@ -1590,8 +1598,26 @@ mod tests {
         // the table withheld from the paint side, the same line falls back to
         // the system font and the widths part company. If this assertion ever
         // fails, the one above proves nothing.
-        let unregistered =
-            painted_width(&crate::frame::FontTable::default(), Some(&resolved), text);
+        //
+        // The control needs a font system that does not have the family, and
+        // the machine running the suite may have it installed: drop the
+        // system's own faces of it first.
+        let mut without = FontSystem::new();
+        let installed: Vec<_> = without
+            .db()
+            .faces()
+            .filter(|face| face.families.iter().any(|(name, _)| *name == resolved))
+            .map(|face| face.id)
+            .collect();
+        for id in installed {
+            without.db_mut().remove_face(id);
+        }
+        let unregistered = painted_width_in(
+            without,
+            &crate::frame::FontTable::default(),
+            Some(&resolved),
+            text,
+        );
         assert!(
             (from_layout - unregistered).abs() > 0.01,
             "a family the paint side never loaded still measured {unregistered}, \

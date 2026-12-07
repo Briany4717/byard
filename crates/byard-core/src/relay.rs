@@ -952,6 +952,9 @@ impl Relay {
                 let mut last_tree: Option<u64> = None;
                 // Decided once: whether the program has windows of its own.
                 let multi = runtime.multi_surface();
+                // Whether the single surface of a single-surface program is
+                // currently hidden (RFC-0072 §3).
+                let mut hidden = false;
                 while !relay.is_shutdown() {
                     // Tick step 0 (RFC-0028 §6): apply everything the async
                     // pool completed *before* input is processed and before
@@ -980,19 +983,27 @@ impl Relay {
                         // costs nothing and wakes nothing.
                         let tick = runtime.evaluate_surfaces(&relay, &inputs);
                         (tick.access_changed, tick.painted > 0)
+                    } else if hidden && !had_input && !applied {
+                        (false, false)
                     } else {
                         let mut frame = relay.acquire_recycled();
                         runtime.evaluate_tick(&mut frame, &inputs, &[]);
-                        // RFC-0042: a tree that differs from the last one sent
-                        // is news the render thread must hear, even on an idle
-                        // tick with no input, or the platform would learn of it
-                        // only at the next redraw for some other reason. `None`
-                        // (the common case) costs nothing.
-                        let tree_hash = frame.access().map(crate::access::AccessTree::content_hash);
-                        let tree_changed = tree_hash.is_some() && tree_hash != last_tree;
-                        last_tree = tree_hash;
-                        relay.publish(frame);
-                        (tree_changed, true)
+                        hidden = runtime.is_surface_hidden();
+                        if hidden {
+                            (false, false)
+                        } else {
+                            // RFC-0042: a tree that differs from the last one sent
+                            // is news the render thread must hear, even on an idle
+                            // tick with no input, or the platform would learn of it
+                            // only at the next redraw for some other reason. `None`
+                            // (the common case) costs nothing.
+                            let tree_hash =
+                                frame.access().map(crate::access::AccessTree::content_hash);
+                            let tree_changed = tree_hash.is_some() && tree_hash != last_tree;
+                            last_tree = tree_hash;
+                            relay.publish(frame);
+                            (tree_changed, true)
+                        }
                     };
                     let more = runtime.wants_another_frame();
 

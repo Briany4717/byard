@@ -540,7 +540,11 @@ mod tests {
             name: "MacHostStub".to_string(),
             surface: byard_core::SurfaceId::MAIN,
             wake: hub.wake_for(&slot),
-            emitter: byard_core::render::PlatformEmitter::new(id, InputSender::new(input)),
+            emitter: byard_core::render::PlatformEmitter::new(
+                id,
+                byard_core::SurfaceId::MAIN,
+                InputSender::new(input),
+            ),
         };
         let mut placement = placement([10.0, 20.0, 100.0, 50.0]);
         placement.view = id;

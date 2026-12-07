@@ -63,7 +63,7 @@ impl Interpreter {
                 name: name.to_string(),
                 surface: self.drawing_surface,
                 wake: self.wake_hub.wake_for(&wake_slot),
-                emitter: PlatformEmitter::new(id, input.clone()),
+                emitter: PlatformEmitter::new(id, self.drawing_surface, input.clone()),
             });
         }
         self.platform_views.push(Some(PlatformEntry {

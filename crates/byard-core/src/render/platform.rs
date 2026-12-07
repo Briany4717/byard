@@ -343,14 +343,29 @@ pub enum FocusFrom {
 #[derive(Clone, Debug)]
 pub struct PlatformEmitter {
     view: PlatformViewId,
+    surface: crate::SurfaceId,
     input: crate::relay::InputSender,
 }
 
 impl PlatformEmitter {
-    /// An emitter for `view` that pushes into `input`.
+    /// An emitter for `view`, drawn in `surface`, that pushes into `input`.
     #[must_use]
-    pub fn new(view: PlatformViewId, input: crate::relay::InputSender) -> Self {
-        Self { view, input }
+    pub fn new(
+        view: PlatformViewId,
+        surface: crate::SurfaceId,
+        input: crate::relay::InputSender,
+    ) -> Self {
+        Self {
+            view,
+            surface,
+            input,
+        }
+    }
+
+    /// The surface the view is placed in, which its events belong to.
+    #[must_use]
+    pub const fn surface(&self) -> crate::SurfaceId {
+        self.surface
     }
 
     /// Which view this raises events for.
@@ -362,7 +377,7 @@ impl PlatformEmitter {
     /// Raises `event` with `value` on the view.
     pub fn emit(&self, event: &str, value: HostValue) {
         self.input.send(crate::platform::InputEvent {
-            surface: crate::SurfaceId::MAIN,
+            surface: self.surface,
             kind: crate::platform::EventKind::PlatformEvent,
             pos: (0.0, 0.0),
             delta: (0.0, 0.0),
@@ -870,8 +885,11 @@ mod tests {
         let slot = std::sync::Arc::new(crate::relay::WakeSlot::new());
         let wake = hub.wake_for(&slot);
         let (tx, rx) = crossbeam_channel::unbounded();
-        let emitter =
-            PlatformEmitter::new(PlatformViewId::new(1), crate::relay::InputSender::new(tx));
+        let emitter = PlatformEmitter::new(
+            PlatformViewId::new(1),
+            crate::SurfaceId::MAIN,
+            crate::relay::InputSender::new(tx),
+        );
         let mut view = Stub::default();
         let mut h = host(context, emitter, wake);
         view.create(&mut h).unwrap();
@@ -890,7 +908,11 @@ mod tests {
     fn an_event_from_a_view_carries_its_id_name_and_value() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let id = PlatformViewId::new(7);
-        let emitter = PlatformEmitter::new(id, crate::relay::InputSender::new(tx));
+        let emitter = PlatformEmitter::new(
+            id,
+            crate::SurfaceId::MAIN,
+            crate::relay::InputSender::new(tx),
+        );
         emitter.emit("title", HostValue::Str("Docs".into()));
         let event = rx.try_recv().unwrap();
         assert_eq!(event.kind, crate::platform::EventKind::PlatformEvent);
@@ -908,8 +930,11 @@ mod tests {
         let hub = std::sync::Arc::new(crate::relay::WakeHub::standalone());
         let slot = std::sync::Arc::new(crate::relay::WakeSlot::new());
         let (tx, _rx) = crossbeam_channel::unbounded();
-        let emitter =
-            PlatformEmitter::new(PlatformViewId::new(1), crate::relay::InputSender::new(tx));
+        let emitter = PlatformEmitter::new(
+            PlatformViewId::new(1),
+            crate::SurfaceId::MAIN,
+            crate::relay::InputSender::new(tx),
+        );
         let mut h = host(context, emitter, hub.wake_for(&slot));
         assert_eq!(h.take_focus_left(), None);
         h.focus_left(FocusFrom::End);

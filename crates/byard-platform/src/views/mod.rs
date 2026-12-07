@@ -206,6 +206,15 @@ impl Hosts {
                     host.remove();
                     return;
                 }
+                // Hidden until a placement shows it: a view mounted inside a
+                // screen that never paints must not flash at the origin.
+                host.place(&Placement {
+                    view: *view,
+                    rect: byard_core::frame::Rect::default(),
+                    clip: None,
+                    opacity: 0.0,
+                    visible: false,
+                });
                 self.live.push(Live {
                     id: *view,
                     surface: *surface,

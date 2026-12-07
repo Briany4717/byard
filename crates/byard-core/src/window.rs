@@ -7,8 +7,8 @@
 //! drawn at.
 //!
 //! The handle is reached through [`raw_window_handle`]'s
-//! [`HasWindowHandle`](raw_window_handle::HasWindowHandle) and
-//! [`HasDisplayHandle`](raw_window_handle::HasDisplayHandle), so a library
+//! [`HasWindowHandle`] and
+//! [`HasDisplayHandle`], so a library
 //! written against those traits (wgpu, a web view, a video layer, a printer)
 //! takes it without knowing Byard.
 //!
@@ -23,12 +23,12 @@
 //!   thread that owns them.
 //! - It borrows from the call (`&WindowContext<'_>`), so a view cannot store
 //!   it past the call that received it.
-//! - A [`WindowView`] hears [`window_destroyed`](WindowView::window_destroyed)
+//! - A [`WindowView`] hears [`WindowView::window_destroyed`]
 //!   before the platform window is dropped, so its handle cannot dangle: the
 //!   call that tells it still has a live window behind the context.
 //! - Every accessor that reaches the platform checks the thread it was made
 //!   on. A context used from another thread (only possible through unsafe
-//!   code) answers [`HandleError::Unavailable`](raw_window_handle::HandleError::Unavailable)
+//!   code) answers [`HandleError::Unavailable`]
 //!   rather than handing out a pointer.
 //!
 //! No `unsafe` is needed to implement or use this module: the raw handles are
@@ -47,8 +47,8 @@ use crate::SurfaceId;
 /// A window that can give the raw handles a platform library takes.
 ///
 /// Implemented for everything that already implements
-/// [`HasWindowHandle`](raw_window_handle::HasWindowHandle) and
-/// [`HasDisplayHandle`](raw_window_handle::HasDisplayHandle), which is what
+/// [`HasWindowHandle`] and
+/// [`HasDisplayHandle`], which is what
 /// `winit`'s windows and Byard's Wayland surfaces do. The trait exists so a
 /// [`WindowContext`] can borrow one of either without naming the concrete
 /// backend in this crate.
@@ -294,7 +294,7 @@ impl<'a> Windows<'a> {
 /// [`WindowContext`] when its window is made and to hear that the window is
 /// going before the platform window is dropped. The context is borrowed for
 /// the call and cannot be stored: tie a platform object to the window here and
-/// let it go in [`window_destroyed`](Self::window_destroyed), while the handle
+/// let it go in [`WindowView::window_destroyed`](Self::window_destroyed), while the handle
 /// is still valid.
 ///
 /// It is called on the main thread, for every surface the host opens: a

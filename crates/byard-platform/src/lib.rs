@@ -59,7 +59,7 @@ mod chrome {
             // nothing the platform covers.
             #[cfg(windows)]
             {
-                return crate::titlebar::windows_insets(self.titlebar, fullscreen, 138.0);
+                crate::titlebar::windows_insets(self.titlebar, fullscreen, 138.0)
             }
             #[cfg(not(windows))]
             {

@@ -405,7 +405,10 @@ impl EventKind {
     /// which carry a [`GesturePhase`] in their payload.
     #[must_use]
     pub fn is_gesture(self) -> bool {
-        matches!(self, Self::Pinch | Self::Rotate | Self::Swipe | Self::SmartZoom)
+        matches!(
+            self,
+            Self::Pinch | Self::Rotate | Self::Swipe | Self::SmartZoom
+        )
     }
 
     /// Whether this event happens at a place, so `InputEvent.pos` is where
@@ -501,7 +504,7 @@ pub enum InputPayload {
     /// §3): `1.0` is no change, `1.1` a tenth larger.
     Pinch {
         /// The factor since the last event.
-        scale: f32,
+        scale: f64,
         /// Where in the gesture it is.
         phase: GesturePhase,
     },
@@ -509,7 +512,7 @@ pub enum InputPayload {
     /// (RFC-0073 §3), counterclockwise positive.
     Rotate {
         /// The angle since the last event, in degrees.
-        angle: f32,
+        angle: f64,
         /// Where in the gesture it is.
         phase: GesturePhase,
     },
@@ -520,7 +523,7 @@ pub enum InputPayload {
         /// Where in the gesture it is.
         phase: GesturePhase,
         /// How far, `0.0` to `1.0`: an interactive transition follows it.
-        progress: f32,
+        progress: f64,
     },
     /// A smart zoom's centre, in surface coordinates (RFC-0073 §3).
     SmartZoom {
@@ -911,6 +914,10 @@ pub trait PlatformHost {
     /// (RFC-0073 §3).
     ///
     /// Defaults to a no-op.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call per OS wheel event, and the arguments are that event"
+    )]
     fn on_wheel(
         &mut self,
         _surface: crate::SurfaceId,
@@ -931,7 +938,7 @@ pub trait PlatformHost {
     fn on_pinch(
         &mut self,
         _surface: crate::SurfaceId,
-        _scale: f32,
+        _scale: f64,
         _phase: GesturePhase,
         _x: f32,
         _y: f32,
@@ -946,7 +953,7 @@ pub trait PlatformHost {
     fn on_rotate(
         &mut self,
         _surface: crate::SurfaceId,
-        _angle: f32,
+        _angle: f64,
         _phase: GesturePhase,
         _x: f32,
         _y: f32,
@@ -963,7 +970,7 @@ pub trait PlatformHost {
         _surface: crate::SurfaceId,
         _direction: SwipeDirection,
         _phase: GesturePhase,
-        _progress: f32,
+        _progress: f64,
         _x: f32,
         _y: f32,
     ) {

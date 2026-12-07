@@ -780,6 +780,12 @@ impl Interpreter {
                 | CoreKind::PopupDone => {
                     consumed[i] = true;
                 }
+                // A platform view's event belongs to the element that owns
+                // the view, not to the pointer router (RFC-0069 §2).
+                CoreKind::PlatformEvent => {
+                    consumed[i] = true;
+                    self.dispatch_platform_event(ev);
+                }
                 _ => {}
             }
         }
@@ -818,7 +824,8 @@ impl Interpreter {
                     | CoreKind::CloseRequest
                     | CoreKind::SurfaceResized
                     | CoreKind::Screens
-                    | CoreKind::PopupDone => {
+                    | CoreKind::PopupDone
+                    | CoreKind::PlatformEvent => {
                         unreachable!(
                             "composition, window focus, scheme and accessibility events are consumed before routing"
                         )
@@ -835,8 +842,11 @@ impl Interpreter {
                     InputPayload::Key(k) => Value::Str(k.clone()),
                     // Only a `Composition` carries one, and those are consumed.
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
-                    // Only `Screens` carries one, and it is consumed.
-                    InputPayload::Screens(_) => Value::Str(String::new()),
+                    // Only `Screens` and `PlatformEvent` carry one, and both
+                    // are consumed before routing.
+                    InputPayload::Screens(_) | InputPayload::Platform { .. } => {
+                        Value::Str(String::new())
+                    }
                 });
                 CompEvent {
                     kind,

@@ -164,8 +164,8 @@ impl PhysicalRect {
 /// rectangle elsewhere, which is the `PlatformViewApproximated` warning.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PlatformClip {
-    /// The clip rectangle, in physical pixels.
-    pub rect: PhysicalRect,
+    /// The clip rectangle, in the frame's logical pixels.
+    pub rect: crate::frame::Rect,
     /// Per-corner radii `[tl, tr, br, bl]`, in physical pixels.
     pub radii: [f32; 4],
 }
@@ -173,7 +173,7 @@ pub struct PlatformClip {
 impl PlatformClip {
     /// A square-cornered clip.
     #[must_use]
-    pub const fn rectangular(rect: PhysicalRect) -> Self {
+    pub const fn rectangular(rect: crate::frame::Rect) -> Self {
         Self {
             rect,
             radii: [0.0; 4],
@@ -197,9 +197,11 @@ impl PlatformClip {
 pub struct Placement {
     /// Which mounted view.
     pub view: PlatformViewId,
-    /// Its rectangle in the surface, after scroll and layout motion, in
-    /// physical pixels.
-    pub rect: PhysicalRect,
+    /// Its rectangle in the surface, after scroll and layout motion, in the
+    /// frame's logical pixels. The platform host scales it by the window's
+    /// scale factor when it applies the placement, which is the only place
+    /// that factor is current.
+    pub rect: crate::frame::Rect,
     /// The intersection of every ancestor clip, when there is one.
     pub clip: Option<PlatformClip>,
     /// The product of ancestor opacities.
@@ -211,7 +213,7 @@ pub struct Placement {
 impl Placement {
     /// A visible placement with no clip at full opacity.
     #[must_use]
-    pub const fn new(view: PlatformViewId, rect: PhysicalRect) -> Self {
+    pub const fn new(view: PlatformViewId, rect: crate::frame::Rect) -> Self {
         Self {
             view,
             rect,
@@ -224,9 +226,9 @@ impl Placement {
     /// The part of the view's rectangle that is actually on screen: its rect
     /// cut by its clip.
     #[must_use]
-    pub fn visible_rect(&self) -> PhysicalRect {
+    pub fn visible_rect(&self) -> crate::frame::Rect {
         match self.clip {
-            Some(clip) => self.rect.intersect(clip.rect),
+            Some(clip) => intersect(self.rect, clip.rect),
             None => self.rect,
         }
     }
@@ -234,8 +236,18 @@ impl Placement {
     /// Whether anything of it is on screen.
     #[must_use]
     pub fn is_shown(&self) -> bool {
-        self.visible && !self.visible_rect().is_empty() && self.opacity > 0.0
+        let r = self.visible_rect();
+        self.visible && r.width > 0.0 && r.height > 0.0 && self.opacity > 0.0
     }
+}
+
+/// The overlap of two logical rects, empty when they are disjoint.
+fn intersect(a: crate::frame::Rect, b: crate::frame::Rect) -> crate::frame::Rect {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.width).min(b.x + b.width);
+    let y1 = (a.y + a.height).min(b.y + b.height);
+    crate::frame::Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
 }
 
 /// What kind of OS view Byard made for a platform view (RFC-0069 §2, §3).
@@ -724,7 +736,11 @@ mod tests {
     fn adjacent_rects_share_their_edge_exactly() {
         let a = PhysicalRect::from_logical(rect(0.0, 0.0, 10.3, 10.0), 1.5);
         let b = PhysicalRect::from_logical(rect(10.3, 0.0, 10.0, 10.0), 1.5);
-        assert_eq!(a.x + a.width, b.x, "no gap and no overlap between neighbours");
+        assert_eq!(
+            a.x + a.width,
+            b.x,
+            "no gap and no overlap between neighbours"
+        );
     }
 
     #[test]
@@ -740,15 +756,22 @@ mod tests {
     #[test]
     fn a_placement_is_shown_only_when_it_is_visible_unclipped_and_opaque() {
         let id = PlatformViewId::new(3);
-        let mut p = Placement::new(id, PhysicalRect::new(0.0, 0.0, 10.0, 10.0));
+        let mut p = Placement::new(id, crate::frame::Rect::new(0.0, 0.0, 10.0, 10.0));
         assert!(p.is_shown());
         assert_eq!(p.visible_rect(), p.rect);
 
-        p.clip = Some(PlatformClip::rectangular(PhysicalRect::new(5.0, 0.0, 10.0, 10.0)));
-        assert_eq!(p.visible_rect(), PhysicalRect::new(5.0, 0.0, 5.0, 10.0));
+        p.clip = Some(PlatformClip::rectangular(crate::frame::Rect::new(
+            5.0, 0.0, 10.0, 10.0,
+        )));
+        assert_eq!(
+            p.visible_rect(),
+            crate::frame::Rect::new(5.0, 0.0, 5.0, 10.0)
+        );
         assert!(p.is_shown());
 
-        p.clip = Some(PlatformClip::rectangular(PhysicalRect::new(50.0, 0.0, 10.0, 10.0)));
+        p.clip = Some(PlatformClip::rectangular(crate::frame::Rect::new(
+            50.0, 0.0, 10.0, 10.0,
+        )));
         assert!(!p.is_shown(), "clipped away is not shown");
 
         p.clip = None;
@@ -807,11 +830,7 @@ mod tests {
         }
     }
 
-    fn host<'a>(
-        window: &'a WindowContext<'a>,
-        emitter: PlatformEmitter,
-        wake: Wake,
-    ) -> Host<'a> {
+    fn host<'a>(window: &'a WindowContext<'a>, emitter: PlatformEmitter, wake: Wake) -> Host<'a> {
         Host::new(
             HostParent::new(NonNull::dangling(), HostKind::Layer),
             window,
@@ -829,10 +848,8 @@ mod tests {
         let slot = std::sync::Arc::new(crate::relay::WakeSlot::new());
         let wake = hub.wake_for(&slot);
         let (tx, rx) = crossbeam_channel::unbounded();
-        let emitter = PlatformEmitter::new(
-            PlatformViewId::new(1),
-            crate::relay::InputSender::new(tx),
-        );
+        let emitter =
+            PlatformEmitter::new(PlatformViewId::new(1), crate::relay::InputSender::new(tx));
         let mut view = Stub::default();
         let mut h = host(&context, emitter, wake);
         view.create(&mut h).unwrap();
@@ -851,8 +868,7 @@ mod tests {
     fn an_event_from_a_view_carries_its_id_name_and_value() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let id = PlatformViewId::new(7);
-        let emitter =
-            PlatformEmitter::new(id, crate::relay::InputSender::new(tx));
+        let emitter = PlatformEmitter::new(id, crate::relay::InputSender::new(tx));
         emitter.emit("title", HostValue::Str("Docs".into()));
         let event = rx.try_recv().unwrap();
         assert_eq!(event.kind, crate::platform::EventKind::PlatformEvent);
@@ -870,7 +886,8 @@ mod tests {
         let hub = std::sync::Arc::new(crate::relay::WakeHub::standalone());
         let slot = std::sync::Arc::new(crate::relay::WakeSlot::new());
         let (tx, _rx) = crossbeam_channel::unbounded();
-        let emitter = PlatformEmitter::new(PlatformViewId::new(1), crate::relay::InputSender::new(tx));
+        let emitter =
+            PlatformEmitter::new(PlatformViewId::new(1), crate::relay::InputSender::new(tx));
         let mut h = host(&context, emitter, hub.wake_for(&slot));
         assert_eq!(h.take_focus_left(), None);
         h.focus_left(FocusFrom::End);

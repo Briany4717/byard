@@ -312,6 +312,20 @@ impl Interpreter {
                     clip_path: None,
                 }
             }
+            // RFC-0069 §2: an OS view the app declared. The catalog resolved
+            // it exactly as it resolves a native view, so this is an element
+            // like any other; only its instance lives on the main thread.
+            name if byard_core::render::platform::info(name).is_some() => {
+                let slot = self.mount_platform_view(name, el.span);
+                RenderNode::Platform {
+                    name: el.name.clone(),
+                    attrs,
+                    state_blocks,
+                    env_snapshot: self.capture_env_snapshot(),
+                    slot,
+                    inst: self.cur_inst,
+                }
+            }
             // RFC-0039: a package's native view. Reached here because the
             // catalog resolved the name (`validate_element` has already checked
             // its props and events against the entry the package declared), so

@@ -691,9 +691,26 @@ fn parse_grid_track(t: &str) -> Option<byard_core::atlas::GridTrack> {
 /// view can be given a `width`, a `bg` or an `opacity` like anything else; the
 /// declared props are added on top, with the classes the view declared.
 fn native_view(info: &byard_core::render::NativeViewInfo) -> Intrinsic {
+    declared_view(info.props, info.events)
+}
+
+/// The [`Intrinsic`] a registered platform view presents (RFC-0069 §2, §Q8).
+///
+/// Identical to a native view's: the tools need not know it is foreign. It
+/// shares [`declared_view`] with one so the two can never drift.
+fn platform_view(info: &byard_core::render::PlatformViewInfo) -> Intrinsic {
+    declared_view(info.props, info.events)
+}
+
+/// The [`Intrinsic`] of a view declared in Rust, native or platform: layout,
+/// decoration, transform and effects, then the props and events it declared.
+fn declared_view(
+    declared: &[byard_core::render::NativeProp],
+    events: &[&'static str],
+) -> Intrinsic {
     use byard_core::render::NativePropType as N;
     let mut props = props_from(&[LAYOUT, DECORATION, EFFECTS, TRANSFORM]);
-    for prop in info.props {
+    for prop in declared {
         let ty = match prop.ty {
             N::Int => PropType::Int,
             N::Float => PropType::Float,
@@ -722,14 +739,17 @@ fn native_view(info: &byard_core::render::NativeViewInfo) -> Intrinsic {
         focusable: false,
         interactive: true,
         props,
-        events: events_from(false, info.events),
+        events: events_from(false, events),
     }
 }
 
-/// Looks up the intrinsic named `name` (RFC-0005 §4 table), or the native view
-/// registered under it (RFC-0039).
+/// Looks up the intrinsic named `name` (RFC-0005 §4 table), or the native or
+/// platform view registered under it (RFC-0039, RFC-0069 §2).
 #[must_use]
 pub fn lookup(name: &str) -> Option<Intrinsic> {
+    if let Some(info) = byard_core::render::platform::info(name) {
+        return Some(platform_view(&info));
+    }
     if let Some(info) = byard_core::render::registry::info(name) {
         return Some(native_view(&info));
     }

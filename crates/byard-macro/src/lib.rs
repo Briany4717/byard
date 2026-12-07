@@ -99,6 +99,34 @@ pub fn native_view(attr: TokenStream, item: TokenStream) -> TokenStream {
     native_view::expand(attr, item)
 }
 
+/// Marks a Rust struct as a platform view (RFC-0069 §2): the Rust half of an OS
+/// view (a web view, a video layer, a map SDK) that Byard places in its window
+/// but never draws.
+///
+/// ```
+/// # use byard::render::{Host, PlatformView, PlatformViewError};
+/// #[byard::platform_view(name = "WebView")]
+/// #[derive(Default)]
+/// struct WebView {
+///     #[prop] url: String,
+///     #[event] title: String,
+/// }
+/// # impl PlatformView for WebView {
+/// #     fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
+/// #         Ok(())
+/// #     }
+/// # }
+/// ```
+///
+/// It emits the same catalog entry `#[native_view]` does (so `byld` checks a
+/// platform view's props and events identically), and a constructor that makes
+/// a `PlatformView`. The `PlatformView` impl stays the author's: it runs on the
+/// main thread and fills the OS view Byard gives it.
+#[proc_macro_attribute]
+pub fn platform_view(attr: TokenStream, item: TokenStream) -> TokenStream {
+    native_view::expand_platform(attr, item)
+}
+
 /// Marks a Rust struct, or its `impl` block, as a byard controller (RFC-0028
 /// §2). See the crate docs for the two forms. On a struct it emits
 /// `BYARD_FIELDS` + `byard_field_type`; on an `impl` block it emits

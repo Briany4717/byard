@@ -1668,6 +1668,32 @@ impl Interpreter {
                 flat_ids.push(id);
                 Ok(id)
             }
+            // RFC-0069 §2: a platform view is laid out like a native one, from
+            // the `width`/`height` it writes. It has no `measure` to ask: its
+            // Rust half runs on the main thread, which layout never touches.
+            RenderNode::Platform {
+                attrs,
+                env_snapshot,
+                ..
+            } => {
+                let env_base = self.env.len();
+                for (k, v) in env_snapshot {
+                    self.env.push(k.clone(), v.clone());
+                }
+                let w = self.eval_px_prop(attrs, "width");
+                let h = self.eval_px_prop(attrs, "height");
+                let id = match (w, h) {
+                    (Some(w), Some(h)) => self.atlas.add_leaf(LeafSize::new(w, h))?,
+                    // One free axis fills: a platform view with no size
+                    // written takes the room its parent gives it, like a
+                    // native view that answers "fill".
+                    _ => self.atlas.add_flex_leaf(1.0, 0.0)?,
+                };
+                self.apply_flex_item(attrs, id, false)?;
+                self.env.truncate(env_base);
+                flat_ids.push(id);
+                Ok(id)
+            }
             // A VectorIcon is a square leaf sized by its `size` prop (default 24),
             // RFC-0009 §1.
             RenderNode::Vector {

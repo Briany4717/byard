@@ -846,7 +846,9 @@ impl Interpreter {
         let Some(live) = self.surfaces.as_ref().map(|s| &s.live[index]) else {
             return false;
         };
-        if !live.needs_drawing(&self.ctx, force, &self.native_views) {
+        if !live.needs_drawing(&self.ctx, force, &self.native_views)
+            && !self.platform_wants_drawing(live.id)
+        {
             return false;
         }
         let (size, structure_moved) = (live.size, live.structure_moved);
@@ -859,6 +861,7 @@ impl Interpreter {
         self.popup.frame = popup;
         self.popup.a11y_hidden = live.a11y_hidden;
         let id = live.id;
+        let drawn_before = std::mem::replace(&mut self.drawing_surface, id);
         // A panel that takes every key while it is shown is a focus scope
         // (RFC-0068 §3): focus goes into it when it appears, to its
         // `autofocus` or the first element Tab reaches.
@@ -906,6 +909,7 @@ impl Interpreter {
         self.popup.host = false;
         self.popup.frame = None;
         self.popup.a11y_hidden = false;
+        self.drawing_surface = drawn_before;
         self.unbind_surface(index, st);
         let seq = self.ctx.seq();
         let caret_off = self.caret_off.get();

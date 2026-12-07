@@ -2146,6 +2146,16 @@ fn perf_warning_text(warning: &byard_compiler::interp::eval::PerfWarning) -> Str
             "a native view called `{controller}.{method}`, and no controller named \
              `{controller}` is provided; register it with `App::provide` (RFC-0039)"
         ),
+        // RFC-0069 §4: the OS view cannot follow this exactly, so it follows
+        // the closest rectangle. Said once per view and attribute.
+        PerfWarning::PlatformViewApproximated {
+            view,
+            attribute,
+            platform,
+        } => format!(
+            "`{view}` is inside `{attribute}`, which an OS view cannot follow exactly on \
+             {platform}; it is placed by the transformed bounds (RFC-0069 §4)"
+        ),
     }
 }
 

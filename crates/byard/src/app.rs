@@ -323,6 +323,39 @@ impl App {
         self
     }
 
+    /// Registers a platform view so `byld` can name it as an element
+    /// (RFC-0069 §2): the Rust half of an OS view Byard places but never
+    /// draws.
+    ///
+    /// Declared in `byard.toml` under `[platform_views]`, with the same keys
+    /// `[native_views]` takes, so `byard check` and the editor know it without
+    /// linking the Rust. Registering two views under one name is refused and
+    /// [`run`](Self::run) says so, as for native views.
+    ///
+    /// ```no_run
+    /// # use byard::render::{Host, PlatformView, PlatformViewError};
+    /// # #[byard::platform_view(name = "WebView")]
+    /// # #[derive(Default)]
+    /// # struct WebView {}
+    /// # impl PlatformView for WebView {
+    /// #     fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
+    /// #         Ok(())
+    /// #     }
+    /// # }
+    /// # fn main() -> Result<(), byard::ByardError> {
+    /// byard::App::new("src/main.byd")
+    ///     .platform_view::<WebView>()
+    ///     .run()
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn platform_view<V: byard_core::render::PlatformViewMeta>(mut self) -> Self {
+        if !byard_core::render::platform::register::<V>() {
+            self.duplicate_views.push(V::INFO.name);
+        }
+        self
+    }
+
     /// Registers a view that is told about the window it is drawn in
     /// (RFC-0069 §1).
     ///
@@ -657,7 +690,8 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
         return Err(ByardError::compile(declares_no_view(program.source_map)));
     }
     let manifest_path = manifest.project_root.join("byard.toml");
-    check_declared_views(&manifest.native_views, &manifest_path)?;
+    check_declared_views(&manifest.native_views, &manifest_path, false)?;
+    check_declared_views(&manifest.platform_views, &manifest_path, true)?;
     let icon = match &manifest.icon {
         Some(path) => {
             let image = image::open(path)
@@ -1328,24 +1362,35 @@ impl LogicRuntime for AppRuntime {
     }
 }
 
-/// Refuses a manifest whose `[native_views]` describes an element differently
-/// from the view the app registered under that name.
+/// Refuses a manifest whose `[native_views]` or `[platform_views]` describes
+/// an element differently from the view the app registered under that name.
 ///
 /// The declaration is what `byard check` and the editor go by, and the
 /// registered view is what runs. If the two disagree, a program that checks
 /// clean can fail in the app, or the other way round, so the app says which
-/// property is off instead of starting.
+/// property is off instead of starting. `platform` picks which registry, and
+/// which table the message names.
 fn check_declared_views(
     declared: &[byard_project::manifest::NativeViewDecl],
     manifest: &Path,
+    platform: bool,
 ) -> Result<(), ByardError> {
     use byard_core::render::registry;
+    let table = if platform {
+        "platform_views"
+    } else {
+        "native_views"
+    };
     for view in declared {
-        let Some(info) = registry::info(&view.name) else {
+        let props = if platform {
+            byard_core::render::platform::info(&view.name).map(|i| i.props)
+        } else {
+            registry::info(&view.name).map(|i| i.props)
+        };
+        let Some(props) = props else {
             continue;
         };
-        let registered: Vec<registry::DeclaredProp> = info
-            .props
+        let registered: Vec<registry::DeclaredProp> = props
             .iter()
             .map(|p| registry::DeclaredProp {
                 name: p.name.to_string(),
@@ -1375,7 +1420,7 @@ fn check_declared_views(
                 line: None,
                 message: format!(
                     "byard.toml declares `{}` with the properties [{}], and the view registered \
-                     under that name has [{}]. `[native_views.{}]` is what `byard check` and the \
+                     under that name has [{}]. `[{table}.{}]` is what `byard check` and the \
                      editor go by, so it has to say what the view takes.",
                     view.name,
                     written.join(", "),
@@ -1720,13 +1765,15 @@ mod tests {
         assert!(
             check_declared_views(
                 &declared(vec![prop("value", NativePropType::Float)]),
-                manifest
+                manifest,
+                false
             )
             .is_ok()
         );
         let renamed = check_declared_views(
             &declared(vec![prop("level", NativePropType::Float)]),
             manifest,
+            false,
         )
         .unwrap_err();
         assert!(
@@ -1743,6 +1790,7 @@ mod tests {
         let retyped = check_declared_views(
             &declared(vec![prop("value", NativePropType::Color)]),
             manifest,
+            false,
         );
         assert!(retyped.is_err(), "a different type is a different property");
         // A name nothing registered is not this check's business.
@@ -1750,7 +1798,7 @@ mod tests {
             name: "NobodyRegisteredThis".into(),
             props: Vec::new(),
         }];
-        assert!(check_declared_views(&other, manifest).is_ok());
+        assert!(check_declared_views(&other, manifest, false).is_ok());
     }
 
     /// A shipped app reads its project as `byard dev` does: the theme's

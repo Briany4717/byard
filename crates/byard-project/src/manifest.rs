@@ -178,6 +178,9 @@ pub struct Manifest {
     /// half draws, declared so that tools which cannot link that Rust
     /// (`byard check`, `byard dev`, the editor) still know them.
     pub native_views: Vec<NativeViewDecl>,
+    /// The `[platform_views]` table (RFC-0069 §2): the OS views the app hosts,
+    /// declared for the same reason `[native_views]` is, with the same keys.
+    pub platform_views: Vec<NativeViewDecl>,
     /// `[project] icon`: the picture the app's window and taskbar show, an
     /// absolute path. `None` when the project names none.
     pub icon: Option<PathBuf>,
@@ -338,6 +341,7 @@ impl Manifest {
                 http: HttpConfig::default(),
                 watch_files: Vec::new(),
                 native_views: Vec::new(),
+                platform_views: Vec::new(),
                 icon: None,
                 bundle: BundleConfig::default(),
                 edition: Edition::BASELINE,
@@ -371,6 +375,7 @@ impl Manifest {
             http: HttpConfig::default(),
             watch_files: Vec::new(),
             native_views: Vec::new(),
+            platform_views: Vec::new(),
             icon: None,
             bundle: BundleConfig::default(),
             edition: Edition::BASELINE,
@@ -461,6 +466,7 @@ impl Manifest {
         let dev = parse_dev(&table).map_err(in_manifest)?;
         let http = parse_http(&table).map_err(in_manifest)?;
         let native_views = parse_native_views(&table).map_err(in_manifest)?;
+        let platform_views = parse_platform_views(&table).map_err(in_manifest)?;
         let icon = parse_icon(project, &project_root).map_err(in_manifest)?;
         let bundle = parse_bundle(&table).map_err(in_manifest)?;
         let edition = parse_edition(&table).map_err(in_manifest)?;
@@ -479,6 +485,7 @@ impl Manifest {
             http,
             watch_files,
             native_views,
+            platform_views,
             icon,
             bundle,
             edition,
@@ -603,6 +610,7 @@ fn reject_unknown_manifest_keys(table: &toml::Table) -> Result<(), String> {
             "dev",
             "http",
             "native_views",
+            "platform_views",
             "bundle",
             "lints",
         ],
@@ -759,11 +767,23 @@ fn parse_icon(project: Option<&toml::Value>, root: &Path) -> Result<Option<PathB
 /// or `floats`. `layout = true` says a change to it can change the element's
 /// size, which is what the Rust side's `#[prop(layout)]` says.
 fn parse_native_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String> {
+    parse_declared_views(table, "native_views")
+}
+
+/// Parses `[platform_views]`: the same shape as `[native_views]`, for the OS
+/// views a platform view hosts (RFC-0069 §2).
+fn parse_platform_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String> {
+    parse_declared_views(table, "platform_views")
+}
+
+/// [`parse_native_views`] for either declared-view table: `key` is the table's
+/// name in the manifest, so its errors name the one the author wrote.
+fn parse_declared_views(table: &toml::Table, key: &str) -> Result<Vec<NativeViewDecl>, String> {
     use byard_core::render::registry::{DeclaredProp, NativePropType};
-    let Some(value) = table.get("native_views") else {
+    let Some(value) = table.get(key) else {
         return Ok(Vec::new());
     };
-    let err = |what: String| format!("byard.toml: [native_views]: {what}");
+    let err = |what: String| format!("byard.toml: [{key}]: {what}");
     let views = value
         .as_table()
         .ok_or_else(|| err("must be a table of elements".to_string()))?;
@@ -2501,6 +2521,29 @@ mod tests {
             map.props[1].ty,
             byard_core::render::registry::NativePropType::Color
         );
+    }
+
+    #[test]
+    fn platform_views_are_read_from_their_own_table() {
+        let table = "[platform_views.WebView]\nurl = \"str\"\nescape = \"bool\"\n"
+            .parse::<toml::Table>()
+            .unwrap();
+        let views = parse_platform_views(&table).unwrap();
+        let [web] = views.as_slice() else {
+            panic!("{views:?}");
+        };
+        assert_eq!(web.name, "WebView");
+        let props: Vec<&str> = web.props.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(props, ["url", "escape"]);
+        // A manifest with none has none, and does not read the other table.
+        assert_eq!(
+            parse_platform_views(&"[native_views.Map]\nlat = \"float\"\n".parse().unwrap())
+                .unwrap()
+                .len(),
+            0
+        );
+        let err = parse_platform_views(&"[platform_views.web]\n".parse().unwrap()).unwrap_err();
+        assert!(err.contains("[platform_views]"), "{err}");
     }
 
     #[test]

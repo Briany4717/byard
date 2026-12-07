@@ -342,6 +342,8 @@ pub struct Relay {
     /// program.
     surface_tx: Sender<SurfaceChange>,
     surface_rx: Receiver<SurfaceChange>,
+    drag_out_tx: Sender<crate::DragOutRequest>,
+    drag_out_rx: Receiver<crate::DragOutRequest>,
     recycle_tx: Sender<RenderFrame>,
     recycle_rx: Receiver<RenderFrame>,
     shutdown: AtomicBool,
@@ -431,12 +433,15 @@ impl Relay {
         let (decode_result_tx, decode_result_rx) = mpsc::unbounded_channel();
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let (surface_tx, surface_rx) = crossbeam_channel::unbounded();
+        let (drag_out_tx, drag_out_rx) = crossbeam_channel::unbounded();
 
         Ok(Self {
             main: FrameSlot::default(),
             others: RwLock::new(Vec::new()),
             surface_tx,
             surface_rx,
+            drag_out_tx,
+            drag_out_rx,
             recycle_tx,
             recycle_rx,
             shutdown: AtomicBool::new(false),
@@ -746,6 +751,19 @@ impl Relay {
         self.surface_rx.try_iter()
     }
 
+    /// Queues an OS drag-out request for the main thread (RFC-0073 §2) and
+    /// wakes it.
+    pub fn push_drag_out(&self, req: crate::DragOutRequest) {
+        let _ = self.drag_out_tx.send(req);
+        self.wake_renderer();
+    }
+
+    /// Takes the next pending OS drag-out request, if any, without blocking.
+    #[must_use]
+    pub fn take_drag_out(&self) -> Option<crate::DragOutRequest> {
+        self.drag_out_rx.try_recv().ok()
+    }
+
     /// Returns a sender that lets a consumer (e.g. the render thread, after
     /// it finishes drawing a frame) voluntarily return a `RenderFrame` to
     /// the recycle pool.
@@ -995,6 +1013,9 @@ impl Relay {
                         (tree_changed, true)
                     };
                     let more = runtime.wants_another_frame();
+                    if let Some(req) = runtime.take_drag_out() {
+                        relay.push_drag_out(req);
+                    }
 
                     // Idle throttle: a UI with no pending input re-publishes an
                     // identical frame every iteration, so a tight `yield_now`

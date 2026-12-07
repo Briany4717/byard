@@ -1028,6 +1028,10 @@ impl PlatformHost for Host {
             None,
         );
     }
+
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.engine.as_ref().and_then(Engine::take_drag_out)
+    }
 }
 
 impl Host {
@@ -1293,6 +1297,10 @@ impl LogicRuntime for AppRuntime {
 
     fn multi_surface(&self) -> bool {
         self.interp.has_surfaces()
+    }
+
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.interp.take_drag_out()
     }
 
     fn evaluate_surfaces(

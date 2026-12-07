@@ -300,6 +300,42 @@ impl DropData {
     }
 }
 
+/// The kinds of item `drag_out` can offer to another app (RFC-0073 §2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragOutKind {
+    /// A file path.
+    File,
+    /// A URL.
+    Url,
+    /// Plain text.
+    Text,
+}
+
+impl DragOutKind {
+    /// The kind a `drag_out` `kind:` keyword names.
+    #[must_use]
+    pub fn from_keyword(word: &str) -> Option<Self> {
+        match word.trim_start_matches('.') {
+            "file" => Some(Self::File),
+            "url" => Some(Self::Url),
+            "text" => Some(Self::Text),
+            _ => None,
+        }
+    }
+}
+
+/// A request from the logic thread to start an OS drag session (RFC-0073 §2)
+/// when a drag gesture on a `drag_out` element leaves the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DragOutRequest {
+    /// The surface the drag started on.
+    pub surface: crate::SurfaceId,
+    /// What is dragged: a file, a URL or text.
+    pub kind: DragOutKind,
+    /// The path, URL or text.
+    pub value: String,
+}
+
 /// The event kinds the Phase-2 router models.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EventKind {
@@ -914,6 +950,14 @@ pub trait PlatformHost {
     ///
     /// Defaults to a no-op.
     fn on_window_moved(&mut self, _surface: crate::SurfaceId, _x: f64, _y: f64) {}
+
+    /// Takes a pending OS drag-out request queued when a drag on a `drag_out`
+    /// element left the window (RFC-0073 §2).
+    ///
+    /// Defaults to `None`.
+    fn take_drag_out(&mut self) -> Option<DragOutRequest> {
+        None
+    }
 
     // ── Several surfaces (RFC-0068 §5) ──────────────────────────────────
 

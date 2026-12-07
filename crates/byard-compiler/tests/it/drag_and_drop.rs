@@ -246,3 +246,51 @@ fn a_drop_target_without_accept_takes_nothing() {
     interp.tick();
     assert_eq!(var(&interp, "got"), Value::Int(0));
 }
+
+#[test]
+fn dragging_a_drag_out_element_outside_queues_an_os_drag_request() {
+    let (mut interp, _) = ready(
+        "View Main() {\n Box #[width: 100, height: 100, drag_out: { kind: .file, value: \"/tmp/doc.txt\" }] {}\n}\n",
+    );
+    // Inside the window: no OS drag request yet.
+    interp.dispatch_events(&[
+        ev(EventKind::PointerMove, (20.0, 20.0), None),
+        ev(EventKind::PointerDown, (20.0, 20.0), None),
+        ev(EventKind::PointerMove, (60.0, 60.0), None),
+    ]);
+    assert!(interp.take_drag_out().is_none());
+
+    // Leaving the window triggers the OS drag-out request once.
+    interp.dispatch_events(&[ev(EventKind::PointerMove, (500.0, 60.0), None)]);
+    let req = interp.take_drag_out().expect("drag_out request");
+    assert_eq!(req.kind, byard_core::DragOutKind::File);
+    assert_eq!(req.value, "/tmp/doc.txt");
+
+    // Moving further outside during the same drag does not fire a second time.
+    interp.dispatch_events(&[ev(EventKind::PointerMove, (520.0, 60.0), None)]);
+    assert!(interp.take_drag_out().is_none());
+}
+
+#[test]
+fn window_position_attribute_sets_surface_spec_position() {
+    let parsed = parse(
+        "View Main() {\n Window #[title: \"Torn\", width: 300, height: 200, position: (120, 240)] {}\n}\n",
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let view = parsed.views[0].clone();
+    let mut interp = Interpreter::new();
+    interp.enable_surfaces();
+    let tree = interp.lower_view(&view, &[]);
+    interp.tick();
+    let mut out = Vec::new();
+    interp.render_surfaces(&tree, &mut RenderFrame::new, &mut out);
+    let changes = interp.take_surface_changes();
+    let created = changes
+        .iter()
+        .find_map(|c| match c {
+            byard_core::SurfaceChange::Create { spec, .. } => Some(spec),
+            _ => None,
+        })
+        .expect("window created");
+    assert_eq!(created.position, Some((120.0, 240.0)));
+}

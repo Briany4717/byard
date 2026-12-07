@@ -535,6 +535,10 @@ impl LogicRuntime for ByldRuntime {
         self.multi
     }
 
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.interp.take_drag_out()
+    }
+
     fn evaluate_surfaces(
         &mut self,
         relay: &byard_core::relay::Relay,
@@ -2156,6 +2160,10 @@ impl PlatformHost for App {
                 mods: self.mods,
             });
         }
+    }
+
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.engine.as_ref().and_then(Engine::take_drag_out)
     }
 }
 

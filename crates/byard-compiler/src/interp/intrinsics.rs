@@ -1147,6 +1147,7 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
             props.insert("title", pnt(PropType::Str));
             props.insert("width", pnt(PropType::Float));
             props.insert("height", pnt(PropType::Float));
+            props.insert("position", pnt(PropType::Vec2));
             props.insert("min_width", pnt(PropType::Float));
             props.insert("min_height", pnt(PropType::Float));
             props.insert("max_width", pnt(PropType::Float));

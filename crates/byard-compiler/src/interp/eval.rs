@@ -678,6 +678,9 @@ pub struct Interpreter {
     /// inside itself again, so a runaway recursion is cut once, however many
     /// times its body calls itself.
     cut_views: std::collections::HashSet<Symbol>,
+    /// Pending OS drag-out request queued when a drag on a `drag_out` element
+    /// left its window (RFC-0073 §2).
+    pending_drag_out: Option<byard_core::DragOutRequest>,
     /// How many views the current pass has expanded, against its limits.
     expansion: instance::Expansion,
     /// Current `for`-body lowering depth. Like `instance_depth`, a non-zero

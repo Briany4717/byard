@@ -325,6 +325,17 @@ struct DropTarget {
     through: bool,
 }
 
+/// The kinds of item `drag_out` can offer (RFC-0073 §2).
+pub use byard_core::DragOutKind;
+
+/// Whether the current drag has already triggered an OS drag-out request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DragOutPhase {
+    #[default]
+    Ready,
+    Sent,
+}
+
 /// What an element offers to drag out to another app (RFC-0073 §2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DragOut {
@@ -332,30 +343,6 @@ pub struct DragOut {
     pub kind: DragOutKind,
     /// The path, URL or text.
     pub value: String,
-}
-
-/// The kinds of item `drag_out` can offer (RFC-0073 §2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DragOutKind {
-    /// A file path.
-    File,
-    /// A URL.
-    Url,
-    /// Plain text.
-    Text,
-}
-
-impl DragOutKind {
-    /// The kind a `drag_out` `kind:` keyword names.
-    #[must_use]
-    pub fn from_keyword(word: &str) -> Option<Self> {
-        match word.trim_start_matches('.') {
-            "file" => Some(Self::File),
-            "url" => Some(Self::Url),
-            "text" => Some(Self::Text),
-            _ => None,
-        }
-    }
 }
 
 struct DownState {
@@ -649,6 +636,12 @@ pub struct EventRouter {
     /// The elements offering a drag out this frame, by element (RFC-0073 §2).
     /// Rebuilt every render.
     drag_out: std::collections::HashMap<u32, DragOut>,
+    /// Whether the current drag has already triggered an OS drag-out request,
+    /// so moving further outside does not start a second session.
+    drag_out_phase: DragOutPhase,
+    /// Queued OS drag-out request when a drag on a `drag_out` element left
+    /// the window (RFC-0073 §2).
+    pending_drag_out: Option<(DragOutKind, String)>,
     /// The surface's size in logical pixels, for telling a drag that ends
     /// outside the window (RFC-0073 §2). Set by the interpreter each dispatch.
     surface_size: (f32, f32),
@@ -1191,6 +1184,12 @@ impl EventRouter {
         self.drag_out.get(&elem)
     }
 
+    /// Takes a pending OS drag-out request queued when a drag left the window
+    /// (RFC-0073 §2).
+    pub fn take_pending_drag_out(&mut self) -> Option<(DragOutKind, String)> {
+        self.pending_drag_out.take()
+    }
+
     /// The surface's size in logical pixels, for telling whether a drag ended
     /// outside the window (RFC-0073 §2).
     pub fn set_surface_size(&mut self, size: (f32, f32)) {
@@ -1586,6 +1585,7 @@ impl EventRouter {
                 });
                 // A fresh press starts a new gesture, not yet a drag (RFC-0024).
                 self.dragging = None;
+                self.drag_out_phase = DragOutPhase::Ready;
                 CURRENT_PRESS_POS.with(|c| c.set(ev.pos));
                 if secondary {
                     self.fire(ctx, atlas, EventKind::Secondary, ev.pos, None);
@@ -1629,6 +1629,7 @@ impl EventRouter {
                 }
                 // The gesture ends, clear the drag latch (RFC-0024).
                 self.dragging = None;
+                self.drag_out_phase = DragOutPhase::Ready;
                 if let Some(down) = self.down.take() {
                     let up_elem = self.hit_any(atlas, ev.pos);
                     let dx = ev.pos.0 - down.pos.0;
@@ -1694,6 +1695,18 @@ impl EventRouter {
                         // press point the pointer comes back to.
                         if primary && self.dragging.is_some() {
                             self.fire_on_elem(ctx, self.dragging, EventKind::Drag, ev.pos, None);
+                            // RFC-0073 §2: a drag on a `drag_out` element that
+                            // leaves the window starts an OS drag session once.
+                            if self.drag_out_phase == DragOutPhase::Ready
+                                && self.outside_surface(ev.pos)
+                            {
+                                if let Some(drag) =
+                                    self.dragging.and_then(|e| self.drag_out.get(&e))
+                                {
+                                    self.drag_out_phase = DragOutPhase::Sent;
+                                    self.pending_drag_out = Some((drag.kind, drag.value.clone()));
+                                }
+                            }
                         }
                         match self.captured_drag() {
                             Some(elem) => self.fire_on_elem(

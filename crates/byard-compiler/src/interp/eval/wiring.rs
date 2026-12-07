@@ -446,6 +446,7 @@ impl Interpreter {
                     if let Some(Value::Str(value)) = value {
                         if !value.is_empty() {
                             self.router.set_drag_out(elem, DragOut { kind, value });
+                            self.router.track_region(elem, rect);
                         }
                     }
                 }
@@ -798,6 +799,19 @@ impl Interpreter {
             return;
         }
         self.dispatch_events_bound(events);
+        if let Some((kind, value)) = self.router.take_pending_drag_out() {
+            self.pending_drag_out = Some(byard_core::DragOutRequest {
+                surface: byard_core::SurfaceId::MAIN,
+                kind,
+                value,
+            });
+        }
+    }
+
+    /// Takes a pending OS drag-out request produced when a drag on a `drag_out`
+    /// element left its window (RFC-0073 §2).
+    pub fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.pending_drag_out.take()
     }
 
     /// [`dispatch_events`](Self::dispatch_events) for the surface that is

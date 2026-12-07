@@ -283,6 +283,34 @@ impl Interpreter {
         debug_assert_eq!(flat_ids[*flat_idx], atlas_node);
         *flat_idx += 1;
 
+        // RFC-0069 §6: anything that is not an `Overlay` and is drawn where a
+        // platform view already is ends up under the OS view. Only an overlay
+        // is promoted above it, so this is the one case that is a mistake
+        // rather than the design. Warned once per element.
+        if self.overlay_paint_depth == 0 && !self.platform_views.is_empty() {
+            if let (Some(name), Ok(Some(rect))) =
+                (painted_name(node), self.atlas.resolved_rect(atlas_node))
+            {
+                let rect =
+                    crate::interp::intrinsics::Rect::new(rect.x, rect.y, rect.width, rect.height);
+                let over = self
+                    .platform_painted
+                    .iter()
+                    .find(|(_, r)| rects_overlap(*r, rect))
+                    .map(|(view, _)| view.clone());
+                if let Some(view) = over {
+                    let index = self.atlas.node_index(atlas_node).unwrap_or(u32::MAX);
+                    if self.drawn_under_warned.insert((name.to_string(), index)) {
+                        self.perf_warnings
+                            .push(super::PerfWarning::DrawnUnderPlatformView {
+                                element: name.to_string(),
+                                view,
+                            });
+                    }
+                }
+            }
+        }
+
         match node {
             // Reactive `when`/`for` are expanded to concrete children before the
             // walk reaches them (RFC-0018), so they never arrive as a paint node.
@@ -2504,4 +2532,23 @@ impl Interpreter {
             self.any_active = true;
         }
     }
+}
+
+/// The name a painted node is warned about under (RFC-0069 §6), or `None` for
+/// the nodes that draw nothing or are the platform view itself.
+fn painted_name(node: &RenderNode) -> Option<&str> {
+    match node {
+        RenderNode::Box { name, .. } | RenderNode::Native { name, .. } => Some(name.as_str()),
+        RenderNode::Text { .. } => Some("Text"),
+        RenderNode::Image { .. } => Some("Image"),
+        // A platform view is what the others are warned about being under, an
+        // overlay is the one element allowed above it, and the rest draw
+        // nothing of their own.
+        _ => None,
+    }
+}
+
+/// Whether two logical rects share any area.
+fn rects_overlap(a: crate::interp::intrinsics::Rect, b: crate::interp::intrinsics::Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }

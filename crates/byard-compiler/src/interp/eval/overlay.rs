@@ -485,10 +485,6 @@ impl Interpreter {
             self.router.begin_scope(*uid, menu);
         }
 
-        // Clamp everything the overlay paints to the viewport (RFC-0017
-        // resolved-question: scissor interaction).
-        frame.begin_clip(byard_core::frame::Rect::new(0.0, 0.0, width, height));
-
         // RFC-0042: a modal overlay is a dialog, and whatever it holds is
         // inside it in the tree.
         let dialog = if self.access.on {
@@ -506,6 +502,49 @@ impl Interpreter {
         } else {
             access::Scope::default()
         };
+
+        // The scrim: the page under a dialog is dimmed. `scrim: <colour>`
+        // replaces the default (the theme's `scrim` at 32%, RFC-0053), and a
+        // fully transparent colour turns it off.
+        //
+        // A child that fills the viewport is the overlay's own scrim (the
+        // RFC-0017 way of writing one: a first child `Box #[grow: 1]`), so
+        // the default is not drawn over it, and a press on it is a press
+        // on the scrim.
+        let own_scrim = ol
+            .children
+            .iter()
+            .any(|slot| self.fills(slot, width, height));
+        let colour = self
+            .eval_color_prop(attrs, "scrim")
+            .map_or_else(|| self.theme_scrim(), color_rgba_auto);
+        let scrim_drawn = modal && colour[3] > 0.0 && (!own_scrim || has_scrim_prop(attrs));
+
+        // RFC-0069 §6: an `Overlay` that intersects a platform view is drawn a
+        // second time into a child surface above it. The surface covers what
+        // the overlay draws (for a modal one its scrim, which is the whole
+        // viewport), clamped to the window.
+        let promoted_rect = self
+            .overlay_surface_rect(ol, width, height, modal, scrim_drawn)
+            .filter(|rect| self.overlaps_platform_view(frame, *rect));
+        let mut sub = promoted_rect.map(|_| byard_core::frame::RenderFrame::new());
+        self.overlay_paint_depth += 1;
+        // The child surface's copy lends the window's accessibility tree for
+        // the walk: its nodes belong to the window's tree, and the copy's is
+        // never read (RFC-0069 §6).
+        if let Some(sub) = sub.as_mut() {
+            if let Some(tree) = frame.take_access() {
+                sub.put_access(tree);
+            }
+        }
+        let paint: &mut byard_core::frame::RenderFrame = match sub.as_mut() {
+            Some(sub) => sub,
+            None => frame,
+        };
+
+        // Clamp everything the overlay paints to the viewport (RFC-0017
+        // resolved-question: scissor interaction).
+        paint.begin_clip(byard_core::frame::Rect::new(0.0, 0.0, width, height));
 
         let mut scrim_at = None;
         // A modal overlay installs its scrim *before* its content so the content
@@ -527,24 +566,9 @@ impl Interpreter {
             let elem = self.atlas.node_index(ol.wrapper_id).unwrap_or(u32::MAX);
             self.router.push_modal_scrim(elem, viewport, dismiss);
 
-            // The scrim: the page under a dialog is dimmed. `scrim: <colour>`
-            // replaces the default (the theme's `scrim` at 32%, RFC-0053), and a fully
-            // transparent colour turns it off.
-            //
-            // A child that fills the viewport is the overlay's own scrim (the
-            // RFC-0017 way of writing one: a first child `Box #[grow: 1]`), so
-            // the default is not drawn over it, and a press on it is a press
-            // on the scrim.
-            let own_scrim = ol
-                .children
-                .iter()
-                .any(|slot| self.fills(slot, width, height));
-            let colour = self
-                .eval_color_prop(attrs, "scrim")
-                .map_or_else(|| self.theme_scrim(), color_rgba_auto);
-            if colour[3] > 0.0 && (!own_scrim || has_scrim_prop(attrs)) {
-                scrim_at = Some(frame.instances().len());
-                frame.push_instance(byard_core::BoxInstance {
+            if scrim_drawn {
+                scrim_at = Some(paint.instances().len());
+                paint.push_instance(byard_core::BoxInstance {
                     rect: [0.0, 0.0, width, height],
                     color: colour,
                     ..Default::default()
@@ -571,7 +595,7 @@ impl Interpreter {
             self.render_node_with_atlas(
                 slot.node,
                 slot.id,
-                frame,
+                paint,
                 &slot.flat_ids,
                 &mut flat_idx,
                 viewport,
@@ -588,7 +612,7 @@ impl Interpreter {
             if probe {
                 if let (Some(opacity), Some(at)) = (self.root_opacity.take(), scrim_at.take()) {
                     if opacity < 1.0 {
-                        frame.scale_instance_alpha(at, opacity.max(0.0));
+                        paint.scale_instance_alpha(at, opacity.max(0.0));
                     }
                 }
             }
@@ -619,9 +643,28 @@ impl Interpreter {
             self.env.truncate(env_base);
         }
 
+        // The last use of the paint frame: after this the window's frame (and
+        // the child's own) can be borrowed again.
+        paint.end_clip();
+        if let Some(sub) = sub.as_mut() {
+            if let Some(tree) = sub.take_access() {
+                frame.put_access(tree);
+            }
+        }
+        self.overlay_paint_depth -= 1;
+
         self.access_leave(frame, dialog);
         self.access.modal_pending = false;
-        frame.end_clip();
+        if let (Some(rect), Some(mut sub)) = (promoted_rect, sub) {
+            frame.absorb_control(&mut sub);
+            sub.translate(-rect.x, -rect.y);
+            frame.push_promoted(byard_core::render::PromotedOverlay {
+                id: byard_core::render::OverlayId::new(*uid),
+                rect,
+                modal,
+                frame: Box::new(sub),
+            });
+        }
         if scope.is_some() {
             self.router.end_scope();
         }
@@ -631,6 +674,59 @@ impl Interpreter {
         if unseen {
             self.access.unhide();
         }
+    }
+
+    /// The rect a promoted overlay's child surface covers (RFC-0069 §6):
+    /// every child's placed rect, with room for a shadow outside it, or the
+    /// viewport as well when a modal overlay's scrim is drawn (it dims what is
+    /// under it), clamped to the window.
+    ///
+    /// `None` when the overlay draws nothing, which is an overlay whose child
+    /// surface would be empty.
+    fn overlay_surface_rect(
+        &mut self,
+        ol: &OverlayLayout<'_>,
+        width: f32,
+        height: f32,
+        modal: bool,
+        scrim_drawn: bool,
+    ) -> Option<byard_core::frame::Rect> {
+        let mut bounds: Option<byard_core::frame::Rect> = None;
+        for slot in &ol.children {
+            let shift = self.anchor_shift(slot, width, height);
+            let Ok(Some(own)) = self.atlas.resolved_rect(slot.id) else {
+                continue;
+            };
+            let r = byard_core::frame::Rect::new(
+                own.x + shift.0,
+                own.y + shift.1,
+                own.width,
+                own.height,
+            );
+            bounds = Some(match bounds {
+                Some(b) => b.union(&r),
+                None => r,
+            });
+        }
+        let bounds = bounds?;
+        // A shadow or glow reaches outside the content box; keep it whole.
+        let bounds = byard_core::frame::Rect::new(
+            bounds.x - 32.0,
+            bounds.y - 32.0,
+            bounds.width + 64.0,
+            bounds.height + 64.0,
+        );
+        let bounds = if modal && scrim_drawn {
+            bounds.union(&byard_core::frame::Rect::new(0.0, 0.0, width, height))
+        } else {
+            bounds
+        };
+        let x0 = bounds.x.max(0.0);
+        let y0 = bounds.y.max(0.0);
+        let x1 = (bounds.x + bounds.width).min(width);
+        let y1 = (bounds.y + bounds.height).min(height);
+        let clipped = byard_core::frame::Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0));
+        (clipped.width > 0.0 && clipped.height > 0.0).then_some(clipped)
     }
 
     /// Whether an overlay child covers the whole viewport: a scrim written by

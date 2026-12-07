@@ -230,12 +230,18 @@ impl Interpreter {
         let changed = self.platform_views[slot]
             .as_ref()
             .is_none_or(|e| e.shown != Some(placement.clone()));
+        let visible = drawn.w > 0.0 && drawn.h > 0.0;
         if changed {
             if let Some(entry) = self.platform_views.get_mut(slot).and_then(Option::as_mut) {
                 entry.shown = Some(placement.clone());
                 entry.rect = Some(placement.rect);
             }
             frame.push_placement(placement);
+        }
+        if visible {
+            // What is drawn after this and overlaps it is under it (RFC-0069
+            // §6).
+            self.platform_painted.push((name.to_string(), drawn));
         }
 
         // The handlers of the events the view declared, lowered against this
@@ -340,6 +346,40 @@ impl Interpreter {
         for entry in gone {
             self.send_platform_change(PlatformViewChange::Destroy { view: entry.id });
         }
+    }
+
+    /// Whether `rect` overlaps a visible platform view of the surface being
+    /// drawn (RFC-0069 §6), which is what promotes an `Overlay` into its own
+    /// child surface.
+    ///
+    /// A placement in this frame wins over what was last shown: a view that
+    /// just moved or hid is judged where it is now, not where it was.
+    pub(super) fn overlaps_platform_view(
+        &self,
+        frame: &byard_core::frame::RenderFrame,
+        rect: byard_core::frame::Rect,
+    ) -> bool {
+        for entry in self.platform_views.iter().flatten() {
+            if entry.surface != self.drawing_surface {
+                continue;
+            }
+            let live = frame.placements().iter().rev().find(|p| p.view == entry.id);
+            let Some(shown) = live.or(entry.shown.as_ref()) else {
+                continue;
+            };
+            if !shown.is_shown() {
+                continue;
+            }
+            let r = shown.visible_rect();
+            if rect.x < r.x + r.width
+                && r.x < rect.x + rect.width
+                && rect.y < r.y + r.height
+                && r.y < rect.y + rect.height
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether any platform view of `surface` asked to be drawn again through

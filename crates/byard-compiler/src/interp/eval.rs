@@ -1068,6 +1068,16 @@ pub struct Interpreter {
     platform_input: Option<InputSender>,
     /// Platform-view slots painted during the current surface's walk.
     rendered_platform_slots: Vec<usize>,
+    /// Platform views painted so far this frame, by element name and on-screen
+    /// rect, so an element drawn after one can be told it is under it
+    /// (RFC-0069 §6, `DrawnUnderPlatformView`).
+    platform_painted: Vec<(String, crate::interp::intrinsics::Rect)>,
+    /// How many `Overlay`s are being painted. Their content is what is allowed
+    /// above a platform view, so the warning does not fire inside them.
+    overlay_paint_depth: u32,
+    /// Elements already warned about, by name and layout index: once at run
+    /// time, not once a frame.
+    drawn_under_warned: std::collections::HashSet<(String, u32)>,
     /// The surface being drawn, so a platform view made while it is drawn knows
     /// which window it belongs to. `MAIN` for the one-window program.
     drawing_surface: byard_core::SurfaceId,
@@ -1407,6 +1417,18 @@ pub enum PerfWarning {
         attribute: String,
         /// The platform it is approximated on.
         platform: String,
+    },
+    /// An element that is not an `Overlay` is drawn where a platform view
+    /// already is, so the OS view covers it (RFC-0069 §6).
+    ///
+    /// Only an `Overlay` may draw above a platform view, into a promoted child
+    /// surface; anything else that overlaps one is invisible, and this says so
+    /// instead of leaving the silent gap.
+    DrawnUnderPlatformView {
+        /// The element that is drawn.
+        element: String,
+        /// The platform view above it.
+        view: String,
     },
 }
 
@@ -2220,6 +2242,8 @@ impl Interpreter {
         self.measure_fired = false;
         self.elem_uids.clear();
         self.rendered_platform_slots.clear();
+        self.platform_painted.clear();
+        self.overlay_paint_depth = 0;
 
         // RFC-0034: the registered families ride every frame, not just the one
         // after registration. The relay keeps only the latest frame, so a pool

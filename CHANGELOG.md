@@ -10,6 +10,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`shortcut`, app-level key chords.** `shortcut "mod+t" => openTab()` in a view is active while the view is mounted, in every window of the program, wherever focus is; `mod` is Cmd on macOS and Ctrl elsewhere. A key goes first to a focused `TextField`'s editing keys, then to the focused element's `key_down`, and only an unhandled one reaches the innermost mounted, enabled shortcut for the chord. `enabled:` is read on every press and `repeat:` (default false) lets a held chord fire again. `byard check` refuses an unknown chord part with a suggestion and a platform-reserved chord, warns on two in one view and on a chord a text field shadows, and `byard shot --key` and `byard test`'s `{ key = … }` press the same chords. `KeyChord` in `byard-core` parses and labels a chord for the menu bar. RFC-0071.
+
 ### Fixed
 
 - **Popups from a panel on Wayland.** An anchored `Overlay` in a `Panel` opened a popup the Wayland backend could not make, and the program stopped. It is an `xdg_popup` now, placed by the compositor; one with the grab closes on a click outside it.

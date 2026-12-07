@@ -1290,6 +1290,35 @@ timer     := ("every" | "after") expr "=>" action
   timer inside a `when` lives while that `when` holds. A duration written as `0ms` is
   `InvalidAnimation`: it would never fire.
 
+### Shortcuts
+
+```text
+shortcut := "shortcut" STRING ("#[" attrs "]")? "=>" action
+```
+
+- A `shortcut` is a member of a view, like `every`. It is
+  active while its scope is mounted, in every window of the program, wherever
+  focus is. A program with none builds no table at all.
+- The chord is modifiers joined by `+`, then one key: `mod+t`, `ctrl+shift+]`,
+  `alt+Left`. `mod` is Cmd on macOS and Ctrl elsewhere; `ctrl`, `alt` (or
+  `option`), `shift` and `cmd` (or `meta`, `super`, `win`) name exactly that
+  modifier everywhere. A key is one character or a named key (`Left`,
+  `Right`, `Up`, `Down`, `Home`, `End`, `PageUp`, `PageDown`, `Insert`,
+  `Backspace`, `Delete`, `Enter`, `Tab`, `Escape`, `Space`).
+- An unreadable chord is `UnknownShortcutKey`, with the nearest key as a
+  suggestion. A chord the platform keeps is `ReservedShortcut`.
+- A key press first goes to a focused `TextField`'s editing keys (its fixed
+  table: `mod+a`, `mod+c`, `mod+x`, `mod+v`, `mod+z`, the arrows, Home, End,
+  PageUp, PageDown, Backspace, Delete, Enter), then to the focused element's
+  `key_down` handlers, then to the shortcut table. A handler that runs stops
+  the key.
+- The innermost mounted, enabled shortcut for the chord runs. Two in one view
+  are `DuplicateShortcut` (a warning); across views the innermost wins, which
+  is how a dialog's `Escape` overrides the window's.
+- `enabled: Bool` is reactive, read on every press. `repeat: Bool` (default
+  false) lets a held chord fire again; without it a held chord fires once.
+- `byard shot --key` and `byard test`'s `{ key = … }` press the same chord.
+
 ### `provide` and `inject`
 
 ```text

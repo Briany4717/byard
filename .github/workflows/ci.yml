@@ -117,6 +117,19 @@ jobs:
           run --ignored two_thousand_products_open_and_search_within_time_budget \
             check_scales::a_thousand_calls_cost_little_more_than_ten
 
+      - name: memory budgets (measured against their ceilings)
+        run: |
+          set -o pipefail
+          cargo test --locked --workspace -- --nocapture --exact \
+            frame_budget::idle_gpu_memory_stays_within_budget \
+            memory::second_window_memory_stays_within_budget \
+            memory::aura_weather_memory_stays_within_budget 2>&1 | tee memory-budgets.log
+          ran="$(grep -oE 'test result: ok\. [0-9]+ passed' memory-budgets.log | awk '{s += $4} END {print s + 0}')"
+          if [ "$ran" -ne 3 ]; then
+            echo "::error title=Memory budgets::ran $ran of the 3 memory budget tests named; one was renamed or moved, so name it again here"
+            exit 1
+          fi
+
   # Formatting, clippy, the a11y feature and the documentation. Clippy runs
   # on every platform because byard-platform and the encoder have code for
   # one target only.

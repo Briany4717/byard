@@ -71,3 +71,53 @@ search_keystroke_ms = 400
 # `budgets` step in ci.yml).
 calls_1000_ms = 500
 calls_1000_over_10_percent = 500
+
+[memory]
+# Resident memory and tracked GPU memory (RFC-0072 sections 1 and 2).
+# Ceilings that depend on the OS allocator or graphics driver are per OS, set
+# at the measured value plus 10%, rounded up. Relative leak percentages and the
+# engine's own tracked GPU counts hold on every platform.
+#
+# Aura Weather (examples/aura_weather) after its first frame and data, settled
+# for one second, and after visiting all five screens and returning to the
+# first. Measured on macOS on 2026-12-07: idle up to 50_774_736 bytes (33.2 to
+# 50.8 MB across runs depending on when unified-memory GPU pages fault), after
+# tour up to 57_164_520 bytes, plus 10%, rounded up.
+# Read by examples/aura_weather/tests/it/memory.rs.
+idle_rss_bytes.macos = 56_000_000
+after_tour_rss_bytes.macos = 63_000_000
+
+# Resident memory added by opening a second window (640x480 over an 800x600
+# first window). Measured on macOS on 2026-12-07: 4_308_992 bytes once warm,
+# plus 10%, rounded up.
+# Read by crates/byard-platform/tests/it/memory.rs.
+per_window_bytes.macos = 4_800_000
+
+# Opening and closing a second window 50 times leaves RSS within this percent
+# of where it started.
+# Read by crates/byard-platform/tests/it/memory.rs.
+window_return_percent = 2
+
+# Navigating every screen of Aura Weather 50 times, and opening/closing a
+# second window 50 times, leaves RSS within this percent of after the first
+# tour / start.
+# Read by examples/aura_weather/tests/it/memory.rs and
+# crates/byard-platform/tests/it/memory.rs.
+leak_percent = 2
+
+# Tracked GPU memory (byard_core::gpu::total_bytes()) for the frame_budget
+# reference scene (640x480), idle: measured 36_409_397 bytes on 2026-12-07
+# (redraw_target 2_457_600, instance_arena 65_536, glyph_atlas 327_680,
+# vector_atlas 33_554_432, layers 5, staging 4_144), plus 10%, rounded up.
+# Read by crates/byard-platform/tests/it/frame_budget.rs.
+gpu_idle_bytes = 40_100_000
+
+# Tracked GPU memory for Aura Weather idle, Aura Weather after tour, and a
+# second 640x480 window. Measured on 2026-12-07: idle 49_533_749 bytes, after
+# tour 49_533_749 bytes, per window 4_915_200 bytes (swapchain 2_457_600 plus
+# redraw_target 2_457_600), each plus 10%, rounded up.
+# Read by examples/aura_weather/tests/it/memory.rs and
+# crates/byard-platform/tests/it/memory.rs.
+gpu_bytes.idle = 54_500_000
+gpu_bytes.after_tour = 54_500_000
+gpu_bytes.per_window = 5_500_000

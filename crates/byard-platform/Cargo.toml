@@ -82,6 +82,8 @@ byard-compiler = { path = "../byard-compiler" }
 # Dumps readback frames to PNG for visual verification (gated behind
 # BYARD_DUMP_PNG); dev-only, never in the shipped engine.
 image = { workspace = true, features = ["png"] }
+# The memory budget test reads its ceilings from ci/budgets.toml.
+toml = { workspace = true }
 
 [lints]
 workspace = true

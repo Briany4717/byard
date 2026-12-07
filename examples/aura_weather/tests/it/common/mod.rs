@@ -145,6 +145,54 @@ pub fn ceiling(section: &str, key: &str) -> u64 {
         })
 }
 
+/// Optional per-OS integer ceiling under `[section] key.<os>`, returning `None`
+/// if this OS has no entry yet.
+pub fn os_ceiling(section: &str, key: &str) -> Option<u64> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/budgets.toml");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("cannot read the budgets file {}: {e}", path.display()));
+    let budgets: toml::Table = text
+        .parse()
+        .unwrap_or_else(|e| panic!("{} is not valid TOML: {e}", path.display()));
+    let value = budgets
+        .get(section)
+        .and_then(|s| s.get(key))
+        .and_then(|t| t.get(std::env::consts::OS))?;
+    let n = value
+        .as_integer()
+        .and_then(|v| u64::try_from(v).ok())
+        .unwrap_or_else(|| {
+            panic!(
+                "{} has a non-integer `{key}.{}` under [{section}]",
+                path.display(),
+                std::env::consts::OS
+            )
+        });
+    Some(n)
+}
+
+/// One integer under `[section.sub] key` in `ci/budgets.toml`.
+pub fn sub_ceiling(section: &str, sub: &str, key: &str) -> u64 {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/budgets.toml");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("cannot read the budgets file {}: {e}", path.display()));
+    let budgets: toml::Table = text
+        .parse()
+        .unwrap_or_else(|e| panic!("{} is not valid TOML: {e}", path.display()));
+    budgets
+        .get(section)
+        .and_then(|s| s.get(sub))
+        .and_then(|t| t.get(key))
+        .and_then(toml::Value::as_integer)
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or_else(|| {
+            panic!(
+                "{} has no non-negative integer `{key}` under [{section}.{sub}]",
+                path.display()
+            )
+        })
+}
+
 pub struct App {
     pub interp: Interpreter,
     tree: Vec<RenderNode>,

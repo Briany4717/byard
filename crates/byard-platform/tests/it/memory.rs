@@ -1,0 +1,431 @@
+//! Second-window memory budget and 50-cycle open/close leak check
+//! (RFC-0072 sections 1 and 2).
+//!
+//! Each measurement runs in a fresh child process (`--exact ... --nocapture`)
+//! so parallel tests in `it` cannot move `resident_bytes()` or
+//! `byard_core::gpu::total_bytes()`.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use byard_compiler::interp::env::Value;
+use byard_compiler::interp::eval::Interpreter;
+use byard_compiler::parser::parse;
+use byard_compiler::symbol::Symbol;
+use byard_core::engine::Gpu;
+use byard_core::gpu::{Kind, Tracked};
+use byard_core::relay::Relay;
+use byard_core::{SurfaceChange, SurfaceId};
+
+const CHILD_ENV: &str = "BYARD_PLATFORM_MEMORY_CHILD";
+const REPORT_PREFIX: &str = "platform-memory:";
+const CYCLES: usize = 50;
+
+const TWO_WINDOW_SCENE: &str = r#"
+View Main() {
+    var open = false
+
+    Window #[title: "Main", width: 800, height: 600] {
+        Column #[p: 16, gap: 8, bg: 0x101014] {
+            Text("Main window") #[color: 0xFFFFFF, size: 18]
+            Box #[width: 120, height: 40, radius: 8, bg: 0x3366FF] {}
+        }
+    }
+
+    when open {
+        Window #[title: "Second", width: 640, height: 480, close => open = false] {
+            Column #[p: 16, gap: 8, bg: 0x181820] {
+                Text("Second window") #[color: 0xFFFFFF, size: 18]
+                Text("Width {window.width}") #[color: 0x9AA0AC, size: 14]
+                Box #[width: 120, height: 40, radius: 8, bg: 0x22CC88] {}
+            }
+        }
+    }
+}
+"#;
+
+#[derive(Debug, Clone, Copy)]
+struct Measured {
+    rss_start: u64,
+    rss_with_second: u64,
+    rss_after_50: u64,
+    gpu_start: u64,
+    gpu_with_second: u64,
+    gpu_after_50: u64,
+    has_gpu: bool,
+}
+
+fn budgets_table() -> toml::Table {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/budgets.toml");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    text.parse()
+        .unwrap_or_else(|e| panic!("{} is not valid TOML: {e}", path.display()))
+}
+
+fn ceiling(table: &toml::Table, key: &str) -> u64 {
+    table
+        .get("memory")
+        .and_then(|s| s.get(key))
+        .and_then(toml::Value::as_integer)
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or_else(|| panic!("ci/budgets.toml has no non-negative integer [memory] {key}"))
+}
+
+fn sub_ceiling(table: &toml::Table, sub: &str, key: &str) -> u64 {
+    table
+        .get("memory")
+        .and_then(|s| s.get(sub))
+        .and_then(|t| t.get(key))
+        .and_then(toml::Value::as_integer)
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or_else(|| {
+            panic!("ci/budgets.toml has no non-negative integer [memory.{sub}] {key}")
+        })
+}
+
+fn os_ceiling(table: &toml::Table, key: &str) -> Option<u64> {
+    let val = table
+        .get("memory")
+        .and_then(|s| s.get(key))
+        .and_then(|t| t.get(std::env::consts::OS))?;
+    let n = val
+        .as_integer()
+        .and_then(|v| u64::try_from(v).ok())
+        .unwrap_or_else(|| {
+            panic!(
+                "ci/budgets.toml has non-integer [memory] {key}.{}",
+                std::env::consts::OS
+            )
+        });
+    Some(n)
+}
+
+fn check_ceiling(label: &str, measured: u64, max: u64) -> Result<(), String> {
+    if measured <= max {
+        Ok(())
+    } else {
+        Err(format!(
+            "{label} measured {measured} bytes, over the ceiling of {max} bytes in ci/budgets.toml"
+        ))
+    }
+}
+
+fn check_return_percent(
+    label: &str,
+    baseline: u64,
+    end: u64,
+    max_percent: u64,
+) -> Result<(), String> {
+    let allowed = u128::from(baseline) * (100 + u128::from(max_percent)) / 100;
+    if u128::from(end) <= allowed {
+        Ok(())
+    } else {
+        #[allow(clippy::cast_precision_loss)]
+        let pct = ((end as f64 - baseline as f64) / baseline.max(1) as f64) * 100.0;
+        Err(format!(
+            "{label} ended at {end} bytes vs baseline {baseline} bytes ({pct:.2}% growth, \
+             ceiling {max_percent}%)"
+        ))
+    }
+}
+
+fn make_swapchain_tex(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("memory budget swapchain surface"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn measure() -> Measured {
+    let parsed = parse(TWO_WINDOW_SCENE);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+
+    let relay = Relay::new().expect("relay");
+    let mut interp = Interpreter::new();
+    interp.load_views(&parsed.views);
+    let tree = interp.lower_view(&parsed.views[0], &["Main"]);
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+
+    let open_sig = interp
+        .var_signal(&Symbol::intern("open"))
+        .expect("`open` signal");
+
+    interp.tick();
+    let _ = interp.render_surfaces_to(&tree, &relay);
+    let changes: Vec<SurfaceChange> = relay.drain_surface_changes().collect();
+    let main_id = changes
+        .iter()
+        .find_map(|c| match c {
+            SurfaceChange::Create { id, .. } => Some(*id),
+            _ => None,
+        })
+        .expect("Main window surface created");
+
+    let gpu_device = byard_test_gpu::device(byard_core::engine::device_limits);
+    let mut gpu_ctx = gpu_device.map(|(device, queue, turn)| {
+        let gpu = pollster::block_on(Gpu::new(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            wgpu::TextureFormat::Rgba8Unorm,
+            (800, 600, 1.0),
+            false,
+        ))
+        .expect("gpu init");
+        let main_key = gpu.first_target();
+        let main_tex = make_swapchain_tex(&device, 800, 600);
+        let main_swapchain = Tracked::estimate(Kind::Swapchain, 800 * 600 * 4 * 2);
+        (device, queue, turn, gpu, main_key, main_tex, main_swapchain)
+    });
+
+    if let Some((device, _, _, gpu, main_key, main_tex, _)) = gpu_ctx.as_mut() {
+        for _ in 0..3 {
+            interp.tick();
+            let _ = interp.render_surfaces_to(&tree, &relay);
+            if let Some(frame) = relay.current_for(main_id) {
+                gpu.begin_round();
+                gpu.render_target(*main_key, main_tex, &frame)
+                    .expect("render main");
+                gpu.end_round();
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            }
+        }
+    }
+
+    // Warm up three open/close cycles so driver command/descriptor pools (up
+    // to 3 frames in flight) and glyph caches reach steady state before
+    // measuring leak return.
+    let warmup_cycles = 3;
+    let total_cycles = warmup_cycles + CYCLES;
+
+    let mut rss_start = 0_u64;
+    let mut gpu_start = 0_u64;
+    let mut rss_with_second = 0_u64;
+    let mut gpu_with_second = 0_u64;
+
+    for cycle in 0..total_cycles {
+        if cycle == warmup_cycles {
+            rss_start = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
+            gpu_start = byard_core::gpu::total_bytes();
+        }
+        interp.write_var(open_sig, Value::Bool(true));
+        interp.tick();
+        let _ = interp.render_surfaces_to(&tree, &relay);
+        let changes: Vec<SurfaceChange> = relay.drain_surface_changes().collect();
+        let second_id: SurfaceId = changes
+            .iter()
+            .find_map(|c| match c {
+                SurfaceChange::Create { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("second window created");
+
+        let mut second_gpu = gpu_ctx
+            .as_mut()
+            .map(|(device, _, _, gpu, main_key, main_tex, _)| {
+                let second_key = gpu.add_target(640, 480, 1.0);
+                let second_tex = make_swapchain_tex(device, 640, 480);
+                let second_swapchain = Tracked::estimate(Kind::Swapchain, 640 * 480 * 4 * 2);
+                for _ in 0..2 {
+                    interp.tick();
+                    let _ = interp.render_surfaces_to(&tree, &relay);
+                    gpu.begin_round();
+                    if let Some(f1) = relay.current_for(main_id) {
+                        gpu.render_target(*main_key, main_tex, &f1)
+                            .expect("render main");
+                    }
+                    if let Some(f2) = relay.current_for(second_id) {
+                        gpu.render_target(second_key, &second_tex, &f2)
+                            .expect("render second");
+                    }
+                    gpu.end_round();
+                    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                }
+                (second_key, second_tex, second_swapchain)
+            });
+
+        if cycle == warmup_cycles {
+            rss_with_second =
+                byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
+            gpu_with_second = byard_core::gpu::total_bytes();
+        }
+
+        // Close the second window and drop all of its surface resources.
+        interp.write_var(open_sig, Value::Bool(false));
+        interp.tick();
+        let _ = interp.render_surfaces_to(&tree, &relay);
+        let changes: Vec<SurfaceChange> = relay.drain_surface_changes().collect();
+        assert!(
+            changes
+                .iter()
+                .any(|c| matches!(c, SurfaceChange::Destroy { id } if *id == second_id)),
+            "second window destroyed on cycle {cycle}"
+        );
+        relay.remove_surface(second_id);
+
+        if let (
+            Some((device, _, _, gpu, main_key, main_tex, _)),
+            Some((second_key, second_tex, second_swapchain)),
+        ) = (gpu_ctx.as_mut(), second_gpu.take())
+        {
+            assert!(gpu.drop_target(second_key));
+            drop(second_tex);
+            drop(second_swapchain);
+            if let Some(f1) = relay.current_for(main_id) {
+                gpu.begin_round();
+                gpu.render_target(*main_key, main_tex, &f1)
+                    .expect("render main after close");
+                gpu.end_round();
+            }
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        }
+    }
+
+    let rss_after_50 = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
+    let gpu_after_50 = byard_core::gpu::total_bytes();
+    let has_gpu = gpu_ctx.is_some();
+    drop(gpu_ctx);
+
+    Measured {
+        rss_start,
+        rss_with_second,
+        rss_after_50,
+        gpu_start,
+        gpu_with_second,
+        gpu_after_50,
+        has_gpu,
+    }
+}
+
+fn measure_in_child_process() -> Measured {
+    let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "memory::second_window_memory_stays_within_budget",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD_ENV, "1")
+        .output()
+        .expect("spawn child test process");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for line in stdout.lines() {
+        if let Some((_, rest)) = line.split_once(REPORT_PREFIX) {
+            let nums: Vec<u64> = rest
+                .split_whitespace()
+                .map(|s| s.parse().expect("u64 field"))
+                .collect();
+            return Measured {
+                rss_start: nums[0],
+                rss_with_second: nums[1],
+                rss_after_50: nums[2],
+                gpu_start: nums[3],
+                gpu_with_second: nums[4],
+                gpu_after_50: nums[5],
+                has_gpu: nums[6] != 0,
+            };
+        }
+    }
+    panic!(
+        "child measurement reported nothing ({}):\n{stdout}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn second_window_memory_stays_within_budget() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let m = measure();
+        println!(
+            "{REPORT_PREFIX}{} {} {} {} {} {} {}",
+            m.rss_start,
+            m.rss_with_second,
+            m.rss_after_50,
+            m.gpu_start,
+            m.gpu_with_second,
+            m.gpu_after_50,
+            u64::from(m.has_gpu),
+        );
+        return;
+    }
+
+    let table = budgets_table();
+    let return_pct = ceiling(&table, "window_return_percent");
+    let leak_pct = ceiling(&table, "leak_percent");
+    let per_window_rss_ceiling = os_ceiling(&table, "per_window_bytes");
+    let per_window_gpu_ceiling = sub_ceiling(&table, "gpu_bytes", "per_window");
+
+    let m = measure_in_child_process();
+    let per_window_rss = m.rss_with_second.saturating_sub(m.rss_start);
+    let per_window_gpu = m.gpu_with_second.saturating_sub(m.gpu_start);
+
+    if let Some(c) = per_window_rss_ceiling {
+        eprintln!(
+            "per-window RSS ({}): {per_window_rss} bytes, ceiling {c} bytes",
+            std::env::consts::OS
+        );
+        check_ceiling("per-window RSS", per_window_rss, c).unwrap_or_else(|e| panic!("{e}"));
+    } else {
+        eprintln!(
+            "per-window RSS ({}): {per_window_rss} bytes (no ceiling set for this OS in ci/budgets.toml)",
+            std::env::consts::OS
+        );
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    let return_delta_pct =
+        ((m.rss_after_50 as f64 - m.rss_start as f64) / m.rss_start.max(1) as f64) * 100.0;
+    eprintln!(
+        "window open/close x{CYCLES}: start {} bytes, end {} bytes ({return_delta_pct:+.2}%), \
+         ceiling +{return_pct}% (leak_percent {leak_pct}%)",
+        m.rss_start, m.rss_after_50
+    );
+    check_return_percent(
+        "window open/close 50x RSS",
+        m.rss_start,
+        m.rss_after_50,
+        return_pct.min(leak_pct),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+
+    if m.has_gpu {
+        eprintln!(
+            "per-window GPU: {per_window_gpu} bytes, ceiling {per_window_gpu_ceiling} bytes; \
+             after {CYCLES} cycles {} bytes vs start {} bytes",
+            m.gpu_after_50, m.gpu_start
+        );
+        check_ceiling("per-window GPU", per_window_gpu, per_window_gpu_ceiling)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            m.gpu_after_50, m.gpu_start,
+            "closing the second window leaked GPU allocations: start {}, after {} cycles {}",
+            m.gpu_start, CYCLES, m.gpu_after_50
+        );
+    } else {
+        eprintln!(
+            "per-window GPU: skipped (no GPU adapter), ceiling {per_window_gpu_ceiling} bytes"
+        );
+    }
+}
+
+#[test]
+fn budget_checks_reject_regressions_past_ceiling_and_leak_percent() {
+    assert!(check_ceiling("test", 100, 100).is_ok());
+    assert!(check_ceiling("test", 101, 100).is_err());
+
+    assert!(check_return_percent("test", 1000, 1020, 2).is_ok());
+    assert!(check_return_percent("test", 1000, 1021, 2).is_err());
+}

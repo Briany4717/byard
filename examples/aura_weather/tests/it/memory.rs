@@ -1,0 +1,333 @@
+//! Aura Weather memory budgets and 50-tour leak check (RFC-0072 §1 and §2).
+//!
+//! Runs the measurement inside an isolated child process (`--exact ... --nocapture`)
+//! so parallel tests in `it` cannot perturb `resident_bytes()` or GPU counters.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::common;
+use byard_core::encoder::EncoderSubsystem;
+use common::{App, Server};
+
+const FORECAST: &str = include_str!("../fixtures/forecast.json");
+const OUTLOOK: &str = include_str!("../fixtures/outlook.json");
+const AIR: &str = include_str!("../fixtures/air.json");
+const TRENDS: &str = include_str!("../fixtures/trends.json");
+
+const CHILD_ENV: &str = "AURA_MEMORY_CHILD";
+const REPORT_PREFIX: &str = "aura-memory:";
+const TOURS: usize = 50;
+
+const TABS: [&str; 5] = ["10 days", "Air", "Trends", "Map", "Now"];
+
+#[derive(Debug, Clone, Copy)]
+struct Measured {
+    idle_rss: u64,
+    after_tour_rss: u64,
+    after_50_rss: u64,
+    idle_gpu: u64,
+    after_tour_gpu: u64,
+    after_50_gpu: u64,
+    has_gpu: bool,
+}
+
+fn server() -> Server {
+    Server::routes(vec![
+        ("/v1/air-quality", "200 OK", AIR),
+        ("forecast_days=10", "200 OK", OUTLOOK),
+        ("forecast_days=7", "200 OK", TRENDS),
+        ("/v1/forecast", "200 OK", FORECAST),
+    ])
+}
+
+fn make_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("aura memory test target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn render_to_gpu(
+    app: &App,
+    gpu: &mut Option<(
+        Arc<wgpu::Device>,
+        Arc<wgpu::Queue>,
+        byard_test_gpu::Turn,
+        EncoderSubsystem,
+        wgpu::Texture,
+    )>,
+) {
+    if let Some((device, queue, _, enc, target)) = gpu.as_mut() {
+        let cmd = enc
+            .encode_frame_from_relay(target, &app.frame)
+            .expect("encode aura frame");
+        queue.submit(std::iter::once(cmd));
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+}
+
+fn run_tour(
+    app: &mut App,
+    gpu: &mut Option<(
+        Arc<wgpu::Device>,
+        Arc<wgpu::Queue>,
+        byard_test_gpu::Turn,
+        EncoderSubsystem,
+        wgpu::Texture,
+    )>,
+    full_settle: bool,
+) {
+    for tab in TABS {
+        app.tap(tab);
+        app.answer_all();
+        if full_settle {
+            app.settle();
+        } else {
+            for step in 0..60 {
+                app.step(&[]);
+                if step >= 2 && !app.interp.needs_another_frame() {
+                    break;
+                }
+            }
+        }
+        render_to_gpu(app, gpu);
+    }
+}
+
+fn measure() -> Measured {
+    byard_core::render::register_shader::<aura_weather::map::MapTiles>();
+    let srv = server();
+    let mut app = App::start(&srv);
+
+    let mut gpu = byard_test_gpu::device(byard_core::engine::device_limits).map(|(d, q, turn)| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (pw, ph) = (common::W as u32, common::H as u32);
+        let mut enc = pollster::block_on(EncoderSubsystem::init(
+            Arc::clone(&d),
+            Arc::clone(&q),
+            wgpu::TextureFormat::Rgba8Unorm,
+            1.0,
+            pw,
+            ph,
+        ))
+        .expect("encoder init");
+        enc.update_viewport(
+            byard_core::frame::Viewport::new(common::W, common::H),
+            pw,
+            ph,
+            1.0,
+        );
+        let target = make_target(&d, pw, ph);
+        (d, q, turn, enc, target)
+    });
+
+    app.answer_all();
+    app.settle();
+    render_to_gpu(&app, &mut gpu);
+    // RFC-0072 §2: settle for one real second after the first frame and data.
+    std::thread::sleep(Duration::from_secs(1));
+    app.step(&[]);
+    render_to_gpu(&app, &mut gpu);
+
+    let idle_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
+    let idle_gpu = byard_core::gpu::total_bytes();
+
+    run_tour(&mut app, &mut gpu, true);
+    let after_tour_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
+    let after_tour_gpu = byard_core::gpu::total_bytes();
+
+    for _ in 0..TOURS {
+        run_tour(&mut app, &mut gpu, false);
+    }
+    let after_50_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
+    let after_50_gpu = byard_core::gpu::total_bytes();
+    let has_gpu = gpu.is_some();
+    drop(gpu);
+
+    Measured {
+        idle_rss,
+        after_tour_rss,
+        after_50_rss,
+        idle_gpu,
+        after_tour_gpu,
+        after_50_gpu,
+        has_gpu,
+    }
+}
+
+fn measure_in_child_process() -> Measured {
+    let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "memory::aura_weather_memory_stays_within_budget",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD_ENV, "1")
+        .output()
+        .expect("spawn child test process");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for line in stdout.lines() {
+        if let Some((_, rest)) = line.split_once(REPORT_PREFIX) {
+            let nums: Vec<u64> = rest
+                .split_whitespace()
+                .map(|s| s.parse().expect("u64 field"))
+                .collect();
+            return Measured {
+                idle_rss: nums[0],
+                after_tour_rss: nums[1],
+                after_50_rss: nums[2],
+                idle_gpu: nums[3],
+                after_tour_gpu: nums[4],
+                after_50_gpu: nums[5],
+                has_gpu: nums[6] != 0,
+            };
+        }
+    }
+    panic!(
+        "child measurement reported nothing ({}):\n{stdout}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn check_ceiling(label: &str, measured: u64, max: u64) -> Result<(), String> {
+    if measured <= max {
+        Ok(())
+    } else {
+        Err(format!(
+            "{label} measured {measured} bytes, over the ceiling of {max} bytes in ci/budgets.toml"
+        ))
+    }
+}
+
+fn check_leak_percent(baseline: u64, end: u64, max_percent: u64) -> Result<(), String> {
+    let allowed = u128::from(baseline) * (100 + u128::from(max_percent)) / 100;
+    if u128::from(end) <= allowed {
+        Ok(())
+    } else {
+        #[allow(clippy::cast_precision_loss)]
+        let pct = ((end as f64 - baseline as f64) / baseline.max(1) as f64) * 100.0;
+        Err(format!(
+            "RSS after {TOURS} tours ended at {end} bytes vs first-tour {baseline} bytes \
+             ({pct:.2}% growth, ceiling {max_percent}%)"
+        ))
+    }
+}
+
+#[test]
+fn aura_weather_memory_stays_within_budget() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let m = measure();
+        println!(
+            "{REPORT_PREFIX}{} {} {} {} {} {} {}",
+            m.idle_rss,
+            m.after_tour_rss,
+            m.after_50_rss,
+            m.idle_gpu,
+            m.after_tour_gpu,
+            m.after_50_gpu,
+            u64::from(m.has_gpu),
+        );
+        return;
+    }
+
+    let idle_rss_ceiling = common::os_ceiling("memory", "idle_rss_bytes");
+    let tour_rss_ceiling = common::os_ceiling("memory", "after_tour_rss_bytes");
+    let leak_pct = common::ceiling("memory", "leak_percent");
+    let idle_gpu_ceiling = common::sub_ceiling("memory", "gpu_bytes", "idle");
+    let tour_gpu_ceiling = common::sub_ceiling("memory", "gpu_bytes", "after_tour");
+
+    let m = measure_in_child_process();
+
+    if let Some(c) = idle_rss_ceiling {
+        eprintln!(
+            "Aura Weather idle RSS ({}): {} bytes, ceiling {c} bytes",
+            std::env::consts::OS,
+            m.idle_rss
+        );
+        check_ceiling("Aura Weather idle RSS", m.idle_rss, c).unwrap_or_else(|e| panic!("{e}"));
+    } else {
+        eprintln!(
+            "Aura Weather idle RSS ({}): {} bytes (no ceiling set for this OS in ci/budgets.toml)",
+            std::env::consts::OS,
+            m.idle_rss
+        );
+    }
+
+    if let Some(c) = tour_rss_ceiling {
+        eprintln!(
+            "Aura Weather after-tour RSS ({}): {} bytes, ceiling {c} bytes",
+            std::env::consts::OS,
+            m.after_tour_rss
+        );
+        check_ceiling("Aura Weather after-tour RSS", m.after_tour_rss, c)
+            .unwrap_or_else(|e| panic!("{e}"));
+    } else {
+        eprintln!(
+            "Aura Weather after-tour RSS ({}): {} bytes (no ceiling set for this OS in ci/budgets.toml)",
+            std::env::consts::OS,
+            m.after_tour_rss
+        );
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    let delta_pct = ((m.after_50_rss as f64 - m.after_tour_rss as f64)
+        / m.after_tour_rss.max(1) as f64)
+        * 100.0;
+    eprintln!(
+        "Aura Weather after {TOURS} tours: first tour {} bytes, after {TOURS} {} bytes \
+         ({delta_pct:+.2}%), ceiling +{leak_pct}%",
+        m.after_tour_rss, m.after_50_rss
+    );
+    check_leak_percent(m.after_tour_rss, m.after_50_rss, leak_pct)
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    if m.has_gpu {
+        eprintln!(
+            "Aura Weather GPU: idle {} bytes (ceiling {idle_gpu_ceiling}), \
+             after tour {} bytes (ceiling {tour_gpu_ceiling}), after {TOURS} tours {} bytes",
+            m.idle_gpu, m.after_tour_gpu, m.after_50_gpu
+        );
+        check_ceiling("Aura Weather idle GPU", m.idle_gpu, idle_gpu_ceiling)
+            .unwrap_or_else(|e| panic!("{e}"));
+        check_ceiling(
+            "Aura Weather after-tour GPU",
+            m.after_tour_gpu,
+            tour_gpu_ceiling,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            m.after_50_gpu <= m.after_tour_gpu,
+            "Aura Weather GPU memory grew over {TOURS} tours: first tour {}, after {TOURS} {}",
+            m.after_tour_gpu,
+            m.after_50_gpu
+        );
+    } else {
+        eprintln!(
+            "Aura Weather GPU: skipped (no GPU adapter), ceilings {idle_gpu_ceiling} / {tour_gpu_ceiling}"
+        );
+    }
+}
+
+#[test]
+fn leak_checks_reject_regressions_past_ceiling_and_percent() {
+    assert!(check_ceiling("test", 500, 500).is_ok());
+    assert!(check_ceiling("test", 501, 500).is_err());
+
+    assert!(check_leak_percent(1000, 1020, 2).is_ok());
+    assert!(check_leak_percent(1000, 1021, 2).is_err());
+}

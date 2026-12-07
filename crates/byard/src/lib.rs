@@ -78,6 +78,10 @@ pub use byard_core::render;
 /// and the prop assignment behind it, leaving the drawing to the author.
 pub use byard_macro::native_view;
 
+/// Exposes `#[command]` methods on a native view's `impl NativeView` block to
+/// byld as `name.method(args)` (RFC-0070 §4).
+pub use byard_macro::commands;
+
 /// A `Send + Sync + Clone` handle for waking the app from another thread
 /// (RFC-0070 §3).
 pub use byard_core::Wake;

@@ -230,13 +230,16 @@ pub struct BundleConfig {
     pub homepage: Option<String>,
 }
 
-/// One element of `[native_views]`: a name and the properties it takes.
+/// One element of `[native_views]`: a name, the properties it takes, and the
+/// commands it exposes (RFC-0070 §4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeViewDecl {
     /// The element's name, as `byld` writes it.
     pub name: String,
     /// Its properties, in the order written.
     pub props: Vec<byard_core::render::registry::DeclaredProp>,
+    /// Its commands, in the order written.
+    pub commands: Vec<byard_core::render::registry::DeclaredCommand>,
 }
 
 /// The `[http]` table: the origins an app's requests resolve against, so its
@@ -747,19 +750,24 @@ fn parse_icon(project: Option<&toml::Value>, root: &Path) -> Result<Option<PathB
     Ok(Some(path))
 }
 
-/// Parses `[native_views]`: one table per element, a property per key.
+/// Parses `[native_views]`: one table per element, a property per key and an
+/// optional `commands` table (RFC-0070 §4).
 ///
 /// ```toml
 /// [native_views.Map]
 /// lat = "float"
 /// zoom = { type = "float", layout = true }
+///
+/// [native_views.Map.commands]
+/// flyTo = { args = ["float", "float"], returns = "bool" }
 /// ```
 ///
 /// A property's type is one of `int`, `float`, `bool`, `str`, `color`, `vec2`
 /// or `floats`. `layout = true` says a change to it can change the element's
-/// size, which is what the Rust side's `#[prop(layout)]` says.
-fn parse_native_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String> {
-    use byard_core::render::registry::{DeclaredProp, NativePropType};
+/// size, which is what the Rust side's `#[prop(layout)]` says. A command's
+/// `args` are those types, and its `returns` is one of them or `unit`.
+pub fn parse_native_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String> {
+    use byard_core::render::registry::DeclaredProp;
     let Some(value) = table.get("native_views") else {
         return Ok(Vec::new());
     };
@@ -767,16 +775,10 @@ fn parse_native_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String
     let views = value
         .as_table()
         .ok_or_else(|| err("must be a table of elements".to_string()))?;
-    let prop_type = |view: &str, prop: &str, written: &str| match written {
-        "int" => Ok(NativePropType::Int),
-        "float" => Ok(NativePropType::Float),
-        "bool" => Ok(NativePropType::Bool),
-        "str" => Ok(NativePropType::Str),
-        "color" => Ok(NativePropType::Color),
-        "vec2" => Ok(NativePropType::Vec2),
-        "floats" => Ok(NativePropType::Floats),
-        other => Err(err(format!(
-            "`{view}.{prop}`: unknown type `{other}` (one of int, float, bool, str, color, \
+    let prop_type = |view: &str, prop: &str, written: &str| match native_type(written) {
+        Some(ty) => Ok(ty),
+        None => Err(err(format!(
+            "`{view}.{prop}`: unknown type `{written}` (one of int, float, bool, str, color, \
              vec2, floats)"
         ))),
     };
@@ -791,36 +793,41 @@ fn parse_native_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String
             .as_table()
             .ok_or_else(|| err(format!("`{name}` must be a table of properties")))?;
         let mut props = Vec::new();
-        for (prop, spec) in body {
+        let mut commands = Vec::new();
+        for (key, spec) in body {
+            if key == "commands" {
+                commands = parse_commands(name, spec, &err)?;
+                continue;
+            }
             let (ty, layout) = match spec {
-                toml::Value::String(written) => (prop_type(name, prop, written)?, false),
+                toml::Value::String(written) => (prop_type(name, key, written)?, false),
                 toml::Value::Table(spec) => {
-                    for key in spec.keys() {
-                        if !matches!(key.as_str(), "type" | "layout") {
-                            return Err(err(format!("`{name}.{prop}`: unknown key `{key}`")));
+                    for inner in spec.keys() {
+                        if !matches!(inner.as_str(), "type" | "layout") {
+                            return Err(err(format!("`{name}.{key}`: unknown key `{inner}`")));
                         }
                     }
                     let written = spec
                         .get("type")
                         .and_then(toml::Value::as_str)
-                        .ok_or_else(|| err(format!("`{name}.{prop}` needs a `type`")))?;
+                        .ok_or_else(|| err(format!("`{name}.{key}` needs a `type`")))?;
                     let layout = match spec.get("layout") {
                         None => false,
                         Some(toml::Value::Boolean(b)) => *b,
                         Some(_) => {
-                            return Err(err(format!("`{name}.{prop}`: `layout` is true or false")));
+                            return Err(err(format!("`{name}.{key}`: `layout` is true or false")));
                         }
                     };
-                    (prop_type(name, prop, written)?, layout)
+                    (prop_type(name, key, written)?, layout)
                 }
                 _ => {
                     return Err(err(format!(
-                        "`{name}.{prop}` is a type name, or `{{ type = …, layout = … }}`"
+                        "`{name}.{key}` is a type name, or `{{ type = …, layout = … }}`"
                     )));
                 }
             };
             props.push(DeclaredProp {
-                name: prop.clone(),
+                name: key.clone(),
                 ty,
                 layout,
             });
@@ -828,6 +835,97 @@ fn parse_native_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String
         out.push(NativeViewDecl {
             name: name.clone(),
             props,
+            commands,
+        });
+    }
+    Ok(out)
+}
+
+/// The value type one written type name is, if it is one.
+fn native_type(written: &str) -> Option<byard_core::render::registry::NativePropType> {
+    use byard_core::render::registry::NativePropType;
+    match written {
+        "int" => Some(NativePropType::Int),
+        "float" => Some(NativePropType::Float),
+        "bool" => Some(NativePropType::Bool),
+        "str" => Some(NativePropType::Str),
+        "color" => Some(NativePropType::Color),
+        "vec2" => Some(NativePropType::Vec2),
+        "floats" => Some(NativePropType::Floats),
+        _ => None,
+    }
+}
+
+/// `[native_views.Name.commands]`: each byld name to its argument types and
+/// return type (RFC-0070 §4).
+fn parse_commands(
+    view: &str,
+    value: &toml::Value,
+    err: &impl Fn(String) -> String,
+) -> Result<Vec<byard_core::render::registry::DeclaredCommand>, String> {
+    use byard_core::render::registry::DeclaredCommand;
+    let table = value.as_table().ok_or_else(|| {
+        err(format!(
+            "`{view}.commands` must be a table of `name = {{ args = […], returns = … }}`"
+        ))
+    })?;
+    let mut out = Vec::new();
+    for (name, spec) in table {
+        let spec = spec.as_table().ok_or_else(|| {
+            err(format!(
+                "`{view}.commands.{name}` is `{{ args = […], returns = \"…\" }}`"
+            ))
+        })?;
+        for key in spec.keys() {
+            if !matches!(key.as_str(), "args" | "returns") {
+                return Err(err(format!(
+                    "`{view}.commands.{name}`: unknown key `{key}` (the keys are args, returns)"
+                )));
+            }
+        }
+        let args = match spec.get("args") {
+            None => Vec::new(),
+            Some(toml::Value::Array(items)) => items
+                .iter()
+                .map(|item| {
+                    let written = item.as_str().ok_or_else(|| {
+                        err(format!(
+                            "`{view}.commands.{name}`: each argument is a type name"
+                        ))
+                    })?;
+                    native_type(written).ok_or_else(|| {
+                        err(format!(
+                            "`{view}.commands.{name}`: unknown argument type `{written}` \
+                             (one of int, float, bool, str, color, vec2, floats)"
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => {
+                return Err(err(format!(
+                    "`{view}.commands.{name}`: `args` is a list of type names"
+                )));
+            }
+        };
+        let returns = match spec.get("returns") {
+            None => None,
+            Some(toml::Value::String(written)) if written == "unit" => None,
+            Some(toml::Value::String(written)) => Some(native_type(written).ok_or_else(|| {
+                err(format!(
+                    "`{view}.commands.{name}`: unknown return type `{written}` \
+                     (one of int, float, bool, str, color, vec2, floats, unit)"
+                ))
+            })?),
+            Some(_) => {
+                return Err(err(format!(
+                    "`{view}.commands.{name}`: `returns` is a type name"
+                )));
+            }
+        };
+        out.push(DeclaredCommand {
+            name: name.clone(),
+            args,
+            returns,
         });
     }
     Ok(out)
@@ -2517,6 +2615,62 @@ mod tests {
                 "unknown key `relayout`",
             ),
             ("native_views = 3\n", "table of elements"),
+        ] {
+            let err = native_views_of(src).unwrap_err();
+            assert!(err.contains(says), "{src}: {err}");
+        }
+    }
+
+    #[test]
+    fn native_view_commands_are_read_with_their_types() {
+        let views = native_views_of(
+            "[native_views.WebView]\nurl = \"str\"\n\
+             [native_views.WebView.commands]\n\
+             goBack = { returns = \"bool\" }\n\
+             find = { args = [\"str\"], returns = \"int\" }\n\
+             reset = {}\n\
+             stop = { returns = \"unit\" }\n",
+        )
+        .unwrap();
+        let [web] = views.as_slice() else {
+            panic!("{views:?}");
+        };
+        assert_eq!(web.props.len(), 1);
+        let names: Vec<&str> = web.commands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["goBack", "find", "reset", "stop"]);
+        let find = &web.commands[1];
+        assert_eq!(
+            find.args,
+            [byard_core::render::registry::NativePropType::Str]
+        );
+        assert_eq!(
+            find.returns,
+            Some(byard_core::render::registry::NativePropType::Int)
+        );
+        assert_eq!(web.commands[2].returns, None, "`{{}}` returns nothing");
+        assert_eq!(web.commands[3].returns, None, "`unit` returns nothing");
+    }
+
+    #[test]
+    fn a_command_declaration_that_is_wrong_says_how() {
+        for (src, says) in [
+            ("[native_views.Map.commands]\nflyTo = 3\n", "returns"),
+            (
+                "[native_views.Map.commands]\nflyTo = { args = [\"number\"] }\n",
+                "unknown argument type `number`",
+            ),
+            (
+                "[native_views.Map.commands]\nflyTo = { returning = \"bool\" }\n",
+                "unknown key `returning`",
+            ),
+            (
+                "[native_views.Map.commands]\nflyTo = { returns = \"number\" }\n",
+                "unknown return type `number`",
+            ),
+            (
+                "[native_views.Map.commands]\nflyTo = { args = \"float\" }\n",
+                "args` is a list",
+            ),
         ] {
             let err = native_views_of(src).unwrap_err();
             assert!(err.contains(says), "{src}: {err}");

@@ -124,6 +124,8 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
                     ),*
                 ],
                 events: &[ #( #events ),* ],
+                // Filled from `NativeView::commands()` at registration.
+                commands: &[],
             };
 
             fn create() -> ::std::boxed::Box<dyn ::byard::render::NativeView> {
@@ -135,10 +137,8 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
             fn set_prop(&mut self, __name: &str, __value: &::byard::bridge::HostValue) {
                 match __name {
                     #(
-                        #prop_names => {
-                            self.#prop_idents =
-                                ::byard::bridge::FromHostValue::from_host(__value.clone());
-                        }
+                        #prop_names => self.#prop_idents =
+                            ::byard::bridge::FromHostValue::from_host(__value.clone()),
                     )*
                     _ => {}
                 }
@@ -216,7 +216,7 @@ fn view_args(
 /// A closed set, because a prop is written in `byld` and `byld` has a closed
 /// set of things to write. A field of any other type is a compile error at the
 /// declaration rather than a prop nobody can set.
-fn prop_type(ty: &Type) -> Option<&'static str> {
+pub(crate) fn prop_type(ty: &Type) -> Option<&'static str> {
     if let Type::Tuple(tuple) = ty {
         // `(f32, f32)` is a Vec2; any other tuple is not something `byld` can
         // hand over.

@@ -677,6 +677,33 @@ impl<H: PlatformHost> WinitApp<H> {
             }
         }
     }
+
+    /// Runs the closures controllers queued with `byard::on_main`
+    /// (RFC-0069 §1), with the windows open right now. The closures cannot
+    /// reach back into the app; each gets a [`byard_core::window::Windows`]
+    /// that borrows the slots for the call.
+    fn drain_main_jobs(&mut self) {
+        let jobs = main_thread::drain();
+        if jobs.is_empty() {
+            return;
+        }
+        let entries: Vec<byard_core::window::WindowEntry<'_>> = self
+            .slots
+            .iter()
+            .map(|(id, slot)| {
+                byard_core::window::WindowEntry::new(
+                    &slot.name,
+                    id,
+                    slot.window.scale_factor(),
+                    &*slot.window,
+                )
+            })
+            .collect();
+        let windows = byard_core::window::Windows::new(entries);
+        for job in jobs {
+            job(&windows);
+        }
+    }
 }
 
 impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
@@ -931,33 +958,6 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             }
 
             _ => {}
-        }
-    }
-
-    /// Runs the closures controllers queued with `byard::on_main`
-    /// (RFC-0069 §1), with the windows open right now. The closures cannot
-    /// reach back into the app; each gets a [`byard_core::window::Windows`]
-    /// that borrows the slots for the call.
-    fn drain_main_jobs(&mut self) {
-        let jobs = main_thread::drain();
-        if jobs.is_empty() {
-            return;
-        }
-        let entries: Vec<byard_core::window::WindowEntry<'_>> = self
-            .slots
-            .iter()
-            .map(|(id, slot)| {
-                byard_core::window::WindowEntry::new(
-                    &slot.name,
-                    id,
-                    slot.window.scale_factor(),
-                    &*slot.window,
-                )
-            })
-            .collect();
-        let windows = byard_core::window::Windows::new(entries);
-        for job in jobs {
-            job(&windows);
         }
     }
 

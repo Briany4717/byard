@@ -495,7 +495,7 @@ mod tests {
         let source = Arc::new(window);
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                let context = WindowContext::new_on(&**source, SurfaceId::MAIN, 1.0, owner);
+                let context = WindowContext::new_on(&*source, SurfaceId::MAIN, 1.0, owner);
                 assert!(!context.is_on_owner_thread());
                 assert!(matches!(
                     context.window_handle(),

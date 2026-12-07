@@ -338,10 +338,12 @@ impl App {
     /// The view is not `Send`: it is told on the thread that owns the window,
     /// the main thread, which is the thread a [`WindowContext`](byard_core::window::WindowContext)
     /// is borrowed on. A controller reaches a window by its `as` name with
-    /// [`byard::on_main`](crate::on_main) instead.
+    /// [`byard::on_main`](crate::on_main) instead. The view is `Default`, and
+    /// the app makes one when it registers it.
     ///
     /// ```no_run
     /// # fn main() -> Result<(), byard::ByardError> {
+    /// #[derive(Default)]
     /// struct WebView;
     /// impl byard::WindowView for WebView {
     ///     fn window_attached(&mut self, _window: &byard::WindowContext<'_>) {}
@@ -353,8 +355,8 @@ impl App {
     /// # }
     /// ```
     #[must_use]
-    pub fn window_view<V: byard_core::window::WindowView + 'static>(mut self) -> Self {
-        self.views.add(V);
+    pub fn window_view<V: byard_core::window::WindowView + Default + 'static>(mut self) -> Self {
+        self.views.add(V::default());
         self
     }
 

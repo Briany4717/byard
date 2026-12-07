@@ -20,10 +20,14 @@
 mod clipboard;
 mod main_thread;
 mod unsupported;
+mod views;
 mod windows;
 
 pub use clipboard::SystemClipboard;
 pub use main_thread::{MainReply, MainThreadClosed, on_main};
+// RFC-0069 §2: the platform-view hosts, and the handle an app shares with
+// the engine's presenter.
+pub use views::{PlatformViews, PlatformViewsShared};
 
 /// What a program with a `Panel` is told when the build that runs it has no
 /// Wayland shell backend (RFC-0068 §3): `PanelsUnsupported`, the platform,

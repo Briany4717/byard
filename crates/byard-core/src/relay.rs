@@ -672,6 +672,13 @@ impl Relay {
         let _ = self.platform_tx.send(change);
     }
 
+    /// A `Send` handle to the platform-view change queue, for the interpreter
+    /// that mounts the views (RFC-0069 §2).
+    #[must_use]
+    pub fn platform_sender(&self) -> crossbeam_channel::Sender<crate::render::PlatformViewChange> {
+        self.platform_tx.clone()
+    }
+
     /// Takes every platform-view change queued since the last drain, in the
     /// order the logic thread made them.
     pub fn drain_platform_changes(&self) -> Vec<crate::render::PlatformViewChange> {

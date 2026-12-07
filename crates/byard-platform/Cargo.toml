@@ -46,6 +46,15 @@ accesskit_winit = { version = "0.34", optional = true }
 # (smithay-client-toolkit with calloop, the wlr protocols, libxkbcommon loaded
 # at run time), so these are the same crates at the same versions, named here
 # because this crate now uses them directly. Linux only.
+# RFC-0069 §2, §3: the OS view hosts on macOS. The same crates winit already
+# links, named here because this crate now messages AppKit directly; the
+# `unsafe` stays in this crate's one host module.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.4"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSView", "NSResponder", "objc2-quartz-core", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSGeometry"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "CATransaction"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"], optional = true }
 wayland-backend = { version = "0.3", features = ["client_system"], optional = true }
@@ -71,6 +80,8 @@ wayland-shell = [
 a11y = ["dep:accesskit", "dep:accesskit_winit", "dep:accesskit_unix"]
 
 [dev-dependencies]
+# The input queue a platform view raises its events with, in the host test.
+crossbeam-channel.workspace = true
 # The reading side of AccessKit, to check the tree as an adapter sees it.
 accesskit_consumer = "0.39"
 # The one device every GPU test in a process shares, one test at a time.

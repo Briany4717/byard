@@ -383,7 +383,7 @@ impl PlatformEmitter {
 /// method runs, and the window context only for the call that made it.
 pub struct Host<'a> {
     parent: HostParent,
-    window: &'a WindowContext<'a>,
+    window: WindowContext<'a>,
     size: PhysicalSize,
     emitter: PlatformEmitter,
     wake: Wake,
@@ -395,7 +395,7 @@ impl<'a> Host<'a> {
     #[must_use]
     pub fn new(
         parent: HostParent,
-        window: &'a WindowContext<'a>,
+        window: WindowContext<'a>,
         size: PhysicalSize,
         emitter: PlatformEmitter,
         wake: Wake,
@@ -419,8 +419,8 @@ impl<'a> Host<'a> {
 
     /// The window it is in, for a library that wants the native handle.
     #[must_use]
-    pub const fn window(&self) -> &'a WindowContext<'a> {
-        self.window
+    pub const fn window(&self) -> &WindowContext<'a> {
+        &self.window
     }
 
     /// The host's size in physical pixels.
@@ -458,6 +458,28 @@ impl<'a> Host<'a> {
     pub fn take_focus_left(&mut self) -> Option<FocusFrom> {
         self.focus_left.take()
     }
+}
+
+/// Applies a frame's platform work and presents it.
+///
+/// The engine calls it instead of presenting itself when the frame carries
+/// placements or there are queued changes, so the placement and the present
+/// are one platform transaction (RFC-0069 §3): `CATransaction` on macOS, a
+/// `DirectComposition` commit on Windows, a synchronised subsurface commit on
+/// Wayland. A host with no platform view leaves it unset and presents exactly
+/// as before.
+pub trait PlatformPresenter {
+    /// Applies `changes` and `placements` for `surface`, calls `present`, then
+    /// commits the transaction.
+    ///
+    /// Runs on the main thread, where the platform's window objects live.
+    fn present(
+        &mut self,
+        surface: crate::SurfaceId,
+        changes: &[PlatformViewChange],
+        placements: &[Placement],
+        present: &mut dyn FnMut(),
+    );
 }
 
 /// The Rust half of an OS view Byard places (RFC-0069 §2).
@@ -830,7 +852,7 @@ mod tests {
         }
     }
 
-    fn host<'a>(window: &'a WindowContext<'a>, emitter: PlatformEmitter, wake: Wake) -> Host<'a> {
+    fn host(window: WindowContext<'_>, emitter: PlatformEmitter, wake: Wake) -> Host<'_> {
         Host::new(
             HostParent::new(NonNull::dangling(), HostKind::Layer),
             window,
@@ -851,7 +873,7 @@ mod tests {
         let emitter =
             PlatformEmitter::new(PlatformViewId::new(1), crate::relay::InputSender::new(tx));
         let mut view = Stub::default();
-        let mut h = host(&context, emitter, wake);
+        let mut h = host(context, emitter, wake);
         view.create(&mut h).unwrap();
         view.resized(PhysicalSize::new(40, 30), &mut h);
         view.visibility(false, &mut h);
@@ -888,7 +910,7 @@ mod tests {
         let (tx, _rx) = crossbeam_channel::unbounded();
         let emitter =
             PlatformEmitter::new(PlatformViewId::new(1), crate::relay::InputSender::new(tx));
-        let mut h = host(&context, emitter, hub.wake_for(&slot));
+        let mut h = host(context, emitter, hub.wake_for(&slot));
         assert_eq!(h.take_focus_left(), None);
         h.focus_left(FocusFrom::End);
         assert_eq!(h.take_focus_left(), Some(FocusFrom::End));

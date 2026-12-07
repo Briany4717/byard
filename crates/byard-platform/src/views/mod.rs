@@ -1,0 +1,263 @@
+//! The OS view hosts of platform views (RFC-0069 §2, §3).
+//!
+//! The logic thread decides *where* a platform view goes; this side owns the
+//! OS views and puts them there. An app keeps a [`PlatformViewsShared`] handle,
+//! the engine's presenter applies a frame's placements through it, and a
+//! [`PlatformViews`] window view is what learns the native window when it is
+//! made (RFC-0069 §1) and lets every OS view go before it is destroyed.
+//!
+//! # One transaction
+//!
+//! The presenter wraps the whole of a changed frame in the platform's
+//! transaction ([`present`](PlatformViewsShared::present)): on macOS a
+//! `CATransaction` whose commit also presents the Byard frame, so the OS views
+//! and the content around them land together and never one frame apart.
+//!
+//! # Cost when unused
+//!
+//! An app with no platform view never makes a shared handle or a window view,
+//! the engine has no presenter, and the present path is the one that was
+//! always there.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use byard_core::render::{
+    Host, PhysicalSize, Placement, PlatformEmitter, PlatformPresenter, PlatformView,
+    PlatformViewChange, PlatformViewId,
+};
+use byard_core::window::{WindowContext, WindowView};
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as backend;
+#[cfg(not(target_os = "macos"))]
+mod other;
+#[cfg(not(target_os = "macos"))]
+use other as backend;
+
+/// The handle an app keeps to its platform-view hosts, shared by the window
+/// view that learns the window and the presenter that moves the OS views.
+#[derive(Clone, Default)]
+pub struct PlatformViewsShared(Rc<RefCell<Hosts>>);
+
+impl PlatformViewsShared {
+    /// A handle with no window yet, which is every app until it runs.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// The window view that tells the hosts about the window they live in
+/// (RFC-0069 §1). Added to an app's window views when it registers a platform
+/// view.
+pub struct PlatformViews {
+    shared: PlatformViewsShared,
+}
+
+impl PlatformViews {
+    /// A window view feeding `shared`.
+    #[must_use]
+    pub fn new(shared: PlatformViewsShared) -> Self {
+        Self { shared }
+    }
+}
+
+impl WindowView for PlatformViews {
+    fn window_attached(&mut self, window: &WindowContext<'_>) {
+        self.shared.0.borrow_mut().attach(window);
+    }
+
+    fn window_destroyed(&mut self, window: &WindowContext<'_>) {
+        self.shared.0.borrow_mut().detach(window);
+    }
+}
+
+impl PlatformPresenter for PlatformViewsShared {
+    fn present(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        changes: &[PlatformViewChange],
+        placements: &[Placement],
+        present: &mut dyn FnMut(),
+    ) {
+        self.0
+            .borrow_mut()
+            .present(surface, changes, placements, present);
+    }
+}
+
+/// One mounted platform view on this side: its OS host, the Rust half, and
+/// what was last applied to it.
+struct Live {
+    id: PlatformViewId,
+    surface: byard_core::SurfaceId,
+    host: backend::HostView,
+    view: Box<dyn PlatformView>,
+    emitter: PlatformEmitter,
+    wake: byard_core::Wake,
+    /// The placement last applied, to send only what changed.
+    shown: Option<Placement>,
+    /// The size last told to the view, physical pixels.
+    size: PhysicalSize,
+}
+
+/// A [`Host`] for `live`, borrowing the window from `backend` for the call.
+fn host_for<'a>(backend: &'a backend::Backend, live: &Live) -> Option<Host<'a>> {
+    let window = backend.context(live.surface)?;
+    Some(Host::new(
+        live.host.parent(),
+        window,
+        live.size,
+        live.emitter.clone(),
+        live.wake.clone(),
+    ))
+}
+
+/// The host state: the platform window and every OS view in it. Main thread
+/// only, which is why it is an `Rc<RefCell<_>>` and not a lock.
+#[derive(Default)]
+struct Hosts {
+    backend: backend::Backend,
+    live: Vec<Live>,
+}
+
+impl Hosts {
+    fn attach(&mut self, window: &WindowContext<'_>) {
+        self.backend.attach(window);
+    }
+
+    fn detach(&mut self, _window: &WindowContext<'_>) {
+        for mut entry in self.live.drain(..) {
+            if let Some(mut cx) = host_for(&self.backend, &entry) {
+                entry.view.destroy(&mut cx);
+            }
+            entry.host.remove();
+        }
+        self.backend.detach();
+    }
+
+    fn present(
+        &mut self,
+        _surface: byard_core::SurfaceId,
+        changes: &[PlatformViewChange],
+        placements: &[Placement],
+        present: &mut dyn FnMut(),
+    ) {
+        self.backend.begin();
+        for change in changes {
+            self.apply(change);
+        }
+        for placement in placements {
+            self.place(placement);
+        }
+        present();
+        self.backend.commit();
+    }
+
+    fn apply(&mut self, change: &PlatformViewChange) {
+        match change {
+            PlatformViewChange::Create {
+                view,
+                name,
+                surface,
+                wake,
+                emitter,
+            } => {
+                let Some(mut instance) = byard_core::render::platform::create(name) else {
+                    return;
+                };
+                let Some(host) = self.backend.make_host(*surface) else {
+                    return;
+                };
+                let Some(window) = self.backend.context(*surface) else {
+                    host.remove();
+                    return;
+                };
+                let mut cx = Host::new(
+                    host.parent(),
+                    window,
+                    PhysicalSize::default(),
+                    emitter.clone(),
+                    wake.clone(),
+                );
+                if let Err(e) = instance.create(&mut cx) {
+                    eprintln!("byard: {e}");
+                    host.remove();
+                    return;
+                }
+                self.live.push(Live {
+                    id: *view,
+                    surface: *surface,
+                    host,
+                    view: instance,
+                    emitter: emitter.clone(),
+                    wake: wake.clone(),
+                    shown: None,
+                    size: PhysicalSize::default(),
+                });
+            }
+            PlatformViewChange::Props { view, name, value } => {
+                let Some(at) = self.live.iter().position(|l| l.id == *view) else {
+                    return;
+                };
+                let entry = &mut self.live[at];
+                entry.view.set_prop(name, value);
+                if let Some(mut cx) = host_for(&self.backend, entry) {
+                    entry.view.prop_changed(name, &mut cx);
+                }
+            }
+            PlatformViewChange::Command { view, name, args } => {
+                let Some(at) = self.live.iter().position(|l| l.id == *view) else {
+                    return;
+                };
+                let entry = &mut self.live[at];
+                if let Some(mut cx) = host_for(&self.backend, entry) {
+                    entry.view.command(name, args, &mut cx);
+                }
+            }
+            PlatformViewChange::Destroy { view } => {
+                let Some(at) = self.live.iter().position(|l| l.id == *view) else {
+                    return;
+                };
+                let mut entry = self.live.remove(at);
+                if let Some(mut cx) = host_for(&self.backend, &entry) {
+                    entry.view.destroy(&mut cx);
+                }
+                entry.host.remove();
+            }
+        }
+    }
+
+    fn place(&mut self, placement: &Placement) {
+        let Some(at) = self.live.iter().position(|l| l.id == placement.view) else {
+            return;
+        };
+        let shown = placement.is_shown();
+        let was = self.live[at]
+            .shown
+            .as_ref()
+            .is_some_and(Placement::is_shown);
+        self.live[at].host.place(placement);
+        let size = PhysicalSize::from_logical(
+            placement.rect.width,
+            placement.rect.height,
+            self.backend.scale(self.live[at].surface),
+        );
+        let entry = &mut self.live[at];
+        if entry.size != size {
+            entry.size = size;
+            if let Some(mut cx) = host_for(&self.backend, entry) {
+                entry.view.resized(size, &mut cx);
+            }
+        }
+        if was != shown {
+            if let Some(mut cx) = host_for(&self.backend, entry) {
+                entry.view.visibility(shown, &mut cx);
+            }
+        }
+        entry.shown = Some(placement.clone());
+    }
+}

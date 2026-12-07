@@ -51,8 +51,8 @@ pub use ctx::{
 };
 pub use platform::{
     FocusFrom, Host, HostKind, HostParent, PhysicalRect, PhysicalSize, Placement, PlatformClip,
-    PlatformEmitter, PlatformView, PlatformViewChange, PlatformViewError, PlatformViewId,
-    PlatformViewInfo, PlatformViewMeta,
+    PlatformEmitter, PlatformPresenter, PlatformView, PlatformViewChange, PlatformViewError,
+    PlatformViewId, PlatformViewInfo, PlatformViewMeta,
 };
 pub use registry::{NativeProp, NativePropType, NativeViewInfo, NativeViewMeta};
 pub use view::{AttachCtx, Event, Handled, Layout, Measure, NativeProps, NativeView, RequestKey};

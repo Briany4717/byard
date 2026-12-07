@@ -216,6 +216,24 @@ struct Handler {
     /// pointer goes through it to what is beneath. Keys and the router's own
     /// events still reach it.
     through: bool,
+    /// Which keys of a `KeyDown` this handler takes (RFC-0071 §2 step 1): a
+    /// text field's editing takes its own table, so a chord it does not edit
+    /// with still reaches a shortcut.
+    key_claim: KeyClaim,
+}
+
+/// Which keys a `KeyDown` handler claims.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum KeyClaim {
+    /// Every key that reaches it: an ordinary `key_down` handler.
+    All,
+    /// Only the keys a focused text field edits with, the fixed table of
+    /// [`Keymap::editing_key`](crate::interp::edit::Keymap::editing_key).
+    TextEditing,
+    /// Only the key names listed (every spelling of one, the modifiers do not
+    /// matter): a control's built-in Space, Enter or arrow handling, which
+    /// leaves every other chord to a shortcut (RFC-0071 §2).
+    Named(&'static [&'static str]),
 }
 
 struct Focusable {
@@ -869,6 +887,7 @@ impl EventRouter {
             frame: None,
             kind: EventKind::Tap,
             action: dismiss.unwrap_or_else(|| Box::new(|_, _| {})),
+            key_claim: KeyClaim::All,
         });
         self.modal_scrims.push(idx);
         // Escape reaches a scrim that has a `dismiss` to run, and no other.
@@ -1076,6 +1095,43 @@ impl EventRouter {
             kind,
             action,
             through: self.pass_through > 0,
+            key_claim: KeyClaim::All,
+        });
+    }
+
+    /// Registers a `KeyDown` handler that claims only the keys a focused text
+    /// field edits with (RFC-0071 §2 step 1), so any other chord still reaches
+    /// a shortcut while the field has focus. Registered last for the element,
+    /// like [`on`](Self::on).
+    pub fn on_text_key(&mut self, elem: u32, rect: Rect, action: Action) {
+        self.on_key_claim(elem, rect, KeyClaim::TextEditing, action);
+    }
+
+    /// Registers a `KeyDown` handler that claims only the key names in `keys`
+    /// (every spelling of one), so a control's built-in Space or arrow handling
+    /// does not hide a shortcut on any other chord.
+    pub fn on_named_key(
+        &mut self,
+        elem: u32,
+        rect: Rect,
+        keys: &'static [&'static str],
+        action: Action,
+    ) {
+        self.on_key_claim(elem, rect, KeyClaim::Named(keys), action);
+    }
+
+    fn on_key_claim(&mut self, elem: u32, rect: Rect, key_claim: KeyClaim, action: Action) {
+        if self.inert {
+            return;
+        }
+        self.handlers.push(Handler {
+            elem,
+            rect,
+            frame: self.current_frame,
+            kind: EventKind::KeyDown,
+            action,
+            through: self.pass_through > 0,
+            key_claim,
         });
     }
 
@@ -1301,12 +1357,16 @@ impl EventRouter {
     /// Drains one tick's events: coalesces continuous ones (E7), dispatches in
     /// order (E4 ordering, E1 write-back, E3 focus), marking only. The caller
     /// runs the single pull afterwards (§8).
+    ///
+    /// Returns the `KeyDown` events no focused element claimed, for the
+    /// caller's shortcut table (RFC-0071 §2): the router knows who has focus
+    /// and what they handled, the program-wide table is not its business.
     pub fn dispatch_tick(
         &mut self,
         ctx: &mut ReactiveCtx,
         atlas: Option<&byard_core::atlas::layout::LayoutAtlas>,
         events: Vec<InputEvent>,
-    ) {
+    ) -> Vec<InputEvent> {
         // E7, coalesce continuous events per (kind, element); keep discrete in
         // FIFO order.
         let mut ordered: Vec<InputEvent> = Vec::new();
@@ -1330,9 +1390,11 @@ impl EventRouter {
             }
         }
 
+        let mut unhandled = Vec::new();
         for ev in ordered {
-            self.dispatch(ctx, atlas, &ev);
+            self.dispatch(ctx, atlas, &ev, &mut unhandled);
         }
+        unhandled
     }
 
     fn dispatch(
@@ -1340,6 +1402,7 @@ impl EventRouter {
         ctx: &mut ReactiveCtx,
         atlas: Option<&byard_core::atlas::layout::LayoutAtlas>,
         ev: &InputEvent,
+        unhandled: &mut Vec<InputEvent>,
     ) {
         // Expose position to handlers (e.g. Slider drag), and the modifiers
         // and time a text field edits by.
@@ -1577,7 +1640,9 @@ impl EventRouter {
                         return;
                     }
                 }
-                self.fire_focused(ctx, EventKind::KeyDown, ev.value.as_ref());
+                if !self.fire_focused(ctx, EventKind::KeyDown, ev.value.as_ref()) {
+                    unhandled.push(ev.clone());
+                }
             }
             EventKind::KeyUp => {
                 if let Some(Value::Str(key)) = &ev.value {
@@ -1585,10 +1650,10 @@ impl EventRouter {
                         self.activation_held = None;
                     }
                 }
-                self.fire_focused(ctx, EventKind::KeyUp, ev.value.as_ref());
+                let _ = self.fire_focused(ctx, EventKind::KeyUp, ev.value.as_ref());
             }
             EventKind::TextInput => {
-                self.fire_focused(ctx, EventKind::TextInput, ev.value.as_ref());
+                let _ = self.fire_focused(ctx, EventKind::TextInput, ev.value.as_ref());
             }
             // Never produced as a raw `InputEvent`, these are fired directly by
             // the engine via `fire_on_elem`/`fire_event` (`steal_focus` for
@@ -1918,28 +1983,49 @@ impl EventRouter {
     }
 
     /// Fires the handler of `kind` registered on the currently focused element,
-    /// if any (keyboard routing).
-    fn fire_focused(&mut self, ctx: &mut ReactiveCtx, kind: EventKind, payload: Option<&Value>) {
+    /// if any (keyboard routing). Returns whether the key was claimed: a
+    /// handler ran and, for a text field's editing handler, the key is one it
+    /// edits with (RFC-0071 §2 step 1). An unclaimed `KeyDown` goes on to the
+    /// shortcut table.
+    fn fire_focused(
+        &mut self,
+        ctx: &mut ReactiveCtx,
+        kind: EventKind,
+        payload: Option<&Value>,
+    ) -> bool {
         let Some(focused) = self.focused else {
-            return;
+            return false;
         };
         // A disabled element dispatches nothing (RFC-0012 S5).
         if self.disabled.contains(&focused) {
-            return;
+            return false;
         }
-        let i = self
+        let Some(i) = self
             .handlers
             .iter()
             .enumerate()
             .rev()
             .find(|(_, h)| h.kind == kind && h.elem == focused)
-            .map(|(i, _)| i);
-        let Some(i) = i else {
-            return;
+            .map(|(i, _)| i)
+        else {
+            return false;
+        };
+        let claim = self.handlers[i].key_claim;
+        let claimed = match (kind, claim, payload) {
+            (EventKind::KeyDown, KeyClaim::TextEditing, Some(Value::Str(key))) => {
+                crate::interp::edit::Keymap::HERE
+                    .editing_key(key, CURRENT_EVENT_MODS.with(std::cell::Cell::get))
+                    .is_some()
+            }
+            (EventKind::KeyDown, KeyClaim::Named(keys), Some(Value::Str(key))) => {
+                keys.contains(&key.as_str())
+            }
+            _ => true,
         };
         let mut action = std::mem::replace(&mut self.handlers[i].action, Box::new(|_, _| {}));
         action(ctx, payload);
         self.handlers[i].action = action;
+        claimed
     }
 
     /// Advances keyboard focus to the next (or previous) focusable element

@@ -711,6 +711,11 @@ impl Interpreter {
                     consumed[i] = true;
                     if let Some(InputPayload::Bool(focused)) = ev.payload.as_ref() {
                         self.caret.window_blurred = !*focused;
+                        if !*focused {
+                            // No key up comes for a key held when the window
+                            // lost the keyboard.
+                            self.clear_shortcut_held();
+                        }
                     }
                 }
                 CoreKind::SystemScheme => {
@@ -1037,9 +1042,26 @@ impl Interpreter {
         // RFC-0026: a navigation that settled during this frame's render.
         self.fire_route_changes();
 
+        // A key up makes its chord fresh again for the next press, before the
+        // router sees it (the shortcut table outlives the press).
+        for ev in &comp_events {
+            if ev.kind == CompKind::KeyUp {
+                if let Some(Value::Str(key)) = &ev.value {
+                    self.shortcut_key_up(key);
+                }
+            }
+        }
         let focused = self.router.focused();
-        self.router
+        // Whatever no focused element claimed goes on to the program-wide
+        // shortcut table (RFC-0071 §2): one hash lookup, wherever focus is.
+        let unhandled = self
+            .router
             .dispatch_tick(&mut self.ctx, Some(&self.atlas), comp_events);
+        for ev in unhandled {
+            if let Some(Value::Str(key)) = &ev.value {
+                let _ = self.fire_shortcut(ev.mods, key);
+            }
+        }
         self.router.forget_address();
         self.reveal_focus(focused);
         // RFC-0040 §6: routing may have moved focus away from a composition.

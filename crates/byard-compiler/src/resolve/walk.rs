@@ -115,6 +115,12 @@ fn member_in(member: &mut Member, f: &mut dyn FnMut(&mut Expr), deep: bool) {
         Member::Lifecycle { action, .. } | Member::Measure { action, .. } => {
             expr_in(action, f, deep);
         }
+        Member::Shortcut { attrs, action, .. } => {
+            for a in attrs {
+                attr(a, f, deep);
+            }
+            expr_in(action, f, deep);
+        }
         Member::Change {
             watched, action, ..
         } => {

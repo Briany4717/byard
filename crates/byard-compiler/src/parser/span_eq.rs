@@ -432,6 +432,23 @@ impl SpanEq for Member {
                 },
             ) => every == e2 && dur.span_eq(d2) && action.span_eq(a2),
             (
+                Self::Shortcut {
+                    chord,
+                    // The chord literal's position, for diagnostics.
+                    chord_span: _,
+                    attrs,
+                    action,
+                    span: _,
+                },
+                Self::Shortcut {
+                    chord: c2,
+                    chord_span: _,
+                    attrs: a2,
+                    action: x2,
+                    span: _,
+                },
+            ) => chord == c2 && attrs.span_eq(a2) && action.span_eq(x2),
+            (
                 Self::Measure { action, span: _ },
                 Self::Measure {
                     action: a2,

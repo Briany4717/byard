@@ -1167,6 +1167,9 @@ impl<'a> Parser<'a> {
                 match name.as_str() {
                     "route" => Some(self.parse_route(RouteKind::Route)),
                     "tab" => Some(self.parse_route(RouteKind::Tab)),
+                    // RFC-0071 §2: contextual, the string after the word is
+                    // what makes it a shortcut and not an element.
+                    "shortcut" => Some(self.parse_shortcut()),
                     _ => Some(Member::Element(self.parse_element())),
                 }
             }
@@ -1333,6 +1336,45 @@ impl<'a> Parser<'a> {
         let action = self.parse_expr(0);
         Member::Change {
             watched,
+            action,
+            span: self.span_from(start),
+        }
+    }
+
+    /// `shortcut := "shortcut" STRING ("#[" attrs "]")? "=>" action` (RFC-0071
+    /// §2).
+    ///
+    /// The chord is a static literal, like a route pattern: the table is keyed
+    /// by it, so an interpolated one would have no key to be found under. Any
+    /// interpolation is dropped with a diagnostic.
+    fn parse_shortcut(&mut self) -> Member {
+        let start = self.cur_span();
+        self.advance(); // shortcut
+        let chord_span = self.cur_span();
+        self.advance(); // STRING
+        let parts = self.parse_string_literal(chord_span);
+        let mut chord = String::new();
+        for part in &parts {
+            match part {
+                ast::StrPart::Text(t) => chord.push_str(t.as_str()),
+                ast::StrPart::Interp(_, _) => self.error_at(
+                    chord_span,
+                    "a literal key chord (interpolation is not allowed, the shortcut \
+                     table is keyed by it)",
+                ),
+            }
+        }
+        let attrs = if matches!(self.cur(), Some(Token::HashBracket)) {
+            self.parse_attr_block()
+        } else {
+            Vec::new()
+        };
+        self.expect(&Token::Arrow, "'=>'");
+        let action = self.parse_expr(0);
+        Member::Shortcut {
+            chord,
+            chord_span,
+            attrs,
             action,
             span: self.span_from(start),
         }

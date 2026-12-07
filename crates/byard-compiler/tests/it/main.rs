@@ -80,6 +80,7 @@ mod runner_loop;
 mod runtime_faults;
 mod scope_reuse;
 mod scroll_offset;
+mod shortcuts;
 mod store_persist;
 mod store_persistence;
 mod system_scheme;

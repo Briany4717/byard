@@ -468,6 +468,25 @@ pub enum Member {
         /// Source span.
         span: Span,
     },
+    /// `shortcut "mod+t" #[enabled: …] => action`, an app-level key binding
+    /// (RFC-0071 §2).
+    ///
+    /// Active while its enclosing scope is mounted, in every window of the
+    /// program, wherever focus is. A press first goes to a focused text field's
+    /// editing keys and to the focused element's `key_down`, and only an
+    /// unhandled one reaches the shortcut table.
+    Shortcut {
+        /// The chord as written, `mod+shift+]`.
+        chord: String,
+        /// Source span of the chord literal alone.
+        chord_span: Span,
+        /// The attributes written on it: `enabled:` and `repeat:`.
+        attrs: Vec<Attr>,
+        /// The action a press runs.
+        action: Expr,
+        /// Source span.
+        span: Span,
+    },
     /// `on measure => action`, an element's own laid-out rect delivered back to
     /// it as a reactive value (RFC-0038).
     ///

@@ -1425,6 +1425,7 @@ fn describe_member(m: &Member) -> String {
         }
         Member::Measure { .. } => "an `on measure` event".to_string(),
         Member::Change { .. } => "an `on change` effect".to_string(),
+        Member::Shortcut { chord, .. } => format!("the shortcut `{chord}`"),
         Member::Expr(_) => "an expression".to_string(),
     }
 }
@@ -1444,6 +1445,7 @@ fn member_span(m: &Member) -> crate::diagnostics::Span {
         | Member::Route { span, .. }
         | Member::Lifecycle { span, .. }
         | Member::Timer { span, .. }
+        | Member::Shortcut { span, .. }
         | Member::Measure { span, .. }
         | Member::Change { span, .. }
         | Member::Style { span, .. } => *span,
@@ -2996,6 +2998,7 @@ fn validate_canvas_body(members: &[Member], errs: &mut Vec<CompileError>, theme:
             Member::Timer { span, .. } => push_non_shape(errs, *span, "a timer"),
             Member::Measure { span, .. } => push_non_shape(errs, *span, "on measure"),
             Member::Change { span, .. } => push_non_shape(errs, *span, "on change"),
+            Member::Shortcut { span, .. } => push_non_shape(errs, *span, "a shortcut"),
             Member::Expr(e) => push_non_shape(errs, e.span(), "an expression"),
         }
     }

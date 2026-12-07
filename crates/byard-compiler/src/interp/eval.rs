@@ -58,6 +58,7 @@ mod radio_tree;
 mod reach;
 mod retire;
 mod scroll;
+mod shortcuts;
 mod states;
 mod surfaces;
 mod text_field;
@@ -102,6 +103,7 @@ fn members_span(members: &[Member]) -> Span {
             | Member::Route { span, .. }
             | Member::Lifecycle { span, .. }
             | Member::Timer { span, .. }
+            | Member::Shortcut { span, .. }
             | Member::Measure { span, .. }
             | Member::Change { span, .. }
             | Member::Style { span, .. } => *span,
@@ -1188,6 +1190,10 @@ pub struct Interpreter {
     /// continuation table and the structural effects. One field rather than
     /// six, see [`controller::Bridge`].
     bridge: controller::Bridge,
+    /// The program-wide shortcut table (RFC-0071 §2), `None` until the first
+    /// shortcut mounts: a program that declares none pays one `Option` test
+    /// per key press and nothing else.
+    shortcuts: Option<shortcuts::ShortcutTable>,
     /// RFC-0042: the accessibility tree being built by the paint walk, when
     /// the frame asked for one. Empty, and unallocated, otherwise.
     access: access::AccessScratch,

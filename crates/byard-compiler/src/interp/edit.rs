@@ -366,6 +366,39 @@ impl Keymap {
     pub fn is_shortcut(self, m: KeyModifiers) -> bool {
         self.shortcut(m) && (self.mac || !m.alt)
     }
+
+    /// What a focused field does with `key` and `mods` when it is one of its
+    /// editing keys (RFC-0041's key table), or `None` when the key is not the
+    /// field's.
+    ///
+    /// This is the fixed list RFC-0071 §Q1 means: a shortcut on one of these
+    /// never fires while a field has focus, and `byard check` says so
+    /// (`ShortcutShadowedByTextEditing`). It is one function so the check and
+    /// the key routing cannot disagree about the list.
+    #[must_use]
+    pub fn editing_key(self, key: &str, mods: KeyModifiers) -> Option<&'static str> {
+        match key {
+            "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End" | "PageUp"
+            | "PageDown" => Some("moving the caret"),
+            "Backspace" | "Delete" => Some("deleting text"),
+            // Enter submits a single-line field and breaks a multiline one.
+            "Enter" => Some("submitting or a line break"),
+            _ if self.is_shortcut(mods) => match key.to_ascii_lowercase().as_str() {
+                "a" => Some("select all"),
+                "c" => Some("copy"),
+                "x" => Some("cut"),
+                "v" => Some("paste"),
+                "z" => Some("undo"),
+                "y" => Some("redo"),
+                _ => None,
+            },
+            // A plain character is typing, even though the text itself
+            // arrives as `TextInput`: a one-key shortcut must not fire into
+            // what the user is writing.
+            _ if key.chars().count() == 1 => Some("typing"),
+            _ => None,
+        }
+    }
 }
 
 /// Whether `c` ends a run of typed characters: a space or punctuation, typed

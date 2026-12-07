@@ -92,3 +92,7 @@ pub use byard_core::render;
 /// Marks a Rust struct as a native view (RFC-0039): generates its catalog entry
 /// and the prop assignment behind it, leaving the drawing to the author.
 pub use byard_macro::native_view;
+
+/// A `Send + Sync + Clone` handle for waking the app from another thread
+/// (RFC-0070 §3).
+pub use byard_core::Wake;

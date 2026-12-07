@@ -541,10 +541,8 @@ impl Interpreter {
             self.env.truncate(env_base);
             let elem = self.atlas.node_index(ol.wrapper_id).unwrap_or(u32::MAX);
             self.router.push_modal_scrim(elem, viewport, dismiss);
-            if !overlay_through {
-                if let Some(icon) = overlay_cursor {
-                    self.router.register_cursor(Some(elem), viewport, icon);
-                }
+            if !overlay_through && let Some(icon) = overlay_cursor {
+                self.router.register_cursor(Some(elem), viewport, icon);
             }
 
             // The scrim: the page under a dialog is dimmed. `scrim: <colour>`
@@ -584,20 +582,21 @@ impl Interpreter {
 
             let mut flat_idx = 0;
             self.anim_slot = slot.anim;
-            if !modal && !overlay_through {
-                if let Ok(Some(own)) = self.atlas.resolved_rect(slot.id) {
-                    let floor = crate::interp::intrinsics::Rect::new(
-                        own.x + shift.0,
-                        own.y + shift.1,
-                        own.width,
-                        own.height,
-                    );
-                    self.router.register_cursor(
-                        self.atlas.node_index(slot.id),
-                        floor,
-                        overlay_cursor.unwrap_or(byard_core::CursorIcon::Default),
-                    );
-                }
+            if !modal
+                && !overlay_through
+                && let Ok(Some(own)) = self.atlas.resolved_rect(slot.id)
+            {
+                let floor = crate::interp::intrinsics::Rect::new(
+                    own.x + shift.0,
+                    own.y + shift.1,
+                    own.width,
+                    own.height,
+                );
+                self.router.register_cursor(
+                    self.atlas.node_index(slot.id),
+                    floor,
+                    overlay_cursor.unwrap_or(byard_core::CursorIcon::Default),
+                );
             }
             let probe = scrim_at.is_some() && self.root_opacity.is_none();
             if probe {

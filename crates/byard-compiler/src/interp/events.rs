@@ -659,14 +659,13 @@ impl EventRouter {
     #[must_use]
     pub fn resolve_cursor(&self) -> byard_core::CursorIcon {
         if self.down.is_some() {
-            if let Some(elem) = self.pressed_cursor_elem {
-                if let Some(region) = self.cursor_regions[self.cursor_modal_floor..]
+            if let Some(elem) = self.pressed_cursor_elem
+                && let Some(region) = self.cursor_regions[self.cursor_modal_floor..]
                     .iter()
                     .rev()
                     .find(|r| r.elem == Some(elem))
-                {
-                    return region.icon;
-                }
+            {
+                return region.icon;
             }
             if let Some(icon) = self.pressed_cursor {
                 return icon;

@@ -165,10 +165,10 @@ impl Interpreter {
                     layout,
                     &mut cx,
                 );
-                if let Some(icon) = cx.cursor() {
-                    if let Some(slot_cursor) = self.native_cursors.get_mut(target.slot) {
-                        *slot_cursor = Some(icon);
-                    }
+                if let Some(icon) = cx.cursor()
+                    && let Some(slot_cursor) = self.native_cursors.get_mut(target.slot)
+                {
+                    *slot_cursor = Some(icon);
                 }
                 if handled == Handled::Yes {
                     consumed[i] = true;
@@ -548,10 +548,10 @@ impl Interpreter {
     }
 
     fn cursor_of(&mut self, value: &Expr) -> Option<byard_core::CursorIcon> {
-        if let Some(word) = Self::enum_token(value) {
-            if let Some(icon) = byard_core::CursorIcon::from_keyword(word) {
-                return Some(icon);
-            }
+        if let Some(word) = Self::enum_token(value)
+            && let Some(icon) = byard_core::CursorIcon::from_keyword(word)
+        {
+            return Some(icon);
         }
         match value {
             Expr::Ternary {

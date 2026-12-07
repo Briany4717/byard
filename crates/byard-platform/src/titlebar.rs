@@ -6,7 +6,50 @@
 //! in full screen, and the buttons' area when the content is under them. No
 //! window, so every platform's rule is tested on every platform.
 
+use std::time::{Duration, Instant};
+
 use byard_core::{SafeInsets, Titlebar};
+
+/// How close two presses on a drag region must be to count as a double press
+/// on Linux, where the window manager does not handle client-side title bar
+/// double clicks for us.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "only the Linux drag handler uses this interval")
+)]
+pub(crate) const LINUX_DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(300);
+
+/// Maximum logical-pixel drift between two presses of a double click on a
+/// drag region.
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux")),
+    allow(dead_code, reason = "only macOS and Linux track double presses here")
+)]
+const DOUBLE_CLICK_SLOP: f32 = 5.0;
+
+/// Records a press on a drag region and reports whether it completes a double
+/// press within `interval` and [`DOUBLE_CLICK_SLOP`] of the previous one.
+///
+/// Clears the stored press when a double press fires so a third press starts a
+/// fresh pair rather than toggling again.
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux")),
+    allow(dead_code, reason = "only macOS and Linux track double presses here")
+)]
+pub(crate) fn record_drag_press(
+    last: &mut Option<(Instant, (f32, f32))>,
+    now: Instant,
+    pos: (f32, f32),
+    interval: Duration,
+) -> bool {
+    let double = last.is_some_and(|(at, (px, py))| {
+        now.saturating_duration_since(at) <= interval
+            && (pos.0 - px).abs() < DOUBLE_CLICK_SLOP
+            && (pos.1 - py).abs() < DOUBLE_CLICK_SLOP
+    });
+    *last = if double { None } else { Some((now, pos)) };
+    double
+}
 
 /// The traffic lights' trailing edge plus the platform's margin, on macOS.
 ///
@@ -83,5 +126,43 @@ mod tests {
         let hidden = windows_insets(Titlebar::Hidden, false, 138.0);
         assert_eq!(hidden.right, 138.0);
         assert_eq!(hidden.left, 0.0);
+    }
+
+    #[test]
+    fn double_drag_press_requires_proximity_in_time_and_space_and_resets() {
+        let interval = Duration::from_millis(300);
+        let t0 = Instant::now();
+        let mut last = None;
+
+        // First press starts the pair.
+        assert!(!record_drag_press(&mut last, t0, (10.0, 10.0), interval));
+        // Second press within interval and slop completes it and resets.
+        assert!(record_drag_press(
+            &mut last,
+            t0 + Duration::from_millis(150),
+            (12.0, 11.0),
+            interval,
+        ));
+        // Third press starts a new pair rather than firing again.
+        assert!(!record_drag_press(
+            &mut last,
+            t0 + Duration::from_millis(220),
+            (12.0, 11.0),
+            interval,
+        ));
+        // Too slow: does not complete.
+        assert!(!record_drag_press(
+            &mut last,
+            t0 + Duration::from_millis(600),
+            (12.0, 11.0),
+            interval,
+        ));
+        // Too far: does not complete.
+        assert!(!record_drag_press(
+            &mut last,
+            t0 + Duration::from_millis(650),
+            (30.0, 11.0),
+            interval,
+        ));
     }
 }

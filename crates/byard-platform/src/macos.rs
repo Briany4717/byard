@@ -9,8 +9,13 @@
 
 #![allow(unsafe_code)]
 
+use std::time::Duration;
+
 use byard_core::{SafeInsets, SurfaceSpec, Titlebar};
-use objc2_app_kit::{NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility};
+use objc2_app_kit::{
+    NSEvent, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
+};
+use objc2_foundation::{NSUserDefaults, ns_string};
 use winit::platform::macos::WindowAttributesExtMacOS;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes};
@@ -134,4 +139,90 @@ fn with_ns_window<R>(window: &Window, f: impl FnOnce(&NSWindow) -> R) -> Option<
     let view = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
     let ns = view.window()?;
     Some(f(&ns))
+}
+
+/// What a double click on a title bar does on macOS, from
+/// `AppleActionOnDoubleClick` in `NSUserDefaults`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DoubleClickAction {
+    /// `"Maximize"` or unset (the macOS default).
+    Zoom,
+    /// `"Minimize"`.
+    Minimize,
+    /// `"None"`.
+    Nothing,
+}
+
+/// Maps the `AppleActionOnDoubleClick` default value to the action to perform.
+fn double_click_action(setting: Option<&str>) -> DoubleClickAction {
+    match setting {
+        Some("Minimize") => DoubleClickAction::Minimize,
+        Some("None") => DoubleClickAction::Nothing,
+        _ => DoubleClickAction::Zoom,
+    }
+}
+
+/// The system double-click interval on macOS, from `NSEvent`.
+pub(crate) fn double_click_interval() -> Duration {
+    // SAFETY: `doubleClickInterval` reads a static AppKit/CoreGraphics
+    // user-defaults metric and has no preconditions.
+    let secs = unsafe { NSEvent::doubleClickInterval() };
+    if secs.is_finite() && secs > 0.0 {
+        Duration::from_secs_f64(secs)
+    } else {
+        Duration::from_millis(500)
+    }
+}
+
+/// Runs the user's `AppleActionOnDoubleClick` action (zoom or minimise) on
+/// `window` when a drag region is double-clicked (RFC-0073 §1).
+pub(crate) fn perform_double_click_action(window: &Window) {
+    // SAFETY: `standardUserDefaults` and `stringForKey` are thread-safe Cocoa
+    // getters on a static `NSString` key.
+    let setting = unsafe {
+        NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleActionOnDoubleClick"))
+    };
+    let action = double_click_action(
+        setting
+            .as_deref()
+            .map(objc2_foundation::NSString::to_string)
+            .as_deref(),
+    );
+    let _ = with_ns_window(window, |ns| match action {
+        // SAFETY: `ns` is a live `NSWindow` and we are on the main thread
+        // inside the winit event loop.
+        DoubleClickAction::Zoom => unsafe { ns.performZoom(None) },
+        // SAFETY: same as above.
+        DoubleClickAction::Minimize => unsafe { ns.performMiniaturize(None) },
+        DoubleClickAction::Nothing => {}
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apple_action_on_double_click_maps_to_zoom_minimise_or_nothing() {
+        assert_eq!(double_click_action(None), DoubleClickAction::Zoom);
+        assert_eq!(
+            double_click_action(Some("Maximize")),
+            DoubleClickAction::Zoom
+        );
+        assert_eq!(
+            double_click_action(Some("Minimize")),
+            DoubleClickAction::Minimize
+        );
+        assert_eq!(
+            double_click_action(Some("None")),
+            DoubleClickAction::Nothing
+        );
+    }
+
+    #[test]
+    fn system_double_click_interval_is_positive() {
+        let interval = double_click_interval();
+        assert!(interval > Duration::ZERO);
+        assert!(interval <= Duration::from_secs(5));
+    }
 }

@@ -48,8 +48,8 @@ accesskit_winit = { version = "0.34", optional = true }
 # copy of each in the graph.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.5.2"
-objc2-app-kit = { version = "0.2.2", features = ["NSButton", "NSView", "NSWindow"] }
-objc2-foundation = "0.2.2"
+objc2-app-kit = { version = "0.2.2", features = ["NSButton", "NSEvent", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.2.2", features = ["NSUserDefaults"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"], optional = true }

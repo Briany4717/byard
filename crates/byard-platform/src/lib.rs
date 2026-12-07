@@ -322,9 +322,9 @@ struct Slot {
     ime_caret: Option<byard_core::frame::Rect>,
     /// The title bar style and button placement the window has (RFC-0073 §1).
     chrome: Chrome,
-    /// The last press on a drag region, so a second one nearby toggles
-    /// maximised on Linux, where the window manager does not do it for us.
-    #[cfg(target_os = "linux")]
+    /// The last press on a drag region, so a second one nearby performs the
+    /// platform's title-bar double-click action on macOS and Linux.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     last_drag_press: Option<(std::time::Instant, (f32, f32))>,
 }
 
@@ -335,7 +335,7 @@ impl Slot {
             cursor_pos: (0.0, 0.0),
             ime_caret: None,
             chrome: Chrome::new(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             last_drag_press: None,
         }
     }
@@ -890,22 +890,37 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                     && button == MouseButton::Left
                     && self.host.window_drag_at(surface, x, y)
                 {
-                    // Linux window managers do not treat a second press on a
-                    // client-side bar as a maximise, so Byard does (macOS and
-                    // Windows hand it to the platform's own title bar drag).
+                    // `winit::Window::drag_window` only starts a drag, so a
+                    // second press nearby on macOS runs the user's
+                    // `AppleActionOnDoubleClick` setting and on Linux toggles
+                    // maximised.
+                    #[cfg(target_os = "macos")]
+                    {
+                        let double = self.slots.get_mut(surface).is_some_and(|slot| {
+                            titlebar::record_drag_press(
+                                &mut slot.last_drag_press,
+                                std::time::Instant::now(),
+                                (x, y),
+                                macos::double_click_interval(),
+                            )
+                        });
+                        if double {
+                            macos::perform_double_click_action(&window);
+                            redraw(&window);
+                            return;
+                        }
+                    }
                     #[cfg(target_os = "linux")]
                     {
-                        let maximize = self.slots.get_mut(surface).is_some_and(|slot| {
-                            let now = std::time::Instant::now();
-                            let double = slot.last_drag_press.is_some_and(|(at, (px, py))| {
-                                now.duration_since(at) < std::time::Duration::from_millis(300)
-                                    && (x - px).abs() < 5.0
-                                    && (y - py).abs() < 5.0
-                            });
-                            slot.last_drag_press = Some((now, (x, y)));
-                            double
+                        let double = self.slots.get_mut(surface).is_some_and(|slot| {
+                            titlebar::record_drag_press(
+                                &mut slot.last_drag_press,
+                                std::time::Instant::now(),
+                                (x, y),
+                                titlebar::LINUX_DOUBLE_CLICK_INTERVAL,
+                            )
                         });
-                        if maximize {
+                        if double {
                             window.set_maximized(!window.is_maximized());
                             redraw(&window);
                             return;

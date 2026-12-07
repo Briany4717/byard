@@ -38,6 +38,30 @@ winit = "0.30"
 accesskit = { version = "0.25", optional = true }
 accesskit_winit = { version = "0.34", optional = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSApplication",
+    "NSDragging",
+    "NSDraggingItem",
+    "NSDraggingSession",
+    "NSEvent",
+    "NSPasteboard",
+    "NSPasteboardItem",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "NSArray",
+    "NSData",
+    "NSGeometry",
+    "NSObject",
+    "NSString",
+    "NSURL",
+] }
+raw-window-handle = "0.6"
+
 # RFC-0068 §8: the Wayland shell backend, which runs a program with a `Panel`.
 # Everything it needs is already linked by winit's own Wayland support
 # (smithay-client-toolkit with calloop, the wlr protocols, libxkbcommon loaded

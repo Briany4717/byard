@@ -39,6 +39,7 @@
 
 #[cfg(feature = "a11y")]
 mod a11y;
+mod dnd;
 mod handle;
 mod handlers;
 mod keys;
@@ -75,6 +76,7 @@ use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_vie
 use smithay_client_toolkit::registry::RegistryState;
 use smithay_client_toolkit::seat::SeatState;
 use smithay_client_toolkit::seat::pointer::cursor_shape::CursorShapeManager;
+use smithay_client_toolkit::data_device_manager::DataDeviceManagerState;
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{LayerShell, LayerSurface};
 use smithay_client_toolkit::shell::xdg::XdgShell;
@@ -202,6 +204,8 @@ pub(crate) struct Shell {
     viewporter: Option<WpViewporter>,
     fractional_manager: Option<WpFractionalScaleManagerV1>,
     cursor_shape: Option<CursorShapeManager>,
+    data_device_manager: Option<DataDeviceManagerState>,
+    dnd: dnd::DndState,
     wins: Windows,
     surfs: PerSurface<Surf>,
     waiting: Vec<Waiting>,
@@ -285,6 +289,8 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         viewporter: globals.bind(&qh, 1..=1, ()).ok(),
         fractional_manager: globals.bind(&qh, 1..=1, ()).ok(),
         cursor_shape: CursorShapeManager::bind(&globals, &qh).ok(),
+        data_device_manager: DataDeviceManagerState::bind(&globals, &qh).ok(),
+        dnd: dnd::DndState::default(),
         wins: Windows::for_shell(),
         surfs: PerSurface::new(),
         waiting: Vec::new(),
@@ -396,6 +402,9 @@ impl Shell {
     /// changed, make the panels that were waiting for a screen, and draw the
     /// surfaces that may.
     fn after_dispatch(&mut self) {
+        while let Some(req) = self.host.take_drag_out() {
+            self.start_drag_out(req);
+        }
         if self.screens_dirty {
             self.tell_screens();
             self.make_waiting();
@@ -800,6 +809,7 @@ impl Shell {
             self.host.on_surface_destroyed(id);
         }
         self.seat.surface_gone(id);
+        self.dnd.surface_gone(id);
         #[cfg(feature = "a11y")]
         self.a11y.detach(id);
         if let Some(f) = surf.fractional {

@@ -517,6 +517,23 @@ impl OpenItem {
     pub fn is_empty(&self) -> bool {
         self.url.is_none() && self.path.is_none()
     }
+
+    /// The URLs and files in a process's command-line arguments: a link with a
+    /// scheme, or an existing path, which is how a system starts an app for a
+    /// double-clicked file or a clicked link on Windows and Linux
+    /// (RFC-0073 §6). Flags (leading `-`) are ignored.
+    #[must_use]
+    pub fn from_args(args: impl IntoIterator<Item = String>) -> Vec<Self> {
+        args.into_iter()
+            .filter(|arg| !arg.starts_with('-'))
+            .filter_map(|arg| {
+                if std::path::Path::new(&arg).exists() {
+                    return Some(Self::path(arg));
+                }
+                crate::cap::system::url_scheme(&arg).map(|_| Self::url(arg))
+            })
+            .collect()
+    }
 }
 
 /// Application hooks driven by a concrete platform host.

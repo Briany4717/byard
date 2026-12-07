@@ -18,6 +18,12 @@ impl ShellHost {
         Self { _private: () }
     }
 
+    /// Listens for arguments forwarded from a second launch of this app.
+    #[must_use]
+    pub fn with_single_instance(self, _lock: crate::single_instance::InstanceLock) -> Self {
+        self
+    }
+
     /// Always fails: this build has no Wayland shell backend.
     ///
     /// # Errors

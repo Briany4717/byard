@@ -511,6 +511,33 @@ pub struct EventRouter {
     /// focus that moves by itself shows its ring only then, as a Tab after a
     /// click does (RFC-0052). Gesture state, kept across the render rebuild.
     key_modality: bool,
+    /// Cursor hit regions recorded in paint order (RFC-0073 §4). Rebuilt every
+    /// render, retaining its allocation.
+    cursor_regions: Vec<CursorRegion>,
+    /// Modality floor for [`cursor_regions`](Self::cursor_regions), matching
+    /// [`modal_floor`](Self::modal_floor): regions before this index are behind
+    /// the topmost modal overlay's scrim. Rebuilt every render.
+    cursor_modal_floor: usize,
+    /// Last known pointer position in surface logical coordinates, preserved
+    /// across render rebuilds so scroll and layout changes under a still
+    /// pointer resolve the updated cursor (RFC-0073 §4).
+    pointer_pos: Option<(f32, f32)>,
+    /// Element that held the cursor when the current press began, preserved
+    /// across render rebuilds until release so a pressed element keeps its
+    /// cursor (RFC-0073 §4).
+    pressed_cursor_elem: Option<u32>,
+    /// Cursor icon captured at `PointerDown` as a fallback when the pressed
+    /// region had no element index or was unmounted mid-press.
+    pressed_cursor: Option<byard_core::CursorIcon>,
+}
+
+/// One cursor hit region recorded in paint order (RFC-0073 §4).
+#[derive(Clone, Copy, Debug)]
+struct CursorRegion {
+    elem: Option<u32>,
+    rect: Rect,
+    frame: Option<Transform>,
+    icon: byard_core::CursorIcon,
 }
 
 /// A focus scope mounted this frame (RFC-0066 §1): an overlay that is modal, or
@@ -572,6 +599,8 @@ impl EventRouter {
         self.submenu_openers.clear();
         self.escapes.clear();
         self.light_seq = 0;
+        self.cursor_regions.clear();
+        self.cursor_modal_floor = 0;
     }
 
     /// Marks what is registered next as leaving (RFC-0066 §3), or not, and
@@ -596,6 +625,67 @@ impl EventRouter {
     #[must_use]
     pub fn passes_pointer(&self) -> bool {
         self.pass_through > 0
+    }
+
+    /// Registers a cursor hit region in paint order (RFC-0073 §4).
+    ///
+    /// Ignored while inside an `interactive: false` or leaving (`inert`)
+    /// subtree, or when the clipped rect is empty.
+    pub fn register_cursor(&mut self, elem: Option<u32>, rect: Rect, icon: byard_core::CursorIcon) {
+        if self.inert || self.pass_through > 0 || rect.w <= 0.0 || rect.h <= 0.0 {
+            return;
+        }
+        self.cursor_regions.push(CursorRegion {
+            elem,
+            rect,
+            frame: self.current_frame,
+            icon,
+        });
+    }
+
+    /// Records the pointer's current position in surface logical coordinates,
+    /// even when a native view consumed the event (RFC-0073 §4).
+    pub fn set_pointer_pos(&mut self, pos: (f32, f32)) {
+        self.pointer_pos = Some(pos);
+    }
+
+    /// Resolves the pointer cursor for the current frame (RFC-0073 §4):
+    /// - While a pointer button is held, the pressed element keeps its cursor
+    ///   until release (looked up in the current frame's regions first so
+    ///   reactive changes like `on pressed { cursor: grabbing }` apply at once).
+    /// - Otherwise, the topmost cursor region under [`pointer_pos`](Self::pointer_pos)
+    ///   above [`cursor_modal_floor`](Self::cursor_modal_floor), defaulting to
+    ///   [`CursorIcon::Default`](byard_core::CursorIcon::Default).
+    #[must_use]
+    pub fn resolve_cursor(&self) -> byard_core::CursorIcon {
+        if self.down.is_some() {
+            if let Some(elem) = self.pressed_cursor_elem {
+                if let Some(region) = self.cursor_regions[self.cursor_modal_floor..]
+                    .iter()
+                    .rev()
+                    .find(|r| r.elem == Some(elem))
+                {
+                    return region.icon;
+                }
+            }
+            if let Some(icon) = self.pressed_cursor {
+                return icon;
+            }
+        }
+        let Some(pos) = self.pointer_pos else {
+            return byard_core::CursorIcon::Default;
+        };
+        self.cursor_hit(pos)
+            .map_or(byard_core::CursorIcon::Default, |(_, icon)| icon)
+    }
+
+    /// Topmost cursor region containing `pos` above the modal floor.
+    fn cursor_hit(&self, pos: (f32, f32)) -> Option<(Option<u32>, byard_core::CursorIcon)> {
+        self.cursor_regions[self.cursor_modal_floor..]
+            .iter()
+            .rev()
+            .find(|r| hits(r.rect, r.frame, pos))
+            .map(|r| (r.elem, r.icon))
     }
 
     /// Records the elements inside `elem`, for the crossings its `pointer_enter`,
@@ -858,6 +948,7 @@ impl EventRouter {
         }
         self.modal_floor = self.handlers.len();
         self.focusable_floor = self.focusables.len();
+        self.cursor_modal_floor = self.cursor_regions.len();
         let idx = self.handlers.len();
         let dismissable = dismiss.is_some();
         self.handlers.push(Handler {
@@ -1351,6 +1442,7 @@ impl EventRouter {
 
         match ev.kind {
             EventKind::PointerDown => {
+                self.pointer_pos = Some(ev.pos);
                 self.key_modality = false;
                 // RFC-0036: an anchored overlay dismisses on a press outside
                 // itself and its anchor. Before the press is routed, not
@@ -1359,6 +1451,9 @@ impl EventRouter {
                 // it.
                 self.fire_light_dismiss(ctx, ev.pos);
                 let elem = self.hit_any(atlas, ev.pos);
+                let cursor_hit = self.cursor_hit(ev.pos);
+                self.pressed_cursor_elem = cursor_hit.and_then(|(e, _)| e).or(elem);
+                self.pressed_cursor = cursor_hit.map(|(_, icon)| icon);
                 let secondary = matches!(ev.value, Some(Value::Bool(true)));
                 self.down = Some(DownState {
                     elem,
@@ -1384,6 +1479,9 @@ impl EventRouter {
                 }
             }
             EventKind::PointerUp => {
+                self.pointer_pos = Some(ev.pos);
+                self.pressed_cursor_elem = None;
+                self.pressed_cursor = None;
                 // E4 precedence: pointer_up fires before tap. A press that an
                 // element keeps (a text field mid-selection) is released to
                 // it wherever the pointer is.
@@ -1448,6 +1546,7 @@ impl EventRouter {
                 self.fire(ctx, atlas, EventKind::Change, ev.pos, ev.value.as_ref());
             }
             EventKind::PointerMove | EventKind::Scroll | EventKind::Wheel => {
+                self.pointer_pos = Some(ev.pos);
                 self.fire(ctx, atlas, ev.kind, ev.pos, None);
                 if ev.kind == EventKind::PointerMove {
                     // Synthesize PointerDrag when the button is held (Slider).

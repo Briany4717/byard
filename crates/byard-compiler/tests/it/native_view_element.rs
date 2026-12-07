@@ -76,7 +76,12 @@ impl NativeView for Chart {
         });
     }
 
-    fn on_event(&mut self, event: &byard_core::render::Event, _layout: Layout) -> Handled {
+    fn on_event(
+        &mut self,
+        event: &byard_core::render::Event,
+        _layout: Layout,
+        _cx: &mut byard_core::render::EventCtx,
+    ) -> Handled {
         if event.kind == byard_core::platform::EventKind::Tap {
             self.taps += 1;
             Handled::Yes

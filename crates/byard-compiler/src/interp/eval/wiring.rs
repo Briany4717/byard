@@ -154,6 +154,7 @@ impl Interpreter {
                     continue;
                 };
                 let layout = Layout::new([r.x, r.y, r.w, r.h]);
+                let mut cx = byard_core::render::EventCtx::new();
                 let handled = view.on_event(
                     &ViewEvent {
                         kind: ev.kind,
@@ -162,7 +163,13 @@ impl Interpreter {
                         payload: ev.payload.clone(),
                     },
                     layout,
+                    &mut cx,
                 );
+                if let Some(icon) = cx.cursor() {
+                    if let Some(slot_cursor) = self.native_cursors.get_mut(target.slot) {
+                        *slot_cursor = Some(icon);
+                    }
+                }
                 if handled == Handled::Yes {
                     consumed[i] = true;
                     break;
@@ -200,6 +207,7 @@ impl Interpreter {
             });
             self.native_views.push(Box::new(MissingNativeView));
         }
+        self.native_cursors.push(None);
         slot
     }
 
@@ -526,6 +534,84 @@ impl Interpreter {
         }
     }
 
+    /// The cursor icon an element's `cursor:` names, if it has one (RFC-0073 §4).
+    ///
+    /// A keyword, bare or quoted, is read from the syntax and evaluates nothing.
+    /// A `?:` evaluates its condition and reads the chosen branch; any other
+    /// expression is evaluated to text and parsed as a cursor keyword.
+    pub(super) fn declared_cursor(&mut self, attrs: &[Attr]) -> Option<byard_core::CursorIcon> {
+        let value = attrs.iter().find_map(|a| match &a.kind {
+            AttrKind::Prop { value } if a.name.as_str() == "cursor" => Some(value),
+            _ => None,
+        })?;
+        self.cursor_of(value)
+    }
+
+    fn cursor_of(&mut self, value: &Expr) -> Option<byard_core::CursorIcon> {
+        if let Some(word) = Self::enum_token(value) {
+            if let Some(icon) = byard_core::CursorIcon::from_keyword(word) {
+                return Some(icon);
+            }
+        }
+        match value {
+            Expr::Ternary {
+                cond, then, els, ..
+            } => {
+                let chosen = if self.eval_pure(cond).as_bool() == Some(true) {
+                    then
+                } else {
+                    els
+                };
+                self.cursor_of(chosen)
+            }
+            Expr::Ident(sym, _) if self.env.lookup(sym).is_none() => None,
+            Expr::StrLit(parts, _) if matches!(parts.as_slice(), [StrPart::Text(_)]) => None,
+            other => {
+                let Value::Str(text) = self.eval_pure(other) else {
+                    return None;
+                };
+                byard_core::CursorIcon::from_keyword(&text)
+            }
+        }
+    }
+
+    /// Registers an element's cursor hit region if it sets `cursor:`, is a
+    /// `TextField`, is `disabled`, or has a native view cursor override
+    /// (RFC-0073 §4). Elements that do none of these pay nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn register_element_cursor(
+        &mut self,
+        element_name: &str,
+        attrs: &[Attr],
+        elem_idx: Option<u32>,
+        rect: crate::interp::intrinsics::Rect,
+        scroll_shift: (f32, f32),
+        cull_clip: Option<byard_core::frame::Rect>,
+        native_override: Option<byard_core::CursorIcon>,
+    ) {
+        if self.router.passes_pointer() {
+            return;
+        }
+        let icon = if let Some(icon) = native_override {
+            Some(icon)
+        } else if attrs.iter().any(|a| a.name.as_str() == "cursor") {
+            self.declared_cursor(attrs)
+        } else if attrs.iter().any(|a| a.name.as_str() == "disabled")
+            && self.eval_bool_prop(attrs, "disabled") == Some(true)
+        {
+            Some(byard_core::CursorIcon::Default)
+        } else if element_name == "TextField" {
+            Some(byard_core::CursorIcon::Text)
+        } else {
+            None
+        };
+        let Some(icon) = icon else {
+            return;
+        };
+        let clipped = super::scroll::scrolled_hit_rect(rect, scroll_shift, cull_clip);
+        self.router.register_cursor(elem_idx, clipped, icon);
+    }
+
     /// The role an element's `a11y_role:` names, if it has one.
     ///
     /// A keyword, bare or quoted, is read from the syntax and evaluates nothing,
@@ -696,6 +782,14 @@ impl Interpreter {
         // handles one stops it there, which is the rule an intrinsic's handler
         // follows; a view that declines is invisible to the rest of routing,
         // which is the rule an element with no listener follows (RFC-0003).
+        // RFC-0073 §4: track the pointer position even when a native view
+        // consumes the event, so cursor hit-testing always knows where the
+        // pointer is.
+        for ev in events {
+            if ev.kind.is_positional() {
+                self.router.set_pointer_pos(ev.pos);
+            }
+        }
         let mut consumed = self.dispatch_to_native_views(events);
         // RFC-0040: composition is engine state, applied here rather than
         // routed to an app handler, and never offered to anything else.

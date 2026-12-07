@@ -511,6 +511,21 @@ impl Interpreter {
         // A modal overlay installs its scrim *before* its content so the content
         // wins hit-testing where it overlaps, while the scrim blocks (and
         // optionally dismisses) everything beneath the overlay.
+        let overlay_cursor = {
+            let env_base = self.env.len();
+            for (k, v) in env_snapshot {
+                self.env.push(k.clone(), v.clone());
+            }
+            let cur = if attrs.iter().any(|a| a.name.as_str() == "cursor") {
+                self.declared_cursor(attrs)
+            } else {
+                None
+            };
+            self.env.truncate(env_base);
+            cur
+        };
+        let overlay_through = attrs.iter().any(|a| a.name.as_str() == "interactive")
+            && self.eval_bool_prop(attrs, "interactive") == Some(false);
         if modal {
             // Restore the overlay's instance environment so a `dismiss` action
             // referencing an instance `var`/param resolves correctly (RFC-0019).
@@ -526,6 +541,11 @@ impl Interpreter {
             self.env.truncate(env_base);
             let elem = self.atlas.node_index(ol.wrapper_id).unwrap_or(u32::MAX);
             self.router.push_modal_scrim(elem, viewport, dismiss);
+            if !overlay_through {
+                if let Some(icon) = overlay_cursor {
+                    self.router.register_cursor(Some(elem), viewport, icon);
+                }
+            }
 
             // The scrim: the page under a dialog is dimmed. `scrim: <colour>`
             // replaces the default (the theme's `scrim` at 32%, RFC-0053), and a fully
@@ -564,6 +584,21 @@ impl Interpreter {
 
             let mut flat_idx = 0;
             self.anim_slot = slot.anim;
+            if !modal && !overlay_through {
+                if let Ok(Some(own)) = self.atlas.resolved_rect(slot.id) {
+                    let floor = crate::interp::intrinsics::Rect::new(
+                        own.x + shift.0,
+                        own.y + shift.1,
+                        own.width,
+                        own.height,
+                    );
+                    self.router.register_cursor(
+                        self.atlas.node_index(slot.id),
+                        floor,
+                        overlay_cursor.unwrap_or(byard_core::CursorIcon::Default),
+                    );
+                }
+            }
             let probe = scrim_at.is_some() && self.root_opacity.is_none();
             if probe {
                 self.root_opacity = Some(f32::NAN);

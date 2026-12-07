@@ -41,6 +41,8 @@ pub use byard_project::{ProjectError, ResolveError};
 /// Re-exported so an app's `main` can name the error `App::run` returns
 /// without depending on `byard-core` directly.
 pub use byard_core::ByardError;
+/// Pointer cursor shapes an element or native view can request (RFC-0073 §4).
+pub use byard_core::CursorIcon;
 /// Which names an app registered that it may not, in a
 /// [`ByardError::Registration`].
 pub use byard_core::RegistrationError;

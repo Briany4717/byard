@@ -942,6 +942,19 @@ impl PlatformHost for Host {
         }
     }
 
+    fn cursor(&self, surface: byard_core::SurfaceId) -> byard_core::CursorIcon {
+        let Some(engine) = self.engine.as_ref() else {
+            return byard_core::CursorIcon::Default;
+        };
+        if self.multi {
+            engine
+                .latest_frame_for(surface)
+                .map_or(byard_core::CursorIcon::Default, |f| f.pointer_cursor())
+        } else {
+            engine.cursor()
+        }
+    }
+
     fn on_access_active(&mut self, active: bool) {
         if let Some(engine) = self.engine.as_ref() {
             engine.set_access_active(active);

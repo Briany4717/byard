@@ -1240,6 +1240,15 @@ impl Engine {
         self.primary_frame().and_then(|f| f.text_input())
     }
 
+    /// The pointer cursor resolved by the latest published frame (RFC-0073 §4).
+    /// The platform reads it after each redraw and applies it only when it
+    /// changes.
+    #[must_use]
+    pub fn cursor(&self) -> crate::platform::CursorIcon {
+        self.primary_frame()
+            .map_or(crate::platform::CursorIcon::Default, |f| f.pointer_cursor())
+    }
+
     /// Renders the latest [`RenderFrame`](crate::frame::RenderFrame) published
     /// by the logic thread to the window surface.
     ///

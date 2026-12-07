@@ -206,7 +206,12 @@ View Main() {
         Row #[height: 42, bg: 0x171B22, align: center, gap: 3, pl: 8, pr: 10] {
             for t in tabs key t.id {
                 Box #[
-                    height: 30, radius: 8, pl: 10, pr: 10, gap: 6, align: center,
+                    height: 30,
+                    radius: 8,
+                    pl: 10,
+                    pr: 10,
+                    gap: 6,
+                    align: center,
                     bg: t.id == active ? 0x232936 : 0x171B22,
                     tap => select(t.id),
                     a11y_role: tab,
@@ -217,7 +222,11 @@ View Main() {
                 }
             }
             Box #[
-                width: 26, height: 26, radius: 6, align: center, justify: center,
+                width: 26,
+                height: 26,
+                radius: 6,
+                align: center,
+                justify: center,
                 tap => open("about:blank"),
                 a11y_role: button,
                 a11y_label: "Open new tab",
@@ -231,24 +240,42 @@ View Main() {
         // ── The toolbar ─────────────────────────────────────────────────
         Row #[height: 46, bg: 0x1B2029, align: center, gap: 6, pl: 10, pr: 10] {
             Box #[
-                width: 30, height: 30, radius: 7, align: center, justify: center,
-                bg: 0x252C38, tap => back(),
+                width: 30,
+                height: 30,
+                radius: 7,
+                align: center,
+                justify: center,
+                bg: 0x252C38,
+                tap => back(),
                 a11y_role: button,
                 a11y_label: "Back",
             ] {
                 Text("<") #[size: 15, color: current.at > 0 ? 0xE8ECF3 : 0x5A6270]
             }
             Box #[
-                width: 30, height: 30, radius: 7, align: center, justify: center,
-                bg: 0x252C38, tap => forward(),
+                width: 30,
+                height: 30,
+                radius: 7,
+                align: center,
+                justify: center,
+                bg: 0x252C38,
+                tap => forward(),
                 a11y_role: button,
                 a11y_label: "Forward",
             ] {
-                Text(">") #[size: 15, color: current.at + 1 < current.history.len ? 0xE8ECF3 : 0x5A6270]
+                Text(">") #[
+                    size: 15,
+                    color: current.at + 1 < current.history.len ? 0xE8ECF3 : 0x5A6270,
+                ]
             }
             Box #[
-                width: 30, height: 30, radius: 7, align: center, justify: center,
-                bg: 0x252C38, tap => reload(),
+                width: 30,
+                height: 30,
+                radius: 7,
+                align: center,
+                justify: center,
+                bg: 0x252C38,
+                tap => reload(),
                 a11y_role: button,
                 a11y_label: "Reload page",
             ] {
@@ -270,8 +297,13 @@ View Main() {
             ] as addr
 
             Box #[
-                width: 30, height: 30, radius: 7, align: center, justify: center,
-                bg: 0x252C38, tap => menu = !menu,
+                width: 30,
+                height: 30,
+                radius: 7,
+                align: center,
+                justify: center,
+                bg: 0x252C38,
+                tap => menu = !menu,
                 a11y_role: button,
                 a11y_label: "Menu",
             ] {
@@ -319,20 +351,26 @@ View Main() {
             // The page itself. `when` unmounts it, which destroys the OS view;
             // waking the tab mounts a fresh one from the state kept above.
             when !current.sleeping {
-                WebView #[
-                    url: current.url,
-                    title: current.title,
-                    progress: current.progress,
-                ]
+                WebView #[url: current.url, title: current.title, progress: current.progress]
             } else {
                 Column #[grow: 1, bg: 0x141922, align: center, justify: center, gap: 14] {
                     Text("This tab is asleep") #[size: 20, color: 0xE8ECF3]
                     Text("Its page view is gone; the address, the title and the history are kept.")
                         #[size: 13, color: 0x9AA2B1]
                     Row #[gap: 10] {
-                        Button("Wake it") #[bg: 0x5B8DEF, color: 0x0B0F16, radius: 8, p: (vertical: 8, horizontal: 16)]
+                        Button("Wake it") #[
+                            bg: 0x5B8DEF,
+                            color: 0x0B0F16,
+                            radius: 8,
+                            p: (vertical: 8, horizontal: 16),
+                        ]
                             => select(active)
-                        Button("Close it") #[bg: 0x252C38, color: 0xE8ECF3, radius: 8, p: (vertical: 8, horizontal: 16)]
+                        Button("Close it") #[
+                            bg: 0x252C38,
+                            color: 0xE8ECF3,
+                            radius: 8,
+                            p: (vertical: 8, horizontal: 16),
+                        ]
                             => close(active)
                     }
                 }
@@ -416,10 +454,30 @@ View Main() {
                     a11y_role: menu,
                     dismiss => menu = false,
                 ] {
-                    Button("New tab") #[bg: 0x1F2530, color: 0xE8ECF3, radius: 6, p: (vertical: 7, horizontal: 10)] => { open("about:blank") menu = false }
-                    Button("Close tab") #[bg: 0x1F2530, color: 0xE8ECF3, radius: 6, p: (vertical: 7, horizontal: 10)] => { close(active) menu = false }
-                    Button(current.sleeping ? "Wake tab" : "Sleep tab") #[bg: 0x1F2530, color: 0xE8ECF3, radius: 6, p: (vertical: 7, horizontal: 10)] => { sleep() menu = false }
-                    Button("Reload") #[bg: 0x1F2530, color: 0xE8ECF3, radius: 6, p: (vertical: 7, horizontal: 10)] => { reload() menu = false }
+                    Button("New tab") #[
+                        bg: 0x1F2530,
+                        color: 0xE8ECF3,
+                        radius: 6,
+                        p: (vertical: 7, horizontal: 10),
+                    ] => { open("about:blank") menu = false }
+                    Button("Close tab") #[
+                        bg: 0x1F2530,
+                        color: 0xE8ECF3,
+                        radius: 6,
+                        p: (vertical: 7, horizontal: 10),
+                    ] => { close(active) menu = false }
+                    Button(current.sleeping ? "Wake tab" : "Sleep tab") #[
+                        bg: 0x1F2530,
+                        color: 0xE8ECF3,
+                        radius: 6,
+                        p: (vertical: 7, horizontal: 10),
+                    ] => { sleep() menu = false }
+                    Button("Reload") #[
+                        bg: 0x1F2530,
+                        color: 0xE8ECF3,
+                        radius: 6,
+                        p: (vertical: 7, horizontal: 10),
+                    ] => { reload() menu = false }
                 }
             }
         }

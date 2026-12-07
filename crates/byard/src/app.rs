@@ -1265,6 +1265,18 @@ impl LogicRuntime for AppRuntime {
         self.tell_new_errors();
         tick
     }
+
+    fn handles_wake(&self) -> bool {
+        true
+    }
+
+    fn on_wake(&mut self, frame: bool, view: bool) {
+        self.interp.on_wake(frame, view);
+    }
+
+    fn was_woken(&self) -> bool {
+        self.interp.was_woken()
+    }
 }
 
 /// Refuses a manifest whose `[native_views]` describes an element differently

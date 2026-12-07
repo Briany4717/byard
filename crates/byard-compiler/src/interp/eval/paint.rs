@@ -1764,9 +1764,15 @@ impl Interpreter {
                         rect.width,
                         rect.height,
                     );
-                    if let Some(view) = self.native_views.get_mut(*slot) {
+                    if let Some(entry) = self.native_views.get_mut(*slot).and_then(Option::as_mut) {
+                        if entry.wake_slot.take_dirty() {
+                            self.wake_state.last_tick_woken = true;
+                        }
+                        if self.surfaces.is_some() {
+                            self.rendered_native_slots.push(*slot);
+                        }
                         let outcome = frame.render_native(
-                            view.as_mut(),
+                            entry.view.as_mut(),
                             byard_core::render::Layout::new([
                                 rect.x,
                                 rect.y,

@@ -1023,12 +1023,15 @@ pub struct Interpreter {
     /// them (RFC-0064): a wheel over one scrolls its text first.
     wheel_fields: Vec<(crate::interp::intrinsics::Rect, editing::FieldHandle)>,
     /// Live native-view instances (RFC-0039), indexed by a lowered element's
-    /// `slot`.
-    ///
-    /// Dropped and rebuilt whenever the tree is lowered, which is what makes
-    /// mount and unmount the element's own lifetime rather than a second thing
-    /// for a package author to get right.
-    native_views: Vec<Box<dyn byard_core::render::NativeView>>,
+    /// `slot`. `None` once retired so slots stay stable without shifting.
+    native_views: Vec<Option<NativeEntry>>,
+    /// Shared wake state for [`Wake`](byard_core::Wake) handles handed to
+    /// native views in `attach`.
+    wake_hub: std::sync::Arc<byard_core::relay::WakeHub>,
+    /// Per-tick wake flags for the interpreter.
+    wake_state: WakeState,
+    /// Native-view slots painted during the current surface's render walk.
+    rendered_native_slots: Vec<usize>,
     /// Tessellated path meshes, keyed by a fingerprint of the commands that
     /// produced them (RFC-0037).
     ///
@@ -1218,6 +1221,21 @@ pub struct Interpreter {
     screens_sig: Option<SignalId>,
     /// What a popup is, while one is drawn or looked for (RFC-0068 §7).
     popup: popups::PopupCtx,
+}
+
+/// One mounted native view and the wake slot its [`Wake`](byard_core::Wake)
+/// points to with a `Weak`.
+pub(super) struct NativeEntry {
+    pub(super) view: Box<dyn byard_core::render::NativeView>,
+    pub(super) wake_slot: std::sync::Arc<byard_core::relay::WakeSlot>,
+}
+
+/// Per-tick wake state tracked by [`Interpreter`].
+#[derive(Default)]
+struct WakeState {
+    pending_frame: bool,
+    pending_view: bool,
+    last_tick_woken: bool,
 }
 
 /// What an `on measure` was last told, as raw bits: width, height, x, y
@@ -2052,6 +2070,10 @@ impl Interpreter {
         width: f32,
         height: f32,
     ) {
+        let (fw, vw) = self.wake_hub.take();
+        self.wake_state.pending_frame |= fw;
+        self.wake_state.pending_view |= vw;
+        self.wake_state.last_tick_woken = false;
         // Painting lowers the handlers of every interactive element again each
         // frame (they close over the frame's layout), and lowering a call to a
         // `fn` opens a scope for each argument. Those scopes live exactly as
@@ -2063,6 +2085,20 @@ impl Interpreter {
         // What a value raised while it was being read (a `value as Type` that
         // did not fit) is told with this frame, not the next tick's.
         self.drain_closure_diagnostics();
+        self.wake_state.last_tick_woken |= std::mem::take(&mut self.wake_state.pending_frame);
+        self.wake_state.pending_view = false;
+    }
+
+    /// Records wake flags drained from the relay before this tick.
+    pub fn on_wake(&mut self, frame: bool, view: bool) {
+        self.wake_state.pending_frame |= frame;
+        self.wake_state.pending_view |= view;
+    }
+
+    /// Whether the last rendered tick satisfied a [`Wake`](byard_core::Wake).
+    #[must_use]
+    pub fn was_woken(&self) -> bool {
+        self.wake_state.last_tick_woken
     }
 
     /// Hands back the scopes the previous frame's painting opened. Called once
@@ -2707,10 +2743,9 @@ impl Interpreter {
         // their unmount. Each is told, in mount order, and the generation
         // moves so a reply still in flight for one of them finds the door
         // closed rather than the next widget to take its slot.
-        for view in &mut self.native_views {
-            view.on_unmount();
+        for mut entry in self.native_views.drain(..).flatten() {
+            entry.view.on_unmount();
         }
-        self.native_views.clear();
         self.native_call_owners.clear();
         self.native_generation = self.native_generation.wrapping_add(1);
         // Lowered standalone (by `check`, or as an app's root) nothing calls
@@ -2791,6 +2826,14 @@ fn floor_char_boundary(s: &str, i: usize) -> usize {
         i -= 1;
     }
     i
+}
+
+impl Drop for Interpreter {
+    fn drop(&mut self) {
+        for mut entry in self.native_views.drain(..).flatten() {
+            entry.view.on_unmount();
+        }
+    }
 }
 
 #[cfg(test)]

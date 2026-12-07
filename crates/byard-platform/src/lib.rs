@@ -19,9 +19,11 @@
 
 mod clipboard;
 mod unsupported;
+pub mod visibility;
 mod windows;
 
 pub use clipboard::SystemClipboard;
+pub use visibility::VisibilityTracker;
 
 /// What a program with a `Panel` is told when the build that runs it has no
 /// Wayland shell backend (RFC-0068 §3): `PanelsUnsupported`, the platform,
@@ -48,7 +50,8 @@ use std::sync::Arc;
 
 use byard_core::relay::FrameWaker;
 use byard_core::{
-    ByardError, KeyModifiers, PlatformHost, PointerButton, PointerState, SurfaceId, WindowSize,
+    ByardError, KeyModifiers, PlatformHost, PointerButton, PointerState, SurfaceId,
+    SurfaceVisibility, WindowSize,
 };
 use std::sync::Mutex;
 use winit::application::ApplicationHandler;
@@ -58,16 +61,22 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
-/// The control flow a poll-mode loop should adopt for the next iteration:
-/// `Poll` while the application has frame-driven work, `Wait` once it has none
-/// (RFC-0010's active-animation set, RFC-0025 §2's power argument).
+/// Control flow combining `poll` mode, `wants_frames`, hidden state, and any
+/// pending hidden-surface grace deadline (RFC-0072 §3).
 ///
 /// Split out as a pure function so the decision is unit-testable without a
-/// window: it is the one line that decides whether a settled app costs 0 % or
-/// 100 % of a core.
-fn control_flow_for(wants_frames: bool) -> ControlFlow {
-    if wants_frames {
+/// window: a settled or hidden app drops to `Wait` (or a single `WaitUntil`
+/// for the grace timer) instead of burning CPU.
+fn control_flow_with_deadline(
+    poll: bool,
+    wants_frames: bool,
+    all_hidden: bool,
+    deadline: Option<std::time::Instant>,
+) -> ControlFlow {
+    if poll && wants_frames && !all_hidden {
         ControlFlow::Poll
+    } else if let Some(at) = deadline {
+        ControlFlow::WaitUntil(at)
     } else {
         ControlFlow::Wait
     }
@@ -245,6 +254,7 @@ impl WinitHost {
             poll: self.poll,
             waker,
             modifiers: KeyModifiers::default(),
+            visibility: VisibilityTracker::new(),
             access_proxy,
             access: access::Bridges::new(),
         };
@@ -361,6 +371,8 @@ struct WinitApp<H: PlatformHost> {
     /// Latest modifier state, tracked so a key event can be offered to the host
     /// as a chord before it reaches the router (RFC-0030 §V3).
     modifiers: KeyModifiers,
+    /// Per-surface visibility state machine (RFC-0072 §3).
+    visibility: VisibilityTracker,
     /// The proxy the screen-reader adapter posts its events through.
     #[cfg_attr(
         not(feature = "a11y"),
@@ -411,6 +423,9 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
             }
         }
         app.slots.insert(id, Slot::new(window));
+        if let Some(vis) = app.visibility.register(id) {
+            app.host.on_surface_visibility(id, vis);
+        }
         Ok(())
     }
 
@@ -428,6 +443,7 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
     }
 
     fn destroy(&mut self, id: SurfaceId) {
+        self.app.visibility.unregister(id);
         self.app.host.on_surface_destroyed(id);
         self.app.access.remove(id);
         self.app.slots.remove(id);
@@ -435,6 +451,9 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
     }
 
     fn request_redraw(&mut self, id: SurfaceId) {
+        if self.app.visibility.is_hidden(id) {
+            return;
+        }
         if let Some(slot) = self.app.slots.get(id) {
             slot.window.request_redraw();
         }
@@ -450,6 +469,17 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
 }
 
 impl<H: PlatformHost> WinitApp<H> {
+    /// Applies a visibility transition for `surface`, telling the host and
+    /// requesting an immediate redraw when becoming visible (RFC-0072 §3).
+    fn apply_visibility(&mut self, surface: SurfaceId, vis: SurfaceVisibility) {
+        self.host.on_surface_visibility(surface, vis);
+        if vis.is_visible() {
+            if let Some(slot) = self.slots.get(surface) {
+                slot.window.request_redraw();
+            }
+        }
+    }
+
     /// Records a fatal error and asks the event loop to exit on its next
     /// iteration.
     fn fail(&mut self, event_loop: &ActiveEventLoop, err: ByardError) {
@@ -593,8 +623,11 @@ impl<H: PlatformHost> WinitApp<H> {
 
 impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        // Already initialised, e.g. resumed again after a mobile suspend.
+        // Already initialised, e.g. resumed again after an app-hide or mobile suspend.
         if self.started {
+            for (id, vis) in self.visibility.on_app_hidden(false) {
+                self.apply_visibility(id, vis);
+            }
             return;
         }
         self.started = true;
@@ -669,6 +702,15 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
 
         window.request_redraw();
         self.slots.insert(SurfaceId::MAIN, Slot::new(window));
+        if let Some(vis) = self.visibility.register(SurfaceId::MAIN) {
+            self.host.on_surface_visibility(SurfaceId::MAIN, vis);
+        }
+    }
+
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        for (id, vis) in self.visibility.on_app_hidden(true) {
+            self.apply_visibility(id, vis);
+        }
     }
 
     #[allow(clippy::too_many_lines, reason = "one arm per window event")]
@@ -711,10 +753,29 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 redraw(&window);
             }
 
+            WindowEvent::Occluded(occluded) => {
+                if let Some(vis) =
+                    self.visibility
+                        .on_occluded(surface, occluded, window.is_minimized())
+                {
+                    self.apply_visibility(surface, vis);
+                }
+            }
+
             WindowEvent::Resized(new_size) => {
+                if let Some(vis) = self.visibility.on_resized(
+                    surface,
+                    new_size.width,
+                    new_size.height,
+                    window.is_minimized(),
+                ) {
+                    self.apply_visibility(surface, vis);
+                }
                 let size = to_window_size(new_size, window.scale_factor());
                 self.host.on_resize(surface, size);
-                window.request_redraw();
+                if !self.visibility.is_hidden(surface) {
+                    window.request_redraw();
+                }
             }
 
             // Fired when the window moves between displays with different
@@ -727,6 +788,9 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             }
 
             WindowEvent::RedrawRequested => {
+                if self.visibility.is_hidden(surface) {
+                    return;
+                }
                 if multi {
                     // Drawn with the others of this round, in `about_to_wait`.
                     if !self.redraws.contains(&surface) {
@@ -797,9 +861,16 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             // Whether anyone is typing into this window. The caret of a
             // focused field stops blinking when nobody is (RFC-0041 §6).
             WindowEvent::Focused(focused) => {
+                if focused && window.is_minimized() == Some(false) {
+                    if let Some(vis) = self.visibility.on_minimised(surface, false) {
+                        self.apply_visibility(surface, vis);
+                    }
+                }
                 self.wins.focus_changed(surface, focused);
                 self.host.on_window_focus(surface, focused);
-                redraw(&window);
+                if !self.visibility.is_hidden(surface) {
+                    redraw(&window);
+                }
             }
 
             WindowEvent::KeyboardInput { event, .. } => {
@@ -876,8 +947,10 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             self.sync_surfaces(event_loop);
             return;
         }
-        if let Some(slot) = self.slots.get(SurfaceId::MAIN) {
-            slot.window.request_redraw();
+        if !self.visibility.is_hidden(SurfaceId::MAIN) {
+            if let Some(slot) = self.slots.get(SurfaceId::MAIN) {
+                slot.window.request_redraw();
+            }
         }
     }
 
@@ -895,24 +968,27 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.host.release_hidden_surfaces(std::time::Instant::now());
+        let deadline = self.host.next_visibility_deadline();
+        let all_hidden = self.visibility.all_hidden();
         if self.multi {
             // Every window that asked this round is drawn together, so the
             // glyph atlas is trimmed once (RFC-0068 §5).
             self.flush_redraws(event_loop);
-            if !self.poll {
-                return;
-            }
-            event_loop.set_control_flow(control_flow_for(self.host.wants_frames()));
-            if self.host.wants_frames() {
+            let wants = self.host.wants_frames();
+            event_loop.set_control_flow(control_flow_with_deadline(
+                self.poll, wants, all_hidden, deadline,
+            ));
+            if self.poll && wants && !all_hidden {
                 self.sync_surfaces(event_loop);
             }
             return;
         }
-        if !self.poll {
-            return;
-        }
-        event_loop.set_control_flow(control_flow_for(self.host.wants_frames()));
-        if self.host.wants_frames() {
+        let wants = self.host.wants_frames();
+        event_loop.set_control_flow(control_flow_with_deadline(
+            self.poll, wants, all_hidden, deadline,
+        ));
+        if self.poll && wants && !all_hidden {
             if let Some(slot) = self.slots.get(SurfaceId::MAIN) {
                 slot.window.request_redraw();
             }
@@ -1272,9 +1348,24 @@ mod tests {
     #[test]
     fn a_settled_app_stops_spinning_and_a_moving_one_keeps_polling() {
         // The whole idle contract in one line: while the RFC-0010 active set has
-        // work the loop spins (smooth animation), and the moment it empties the
-        // loop blocks on OS events instead of burning a core on a static scene.
-        assert_eq!(control_flow_for(true), ControlFlow::Poll);
-        assert_eq!(control_flow_for(false), ControlFlow::Wait);
+        // work and is visible, a poll-mode loop spins; once settled or hidden,
+        // it blocks on OS events (or a single WaitUntil for the grace deadline).
+        let deadline = std::time::Instant::now() + byard_core::HIDDEN_GRACE;
+        assert_eq!(
+            control_flow_with_deadline(true, true, false, None),
+            ControlFlow::Poll
+        );
+        assert_eq!(
+            control_flow_with_deadline(true, false, false, None),
+            ControlFlow::Wait
+        );
+        assert_eq!(
+            control_flow_with_deadline(true, true, true, Some(deadline)),
+            ControlFlow::WaitUntil(deadline)
+        );
+        assert_eq!(
+            control_flow_with_deadline(false, true, true, None),
+            ControlFlow::Wait
+        );
     }
 }

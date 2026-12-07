@@ -594,6 +594,7 @@ fn check_all(views: &[ViewDecl]) -> Inference {
         out.found(found);
     }
     out.surfaces = crate::surfaces::check_surfaces(views, &mut out.errors);
+    crate::menus::check_menus(views, &mut out.errors);
     crate::names::check(views, &mut out.errors);
     out
 }

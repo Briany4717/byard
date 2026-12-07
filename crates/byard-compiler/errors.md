@@ -572,6 +572,21 @@ View Main() {
 error[DuplicateMeasure]: this element already declares `on measure`; one element has one measured rect, so a second handler would only race the first
 ```
 
+## DuplicateMenuBar
+
+Two `MenuBar`s in one surface. A window has one menu bar, and the second would draw over the first.
+
+```byld,fails
+View Main() {
+    MenuBar { Menu("File") {} }
+    MenuBar { Menu("Edit") {} }
+}
+```
+
+```diagnostic
+error[DuplicateMenuBar]: another `MenuBar` is already in this surface; a window has one menu bar, and two would draw over each other
+```
+
 ## DuplicateParam
 
 The same callee parameter was bound twice, positional + named, or named twice.
@@ -1040,6 +1055,34 @@ View Main() {
 error[MeasureFeedback]: `on measure` writes `w`, which this element's own `width` reads: measuring a size that depends on the measurement cannot settle. Move the consumer into a child, which is what the measured size is for
 ```
 
+## MenuItemOutsideMenu
+
+A `MenuItem` or a `Separator` written outside a `Menu` or a `ContextMenu`: there is no menu for it to be an entry of.
+
+```byld,fails
+View Main() {
+    MenuItem("Loose")
+}
+```
+
+```diagnostic
+error[MenuItemOutsideMenu]: a `MenuItem` is an entry of a menu: put it inside a `Menu` or a `ContextMenu`
+```
+
+## MenuOutsideMenuBar
+
+A `Menu` written outside a `MenuBar`, another `Menu` (where it is a submenu) or a `ContextMenu`: nothing would ever show it.
+
+```byld,fails
+View Main() {
+    Menu("File") { MenuItem("New") }
+}
+```
+
+```diagnostic
+error[MenuOutsideMenuBar]: a `Menu` is shown by a `MenuBar` (or is a submenu of another `Menu`, or inside a `ContextMenu`); outside one nothing would ever show it
+```
+
 ## MethodNotCalled
 
 A method was named without the parentheses that call it. `xs.sum` reads a field called `sum`, and a list has none, so it drew nothing: write `xs.sum()`.
@@ -1067,6 +1110,22 @@ View Main() {
 
 ```diagnostic
 error[MisplacedAnchorTail]: `width: match(menu)` needs an `anchor_to:` on the same element: the width comes from the anchor's resolved rect, and an element that anchors to nothing has no rect to read
+```
+
+## MisplacedMenuBar
+
+A `MenuBar` written where it is not at the surface level: inside an ordinary element rather than at the top of a single-window program or inside a `Window`.
+
+```byld,fails
+View Main() {
+    Column {
+        MenuBar { Menu("File") {} }
+    }
+}
+```
+
+```diagnostic
+error[MisplacedMenuBar]: a `MenuBar` goes at the surface level: the top of a single-window program, or inside a `Window`; it is the bar of a window, not content drawn inside one
 ```
 
 ## MisplacedNavCase
@@ -1469,6 +1528,22 @@ View Main() { Canvas #[width: 100, height: 100] {
 
 ```diagnostic
 error[PathStrokeUnsupported]: a `path(d: …)` renders fills only, and no path takes `dash`: write the path as a body (`path(stroke: …) { move(…) … }`) to stroke it, or use `arc`/`line`/`bezier` for a dashed line
+```
+
+## PopupNeedsAnchor
+
+`popup: true` on an `Overlay` whose content anchors to nothing: a popup is placed against its anchor.
+
+```byld,fails
+View Main() {
+    Overlay #[popup: true] {
+        Column { Text("x") }
+    }
+}
+```
+
+```diagnostic
+error[PopupNeedsAnchor]: `popup: true` makes an `Overlay` a surface of its own, placed against the element its content anchors to; add `anchor_to:` to the content, or drop `popup` and draw it inside the window
 ```
 
 ## PredicateNotBool

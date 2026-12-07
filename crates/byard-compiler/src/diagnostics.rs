@@ -200,6 +200,39 @@ pub enum CompileError {
         /// Where the first one is.
         first: Span,
     },
+    /// A `MenuBar` written where it is not at the surface level (RFC-0071 §3):
+    /// the top of a single-window program, or inside a `Window`.
+    MisplacedMenuBar {
+        /// Source range of the misplaced `MenuBar`.
+        span: Span,
+    },
+    /// Two `MenuBar`s in one surface (RFC-0071 §3): a window has one bar.
+    DuplicateMenuBar {
+        /// Source range of the second `MenuBar`.
+        span: Span,
+        /// Where the first one is.
+        first: Span,
+    },
+    /// A `Menu` outside a `MenuBar`, another `Menu` or a `ContextMenu`
+    /// (RFC-0071 §3): nothing would show it.
+    MenuOutsideMenuBar {
+        /// Source range of the misplaced `Menu`.
+        span: Span,
+    },
+    /// A `MenuItem` or `Separator` outside a `Menu` or `ContextMenu`
+    /// (RFC-0071 §3): there is no menu for it to be an item of.
+    MenuItemOutsideMenu {
+        /// Source range of the misplaced element.
+        span: Span,
+        /// The element name, `MenuItem` or `Separator`.
+        element: String,
+    },
+    /// `popup: true` on an `Overlay` whose content anchors to nothing
+    /// (RFC-0071 §4): a popup is placed against its anchor.
+    PopupNeedsAnchor {
+        /// Source range of the `popup` attribute.
+        span: Span,
+    },
     /// A `shortcut` on a chord a focused `TextField` keeps for editing
     /// (RFC-0071 §Q1), so it never fires while the field has focus.
     ShortcutShadowedByTextEditing {
@@ -1817,6 +1850,11 @@ impl CompileError {
         match self {
             Self::UnexpectedChar { span }
             | Self::DuplicateShortcut { span, .. }
+            | Self::MisplacedMenuBar { span }
+            | Self::DuplicateMenuBar { span, .. }
+            | Self::MenuOutsideMenuBar { span }
+            | Self::MenuItemOutsideMenu { span, .. }
+            | Self::PopupNeedsAnchor { span }
             | Self::UnexpectedToken { span, .. }
             | Self::StringNestingTooDeep { span }
             | Self::NestingTooDeep { span }
@@ -1993,7 +2031,8 @@ impl CompileError {
     #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
     pub fn shift_span(&mut self, delta: i64) {
         match self {
-            Self::DuplicateShortcut { span, first, .. } => {
+            Self::DuplicateShortcut { span, first, .. }
+            | Self::DuplicateMenuBar { span, first } => {
                 for s in [span, first] {
                     s.start = (i64::from(s.start) + delta).max(0) as u32;
                     s.end = (i64::from(s.end) + delta).max(0) as u32;
@@ -2166,7 +2205,11 @@ impl CompileError {
             | Self::UnusedParam { span, .. }
             | Self::UnusedView { span, .. }
             | Self::UntypedReply { span, .. }
-            | Self::ShapeMismatch { span, .. } => {
+            | Self::ShapeMismatch { span, .. }
+            | Self::MisplacedMenuBar { span }
+            | Self::MenuOutsideMenuBar { span }
+            | Self::MenuItemOutsideMenu { span, .. }
+            | Self::PopupNeedsAnchor { span } => {
                 span.start = (i64::from(span.start) + delta).max(0) as u32;
                 span.end = (i64::from(span.end) + delta).max(0) as u32;
             }
@@ -2212,6 +2255,11 @@ impl CompileError {
             Self::ReservedShortcut { .. } => "ReservedShortcut",
             Self::DuplicateShortcut { .. } => "DuplicateShortcut",
             Self::ShortcutShadowedByTextEditing { .. } => "ShortcutShadowedByTextEditing",
+            Self::MisplacedMenuBar { .. } => "MisplacedMenuBar",
+            Self::DuplicateMenuBar { .. } => "DuplicateMenuBar",
+            Self::MenuOutsideMenuBar { .. } => "MenuOutsideMenuBar",
+            Self::MenuItemOutsideMenu { .. } => "MenuItemOutsideMenu",
+            Self::PopupNeedsAnchor { .. } => "PopupNeedsAnchor",
             Self::KeyNeedsFocus { .. } => "KeyNeedsFocus",
             Self::A11yNeedsRole { .. } => "A11yNeedsRole",
             Self::AutofocusNeedsFocus { .. } => "AutofocusNeedsFocus",
@@ -2513,6 +2561,24 @@ impl CompileError {
                 "`{chord}` is what a focused `TextField` does for {what}; \
                  the shortcut does not fire while the field has focus"
             ),
+            Self::MisplacedMenuBar { .. } => "a `MenuBar` goes at the surface level: the top of \
+                 a single-window program, or inside a `Window`; it is the bar of a window, not \
+                 content drawn inside one"
+                .to_string(),
+            Self::DuplicateMenuBar { .. } => "another `MenuBar` is already in this surface; a \
+                 window has one menu bar, and two would draw over each other"
+                .to_string(),
+            Self::MenuOutsideMenuBar { .. } => "a `Menu` is shown by a `MenuBar` (or is a \
+                 submenu of another `Menu`, or inside a `ContextMenu`); outside one nothing \
+                 would ever show it"
+                .to_string(),
+            Self::MenuItemOutsideMenu { element, .. } => format!(
+                "a `{element}` is an entry of a menu: put it inside a `Menu` or a `ContextMenu`"
+            ),
+            Self::PopupNeedsAnchor { .. } => "`popup: true` makes an `Overlay` a surface of its \
+                 own, placed against the element its content anchors to; add `anchor_to:` to \
+                 the content, or drop `popup` and draw it inside the window"
+                .to_string(),
             Self::KeyNeedsFocus { element, name, .. } => format!(
                 "`{name}` needs an element the keyboard can reach, and a `{element}` written \
                  like this is not one; give it a `focus => …` handler, or an `a11y_role` that \

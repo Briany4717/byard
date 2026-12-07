@@ -769,7 +769,8 @@ impl Interpreter {
                 CoreKind::CloseRequest
                 | CoreKind::SurfaceResized
                 | CoreKind::Screens
-                | CoreKind::PopupDone => {
+                | CoreKind::PopupDone
+                | CoreKind::MenuCommand => {
                     consumed[i] = true;
                 }
                 _ => {}
@@ -810,9 +811,10 @@ impl Interpreter {
                     | CoreKind::CloseRequest
                     | CoreKind::SurfaceResized
                     | CoreKind::Screens
-                    | CoreKind::PopupDone => {
+                    | CoreKind::PopupDone
+                    | CoreKind::MenuCommand => {
                         unreachable!(
-                            "composition, window focus, scheme and accessibility events are consumed before routing"
+                            "composition, window focus, scheme, accessibility, popup and menu events are consumed before routing"
                         )
                     }
                 };
@@ -829,6 +831,8 @@ impl Interpreter {
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
                     // Only `Screens` carries one, and it is consumed.
                     InputPayload::Screens(_) => Value::Str(String::new()),
+                    // Only `MenuCommand` carries one, and it is consumed.
+                    InputPayload::Menu(_) => Value::Str(String::new()),
                 });
                 CompEvent {
                     kind,

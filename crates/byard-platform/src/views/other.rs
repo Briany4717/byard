@@ -5,8 +5,14 @@
 //! nothing here: the Rust half is never called, and the byld element still
 //! lays out and draws its placeholder, so a program using one runs rather than
 //! stopping on a host that cannot embed it.
+//!
+//! The same is true of a promoted overlay (RFC-0069 §6): without a host above
+//! the platform views there is nowhere to composite its child surface, so it
+//! draws only in the window's surface, where the OS view covers it.
 
-use byard_core::render::{HostKind, HostParent, Placement};
+use byard_core::render::{
+    HostKind, HostParent, OverlayHost, OverlayId, Placement, PromotedOverlay,
+};
 
 /// No window to host anything in.
 #[derive(Default)]
@@ -20,6 +26,8 @@ impl HostView {
         HostParent::new(std::ptr::NonNull::dangling(), HostKind::Layer)
     }
 
+    pub(super) fn place(&self, _placement: &Placement) {}
+
     pub(super) fn remove(&self) {}
 }
 
@@ -28,7 +36,7 @@ impl Backend {
 
     pub(super) fn detach(&mut self) {}
 
-    pub(super) fn scale(&self) -> f64 {
+    pub(super) fn scale(&self, _surface: byard_core::SurfaceId) -> f64 {
         1.0
     }
 
@@ -39,11 +47,19 @@ impl Backend {
         None
     }
 
-    pub(super) fn make_host(&mut self) -> Option<HostView> {
+    pub(super) fn make_host(&mut self, _surface: byard_core::SurfaceId) -> Option<HostView> {
         None
     }
 
-    pub(super) fn place(&self, _host: &HostView, _placement: &Placement) {}
+    pub(super) fn show_overlay(
+        &mut self,
+        _surface: byard_core::SurfaceId,
+        _overlay: &PromotedOverlay,
+        _host: &mut OverlayHost<'_>,
+    ) {
+    }
+
+    pub(super) fn retain_overlays(&mut self, _seen: &[OverlayId]) {}
 
     pub(super) fn begin(&self) {}
 

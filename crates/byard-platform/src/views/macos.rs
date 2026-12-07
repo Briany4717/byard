@@ -31,7 +31,9 @@ use raw_window_handle::{
     HasWindowHandle, RawDisplayHandle, RawWindowHandle, WindowHandle,
 };
 
-use byard_core::render::{HostKind, HostParent, Placement};
+use byard_core::render::{
+    HostKind, HostParent, OverlayHost, OverlayId, Placement, PromotedOverlay,
+};
 
 /// The window a context is built from: the `AppKit` view, kept alive here for as
 /// long as the hosts need it.
@@ -58,11 +60,55 @@ impl HasDisplayHandle for RawWindow {
     }
 }
 
+/// An `NSView` owned by a `wgpu::Surface`, which keeps it alive.
+///
+/// `wgpu::Instance::create_surface` takes its target by value and requires the
+/// handle type to be `Send + Sync` on native, because a `Surface` may be. This
+/// one is only ever made and used on the main thread, where `AppKit` lives
+/// (RFC-0069 §2), so the auto traits are asserted rather than inherited: no
+/// `AppKit` call ever crosses a thread.
+struct SurfaceView {
+    view: Retained<NSView>,
+}
+
+// SAFETY: see the type's doc: created, used and dropped on the main thread.
+unsafe impl Send for SurfaceView {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for SurfaceView {}
+
+impl HasWindowHandle for SurfaceView {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        let handle = AppKitWindowHandle::new(std::ptr::NonNull::from(&*self.view).cast());
+        // SAFETY: the view is retained by `self`, which the surface keeps for
+        // as long as the borrowed handle is used.
+        Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::AppKit(handle)) })
+    }
+}
+
+impl HasDisplayHandle for SurfaceView {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        // SAFETY: the empty AppKit display handle names the process's display
+        // connection, which no object owns.
+        Ok(unsafe {
+            DisplayHandle::borrow_raw(RawDisplayHandle::AppKit(AppKitDisplayHandle::new()))
+        })
+    }
+}
+
 /// The macOS half of the hosts: one content view per surface every host of
 /// that surface is a subview of.
 #[derive(Default)]
 pub(super) struct Backend {
     windows: Vec<WindowSource>,
+    /// The promoted overlays' child views, above every platform view.
+    overlays: Vec<OverlayView>,
+}
+
+/// One promoted overlay's host view: the `NSView` whose `CAMetalLayer` the
+/// overlay is composited through, above the platform views (RFC-0069 §6).
+struct OverlayView {
+    id: byard_core::render::OverlayId,
+    view: Retained<NSView>,
 }
 
 /// One surface's window, kept alive for as long as its hosts need it.
@@ -161,7 +207,94 @@ impl Backend {
     }
 
     pub(super) fn detach(&mut self) {
+        for overlay in self.overlays.drain(..) {
+            overlay.view.removeFromSuperview();
+        }
         self.windows.clear();
+    }
+
+    /// Places a promoted overlay's child view above every platform view, and
+    /// draws it into a surface of its own (RFC-0069 §6).
+    ///
+    /// The view is layer-backed with a `CAMetalLayer` that presents with the
+    /// window's transaction, so the overlay and the frame under it land
+    /// together. Its first frame makes the surface; the engine keeps it while
+    /// the overlay stays open and frees it when it closes.
+    pub(super) fn show_overlay(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        overlay: &PromotedOverlay,
+        host: &mut OverlayHost<'_>,
+    ) {
+        let scale = self.scale(surface);
+        let Some((view, is_new)) = self.place_overlay(surface, overlay) else {
+            return;
+        };
+        let child = if is_new {
+            host.instance().create_surface(SurfaceView { view }).ok()
+        } else {
+            None
+        };
+        host.show(overlay.id, overlay.rect, scale, child);
+    }
+
+    /// Places one overlay's view and says whether it is new, without touching
+    /// the GPU: the placement and the z-order are what a test can see.
+    fn place_overlay(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        overlay: &PromotedOverlay,
+    ) -> Option<(Retained<NSView>, bool)> {
+        let mtm = main_marker()?;
+        let content = self
+            .windows
+            .iter()
+            .find(|w| w.surface == surface)?
+            .source
+            .view
+            .clone();
+        let existing = self.overlays.iter().position(|o| o.id == overlay.id);
+        let (view, is_new) = if let Some(at) = existing {
+            (self.overlays[at].view.clone(), false)
+        } else {
+            let zero = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
+            let view = NSView::initWithFrame(NSView::alloc(mtm), zero);
+            view.setWantsLayer(true);
+            let layer = CAMetalLayer::new();
+            // The window shows through where the overlay draws nothing
+            // (the part of a menu's shadow, a scrim), so the layer must
+            // not claim to be opaque, and its pixels carry alpha.
+            layer.setOpaque(false);
+            layer.setPresentsWithTransaction(true);
+            view.setLayer(Some(&layer));
+            content.addSubview(&view);
+            self.overlays.push(OverlayView {
+                id: overlay.id,
+                view: view.clone(),
+            });
+            (view, true)
+        };
+        // Adding a view that already has a superview puts it back on top: the
+        // overlay stays above the platform views created after it, and later
+        // overlays stay above earlier ones.
+        content.addSubview(&view);
+        let height = content.bounds().size.height;
+        view.setFrame(appkit_rect(overlay.rect, height));
+        Some((view, is_new))
+    }
+
+    /// Removes the child views of overlays that closed this frame; the engine
+    /// drops their surfaces and the memory with them (RFC-0069 §6).
+    pub(super) fn retain_overlays(&mut self, seen: &[OverlayId]) {
+        let mut at = 0;
+        while at < self.overlays.len() {
+            if seen.contains(&self.overlays[at].id) {
+                at += 1;
+                continue;
+            }
+            let overlay = self.overlays.swap_remove(at);
+            overlay.view.removeFromSuperview();
+        }
     }
 
     /// The surface's scale factor, read from the live window when there is
@@ -309,7 +442,7 @@ mod tests {
     #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 
     use super::*;
-    use byard_core::render::{PlatformClip, PlatformViewId};
+    use byard_core::render::{OverlayId, PlatformClip, PlatformViewId};
 
     /// The main-thread marker the tests make views with.
     ///
@@ -331,6 +464,7 @@ mod tests {
                 source: RawWindow { view: content },
                 scale: 2.0,
             }],
+            overlays: Vec::new(),
         }
     }
 
@@ -516,6 +650,10 @@ mod tests {
     /// placement frames it and tells the view its physical size, and a
     /// `Destroy` lets it go, all inside the present it was handed.
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one test walks a view from create through move, scale change, hide and destroy"
+    )]
     fn a_change_and_a_placement_reach_the_os_view_in_one_present() {
         use byard_core::relay::{InputSender, WakeHub, WakeSlot};
         use byard_core::render::{PlatformViewChange, PlatformViewId};
@@ -553,6 +691,8 @@ mod tests {
             byard_core::SurfaceId::MAIN,
             &[create],
             &[placement.clone()],
+            &[],
+            None,
             &mut || presented = true,
         );
         assert!(presented, "the frame was presented");
@@ -588,6 +728,8 @@ mod tests {
             byard_core::SurfaceId::MAIN,
             &[],
             &[placement.clone()],
+            &[],
+            None,
             &mut || {},
         );
         assert!(
@@ -600,7 +742,14 @@ mod tests {
         // throttle itself without being destroyed.
         let mut hidden = placement.clone();
         hidden.visible = false;
-        hosts.present(byard_core::SurfaceId::MAIN, &[], &[hidden], &mut || {});
+        hosts.present(
+            byard_core::SurfaceId::MAIN,
+            &[],
+            &[hidden],
+            &[],
+            None,
+            &mut || {},
+        );
         {
             let log = LOG.lock().unwrap();
             assert!(log.iter().any(|l| l == "visible false"), "{log:?}");
@@ -611,10 +760,111 @@ mod tests {
             byard_core::SurfaceId::MAIN,
             &[PlatformViewChange::Destroy { view: id }],
             &[],
+            &[],
+            None,
             &mut || {},
         );
         assert!(hosts.live.is_empty());
         assert!(LOG.lock().unwrap().iter().any(|l| l == "destroy"));
+    }
+
+    /// Whether two references name the same `NSView`.
+    fn same_view(a: &NSView, b: &NSView) -> bool {
+        std::ptr::eq(std::ptr::from_ref(a), std::ptr::from_ref(b))
+    }
+
+    fn promoted(id: u32, rect: [f32; 4]) -> PromotedOverlay {
+        PromotedOverlay {
+            id: OverlayId::new(id),
+            rect: byard_core::frame::Rect::new(rect[0], rect[1], rect[2], rect[3]),
+            modal: false,
+            frame: Box::new(byard_core::frame::RenderFrame::new()),
+        }
+    }
+
+    #[test]
+    fn a_promoted_overlay_is_drawn_before_the_present_in_the_same_transaction() {
+        // RFC-0069 §6: the overlay's child surface is presented inside the
+        // window's transaction, so motion on it is the same frame, not one
+        // later.
+        let mut hosts = super::super::Hosts::default();
+        let content = NSView::initWithFrame(
+            NSView::alloc(marker()),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(800.0, 600.0)),
+        );
+        let fake = FakeWindow { view: content };
+        let window = byard_core::WindowContext::new(&fake, byard_core::SurfaceId::MAIN, 2.0);
+        hosts.attach(&window);
+        let mut presented = false;
+        hosts.present(
+            byard_core::SurfaceId::MAIN,
+            &[],
+            &[],
+            &[promoted(1, [10.0, 10.0, 100.0, 100.0])],
+            None,
+            &mut || presented = true,
+        );
+        assert!(presented, "the window frame was presented");
+        assert_eq!(
+            hosts.trace,
+            ["begin", "overlays", "present", "commit"],
+            "the overlay step is inside the transaction, before the present"
+        );
+    }
+
+    #[test]
+    fn an_overlay_view_sits_above_the_platform_views_and_hit_tests_as_itself() {
+        let mut b = backend();
+        let host = make_host(&mut b);
+        host.place(&placement([0.0, 0.0, 200.0, 100.0]));
+        let overlay = promoted(1, [20.0, 30.0, 100.0, 50.0]);
+        let (view, is_new) = b
+            .place_overlay(byard_core::SurfaceId::MAIN, &overlay)
+            .expect("a child view");
+        assert!(is_new);
+
+        // Above the platform view: it is the content view's last subview.
+        let content = b.windows[0].source.view.clone();
+        let top = content.subviews().into_iter().last().expect("a subview");
+        assert!(same_view(&top, &view));
+
+        // Placed exactly where the overlay is, in AppKit's bottom-left space.
+        let frame = view.frame();
+        assert!(close(frame.origin.x as f32, 20.0), "{frame:?}");
+        assert!(
+            close((600.0 - frame.origin.y - frame.size.height) as f32, 30.0),
+            "{frame:?}"
+        );
+        assert!(close(frame.size.width as f32, 100.0), "{frame:?}");
+        assert!(close(frame.size.height as f32, 50.0), "{frame:?}");
+
+        // A press inside reaches the overlay, not the platform view under it.
+        let inside = content.hitTest(NSPoint::new(50.0, 555.0));
+        let inside = inside.expect("something is hit");
+        assert!(
+            same_view(&inside, &view),
+            "the overlay takes the press, not the OS view below it"
+        );
+        // Outside it, the press is not the overlay's.
+        let outside = content.hitTest(NSPoint::new(500.0, 500.0));
+        assert!(outside.is_none_or(|v| !same_view(&v, &view)));
+
+        // The next frame finds the same view rather than making another.
+        let (same, is_new) = b
+            .place_overlay(byard_core::SurfaceId::MAIN, &overlay)
+            .expect("the same view");
+        assert!(same_view(&same, &view));
+        assert!(!is_new);
+
+        // Closing it removes it; the platform view stays.
+        b.retain_overlays(&[]);
+        assert!(b.overlays.is_empty());
+        assert!(
+            content.subviews().iter().all(|v| !same_view(&v, &view)),
+            "the overlay view is gone"
+        );
+        assert_eq!(content.subviews().len(), 1, "the platform view remains");
+        host.remove();
     }
 
     #[test]

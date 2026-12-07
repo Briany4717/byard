@@ -118,6 +118,14 @@ impl HostView {
         )
     }
 
+    /// Takes keyboard focus back to Byard's content view, letting the OS view
+    /// go (RFC-0069 §7).
+    pub(super) fn blur(&self) {
+        if let Some(window) = self.content.window() {
+            window.makeFirstResponder(Some(&self.content));
+        }
+    }
+
     pub(super) fn remove(&self) {
         self.outer.removeFromSuperview();
     }
@@ -474,6 +482,20 @@ mod tests {
             LOG.lock().unwrap().push(format!("visible {visible}"));
         }
 
+        fn focus(
+            &mut self,
+            from: byard_core::render::FocusFrom,
+            host: &mut byard_core::render::Host<'_>,
+        ) -> bool {
+            LOG.lock().unwrap().push(format!("focus {from:?}"));
+            // Shift+Tab reached this view and its OS view has nothing before
+            // the first control: it hands focus straight back.
+            if from == byard_core::render::FocusFrom::End {
+                host.focus_left(from);
+            }
+            true
+        }
+
         fn destroy(&mut self, _host: &mut byard_core::render::Host<'_>) {
             LOG.lock().unwrap().push("destroy".to_string());
         }
@@ -513,9 +535,14 @@ mod tests {
     }
 
     /// The whole macOS host path: a queued `Create` makes the OS view, a
-    /// placement frames it and tells the view its physical size, and a
-    /// `Destroy` lets it go, all inside the present it was handed.
+    /// placement frames it and tells the view its physical size, focus enters
+    /// and leaves, and a `Destroy` lets it go, all inside the presents it was
+    /// handed.
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one path end to end: splitting it would repeat the window and the host"
+    )]
     fn a_change_and_a_placement_reach_the_os_view_in_one_present() {
         use byard_core::relay::{InputSender, WakeHub, WakeSlot};
         use byard_core::render::{PlatformViewChange, PlatformViewId};
@@ -533,7 +560,7 @@ mod tests {
 
         let hub = std::sync::Arc::new(WakeHub::standalone());
         let slot = std::sync::Arc::new(WakeSlot::new());
-        let (input, _input_rx) = crossbeam_channel::unbounded();
+        let (input, input_rx) = crossbeam_channel::unbounded();
         let id = PlatformViewId::new(1);
         let create = PlatformViewChange::Create {
             view: id,
@@ -606,6 +633,38 @@ mod tests {
             assert!(log.iter().any(|l| l == "visible false"), "{log:?}");
         }
         assert!(hosts.live[0].host.outer.isHidden());
+
+        // Focus enters: the view is asked, and what its OS view lets go comes
+        // back as an input event for the logic thread (RFC-0069 §7).
+        hosts.present(
+            byard_core::SurfaceId::MAIN,
+            &[PlatformViewChange::Focus {
+                view: id,
+                from: byard_core::render::FocusFrom::End,
+            }],
+            &[],
+            &mut || {},
+        );
+        assert!(LOG.lock().unwrap().iter().any(|l| l == "focus End"));
+        let left = input_rx.try_recv().expect("focus was reported back");
+        assert_eq!(left.kind, byard_core::EventKind::PlatformFocusLeft);
+        assert_eq!(
+            left.payload,
+            Some(byard_core::InputPayload::FocusLeft {
+                view: id,
+                forward: false,
+            })
+        );
+
+        // Focus leaves: nothing dangles, and the host is still there to be
+        // destroyed.
+        hosts.present(
+            byard_core::SurfaceId::MAIN,
+            &[PlatformViewChange::Blur { view: id }],
+            &[],
+            &mut || {},
+        );
+        assert_eq!(hosts.live.len(), 1);
 
         hosts.present(
             byard_core::SurfaceId::MAIN,

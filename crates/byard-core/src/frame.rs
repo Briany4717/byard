@@ -1981,6 +1981,12 @@ pub struct RenderFrame {
     /// and never allocated, for a program with no platform view.
     placements: Vec<crate::render::Placement>,
 
+    /// The `Overlay`s drawn into their own child surface above a platform view
+    /// (RFC-0069 §6), each with the second copy of what it draws, already in
+    /// the child surface's coordinates. Empty, and never allocated, for a
+    /// program that promotes none.
+    promoted: Vec<crate::render::PromotedOverlay>,
+
     /// Running global emission counter, mapped to a depth by [`draw_depth`].
     /// Reset each [`clear`](Self::clear); advanced by every `push_*` drawable.
     draw_seq: u32,
@@ -2242,6 +2248,21 @@ impl RenderFrame {
         self.access.as_mut()
     }
 
+    /// Takes the accessibility tree being built, leaving this frame without
+    /// one.
+    ///
+    /// A subtree painted into another frame (a promoted overlay, RFC-0069 §6)
+    /// lends it the window's tree for the walk, so its nodes still join the
+    /// window's tree rather than the child surface's copy, which is never read.
+    pub fn take_access(&mut self) -> Option<crate::access::AccessTree> {
+        self.access.take()
+    }
+
+    /// Gives back a tree taken with [`take_access`](Self::take_access).
+    pub fn put_access(&mut self, tree: crate::access::AccessTree) {
+        self.access = Some(tree);
+    }
+
     /// How many nodes the frame's accessibility storage can hold without
     /// allocating, whether or not a tree is in use. Zero until a tree has
     /// first been built: what "a frame with the flag off allocates nothing
@@ -2310,6 +2331,7 @@ impl RenderFrame {
         self.native_textures.clear();
         self.native_calls.clear();
         self.placements.clear();
+        self.promoted.clear();
         self.layer_marks.clear();
         self.dev_base = None;
         self.draw_seq = 0;
@@ -2452,6 +2474,120 @@ impl RenderFrame {
     #[must_use]
     pub fn has_placements(&self) -> bool {
         !self.placements.is_empty()
+    }
+
+    /// Takes this frame's platform-view placements, leaving the pool empty.
+    ///
+    /// Used when a subtree was painted into a frame of its own (a promoted
+    /// overlay, RFC-0069 §6): the placements belong to the window's frame,
+    /// where the main thread applies them, not to the child surface's copy.
+    pub fn take_placements(&mut self) -> Vec<crate::render::Placement> {
+        std::mem::take(&mut self.placements)
+    }
+
+    /// Moves what `from` still owes the window into this frame: its platform
+    /// placements, controller calls and IME caret.
+    ///
+    /// A promoted overlay is painted into a frame of its own (RFC-0069 §6).
+    /// Its pixels go to the child surface, but these are not pixels: they are
+    /// instructions to the main thread about where the OS view of a platform
+    /// view inside it goes, calls a controller has to receive, and where the
+    /// input method should follow the caret. The child surface's copy is
+    /// never read for them.
+    pub fn absorb_control(&mut self, from: &mut Self) {
+        self.placements.append(&mut from.placements);
+        self.native_calls.append(&mut from.native_calls);
+        if let Some(caret) = from.text_input.take() {
+            self.text_input = Some(caret);
+        }
+    }
+
+    /// Records an `Overlay` drawn into its own child surface above a platform
+    /// view (RFC-0069 §6).
+    pub fn push_promoted(&mut self, overlay: crate::render::PromotedOverlay) {
+        self.promoted.push(overlay);
+    }
+
+    /// The overlays promoted above a platform view this frame, in mount order.
+    /// Empty for a program that promotes none, and the vector is not allocated
+    /// until one is.
+    #[must_use]
+    pub fn promoted(&self) -> &[crate::render::PromotedOverlay] {
+        &self.promoted
+    }
+
+    /// Whether any overlay was promoted this frame.
+    #[must_use]
+    pub fn has_promoted(&self) -> bool {
+        !self.promoted.is_empty()
+    }
+
+    /// Moves everything this frame draws by `(dx, dy)` logical pixels.
+    ///
+    /// Used on the copy of a promoted overlay that goes into its child surface:
+    /// it is painted at the window's coordinates, like everything else, and the
+    /// child surface's top-left is where the overlay is, so the copy is moved
+    /// to the child's own space before it is handed over (RFC-0069 §6).
+    ///
+    /// Geometry the shaders place through a transform is moved by the
+    /// transform; the pools that carry screen-space coordinates (text, images,
+    /// glyphs) are moved directly. Native-view batches are opaque bytes the
+    /// engine cannot interpret, so they are not moved; a promoted overlay
+    /// containing a native view is what that costs.
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        for instance in &mut self.instances {
+            instance.transform.translate[0] += dx;
+            instance.transform.translate[1] += dy;
+        }
+        for decorated in &mut self.decorated {
+            decorated.base.transform.translate[0] += dx;
+            decorated.base.transform.translate[1] += dy;
+        }
+        for texture in &mut self.textures {
+            texture.rect[0] += dx;
+            texture.rect[1] += dy;
+        }
+        for text in &mut self.texts {
+            text.x += dx;
+            text.y += dy;
+        }
+        for vector in &mut self.vector_instances {
+            vector.screen_rect[0] += dx;
+            vector.screen_rect[1] += dy;
+        }
+        for shape in &mut self.canvas_shapes {
+            shape.transform.translate[0] += dx;
+            shape.transform.translate[1] += dy;
+        }
+        for fill in &mut self.fills {
+            fill.transform.translate[0] += dx;
+            fill.transform.translate[1] += dy;
+        }
+        for ripple in &mut self.ripples {
+            ripple.t_translate[0] += dx;
+            ripple.t_translate[1] += dy;
+        }
+        for backdrop in &mut self.backdrops {
+            backdrop.transform.translate[0] += dx;
+            backdrop.transform.translate[1] += dy;
+        }
+        for clip in &mut self.clips {
+            clip.rect.x += dx;
+            clip.rect.y += dy;
+            clip.mask_bounds.x += dx;
+            clip.mask_bounds.y += dy;
+        }
+        for group in &mut self.groups {
+            group.pivot[0] += dx;
+            group.pivot[1] += dy;
+        }
+        if let Some(input) = &mut self.text_input {
+            input.caret.x += dx;
+            input.caret.y += dy;
+        }
     }
 
     /// Appends a [`BoxInstance`] to the frame.
@@ -5286,6 +5422,81 @@ mod paint_digest_tests {
         f.push_decorated(card());
         d.apply(&mut f);
         assert!(!f.decorated()[0].dirty);
+    }
+
+    /// A promoted overlay is painted at the window's coordinates and handed to
+    /// its child surface in the child's: every pool that carries geometry
+    /// moves by the same offset, so the copy lands exactly over the original.
+    #[test]
+    fn translating_moves_every_geometry_pool_into_a_child_surfaces_space() {
+        let mut f = RenderFrame::new();
+        let mut solid = BoxInstance::default();
+        solid.transform.translate = [10.0, 20.0];
+        f.push_instance(solid);
+        let mut decorated = DecoratedBox::default();
+        decorated.base.transform.translate = [10.0, 20.0];
+        f.push_decorated(decorated);
+        f.push_texture(TextureSampler {
+            rect: [10.0, 20.0, 5.0, 5.0],
+            src: String::new(),
+            fit: ImageFit::Fill,
+            radii: [0.0; 4],
+            smooth: 0.0,
+            opacity: 1.0,
+            dirty: true,
+        });
+        f.push_text(TextLine {
+            x: 10.0,
+            y: 20.0,
+            ..line("a")
+        });
+        f.push_vector(VectorInstance::new(
+            Rect::new(10.0, 20.0, 5.0, 5.0),
+            Rect::new(0.0, 0.0, 1.0, 1.0),
+            [1.0; 4],
+            1.0,
+            0,
+        ));
+        let mut shape = CanvasShape::default();
+        shape.transform.translate = [10.0, 20.0];
+        f.push_canvas_shape(shape);
+        let mut ripple = <RippleInstance as bytemuck::Zeroable>::zeroed();
+        ripple.t_translate = [10.0, 20.0];
+        f.push_ripple(ripple);
+        f.begin_clip(Rect::new(10.0, 20.0, 30.0, 40.0));
+
+        f.translate(-10.0, -20.0);
+
+        assert_eq!(f.instances()[0].transform.translate, [0.0, 0.0]);
+        assert_eq!(f.decorated()[0].base.transform.translate, [0.0, 0.0]);
+        assert_eq!(f.textures()[0].rect, [0.0, 0.0, 5.0, 5.0]);
+        assert_eq!((f.texts()[0].x, f.texts()[0].y), (0.0, 0.0));
+        assert_eq!(f.vector_instances()[0].screen_rect, [0.0, 0.0, 5.0, 5.0]);
+        assert_eq!(f.canvas_shapes()[0].transform.translate, [0.0, 0.0]);
+        assert_eq!(f.ripples()[0].t_translate, [0.0, 0.0]);
+        assert_eq!(f.clips()[0].rect, Rect::new(0.0, 0.0, 30.0, 40.0));
+        // Nothing moves twice: a zero offset is a no-op.
+        let before = f.texts()[0].x;
+        f.translate(0.0, 0.0);
+        assert_eq!(f.texts()[0].x, before);
+    }
+
+    #[test]
+    fn a_promoted_overlay_is_carried_until_the_frame_is_cleared() {
+        let mut f = RenderFrame::new();
+        assert!(!f.has_promoted());
+        assert!(f.promoted().is_empty());
+        f.push_promoted(crate::render::PromotedOverlay {
+            id: crate::render::OverlayId::new(3),
+            rect: Rect::new(1.0, 2.0, 30.0, 40.0),
+            modal: true,
+            frame: Box::new(RenderFrame::new()),
+        });
+        assert!(f.has_promoted());
+        assert_eq!(f.promoted()[0].id, crate::render::OverlayId::new(3));
+        assert!(f.promoted()[0].modal);
+        f.clear();
+        assert!(!f.has_promoted(), "a reused frame carries none of the last");
     }
 
     #[test]

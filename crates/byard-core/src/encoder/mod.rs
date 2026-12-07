@@ -1016,6 +1016,21 @@ impl EncoderSubsystem {
         self.t.key == key || self.parked.iter().any(|p| p.key == key)
     }
 
+    /// Makes the target's next frame redraw everything.
+    ///
+    /// The incremental path trusts that a primitive at an index is the same
+    /// primitive as last frame. A promoted overlay's copy is rebuilt from
+    /// scratch every frame (RFC-0069 §6), so its indices mean nothing across
+    /// frames and only a full redraw is honest. Returns `false` for a target
+    /// this encoder does not know.
+    pub fn force_full_redraw(&mut self, key: TargetKey) -> bool {
+        if !self.bind_target(key) {
+            return false;
+        }
+        self.t.needs_full_redraw = true;
+        true
+    }
+
     /// The format every surface of this encoder draws in.
     #[must_use]
     pub const fn target_format(&self) -> wgpu::TextureFormat {

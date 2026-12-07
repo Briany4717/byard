@@ -1013,10 +1013,10 @@ impl Shell {
         }
         let mut ids = Vec::new();
         for id in std::mem::take(&mut self.queued) {
-            let ready = self
-                .surfs
-                .get(id)
-                .is_some_and(|s| s.drawable && s.configured && s.want_draw && !s.callback_pending);
+            let ready = !self.visibility.is_hidden(id)
+                && self.surfs.get(id).is_some_and(|s| {
+                    s.drawable && s.configured && s.want_draw && !s.callback_pending
+                });
             // A surface with no frame yet keeps waiting: the first one the
             // logic thread publishes wakes the loop.
             if ready && self.host.frame_version(id).is_some() && !ids.contains(&id) {
@@ -1034,7 +1034,6 @@ impl Shell {
                 s.want_draw = false;
                 s.callback_pending = true;
                 s.wl.frame(&self.qh, s.wl.clone());
-                self.visibility.on_wayland_frame_pending(id, now);
             }
         }
         if let Err(e) = self.host.on_redraw_round(&ids) {
@@ -1048,6 +1047,7 @@ impl Shell {
             };
             if presented.contains(&id) {
                 s.misses = 0;
+                self.visibility.on_wayland_frame_pending(id, now);
                 continue;
             }
             // Nothing was committed (a swapchain that had to be made again,
@@ -1084,6 +1084,19 @@ impl Shell {
                 .is_some_and(|l| l.keyboard == byard_core::surface::KeyboardMode::OnDemand)
             {
                 self.configure_surface(id, &spec);
+            }
+        }
+    }
+
+    /// Applies `xdg_toplevel::State::Suspended` from a Wayland window configure.
+    pub(crate) fn set_suspended(&mut self, id: SurfaceId, suspended: bool) {
+        if let Some(vis) = self.visibility.on_occluded(id, suspended, None) {
+            self.host.on_surface_visibility(id, vis);
+            if vis.is_visible()
+                && let Some(s) = self.surfs.get_mut(id)
+            {
+                s.want_draw = true;
+                self.queue(id);
             }
         }
     }

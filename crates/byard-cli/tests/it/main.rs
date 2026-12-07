@@ -53,6 +53,7 @@ mod package_distribution;
 mod package_testing_example;
 mod path_in_clip_example;
 mod platform_views_declared;
+mod platform_views_headless;
 mod profiling_example;
 mod radio_button_example;
 mod registry_http;

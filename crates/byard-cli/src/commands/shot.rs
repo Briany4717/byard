@@ -520,6 +520,24 @@ impl Scene {
         self.interp.take_faults()
     }
 
+    /// Raises a platform view's event, as its OS half would, and runs the
+    /// frame the handler settles on (RFC-0069 §11).
+    pub fn emit_platform(
+        &mut self,
+        view: &str,
+        event: &str,
+        value: byard_core::bridge::HostValue,
+    ) -> Result<(), String> {
+        self.interp.emit_platform_event(view, event, value)?;
+        self.frame_with(&[]);
+        Ok(())
+    }
+
+    /// The commands a platform view has been sent, in order (RFC-0070 §4).
+    pub fn platform_commands(&self, view: &str) -> Result<Vec<String>, String> {
+        self.interp.platform_commands(view)
+    }
+
     /// Whether the program has surfaces (windows, panels), and is drawn by
     /// surface.
     pub fn has_windows(&self) -> bool {

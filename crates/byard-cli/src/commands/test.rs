@@ -63,6 +63,17 @@ impl Check {
 enum TestStep {
     Act(Act),
     Check(Check),
+    /// Raise a platform view's event (RFC-0069 §11).
+    Emit {
+        view: String,
+        event: String,
+        value: Value,
+    },
+    /// Assert the commands a platform view was sent, in order (RFC-0070 §4).
+    ExpectCommands {
+        view: String,
+        calls: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,6 +117,7 @@ const TEST_KEYS: &[&str] = &[
 const ACT_KEYS: &[&str] = &[
     "tap", "hold", "release", "hover", "drag", "key", "type", "wait",
 ];
+const VIEW_KEYS: &[&str] = &["emit", "expect_commands"];
 const CHECK_KEYS: &[&str] = &["expect", "exact", "not", "not_exact"];
 
 fn unknown_key(key: &str, allowed: &[&str]) -> String {
@@ -225,8 +237,11 @@ fn check_of(t: &Table) -> Result<Check, String> {
 
 fn step_of(t: &Table) -> Result<TestStep, String> {
     for k in t.keys() {
-        if !ACT_KEYS.contains(&k.as_str()) && !CHECK_KEYS.contains(&k.as_str()) {
-            return Err(unknown_key(k, &[ACT_KEYS, CHECK_KEYS].concat()));
+        if !ACT_KEYS.contains(&k.as_str())
+            && !CHECK_KEYS.contains(&k.as_str())
+            && !VIEW_KEYS.contains(&k.as_str())
+        {
+            return Err(unknown_key(k, &[ACT_KEYS, CHECK_KEYS, VIEW_KEYS].concat()));
         }
     }
     let acts: Vec<&str> = ACT_KEYS
@@ -234,16 +249,21 @@ fn step_of(t: &Table) -> Result<TestStep, String> {
         .copied()
         .filter(|k| t.contains_key(*k))
         .collect();
+    let views: Vec<&str> = VIEW_KEYS
+        .iter()
+        .copied()
+        .filter(|k| t.contains_key(*k))
+        .collect();
     let has_check = CHECK_KEYS.iter().any(|k| t.contains_key(*k));
-    match (acts.as_slice(), has_check) {
-        ([], true) => Ok(TestStep::Check(check_of(t)?)),
-        ([], false) => Err("an empty step".into()),
-        ([_], true) | ([_, _, ..], _) => Err(
-            "a step does one thing: one of tap, hold, release, hover, drag, key, type, wait, or checks \
-             (expect, exact, not, not_exact)"
+    match (acts.as_slice(), views.as_slice(), has_check) {
+        ([], [], true) => Ok(TestStep::Check(check_of(t)?)),
+        ([], [], false) => Err("an empty step".into()),
+        ([_], [], true) | ([_, _, ..], _, _) | (_, [_, _, ..], _) => Err(
+            "a step does one thing: one of tap, hold, release, hover, drag, key, type, wait, \
+             emit, expect_commands, or checks (expect, exact, not, not_exact)"
                 .into(),
         ),
-        ([act], false) => {
+        ([act], [], false) => {
             let v = &t[*act];
             Ok(TestStep::Act(match *act {
                 "tap" => Act::Tap(target_of(v, act)?),
@@ -264,7 +284,84 @@ fn step_of(t: &Table) -> Result<TestStep, String> {
                 _ => Act::Wait(ms_of(v, act)?),
             }))
         }
+        ([], ["emit"], false) => {
+            let (view, event, value) = emit_of(&t["emit"])?;
+            Ok(TestStep::Emit { view, event, value })
+        }
+        ([], ["expect_commands"], false) => {
+            let (view, calls) = expect_commands_of(&t["expect_commands"])?;
+            Ok(TestStep::ExpectCommands { view, calls })
+        }
+        _ => Err("a step does one thing".into()),
     }
+}
+
+/// `emit = { view = "web", event = "title", value = "Docs" }`: one platform
+/// view's event and the value it carries.
+fn emit_of(v: &Value) -> Result<(String, String, Value), String> {
+    let t = v
+        .as_table()
+        .ok_or("`emit` takes { view = \"web\", event = \"title\", value = \"Docs\" }")?;
+    for k in t.keys() {
+        if !matches!(k.as_str(), "view" | "event" | "value") {
+            return Err(format!(
+                "unknown key `{k}` in `emit`; the keys are view, event, value"
+            ));
+        }
+    }
+    let get = |k: &str| t.get(k).ok_or_else(|| format!("`emit` needs `{k}`"));
+    let view = string_of(get("view")?, "emit.view")?;
+    let event = string_of(get("event")?, "emit.event")?;
+    let value = t
+        .get("value")
+        .cloned()
+        .unwrap_or_else(|| Value::String(String::new()));
+    Ok((view, event, value))
+}
+
+/// `expect_commands = { view = "web", calls = ["goBack()"] }`: what a platform
+/// view must have been sent, in order.
+fn expect_commands_of(v: &Value) -> Result<(String, Vec<String>), String> {
+    let t = v
+        .as_table()
+        .ok_or("`expect_commands` takes { view = \"web\", calls = [\"goBack()\"] }")?;
+    for k in t.keys() {
+        if !matches!(k.as_str(), "view" | "calls") {
+            return Err(format!(
+                "unknown key `{k}` in `expect_commands`; the keys are view, calls"
+            ));
+        }
+    }
+    let view = string_of(
+        t.get("view").ok_or("`expect_commands` needs `view`")?,
+        "expect_commands.view",
+    )?;
+    let calls = strings_of(
+        t.get("calls").ok_or("`expect_commands` needs `calls`")?,
+        "expect_commands.calls",
+    )?;
+    Ok((view, calls))
+}
+
+/// A TOML value as a platform event or command argument carries it.
+fn host_of(v: &Value) -> Result<byard_core::bridge::HostValue, String> {
+    use byard_core::bridge::HostValue;
+    Ok(match v {
+        Value::String(s) => HostValue::Str(s.clone()),
+        Value::Integer(n) => HostValue::Int(*n),
+        Value::Float(f) => HostValue::Float(*f),
+        Value::Boolean(b) => HostValue::Bool(*b),
+        Value::Array(items) => {
+            HostValue::List(items.iter().map(host_of).collect::<Result<Vec<_>, _>>()?)
+        }
+        Value::Table(fields) => HostValue::Record(
+            fields
+                .iter()
+                .map(|(k, v)| Ok((k.clone(), host_of(v)?)))
+                .collect::<Result<Vec<_>, String>>()?,
+        ),
+        Value::Datetime(_) => return Err("a date is not a platform event value".into()),
+    })
 }
 
 /// The tests of one scenario file. Every mistake in it, not the first.
@@ -393,10 +490,11 @@ fn parse_file(file: &str, text: &str) -> Result<Vec<Test>, Vec<String>> {
         }
         if ok
             && case.last.is_empty()
-            && !case
-                .steps
-                .iter()
-                .any(|s| matches!(s, TestStep::Check(c) if !c.is_empty()))
+            && !case.steps.iter().any(|s| match s {
+                TestStep::Check(c) => !c.is_empty(),
+                TestStep::ExpectCommands { .. } => true,
+                TestStep::Act(_) | TestStep::Emit { .. } => false,
+            })
         {
             err(
                 &label,
@@ -567,6 +665,7 @@ fn tree_text(scene: &Scene) -> String {
 }
 
 /// Runs one test. `Ok` carries the scene, for its picture.
+#[allow(clippy::too_many_lines)]
 fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) {
     let view = project
         .view(test.view.as_deref())
@@ -625,6 +724,38 @@ fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) 
                     .map_or("before any input".to_string(), |d| format!("after {d}"));
                 (!reasons.is_empty())
                     .then(|| (format!("step {} (a check, {when})", i + 1), reasons))
+            }
+            TestStep::Emit { view, event, value } => {
+                let desc = format!("emit {event} on {view}");
+                let failed = match host_of(value)
+                    .and_then(|value| scene.emit_platform(view, event, value))
+                {
+                    Ok(()) => None,
+                    Err(e) => Some((format!("step {} ({desc}) could not run", i + 1), vec![e])),
+                };
+                prev = Some(desc);
+                failed
+            }
+            TestStep::ExpectCommands { view, calls } => {
+                let desc = format!("expect_commands on {view}");
+                let failed = match scene.platform_commands(view) {
+                    Err(e) => Some((format!("step {} ({desc}) could not run", i + 1), vec![e])),
+                    Ok(actual) if actual == *calls => None,
+                    Ok(actual) => Some((
+                        format!("step {} ({desc})", i + 1),
+                        vec![format!(
+                            "expected the commands\n    {}\n  but the view was sent\n    {}",
+                            calls.join("\n    "),
+                            if actual.is_empty() {
+                                "(none)".to_string()
+                            } else {
+                                actual.join("\n    ")
+                            }
+                        )],
+                    )),
+                };
+                prev = Some(desc);
+                failed
             }
         };
         if let Some((at, reasons)) = failed {

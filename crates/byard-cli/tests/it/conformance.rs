@@ -331,6 +331,17 @@ fn run(
     wait: u32,
     edition: byard_compiler::edition::Edition,
 ) -> Outcome {
+    // A platform view's Rust is never linked here: declare the one the cases
+    // use, as `byard check` reads it from `byard.toml` (RFC-0069 §Q8).
+    byard_core::render::platform::declare(
+        "WebView",
+        &[byard_core::render::registry::DeclaredProp {
+            name: "url".to_string(),
+            ty: byard_core::render::registry::NativePropType::Str,
+            layout: false,
+        }],
+        &["title".to_string()],
+    );
     let program = resolve(source, packages, edition);
     let found = byard_project::check::check_program(&program, Theme::byard_base());
     let mut outcome = Outcome::default();

@@ -330,10 +330,10 @@ fn close_second(scene: &mut Scene, gpu: Option<&mut GpuBench>, second: SecondWin
 }
 
 fn run_cycles(scene: &mut Scene, mut gpu: Option<&mut GpuBench>) -> Measured {
-    // Warm up ten open/close cycles so driver command/descriptor pools (up
-    // to 3 frames in flight) and glyph caches reach steady state before
-    // measuring leak return.
-    let warmup_cycles = 10;
+    // Warm up thirty open/close cycles so driver command/descriptor pools (up
+    // to 3 frames in flight), allocator arenas, and glyph caches reach steady
+    // state before measuring leak return.
+    let warmup_cycles = 30;
     let total_cycles = warmup_cycles + CYCLES;
 
     let mut rss_start = 0_u64;

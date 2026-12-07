@@ -16,7 +16,13 @@
 //! | ```` ```byld,fails ````    | At least one diagnostic. For showing what an error looks like. |
 //! | ```` ```byld,faults ````   | A complete file that checks clean and faults when its first frame is drawn. |
 //! | ```` ```byld,ignore ````   | Not checked. Say why in a comment beside it.            |
-//! | ```` ```byld,edition2027 ```` | As the plain fence, written in edition 2027 (it combines with `fragment`: `byld,fragment,edition2027`). |
+//! | ```` ```byld,edition2027 ```` | As the plain fence, checked in edition 2027 only (it combines with the others: `byld,fragment,edition2027`). |
+//! | ```` ```byld,edition2026 ```` | As the plain fence, checked in edition 2026 only. |
+//!
+//! A sample with no edition tag is checked in every edition, and must hold
+//! in each: a new project is written in the newest one, and a reader whose
+//! project is older reads the same page. A sample that shows what one
+//! edition does names it.
 //!
 //! Two more tags keep the prose honest:
 //!
@@ -313,6 +319,25 @@ fn faults_of_a_sound_sample(
     Ok(faults)
 }
 
+/// The editions a block is checked in: the one its fence names, or every one.
+fn editions_of(block: &Block) -> Vec<byard_compiler::edition::Edition> {
+    use byard_compiler::edition::Edition;
+    let named: Vec<Edition> = Edition::ALL
+        .into_iter()
+        .filter(|e| {
+            block
+                .tags
+                .iter()
+                .any(|t| *t == format!("edition{}", e.as_str()))
+        })
+        .collect();
+    if named.is_empty() {
+        Edition::ALL.to_vec()
+    } else {
+        named
+    }
+}
+
 /// The text to check for a block, and how many lines the test added above it.
 fn source_of(block: &Block, mode: Mode) -> (String, usize) {
     match mode {
@@ -346,10 +371,10 @@ fn mode_of(block: &Block) -> Result<Mode, String> {
             "fails" => Mode::Fails,
             "faults" => Mode::Faults,
             "ignore" => Mode::Ignore,
-            "edition2027" => continue,
+            "edition2026" | "edition2027" => continue,
             other => {
                 return Err(format!(
-                    "{}: unknown tag `{other}` on a byld block (use fragment, fails, faults or ignore)",
+                    "{}: unknown tag `{other}` on a byld block (use fragment, fails, faults, ignore, edition2026 or edition2027)",
                     block.place()
                 ));
             }
@@ -373,9 +398,9 @@ struct Tally {
 fn check_samples(blocks: &[Block]) -> Result<Tally, String> {
     let mut problems = String::new();
     let mut tally = Tally::default();
-    // The messages the previous block produced, for a `diagnostic` block that
-    // quotes them.
-    let mut shown: Option<(usize, Vec<String>)> = None;
+    // The messages the previous block produced, once per edition it is
+    // checked in, for a `diagnostic` block that quotes them.
+    let mut shown: Option<(usize, Vec<Vec<String>>)> = None;
 
     for (index, block) in blocks.iter().enumerate() {
         if block.language() == "diagnostic" {
@@ -389,7 +414,10 @@ fn check_samples(blocks: &[Block]) -> Result<Tally, String> {
                 continue;
             };
             for quoted in block.body.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                if !produced.iter().any(|p| p.contains(quoted)) {
+                let missing = produced
+                    .iter()
+                    .find(|each| !each.iter().any(|p| p.contains(quoted)));
+                if let Some(produced) = missing {
                     let _ = writeln!(
                         problems,
                         "{}: the guide quotes a diagnostic the sample does not produce:\n    {quoted}\n  it produces:\n{}",
@@ -415,55 +443,60 @@ fn check_samples(blocks: &[Block]) -> Result<Tally, String> {
             continue;
         }
         let (src, added) = source_of(block, mode);
-        let edition = if block.tags.iter().any(|t| t == "edition2027") {
-            byard_compiler::edition::Edition::E2027
-        } else {
-            byard_compiler::edition::Edition::BASELINE
-        };
-        let found = diagnostics_of(&src, edition);
         match mode {
-            Mode::Whole | Mode::Fragment => {
-                if mode == Mode::Whole {
-                    tally.checked += 1;
-                } else {
-                    tally.fragments += 1;
-                }
-                if !found.is_empty() {
-                    let lines: Vec<String> = found
-                        .iter()
-                        .map(|d| in_chapter_lines(block, added, d))
-                        .collect();
-                    let _ = writeln!(
-                        problems,
-                        "{}: this byld sample does not check ({} diagnostic{}):\n{}\n  (a `byld,fails` fence is for a sample that is meant to be wrong)",
-                        block.place(),
-                        lines.len(),
-                        if lines.len() == 1 { "" } else { "s" },
-                        indent_lines(&lines)
-                    );
-                }
-            }
-            Mode::Fails => {
-                tally.fails += 1;
-                if found.is_empty() {
-                    let _ = writeln!(
-                        problems,
-                        "{}: this `byld,fails` sample checks clean, so it shows nothing wrong",
-                        block.place()
-                    );
-                }
-                shown = Some((index, found));
-            }
-            Mode::Faults => {
-                tally.faults += 1;
-                match faults_of_a_sound_sample(&src, edition, &found) {
-                    Ok(faults) => shown = Some((index, faults)),
-                    Err(why) => {
-                        let _ = writeln!(problems, "{}: {why}", block.place());
+            Mode::Whole => tally.checked += 1,
+            Mode::Fragment => tally.fragments += 1,
+            Mode::Fails => tally.fails += 1,
+            Mode::Faults => tally.faults += 1,
+            Mode::Ignore => {}
+        }
+        let editions = editions_of(block);
+        let mut produced = Vec::new();
+        for &edition in &editions {
+            // Which edition a problem is in, when the sample is checked in more than one.
+            let place = if editions.len() > 1 {
+                format!("{} (edition {})", block.place(), edition.as_str())
+            } else {
+                block.place()
+            };
+            let found = diagnostics_of(&src, edition);
+            match mode {
+                Mode::Whole | Mode::Fragment => {
+                    if !found.is_empty() {
+                        let lines: Vec<String> = found
+                            .iter()
+                            .map(|d| in_chapter_lines(block, added, d))
+                            .collect();
+                        let _ = writeln!(
+                            problems,
+                            "{}: this byld sample does not check ({} diagnostic{}):\n{}\n  (a `byld,fails` fence is for a sample that is meant to be wrong)",
+                            place,
+                            lines.len(),
+                            if lines.len() == 1 { "" } else { "s" },
+                            indent_lines(&lines)
+                        );
                     }
                 }
+                Mode::Fails => {
+                    if found.is_empty() {
+                        let _ = writeln!(
+                            problems,
+                            "{place}: this `byld,fails` sample checks clean, so it shows nothing wrong"
+                        );
+                    }
+                    produced.push(found);
+                }
+                Mode::Faults => match faults_of_a_sound_sample(&src, edition, &found) {
+                    Ok(faults) => produced.push(faults),
+                    Err(why) => {
+                        let _ = writeln!(problems, "{place}: {why}");
+                    }
+                },
+                Mode::Ignore => {}
             }
-            Mode::Ignore => {}
+        }
+        if matches!(mode, Mode::Fails | Mode::Faults) {
+            shown = Some((index, produced));
         }
     }
 
@@ -556,6 +589,28 @@ fn the_harness_reports_what_it_should() {
         check_samples(&sound)
             .unwrap_err()
             .contains("runs without a fault")
+    );
+
+    // A sample with no edition tag holds in every edition, and a problem
+    // names the one it is in; a sample that shows one edition names it.
+    let ternary = "View Main() {\n    var a = false\n    var b = true\n    Text(a || b ? \"on\" : \"off\")\n}\n";
+    let untagged = chapter(&format!("```byld\n{ternary}```\n"));
+    let said = check_samples(&untagged).unwrap_err();
+    assert!(said.contains("(edition 2026)"), "{said}");
+    assert!(!said.contains("(edition 2027)"), "{said}");
+    let in_2027 = chapter(&format!("```byld,edition2027\n{ternary}```\n"));
+    assert!(check_samples(&in_2027).is_ok());
+    let in_2026 = chapter(&format!(
+        "```byld,fails,edition2026\n{ternary}```\n```diagnostic\nwarning[MixedTernaryPrecedence]\n```\n"
+    ));
+    assert!(check_samples(&in_2026).is_ok());
+    let both = chapter(&format!(
+        "```byld,fails\n{ternary}```\n```diagnostic\nwarning[MixedTernaryPrecedence]\n```\n"
+    ));
+    assert!(
+        check_samples(&both)
+            .unwrap_err()
+            .contains("(edition 2027): this `byld,fails` sample checks clean")
     );
 
     // A tag the test does not know is not silently skipped.

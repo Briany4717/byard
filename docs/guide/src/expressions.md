@@ -72,7 +72,7 @@ In edition 2026, `? :` binds tighter than `||`, unlike C and JavaScript, so
 `a || b ? x : y` is `a || (b ? x : y)`. That is almost never what was meant, so the
 checker warns about it. Write the parentheses you mean, `(a || b) ? x : y`:
 
-```byld,fails
+```byld,fails,edition2026
 View Main() {
     var a = false
     var b = true

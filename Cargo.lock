@@ -672,6 +672,7 @@ dependencies = [
  "bytemuck",
  "crossbeam-channel",
  "directories",
+ "futures-core",
  "glyphon",
  "image",
  "naga",

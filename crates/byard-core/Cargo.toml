@@ -31,6 +31,10 @@ ttf-parser = "0.25"
 # zero-allocation-steady-state frame recycling, and the async I/O pool.
 arc-swap = "1"
 crossbeam-channel.workspace = true
+# RFC-0070 §1: the `Stream` trait a controller method returns. Already in the
+# tree through the HTTP capability (reqwest/hyper), so it adds a name to the
+# graph and nothing to the build.
+futures-core = "0.3"
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 # Image decode for the `TextureSampler` pipeline. PNG/JPEG only
 # keeps the dependency tree small; the runner/host owns decode, not the interp.

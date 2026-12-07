@@ -312,3 +312,124 @@ fn a_controller_field_keeps_its_name() {
     assert_eq!(Counter::byard_field_type("pageSize"), None);
     assert_eq!(Counter { page_size: 1 }.page_size, 1);
 }
+
+// ── Streams (RFC-0070 §1) ────────────────────────────────────────────────────
+
+/// A stream written by hand, so the test needs no async runtime to build it.
+struct Count(i64);
+
+impl byard::Stream for Count {
+    type Item = i64;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<i64>> {
+        let this = self.get_mut();
+        if this.0 <= 0 {
+            return std::task::Poll::Ready(None);
+        }
+        this.0 -= 1;
+        std::task::Poll::Ready(Some(this.0))
+    }
+}
+
+/// A stream whose items are fallible.
+struct Fallible(i64);
+
+impl byard::Stream for Fallible {
+    type Item = Result<i64, String>;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        if this.0 <= 0 {
+            return std::task::Poll::Ready(None);
+        }
+        this.0 -= 1;
+        if this.0 == 1 {
+            return std::task::Poll::Ready(Some(Err("one less".to_string())));
+        }
+        std::task::Poll::Ready(Some(Ok(this.0)))
+    }
+}
+
+#[byard_controller]
+#[derive(Clone)]
+struct Ticker;
+
+#[byard_controller]
+impl Ticker {
+    fn count(&self, to: i64) -> impl byard::Stream<Item = i64> {
+        Count(to)
+    }
+
+    fn fallible(&self, to: i64) -> Result<impl byard::Stream<Item = Result<i64, String>>, String> {
+        if to < 0 {
+            return Err("negative".to_string());
+        }
+        Ok(Fallible(to))
+    }
+
+    #[byard(latest)]
+    fn latest_count(&self) -> impl byard::Stream<Item = i64> {
+        Count(3)
+    }
+
+    #[byard(complete)]
+    async fn save(&self) -> i64 {
+        1
+    }
+}
+
+fn drain<S: byard::Stream + Unpin>(mut stream: S) -> Vec<S::Item> {
+    pollster::block_on(async move {
+        let mut out = Vec::new();
+        while let Some(item) = byard::bridge::next_item(&mut stream).await {
+            out.push(item);
+        }
+        out
+    })
+}
+
+#[test]
+fn a_stream_method_is_described_and_dispatched_as_one() {
+    assert_eq!(
+        Ticker.stream_methods(),
+        &["count", "fallible", "latestCount"]
+    );
+    assert_eq!(Ticker.latest_methods(), &["latestCount"]);
+    assert!(Ticker.completes_on_unmount("save"));
+    assert!(!Ticker.completes_on_unmount("count"));
+
+    let stream = Ticker
+        .invoke_stream("count", vec![HostValue::Int(3)])
+        .expect("count is a stream");
+    assert_eq!(
+        drain(stream),
+        [
+            Ok(HostValue::Int(2)),
+            Ok(HostValue::Int(1)),
+            Ok(HostValue::Int(0))
+        ]
+    );
+
+    // The outer `Result` fails before the first item, as an error item.
+    let failed = Ticker
+        .invoke_stream("fallible", vec![HostValue::Int(-1)])
+        .expect("fallible is a stream");
+    assert_eq!(drain(failed), [Err(HostValue::Str("negative".into()))]);
+    // And a fallible item keeps its `Err`.
+    let mixed = Ticker
+        .invoke_stream("fallible", vec![HostValue::Int(5)])
+        .expect("fallible is a stream");
+    let items = drain(mixed);
+    assert!(items.iter().any(std::result::Result::is_err), "{items:?}");
+
+    // A stream has no single answer, so `invoke` says so rather than running it.
+    let reply = pollster::block_on(Ticker.invoke("count", vec![]));
+    assert!(matches!(&reply, Err(HostValue::Record(_))), "{reply:?}");
+    assert!(Ticker.invoke_stream("nope", vec![]).is_none());
+}

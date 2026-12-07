@@ -628,7 +628,7 @@ impl EncoderSubsystem {
                 // per-instance lane: `decorated_box` already declares fifteen
                 // of the sixteen vertex attributes every adapter guarantees,
                 // and spending the last one on a value that changes per clip
-                // run — never per instance — would buy nothing and close the
+                // run, never per instance, would buy nothing and close the
                 // door on the next pipeline that needs a lane.
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
@@ -3725,13 +3725,13 @@ pub(crate) const STRAIGHT_ALPHA_OVER: wgpu::BlendState = wgpu::BlendState {
 
 /// Bytes bound for one clip entry.
 ///
-/// The payload is two `vec4`s — `rect` then `radii`, 32 bytes — but the binding
+/// The payload is two `vec4`s (`rect` then `radii`, 32 bytes), but the binding
 /// is the **whole stride**, because a D3D12 constant-buffer view must be a
 /// multiple of 256 bytes in both offset and size. Asking for a 32-byte window
 /// is legal on Metal and Vulkan and is not on D3D12, and the way it failed was
 /// not an error: the shader read the entry shifted, so `rect` came back holding
 /// `radii`. A square clip then had a zero-sized rect and painted nothing, while
-/// a rounded one had a degenerate-but-nonzero rect and still painted an arc —
+/// a rounded one had a degenerate-but-nonzero rect and still painted an arc,
 /// which is exactly the split Windows CI reported.
 pub(crate) const CLIP_ENTRY_SIZE: u64 = CLIP_STRIDE;
 

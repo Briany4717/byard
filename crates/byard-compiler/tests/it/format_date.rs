@@ -30,7 +30,10 @@ fn a_date_and_a_time_are_written_out() {
 
 #[test]
 fn text_that_is_not_a_date_is_nothing_and_takes_a_default() {
-    assert_eq!(shows("\"soon\".formatDate(\"D\") ?? \"—\""), "—");
+    assert_eq!(
+        shows("\"soon\".formatDate(\"D\") ?? \"unknown\""),
+        "unknown"
+    );
 }
 
 #[test]

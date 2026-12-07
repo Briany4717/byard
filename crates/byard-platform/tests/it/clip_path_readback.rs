@@ -151,8 +151,8 @@ fn at(image: &[u8], x: u32, y: u32) -> (u8, u8, u8, u8) {
 ///
 /// Instrumentation rather than decoration: this path's shader work differs
 /// between backends, and the one CI machine with D3D12 is the only place some
-/// failures exist. A map of where coverage landed says which stage broke — a
-/// uniformly empty frame, a mask sampled from the wrong place, a flipped axis —
+/// failures exist. A map of where coverage landed says which stage broke (a
+/// uniformly empty frame, a mask sampled from the wrong place, a flipped axis)
 /// in one CI round rather than three rounds of hypotheses drawn from re-reading
 /// the diff.
 fn alpha_map(image: &[u8]) -> String {

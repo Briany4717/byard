@@ -2355,7 +2355,7 @@ impl RenderFrame {
     /// intersection with its parent, but the intersection of two rounded rects
     /// is not a rounded rect. The corners of the *inner* clip are kept and the
     /// parent contributes its box, which is exact whenever the inner clip sits
-    /// within the parent's straight edges — the case every real nesting is —
+    /// within the parent's straight edges (the case every real nesting is),
     /// and conservative-in-the-safe-direction otherwise: it can only keep a
     /// fragment the parent's corner would have cut, never cut one it kept, and
     /// the parent's own scissor still bounds it.

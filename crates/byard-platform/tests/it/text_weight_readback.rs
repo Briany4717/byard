@@ -2,7 +2,7 @@
 //!
 //! This is a pixel question and only a pixel answers it. The property was
 //! registered in the intrinsic catalogue and read by nobody: `weight: bold`
-//! type-checked, and then every path — measurement, shaping, rasterisation —
+//! type-checked, and then every path (measurement, shaping, rasterisation)
 //! built `Attrs::new().family(Family::SansSerif)` with no weight on it. Two
 //! frames differing only in `weight` came back byte-for-byte identical, and
 //! nothing in the suite could see it, because nothing looked at ink.
@@ -141,7 +141,7 @@ fn source(weight: &str) -> String {
 ///
 /// Deliberately `regular` against `bold` and nothing finer. An earlier version
 /// asserted that ink increases monotonically along the axis, and that is not a
-/// fact about this engine — it is a fact about the fonts a machine happens to
+/// fact about this engine; it is a fact about the fonts a machine happens to
 /// have. Linux CI renders `900` with *less* ink than `700`, because `fontdb`
 /// substitutes a narrower face for a weight the family does not ship; Windows
 /// renders `thin` and `regular` almost identically for the same reason. Both

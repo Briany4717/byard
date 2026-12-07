@@ -101,7 +101,7 @@ impl Interpreter {
     /// `400`.
     pub(super) fn resolve_weight(&mut self, attrs: &[Attr]) -> u16 {
         // An explicit `weight:` always wins. Failing that, a `typo:` token
-        // brings its own — a theme that calls its headline semibold means it,
+        // brings its own: a theme that calls its headline semibold means it,
         // and the token's weight was being dropped on the way through while
         // only its size survived.
         if !attrs.iter().any(|a| a.name.as_str() == "weight") {

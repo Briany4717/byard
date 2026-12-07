@@ -405,3 +405,19 @@ View Main() {
     Text("a") #[bgg: 1]
     let = 2
 }
+
+//# case: cursor-attribute-on-elements-and-reactive
+//# fragment
+//# text: link
+var busy = false
+Column #[cursor: default] {
+    Text("link") #[cursor: busy ? wait : pointer]
+    Box #[cursor: grab] {
+        on pressed { cursor: grabbing }
+    }
+}
+
+//# case: cursor-attribute-unknown-keyword
+//# fragment
+//# error: AttributeTypeMismatch
+Box #[cursor: pointr] {}

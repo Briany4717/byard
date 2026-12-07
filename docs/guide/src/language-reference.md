@@ -76,7 +76,8 @@ A keyword where a name is wanted is `KeywordAsName`.
 
 Other words mean something only in one place, and are ordinary names everywhere else:
 `type`, `enum`, `context`, `private`, `provide`, `bind`, `key`, `on`, `mount`, `unmount`,
-`change`, `measure`, `every`, `after`, `route`, `tab`, `if`, `ok`, `err` and `none`.
+`change`, `measure`, `every`, `after`, `route`, `tab`, `if`, `ok`, `err`, `each`, `done`
+and `none`.
 
 ```byld,fragment
 let on = 1

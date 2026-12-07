@@ -25,6 +25,7 @@
 //! should own, not a gap in this trait.
 
 use super::ctx::RenderCtx;
+use crate::Wake;
 use crate::bridge::HostValue;
 
 /// What layout knows about a view's box, and what the view answers with.
@@ -198,6 +199,27 @@ pub trait NativeProps {
     }
 }
 
+/// The context handed to [`NativeView::attach`] once after mount on the
+/// logic thread (RFC-0070 §3).
+pub struct AttachCtx<'a> {
+    wake: &'a Wake,
+}
+
+impl<'a> AttachCtx<'a> {
+    /// Creates an attach context carrying `wake`.
+    #[must_use]
+    pub const fn new(wake: &'a Wake) -> Self {
+        Self { wake }
+    }
+
+    /// Returns a [`Wake`] handle that asks for a frame, or for this native
+    /// view to render again, from any thread.
+    #[must_use]
+    pub fn wake(&self) -> Wake {
+        self.wake.clone()
+    }
+}
+
 /// A package-authored widget that lays out, draws, and handles events like an
 /// intrinsic (RFC-0039).
 ///
@@ -233,6 +255,12 @@ pub trait NativeView: NativeProps + 'static {
 
     /// Called once when the element that declares this view is mounted.
     fn on_mount(&mut self) {}
+
+    /// Called once after mount on the logic thread, giving the view a
+    /// [`Wake`] handle to ask for frames from another thread (RFC-0070 §3).
+    fn attach(&mut self, cx: &AttachCtx<'_>) {
+        let _ = cx;
+    }
 
     /// Called once when that element is unmounted, before the view is
     /// dropped.

@@ -86,9 +86,8 @@
 //! have supplied.
 
 use std::any::Any;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, Weak};
 use std::thread::{self, JoinHandle};
 
 use arc_swap::ArcSwapOption;
@@ -202,7 +201,7 @@ const UNSEEN_PACE: std::time::Duration = std::time::Duration::from_millis(100);
 /// leaves the flag set, so the following park returns at once instead of
 /// sleeping through work that is already queued. Missing that is the classic
 /// lost-wakeup bug, and it is exactly the case a busy tick produces.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct IdleGate {
     /// Set when work has been queued and not yet observed by the logic thread.
     pending: Mutex<bool>,
@@ -253,9 +252,16 @@ pub struct IoSender {
     tx: UnboundedSender<IoResult>,
     idle: Arc<IdleGate>,
     calls: Arc<Calls>,
+    wake_hub: Arc<WakeHub>,
 }
 
 impl IoSender {
+    /// Returns the shared [`WakeHub`] associated with the owning [`Relay`].
+    #[must_use]
+    pub fn wake_hub(&self) -> &Arc<WakeHub> {
+        &self.wake_hub
+    }
+
     /// Counts one more call that the app has to see end before it quits.
     pub(crate) fn hold_exit(&self) -> CallGuard {
         *self
@@ -384,7 +390,163 @@ pub struct Relay {
     /// The gate an idle logic tick parks on, and that a completed I/O result
     /// or timer tick opens (RFC-0029 §2). See [`IdleGate`].
     idle: Arc<IdleGate>,
+    wake_hub: Arc<WakeHub>,
     publish_seq: AtomicU64,
+}
+
+/// Shared wake state owned by a [`Relay`] (or a standalone interpreter in unit
+/// tests), signalled by [`Wake`] from any thread (RFC-0070 §3).
+#[derive(Debug, Default)]
+pub struct WakeHub {
+    frame: AtomicBool,
+    view: AtomicBool,
+    closed: AtomicBool,
+    idle: Arc<IdleGate>,
+}
+
+impl WakeHub {
+    /// Creates a standalone `WakeHub` not tied to a [`Relay`].
+    #[must_use]
+    pub fn standalone() -> Self {
+        Self::default()
+    }
+
+    fn with_idle(idle: Arc<IdleGate>) -> Self {
+        Self {
+            frame: AtomicBool::new(false),
+            view: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            idle,
+        }
+    }
+
+    /// Marks the hub closed so any subsequent [`Wake`] calls become no-ops.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
+    /// Returns whether this hub has been closed.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// Atomically takes `(frame_woken, view_woken)`, clearing both flags.
+    #[must_use]
+    pub fn take(&self) -> (bool, bool) {
+        (
+            self.frame.swap(false, Ordering::AcqRel),
+            self.view.swap(false, Ordering::AcqRel),
+        )
+    }
+
+    /// Returns whether either a frame wake or a view wake is currently pending.
+    #[must_use]
+    pub fn has_pending(&self) -> bool {
+        self.frame.load(Ordering::Acquire) || self.view.load(Ordering::Acquire)
+    }
+
+    /// Builds a [`Wake`] bound to `slot` and this hub.
+    #[must_use]
+    pub fn wake_for(self: &Arc<Self>, slot: &Arc<WakeSlot>) -> Wake {
+        Wake {
+            hub: Arc::downgrade(self),
+            slot: Arc::downgrade(slot),
+        }
+    }
+
+    /// Builds a [`Wake`] bound to this hub with no native-view slot.
+    #[must_use]
+    pub fn frame_wake(self: &Arc<Self>) -> Wake {
+        Wake {
+            hub: Arc::downgrade(self),
+            slot: Weak::new(),
+        }
+    }
+}
+
+/// Per-native-view wake slot owned by the live view entry on the logic thread.
+///
+/// [`Wake`] holds only a [`Weak`] reference to this slot, so once the view
+/// unmounts and drops its slot, [`Wake::view`] sees `None` and becomes a no-op.
+#[derive(Debug, Default)]
+pub struct WakeSlot {
+    dirty: AtomicBool,
+}
+
+impl WakeSlot {
+    /// Creates a clean `WakeSlot`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Atomically reads and clears the view's dirty flag.
+    #[must_use]
+    pub fn take_dirty(&self) -> bool {
+        self.dirty.swap(false, Ordering::AcqRel)
+    }
+
+    /// Returns whether this view's dirty flag is currently set.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Acquire)
+    }
+}
+
+/// A thread-safe handle that asks the app for another frame, or for one
+/// native view to render again (RFC-0070 §3).
+///
+/// Obtained from [`AttachCtx::wake`](crate::render::AttachCtx::wake) inside
+/// [`NativeView::attach`](crate::render::NativeView::attach). `Wake` is
+/// `Send + Sync + Clone`, so a view can move it to a worker thread, a decoder,
+/// or a callback.
+///
+/// Any number of wakes between two frames are coalesced into one frame. After
+/// the view unmounts or the app exits, waking is a no-op.
+#[derive(Clone, Debug)]
+pub struct Wake {
+    hub: Weak<WakeHub>,
+    slot: Weak<WakeSlot>,
+}
+
+impl Wake {
+    /// Asks for one frame for the whole program.
+    ///
+    /// Multiple calls before the next frame are coalesced into one frame. Once
+    /// the app exits, this is a no-op.
+    pub fn frame(&self) {
+        let Some(hub) = self.hub.upgrade() else {
+            return;
+        };
+        if hub.closed.load(Ordering::Acquire) {
+            return;
+        }
+        if !hub.frame.swap(true, Ordering::AcqRel) {
+            hub.idle.signal();
+        }
+    }
+
+    /// Asks for this native view to render again in the next frame (implies a
+    /// frame).
+    ///
+    /// Multiple calls before the next frame are coalesced into one frame. Once
+    /// the view unmounts or the app exits, this is a no-op.
+    pub fn view(&self) {
+        let Some(slot) = self.slot.upgrade() else {
+            return;
+        };
+        let Some(hub) = self.hub.upgrade() else {
+            return;
+        };
+        if hub.closed.load(Ordering::Acquire) {
+            return;
+        }
+        slot.dirty.store(true, Ordering::Release);
+        if !hub.view.swap(true, Ordering::AcqRel) {
+            hub.idle.signal();
+        }
+    }
 }
 
 /// A host-installed callback the logic thread fires after publishing a changed
@@ -431,6 +593,8 @@ impl Relay {
         let (decode_result_tx, decode_result_rx) = mpsc::unbounded_channel();
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let (surface_tx, surface_rx) = crossbeam_channel::unbounded();
+        let idle = Arc::new(IdleGate::default());
+        let wake_hub = Arc::new(WakeHub::with_idle(Arc::clone(&idle)));
 
         Ok(Self {
             main: FrameSlot::default(),
@@ -450,7 +614,8 @@ impl Relay {
             input_tx,
             input_rx,
             frame_waker: Arc::new(Mutex::new(None)),
-            idle: Arc::new(IdleGate::default()),
+            idle,
+            wake_hub,
             publish_seq: AtomicU64::new(0),
         })
     }
@@ -782,7 +947,33 @@ impl Relay {
             tx: self.io_result_tx.clone(),
             idle: Arc::clone(&self.idle),
             calls: Arc::clone(&self.calls),
+            wake_hub: Arc::clone(&self.wake_hub),
         }
+    }
+
+    /// Returns the shared [`WakeHub`] for this relay.
+    #[must_use]
+    pub fn wake_hub(&self) -> &Arc<WakeHub> {
+        &self.wake_hub
+    }
+
+    /// Returns a [`Wake`] handle for requesting whole-program frames on this
+    /// relay.
+    #[must_use]
+    pub fn wake(&self) -> Wake {
+        self.wake_hub.frame_wake()
+    }
+
+    /// Atomically takes `(frame_woken, view_woken)` from the relay's wake hub.
+    #[must_use]
+    pub fn take_wakes(&self) -> (bool, bool) {
+        self.wake_hub.take()
+    }
+
+    /// Returns whether a [`Wake`] request is currently pending on this relay.
+    #[must_use]
+    pub fn has_pending_wake(&self) -> bool {
+        self.wake_hub.has_pending()
     }
 
     /// Non-blocking poll for the next completed I/O result, if any.
@@ -872,6 +1063,7 @@ impl Relay {
     /// returned by [`Relay::spawn_logic_thread`].
     pub fn request_shutdown(&self) {
         self.shutdown.store(true, Ordering::Relaxed);
+        self.wake_hub.close();
     }
 
     /// Spawns the logic thread: a loop that acquires a recycled frame, lets
@@ -953,6 +1145,10 @@ impl Relay {
                 // Decided once: whether the program has windows of its own.
                 let multi = runtime.multi_surface();
                 while !relay.is_shutdown() {
+                    let (frame_woken, view_woken) = relay.take_wakes();
+                    if frame_woken || view_woken {
+                        runtime.on_wake(frame_woken, view_woken);
+                    }
                     // Tick step 0 (RFC-0028 §6): apply everything the async
                     // pool completed *before* input is processed and before
                     // the pull, so a reply and a same-tick input mark together
@@ -995,6 +1191,11 @@ impl Relay {
                         (tree_changed, true)
                     };
                     let more = runtime.wants_another_frame();
+                    let woken = if runtime.handles_wake() {
+                        runtime.was_woken()
+                    } else {
+                        frame_woken || view_woken
+                    };
 
                     // Idle throttle: a UI with no pending input re-publishes an
                     // identical frame every iteration, so a tight `yield_now`
@@ -1006,12 +1207,13 @@ impl Relay {
                     if tree_changed {
                         relay.wake_renderer();
                     }
-                    if (painted && (had_input || applied)) || more {
-                        // The frame just published reflects this input, or an
-                        // async result that landed with no input at all. Either
-                        // way, wake an event-driven (`Wait`-mode) render thread
-                        // so it presents the update now rather than showing the
-                        // stale frame until the next unrelated OS event.
+                    if (painted && (had_input || applied || woken)) || more {
+                        // The frame just published reflects this input, an async
+                        // result, or an explicit `Wake` from another thread.
+                        // Either way, wake an event-driven (`Wait`-mode) render
+                        // thread so it presents the update now rather than
+                        // showing the stale frame until the next unrelated OS
+                        // event.
                         //
                         // The `applied` half is RFC-0029 §2: without it a
                         // network reply or a timer tick would update state and
@@ -1023,9 +1225,8 @@ impl Relay {
                         // event behind it at all: an animation in flight, or
                         // an `on measure` whose write only the next tick shows.
                         relay.wake_renderer();
-                        if had_input || applied {
-                            // A burst of input or replies drains at full
-                            // speed.
+                        if had_input || applied || woken {
+                            // A burst of input, replies, or wakes drains promptly.
                             thread::yield_now();
                         } else {
                             // Only an animation asked: the next tick waits
@@ -1049,6 +1250,7 @@ impl Relay {
 
 impl Drop for Relay {
     fn drop(&mut self) {
+        self.wake_hub.close();
         self.finish_calls();
     }
 }
@@ -2463,5 +2665,43 @@ mod tests {
             woke.load(Ordering::SeqCst) >= 1,
             "an input-bearing tick must fire the frame waker"
         );
+    }
+
+    #[test]
+    fn wake_is_send_sync_clone_and_coalesces_between_frames() {
+        const fn assert_send_sync_clone<T: Send + Sync + Clone>() {}
+        assert_send_sync_clone::<Wake>();
+
+        let relay = Arc::new(Relay::new().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = Arc::clone(&hits);
+        relay.set_frame_waker(Arc::new(move || {
+            hits_cb.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        // 10,000 frame wakes before a single drain collapse to one wake.
+        let wake = relay.wake();
+        let worker = thread::spawn(move || {
+            for _ in 0..10_000 {
+                wake.frame();
+            }
+        });
+        worker.join().unwrap();
+
+        assert!(relay.has_pending_wake());
+        assert_eq!(relay.take_wakes(), (true, false));
+        assert!(!relay.has_pending_wake());
+        assert_eq!(relay.take_wakes(), (false, false));
+
+        // After shutdown, both wake.frame() and wake.view() are no-ops.
+        let slot = Arc::new(WakeSlot::new());
+        let view_wake = relay.wake_hub().wake_for(&slot);
+        let frame_wake = relay.wake();
+        relay.request_shutdown();
+        view_wake.view();
+        frame_wake.frame();
+        assert!(!slot.is_dirty());
+        assert!(!relay.has_pending_wake());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
 }

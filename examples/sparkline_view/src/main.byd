@@ -46,6 +46,7 @@ View Main() {
                     gap: 6.0,
                     width: 680,
                     height: 220,
+                    a11y_label: "Weekly activity",
                 ]
                 MeanLine #[of: series, stroke: 0xFFD479, width: 680, height: 220]
             }

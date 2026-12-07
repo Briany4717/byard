@@ -124,6 +124,28 @@ impl NativeView for Sparkline {
         cx.emit(pipeline, &bars);
     }
 
+    /// The chart as a screen reader reads it: one image for the whole series,
+    /// and one child per bar, each at the rectangle it is drawn in, so a
+    /// reader can walk the data rather than hear "chart" and nothing else.
+    fn accessibility(&self, layout: Layout) -> Option<byard::access::NativeAccessible> {
+        use byard::access::{AccessRole, NativeAccessible};
+        let mut chart = NativeAccessible::new(AccessRole::Image)
+            .with_label(format!("Sparkline of {} bars", self.data.len()));
+        if self.data.is_empty() {
+            return Some(chart.with_description("no data"));
+        }
+        let peak = self.peak();
+        for (i, value) in self.data.iter().enumerate() {
+            let [x, y, w, h] = self.bar_rect(layout, i, peak);
+            chart = chart.with_child(
+                byard::access::Rect::new(x, y, w, h),
+                NativeAccessible::new(AccessRole::Image)
+                    .with_label(format!("bar {}: {value}", i + 1)),
+            );
+        }
+        Some(chart)
+    }
+
     /// Hit-tests the pointer against the bars, in the view's own coordinates.
     ///
     /// Always returns [`Handled::No`]: lighting a bar is a hover effect, not a
@@ -413,7 +435,38 @@ impl NativeView for Glow {
 
 #[cfg(test)]
 mod tests {
-    use super::MeanLine;
+    use super::{MeanLine, Sparkline};
+    use byard::render::{Layout, NativeView};
+
+    #[test]
+    fn the_chart_describes_its_bars_to_a_screen_reader() {
+        use byard::access::AccessRole;
+
+        let view = Sparkline {
+            data: vec![10.0, 20.0, 5.0],
+            gap: 4.0,
+            ..Sparkline::default()
+        };
+        let described = view
+            .accessibility(Layout::new([0.0, 0.0, 120.0, 60.0]))
+            .expect("a chart says what it is");
+        assert_eq!(described.role(), AccessRole::Image);
+        assert_eq!(described.name(), Some("Sparkline of 3 bars"));
+        let bars = described.children();
+        assert_eq!(bars.len(), 3);
+        assert_eq!(bars[0].node.name(), Some("bar 1: 10"));
+        assert_eq!(bars[1].node.name(), Some("bar 2: 20"));
+        assert!(bars[0].bounds.width > 0.0 && bars[0].bounds.height > 0.0);
+        assert!(
+            bars[1].bounds.height > bars[2].bounds.height,
+            "the taller bar is the taller rectangle"
+        );
+        // An empty series is still something a reader can be told.
+        let empty = Sparkline::default()
+            .accessibility(Layout::new([0.0, 0.0, 120.0, 60.0]))
+            .expect("an empty chart says so");
+        assert_eq!(empty.description(), Some("no data"));
+    }
 
     #[test]
     fn the_mean_is_asked_for_again_when_a_value_moves() {
@@ -431,11 +484,13 @@ mod tests {
 
     /// The whole app, Rust half included, drawn without a window: the glow's
     /// shader lights the card behind the bars, and the mean line is there,
-    /// which means the controller was really asked and really answered.
+    /// which means the controller was really asked and really answered. The
+    /// accessibility dump of the same frame names the chart and its bars.
     #[test]
     fn the_app_draws_its_shader_and_its_answer() {
         let out = std::env::temp_dir().join(format!("sparkline-{}.png", std::process::id()));
-        match super::app().shot(&out, &byard::Shot::after(600)) {
+        let tree = std::env::temp_dir().join(format!("sparkline-{}.txt", std::process::id()));
+        match super::app().shot(&out, &byard::Shot::after(600).access(&tree)) {
             Ok(()) => {}
             Err(e) if e.to_string().contains("no GPU") => {
                 eprintln!("no GPU adapter, skipping: {e}");
@@ -444,7 +499,12 @@ mod tests {
             Err(e) => panic!("{e}"),
         }
         let image = image::open(&out).expect("the PNG").to_rgba8();
+        let text = std::fs::read_to_string(&tree).expect("the tree was written");
         let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&tree);
+        assert!(text.contains("Weekly activity"), "{text}");
+        assert!(text.contains("bar 1: 12"), "{text}");
+        assert!(text.contains("bar 7: 33"), "{text}");
         assert_eq!(
             image.dimensions(),
             (1520, 1120),

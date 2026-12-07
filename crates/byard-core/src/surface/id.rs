@@ -448,6 +448,17 @@ mod tests {
     }
 
     #[test]
+    fn visibility_says_who_is_seen_and_who_is_not() {
+        assert!(SurfaceVisibility::default().is_visible());
+        assert!(!SurfaceVisibility::default().is_hidden());
+        assert!(SurfaceVisibility::Hidden.is_hidden());
+        assert!(!SurfaceVisibility::Hidden.is_minimised());
+        assert!(SurfaceVisibility::Minimised.is_hidden());
+        assert!(SurfaceVisibility::Minimised.is_minimised());
+        assert_eq!(HIDDEN_GRACE, std::time::Duration::from_secs(2));
+    }
+
+    #[test]
     fn a_change_names_its_surface() {
         let id = SurfaceId::new(3);
         assert_eq!(SurfaceChange::Destroy { id }.id(), id);

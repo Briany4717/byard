@@ -1412,12 +1412,12 @@ fn check_declared_views(
         "native_views"
     };
     for view in declared {
-        let props = if platform {
-            byard_core::render::platform::info(&view.name).map(|i| i.props)
+        let found = if platform {
+            byard_core::render::platform::info(&view.name).map(|i| (i.props, i.events))
         } else {
-            registry::info(&view.name).map(|i| i.props)
+            registry::info(&view.name).map(|i| (i.props, i.events))
         };
-        let Some(props) = props else {
+        let Some((props, events)) = found else {
             continue;
         };
         let registered: Vec<registry::DeclaredProp> = props
@@ -1455,6 +1455,25 @@ fn check_declared_views(
                     view.name,
                     written.join(", "),
                     real.join(", "),
+                    view.name
+                ),
+            }));
+        }
+        let mut written_events: Vec<&str> = view.events.iter().map(String::as_str).collect();
+        let mut real_events: Vec<&str> = events.to_vec();
+        written_events.sort_unstable();
+        real_events.sort_unstable();
+        if written_events != real_events {
+            return Err(ByardError::project(ProjectError::Manifest {
+                path: manifest.to_path_buf(),
+                line: None,
+                message: format!(
+                    "byard.toml declares `{}` with the events [{}], and the view registered \
+                     under that name raises [{}]. `[{table}.{}]` is what `byard check` and the \
+                     editor go by, so it has to say what the view raises.",
+                    view.name,
+                    written_events.join(", "),
+                    real_events.join(", "),
                     view.name
                 ),
             }));
@@ -1778,11 +1797,13 @@ mod tests {
                 ty: NativePropType::Float,
                 layout: false,
             }],
+            &[],
         );
         let declared = |props: Vec<DeclaredProp>| {
             vec![NativeViewDecl {
                 name: "DriftGauge".into(),
                 props,
+                events: Vec::new(),
             }]
         };
         let prop = |name: &str, ty| DeclaredProp {
@@ -1827,6 +1848,7 @@ mod tests {
         let other = vec![NativeViewDecl {
             name: "NobodyRegisteredThis".into(),
             props: Vec::new(),
+            events: Vec::new(),
         }];
         assert!(check_declared_views(&other, manifest, false).is_ok());
     }

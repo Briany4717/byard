@@ -268,6 +268,79 @@ pub enum HostKind {
     Subsurface,
 }
 
+/// A picture a platform view can hand to a headless run (RFC-0069 §11).
+///
+/// In `App::shot` there is no window, so no OS view can be made. A view that
+/// can draw itself as pixels returns one of these from
+/// [`PlatformView::snapshot`], and the shot draws it at the element's rect in
+/// place of the placeholder. Pixels are tightly packed RGBA8 rows (four bytes
+/// a pixel, width times height of them), the format the encoder uploads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl Image {
+    /// An image of `width` by `height` from tightly packed RGBA8 rows, or
+    /// `None` when `rgba` is not exactly `4 * width * height` bytes.
+    #[must_use]
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        let expected = usize::try_from(width)
+            .ok()?
+            .checked_mul(usize::try_from(height).ok()?)?
+            .checked_mul(4)?;
+        (rgba.len() == expected).then_some(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+
+    /// An image of `width` by `height`, every pixel `color` (RGBA8).
+    #[must_use]
+    pub fn solid(width: u32, height: u32, color: [u8; 4]) -> Self {
+        let len = usize::try_from(width)
+            .unwrap_or(0)
+            .saturating_mul(usize::try_from(height).unwrap_or(0))
+            .saturating_mul(4);
+        let mut rgba = Vec::with_capacity(len);
+        for _ in 0..width.saturating_mul(height) {
+            rgba.extend_from_slice(&color);
+        }
+        Self {
+            width,
+            height,
+            rgba,
+        }
+    }
+
+    /// Its width in pixels.
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Its height in pixels.
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Its pixels, tightly packed RGBA8 rows.
+    #[must_use]
+    pub fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
+
+    /// Its pixels, owned, for the encoder's upload path.
+    #[must_use]
+    pub fn into_rgba(self) -> Vec<u8> {
+        self.rgba
+    }
+}
+
 /// Why a platform view could not be made (RFC-0069 §2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlatformViewError {
@@ -546,6 +619,16 @@ pub trait PlatformView: NativeProps + 'static {
         let _ = (name, args, host);
     }
 
+    /// A picture to draw in this view's place when no OS view can be made,
+    /// which is every headless run (RFC-0069 §11).
+    ///
+    /// The default is `None`, which draws the placeholder panel instead. A
+    /// view that can render a fixture, a last frame, or static content returns
+    /// one so `App::shot` shows something meaningful where the view would be.
+    fn snapshot(&self) -> Option<Image> {
+        None
+    }
+
     /// The element unmounted: release the OS view.
     fn destroy(&mut self, host: &mut Host<'_>) {
         let _ = host;
@@ -617,12 +700,16 @@ impl PlatformView for StandIn {
     }
 }
 
-/// Declares a platform view by name and properties for a tool that cannot link
-/// the Rust implementing it (RFC-0069 §Q8): `byard check`, `byard dev` and the
-/// editor read `[platform_views]` from the manifest.
+/// Declares a platform view by name, properties and events for a tool that
+/// cannot link the Rust implementing it (RFC-0069 §Q8): `byard check`,
+/// `byard dev` and the editor read `[platform_views]` from the manifest.
 ///
 /// A name already registered is left alone and this returns `false`.
-pub fn declare(name: &str, props: &[crate::render::registry::DeclaredProp]) -> bool {
+pub fn declare(
+    name: &str,
+    props: &[crate::render::registry::DeclaredProp],
+    events: &[String],
+) -> bool {
     let Ok(mut registry) = REGISTRY.write() else {
         return false;
     };
@@ -637,11 +724,15 @@ pub fn declare(name: &str, props: &[crate::render::registry::DeclaredProp]) -> b
             layout: p.layout,
         })
         .collect();
+    let events: Vec<&'static str> = events
+        .iter()
+        .map(|event| &*Box::leak(event.clone().into_boxed_str()))
+        .collect();
     registry.push(Entry {
         info: PlatformViewInfo {
             name: Box::leak(name.to_string().into_boxed_str()),
             props: Box::leak(props.into_boxed_slice()),
-            events: &[],
+            events: Box::leak(events.into_boxed_slice()),
         },
         factory: || Box::new(StandIn),
     });
@@ -982,10 +1073,12 @@ mod tests {
             ty: NativePropType::Str,
             layout: false,
         }];
-        assert!(declare("PlatformDeclaredProbe", &props));
-        assert!(!declare("PlatformDeclaredProbe", &props));
+        let events = ["title".to_string()];
+        assert!(declare("PlatformDeclaredProbe", &props, &events));
+        assert!(!declare("PlatformDeclaredProbe", &props, &events));
         let info = info("PlatformDeclaredProbe").unwrap();
         assert_eq!(info.props[0].name, "url");
+        assert_eq!(info.events, ["title"]);
         assert!(create("PlatformDeclaredProbe").is_some());
     }
 
@@ -1003,6 +1096,18 @@ mod tests {
         for change in &changes {
             assert_eq!(change.view(), id);
         }
+    }
+
+    #[test]
+    fn an_image_is_rgba_rows_of_exactly_its_size() {
+        let solid = Image::solid(2, 2, [10, 20, 30, 255]);
+        assert_eq!(solid.width(), 2);
+        assert_eq!(solid.height(), 2);
+        assert_eq!(solid.rgba().len(), 16);
+        assert_eq!(&solid.rgba()[..4], &[10, 20, 30, 255]);
+        assert!(Image::new(2, 2, vec![0; 16]).is_some());
+        assert!(Image::new(2, 2, vec![0; 15]).is_none(), "short rows");
+        assert!(Image::new(0, 0, Vec::new()).is_some(), "nothing is valid");
     }
 
     #[test]

@@ -758,14 +758,12 @@ impl PlatformHost for Host {
             size.height as f32 / size.scale_factor as f32,
         );
         self.begin(engine, waker, logical)?;
-        self.deliver_initial_open();
         Ok(())
     }
 
     fn on_start(&mut self, waker: byard_core::relay::FrameWaker) -> Result<(), ByardError> {
         let engine = Engine::without_surface()?;
         self.begin(engine, waker, (0.0, 0.0))?;
-        self.deliver_initial_open();
         Ok(())
     }
 
@@ -789,6 +787,9 @@ impl PlatformHost for Host {
     }
 
     fn on_redraw_round(&mut self, surfaces: &[byard_core::SurfaceId]) -> Result<(), ByardError> {
+        // The first frame has mounted the tree, so its `on open` handlers can
+        // take what this launch was started with.
+        self.deliver_initial_open();
         match self.engine.as_mut() {
             Some(engine) => engine.render_surfaces(surfaces),
             None => Ok(()),
@@ -885,6 +886,7 @@ impl PlatformHost for Host {
     }
 
     fn on_redraw(&mut self, surface: byard_core::SurfaceId) -> Result<(), ByardError> {
+        self.deliver_initial_open();
         let Some(engine) = self.engine.as_mut() else {
             return Ok(());
         };

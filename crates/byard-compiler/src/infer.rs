@@ -3148,9 +3148,22 @@ impl Checker<'_> {
                 }
             }
             // A lifecycle effect's body is an action, checked like any other
-            // action expression; it declares no bindings of its own.
-            Member::Lifecycle { action, .. } => {
-                self.value(action);
+            // action expression; `on open(item)` binds the item it delivers.
+            Member::Lifecycle {
+                action, binding, ..
+            } => {
+                if let Some(binding) = binding {
+                    let item = Ty::Shape(vec![
+                        (Symbol::intern("url"), Ty::Optional(Box::new(Ty::Str))),
+                        (Symbol::intern("path"), Ty::Optional(Box::new(Ty::Str))),
+                    ]);
+                    let mark = self.undo.len();
+                    self.bind(binding.clone(), item);
+                    self.value(action);
+                    self.leave(mark);
+                } else {
+                    self.value(action);
+                }
             }
             Member::Timer { dur, action, .. } => {
                 self.check_expr(dur);

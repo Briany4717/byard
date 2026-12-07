@@ -252,6 +252,7 @@ View Loader(place: Str) {
 |-------|------|
 | `on mount => …` | Once, when the view appears |
 | `on unmount => …` | Once, when it goes |
+| `on open(item) => …` | When the system opens a URL or file into the app |
 | `on change(a, b) => …` | When `a` or `b` changes. Not on mount |
 | `every 5min => …` | Repeatedly, while the view is up |
 | `after 2s => …` | Once, a while after it appears |

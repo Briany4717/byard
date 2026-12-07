@@ -135,6 +135,10 @@ pub(crate) enum EffectKind {
         /// The memo of each watched value.
         watched: Vec<ScopeId>,
     },
+    /// `on open(item) => …` (RFC-0073 §6): run when the system hands the app a
+    /// URL or a file while the scope is mounted. It has no mount or unmount
+    /// action of its own; being mounted is what makes it a receiver.
+    Open,
 }
 
 /// One structural effect and the mount state it is tracking (RFC-0028 §4b).
@@ -633,6 +637,44 @@ impl Interpreter {
             };
             dispatcher.spawn_call(call.controller, call.method, call.args, continuation);
         }
+    }
+
+    /// Delivers a URL or a file the system opened to the app (RFC-0073 §6).
+    ///
+    /// A URL goes through the deep-link routing every `NavStack` with
+    /// `deep_link: true` already listens to, so a routed app needs no extra
+    /// code; `on open(item)` is for apps that are not routed by URL. The item
+    /// is `{ url: Str?, path: Str? }`, and only mounted handlers run.
+    ///
+    /// Returns whether anything took it, which is what a host logs when
+    /// nothing did.
+    pub fn apply_open(&mut self, url: Option<&str>, path: Option<&str>) -> bool {
+        let mut took = url.is_some_and(|url| self.apply_deep_link(url));
+        let payload = Value::Record(vec![
+            (
+                Symbol::intern("url"),
+                url.map_or(Value::Unit, |url| Value::Str(url.to_string())),
+            ),
+            (
+                Symbol::intern("path"),
+                path.map_or(Value::Unit, |path| Value::Str(path.to_string())),
+            ),
+        ]);
+        for index in 0..self.bridge.effects.len() {
+            let slot = &self.bridge.effects[index];
+            if !slot.mounted || !matches!(slot.kind, EffectKind::Open) {
+                continue;
+            }
+            let action = Rc::clone(&slot.action);
+            self.bridge.running_effect.set(Some(index));
+            if let Some(run) = action.borrow_mut().ok.as_mut() {
+                run(&mut self.ctx, Some(&payload));
+            }
+            self.bridge.running_effect.set(None);
+            took = true;
+        }
+        self.drain_calls();
+        took
     }
 
     /// Applies everything the pool completed since the last tick (RFC-0028 §5

@@ -478,6 +478,20 @@ var _n = 0
 on unmount => { _n++ }
 Text("a")
 
+//# case: on-open-binds-the-item
+//# fragment
+//# text: none
+var shown = "none"
+on open(item) => { shown = item.url ?? item.path ?? "none" }
+Text("{shown}")
+
+//# case: on-open-item-has-two-fields
+//# fragment
+//# error: UnknownField
+var shown = ""
+on open(item) => { shown = item.href }
+Text("{shown}")
+
 //# case: timers-are-accepted
 //# fragment
 //# text: a

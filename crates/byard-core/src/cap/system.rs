@@ -203,8 +203,7 @@ impl System {
     #[must_use]
     pub fn allows(&self, scheme: &str) -> bool {
         let scheme = scheme.to_ascii_lowercase();
-        matches!(scheme.as_str(), "http" | "https")
-            || self.open_schemes.iter().any(|s| *s == scheme)
+        matches!(scheme.as_str(), "http" | "https") || self.open_schemes.contains(&scheme)
     }
 
     /// Opens `url` with the platform's handler, after checking its scheme.
@@ -229,7 +228,7 @@ impl System {
     }
 
     /// Shows `path` in the platform's file manager.
-    fn reveal(&self, path: &str) -> Result<HostValue, HostValue> {
+    fn reveal(path: &str) -> Result<HostValue, HostValue> {
         hand_over(reveal_command(path)).map_err(|why| error("failed", &why))?;
         Ok(HostValue::Unit)
     }
@@ -440,27 +439,21 @@ impl Controller for System {
         let method = method.to_string();
         match method.as_str() {
             "openUrl" => {
-                let url = match args.next() {
-                    Some(HostValue::Str(url)) => url,
-                    _ => {
-                        return Box::pin(async {
-                            Err(error("bad_argument", "`openUrl` takes a URL string"))
-                        });
-                    }
+                let Some(HostValue::Str(url)) = args.next() else {
+                    return Box::pin(async {
+                        Err(error("bad_argument", "`openUrl` takes a URL string"))
+                    });
                 };
                 let result = self.open_url(&url);
                 Box::pin(async move { result })
             }
             "reveal" => {
-                let path = match args.next() {
-                    Some(HostValue::Str(path)) => path,
-                    _ => {
-                        return Box::pin(async {
-                            Err(error("bad_argument", "`reveal` takes a path string"))
-                        });
-                    }
+                let Some(HostValue::Str(path)) = args.next() else {
+                    return Box::pin(async {
+                        Err(error("bad_argument", "`reveal` takes a path string"))
+                    });
                 };
-                let result = self.reveal(&path);
+                let result = Self::reveal(&path);
                 Box::pin(async move { result })
             }
             "openFile" | "saveFile" | "pickFolder" => {

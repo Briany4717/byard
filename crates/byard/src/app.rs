@@ -422,6 +422,7 @@ impl App {
             theme,
             http,
             system,
+            opens,
             icon,
             bundle_id,
             assets,
@@ -463,6 +464,7 @@ impl App {
             multi: shape.is_multi(),
             title: self.title.clone(),
             app_id: window_id.clone(),
+            initial_open: opens,
         };
         if shape.has_panel {
             // Panels are layer surfaces, which only the Wayland shell backend
@@ -564,6 +566,9 @@ pub(crate) struct Program {
     pub(crate) http: byard_project::manifest::HttpConfig,
     /// The `[system]` schemes, for the built-in `System` (RFC-0073 §5).
     pub(crate) system: byard_project::manifest::SystemConfig,
+    /// URLs and files the system started the app with (RFC-0073 §6), when the
+    /// bundle handles any: the arguments of a launch from a link or a file.
+    pub(crate) opens: Vec<byard_core::OpenItem>,
     /// `[bundle] id`, the id the app's window carries when it names one.
     pub(crate) bundle_id: Option<String>,
     /// The project's directory, where a relative path to a picture or an icon
@@ -639,9 +644,40 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
         assets: manifest.project_root,
         http: manifest.http,
         system: manifest.system,
+        opens: if manifest.bundle.handles_anything() {
+            open_items_from_arguments()
+        } else {
+            Vec::new()
+        },
         bundle_id: manifest.bundle.id,
         source_map: program.source_map,
     })
+}
+
+/// The URLs and files in this process's arguments: a link with a scheme, or an
+/// existing path, which is how a system starts an app for a double-clicked file
+/// or a clicked link on Windows and Linux (RFC-0073 §6). Flags are left alone.
+fn open_items_from_arguments() -> Vec<byard_core::OpenItem> {
+    open_items_from_args(std::env::args().skip(1))
+}
+
+/// [`open_items_from_arguments`] over any arguments, so a test can say them.
+fn open_items_from_args(args: impl IntoIterator<Item = String>) -> Vec<byard_core::OpenItem> {
+    args.into_iter()
+        .filter(|arg| !arg.starts_with('-'))
+        .filter_map(|arg| {
+            let path = Path::new(&arg);
+            if path.exists() {
+                return Some(byard_core::OpenItem::path(arg));
+            }
+            let scheme = arg.split_once(':').map(|(scheme, _)| scheme)?;
+            let valid = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+            valid.then(|| byard_core::OpenItem::url(arg))
+        })
+        .collect()
 }
 
 /// A program with nothing to run, as a diagnostic: it is anchored to the start
@@ -688,6 +724,9 @@ struct Host {
     /// The id the app's windows carry, which is also the namespace of a panel
     /// that names none (RFC-0068 §3).
     app_id: String,
+    /// URLs and files this launch was started with (RFC-0073 §6), delivered
+    /// once the engine is up.
+    initial_open: Vec<byard_core::OpenItem>,
 }
 
 impl PlatformHost for Host {
@@ -718,12 +757,16 @@ impl PlatformHost for Host {
             size.width as f32 / size.scale_factor as f32,
             size.height as f32 / size.scale_factor as f32,
         );
-        self.begin(engine, waker, logical)
+        self.begin(engine, waker, logical)?;
+        self.deliver_initial_open();
+        Ok(())
     }
 
     fn on_start(&mut self, waker: byard_core::relay::FrameWaker) -> Result<(), ByardError> {
         let engine = Engine::without_surface()?;
-        self.begin(engine, waker, (0.0, 0.0))
+        self.begin(engine, waker, (0.0, 0.0))?;
+        self.deliver_initial_open();
+        Ok(())
     }
 
     fn on_resize(&mut self, surface: byard_core::SurfaceId, size: WindowSize) {
@@ -871,6 +914,16 @@ impl PlatformHost for Host {
         let payload =
             (button == PointerButton::Right).then_some(byard_core::InputPayload::Bool(true));
         self.push_on(surface, kind, (x, y), (0.0, 0.0), payload);
+    }
+
+    fn on_open(&mut self, item: byard_core::OpenItem) {
+        self.push_on(
+            byard_core::SurfaceId::MAIN,
+            byard_core::EventKind::Open,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Open(item)),
+        );
     }
 
     fn on_system_scheme(&mut self, dark: bool) {
@@ -1099,6 +1152,14 @@ impl Host {
     }
 
     /// Forwards one OS event of `surface` to the logic thread's queue.
+    /// Hands the engine the URLs and files this launch was started with, once
+    /// it is up (`on open` handlers are mounted by then).
+    fn deliver_initial_open(&mut self) {
+        for item in std::mem::take(&mut self.initial_open) {
+            self.on_open(item);
+        }
+    }
+
     fn push_on(
         &self,
         surface: byard_core::SurfaceId,
@@ -1881,6 +1942,29 @@ mod tests {
         let app = App::new("src/main.byd").app_id("dev.example.weather");
         assert_eq!(app.app_id, "dev.example.weather");
         assert!(app.registry().contains("Store"));
+    }
+
+    #[test]
+    fn a_launch_argument_is_an_open_item_when_it_is_a_link_or_a_file() {
+        let dir = std::env::temp_dir().join(format!("byard-open-args-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("note.txt");
+        std::fs::write(&file, "x").unwrap();
+        let items = open_items_from_args([
+            "--flag".to_string(),
+            "myapp://doc/1".to_string(),
+            file.display().to_string(),
+            "1bad://x".to_string(),
+            "no-scheme".to_string(),
+        ]);
+        assert_eq!(
+            items,
+            [
+                byard_core::OpenItem::url("myapp://doc/1"),
+                byard_core::OpenItem::path(file.display().to_string())
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A controller the app provides, under a name of its own.

@@ -18,6 +18,8 @@
 //! connected. See `access`.
 
 mod clipboard;
+#[cfg(target_os = "macos")]
+mod macos_open;
 mod unsupported;
 mod windows;
 
@@ -112,6 +114,11 @@ enum UserEvent {
     /// connected or left, or asked a node to act.
     #[cfg(feature = "a11y")]
     Access(accesskit_winit::Event),
+    /// The system opened a URL or a file into the app (RFC-0073 §6). macOS
+    /// only: elsewhere the OS starts the executable with them as arguments,
+    /// which is the single-instance path.
+    #[cfg(target_os = "macos")]
+    Opened(byard_core::OpenItem),
 }
 
 #[cfg(feature = "a11y")]
@@ -207,6 +214,10 @@ impl WinitHost {
         let event_loop = EventLoop::<UserEvent>::with_user_event()
             .build()
             .map_err(|e| ByardError::Platform(e.to_string()))?;
+        // The delegate winit just installed does not forward opened URLs or
+        // files; this adds the two methods to it (RFC-0073 §6).
+        #[cfg(target_os = "macos")]
+        macos_open::install(event_loop.create_proxy());
         // Poll mode for live-reload dev tools; Wait mode for shipped applications
         // (waits for OS events, no busy-loop, saves battery on static scenes).
         if self.poll {
@@ -852,6 +863,10 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::FramePublished => {}
+            #[cfg(target_os = "macos")]
+            UserEvent::Opened(item) => {
+                self.host.on_open(item);
+            }
             #[cfg(feature = "a11y")]
             UserEvent::Access(event) => {
                 // The window id on the event names the surface.

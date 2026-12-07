@@ -313,6 +313,10 @@ pub enum EventKind {
     /// element: the popup's overlay runs its `dismiss`, as a press outside runs
     /// it in a window.
     PopupDone,
+    /// The system opened a URL or a file into the app (RFC-0073 §6):
+    /// `InputEvent.payload` is `InputPayload::Open`. Not routed to an element;
+    /// the interpreter hands it to deep-link routing and `on open` handlers.
+    Open,
 }
 
 impl EventKind {
@@ -358,7 +362,8 @@ impl EventKind {
             | Self::CloseRequest
             | Self::SurfaceResized
             | Self::Screens
-            | Self::PopupDone => false,
+            | Self::PopupDone
+            | Self::Open => false,
         }
     }
 }
@@ -392,6 +397,8 @@ pub enum InputPayload {
     Key(String),
     /// The connected screens, as the host lists them (RFC-0068 §4).
     Screens(Vec<crate::surface::ScreenInfo>),
+    /// A URL or file the system opened into the app (RFC-0073 §6).
+    Open(OpenItem),
     /// An IME preedit and its cursor, a byte range inside it (RFC-0040).
     Preedit {
         /// The text being composed.
@@ -470,6 +477,46 @@ pub struct InputEvent {
     /// (none held) for events that have no keyboard to ask, such as a
     /// system-scheme change.
     pub mods: KeyModifiers,
+}
+
+/// A URL or a file the operating system asked the app to open: a link
+/// clicked in another app, a file double-clicked, `open -a` (RFC-0073 §6).
+///
+/// Exactly one of the two is normally set, but neither is guaranteed: a
+/// handler reads the one it understands and says what it does with the other
+/// missing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenItem {
+    /// The URL, when a link was opened.
+    pub url: Option<String>,
+    /// The file's path, when a file was opened.
+    pub path: Option<String>,
+}
+
+impl OpenItem {
+    /// A link.
+    #[must_use]
+    pub fn url(url: impl Into<String>) -> Self {
+        Self {
+            url: Some(url.into()),
+            path: None,
+        }
+    }
+
+    /// A file.
+    #[must_use]
+    pub fn path(path: impl Into<String>) -> Self {
+        Self {
+            url: None,
+            path: Some(path.into()),
+        }
+    }
+
+    /// Whether it names nothing at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.url.is_none() && self.path.is_none()
+    }
 }
 
 /// Application hooks driven by a concrete platform host.
@@ -659,6 +706,12 @@ pub trait PlatformHost {
     ///
     /// Defaults to a no-op.
     fn on_system_scheme(&mut self, _dark: bool) {}
+
+    /// A URL or file was opened into the app: a link clicked in another app, a
+    /// file double-clicked, `open -a` (RFC-0073 §6).
+    ///
+    /// Defaults to a no-op, so a host that ignores open events still runs.
+    fn on_open(&mut self, _item: crate::OpenItem) {}
 
     /// Called when the cursor moves to coordinates (x, y) of `surface`.
     ///

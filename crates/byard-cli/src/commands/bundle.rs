@@ -330,7 +330,7 @@ fn write_bundle(
     if layout == Layout::Linux {
         write_linux_entries(manifest, naming, &exe.to_string_lossy(), &root)?;
     }
-    if layout == Layout::Dir && handlers_declared(&manifest.bundle) {
+    if layout == Layout::Dir && manifest.bundle.handles_anything() {
         let path = root.join("register.reg");
         write_file(
             &path,
@@ -523,7 +523,7 @@ fn desktop_entry(naming: &Naming, bundle: &BundleConfig, exe: &str, icon: bool) 
         let _ = writeln!(out, "Comment={}", desktop_escape(summary));
     }
     let exec = exec_argument(exe);
-    if handlers_declared(bundle) {
+    if bundle.handles_anything() {
         let _ = writeln!(out, "Exec={exec} %u");
     } else {
         let _ = writeln!(out, "Exec={exec}");
@@ -539,14 +539,6 @@ fn desktop_entry(naming: &Naming, bundle: &BundleConfig, exe: &str, icon: bool) 
         let _ = writeln!(out, "MimeType={mime}");
     }
     out
-}
-
-/// Whether the bundle handles anything the system can hand it: a URL scheme
-/// or a file type.
-fn handlers_declared(bundle: &BundleConfig) -> bool {
-    !bundle.url_schemes.schemes.is_empty()
-        || bundle.url_schemes.default_browser
-        || !bundle.file_types.is_empty()
 }
 
 /// The `MimeType` entries of the launcher: one per URL scheme, and one per
@@ -582,6 +574,7 @@ fn desktop_mime_types(bundle: &BundleConfig) -> String {
 /// which app opens a link or a file. `StartMenuInternet` capabilities make a
 /// browser eligible to be chosen, exactly as `LSHandlerRank` does on macOS,
 /// and the user still chooses.
+#[allow(clippy::too_many_lines)]
 fn windows_registry(naming: &Naming, bundle: &BundleConfig, exe: &str) -> String {
     let command = reg_string(&format!("{exe} \"%1\""));
     let mut out = String::from("Windows Registry Editor Version 5.00\n\n");

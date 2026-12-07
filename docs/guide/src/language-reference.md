@@ -1274,12 +1274,17 @@ for i, name in ["Ada", "Bo"] key name {
 
 ```text
 lifecycle := "on" ("mount" | "unmount") "=>" action
+           | "on" "open" ["(" ident ")"] "=>" action
            | "on" "change" "(" expr ("," expr)* ")" "=>" action
            | "on" "measure" "=>" action
 timer     := ("every" | "after") expr "=>" action
 ```
 
 - `on mount` runs once, when the instance appears. `on unmount` runs when it goes.
+- `on open(item)` runs when the system hands the app a URL or a file, from a link click,
+  a double click or the platform's open-with. `item` is `{ url: Str?, path: Str? }`, and the
+  handler stops with the scope it is written in. A URL also routes any `NavStack` with
+  `deep_link: true`, as `--deep-link` does.
 - `on change(a, b)` runs when the value of any of them becomes different from what it was.
   It does not run for the values they have when the view appears, nor for what `on mount`
   wrote. An action that writes what it watches runs again until the value settles.

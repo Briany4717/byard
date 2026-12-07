@@ -331,6 +331,17 @@ pub struct HttpConfig {
     pub hosts: Vec<(String, String)>,
 }
 
+impl BundleConfig {
+    /// Whether the app declares a URL scheme or a file type, so the system may
+    /// start it with one and a bundle writes the metadata for it.
+    #[must_use]
+    pub fn handles_anything(&self) -> bool {
+        !self.url_schemes.schemes.is_empty()
+            || self.url_schemes.default_browser
+            || !self.file_types.is_empty()
+    }
+}
+
 impl Manifest {
     /// Whether `[lints]` switches this diagnostic off: a warning of a kind it
     /// sets to `"allow"`. An error is never one, whatever the table says.

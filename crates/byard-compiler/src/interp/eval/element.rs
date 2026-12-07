@@ -551,9 +551,18 @@ impl Interpreter {
             // was written in, and emitted as a node so its position in the
             // tree is what decides when it mounts.
             Member::Lifecycle {
-                on_mount, action, ..
+                on_mount,
+                open,
+                binding,
+                action,
+                ..
             } => {
-                if let Ok(lowered) = self.lower_action(action, None) {
+                if *open {
+                    if let Ok(lowered) = self.lower_action(action, binding.clone()) {
+                        let index = self.register_effect(controller::EffectKind::Open, lowered);
+                        out.push(RenderNode::Effect { index });
+                    }
+                } else if let Ok(lowered) = self.lower_action(action, None) {
                     let kind = if *on_mount {
                         controller::EffectKind::Mount
                     } else {

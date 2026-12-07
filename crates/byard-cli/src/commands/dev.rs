@@ -616,9 +616,10 @@ impl LogicRuntime for ByldRuntime {
             }
             // RFC-0026 deep linking: the host's whole job is to hand the URL
             // over, from here it is an ordinary navigation, with the same
-            // push, transition and `route_change` as a tap.
+            // push, transition and `route_change` as a tap. `on open(item)`
+            // hears the same item (RFC-0073 §6).
             if let Some(url) = self.pending_deep_link.take() {
-                if self.interp.apply_deep_link(&url) {
+                if self.interp.apply_open(Some(&url), None) {
                     self.interp.tick();
                     self.wake_render_loop();
                 } else {
@@ -708,7 +709,7 @@ impl ByldRuntime {
                 }
             }
             if let Some(url) = self.pending_deep_link.take() {
-                if self.interp.apply_deep_link(&url) {
+                if self.interp.apply_open(Some(&url), None) {
                     self.interp.tick();
                     self.wake_render_loop();
                 } else {
@@ -1978,6 +1979,20 @@ impl PlatformHost for App {
                 payload: Some(byard_core::platform::InputPayload::Bool(focused)),
                 time_ms: now_ms(),
                 mods: self.mods,
+            });
+        }
+    }
+
+    fn on_open(&mut self, item: byard_core::OpenItem) {
+        if let Some(engine) = &self.engine {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface: byard_core::SurfaceId::MAIN,
+                kind: byard_core::platform::EventKind::Open,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
+                payload: Some(byard_core::platform::InputPayload::Open(item)),
+                time_ms: now_ms(),
+                mods: byard_core::KeyModifiers::default(),
             });
         }
     }

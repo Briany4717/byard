@@ -892,6 +892,14 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             }
 
             WindowEvent::MouseInput { state, button, .. } => {
+                // RFC-0069 §7: a press on Byard's content takes first
+                // responder back from an OS view. The OS sends a press over
+                // the OS view to it instead, so reaching here means the press
+                // was on Byard.
+                #[cfg(target_os = "macos")]
+                if state == ElementState::Pressed {
+                    views::take_first_responder(&window);
+                }
                 let (x, y) = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
                 self.host.on_pointer_input(
                     surface,

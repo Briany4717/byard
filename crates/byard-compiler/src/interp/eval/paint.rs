@@ -1780,6 +1780,20 @@ impl Interpreter {
                         scroll_shift,
                         cull_clip,
                     );
+                    // RFC-0069 §7: a platform view is one stop in the Tab
+                    // order, at its place in the tree, and a press on it
+                    // focuses it like a press on a button. Its element index
+                    // is kept so the OS focus it reports can be matched back.
+                    if let Some(idx) = elem_idx {
+                        if let Some(entry) =
+                            self.platform_views.get_mut(*slot).and_then(Option::as_mut)
+                        {
+                            entry.elem = Some(idx);
+                        }
+                        let sig = self.focus_signal(paint_attrs);
+                        self.router.focusable(idx, hit_rect, sig);
+                        self.register_focus_extras(attrs, paint_attrs, idx, atlas_node, None);
+                    }
                     let has_events = attrs
                         .iter()
                         .any(|a| matches!(a.kind, AttrKind::Event { .. }));

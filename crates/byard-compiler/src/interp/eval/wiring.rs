@@ -213,7 +213,9 @@ impl Interpreter {
                     continue;
                 };
                 let layout = Layout::new([r.x, r.y, r.w, r.h]);
-                let handled = entry.view.on_event(&view_event(ev, layout.local((px, py))), layout);
+                let handled = entry
+                    .view
+                    .on_event(&view_event(ev, layout.local((px, py))), layout);
                 if handled == Handled::Yes {
                     consumed[i] = true;
                     break;
@@ -842,6 +844,15 @@ impl Interpreter {
                     consumed[i] = true;
                     self.dispatch_platform_event(ev);
                 }
+                // The OS view's focus (a click on it or away from it) or a
+                // Tab it let go is Byard's focus to follow (RFC-0069 §7).
+                CoreKind::PlatformFocus => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::PlatformFocus { view, change }) = ev.payload.as_ref()
+                    {
+                        self.apply_platform_focus(*view, *change);
+                    }
+                }
                 _ => {}
             }
         }
@@ -881,6 +892,7 @@ impl Interpreter {
                     | CoreKind::SurfaceResized
                     | CoreKind::Screens
                     | CoreKind::PopupDone
+                    | CoreKind::PlatformFocus
                     | CoreKind::PlatformEvent => {
                         unreachable!(
                             "composition, window focus, scheme and accessibility events are consumed before routing"
@@ -898,11 +910,11 @@ impl Interpreter {
                     InputPayload::Key(k) => Value::Str(k.clone()),
                     // Only a `Composition` carries one, and those are consumed.
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
-                    // Only `Screens` and `PlatformEvent` carry one, and both
-                    // are consumed before routing.
-                    InputPayload::Screens(_) | InputPayload::Platform { .. } => {
-                        Value::Str(String::new())
-                    }
+                    // Only `Screens`, `PlatformEvent` and `PlatformFocus`
+                    // carry one, and all are consumed before routing.
+                    InputPayload::Screens(_)
+                    | InputPayload::Platform { .. }
+                    | InputPayload::PlatformFocus { .. } => Value::Str(String::new()),
                 });
                 CompEvent {
                     kind,

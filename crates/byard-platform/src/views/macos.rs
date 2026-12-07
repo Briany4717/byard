@@ -194,6 +194,35 @@ impl Backend {
         self.make_host_at(main_marker()?, surface)
     }
 
+    /// Gives first responder to a platform view's host, or back to Byard's
+    /// content view when `host` is none (RFC-0069 §7).
+    ///
+    /// The host itself may not accept first responder (a plain `NSView` does
+    /// not); then the deepest subview of it that does is focused, which is the
+    /// OS view the platform view attached. A platform view with none yet is
+    /// still told, and its own `focus` puts first responder where it wants.
+    pub(super) fn focus(&self, surface: byard_core::SurfaceId, host: Option<&HostView>) {
+        let Some(source) = self.windows.iter().find(|w| w.surface == surface) else {
+            return;
+        };
+        let Some(window) = source.source.view.window() else {
+            return;
+        };
+        match host {
+            Some(host) => {
+                if window.makeFirstResponder(Some(&host.inner)) {
+                    return;
+                }
+                if let Some(target) = first_responder_in(&host.inner) {
+                    window.makeFirstResponder(Some(&target));
+                }
+            }
+            None => {
+                window.makeFirstResponder(Some(&source.source.view));
+            }
+        }
+    }
+
     /// [`make_host`](Self::make_host) for a caller that already has the main
     /// thread marker (the tests make `AppKit` views on their own thread).
     fn make_host_at(
@@ -266,6 +295,42 @@ fn appkit_rect(rect: byard_core::frame::Rect, content_height: f64) -> NSRect {
         ),
         NSSize::new(f64::from(rect.width), f64::from(rect.height)),
     )
+}
+
+/// The deepest view inside `view` (itself included) that can take first
+/// responder, if any: the OS view a platform view attached to its host.
+fn first_responder_in(view: &NSView) -> Option<Retained<NSView>> {
+    for sub in &view.subviews() {
+        if let Some(found) = first_responder_in(&sub) {
+            return Some(found);
+        }
+    }
+    if view.acceptsFirstResponder() {
+        // SAFETY: `view` is alive for the call, and the returned handle keeps
+        // it alive for as long as the caller uses it.
+        let ptr = std::ptr::from_ref(view).cast_mut();
+        return unsafe { Retained::retain(ptr) };
+    }
+    None
+}
+
+/// Gives Byard's content view first responder back, as a press on Byard
+/// content does (RFC-0069 §7): the OS view that had it resigns, and the
+/// platform commits or cancels its composition the way it does on blur.
+pub(crate) fn take_first_responder(window: &winit::window::Window) {
+    use raw_window_handle::HasWindowHandle;
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: the handle borrows the window's live AppKit view for this call.
+    let view = unsafe { &*appkit.ns_view.as_ptr().cast::<NSView>() };
+    if let Some(window) = view.window() {
+        window.makeFirstResponder(Some(view));
+    }
 }
 
 /// Applies a rounded clip to `layer`: masks to bounds and rounds each corner
@@ -444,6 +509,15 @@ mod tests {
     /// What the stub below recorded, across the one test that makes it.
     static LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+    /// The stub's log is process-wide, so the tests that read it take turns.
+    static LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn log_guard() -> std::sync::MutexGuard<'static, ()> {
+        LOG_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[derive(Default)]
     struct Stub;
 
@@ -472,6 +546,17 @@ mod tests {
 
         fn visibility(&mut self, visible: bool, _host: &mut byard_core::render::Host<'_>) {
             LOG.lock().unwrap().push(format!("visible {visible}"));
+        }
+
+        fn focus(
+            &mut self,
+            from: byard_core::render::FocusFrom,
+            host: &mut byard_core::render::Host<'_>,
+        ) -> bool {
+            LOG.lock().unwrap().push(format!("focus {from:?}"));
+            // The OS view has nothing to focus: it lets Tab go forward.
+            host.focus_left(byard_core::render::FocusDirection::Forward);
+            false
         }
 
         fn destroy(&mut self, _host: &mut byard_core::render::Host<'_>) {
@@ -520,6 +605,7 @@ mod tests {
         use byard_core::relay::{InputSender, WakeHub, WakeSlot};
         use byard_core::render::{PlatformViewChange, PlatformViewId};
 
+        let _guard = log_guard();
         byard_core::render::platform::register::<Stub>();
         LOG.lock().unwrap().clear();
         let mut hosts = super::super::Hosts::default();
@@ -615,6 +701,81 @@ mod tests {
         );
         assert!(hosts.live.is_empty());
         assert!(LOG.lock().unwrap().iter().any(|l| l == "destroy"));
+    }
+
+    #[test]
+    fn focus_enters_the_view_and_a_let_go_comes_back_as_input() {
+        use byard_core::relay::{InputSender, WakeHub, WakeSlot};
+        use byard_core::render::{FocusFrom, PlatformViewChange, PlatformViewId};
+
+        let _guard = log_guard();
+        byard_core::render::platform::register::<Stub>();
+        LOG.lock().unwrap().clear();
+        let mut hosts = super::super::Hosts::default();
+        let content = NSView::initWithFrame(
+            NSView::alloc(marker()),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(800.0, 600.0)),
+        );
+        let fake = FakeWindow { view: content };
+        let window = byard_core::WindowContext::new(&fake, byard_core::SurfaceId::MAIN, 2.0);
+        hosts.attach(&window);
+
+        let hub = std::sync::Arc::new(WakeHub::standalone());
+        let slot = std::sync::Arc::new(WakeSlot::new());
+        let (input, input_rx) = crossbeam_channel::unbounded();
+        let id = PlatformViewId::new(2);
+        let create = PlatformViewChange::Create {
+            view: id,
+            name: "MacHostStub".to_string(),
+            surface: byard_core::SurfaceId::MAIN,
+            wake: hub.wake_for(&slot),
+            emitter: byard_core::render::PlatformEmitter::new(
+                id,
+                byard_core::SurfaceId::MAIN,
+                InputSender::new(input),
+            ),
+        };
+        hosts.present(byard_core::SurfaceId::MAIN, &[create], &[], &mut || {});
+        LOG.lock().unwrap().clear();
+
+        // Byard's focus entered from the end: the view is told, and since it
+        // lets go, Byard is told to move on.
+        hosts.present(
+            byard_core::SurfaceId::MAIN,
+            &[PlatformViewChange::Focus {
+                view: id,
+                from: FocusFrom::End,
+            }],
+            &[],
+            &mut || {},
+        );
+        assert!(
+            LOG.lock().unwrap().iter().any(|l| l == "focus End"),
+            "{:?}",
+            LOG.lock().unwrap()
+        );
+        let event = input_rx.try_recv().expect("the let-go is offered back");
+        assert_eq!(event.kind, byard_core::EventKind::PlatformFocus);
+        match event.payload {
+            Some(byard_core::InputPayload::PlatformFocus { view, change }) => {
+                assert_eq!(view, id);
+                assert_eq!(
+                    change,
+                    byard_core::platform::PlatformFocusChange::LeftForward
+                );
+            }
+            other => panic!("not a focus change: {other:?}"),
+        }
+
+        // Leaving does not call the view again; it only gives first responder
+        // back (nothing to give it to in a windowless test, so no panic).
+        hosts.present(
+            byard_core::SurfaceId::MAIN,
+            &[PlatformViewChange::Blur { view: id }],
+            &[],
+            &mut || {},
+        );
+        assert!(input_rx.try_recv().is_err());
     }
 
     #[test]

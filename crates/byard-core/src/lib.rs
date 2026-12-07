@@ -52,7 +52,8 @@ pub use encoder::text_glyph::TextLine;
 pub use engine::{Census, Engine, Gpu, SurfaceTarget};
 pub use platform::{
     ClickCount, EventKind, ImeEvent, InputEvent, InputPayload, KeyModifiers, PhysicalKey,
-    PlatformHost, PointerButton, PointerId, PointerState, ScrollPhase, WindowSize,
+    PlatformFocusChange, PlatformHost, PointerButton, PointerId, PointerState, ScrollPhase,
+    WindowSize,
 };
 pub use relay::Wake;
 pub use surface::{PerSurface, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec};

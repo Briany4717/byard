@@ -23,8 +23,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use byard_core::render::{
-    Host, PhysicalSize, Placement, PlatformEmitter, PlatformPresenter, PlatformView,
-    PlatformViewChange, PlatformViewId,
+    FocusDirection, FocusFrom, Host, PhysicalSize, Placement, PlatformEmitter, PlatformPresenter,
+    PlatformView, PlatformViewChange, PlatformViewId,
 };
 use byard_core::window::{WindowContext, WindowView};
 
@@ -36,6 +36,9 @@ use macos as backend;
 mod other;
 #[cfg(not(target_os = "macos"))]
 use other as backend;
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos::take_first_responder;
 
 /// The handle an app keeps to its platform-view hosts, shared by the window
 /// view that learns the window and the presenter that moves the OS views.
@@ -236,6 +239,15 @@ impl Hosts {
                     entry.view.prop_changed(name, &mut cx);
                 }
             }
+            // RFC-0069 §7: Byard's focus entered the OS view. It gets first
+            // responder, and the view moves focus to the control that end
+            // names. A view that cannot take it, or lets Tab go past an end,
+            // says so and Byard moves on.
+            PlatformViewChange::Focus { view, from } => self.apply_focus(*view, *from),
+            // RFC-0069 §7: Byard's focus left. Taking first responder back is
+            // also what makes the OS view commit or cancel a composition, as
+            // the platform does when a view loses focus.
+            PlatformViewChange::Blur { view } => self.apply_blur(*view),
             PlatformViewChange::Command { view, name, args } => {
                 let Some(at) = self.live.iter().position(|l| l.id == *view) else {
                     return;
@@ -256,6 +268,38 @@ impl Hosts {
                 entry.host.remove();
             }
         }
+    }
+
+    /// Gives a platform view focus, and lets it say whether it took it
+    /// (RFC-0069 §7).
+    fn apply_focus(&mut self, view: PlatformViewId, from: FocusFrom) {
+        let Some(at) = self.live.iter().position(|l| l.id == view) else {
+            return;
+        };
+        let entry = &mut self.live[at];
+        self.backend.focus(entry.surface, Some(&entry.host));
+        if let Some(mut cx) = host_for(&self.backend, entry) {
+            let took = entry.view.focus(from, &mut cx);
+            let left = cx.take_focus_left();
+            if !took && left.is_none() {
+                entry.emitter.focus_left(match from {
+                    FocusFrom::Start => FocusDirection::Forward,
+                    FocusFrom::End => FocusDirection::Backward,
+                });
+            }
+            if let Some(direction) = left {
+                entry.emitter.focus_left(direction);
+            }
+        }
+    }
+
+    /// Gives first responder back to Byard's content (RFC-0069 §7).
+    fn apply_blur(&mut self, view: PlatformViewId) {
+        let Some(at) = self.live.iter().position(|l| l.id == view) else {
+            return;
+        };
+        let surface = self.live[at].surface;
+        self.backend.focus(surface, None);
     }
 
     fn place(&mut self, placement: &Placement) {

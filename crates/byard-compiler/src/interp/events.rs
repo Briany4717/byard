@@ -511,6 +511,9 @@ pub struct EventRouter {
     /// focus that moves by itself shows its ring only then, as a Tab after a
     /// click does (RFC-0052). Gesture state, kept across the render rebuild.
     key_modality: bool,
+    /// Which end the last focus move entered from (RFC-0069 §7): a platform
+    /// view entering focus from `End` starts at its last control.
+    focus_from: byard_core::render::FocusFrom,
 }
 
 /// A focus scope mounted this frame (RFC-0066 §1): an overlay that is modal, or
@@ -1184,6 +1187,21 @@ impl EventRouter {
         self.focused
     }
 
+    /// Which end focus entered the last target from (RFC-0069 §7): `End`
+    /// when Shift+Tab moved it, `Start` for Tab, a click or a program.
+    #[must_use]
+    pub const fn focus_from(&self) -> byard_core::render::FocusFrom {
+        self.focus_from
+    }
+
+    /// Advances focus as Tab (`reverse` false) or Shift+Tab would: what a
+    /// platform view asks for when its OS view lets the key go past an end
+    /// (RFC-0069 §7).
+    pub fn tab_from(&mut self, ctx: &mut ReactiveCtx, reverse: bool) {
+        self.key_modality = true;
+        self.tab_focus(ctx, reverse);
+    }
+
     /// Has the positional events at `pos`, at `time_ms`, go to `elem` instead
     /// of to what is under them: an assistive technology acting on an element
     /// that was out of sight when it read where it was.
@@ -1257,6 +1275,7 @@ impl EventRouter {
         if self.disabled.contains(&elem) || !self.is_focus_target(elem) {
             return false;
         }
+        self.focus_from = byard_core::render::FocusFrom::Start;
         self.steal_focus(ctx, Some(elem), true);
         true
     }
@@ -1932,6 +1951,7 @@ impl EventRouter {
             // Only a text entry shows focus whichever way it was reached;
             // a view or a button shows it when a click reached it, as they do.
             let visible = self.text_entries.contains(&f);
+            self.focus_from = byard_core::render::FocusFrom::Start;
             self.steal_focus(ctx, Some(f), visible);
         }
     }
@@ -1965,6 +1985,11 @@ impl EventRouter {
     /// (Tab traversal), skipping disabled ones: a control that cannot be used is
     /// not somewhere focus can rest.
     fn tab_focus(&mut self, ctx: &mut ReactiveCtx, reverse: bool) {
+        self.focus_from = if reverse {
+            byard_core::render::FocusFrom::End
+        } else {
+            byard_core::render::FocusFrom::Start
+        };
         // RFC-0017 focus trap: when a modal overlay is mounted, cycle only within
         // its scope (`focusables[focusable_floor..]`), wrapping last→first inside
         // it. Outside a modal overlay, `focusable_floor` is 0, the whole set.

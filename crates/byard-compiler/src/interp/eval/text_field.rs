@@ -1013,6 +1013,16 @@ impl Interpreter {
             .is_some_and(|c| !c.text.is_empty() && self.router.is_focused(c.owner))
     }
 
+    /// The text of the pending preedit, if any. Test-facing: what the IME has
+    /// composed and not yet committed.
+    #[must_use]
+    pub fn composition_text(&self) -> Option<&str> {
+        self.composition
+            .as_ref()
+            .map(|c| c.text.as_str())
+            .filter(|t| !t.is_empty())
+    }
+
     /// Discards the preedit of a field that has lost focus (RFC-0040 §6).
     ///
     /// The engine never commits it: it does not know the IME's conversion

@@ -224,6 +224,72 @@ pub enum PointerState {
     Released,
 }
 
+/// The stage a continuous input is in: a wheel, a pinch, a rotation or a
+/// swipe (RFC-0073 §3).
+///
+/// A gesture is a stream of events, not one: [`Began`](Self::Began) once,
+/// [`Changed`](Self::Changed) while it moves, then exactly one of
+/// [`Ended`](Self::Ended) or [`Cancelled`](Self::Cancelled). A wheel's
+/// [`Momentum`](Self::Momentum) is the platform's own inertia after the
+/// fingers lifted, which an app must not simulate again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GesturePhase {
+    /// The gesture started.
+    Began,
+    /// It moved.
+    #[default]
+    Changed,
+    /// It finished.
+    Ended,
+    /// The platform took it back, and its effect should be undone.
+    Cancelled,
+    /// A wheel's platform-provided inertia, after the fingers lifted.
+    Momentum,
+}
+
+impl GesturePhase {
+    /// The phase as text, the way a `byld` handler reads it: `began`,
+    /// `changed`, `ended`, `cancelled` or `momentum`, the same words as the
+    /// enum cases `.began`, `.changed`, `.ended`, `.cancelled`, `.momentum`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Began => "began",
+            Self::Changed => "changed",
+            Self::Ended => "ended",
+            Self::Cancelled => "cancelled",
+            Self::Momentum => "momentum",
+        }
+    }
+}
+
+/// The direction a two-finger swipe went (RFC-0073 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwipeDirection {
+    /// Toward the left edge: forward in a browser.
+    Left,
+    /// Toward the right edge: back in a browser.
+    Right,
+    /// Upward.
+    Up,
+    /// Downward.
+    Down,
+}
+
+impl SwipeDirection {
+    /// The direction as text, the way a `byld` handler reads it (`left`,
+    /// `right`, `up`, `down`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Up => "up",
+            Self::Down => "down",
+        }
+    }
+}
+
 /// The event kinds the Phase-2 router models.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EventKind {
@@ -313,6 +379,19 @@ pub enum EventKind {
     /// element: the popup's overlay runs its `dismiss`, as a press outside runs
     /// it in a window.
     PopupDone,
+    // ── Trackpad gestures (RFC-0073 §3) ─────────────────────────────────
+    /// A pinch: the scale factor since the last event and the phase, in
+    /// `InputEvent.payload` as [`InputPayload::Pinch`].
+    Pinch,
+    /// A rotation: the angle in degrees since the last event and the phase,
+    /// in `InputEvent.payload` as [`InputPayload::Rotate`].
+    Rotate,
+    /// A two-finger swipe: its direction, phase and progress, in
+    /// `InputEvent.payload` as [`InputPayload::Swipe`].
+    Swipe,
+    /// A smart zoom (a two-finger double tap on macOS): where it happened, in
+    /// `InputEvent.payload` as [`InputPayload::SmartZoom`].
+    SmartZoom,
 }
 
 impl EventKind {
@@ -320,6 +399,13 @@ impl EventKind {
     #[must_use]
     pub fn is_continuous(self) -> bool {
         matches!(self, Self::PointerMove | Self::Scroll | Self::Wheel)
+    }
+
+    /// Whether this event is one of the trackpad gestures of RFC-0073 §3,
+    /// which carry a [`GesturePhase`] in their payload.
+    #[must_use]
+    pub fn is_gesture(self) -> bool {
+        matches!(self, Self::Pinch | Self::Rotate | Self::Swipe | Self::SmartZoom)
     }
 
     /// Whether this event happens at a place, so `InputEvent.pos` is where
@@ -342,7 +428,11 @@ impl EventKind {
             | Self::Hover
             | Self::LongPress
             | Self::DoubleTap
-            | Self::Secondary => true,
+            | Self::Secondary
+            | Self::Pinch
+            | Self::Rotate
+            | Self::Swipe
+            | Self::SmartZoom => true,
             Self::Change
             | Self::KeyDown
             | Self::KeyUp
@@ -398,6 +488,44 @@ pub enum InputPayload {
         text: String,
         /// The IME's cursor; `None` hides it.
         cursor: Option<(usize, usize)>,
+    },
+    /// A wheel event's phase and whether its delta is in pixels (RFC-0073 §3).
+    Wheel {
+        /// Where in the gesture it is.
+        phase: GesturePhase,
+        /// `true` for pixel deltas (a trackpad, a high-resolution mouse),
+        /// `false` for line deltas (a classic wheel).
+        precise: bool,
+    },
+    /// A pinch's scale factor since the last event and its phase (RFC-0073
+    /// §3): `1.0` is no change, `1.1` a tenth larger.
+    Pinch {
+        /// The factor since the last event.
+        scale: f32,
+        /// Where in the gesture it is.
+        phase: GesturePhase,
+    },
+    /// A rotation's angle in degrees since the last event and its phase
+    /// (RFC-0073 §3), counterclockwise positive.
+    Rotate {
+        /// The angle since the last event, in degrees.
+        angle: f32,
+        /// Where in the gesture it is.
+        phase: GesturePhase,
+    },
+    /// A two-finger swipe's direction, phase and progress (RFC-0073 §3).
+    Swipe {
+        /// Which way it went.
+        direction: SwipeDirection,
+        /// Where in the gesture it is.
+        phase: GesturePhase,
+        /// How far, `0.0` to `1.0`: an interactive transition follows it.
+        progress: f32,
+    },
+    /// A smart zoom's centre, in surface coordinates (RFC-0073 §3).
+    SmartZoom {
+        /// Where it happened, in logical pixels.
+        at: (f32, f32),
     },
 }
 
@@ -777,12 +905,75 @@ pub trait PlatformHost {
     /// Defaults to a no-op.
     fn on_scroll(&mut self, _surface: crate::SurfaceId, _dx: f32, _dy: f32, _x: f32, _y: f32) {}
 
-    /// Called on a physical mouse-wheel tick at cursor position `(x, y)` of
-    /// `surface`, with `(dx, dy)` the wheel delta (RFC-0012 §A loose end:
-    /// `wheel`'s hardware origin).
+    /// Called on a wheel event at cursor position `(x, y)` of `surface`, with
+    /// `(dx, dy)` the delta (RFC-0012 §A loose end: `wheel`'s hardware
+    /// origin), its [`GesturePhase`] and whether it is precise, pixel, deltas
+    /// (RFC-0073 §3).
     ///
     /// Defaults to a no-op.
-    fn on_wheel(&mut self, _surface: crate::SurfaceId, _dx: f32, _dy: f32, _x: f32, _y: f32) {}
+    fn on_wheel(
+        &mut self,
+        _surface: crate::SurfaceId,
+        _dx: f32,
+        _dy: f32,
+        _x: f32,
+        _y: f32,
+        _phase: GesturePhase,
+        _precise: bool,
+    ) {
+    }
+
+    /// Called on a pinch at cursor position `(x, y)` of `surface` (RFC-0073
+    /// §3), with `scale` the factor since the last event (`1.0` is no change)
+    /// and the gesture's [`GesturePhase`].
+    ///
+    /// Defaults to a no-op.
+    fn on_pinch(
+        &mut self,
+        _surface: crate::SurfaceId,
+        _scale: f32,
+        _phase: GesturePhase,
+        _x: f32,
+        _y: f32,
+    ) {
+    }
+
+    /// Called on a rotation at cursor position `(x, y)` of `surface`
+    /// (RFC-0073 §3), with `angle` the change in degrees since the last event,
+    /// counterclockwise positive, and the gesture's [`GesturePhase`].
+    ///
+    /// Defaults to a no-op.
+    fn on_rotate(
+        &mut self,
+        _surface: crate::SurfaceId,
+        _angle: f32,
+        _phase: GesturePhase,
+        _x: f32,
+        _y: f32,
+    ) {
+    }
+
+    /// Called on a two-finger swipe at cursor position `(x, y)` of `surface`
+    /// (RFC-0073 §3), with its direction, [`GesturePhase`] and `progress`
+    /// (`0.0` to `1.0`, for an interactive transition that follows it).
+    ///
+    /// Defaults to a no-op.
+    fn on_swipe(
+        &mut self,
+        _surface: crate::SurfaceId,
+        _direction: SwipeDirection,
+        _phase: GesturePhase,
+        _progress: f32,
+        _x: f32,
+        _y: f32,
+    ) {
+    }
+
+    /// Called on a smart zoom (a two-finger double tap on macOS, RFC-0073 §3)
+    /// at `(x, y)` of `surface`.
+    ///
+    /// Defaults to a no-op.
+    fn on_smart_zoom(&mut self, _surface: crate::SurfaceId, _x: f32, _y: f32) {}
 
     // ── Several surfaces (RFC-0068 §5) ──────────────────────────────────
 
@@ -994,7 +1185,107 @@ mod tests {
         let mut host = DefaultsOnlyHost;
         // Must not panic for any delta/position combination.
         host.on_scroll(crate::SurfaceId::MAIN, 1.0, -2.0, 10.0, 20.0);
-        host.on_wheel(crate::SurfaceId::MAIN, 0.0, 3.0, 30.0, 40.0);
+        host.on_wheel(
+            crate::SurfaceId::MAIN,
+            0.0,
+            3.0,
+            30.0,
+            40.0,
+            GesturePhase::Began,
+            false,
+        );
+        host.on_wheel(
+            crate::SurfaceId::MAIN,
+            2.0,
+            -1.0,
+            30.0,
+            40.0,
+            GesturePhase::Momentum,
+            true,
+        );
+    }
+
+    /// RFC-0073 §3: the gesture callbacks are all optional, so a host that
+    /// does not care about gestures implements none of them.
+    #[test]
+    fn gesture_callbacks_default_to_no_ops() {
+        let mut host = DefaultsOnlyHost;
+        host.on_pinch(crate::SurfaceId::MAIN, 1.2, GesturePhase::Changed, 1.0, 2.0);
+        host.on_rotate(crate::SurfaceId::MAIN, -15.0, GesturePhase::Ended, 1.0, 2.0);
+        host.on_swipe(
+            crate::SurfaceId::MAIN,
+            SwipeDirection::Right,
+            GesturePhase::Began,
+            0.25,
+            1.0,
+            2.0,
+        );
+        host.on_smart_zoom(crate::SurfaceId::MAIN, 3.0, 4.0);
+    }
+
+    #[test]
+    fn a_gesture_phase_and_direction_read_as_the_words_byld_compares() {
+        assert_eq!(GesturePhase::default(), GesturePhase::Changed);
+        for (phase, word) in [
+            (GesturePhase::Began, "began"),
+            (GesturePhase::Changed, "changed"),
+            (GesturePhase::Ended, "ended"),
+            (GesturePhase::Cancelled, "cancelled"),
+            (GesturePhase::Momentum, "momentum"),
+        ] {
+            assert_eq!(phase.as_str(), word);
+        }
+        for (direction, word) in [
+            (SwipeDirection::Left, "left"),
+            (SwipeDirection::Right, "right"),
+            (SwipeDirection::Up, "up"),
+            (SwipeDirection::Down, "down"),
+        ] {
+            assert_eq!(direction.as_str(), word);
+        }
+    }
+
+    /// RFC-0073 §3: a gesture happens where the pointer is, so it is routed by
+    /// position like a wheel, and a smart zoom is a gesture too.
+    #[test]
+    fn gestures_are_positional_events() {
+        for kind in [
+            EventKind::Pinch,
+            EventKind::Rotate,
+            EventKind::Swipe,
+            EventKind::SmartZoom,
+        ] {
+            assert!(kind.is_positional(), "{kind:?}");
+            assert!(kind.is_gesture(), "{kind:?}");
+        }
+        assert!(EventKind::Wheel.is_positional());
+        assert!(!EventKind::Wheel.is_gesture());
+        assert!(!EventKind::KeyDown.is_positional());
+    }
+
+    /// The payloads are plain data, readable without any windowing crate.
+    #[test]
+    fn gesture_payloads_are_comparable_and_debuggable() {
+        let pinch = InputPayload::Pinch {
+            scale: 1.5,
+            phase: GesturePhase::Changed,
+        };
+        assert_eq!(pinch.clone(), pinch);
+        let _ = format!("{pinch:?}");
+        assert_ne!(
+            pinch,
+            InputPayload::Pinch {
+                scale: 0.5,
+                phase: GesturePhase::Changed
+            }
+        );
+        let swipe = InputPayload::Swipe {
+            direction: SwipeDirection::Left,
+            phase: GesturePhase::Momentum,
+            progress: 0.75,
+        };
+        assert_eq!(swipe.clone(), swipe);
+        let _ = format!("{swipe:?}");
     }
 
     #[test]

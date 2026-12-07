@@ -1265,6 +1265,21 @@ mod tests {
         assert_eq!((max.width, max.height), (1.0e6, 500.0));
     }
 
+    /// RFC-0073 §1: hiding the title bar drops the decorations on Linux only.
+    /// macOS keeps them for the traffic lights and Windows for its caption.
+    #[test]
+    fn hiding_the_titlebar_drops_decorations_only_on_linux() {
+        let mut spec = byard_core::SurfaceSpec::window("x");
+        spec.titlebar = byard_core::Titlebar::Hidden;
+        assert_eq!(decorations(&spec), !cfg!(target_os = "linux"));
+        spec.decorations = false;
+        assert!(!decorations(&spec));
+        spec.titlebar = byard_core::Titlebar::Visible;
+        assert!(!decorations(&spec));
+        spec.decorations = true;
+        assert!(decorations(&spec));
+    }
+
     #[test]
     fn a_host_carries_the_app_id_it_is_given() {
         assert_eq!(WinitHost::new("t", 1, 1).app_id, "dev.byard.Byard");

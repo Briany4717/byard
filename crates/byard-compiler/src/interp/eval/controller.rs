@@ -323,6 +323,7 @@ impl Interpreter {
     /// resolves against the ambient chain at lower time, so a handle provided
     /// afterwards would be invisible to the view that wanted it.
     pub fn set_dispatcher(&mut self, dispatcher: Dispatcher) {
+        self.wake_hub = std::sync::Arc::clone(dispatcher.wake_hub());
         self.bridge.dispatcher = Some(dispatcher);
         self.provide_controllers();
     }
@@ -594,10 +595,14 @@ impl Interpreter {
             // now belong to a different widget entirely.
             return false;
         }
-        let Some(view) = self.native_views.get_mut(request.slot) else {
+        let Some(entry) = self
+            .native_views
+            .get_mut(request.slot)
+            .and_then(Option::as_mut)
+        else {
             return false;
         };
-        view.on_result(request.key, payload);
+        entry.view.on_result(request.key, payload);
         true
     }
 

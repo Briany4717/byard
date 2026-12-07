@@ -10,6 +10,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`byard::Wake` and `NativeView::attach`.** A native view receives a `Send + Sync + Clone` [`Wake`] handle in `attach(&mut self, cx: &AttachCtx<'_>)` after mount on the logic thread, so a worker thread can ask for the view (`wake.view()`) or the program (`wake.frame()`) to render again. Wakes between two frames coalesce into one frame, and waking after unmount or exit is a no-op.
+
 ### Fixed
 
 - **Popups from a panel on Wayland.** An anchored `Overlay` in a `Panel` opened a popup the Wayland backend could not make, and the program stopped. It is an `xdg_popup` now, placed by the compositor; one with the grab closes on a click outside it.

@@ -245,6 +245,14 @@ mod macos {
             return false;
         };
         let pointer = Retained::as_ptr(&responder).cast::<AnyObject>() as usize;
+        // The window itself is the responder when nothing in it is: that is
+        // Byard's, not a platform view's.
+        if std::ptr::eq(
+            pointer as *const AnyObject,
+            Retained::as_ptr(&window).cast::<AnyObject>(),
+        ) {
+            return false;
+        }
         if WINIT_VIEWS
             .lock()
             .is_ok_and(|views| views.contains(&pointer))
@@ -507,7 +515,10 @@ mod macos {
                         None => i64::from(item.id.0),
                     };
                     nsitem.setTag(tag(surface, low));
-                    if item.role.is_none() || item.role == Some(MenuRole::Preferences) {
+                    // Items whose selector the platform owns (About, Quit,
+                    // the Window commands) go up the responder chain; the
+                    // ones that mean something to the program target us.
+                    if item.role.and_then(role_selector).is_none() {
                         unsafe { nsitem.setTarget(Some(target)) };
                     }
                     menu.addItem(&nsitem);

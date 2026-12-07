@@ -617,6 +617,11 @@ impl Interpreter {
             Self::menu_word("modal", "false", span),
             Self::menu_word("dismiss_on_outside", "true", span),
         ];
+        // A program with surfaces can carry the menu in a popup of its own
+        // (RFC-0071 §4); the one implicit window draws it inside.
+        if self.surfaces.is_some() {
+            overlay_attrs.push(Self::menu_word("popup", "true", span));
+        }
         if let Some(dismiss) = dismiss {
             overlay_attrs.push(dismiss);
         }
@@ -679,26 +684,28 @@ impl Interpreter {
             anchor_name: None,
             span,
         };
+        let mut overlay_attrs = vec![Self::menu_word("modal", "false", span)];
+        if self.surfaces.is_some() {
+            overlay_attrs.push(Self::menu_word("popup", "true", span));
+        }
+        overlay_attrs.push(Attr {
+            name: Symbol::intern("dismiss"),
+            axis: None,
+            kind: AttrKind::Event {
+                payload: None,
+                action: Expr::Assign {
+                    target: Box::new(Expr::Ident(open, span)),
+                    op: crate::parser::ast::AssignOp::Assign,
+                    value: Box::new(Expr::Ident(Symbol::intern("false"), span)),
+                    span,
+                },
+            },
+            span,
+        });
         crate::parser::ast::ElementNode {
             name: Symbol::intern("Overlay"),
             content: Vec::new(),
-            attrs: vec![
-                Self::menu_word("modal", "false", span),
-                Attr {
-                    name: Symbol::intern("dismiss"),
-                    axis: None,
-                    kind: AttrKind::Event {
-                        payload: None,
-                        action: Expr::Assign {
-                            target: Box::new(Expr::Ident(open, span)),
-                            op: crate::parser::ast::AssignOp::Assign,
-                            value: Box::new(Expr::Ident(Symbol::intern("false"), span)),
-                            span,
-                        },
-                    },
-                    span,
-                },
-            ],
+            attrs: overlay_attrs,
             action: None,
             children: vec![Member::Element(column)],
             anchor_name: None,

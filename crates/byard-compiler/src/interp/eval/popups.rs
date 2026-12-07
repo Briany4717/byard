@@ -84,6 +84,8 @@ pub(super) struct PopupFrame {
 }
 
 /// What the interpreter knows of popups while it draws a surface.
+// Each flag is an independent fact about the draw, not one state of a machine.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 pub(super) struct PopupCtx {
     /// Whether the surface being drawn is one an anchored `Overlay` becomes a

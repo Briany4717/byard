@@ -1039,6 +1039,9 @@ impl Host {
 
         engine.start_logic_from_view(move |_arena| {
             let mut interp = Interpreter::new();
+            // macOS has a real menu bar; elsewhere Byard draws it in the
+            // window (RFC-0071 §3).
+            interp.set_native_menus(cfg!(target_os = "macos"));
             interp.set_dispatcher(dispatcher);
             interp.set_asset_root(assets);
             // Copy, cut and paste in a `TextField` (RFC-0041 §3). Opens

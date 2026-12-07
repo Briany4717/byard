@@ -1272,6 +1272,7 @@ impl App {
         engine.start_logic_from_view(move |_arena| {
             let (mut interp, tree, current_views) = if initial_views.is_empty() {
                 let mut interp = Interpreter::new();
+                interp.set_native_menus(cfg!(target_os = "macos"));
                 interp.set_dispatcher(dispatcher);
                 interp.set_theme(initial_theme);
                 if multi {
@@ -1282,6 +1283,7 @@ impl App {
                 (interp, vec![], vec![])
             } else {
                 let mut interp = Interpreter::new();
+                interp.set_native_menus(cfg!(target_os = "macos"));
                 // Both of these provide ambient values, and both must land
                 // before lowering: `inject` resolves against the ambient chain
                 // at lower time, so anything provided afterwards is invisible

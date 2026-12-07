@@ -62,6 +62,17 @@ pub enum Step {
     Type(String),
     /// Let this many milliseconds of app time pass with no input (RFC-0058).
     Wait(u32),
+    /// A trackpad pinch of this scale factor (RFC-0073 §3): `began`,
+    /// `changed` with it, `ended`.
+    Pinch(f32),
+    /// A trackpad rotation of this many degrees (RFC-0073 §3), as a whole
+    /// gesture.
+    Rotate(f32),
+    /// A two-finger swipe this way (RFC-0073 §3), as a whole gesture that
+    /// travels 60% of the way.
+    Swipe(byard_core::SwipeDirection),
+    /// A smart zoom at a logical point (RFC-0073 §3).
+    SmartZoom(f32, f32),
 }
 
 impl Step {
@@ -124,7 +135,93 @@ impl Step {
                     mods: byard_core::KeyModifiers::default(),
                 })
                 .collect(),
+            Self::Pinch(_) | Self::Rotate(_) | Self::Swipe(_) | Self::SmartZoom(..) => {
+                self.gesture_events(time_ms)
+            }
         }
+    }
+
+    /// Each gesture is scripted as the whole of itself, so a handler sees the
+    /// phases it would from hardware (RFC-0073 §3).
+    fn gesture_events(&self, time_ms: u64) -> Vec<InputEvent> {
+        match self {
+            Self::Pinch(scale) => [
+                (byard_core::GesturePhase::Began, 1.0),
+                (byard_core::GesturePhase::Changed, *scale),
+                (byard_core::GesturePhase::Ended, 1.0),
+            ]
+            .into_iter()
+            .map(|(phase, scale)| {
+                gesture_event(
+                    EventKind::Pinch,
+                    byard_core::platform::InputPayload::Pinch {
+                        scale: f64::from(scale),
+                        phase,
+                    },
+                    time_ms,
+                )
+            })
+            .collect(),
+            Self::Rotate(angle) => [
+                (byard_core::GesturePhase::Began, 0.0),
+                (byard_core::GesturePhase::Changed, *angle),
+                (byard_core::GesturePhase::Ended, 0.0),
+            ]
+            .into_iter()
+            .map(|(phase, angle)| {
+                gesture_event(
+                    EventKind::Rotate,
+                    byard_core::platform::InputPayload::Rotate {
+                        angle: f64::from(angle),
+                        phase,
+                    },
+                    time_ms,
+                )
+            })
+            .collect(),
+            Self::Swipe(direction) => [
+                (byard_core::GesturePhase::Began, 0.0),
+                (byard_core::GesturePhase::Changed, 0.6),
+                (byard_core::GesturePhase::Ended, 0.6),
+            ]
+            .into_iter()
+            .map(|(phase, progress)| {
+                gesture_event(
+                    EventKind::Swipe,
+                    byard_core::platform::InputPayload::Swipe {
+                        direction: *direction,
+                        phase,
+                        progress,
+                    },
+                    time_ms,
+                )
+            })
+            .collect(),
+            Self::SmartZoom(x, y) => vec![gesture_event(
+                EventKind::SmartZoom,
+                byard_core::platform::InputPayload::SmartZoom { at: (*x, *y) },
+                time_ms,
+            )],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// One gesture event at the origin: gestures have no pointer of their own,
+/// the host positions them at the cursor.
+fn gesture_event(
+    kind: EventKind,
+    payload: byard_core::platform::InputPayload,
+    time_ms: u64,
+) -> InputEvent {
+    InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind,
+        pos: (0.0, 0.0),
+        delta: (0.0, 0.0),
+        payload: Some(payload),
+        time_ms,
+        mods: byard_core::KeyModifiers::default(),
     }
 }
 
@@ -136,7 +233,13 @@ impl Step {
                 Some((*x, *y))
             }
             Self::Drag(from, _) => Some(*from),
-            Self::Key(_) | Self::Type(_) | Self::Wait(_) => None,
+            Self::SmartZoom(x, y) => Some((*x, *y)),
+            Self::Key(_)
+            | Self::Type(_)
+            | Self::Wait(_)
+            | Self::Pinch(_)
+            | Self::Rotate(_)
+            | Self::Swipe(_) => None,
         }
     }
 
@@ -163,6 +266,10 @@ impl Step {
                 Self::Hover(x, y)
             }
             Self::Drag(a, b) => Self::Drag(at(*a), at(*b)),
+            Self::SmartZoom(x, y) => {
+                let (x, y) = at((*x, *y));
+                Self::SmartZoom(x, y)
+            }
             other => other.clone(),
         }
     }
@@ -1345,4 +1452,74 @@ fn read_back(
         out[y * row..(y + 1) * row].copy_from_slice(&data[src..src + row]);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use byard_core::{GesturePhase, SwipeDirection};
+
+    /// RFC-0073 §3: each scripted gesture is a whole gesture, the phases a
+    /// handler sees from hardware, with the value it was scripted with.
+    #[test]
+    fn a_scripted_gesture_is_the_whole_gesture() {
+        let pinch = Step::Pinch(1.5).events(0);
+        let pinch: Vec<_> = pinch
+            .iter()
+            .map(|e| e.payload.clone().expect("a pinch payload"))
+            .collect();
+        assert_eq!(
+            pinch,
+            [
+                byard_core::platform::InputPayload::Pinch {
+                    scale: 1.0,
+                    phase: GesturePhase::Began
+                },
+                byard_core::platform::InputPayload::Pinch {
+                    scale: 1.5,
+                    phase: GesturePhase::Changed
+                },
+                byard_core::platform::InputPayload::Pinch {
+                    scale: 1.0,
+                    phase: GesturePhase::Ended
+                },
+            ]
+        );
+
+        let rotate = Step::Rotate(30.0).events(0);
+        assert_eq!(rotate.len(), 3);
+        assert!(matches!(
+            rotate[1].payload,
+            Some(byard_core::platform::InputPayload::Rotate {
+                angle: 30.0,
+                phase: GesturePhase::Changed
+            })
+        ));
+
+        let swipe = Step::Swipe(SwipeDirection::Right).events(0);
+        assert_eq!(swipe.len(), 3);
+        assert!(matches!(
+            swipe[0].payload,
+            Some(byard_core::platform::InputPayload::Swipe {
+                direction: SwipeDirection::Right,
+                phase: GesturePhase::Began,
+                ..
+            })
+        ));
+        assert!(matches!(
+            swipe[2].payload,
+            Some(byard_core::platform::InputPayload::Swipe {
+                direction: SwipeDirection::Right,
+                phase: GesturePhase::Ended,
+                ..
+            })
+        ));
+
+        let zoom = Step::SmartZoom(10.0, 20.0).events(0);
+        assert_eq!(zoom.len(), 1);
+        assert_eq!(
+            zoom[0].payload,
+            Some(byard_core::platform::InputPayload::SmartZoom { at: (10.0, 20.0) })
+        );
+    }
 }

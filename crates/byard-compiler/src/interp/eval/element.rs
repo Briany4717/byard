@@ -16,7 +16,7 @@ use super::{Interpreter, RenderNode, controller, members_span};
 use crate::diagnostics::{CompileError, Span};
 use crate::interp::env::Value;
 use crate::interp::intrinsics::validate_element_in;
-use crate::parser::ast::{ElementNode, Expr, Member};
+use crate::parser::ast::{Attr, ElementNode, Expr, Member};
 use crate::symbol::Symbol;
 
 impl Interpreter {
@@ -316,6 +316,21 @@ impl Interpreter {
             // it exactly as it resolves a native view, so this is an element
             // like any other; only its instance lives on the main thread.
             name if byard_core::render::platform::info(name).is_some() => {
+                // RFC-0069 §4: say what the OS view cannot follow exactly,
+                // once per attribute, naming it and the platform.
+                let mut approx = self.platform_approx.clone();
+                approx.extend(approximation_flags(&attrs, false));
+                approx.sort_unstable();
+                approx.dedup();
+                for attribute in approx {
+                    self.errors
+                        .push(crate::diagnostics::CompileError::PlatformViewApproximated {
+                            span: el.span,
+                            view: name.to_string(),
+                            attribute: attribute.to_string(),
+                            platform: std::env::consts::OS.to_string(),
+                        });
+                }
                 let slot = self.mount_platform_view(name, el.span);
                 RenderNode::Platform {
                     name: el.name.clone(),
@@ -366,7 +381,12 @@ impl Interpreter {
                 // not by a rule relaxed for everyone.
                 let (clip_path, el_children) = self.lift_clip_path(el, el_children);
                 let el_children: &[Member] = &el_children;
-                let (children, bound_sig) = if collapse && !el_children.is_empty() {
+                // What this container does that an OS view inside it cannot
+                // follow exactly, inherited by everything lowered under it.
+                let approx = approximation_flags(&attrs, clip_path.is_some());
+                let approx_base = self.platform_approx.len();
+                self.platform_approx.extend(approx);
+                let lowered = if collapse && !el_children.is_empty() {
                     let frac = self.ctx.create_signal(Value::Float(0.0));
                     let snap = self.env.len();
                     self.env
@@ -380,6 +400,8 @@ impl Interpreter {
                 } else {
                     (self.lower_members(el_children, known_views), None)
                 };
+                self.platform_approx.truncate(approx_base);
+                let (children, bound_sig) = lowered;
                 RenderNode::Box {
                     name: el.name.clone(),
                     attrs,
@@ -731,4 +753,29 @@ impl Interpreter {
             _ => {}
         }
     }
+}
+
+/// What an element does that an OS view inside it cannot follow exactly
+/// (RFC-0069 §4), as the attribute names the warning uses.
+///
+/// A rounded clip and a partial opacity are exact where the host can set a
+/// corner radius and a layer opacity (macOS, Windows), so they are only named
+/// on a platform that ignores them. A rotation or a scale is approximated
+/// everywhere, and a path clip is not a rounded rectangle at all.
+fn approximation_flags(attrs: &[Attr], path_clip: bool) -> Vec<&'static str> {
+    let exact_extras = cfg!(any(target_os = "macos", target_os = "windows"));
+    let mut out = Vec::new();
+    if path_clip {
+        out.push("clip(path)");
+    }
+    for attr in attrs {
+        match attr.name.as_str() {
+            "rotate" => out.push("rotate"),
+            "scale" => out.push("scale"),
+            "radius" | "rrect" if !exact_extras => out.push("rounded clip"),
+            "opacity" if !exact_extras => out.push("opacity"),
+            _ => {}
+        }
+    }
+    out
 }

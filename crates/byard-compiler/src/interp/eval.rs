@@ -1071,6 +1071,10 @@ pub struct Interpreter {
     /// The surface being drawn, so a platform view made while it is drawn knows
     /// which window it belongs to. `MAIN` for the one-window program.
     drawing_surface: byard_core::SurfaceId,
+    /// Attributes of the elements being lowered that an OS view cannot follow
+    /// exactly (RFC-0069 §4), innermost last. A platform view lowered inside
+    /// them is warned about once, at check time.
+    platform_approx: Vec<&'static str>,
     /// Tessellated path meshes, keyed by a fingerprint of the commands that
     /// produced them (RFC-0037).
     ///

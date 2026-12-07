@@ -100,6 +100,58 @@ fn signal(interp: &mut Interpreter, name: &str) -> SignalId {
 }
 
 #[test]
+fn an_ancestor_the_os_view_cannot_follow_is_warned_about_at_check_time() {
+    register_probe();
+    let (interp, _tree) = lower_named(
+        "View V() {
+            Box #[scale: 2] {
+                Probe #[width: 10, height: 10]
+            }
+        }",
+        "V",
+    );
+    assert!(
+        interp.errors().iter().any(|e| matches!(
+            e,
+            CompileError::PlatformViewApproximated { view, attribute, .. }
+                if view == "Probe" && attribute == "scale"
+        )),
+        "a scaled ancestor is approximated: {:?}",
+        interp.errors()
+    );
+    // One warning per attribute, not one per frame or per path.
+    assert_eq!(
+        interp
+            .errors()
+            .iter()
+            .filter(|e| matches!(e, CompileError::PlatformViewApproximated { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_plain_platform_view_has_nothing_approximated() {
+    register_probe();
+    let (interp, _tree) = lower_named(
+        "View V() {
+            Column {
+                Probe #[width: 10, height: 10]
+            }
+        }",
+        "V",
+    );
+    assert!(
+        !interp
+            .errors()
+            .iter()
+            .any(|e| matches!(e, CompileError::PlatformViewApproximated { .. })),
+        "{:?}",
+        interp.errors()
+    );
+}
+
+#[test]
 fn a_platform_view_mounts_and_follows_its_layout_rect() {
     let (mut interp, tree, rx) = wired(
         "View V() {

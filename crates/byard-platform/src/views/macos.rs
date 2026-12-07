@@ -164,11 +164,18 @@ impl Backend {
         self.windows.clear();
     }
 
+    /// The surface's scale factor, read from the live window when there is
+    /// one so a monitor change is seen at once, and from what attach recorded
+    /// otherwise (the tests, which have no window).
     pub(super) fn scale(&self, surface: byard_core::SurfaceId) -> f64 {
-        self.windows
-            .iter()
-            .find(|w| w.surface == surface)
-            .map_or(1.0, |w| w.scale)
+        let Some(window) = self.windows.iter().find(|w| w.surface == surface) else {
+            return 1.0;
+        };
+        window
+            .source
+            .view
+            .window()
+            .map_or(window.scale, |window| window.backingScaleFactor())
     }
 
     pub(super) fn context(
@@ -545,6 +552,11 @@ mod tests {
             &mut || presented = true,
         );
         assert!(presented, "the frame was presented");
+        assert_eq!(
+            hosts.trace,
+            ["begin", "changes", "place", "present", "commit"],
+            "the OS view is placed inside the transaction, before the present"
+        );
         assert_eq!(hosts.live.len(), 1);
         let frame = frame_of(&hosts.live[0].host, 600.0);
         assert!(
@@ -564,6 +576,16 @@ mod tests {
             assert!(log.iter().any(|l| l == "resized 200x100"), "{log:?}");
             assert!(log.iter().any(|l| l == "visible true"), "{log:?}");
         }
+
+        // The scale factor changes: the OS view's frame is in points and does
+        // not move, but the size the view is told is physical, so it doubles.
+        hosts.backend.windows[0].scale = 1.0;
+        hosts.present(byard_core::SurfaceId::MAIN, &[], &[placement], &mut || {});
+        assert!(
+            LOG.lock().unwrap().iter().any(|l| l == "resized 100x50"),
+            "a new scale is a new physical size: {:?}",
+            LOG.lock().unwrap()
+        );
 
         hosts.present(
             byard_core::SurfaceId::MAIN,

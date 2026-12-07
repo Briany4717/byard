@@ -122,6 +122,10 @@ fn host_for<'a>(backend: &'a backend::Backend, live: &Live) -> Option<Host<'a>> 
 struct Hosts {
     backend: backend::Backend,
     live: Vec<Live>,
+    /// The order of a present's steps, so a test can pin that the OS views are
+    /// placed inside the transaction and before the frame is presented.
+    #[cfg(test)]
+    trace: Vec<&'static str>,
 }
 
 impl Hosts {
@@ -147,14 +151,28 @@ impl Hosts {
         present: &mut dyn FnMut(),
     ) {
         self.backend.begin();
+        #[cfg(test)]
+        self.trace.push("begin");
         for change in changes {
             self.apply(change);
+        }
+        #[cfg(test)]
+        if !changes.is_empty() {
+            self.trace.push("changes");
         }
         for placement in placements {
             self.place(placement);
         }
+        #[cfg(test)]
+        if !placements.is_empty() {
+            self.trace.push("place");
+        }
         present();
+        #[cfg(test)]
+        self.trace.push("present");
         self.backend.commit();
+        #[cfg(test)]
+        self.trace.push("commit");
     }
 
     fn apply(&mut self, change: &PlatformViewChange) {

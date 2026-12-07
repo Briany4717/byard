@@ -1596,6 +1596,20 @@ pub enum CompileError {
         /// `namespace` or `screen`.
         attr: String,
     },
+    /// A platform view is inside something the OS view cannot follow exactly
+    /// (RFC-0069 §4): a rotation, a scale, a path clip, or on a platform that
+    /// cannot set them, a rounded clip or a partial opacity. A warning: the
+    /// view is placed by the transformed bounds and the attribute is named.
+    PlatformViewApproximated {
+        /// Source range of the element.
+        span: Span,
+        /// The platform view's element name.
+        view: String,
+        /// The attribute that cannot be followed.
+        attribute: String,
+        /// The platform it is approximated on.
+        platform: String,
+    },
     /// Two `on enter` (or two `on leave`) blocks on one element (RFC-0066 §3):
     /// an element has one way of arriving and one of going.
     DuplicateStateBlock {
@@ -1811,6 +1825,7 @@ impl CompileError {
             | Self::ExclusiveNeedsEdge { span, .. }
             | Self::SizeOnStretchedAxis { span, .. }
             | Self::PanelTakesNoKeys { span, .. }
+            | Self::PlatformViewApproximated { span, .. }
             | Self::RecreatesSurface { span, .. }
             | Self::DuplicateForKey { span, .. }
             | Self::EventHasNoValue { span, .. }
@@ -1985,6 +2000,7 @@ impl CompileError {
             | Self::ExclusiveNeedsEdge { span, .. }
             | Self::SizeOnStretchedAxis { span, .. }
             | Self::PanelTakesNoKeys { span, .. }
+            | Self::PlatformViewApproximated { span, .. }
             | Self::RecreatesSurface { span, .. }
             | Self::DuplicateForKey { span, .. }
             | Self::EventHasNoValue { span, .. }
@@ -2169,6 +2185,7 @@ impl CompileError {
             Self::SizeOnStretchedAxis { .. } => "SizeOnStretchedAxis",
             Self::PanelTakesNoKeys { .. } => "PanelTakesNoKeys",
             Self::RecreatesSurface { .. } => "RecreatesSurface",
+            Self::PlatformViewApproximated { .. } => "PlatformViewApproximated",
             Self::EventHasNoValue { .. } => "EventHasNoValue",
             Self::WrongAttributeSeparator { .. } => "WrongAttributeSeparator",
             Self::ArityMismatch { .. } => "ArityMismatch",
@@ -2319,6 +2336,7 @@ impl CompileError {
                 | Self::OpeningSizeIsStatic { .. }
                 | Self::SurfaceForNeedsKey { .. }
                 | Self::PanelTakesNoKeys { .. }
+                | Self::PlatformViewApproximated { .. }
                 | Self::SizeOnStretchedAxis { .. }
                 | Self::RecreatesSurface { .. }
                 | Self::NonExhaustive { chain: true, .. }
@@ -2499,6 +2517,15 @@ impl CompileError {
             Self::RecreatesSurface { attr, .. } => format!(
                 "`{attr}` is fixed when a panel is made, so when this value changes the panel is \
                  destroyed and made again, with its state: that is rarely meant"
+            ),
+            Self::PlatformViewApproximated {
+                view,
+                attribute,
+                platform,
+                ..
+            } => format!(
+                "`{view}` is inside `{attribute}`, which an OS view cannot follow exactly on \
+                 {platform}: it is placed by the transformed bounds instead"
             ),
             Self::SurfaceForNeedsKey { .. } => {
                 "this `for` makes a window per item and has no `key`, so every change to its \

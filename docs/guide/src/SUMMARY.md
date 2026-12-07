@@ -32,6 +32,7 @@
 
 - [Controllers](rust-controllers.md)
 - [Native views](rust-native-views.md)
+- [Platform views](rust-platform-views.md)
 - [The App](rust-app.md)
 
 # Distribution

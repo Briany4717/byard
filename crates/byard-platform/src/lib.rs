@@ -18,6 +18,7 @@
 //! connected. See `access`.
 
 mod clipboard;
+mod menus;
 mod unsupported;
 mod windows;
 
@@ -247,6 +248,7 @@ impl WinitHost {
             modifiers: KeyModifiers::default(),
             access_proxy,
             access: access::Bridges::new(),
+            menus: menus::Menus::new(),
         };
 
         event_loop
@@ -369,6 +371,8 @@ struct WinitApp<H: PlatformHost> {
     access_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     /// The screen-reader adapter of each window, once it exists (RFC-0042).
     access: access::Bridges,
+    /// The native menus of the program (RFC-0071 §3).
+    menus: menus::Menus,
 }
 
 /// The host's windows as [`windows::Backend`]: the real thing.
@@ -410,6 +414,7 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
                     .on_system_scheme(theme == winit::window::Theme::Dark);
             }
         }
+        app.menus.attach(id, &window);
         app.slots.insert(id, Slot::new(window));
         Ok(())
     }
@@ -430,6 +435,7 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
     fn destroy(&mut self, id: SurfaceId) {
         self.app.host.on_surface_destroyed(id);
         self.app.access.remove(id);
+        self.app.menus.detach(id);
         self.app.slots.remove(id);
         self.app.redraws.retain(|s| *s != id);
     }
@@ -571,6 +577,19 @@ impl<H: PlatformHost> WinitApp<H> {
         });
     }
 
+    /// Applies the menu changes the logic thread queued and hands back what
+    /// the platform's menus chose (RFC-0071 §3). Called whenever the loop may
+    /// have something new, and after a native context menu returns.
+    fn sync_menus(&mut self) {
+        let changes = self.host.take_menu_changes();
+        if !changes.is_empty() {
+            self.menus.apply(changes);
+        }
+        for (surface, command) in menus::Menus::take_commands() {
+            self.host.on_menu_command(surface, command);
+        }
+    }
+
     /// Draws the surfaces that asked for it this round as one round, then
     /// tells each one's IME and screen reader what it now shows.
     fn flush_redraws(&mut self, event_loop: &ActiveEventLoop) {
@@ -668,6 +687,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
         }
 
         window.request_redraw();
+        self.menus.attach(SurfaceId::MAIN, &window);
         self.slots.insert(SurfaceId::MAIN, Slot::new(window));
     }
 
@@ -798,6 +818,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             // focused field stops blinking when nobody is (RFC-0041 §6).
             WindowEvent::Focused(focused) => {
                 self.wins.focus_changed(surface, focused);
+                self.menus.focused(surface, focused);
                 self.host.on_window_focus(surface, focused);
                 redraw(&window);
             }
@@ -850,6 +871,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     /// logic thread opened, changed or closed are made to match, and where the
     /// windows with a new frame are found (RFC-0068 §5).
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        self.sync_menus();
         match event {
             UserEvent::FramePublished => {}
             #[cfg(feature = "a11y")]
@@ -895,6 +917,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.sync_menus();
         if self.multi {
             // Every window that asked this round is drawn together, so the
             // glyph atlas is trimmed once (RFC-0068 §5).

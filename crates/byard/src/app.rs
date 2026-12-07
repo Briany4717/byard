@@ -768,6 +768,27 @@ impl PlatformHost for Host {
             .unwrap_or_default()
     }
 
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.engine
+            .as_ref()
+            .map(|e| e.drain_menu_changes().collect())
+            .unwrap_or_default()
+    }
+
+    fn on_menu_command(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        command: byard_core::MenuCommand,
+    ) {
+        self.push_on(
+            surface,
+            byard_core::EventKind::MenuCommand,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Menu(command)),
+        );
+    }
+
     fn on_surface_created(
         &mut self,
         instance: &wgpu::Instance,
@@ -1249,6 +1270,10 @@ impl LogicRuntime for AppRuntime {
 
     fn multi_surface(&self) -> bool {
         self.interp.has_surfaces()
+    }
+
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.interp.take_menu_changes()
     }
 
     fn evaluate_surfaces(

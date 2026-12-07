@@ -113,8 +113,9 @@ pub(super) struct Menus {
     pub(super) context_nodes: HashMap<u32, (SurfaceId, ContextMenuDesc)>,
     /// The context menu that is open, if any.
     pub(super) open: Option<OpenContext>,
-    /// The menu bar last sent for each surface.
-    pub(super) sent_bars: HashMap<SurfaceId, MenuBarDesc>,
+    /// The menu bar last sent for each surface; `None` is "no menu bar", which
+    /// a host with a standard one restores.
+    pub(super) sent_bars: HashMap<SurfaceId, Option<MenuBarDesc>>,
     /// The signal a Byard-drawn menu title toggles, by the title's uid.
     pub(super) titles: HashMap<u32, SignalId>,
     /// The open, x and y signals of each Byard-drawn `ContextMenu`, by its uid.
@@ -168,7 +169,7 @@ impl Interpreter {
     /// The menu bar of `surface` as last built, for tests and the drawn bar.
     #[must_use]
     pub fn menu_bar(&self, surface: SurfaceId) -> Option<&MenuBarDesc> {
-        self.menus.as_ref()?.sent_bars.get(&surface)
+        self.menus.as_ref()?.sent_bars.get(&surface)?.as_ref()
     }
 
     /// Whether a context menu is open, and on which surface.
@@ -917,15 +918,17 @@ impl Interpreter {
         self.walk_menu_nodes(tree, pools, slot, None, &mut bars, &mut contexts);
         // The first MenuBar of a surface is its bar; the checker refused a
         // second, so there is at most one.
-        if let Some((_, bar)) = bars.into_iter().next() {
-            let changed = self.menus.as_ref().and_then(|m| m.sent_bars.get(&surface)) != Some(&bar);
-            if changed {
-                self.menus_mut().sent_bars.insert(surface, bar.clone());
-                self.menus_mut().changes.push(MenuChange::SetMenuBar {
-                    surface,
-                    bar: Some(bar),
-                });
-            }
+        let bar = bars.into_iter().next().map(|(_, bar)| bar);
+        let previous = self
+            .menus
+            .as_ref()
+            .and_then(|m| m.sent_bars.get(&surface))
+            .cloned();
+        if previous.as_ref() != Some(&bar) {
+            self.menus_mut().sent_bars.insert(surface, bar.clone());
+            self.menus_mut()
+                .changes
+                .push(MenuChange::SetMenuBar { surface, bar });
         }
         if let Some(menus) = self.menus.as_mut() {
             // What this surface drew last time is replaced; other surfaces'

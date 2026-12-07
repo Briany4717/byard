@@ -535,6 +535,10 @@ impl LogicRuntime for ByldRuntime {
         self.multi
     }
 
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.interp.take_menu_changes()
+    }
+
     fn evaluate_surfaces(
         &mut self,
         relay: &byard_core::relay::Relay,
@@ -1762,6 +1766,31 @@ impl PlatformHost for App {
             .as_ref()
             .map(|e| e.drain_surface_changes().collect())
             .unwrap_or_default()
+    }
+
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.engine
+            .as_ref()
+            .map(|e| e.drain_menu_changes().collect())
+            .unwrap_or_default()
+    }
+
+    fn on_menu_command(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        command: byard_core::MenuCommand,
+    ) {
+        if let Some(engine) = self.engine.as_ref() {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface,
+                kind: byard_core::EventKind::MenuCommand,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
+                payload: Some(byard_core::InputPayload::Menu(command)),
+                time_ms: now_ms(),
+                mods: byard_core::KeyModifiers::default(),
+            });
+        }
     }
 
     fn on_surface_created(

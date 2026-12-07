@@ -1000,10 +1000,16 @@ impl Relay {
                         // its slot by the runtime; a surface with nothing new
                         // costs nothing and wakes nothing.
                         let tick = runtime.evaluate_surfaces(&relay, &inputs);
+                        for change in runtime.take_menu_changes() {
+                            relay.push_menu_change(change);
+                        }
                         (tick.access_changed, tick.painted > 0)
                     } else {
                         let mut frame = relay.acquire_recycled();
                         runtime.evaluate_tick(&mut frame, &inputs, &[]);
+                        for change in runtime.take_menu_changes() {
+                            relay.push_menu_change(change);
+                        }
                         // RFC-0042: a tree that differs from the last one sent
                         // is news the render thread must hear, even on an idle
                         // tick with no input, or the platform would learn of it

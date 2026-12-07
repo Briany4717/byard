@@ -43,6 +43,33 @@ accesskit_winit = { version = "0.34", optional = true }
 # (smithay-client-toolkit with calloop, the wlr protocols, libxkbcommon loaded
 # at run time), so these are the same crates at the same versions, named here
 # because this crate now uses them directly. Linux only.
+# RFC-0071 §3: the macOS menu bar is an `NSMenu`, built on the main thread.
+# The same objc2 crates winit and AccessKit already link, at the same versions,
+# named here because this crate now uses them directly.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSControl",
+    "NSCell",
+    "NSEvent",
+    "NSGraphics",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSGeometry",
+    "NSObject",
+    "NSString",
+] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"], optional = true }
 wayland-backend = { version = "0.3", features = ["client_system"], optional = true }

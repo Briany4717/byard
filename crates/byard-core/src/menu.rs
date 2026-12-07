@@ -6,8 +6,8 @@
 //! platform host renders native menus on macOS (`NSMenu`) and Windows
 //! (`HMENU`), and Byard draws them on Linux and in headless shots.
 //!
-//! Nothing here touches any OS crate; `byard-core` stays free of AppKit, Win32,
-//! and Wayland types.
+//! Nothing here touches any OS crate; `byard-core` stays free of `AppKit`,
+//! `Win32`, and Wayland types.
 //!
 //! [`Relay`]: crate::relay::Relay
 //! [`SurfaceChange`]: crate::surface::SurfaceChange

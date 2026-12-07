@@ -82,6 +82,16 @@ pub trait LogicRuntime {
         false
     }
 
+    /// The menu changes the tick made, in order (RFC-0071 §3): what the relay
+    /// hands the main thread so it can install a menu bar or open a context
+    /// menu. Drained after every tick, so nothing piles up.
+    ///
+    /// Defaulted to none, so a runtime with no menus, every existing one, is
+    /// unaffected.
+    fn take_menu_changes(&mut self) -> Vec<crate::menu::MenuChange> {
+        Vec::new()
+    }
+
     /// Whether the frame just produced is not the last word: something is
     /// still moving, or this tick changed state that only the next tick can
     /// show (an `on measure` that wrote a `var` after layout). The relay then

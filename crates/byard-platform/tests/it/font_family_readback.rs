@@ -203,12 +203,15 @@ fn two_families_paint_different_pixels() {
     }
 }
 
-/// A family the frame never registered falls back, and that fallback is
-/// visibly not the registered face.
+/// A family nobody registered falls back, and that fallback is visibly not
+/// the registered face.
 ///
 /// This is the control for the test above: it is what makes "they differ"
 /// evidence that the *family* is doing the work rather than some incidental
-/// difference between two frames.
+/// difference between two frames. The name is one no system has, not the
+/// registered one: a machine with that font installed (as a developer's may
+/// be) would fall back to the very face under test and pass for the wrong
+/// reason.
 #[test]
 fn an_unregistered_family_does_not_paint_as_the_registered_one() {
     let Some((device, queue, _turn)) = try_device() else {
@@ -229,7 +232,7 @@ fn an_unregistered_family_does_not_paint_as_the_registered_one() {
         &mut b,
         &device,
         &queue,
-        &frame_in(&FontTable::default(), Some(&display)),
+        &frame_in(&FontTable::default(), Some("byard-no-such-family")),
     );
     assert!(
         differing(&with, &without) > 0,

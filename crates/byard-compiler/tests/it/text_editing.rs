@@ -135,6 +135,7 @@ impl App {
             payload,
             time_ms: self.t,
             mods,
+            ..byard_core::InputEvent::default()
         }
     }
 

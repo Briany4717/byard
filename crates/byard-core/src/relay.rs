@@ -2442,15 +2442,15 @@ mod tests {
         .expect("thread spawn should succeed in tests");
 
         // Feed an input event; the next (input-bearing) tick must wake.
-        relay.push_input(InputEvent {
-            surface: crate::SurfaceId::MAIN,
-            kind: crate::platform::EventKind::PointerDown,
-            pos: (1.0, 1.0),
-            delta: (0.0, 0.0),
-            payload: None,
-            time_ms: 0,
-            mods: crate::KeyModifiers::default(),
-        });
+        relay.push_input(InputEvent::new(
+            crate::SurfaceId::MAIN,
+            crate::platform::EventKind::PointerDown,
+            (1.0, 1.0),
+            (0.0, 0.0),
+            None,
+            0,
+            crate::KeyModifiers::default(),
+        ));
 
         let start = Instant::now();
         while woke.load(Ordering::SeqCst) == 0 && start.elapsed() < Duration::from_secs(2) {

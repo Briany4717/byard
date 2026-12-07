@@ -751,6 +751,7 @@ impl App {
             payload: p,
             time_ms: self.t,
             mods,
+            ..byard_core::InputEvent::default()
         }
     }
 
@@ -1193,6 +1194,7 @@ impl Wheeler {
             payload: None,
             time_ms: 0,
             mods: none(),
+            ..byard_core::InputEvent::default()
         }]);
         self.render();
     }

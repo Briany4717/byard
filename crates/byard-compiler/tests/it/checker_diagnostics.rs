@@ -173,6 +173,7 @@ impl App {
             payload,
             time_ms: self.t,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         self.send(&[e]);
     }

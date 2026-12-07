@@ -168,6 +168,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         hud_telemetry: None,
         last_frame: std::time::Instant::now(),
         mods: byard_core::KeyModifiers::default(),
+        clicks: byard_core::ClickCount::default(),
         multi,
         panels,
         title: title.clone(),
@@ -1138,6 +1139,9 @@ struct App {
     /// The modifier keys held now, stamped onto the key and pointer events
     /// this host creates (RFC-0041 §2).
     mods: byard_core::KeyModifiers,
+    /// Consecutive presses, so every pointer event carries its click count
+    /// (RFC-0069 §10c).
+    clicks: byard_core::ClickCount,
     /// Whether the program writes `Window` (RFC-0068): each window is a surface
     /// of the engine, drawn and fed input on its own.
     multi: bool,
@@ -1593,6 +1597,7 @@ impl App {
                 payload: None,
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..byard_core::InputEvent::default()
             });
         }
     }
@@ -1819,6 +1824,7 @@ impl PlatformHost for App {
                 payload: Some(byard_core::InputPayload::Screens(screens)),
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..byard_core::InputEvent::default()
             });
         }
     }
@@ -1844,6 +1850,7 @@ impl PlatformHost for App {
                 payload: None,
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..byard_core::InputEvent::default()
             });
         }
     }
@@ -1858,6 +1865,7 @@ impl PlatformHost for App {
                 payload: None,
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..byard_core::InputEvent::default()
             });
         }
     }
@@ -1908,6 +1916,7 @@ impl PlatformHost for App {
                         payload: None,
                         time_ms: now_ms(),
                         mods: byard_core::KeyModifiers::default(),
+                        ..byard_core::InputEvent::default()
                     });
                 }
             }
@@ -1923,6 +1932,7 @@ impl PlatformHost for App {
         state: PointerState,
         x: f32,
         y: f32,
+        pointer: byard_core::PointerId,
     ) {
         if let Some(engine) = &self.engine {
             let kind = match state {
@@ -1935,15 +1945,24 @@ impl PlatformHost for App {
             // button reports as a plain left-click.
             let payload = (button == PointerButton::Right)
                 .then_some(byard_core::platform::InputPayload::Bool(true));
-            engine.push_input(byard_core::platform::InputEvent {
+            let time = now_ms();
+            let clicks = match state {
+                PointerState::Pressed => self.clicks.press(time, (x, y)),
+                PointerState::Released => self.clicks.count(),
+            };
+            let mut event = byard_core::platform::InputEvent::new(
                 surface,
                 kind,
-                pos: (x, y),
-                delta: (0.0, 0.0),
+                (x, y),
+                (0.0, 0.0),
                 payload,
-                time_ms: now_ms(),
-                mods: self.mods,
-            });
+                time,
+                self.mods,
+            );
+            event.button = Some(button);
+            event.pointer = pointer;
+            event.clicks = clicks;
+            engine.push_input(event);
         }
     }
 
@@ -1957,6 +1976,7 @@ impl PlatformHost for App {
                 payload: None,
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..byard_core::InputEvent::default()
             });
         }
     }
@@ -1975,6 +1995,7 @@ impl PlatformHost for App {
                 payload: Some(byard_core::platform::InputPayload::Bool(focused)),
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..byard_core::InputEvent::default()
             });
         }
     }
@@ -1989,11 +2010,19 @@ impl PlatformHost for App {
                 payload: Some(byard_core::platform::InputPayload::Bool(dark)),
                 time_ms: now_ms(),
                 mods: byard_core::KeyModifiers::default(),
+                ..byard_core::InputEvent::default()
             });
         }
     }
 
-    fn on_key(&mut self, surface: byard_core::SurfaceId, key: &str, pressed: bool) {
+    fn on_key(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        key: &str,
+        pressed: bool,
+        physical: byard_core::PhysicalKey,
+        repeat: bool,
+    ) {
         if let Some(engine) = &self.engine {
             let kind = if pressed {
                 byard_core::platform::EventKind::KeyDown
@@ -2003,15 +2032,18 @@ impl PlatformHost for App {
             // The router keys `Tab` traversal and `Backspace`/edit
             // handling off this payload, dropping it here silently
             // breaks both, since every key would otherwise look identical.
-            engine.push_input(byard_core::platform::InputEvent {
+            let mut event = byard_core::platform::InputEvent::new(
                 surface,
                 kind,
-                pos: (0.0, 0.0),
-                delta: (0.0, 0.0),
-                payload: Some(byard_core::platform::InputPayload::Key(key.to_string())),
-                time_ms: now_ms(),
-                mods: self.mods,
-            });
+                (0.0, 0.0),
+                (0.0, 0.0),
+                Some(byard_core::platform::InputPayload::Key(key.to_string())),
+                now_ms(),
+                self.mods,
+            );
+            event.physical = physical;
+            event.repeat = repeat;
+            engine.push_input(event);
         }
     }
 
@@ -2025,6 +2057,7 @@ impl PlatformHost for App {
                 payload: Some(byard_core::platform::InputPayload::Key(text.to_string())),
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..byard_core::InputEvent::default()
             });
         }
     }
@@ -2071,31 +2104,55 @@ impl PlatformHost for App {
         }
     }
 
-    fn on_scroll(&mut self, surface: byard_core::SurfaceId, dx: f32, dy: f32, x: f32, y: f32) {
+    fn on_scroll(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        dx: f32,
+        dy: f32,
+        x: f32,
+        y: f32,
+        phase: byard_core::ScrollPhase,
+        precise: bool,
+    ) {
         if let Some(engine) = &self.engine {
-            engine.push_input(byard_core::platform::InputEvent {
+            let mut event = byard_core::platform::InputEvent::new(
                 surface,
-                kind: byard_core::platform::EventKind::Scroll,
-                pos: (x, y),
-                delta: (dx, dy),
-                payload: None,
-                time_ms: now_ms(),
-                mods: self.mods,
-            });
+                byard_core::platform::EventKind::Scroll,
+                (x, y),
+                (dx, dy),
+                None,
+                now_ms(),
+                self.mods,
+            );
+            event.phase = phase;
+            event.precise = precise;
+            engine.push_input(event);
         }
     }
 
-    fn on_wheel(&mut self, surface: byard_core::SurfaceId, dx: f32, dy: f32, x: f32, y: f32) {
+    fn on_wheel(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        dx: f32,
+        dy: f32,
+        x: f32,
+        y: f32,
+        phase: byard_core::ScrollPhase,
+        precise: bool,
+    ) {
         if let Some(engine) = &self.engine {
-            engine.push_input(byard_core::platform::InputEvent {
+            let mut event = byard_core::platform::InputEvent::new(
                 surface,
-                kind: byard_core::platform::EventKind::Wheel,
-                pos: (x, y),
-                delta: (dx, dy),
-                payload: None,
-                time_ms: now_ms(),
-                mods: self.mods,
-            });
+                byard_core::platform::EventKind::Wheel,
+                (x, y),
+                (dx, dy),
+                None,
+                now_ms(),
+                self.mods,
+            );
+            event.phase = phase;
+            event.precise = precise;
+            engine.push_input(event);
         }
     }
 }

@@ -66,5 +66,6 @@ fn pointer(
         payload: None,
         time_ms: t,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }
 }

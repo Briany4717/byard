@@ -695,6 +695,7 @@ impl FieldApp {
             payload: None,
             time_ms: 10,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         self.draw(&[
             at(byard_core::EventKind::PointerDown),

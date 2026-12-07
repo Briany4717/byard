@@ -78,6 +78,7 @@ fn toggle_tap_flips_bound_var() {
             payload: None,
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
         byard_core::platform::InputEvent {
             surface: byard_core::SurfaceId::MAIN,
@@ -87,6 +88,7 @@ fn toggle_tap_flips_bound_var() {
             payload: None,
             time_ms: 50,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
     ]);
     interp.tick();
@@ -107,6 +109,7 @@ fn toggle_tap_flips_bound_var() {
             payload: None,
             time_ms: 400,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
         byard_core::platform::InputEvent {
             surface: byard_core::SurfaceId::MAIN,
@@ -116,6 +119,7 @@ fn toggle_tap_flips_bound_var() {
             payload: None,
             time_ms: 450,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
     ]);
     interp.tick();
@@ -238,6 +242,7 @@ fn checkbox_tap_flips_bound_var() {
             payload: None,
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
         byard_core::platform::InputEvent {
             surface: byard_core::SurfaceId::MAIN,
@@ -247,6 +252,7 @@ fn checkbox_tap_flips_bound_var() {
             payload: None,
             time_ms: 50,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
     ]);
     interp.tick();
@@ -276,6 +282,7 @@ fn checkbox_space_key_toggles_when_focused() {
             payload: None,
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
         byard_core::platform::InputEvent {
             surface: byard_core::SurfaceId::MAIN,
@@ -285,6 +292,7 @@ fn checkbox_space_key_toggles_when_focused() {
             payload: Some(byard_core::platform::InputPayload::Key(" ".to_string())),
             time_ms: 10,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
     ]);
     interp.tick();
@@ -354,6 +362,7 @@ fn radio_tap_selects_its_value() {
             payload: None,
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
         byard_core::platform::InputEvent {
             surface: byard_core::SurfaceId::MAIN,
@@ -363,6 +372,7 @@ fn radio_tap_selects_its_value() {
             payload: None,
             time_ms: 50,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
     ]);
     interp.tick();
@@ -404,6 +414,7 @@ fn radio_group_is_mutually_exclusive_via_the_shared_var() {
             payload: None,
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
         byard_core::platform::InputEvent {
             surface: byard_core::SurfaceId::MAIN,
@@ -413,6 +424,7 @@ fn radio_group_is_mutually_exclusive_via_the_shared_var() {
             payload: None,
             time_ms: 50,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
     ]);
     interp.tick();
@@ -454,6 +466,7 @@ fn radio_arrow_keys_move_selection_with_wrap() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp.tick();
     assert_eq!(interp.peek(sig), Value::Str("home".to_string()));
@@ -471,6 +484,7 @@ fn radio_arrow_keys_move_selection_with_wrap() {
             payload: Some(byard_core::platform::InputPayload::Key(key.to_string())),
             time_ms: 10,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         }]);
         interp.tick();
         match interp.peek(sig) {
@@ -523,6 +537,7 @@ fn slider_value_has_no_f32_widening_tail() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp.tick();
 
@@ -565,6 +580,7 @@ fn slider_with_step_does_not_emit_more_decimals_than_the_step() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp.tick();
 
@@ -600,6 +616,7 @@ fn text_field_change_event_round_trips() {
         payload: Some(byard_core::platform::InputPayload::Str("hello".to_string())),
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     assert_eq!(interp.peek(sig), Value::Str("hello".to_string()));
 
@@ -613,6 +630,7 @@ fn text_field_change_event_round_trips() {
         payload: Some(byard_core::platform::InputPayload::Str("hello".to_string())),
         time_ms: 1,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     assert_eq!(interp.peek(sig), before, "equal value deduped");
 }
@@ -658,6 +676,7 @@ fn text_field_receives_keyboard_text_input() {
             payload: None,
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
         byard_core::platform::InputEvent {
             surface: byard_core::SurfaceId::MAIN,
@@ -667,6 +686,7 @@ fn text_field_receives_keyboard_text_input() {
             payload: None,
             time_ms: 50,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
     ]);
     interp2.tick();
@@ -681,6 +701,7 @@ fn text_field_receives_keyboard_text_input() {
         payload: Some(byard_core::platform::InputPayload::Key("a".to_string())),
         time_ms: 100,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp2.dispatch_events(&[byard_core::platform::InputEvent {
         surface: byard_core::SurfaceId::MAIN,
@@ -690,6 +711,7 @@ fn text_field_receives_keyboard_text_input() {
         payload: Some(byard_core::platform::InputPayload::Key("b".to_string())),
         time_ms: 200,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp2.tick();
     assert_eq!(
@@ -710,6 +732,7 @@ fn text_field_receives_keyboard_text_input() {
         )),
         time_ms: 300,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp2.tick();
     assert_eq!(
@@ -752,6 +775,7 @@ fn tab_key_advances_focus_through_text_fields() {
         payload: Some(byard_core::platform::InputPayload::Key("Tab".to_string())),
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp.tick();
     assert_eq!(
@@ -771,6 +795,7 @@ fn tab_key_advances_focus_through_text_fields() {
         payload: Some(byard_core::platform::InputPayload::Key("Tab".to_string())),
         time_ms: 100,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp.tick();
     assert_eq!(interp.peek(fa), Value::Bool(false), "first field blurred");

@@ -218,6 +218,7 @@ impl Shell {
             payload: None,
             time_ms: t,
             mods: KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         }
     }
 

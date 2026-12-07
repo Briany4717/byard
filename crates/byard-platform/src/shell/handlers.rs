@@ -280,10 +280,11 @@ impl WindowHandler for Shell {
         let Some(id) = self.find_window(window) else {
             return;
         };
-        let (current, opening) = self
-            .surfs
-            .get(id)
-            .map_or(((0, 0), (0.0, 0.0)), |s| (s.logical, s.spec.size));
+        let maximized = configure.is_maximized();
+        let (current, opening) = self.surfs.get_mut(id).map_or(((0, 0), (0.0, 0.0)), |s| {
+            s.maximized = maximized;
+            (s.logical, s.spec.size)
+        });
         let size = layer::window_size(
             (
                 configure.new_size.0.map(std::num::NonZeroU32::get),

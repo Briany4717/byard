@@ -784,10 +784,10 @@ impl ExternalSupport {
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    return Err(ImportError::WrongBackend {
+                    Err(ImportError::WrongBackend {
                         expected: "Metal (macOS)",
                         actual: self.backend.as_str(),
-                    });
+                    })
                 }
                 #[cfg(target_os = "macos")]
                 Ok(())

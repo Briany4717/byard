@@ -22,11 +22,13 @@ use std::time::{Duration, Instant};
 use byard_core::encoder::EncoderSubsystem;
 use byard_core::frame::{BoxInstance, ImageFit, RenderFrame, Transform, Viewport};
 use byard_core::relay::Relay;
+#[cfg(target_os = "macos")]
+use byard_core::render::SharedEventHandle;
 use byard_core::render::{
     DmaBufPlane, ExternalBackend, ExternalChain, ExternalFd, ExternalKey, ExternalSource,
     ExternalSupport, ExternalSync, ExternalTexture, ExternalWinHandle, ImportError,
-    IoSurfaceHandle, Layout, NativeProps, NativeView, NativeViewId, RenderCtx, SharedEventHandle,
-    TextureDesc, TextureFormat, TextureKey, TextureLost, drm_fourcc,
+    IoSurfaceHandle, Layout, NativeProps, NativeView, NativeViewId, RenderCtx, TextureDesc,
+    TextureFormat, TextureKey, TextureLost, drm_fourcc,
 };
 use byard_core::{InputEvent, LogicRuntime};
 
@@ -69,6 +71,22 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(out_tex, vec2<i32>(gid.xy), color);
 }
 ";
+
+fn consumer_device(adapter: &wgpu::Adapter) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
+    let (device, queue) =
+        pollster::block_on(byard_core::engine::request_device_with_external_textures(
+            adapter,
+            &wgpu::DeviceDescriptor {
+                label: Some("External Texture Test Consumer Device"),
+                required_features: wgpu::Features::empty(),
+                required_limits: byard_core::engine::device_limits(adapter),
+                memory_hints: wgpu::MemoryHints::Performance,
+                ..Default::default()
+            },
+        ))
+        .ok()?;
+    Some((Arc::new(device), Arc::new(queue)))
+}
 
 fn encoder_with_support(
     adapter: &wgpu::Adapter,
@@ -413,6 +431,18 @@ mod producer {
     pub(super) struct BackendProducer {
         pub(super) device: wgpu::Device,
         pub(super) queue: wgpu::Queue,
+        sem: Option<vk::Semaphore>,
+        sem_fd: Option<ExternalFd>,
+    }
+
+    impl Drop for BackendProducer {
+        fn drop(&mut self) {
+            if let Some(sem) = self.sem.take()
+                && let Some(hal_dev) = unsafe { self.device.as_hal::<wgpu::hal::api::Vulkan>() }
+            {
+                unsafe { hal_dev.raw_device().destroy_semaphore(sem, None) };
+            }
+        }
     }
 
     pub(super) struct ProducerBuffer {
@@ -449,77 +479,54 @@ mod producer {
             {
                 return None;
             }
-            Some(Self { device, queue })
+            let (sem, sem_fd) = Self::create_timeline_semaphore(&device);
+            Some(Self {
+                device,
+                queue,
+                sem,
+                sem_fd,
+            })
+        }
+
+        fn create_timeline_semaphore(
+            device: &wgpu::Device,
+        ) -> (Option<vk::Semaphore>, Option<ExternalFd>) {
+            let Some(hal_dev) = (unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }) else {
+                return (None, None);
+            };
+            if !hal_dev
+                .enabled_device_extensions()
+                .contains(&ash::khr::external_semaphore_fd::NAME)
+            {
+                return (None, None);
+            }
+            let raw_dev = hal_dev.raw_device();
+            let instance = hal_dev.shared_instance().raw_instance();
+            let mut export_info = vk::ExportSemaphoreCreateInfo::default()
+                .handle_types(vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_FD);
+            let mut sem_type =
+                vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE);
+            sem_type.p_next = (&raw mut export_info).cast();
+            let sem_info = vk::SemaphoreCreateInfo::default().push_next(&mut sem_type);
+            let Ok(sem) = (unsafe { raw_dev.create_semaphore(&sem_info, None) }) else {
+                return (None, None);
+            };
+            let ext_sem = ash::khr::external_semaphore_fd::Device::new(instance, raw_dev);
+            let get_fd = vk::SemaphoreGetFdInfoKHR::default()
+                .semaphore(sem)
+                .handle_type(vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_FD);
+            let Ok(raw_fd) = (unsafe { ext_sem.get_semaphore_fd(&get_fd) }) else {
+                unsafe { raw_dev.destroy_semaphore(sem, None) };
+                return (None, None);
+            };
+            let owned_fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+            (Some(sem), Some(ExternalFd::new(owned_fd)))
         }
 
         pub(super) fn alloc_buffer(&self, width: u32, height: u32) -> Option<ProducerBuffer> {
             let hal_dev = unsafe { self.device.as_hal::<wgpu::hal::api::Vulkan>() }?;
-            let raw_dev = hal_dev.raw_device();
-            let instance = hal_dev.shared_instance().raw_instance();
-
-            let mut ext_mem_info = vk::ExternalMemoryImageCreateInfo::default()
-                .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
-            let image_info = vk::ImageCreateInfo::default()
-                .image_type(vk::ImageType::TYPE_2D)
-                .format(vk::Format::R8G8B8A8_UNORM)
-                .extent(vk::Extent3D {
-                    width,
-                    height,
-                    depth: 1,
-                })
-                .mip_levels(1)
-                .array_layers(1)
-                .samples(vk::SampleCountFlags::TYPE_1)
-                .tiling(vk::ImageTiling::LINEAR)
-                .usage(vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED)
-                .sharing_mode(vk::SharingMode::EXCLUSIVE)
-                .initial_layout(vk::ImageLayout::UNDEFINED)
-                .push_next(&mut ext_mem_info);
-
-            let vk_image = unsafe { raw_dev.create_image(&image_info, None) }.ok()?;
-            let mem_reqs = unsafe { raw_dev.get_image_memory_requirements(vk_image) };
-            let mem_props = unsafe {
-                instance.get_physical_device_memory_properties(hal_dev.raw_physical_device())
-            };
-            let mem_type = (0..mem_props.memory_type_count)
-                .find(|&i| (mem_reqs.memory_type_bits & (1 << i)) != 0)?;
-            let mut export_info = vk::ExportMemoryAllocateInfo::default()
-                .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
-            let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(vk_image);
-            export_info.p_next = (&raw mut dedicated).cast();
-            let alloc_info = vk::MemoryAllocateInfo::default()
-                .allocation_size(mem_reqs.size)
-                .memory_type_index(mem_type)
-                .push_next(&mut export_info);
-            let vk_mem = unsafe { raw_dev.allocate_memory(&alloc_info, None) }.ok()?;
-            if unsafe { raw_dev.bind_image_memory(vk_image, vk_mem, 0) }.is_err() {
-                unsafe {
-                    raw_dev.free_memory(vk_mem, None);
-                    raw_dev.destroy_image(vk_image, None);
-                }
-                return None;
-            }
-            let ext_mem_fd = ash::khr::external_memory_fd::Device::new(instance, raw_dev);
-            let get_fd = vk::MemoryGetFdInfoKHR::default()
-                .memory(vk_mem)
-                .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
-            let raw_fd = match unsafe { ext_mem_fd.get_memory_fd(&get_fd) } {
-                Ok(fd) => fd,
-                Err(_) => {
-                    unsafe {
-                        raw_dev.free_memory(vk_mem, None);
-                        raw_dev.destroy_image(vk_image, None);
-                    }
-                    return None;
-                }
-            };
-            let owned_fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
-            let sub_layout = unsafe {
-                raw_dev.get_image_subresource_layout(
-                    vk_image,
-                    vk::ImageSubresource::default().aspect_mask(vk::ImageAspectFlags::COLOR),
-                )
-            };
+            let (vk_image, vk_mem, owned_fd, sub_layout) =
+                Self::alloc_dmabuf_image(&hal_dev, width, height)?;
             let hal_desc = wgpu::hal::TextureDescriptor {
                 label: Some("Producer DmaBuf Texture"),
                 size: wgpu::Extent3d {
@@ -574,11 +581,89 @@ mod producer {
             })
         }
 
+        fn alloc_dmabuf_image(
+            hal_dev: &wgpu::hal::vulkan::Device,
+            width: u32,
+            height: u32,
+        ) -> Option<(vk::Image, vk::DeviceMemory, OwnedFd, vk::SubresourceLayout)> {
+            let raw_dev = hal_dev.raw_device();
+            let instance = hal_dev.shared_instance().raw_instance();
+
+            let mut ext_mem_info = vk::ExternalMemoryImageCreateInfo::default()
+                .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+            let image_info = vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(vk::Format::R8G8B8A8_UNORM)
+                .extent(vk::Extent3D {
+                    width,
+                    height,
+                    depth: 1,
+                })
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::LINEAR)
+                .usage(vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .initial_layout(vk::ImageLayout::UNDEFINED)
+                .push_next(&mut ext_mem_info);
+
+            let vk_image = unsafe { raw_dev.create_image(&image_info, None) }.ok()?;
+            let mem_reqs = unsafe { raw_dev.get_image_memory_requirements(vk_image) };
+            let mem_props = unsafe {
+                instance.get_physical_device_memory_properties(hal_dev.raw_physical_device())
+            };
+            let mem_type = (0..mem_props.memory_type_count)
+                .find(|&i| (mem_reqs.memory_type_bits & (1 << i)) != 0)?;
+            let mut export_info = vk::ExportMemoryAllocateInfo::default()
+                .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+            let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(vk_image);
+            export_info.p_next = (&raw mut dedicated).cast();
+            let alloc_info = vk::MemoryAllocateInfo::default()
+                .allocation_size(mem_reqs.size)
+                .memory_type_index(mem_type)
+                .push_next(&mut export_info);
+            let vk_mem = unsafe { raw_dev.allocate_memory(&alloc_info, None) }.ok()?;
+            if unsafe { raw_dev.bind_image_memory(vk_image, vk_mem, 0) }.is_err() {
+                unsafe {
+                    raw_dev.free_memory(vk_mem, None);
+                    raw_dev.destroy_image(vk_image, None);
+                }
+                return None;
+            }
+            let ext_mem_fd = ash::khr::external_memory_fd::Device::new(instance, raw_dev);
+            let get_fd = vk::MemoryGetFdInfoKHR::default()
+                .memory(vk_mem)
+                .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+            let Ok(raw_fd) = (unsafe { ext_mem_fd.get_memory_fd(&get_fd) }) else {
+                unsafe {
+                    raw_dev.free_memory(vk_mem, None);
+                    raw_dev.destroy_image(vk_image, None);
+                }
+                return None;
+            };
+            let owned_fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+            let sub_layout = unsafe {
+                raw_dev.get_image_subresource_layout(
+                    vk_image,
+                    vk::ImageSubresource::default().aspect_mask(vk::ImageAspectFlags::COLOR),
+                )
+            };
+            Some((vk_image, vk_mem, owned_fd, sub_layout))
+        }
+
         pub(super) fn external_source(
             &self,
             buf: &ProducerBuffer,
-            _fence_value: u64,
+            fence_value: u64,
         ) -> ExternalSource {
+            let sync = match &self.sem_fd {
+                Some(fd) => ExternalSync::TimelineSemaphore {
+                    fd: fd.clone(),
+                    value: fence_value,
+                },
+                None => ExternalSync::None,
+            };
             ExternalSource::DmaBuf {
                 planes: vec![DmaBufPlane {
                     fd: buf.fd.clone(),
@@ -588,11 +673,11 @@ mod producer {
                 fourcc: drm_fourcc::ABGR8888,
                 modifier: buf.modifier,
                 size: buf.size,
-                sync: ExternalSync::None,
+                sync,
             }
         }
 
-        pub(super) fn draw_pattern(&self, buf: &ProducerBuffer, mode: u32, _fence_value: u64) {
+        pub(super) fn draw_pattern(&self, buf: &ProducerBuffer, mode: u32, fence_value: u64) {
             dispatch_compute_pattern(
                 &self.device,
                 &self.queue,
@@ -601,9 +686,21 @@ mod producer {
                 buf.size.1,
                 mode,
             );
+            self.signal_fence(fence_value);
         }
 
-        pub(super) fn signal_fence(&self, _fence_value: u64) {}
+        pub(super) fn signal_fence(&self, fence_value: u64) {
+            let Some(sem) = self.sem else {
+                return;
+            };
+            let Some(hal_dev) = (unsafe { self.device.as_hal::<wgpu::hal::api::Vulkan>() }) else {
+                return;
+            };
+            let info = vk::SemaphoreSignalInfo::default()
+                .semaphore(sem)
+                .value(fence_value);
+            let _ = unsafe { hal_dev.raw_device().signal_semaphore(&info) };
+        }
     }
 }
 
@@ -937,8 +1034,7 @@ fn second_device_compute_producer_is_drawn_with_exact_pixels() {
         eprintln!("no GPU adapter, skipping compute producer test");
         return;
     };
-    let Some((device, queue, _turn)) = byard_test_gpu::device(byard_core::engine::device_limits)
-    else {
+    let Some((device, queue)) = consumer_device(adapter) else {
         drop(turn);
         return;
     };
@@ -992,8 +1088,7 @@ fn stalled_producer_never_blocks_render_thread_and_keeps_drawing_last_complete_f
     let Some((adapter, turn)) = byard_test_gpu::adapter() else {
         return;
     };
-    let Some((device, queue, _turn)) = byard_test_gpu::device(byard_core::engine::device_limits)
-    else {
+    let Some((device, queue)) = consumer_device(adapter) else {
         drop(turn);
         return;
     };
@@ -1117,8 +1212,7 @@ fn producer_and_consumer_device_loss_notify_view_draw_placeholder_and_recover() 
     let Some((adapter, turn)) = byard_test_gpu::adapter() else {
         return;
     };
-    let Some((device, queue, _turn)) = byard_test_gpu::device(byard_core::engine::device_limits)
-    else {
+    let Some((device, queue)) = consumer_device(adapter) else {
         drop(turn);
         return;
     };
@@ -1270,8 +1364,7 @@ fn four_k_sixty_frames_performs_zero_cpu_copies_and_bounds_rss() {
     let Some((adapter, turn)) = byard_test_gpu::adapter() else {
         return;
     };
-    let Some((device, queue, _turn)) = byard_test_gpu::device(byard_core::engine::device_limits)
-    else {
+    let Some((device, queue)) = consumer_device(adapter) else {
         drop(turn);
         return;
     };
@@ -1528,8 +1621,7 @@ fn unavailable_imports_report_specific_errors_and_fall_back_to_persistent_textur
     let Some((adapter, turn)) = byard_test_gpu::adapter() else {
         return;
     };
-    let Some((device, queue, _turn)) = byard_test_gpu::device(byard_core::engine::device_limits)
-    else {
+    let Some((device, queue)) = consumer_device(adapter) else {
         drop(turn);
         return;
     };
@@ -1588,8 +1680,7 @@ fn producer_wake_delivers_frame_within_one_frame_latency() {
     let Some((adapter, turn)) = byard_test_gpu::adapter() else {
         return;
     };
-    let Some((device, queue, _turn)) = byard_test_gpu::device(byard_core::engine::device_limits)
-    else {
+    let Some((device, queue)) = consumer_device(adapter) else {
         drop(turn);
         return;
     };

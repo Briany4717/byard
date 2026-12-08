@@ -1581,9 +1581,8 @@ mod vulkan_device {
                 })),
             )
         };
-        let open = match open_res {
-            Ok(open) => open,
-            Err(_) => return None,
+        let Ok(open) = open_res else {
+            return None;
         };
         // SAFETY: `open` was produced by `hal_adapter.open_with_callback` with
         // `desc.required_features` and `desc.required_limits`.

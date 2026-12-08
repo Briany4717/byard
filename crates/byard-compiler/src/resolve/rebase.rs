@@ -532,6 +532,7 @@ fn shift_expr(expr: &mut Expr, delta: Move) {
             done,
             ok,
             err,
+            latest: _,
             span,
         } => {
             shift(span, delta);

@@ -83,6 +83,7 @@ impl Parser<'_> {
             }
             Some(Token::Ident(_)) if self.at_if_statement() => self.parse_if(),
             Some(Token::Ident(_)) if self.at_match() => self.parse_match_expr(),
+            Some(Token::Ident(_)) if self.at_latest_call() => self.parse_latest_call(),
             Some(Token::Ident(sym)) => {
                 self.advance();
                 // A bare single-parameter lambda `x => body` (RFC-0027 §5, used
@@ -219,6 +220,54 @@ impl Parser<'_> {
                         | Token::Bang
                 )
             )
+    }
+
+    /// `latest <call>` (RFC-0070 §2): contextual word before a call, so `latest`
+    /// stays an ordinary identifier everywhere else (`var latest = 1`, `latest + 1`).
+    fn at_latest_call(&self) -> bool {
+        matches!(self.cur(), Some(Token::Ident(s)) if s.as_str() == "latest")
+            && matches!(self.peek2(), Some(Token::Ident(_)))
+            && matches!(self.peek3(), Some(Token::Dot | Token::LParen))
+    }
+
+    /// Parses `latest <call> [arms]` at call precedence (20), promoting a bare
+    /// [`Expr::Call`] into [`Expr::ControllerCall`] with `latest: true`.
+    fn parse_latest_call(&mut self) -> Expr {
+        let start = self.cur_span();
+        self.advance(); // `latest`
+        let inner = self.parse_expr(20);
+        let span = self.span_from(start);
+        match inner {
+            Expr::ControllerCall {
+                call,
+                each,
+                done,
+                ok,
+                err,
+                ..
+            } => Expr::ControllerCall {
+                call,
+                each,
+                done,
+                ok,
+                err,
+                latest: true,
+                span,
+            },
+            call @ Expr::Call { .. } => Expr::ControllerCall {
+                call: Box::new(call),
+                each: None,
+                done: None,
+                ok: None,
+                err: None,
+                latest: true,
+                span,
+            },
+            other => {
+                self.error_at(other.span(), "expected a controller call after `latest`");
+                other
+            }
+        }
     }
 
     /// `match scrutinee { pattern => expr, … }` as an expression.
@@ -1119,6 +1168,7 @@ impl Parser<'_> {
                         done,
                         ok,
                         err,
+                        latest: false,
                         span: self.span_from(start),
                     };
                 }

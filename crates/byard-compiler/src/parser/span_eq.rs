@@ -698,6 +698,7 @@ impl SpanEq for Expr {
                     done,
                     ok,
                     err,
+                    latest,
                     span: _,
                 },
                 Self::ControllerCall {
@@ -706,6 +707,7 @@ impl SpanEq for Expr {
                     done: d2,
                     ok: o2,
                     err: e2,
+                    latest: l2,
                     span: _,
                 },
             ) => {
@@ -714,6 +716,7 @@ impl SpanEq for Expr {
                     && done.span_eq(d2)
                     && ok.span_eq(o2)
                     && err.span_eq(e2)
+                    && latest == l2
             }
             (
                 Self::Lambda {

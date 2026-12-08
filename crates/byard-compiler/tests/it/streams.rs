@@ -99,6 +99,7 @@ impl Stream for Counting {
 struct Streams {
     drops: Arc<AtomicUsize>,
     produced: Arc<AtomicUsize>,
+    started: Arc<AtomicUsize>,
 }
 
 impl Controller for Streams {
@@ -113,10 +114,12 @@ impl Controller for Streams {
     ) -> BoxFuture<'static, Result<HostValue, HostValue>> {
         match method {
             // A one-shot call slow enough that its block can unmount first.
-            "slow" => {
+            "slow" | "save" => {
                 let drops = Arc::clone(&self.drops);
+                let started = Arc::clone(&self.started);
                 Box::pin(async move {
                     let _flag = DropFlag(drops);
+                    started.fetch_add(1, Ordering::SeqCst);
                     std::future::pending::<()>().await;
                     Ok(HostValue::Int(1))
                 })
@@ -136,6 +139,10 @@ impl Controller for Streams {
 
     fn latest_methods(&self) -> &'static [&'static str] {
         &["latest"]
+    }
+
+    fn completes_on_unmount(&self, method: &str) -> bool {
+        method == "save"
     }
 
     fn invoke_stream(&self, method: &str, args: Vec<HostValue>) -> Option<BoxStream> {
@@ -180,6 +187,7 @@ struct Harness {
     frame: RenderFrame,
     drops: Arc<AtomicUsize>,
     produced: Arc<AtomicUsize>,
+    started: Arc<AtomicUsize>,
 }
 
 impl Harness {
@@ -189,10 +197,12 @@ impl Harness {
         let relay = Relay::new().expect("relay");
         let drops = Arc::new(AtomicUsize::new(0));
         let produced = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(AtomicUsize::new(0));
         let mut registry = ControllerRegistry::new();
         registry.insert(Arc::new(Streams {
             drops: Arc::clone(&drops),
             produced: Arc::clone(&produced),
+            started: Arc::clone(&started),
         }));
         let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
 
@@ -209,6 +219,7 @@ impl Harness {
             frame: RenderFrame::new(),
             drops,
             produced,
+            started,
         };
         harness.render();
         harness
@@ -223,6 +234,34 @@ impl Harness {
     fn tick(&mut self) {
         self.interp.tick();
         self.render();
+    }
+
+    fn tap(&mut self, x: f32, y: f32) {
+        use byard_core::platform::{EventKind, InputEvent};
+        let down = InputEvent {
+            surface: byard_core::SurfaceId::MAIN,
+            kind: EventKind::PointerDown,
+            pos: (x, y),
+            delta: (0.0, 0.0),
+            payload: None,
+            time_ms: 0,
+            mods: byard_core::KeyModifiers::default(),
+        };
+        let up = InputEvent {
+            surface: byard_core::SurfaceId::MAIN,
+            kind: EventKind::PointerUp,
+            time_ms: 10,
+            ..down.clone()
+        };
+        self.interp.dispatch_events(&[down, up]);
+        self.interp.tick();
+        self.render();
+    }
+
+    fn tap_text(&mut self, index: usize) {
+        let line = &self.frame.texts()[index];
+        let (x, y) = (line.x + 2.0, line.y + line.font_size * 0.5);
+        self.tap(x, y);
     }
 
     fn texts(&self) -> Vec<String> {
@@ -501,4 +540,183 @@ fn a_fast_stream_is_held_at_the_queue_bound_and_resumes_after_a_drain() {
     h.set("open", byard_compiler::interp::env::Value::Bool(false));
     h.tick();
     assert_eq!(h.interp.outstanding_continuations(), 0);
+}
+
+const LATEST_CALL_VIEW: &str = r#"
+View Main() {
+    inject Streams as streams
+    var stream_got = 0
+    Column {
+        SearchBox()
+        SearchBox()
+        Button("stream") #[width: 100, height: 40] => {
+            latest streams.guarded() each v => { stream_got = v }
+        }
+    }
+}
+
+View SearchBox() {
+    inject Streams as streams
+    var got = 0
+    Button("go") #[width: 100, height: 40] => {
+        latest streams.slow() ok r => { got = r }
+    }
+}
+"#;
+
+#[test]
+fn call_site_latest_cancels_the_previous_call_and_isolates_instances() {
+    let mut h = Harness::new(LATEST_CALL_VIEW);
+    let drops = Arc::clone(&h.drops);
+    let started = Arc::clone(&h.started);
+    // Tap first SearchBox twice: second call cancels the first.
+    h.tap_text(0);
+    assert_eq!(h.interp.outstanding_continuations(), 1);
+    wait_for_count(&started, 1);
+    h.tap_text(0);
+    assert_eq!(h.interp.outstanding_continuations(), 1);
+    wait_for_count(&drops, 1);
+    wait_for_count(&started, 2);
+
+    // Tap second SearchBox: different instance, must NOT cancel the first.
+    h.tap_text(1);
+    assert_eq!(h.interp.outstanding_continuations(), 2);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+    // `latest` on a stream also cancels the previous subscription.
+    h.tap_text(2);
+    assert_eq!(h.interp.outstanding_continuations(), 3);
+    h.tap_text(2);
+    assert_eq!(h.interp.outstanding_continuations(), 3);
+    wait_for_count(&drops, 2);
+}
+
+const COMPLETE_VIEW: &str = r#"
+View Main() {
+    inject Streams as streams
+    var open = true
+    var saved = 0
+    Column {
+        when open {
+            on mount => { streams.save() ok r => { saved = r } }
+            Text("panel")
+        }
+    }
+}
+"#;
+
+#[test]
+fn complete_method_survives_unmount() {
+    let mut h = Harness::new(COMPLETE_VIEW);
+    assert_eq!(h.interp.outstanding_continuations(), 1);
+    h.set("open", byard_compiler::interp::env::Value::Bool(false));
+    h.tick();
+    assert_eq!(h.interp.outstanding_continuations(), 0);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(
+        h.drops.load(Ordering::SeqCst),
+        0,
+        "a #[byard(complete)] call must not be aborted on unmount"
+    );
+}
+
+const EVENT_UNMOUNT_VIEW: &str = r#"
+View Main() {
+    inject Streams as streams
+    var open = true
+    var got = 0
+    Column {
+        when open {
+            Button("go") #[width: 100, height: 40] => {
+                streams.slow() ok r => { got = r }
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn event_handler_call_is_cancelled_when_its_block_unmounts() {
+    let mut h = Harness::new(EVENT_UNMOUNT_VIEW);
+    let started = Arc::clone(&h.started);
+    h.tap(50.0, 20.0);
+    assert_eq!(h.interp.outstanding_continuations(), 1);
+    wait_for_count(&started, 1);
+    h.set("open", byard_compiler::interp::env::Value::Bool(false));
+    h.tick();
+    assert_eq!(h.interp.outstanding_continuations(), 0);
+    let drops = Arc::clone(&h.drops);
+    wait_for_count(&drops, 1);
+}
+
+const ON_UNMOUNT_CALL_VIEW: &str = r#"
+View Main() {
+    inject Streams as streams
+    var open = true
+    var got = 0
+    Column {
+        when open {
+            on unmount => { streams.slow() ok r => { got = r } }
+            Text("panel")
+        }
+    }
+}
+"#;
+
+#[test]
+fn on_unmount_call_is_not_cancelled_by_its_own_unmount() {
+    let mut h = Harness::new(ON_UNMOUNT_CALL_VIEW);
+    assert_eq!(h.interp.outstanding_continuations(), 0);
+    h.set("open", byard_compiler::interp::env::Value::Bool(false));
+    h.tick();
+    assert_eq!(
+        h.interp.outstanding_continuations(),
+        1,
+        "a call started in `on unmount` belongs to the staying scope"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(h.drops.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn not_a_stream_and_stream_needs_each_are_reported() {
+    let bad_each = Harness::new(
+        r#"
+View Main() {
+    inject Streams as streams
+    var x = 0
+    on mount => { streams.slow() each v => { x = v } }
+    Text("{x}")
+}
+"#,
+    );
+    assert!(
+        bad_each
+            .interp
+            .errors()
+            .iter()
+            .any(|e| matches!(e, byard_compiler::CompileError::NotAStream { .. })),
+        "{:?}",
+        bad_each.interp.errors()
+    );
+
+    let bad_ok = Harness::new(
+        r#"
+View Main() {
+    inject Streams as streams
+    var x = 0
+    on mount => { streams.silent() ok r => { x = r } }
+    Text("{x}")
+}
+"#,
+    );
+    assert!(
+        bad_ok
+            .interp
+            .errors()
+            .iter()
+            .any(|e| matches!(e, byard_compiler::CompileError::StreamNeedsEach { .. })),
+        "{:?}",
+        bad_ok.interp.errors()
+    );
 }

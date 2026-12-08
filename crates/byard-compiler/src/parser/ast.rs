@@ -1119,6 +1119,9 @@ pub enum Expr {
         ok: Option<ResultArm>,
         /// `err name => action`: the failure arm.
         err: Option<ResultArm>,
+        /// `latest <call>` (RFC-0070 §2): cancel any earlier in-flight call
+        /// from the same call site in this instance before starting this one.
+        latest: bool,
         /// Source span.
         span: Span,
     },

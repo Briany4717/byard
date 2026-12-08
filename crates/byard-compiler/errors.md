@@ -1339,6 +1339,10 @@ View Main() {
 error[NoneNotHandled]: what `.get()` gives may be none. Give it a value for when it is: `… ?? fallback`, or name it and test the name: `let x = …`, then `when x != none { … }`
 ```
 
+## NotAStream
+
+`each` or `done` was written on a one-shot controller method that does not return a stream. Use `ok`/`err` for one-shot calls.
+
 ## NotAStyle
 
 A `..` spread's operand did not resolve to a `style { … }` value, e.g. `..x` where `x` is not a `let`-bound style.
@@ -1609,6 +1613,10 @@ View Main() {
 ```diagnostic
 error[StoreProvided]: `Settings` is a `store`: the program has one of it, which a view reads and writes with `inject Settings as …`, so there is nothing to provide: delete the `provide`
 ```
+
+## StreamNeedsEach
+
+`ok` was written on a stream controller method. A stream produces many items over time and has no single answer; use `each`/`done`/`err`.
 
 ## StringNestingTooDeep
 

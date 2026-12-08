@@ -101,6 +101,14 @@ pub(super) struct PendingCall {
     /// The effect that owns this call, if it was raised from one. A call an
     /// effect placed dies with that effect.
     owner: Option<usize>,
+    /// The view instance that lowered this call, and the `for` row slot if any,
+    /// so event-handler calls die when their `when`/`for`/route unmounts and
+    /// `latest` calls key per instance.
+    inst: u32,
+    for_slot: u32,
+    /// `latest <call>` (RFC-0070 §2): cancel any earlier in-flight call from
+    /// the same `(inst, for_slot, span)` before starting this one.
+    call_latest: bool,
     /// The call site, for diagnostics.
     span: Span,
     /// What the parameters of the enclosing function were when the call was
@@ -122,6 +130,9 @@ struct Continuation {
     arms: Rc<RefCell<CallArms>>,
     /// The effect that owns it, if any.
     owner: Option<usize>,
+    /// The view instance that placed this call, and its `for` row slot if any.
+    inst: u32,
+    for_slot: u32,
     /// The call site, so a discarded reply can point at it.
     span: Span,
     /// Whether this continuation survives being resumed. A controller reply is
@@ -235,6 +246,11 @@ pub(super) struct Bridge {
     virtual_timers: Option<Vec<VirtualTimer>>,
     /// Monotonic continuation id source.
     next_id: u64,
+    /// Active `latest <call>` continuations keyed by `(inst, for_slot, span)`.
+    latest_calls: HashMap<(u32, u32, Span), u64>,
+    /// Stream methods of declared built-in capabilities (keyed by sentinel
+    /// `ControllerId.0`), so `byard check` can validate `each`/`done`/`ok`.
+    declared_streams: HashMap<u32, &'static [&'static str]>,
     /// The structural effects lowered so far.
     pub effects: Vec<EffectSlot>,
     /// The effect currently running, so a call it raises is owned by it.
@@ -249,6 +265,27 @@ pub(super) struct Bridge {
     /// How deep the current lowering is inside an action. Zero means a pure
     /// context, where a call is [`CompileError::EffectInPureContext`].
     pub action_depth: u32,
+}
+
+/// Where a call or timer was placed, so unmount and `latest` know which
+/// continuations belong to it.
+#[derive(Clone, Copy)]
+struct CallOrigin {
+    owner: Option<usize>,
+    inst: u32,
+    for_slot: u32,
+    span: Span,
+}
+
+impl CallOrigin {
+    fn detached(owner: Option<usize>) -> Self {
+        Self {
+            owner,
+            inst: 0,
+            for_slot: 0,
+            span: Span::new(0, 0),
+        }
+    }
 }
 
 impl Bridge {
@@ -278,8 +315,7 @@ impl Bridge {
     fn open(
         &mut self,
         arms: Rc<RefCell<CallArms>>,
-        owner: Option<usize>,
-        span: Span,
+        origin: CallOrigin,
         repeating: bool,
         captured: Vec<(Symbol, Value)>,
     ) -> u64 {
@@ -289,8 +325,10 @@ impl Bridge {
             id,
             Continuation {
                 arms,
-                owner,
-                span,
+                owner: origin.owner,
+                inst: origin.inst,
+                for_slot: origin.for_slot,
+                span: origin.span,
                 repeating,
                 stream: false,
                 latest: false,
@@ -306,12 +344,11 @@ impl Bridge {
     fn open_stream(
         &mut self,
         arms: Rc<RefCell<CallArms>>,
-        owner: Option<usize>,
-        span: Span,
+        origin: CallOrigin,
         captured: Vec<(Symbol, Value)>,
         latest: bool,
     ) -> u64 {
-        let id = self.open(arms, owner, span, false, captured);
+        let id = self.open(arms, origin, false, captured);
         if let Some(continuation) = self.continuations.get_mut(&id) {
             continuation.stream = true;
             continuation.latest = latest;
@@ -392,9 +429,15 @@ impl Interpreter {
     /// other caller did, the dispatcher would answer with the `unregistered`
     /// error reply rather than dispatching to a stranger.
     pub fn declare_controllers(&mut self, names: &[&str]) {
-        for name in names {
-            self.env
-                .provide(Symbol::intern(name), Value::Controller(UNBOUND_CONTROLLER));
+        for (index, name) in names.iter().enumerate() {
+            let sentinel = u32::MAX - 1 - u32::try_from(index).unwrap_or(0);
+            self.bridge
+                .declared_streams
+                .insert(sentinel, byard_core::cap::stream_methods_of(name));
+            self.env.provide(
+                Symbol::intern(name),
+                Value::Controller(ControllerId(sentinel)),
+            );
         }
     }
 
@@ -442,6 +485,7 @@ impl Interpreter {
         callee: &Expr,
         args: &[Arg],
         arms: WrittenArms<'_>,
+        call_latest: bool,
         span: Span,
     ) -> Option<Lowered> {
         let Expr::Member { base, field, .. } = callee else {
@@ -466,6 +510,30 @@ impl Interpreter {
         }
 
         let method = field.as_str().to_string();
+        let known_is_stream = if let Some(dispatcher) = &self.bridge.dispatcher {
+            dispatcher
+                .registry()
+                .get(controller)
+                .map(|c| c.stream_methods().contains(&method.as_str()))
+        } else {
+            self.bridge
+                .declared_streams
+                .get(&controller.0)
+                .map(|streams| streams.contains(&method.as_str()))
+        };
+        if let Some(is_stream) = known_is_stream {
+            let wrote_each = arms.each.is_some() || arms.done.is_some();
+            let wrote_ok = arms.ok.is_some();
+            if wrote_each && !is_stream {
+                self.errors.push(CompileError::NotAStream { span, method });
+                return Some(Box::new(|_| Value::Unit));
+            }
+            if is_stream && wrote_ok {
+                self.errors
+                    .push(CompileError::StreamNeedsEach { span, method });
+                return Some(Box::new(|_| Value::Unit));
+            }
+        }
         let mut arg_computes: Vec<Lowered> = args
             .iter()
             .map(|a| self.lower_expr(&a.value, None))
@@ -532,6 +600,8 @@ impl Interpreter {
         let queue = Rc::clone(&self.bridge.queue);
         let diagnostics = Rc::clone(&self.bridge.diagnostics);
         let running_effect = Rc::clone(&self.bridge.running_effect);
+        let inst = self.cur_inst;
+        let for_slot = self.anim_slot.row;
         Some(Box::new(move |ctx| {
             let mut host_args = Vec::with_capacity(arg_computes.len());
             for compute in &mut arg_computes {
@@ -582,6 +652,9 @@ impl Interpreter {
                 arms: arms.clone(),
                 continuation: None,
                 owner: running_effect.get(),
+                inst,
+                for_slot,
+                call_latest,
                 span,
                 captured,
             });
@@ -626,6 +699,9 @@ impl Interpreter {
             arms: None,
             continuation: Some(continuation),
             owner: None,
+            inst: 0,
+            for_slot: 0,
+            call_latest: false,
             span: Span::new(0, 0),
             captured: Vec::new(),
         });
@@ -704,49 +780,64 @@ impl Interpreter {
             // knows the method's shape from the controller; a mismatch is
             // reported at the call rather than left as an arm that never runs.
             if wrote_each && !is_stream {
-                self.errors.push(CompileError::ControllerCallFailed {
+                self.errors.push(CompileError::NotAStream {
                     span: call.span,
-                    message: format!(
-                        "`{}` is not a stream, so `each`/`done` have nothing to run; use `ok`/`err`",
-                        call.method
-                    ),
+                    method: call.method,
                 });
                 continue;
             }
             if is_stream && wrote_ok {
-                self.errors.push(CompileError::ControllerCallFailed {
+                self.errors.push(CompileError::StreamNeedsEach {
                     span: call.span,
-                    message: format!(
-                        "`{}` is a stream and has no single answer; use `each`/`done`",
-                        call.method
-                    ),
+                    method: call.method,
                 });
                 continue;
             }
+            let latest_key = (call.inst, call.for_slot, call.span);
+            if call.call_latest {
+                if let Some(prev_id) = self.bridge.latest_calls.remove(&latest_key) {
+                    // Dropping the previous continuation aborts its pool task
+                    // without recording it as discarded: replacement is the
+                    // point of `latest`.
+                    self.bridge.continuations.remove(&prev_id);
+                }
+            }
+            let origin = CallOrigin {
+                owner: call.owner,
+                inst: call.inst,
+                for_slot: call.for_slot,
+                span: call.span,
+            };
             let continuation = match (call.continuation, call.arms) {
                 // Already opened by whoever queued it (RFC-0039).
                 (Some(id), _) => id,
                 (None, Some(arms)) if is_stream => {
-                    self.bridge
-                        .open_stream(arms, call.owner, call.span, call.captured, latest)
+                    self.bridge.open_stream(arms, origin, call.captured, latest)
                 }
-                (None, Some(arms)) => {
-                    self.bridge
-                        .open(arms, call.owner, call.span, false, call.captured)
-                }
+                (None, Some(arms)) => self.bridge.open(arms, origin, false, call.captured),
                 // A stream with no arms is still a subscription with a life:
                 // it gets a continuation so unmounting can cancel it.
                 (None, None) if is_stream => self.bridge.open_stream(
                     Rc::new(RefCell::new(CallArms::default())),
-                    call.owner,
-                    call.span,
+                    origin,
                     call.captured,
                     latest,
+                ),
+                // A fire-and-forget `latest` call also needs a continuation so
+                // the next invocation can abort it.
+                (None, None) if call.call_latest => self.bridge.open(
+                    Rc::new(RefCell::new(CallArms::default())),
+                    origin,
+                    false,
+                    call.captured,
                 ),
                 // Fire-and-forget still gets an id, so the reply has somewhere
                 // to be discarded rather than being an untracked message.
                 (None, None) => 0,
             };
+            if call.call_latest && continuation != 0 {
+                self.bridge.latest_calls.insert(latest_key, continuation);
+            }
             let handle = if is_stream {
                 dispatcher.spawn_stream(call.controller, call.method, call.args, continuation)
             } else {
@@ -1239,7 +1330,7 @@ impl Interpreter {
             }
             let continuation =
                 self.bridge
-                    .open(arms, Some(index), Span::new(0, 0), every, Vec::new());
+                    .open(arms, CallOrigin::detached(Some(index)), every, Vec::new());
             let first = u64::from(self.now_ms) + dur_ms;
             if let Some(timers) = self.bridge.virtual_timers.as_mut() {
                 timers.push(VirtualTimer {
@@ -1259,9 +1350,9 @@ impl Interpreter {
             // arm against and nothing is waiting for a tick.
             return;
         };
-        let continuation = self
-            .bridge
-            .open(arms, Some(index), Span::new(0, 0), every, Vec::new());
+        let continuation =
+            self.bridge
+                .open(arms, CallOrigin::detached(Some(index)), every, Vec::new());
         let Some(handle) = dispatcher.spawn_timer(every, dur_ms, continuation) else {
             // The driver refused it (a zero interval). Nothing will ever
             // resume this continuation, so it is withdrawn rather than left
@@ -1295,7 +1386,7 @@ impl Interpreter {
         }));
         let continuation = self
             .bridge
-            .open(arms, None, Span::new(0, 0), true, Vec::new());
+            .open(arms, CallOrigin::detached(None), true, Vec::new());
         let Some(handle) = dispatcher.spawn_timer(true, period_ms, continuation) else {
             self.bridge.continuations.remove(&continuation);
             return None;
@@ -1395,9 +1486,12 @@ impl Interpreter {
             return;
         }
         let action = Rc::clone(&slot.action);
-        // Attributed while it runs, so a call the effect places is owned by it
-        // and dies with it.
-        self.bridge.running_effect.set(Some(index));
+        // Attributed while an `on mount` runs, so a call it places is owned
+        // by it and dies with it. `on unmount` is NOT attributed to the
+        // unmounting scope (RFC-0070 Q3), so a save on unmount completes.
+        if matches!(edge, EffectKind::Mount) {
+            self.bridge.running_effect.set(Some(index));
+        }
         if let Some(run) = action.borrow_mut().ok.as_mut() {
             run(&mut self.ctx, None);
         }
@@ -1415,6 +1509,7 @@ impl Interpreter {
     /// "a view unmount drops pending continuations").
     pub(super) fn reset_bridge_state(&mut self) {
         self.remember_discarded(|_| true);
+        self.bridge.latest_calls.clear();
         self.bridge.effects.clear();
         self.bridge.queue.borrow_mut().clear();
         // The caret's blink is a continuation too, and the one just dropped:
@@ -1422,6 +1517,42 @@ impl Interpreter {
         self.blink = None;
         self.bridge.engine_timers = 0;
         self.caret_off.set(false);
+    }
+
+    /// Cancels every continuation placed inside `range` of instance `owner`
+    /// (or any view instance it called from within `range`), used when a
+    /// `when` branch or `nav` route unmounts (RFC-0070 §2).
+    pub(super) fn cancel_in_range(&mut self, range: Span, owner: u32) {
+        if range.end <= range.start {
+            return;
+        }
+        let inside = |span: Span| span.start >= range.start && span.end <= range.end;
+        let instances = &self.instances;
+        self.bridge.continuations.retain(|_, c| {
+            if c.repeating || c.span.end <= c.span.start {
+                return true;
+            }
+            let (mut at, mut call) = (c.inst, None);
+            while at != owner {
+                if at == 0 {
+                    return true;
+                }
+                let (parent, span) = instances.call(at);
+                (at, call) = (parent, Some(span));
+            }
+            !inside(call.unwrap_or(c.span))
+        });
+    }
+
+    /// Cancels every continuation placed inside any of the `for` row slots in
+    /// `dead` (RFC-0070 §2).
+    pub(super) fn cancel_for_slots(&mut self, dead: &std::collections::HashSet<u32>) {
+        if dead.is_empty() {
+            return;
+        }
+        self.bridge
+            .continuations
+            .retain(|_, c| c.for_slot == 0 || !dead.contains(&c.for_slot));
     }
 
     /// Drops every continuation matching `doomed`, keeping its call site so a

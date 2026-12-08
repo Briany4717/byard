@@ -958,6 +958,7 @@ impl Interpreter {
                 done,
                 ok,
                 err,
+                latest,
                 span,
             } => {
                 let Expr::Call {
@@ -978,6 +979,7 @@ impl Interpreter {
                         ok: ok.as_ref(),
                         err: err.as_ref(),
                     },
+                    *latest,
                     *span,
                 )
                 .unwrap_or_else(|| {
@@ -1952,6 +1954,7 @@ impl Interpreter {
             callee,
             args,
             super::controller::WrittenArms::default(),
+            false,
             callee.span(),
         ) {
             return lowered;

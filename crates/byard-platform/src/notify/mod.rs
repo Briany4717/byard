@@ -31,6 +31,7 @@ pub(crate) struct MainTask(Box<dyn FnOnce() + Send>);
 
 impl MainTask {
     /// Wraps `task`.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn new(task: impl FnOnce() + Send + 'static) -> Self {
         Self(Box::new(task))
     }
@@ -86,6 +87,7 @@ pub(crate) fn set_main_window(window: &winit::window::Window) {
 /// `on_click` receiving the id of a notification the user clicked and
 /// `on_main` running work on the event loop's thread where the platform
 /// requires it.
+#[cfg_attr(not(target_os = "macos"), allow(clippy::needless_pass_by_value))]
 pub(crate) fn bridge(
     app_id: &str,
     on_click: ClickSink,

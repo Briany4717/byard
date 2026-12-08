@@ -93,6 +93,7 @@ use crate::windows::{Backend, Windows};
 pub struct ShellHost {
     title: String,
     app_id: String,
+    single_instance: Option<crate::single_instance::InstanceLock>,
 }
 
 impl ShellHost {
@@ -103,7 +104,16 @@ impl ShellHost {
         Self {
             title: title.into(),
             app_id: app_id.into(),
+            single_instance: None,
         }
+    }
+
+    /// Listens for arguments forwarded from a second launch of this app and
+    /// delivers them to [`PlatformHost::on_open`] (RFC-0073 §6).
+    #[must_use]
+    pub fn with_single_instance(mut self, lock: crate::single_instance::InstanceLock) -> Self {
+        self.single_instance = Some(lock);
+        self
     }
 
     /// Connects to the compositor and runs `host` until the program is
@@ -324,6 +334,22 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
             }
         })
         .map_err(|e| platform_error(e.error))?;
+
+    if let Some(lock) = cfg.single_instance {
+        let (open_tx, open_rx) =
+            smithay_client_toolkit::reexports::calloop::channel::channel::<byard_core::OpenItem>();
+        loop_handle
+            .insert_source(open_rx, |event, (), shell: &mut Shell| {
+                if let smithay_client_toolkit::reexports::calloop::channel::Event::Msg(item) = event
+                {
+                    shell.host.on_open(item);
+                }
+            })
+            .map_err(|e| platform_error(e.error))?;
+        lock.spawn_forwarder(move |item| {
+            let _ = open_tx.send(item);
+        });
+    }
 
     // winit reads no system appearance on Wayland either, and the portal that
     // does needs a D-Bus client the tree does not have: say so, once.

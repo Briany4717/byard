@@ -426,9 +426,20 @@ impl App {
             click,
             icon,
             bundle_id,
+            single_instance,
             assets,
             source_map,
         } = load_program(&self.entry).map_err(announced)?;
+        let window_id = window_id(bundle_id.as_deref(), executable_name().as_deref());
+        let single_instance_lock = if single_instance {
+            let raw_args: Vec<String> = std::env::args().skip(1).collect();
+            match byard_platform::single_instance::claim(&window_id, &raw_args) {
+                byard_platform::single_instance::Claim::Forwarded => return Ok(()),
+                byard_platform::single_instance::Claim::Primary(lock) => Some(lock),
+            }
+        } else {
+            None
+        };
         let reloads = if self.hot_reload {
             Some(self.follow_project()?)
         } else {
@@ -446,7 +457,6 @@ impl App {
         // controller reply arriving with no input behind it (RFC-0029 §2).
         #[allow(clippy::cast_precision_loss)]
         let (w0, h0) = (width as f32, height as f32);
-        let window_id = window_id(bundle_id.as_deref(), executable_name().as_deref());
         let shape = byard_compiler::surfaces::surface_shape(&views);
         let host = Host {
             engine: None,
@@ -478,15 +488,25 @@ impl App {
             // asked for it, and an app that never enabled panels must not
             // link it for that (RFC-0068 §10).
             #[cfg(feature = "wayland-shell")]
-            return byard_platform::ShellHost::new(self.title.clone(), window_id).run(host);
+            {
+                let mut shell = byard_platform::ShellHost::new(self.title.clone(), window_id);
+                if let Some(lock) = single_instance_lock {
+                    shell = shell.with_single_instance(lock);
+                }
+                return shell.run(host);
+            }
             #[cfg(not(feature = "wayland-shell"))]
             {
+                drop(single_instance_lock);
                 drop(host);
                 return Err(ByardError::Platform(byard_platform::panels_not_built()));
             }
         }
         let mut window = byard_platform::WinitHost::new(self.title.clone(), width, height)
             .with_app_id(window_id);
+        if let Some(lock) = single_instance_lock {
+            window = window.with_single_instance(lock);
+        }
         if let Some((rgba, w, h)) = icon {
             window = window.with_icon(rgba, w, h);
         }
@@ -578,6 +598,8 @@ pub(crate) struct Program {
     pub(crate) click: Option<String>,
     /// `[bundle] id`, the id the app's window carries when it names one.
     pub(crate) bundle_id: Option<String>,
+    /// Whether a second launch forwards its arguments to the running instance.
+    pub(crate) single_instance: bool,
     /// The project's directory, where a relative path to a picture or an icon
     /// is looked for; a lone file's own directory.
     pub(crate) assets: PathBuf,
@@ -657,6 +679,7 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
             Vec::new()
         },
         click: notification_click_from_arguments(),
+        single_instance: manifest.bundle.is_single_instance(),
         bundle_id: manifest.bundle.id,
         source_map: program.source_map,
     })
@@ -666,7 +689,7 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
 /// existing path, which is how a system starts an app for a double-clicked file
 /// or a clicked link on Windows and Linux (RFC-0073 §6). Flags are left alone.
 fn open_items_from_arguments() -> Vec<byard_core::OpenItem> {
-    open_items_from_args(std::env::args().skip(1))
+    byard_core::OpenItem::from_args(std::env::args().skip(1))
 }
 
 /// The prefix Windows puts before the id in a toast's launch text (RFC-0073
@@ -687,25 +710,6 @@ fn notification_click_from_args(args: impl IntoIterator<Item = String>) -> Optio
             arg.strip_prefix(NOTIFICATION_CLICK_PREFIX)
                 .map(str::to_string)
         })
-}
-
-/// [`open_items_from_arguments`] over any arguments, so a test can say them.
-fn open_items_from_args(args: impl IntoIterator<Item = String>) -> Vec<byard_core::OpenItem> {
-    args.into_iter()
-        .filter(|arg| !arg.starts_with('-'))
-        .filter_map(|arg| {
-            let path = Path::new(&arg);
-            if path.exists() {
-                return Some(byard_core::OpenItem::path(arg));
-            }
-            let scheme = arg.split_once(':').map(|(scheme, _)| scheme)?;
-            let valid = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-                && scheme
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-            valid.then(|| byard_core::OpenItem::url(arg))
-        })
-        .collect()
 }
 
 /// A program with nothing to run, as a diagnostic: it is anchored to the start
@@ -2017,7 +2021,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("note.txt");
         std::fs::write(&file, "x").unwrap();
-        let items = open_items_from_args([
+        let items = byard_core::OpenItem::from_args([
             "--flag".to_string(),
             "myapp://doc/1".to_string(),
             file.display().to_string(),

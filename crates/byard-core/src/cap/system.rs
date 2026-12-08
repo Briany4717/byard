@@ -431,9 +431,32 @@ impl System {
     }
 
     /// Shows `path` in the platform's file manager.
-    fn reveal(path: &str) -> Result<HostValue, HostValue> {
-        hand_over(reveal_command(path)).map_err(|why| error("failed", &why))?;
-        Ok(HostValue::Unit)
+    fn reveal(path: &str) -> BoxFuture<'static, Result<HostValue, HostValue>> {
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let path = path.to_owned();
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    let uri = file_uri(&path);
+                    if let Ok(status) = file_manager_reveal_command(&uri).status()
+                        && status.success()
+                    {
+                        return Ok(HostValue::Unit);
+                    }
+                    hand_over(reveal_command(&path)).map_err(|why| error("failed", &why))?;
+                    Ok(HostValue::Unit)
+                })
+                .await
+                .map_err(|e| error("failed", &format!("the platform did not take it: {e}")))?
+            })
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            let result = hand_over(reveal_command(path))
+                .map(|()| HostValue::Unit)
+                .map_err(|why| error("failed", &why));
+            Box::pin(async move { result })
+        }
     }
 
     /// The paths an open panel answers with, empty when cancelled.
@@ -501,6 +524,46 @@ fn open_command(url: &str) -> std::process::Command {
         command.arg(url);
         command
     }
+}
+
+/// Formats `path` as a `file://` URI for D-Bus `FileManager1.ShowItems`.
+#[cfg(any(not(any(target_os = "macos", target_os = "windows")), test))]
+fn file_uri(path: &str) -> String {
+    use std::fmt::Write as _;
+
+    let resolved = std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| std::path::PathBuf::from(path));
+    let raw = resolved.to_string_lossy();
+    let mut uri = String::from("file://");
+    if !raw.starts_with('/') {
+        uri.push('/');
+    }
+    for byte in raw.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~') {
+            uri.push(char::from(*byte));
+        } else {
+            let _ = write!(uri, "%{byte:02X}");
+        }
+    }
+    uri
+}
+
+/// Calls `org.freedesktop.FileManager1.ShowItems` via `dbus-send` so the
+/// Linux file manager opens the folder with the item selected.
+#[cfg(any(not(any(target_os = "macos", target_os = "windows")), test))]
+fn file_manager_reveal_command(uri: &str) -> std::process::Command {
+    let mut command = std::process::Command::new("dbus-send");
+    command.args([
+        "--session",
+        "--dest=org.freedesktop.FileManager1",
+        "--type=method_call",
+        "/org/freedesktop/FileManager1",
+        "org.freedesktop.FileManager1.ShowItems",
+        &format!("array:string:{uri}"),
+        "string:",
+    ]);
+    command
 }
 
 /// The command that shows `path` in the platform's file manager.
@@ -748,8 +811,7 @@ impl Controller for System {
                         Err(error("bad_argument", "`reveal` takes a path string"))
                     });
                 };
-                let result = Self::reveal(&path);
-                Box::pin(async move { result })
+                Self::reveal(&path)
             }
             "openFile" | "saveFile" | "pickFolder" => {
                 let opts = match args.next() {
@@ -1127,5 +1189,18 @@ mod tests {
             bad_progress.field("kind"),
             Some(&HostValue::Str("bad_argument".into()))
         );
+    }
+
+    #[test]
+    fn linux_reveal_formats_file_uri_and_dbus_call() {
+        let uri = file_uri("/tmp/my file#1.txt");
+        assert!(uri.starts_with("file:///"), "{uri}");
+        assert!(uri.ends_with("/tmp/my%20file%231.txt"), "{uri}");
+
+        let cmd = file_manager_reveal_command(&uri);
+        assert_eq!(cmd.get_program(), "dbus-send");
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+        assert!(args.contains(&"org.freedesktop.FileManager1.ShowItems".into()));
+        assert!(args.contains(&format!("array:string:{uri}").into()));
     }
 }

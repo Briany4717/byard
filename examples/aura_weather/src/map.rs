@@ -434,6 +434,27 @@ impl NativeView for Map {
         // is not asked for again on every frame; it is asked for again when
         // it next comes into view after being given up.
     }
+
+    fn on_memory_pressure(&mut self, level: byard::MemoryPressure) {
+        match level {
+            byard::MemoryPressure::Moderate => {
+                let frame = self.frame;
+                self.slots.retain(|_, slot| slot.seen >= frame);
+                if self.arrived.is_empty() {
+                    self.arrived.shrink_to_fit();
+                }
+            }
+            byard::MemoryPressure::Critical => {
+                if !self.slots.is_empty() || !self.arrived.is_empty() {
+                    self.repaint = true;
+                }
+                self.arrived.clear();
+                self.arrived.shrink_to_fit();
+                self.slots.clear();
+                self.slots.shrink_to_fit();
+            }
+        }
+    }
 }
 
 /// Fetches map tiles (the only I/O the map does, and none of it in the view).

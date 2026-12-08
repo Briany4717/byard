@@ -522,13 +522,13 @@ impl Shell {
         let Some(k) = self.seat.keyboard_mut(proxy) else {
             return TimeoutAction::Drop;
         };
-        let (Some((code, _)), Some(interval)) = (k.held.as_ref(), k.repeat.interval()) else {
+        let (Some(&(code, _)), Some(interval)) = (k.held.as_ref(), k.repeat.interval()) else {
             return TimeoutAction::Drop;
         };
-        let Some(info) = k.keymap.as_ref().map(|m| m.key(*code)) else {
+        let Some(info) = k.keymap.as_ref().map(|m| m.key(code)) else {
             return TimeoutAction::Drop;
         };
-        self.deliver_key(focus, &info, true, *code, true);
+        self.deliver_key(focus, &info, true, code, true);
         TimeoutAction::ToDuration(Duration::max(interval, Duration::from_millis(1)))
     }
 

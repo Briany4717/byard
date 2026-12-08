@@ -87,7 +87,9 @@ const KEY_UP: u32 = 0xff52;
 const KEY_RIGHT: u32 = 0xff53;
 const KEY_DOWN: u32 = 0xff54;
 const KEY_END: u32 = 0xff57;
+const KEY_MENU: u32 = 0xff67;
 const KEY_KP_ENTER: u32 = 0xff8d;
+const KEY_F10: u32 = 0xffc7;
 const KEY_ISO_LEFT_TAB: u32 = 0xfe20;
 const KEY_DELETE: u32 = 0xffff;
 const KEY_SPACE: u32 = 0x20;
@@ -112,6 +114,8 @@ pub(crate) fn key_name(keysym: u32, character: &str) -> String {
         KEY_DOWN => "ArrowDown",
         KEY_HOME => "Home",
         KEY_END => "End",
+        KEY_F10 => "F10",
+        KEY_MENU => "ContextMenu",
         _ => {
             return if character.chars().any(char::is_control) {
                 String::new()
@@ -276,5 +280,11 @@ mod tests {
         assert_eq!(off.first(), None);
         assert_eq!(off.interval(), None);
         assert_eq!(Repeat::default(), r);
+    }
+
+    #[test]
+    fn menu_and_f10_keysyms_map_to_engine_names() {
+        assert_eq!(key_name(KEY_MENU, ""), "ContextMenu");
+        assert_eq!(key_name(KEY_F10, ""), "F10");
     }
 }

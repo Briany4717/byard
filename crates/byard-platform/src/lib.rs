@@ -278,16 +278,107 @@ struct Slot {
     /// The caret last handed to this window's IME, `None` while it is off
     /// (RFC-0040 §4). Kept so the window is only told when something changed.
     ime_caret: Option<byard_core::frame::Rect>,
+    /// Positioner data if this window is a popup surface (RFC-0071 §4).
+    popup: Option<byard_core::surface::PopupSpec>,
 }
 
 impl Slot {
-    fn new(window: Arc<Window>) -> Self {
+    fn new(window: Arc<Window>, popup: Option<byard_core::surface::PopupSpec>) -> Self {
         Self {
             window,
             cursor_pos: (0.0, 0.0),
             ime_caret: None,
+            popup,
         }
     }
+}
+
+/// Computes a popup's screen-logical top-left `(x, y)` from its `PopupSpec`,
+/// the parent window's screen-logical origin `(px, py)`, and the monitor work
+/// area `(mx, my, mw, mh)`, flipping and sliding inside the monitor.
+#[allow(clippy::cast_possible_truncation)]
+fn popup_screen_position(
+    parent_pos: (f64, f64),
+    monitor: (f64, f64, f64, f64),
+    popup: &byard_core::surface::PopupSpec,
+    size: (f32, f32),
+) -> (f64, f64) {
+    let constraint = byard_core::surface::Rect::new(
+        (monitor.0 - parent_pos.0).round() as i32,
+        (monitor.1 - parent_pos.1).round() as i32,
+        monitor.2.round().max(1.0) as i32,
+        monitor.3.round().max(1.0) as i32,
+    );
+    let pop_size = byard_core::surface::Size::new(
+        size.0.ceil().max(1.0) as i32,
+        size.1.ceil().max(1.0) as i32,
+    );
+    let placed = popup
+        .positioner(pop_size, constraint)
+        .solve()
+        .unwrap_or_else(|_| {
+            byard_core::surface::Rect::new(
+                popup.anchor_rect.x,
+                popup.anchor_rect.y + popup.anchor_rect.height,
+                pop_size.width,
+                pop_size.height,
+            )
+        });
+    (
+        parent_pos.0 + f64::from(placed.x),
+        parent_pos.1 + f64::from(placed.y),
+    )
+}
+
+/// Resolves a popup's screen-logical `(x, y)` relative to its open parent
+/// window in `slots`, if the parent's position is known.
+fn parent_popup_pos(
+    slots: &byard_core::PerSurface<Slot>,
+    spec: &byard_core::SurfaceSpec,
+) -> Option<(f64, f64)> {
+    if spec.kind != byard_core::SurfaceKind::Popup {
+        return None;
+    }
+    let popup = spec.popup.as_ref()?;
+    let parent = slots.get(popup.parent)?;
+    let scale = parent.window.scale_factor();
+    let inner = parent.window.inner_position().ok()?;
+    let parent_pos = (f64::from(inner.x) / scale, f64::from(inner.y) / scale);
+    let monitor = parent
+        .window
+        .current_monitor()
+        .or_else(|| parent.window.primary_monitor())
+        .map_or((0.0, 0.0, 1920.0, 1080.0), |m| {
+            let p = m.position();
+            let s = m.size();
+            (
+                f64::from(p.x) / scale,
+                f64::from(p.y) / scale,
+                f64::from(s.width) / scale,
+                f64::from(s.height) / scale,
+            )
+        });
+    Some(popup_screen_position(parent_pos, monitor, popup, spec.size))
+}
+
+/// Whether `candidate` is an ancestor popup of `descendant` (follows
+/// `PopupSpec::parent`).
+fn is_popup_ancestor(
+    slots: &byard_core::PerSurface<Slot>,
+    candidate: SurfaceId,
+    descendant: SurfaceId,
+) -> bool {
+    let mut cur = descendant;
+    for _ in 0..16 {
+        let Some(parent) = slots.get(cur).and_then(|s| s.popup).map(|p| p.parent) else {
+            return false;
+        };
+        if parent == candidate {
+            return true;
+        }
+        cur = parent;
+    }
+    false
 }
 
 /// The smallest or largest size a window may be resized to, from a bound per
@@ -393,9 +484,26 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
     fn create(&mut self, id: SurfaceId, spec: &byard_core::SurfaceSpec) -> Result<(), String> {
         let app = &mut *self.app;
         let icon = app.icon_for_window();
+        let mut attrs = window_attributes(spec, &app.app_id, icon);
+        if spec.kind == byard_core::SurfaceKind::Popup {
+            #[cfg(target_os = "linux")]
+            {
+                use winit::platform::x11::{
+                    ActiveEventLoopExtX11, WindowAttributesExtX11, WindowType,
+                };
+                if self.event_loop.is_x11() {
+                    attrs = attrs
+                        .with_override_redirect(true)
+                        .with_x11_window_type(vec![WindowType::PopupMenu]);
+                }
+            }
+            if let Some((px, py)) = parent_popup_pos(&app.slots, spec) {
+                attrs = attrs.with_position(winit::dpi::LogicalPosition::new(px, py));
+            }
+        }
         let window = self
             .event_loop
-            .create_window(window_attributes(spec, &app.app_id, icon))
+            .create_window(attrs)
             .map(Arc::new)
             .map_err(|e| e.to_string())?;
         app.attach_access(self.event_loop, &window, id);
@@ -423,14 +531,16 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
             }
         }
         app.menus.attach(id, &window);
-        app.slots.insert(id, Slot::new(window));
+        app.slots.insert(id, Slot::new(window, spec.popup));
         Ok(())
     }
 
     fn configure(&mut self, id: SurfaceId, spec: &byard_core::SurfaceSpec) {
-        let Some(slot) = self.app.slots.get(id) else {
+        let popup_pos = parent_popup_pos(&self.app.slots, spec);
+        let Some(slot) = self.app.slots.get_mut(id) else {
             return;
         };
+        slot.popup = spec.popup;
         let w = &slot.window;
         w.set_title(&spec.title);
         w.set_min_inner_size(bound_size(spec.min_size, 0.0));
@@ -438,6 +548,17 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
         w.set_resizable(spec.resizable);
         w.set_decorations(spec.decorations);
         w.set_transparent(spec.transparent);
+        if spec.kind == byard_core::SurfaceKind::Popup {
+            if spec.size.0 > 0.0 && spec.size.1 > 0.0 {
+                let _ = w.request_inner_size(LogicalSize::new(
+                    f64::from(spec.size.0),
+                    f64::from(spec.size.1),
+                ));
+            }
+            if let Some((px, py)) = popup_pos {
+                w.set_outer_position(winit::dpi::LogicalPosition::new(px, py));
+            }
+        }
     }
 
     fn destroy(&mut self, id: SurfaceId) {
@@ -696,7 +817,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
 
         window.request_redraw();
         self.menus.attach(SurfaceId::MAIN, &window);
-        self.slots.insert(SurfaceId::MAIN, Slot::new(window));
+        self.slots.insert(SurfaceId::MAIN, Slot::new(window, None));
     }
 
     #[allow(clippy::too_many_lines, reason = "one arm per window event")]
@@ -795,6 +916,21 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             }
 
             WindowEvent::MouseInput { state, button, .. } => {
+                if state == ElementState::Pressed {
+                    let dismiss: Vec<SurfaceId> = self
+                        .slots
+                        .iter()
+                        .filter(|&(id, s)| {
+                            id != surface
+                                && s.popup.is_some_and(|p| p.grab)
+                                && !is_popup_ancestor(&self.slots, id, surface)
+                        })
+                        .map(|(id, _)| id)
+                        .collect();
+                    for popup_id in dismiss {
+                        self.host.on_popup_done(popup_id);
+                    }
+                }
                 let (x, y) = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
                 self.host.on_pointer_input(
                     surface,
@@ -825,6 +961,20 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             // Whether anyone is typing into this window. The caret of a
             // focused field stops blinking when nobody is (RFC-0041 §6).
             WindowEvent::Focused(focused) => {
+                if !focused && self.slots.get(surface).is_some_and(|s| s.popup.is_none()) {
+                    let dismiss: Vec<SurfaceId> = self
+                        .slots
+                        .iter()
+                        .filter(|&(id, s)| {
+                            s.popup.is_some_and(|p| p.grab)
+                                && is_popup_ancestor(&self.slots, surface, id)
+                        })
+                        .map(|(id, _)| id)
+                        .collect();
+                    for popup_id in dismiss {
+                        self.host.on_popup_done(popup_id);
+                    }
+                }
                 self.wins.focus_changed(surface, focused);
                 self.menus.focused(surface, focused);
                 self.host.on_window_focus(surface, focused);
@@ -1126,6 +1276,8 @@ fn key_to_str(key: &Key) -> String {
             NamedKey::ArrowDown => "ArrowDown".to_string(),
             NamedKey::Home => "Home".to_string(),
             NamedKey::End => "End".to_string(),
+            NamedKey::F10 => "F10".to_string(),
+            NamedKey::ContextMenu => "ContextMenu".to_string(),
             _ => String::new(),
         },
         _ => String::new(),
@@ -1307,5 +1459,49 @@ mod tests {
         // loop blocks on OS events instead of burning a core on a static scene.
         assert_eq!(control_flow_for(true), ControlFlow::Poll);
         assert_eq!(control_flow_for(false), ControlFlow::Wait);
+    }
+
+    #[test]
+    fn popup_screen_position_places_below_anchor_and_flips_at_monitor_edge() {
+        use byard_core::surface::popup::{Align, Side};
+        use byard_core::surface::{PopupSpec, Rect};
+        let monitor = (0.0, 0.0, 1000.0, 800.0);
+        // Fits below the anchor.
+        let spec = PopupSpec::anchored(
+            SurfaceId::MAIN,
+            Rect::new(20, 30, 80, 24),
+            Side::Below,
+            Align::Start,
+            0,
+            true,
+            true,
+        );
+        assert_eq!(
+            popup_screen_position((100.0, 100.0), monitor, &spec, (150.0, 120.0)),
+            (120.0, 154.0)
+        );
+        // Near the bottom of the monitor: flips above the anchor.
+        let bottom = PopupSpec::anchored(
+            SurfaceId::MAIN,
+            Rect::new(20, 650, 80, 24),
+            Side::Below,
+            Align::Start,
+            0,
+            true,
+            true,
+        );
+        assert_eq!(
+            popup_screen_position((100.0, 100.0), monitor, &bottom, (150.0, 120.0)),
+            (120.0, 630.0)
+        );
+    }
+
+    #[test]
+    fn key_to_str_maps_context_menu_and_f10() {
+        assert_eq!(
+            key_to_str(&Key::Named(NamedKey::ContextMenu)),
+            "ContextMenu"
+        );
+        assert_eq!(key_to_str(&Key::Named(NamedKey::F10)), "F10");
     }
 }

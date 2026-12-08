@@ -31,6 +31,7 @@ impl Menus {
     }
 
     /// A window was made for `surface`: remember where its menu hangs.
+    #[allow(clippy::unused_self)]
     pub(crate) fn attach(&mut self, surface: SurfaceId, window: &winit::window::Window) {
         #[cfg(target_os = "macos")]
         self.mac.attach(surface, window);
@@ -41,6 +42,7 @@ impl Menus {
     }
 
     /// A window is gone.
+    #[allow(clippy::unused_self)]
     pub(crate) fn detach(&mut self, surface: SurfaceId) {
         #[cfg(target_os = "macos")]
         self.mac.detach(surface);
@@ -52,6 +54,7 @@ impl Menus {
 
     /// `surface` became (`true`) or stopped being the key window: on macOS the
     /// app's menu bar follows it.
+    #[allow(clippy::unused_self)]
     pub(crate) fn focused(&mut self, surface: SurfaceId, focused: bool) {
         #[cfg(target_os = "macos")]
         self.mac.focused(surface, focused);
@@ -60,6 +63,7 @@ impl Menus {
     }
 
     /// Applies the changes the logic thread queued, in order.
+    #[allow(clippy::unused_self)]
     pub(crate) fn apply(&mut self, changes: Vec<MenuChange>) {
         #[cfg(target_os = "macos")]
         self.mac.apply(changes);

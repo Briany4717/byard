@@ -34,12 +34,16 @@ impl Drop for DropFlag {
 /// A stream that never yields, holding a drop witness.
 struct Guarded {
     drops: Arc<AtomicUsize>,
+    started: Option<Arc<AtomicUsize>>,
 }
 
 impl Stream for Guarded {
     type Item = Result<HostValue, HostValue>;
 
-    fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if let Some(started) = self.started.take() {
+            started.fetch_add(1, Ordering::SeqCst);
+        }
         Poll::Pending
     }
 }
@@ -160,6 +164,7 @@ impl Controller for Streams {
             }))),
             "guarded" => Some(Box::pin(Guarded {
                 drops: Arc::clone(&self.drops),
+                started: Some(Arc::clone(&self.started)),
             })),
             "silent" => Some(Box::pin(Silent)),
             "endless" => Some(Box::pin(Endless {
@@ -437,6 +442,8 @@ View Main() {
 fn unmounting_drops_the_stream_and_the_call_it_started() {
     let mut h = Harness::new(UNMOUNT_VIEW);
     assert_eq!(h.interp.outstanding_continuations(), 2);
+    let started = Arc::clone(&h.started);
+    wait_for_count(&started, 2);
     h.set("open", byard_compiler::interp::env::Value::Bool(false));
     h.tick();
     assert_eq!(
@@ -581,11 +588,13 @@ fn call_site_latest_cancels_the_previous_call_and_isolates_instances() {
     // Tap second SearchBox: different instance, must NOT cancel the first.
     h.tap_text(1);
     assert_eq!(h.interp.outstanding_continuations(), 2);
+    wait_for_count(&started, 3);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 
     // `latest` on a stream also cancels the previous subscription.
     h.tap_text(2);
     assert_eq!(h.interp.outstanding_continuations(), 3);
+    wait_for_count(&started, 4);
     h.tap_text(2);
     assert_eq!(h.interp.outstanding_continuations(), 3);
     wait_for_count(&drops, 2);

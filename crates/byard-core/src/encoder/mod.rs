@@ -2237,6 +2237,7 @@ impl EncoderSubsystem {
                     TextGlyphPipeline::clear_parked_target(text);
                 }
             }
+            crate::telemetry::trim_os_heap();
         }
     }
 

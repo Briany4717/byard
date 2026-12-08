@@ -1321,6 +1321,9 @@ impl Engine {
         if let Some(r) = self.render.as_mut() {
             r.gpu.trim_memory_pressure(level);
         }
+        if level == crate::MemoryPressure::Critical {
+            crate::telemetry::trim_os_heap();
+        }
         self.relay.push_input(InputEvent {
             surface: SurfaceId::MAIN,
             kind: EventKind::MemoryPressure,

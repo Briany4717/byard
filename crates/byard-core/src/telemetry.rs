@@ -902,7 +902,7 @@ macro_rules! profile_scope {
 pub mod resident;
 pub mod trace;
 
-pub use resident::resident_bytes;
+pub use resident::{resident_bytes, trim_os_heap};
 
 #[cfg(test)]
 mod tests;

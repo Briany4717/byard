@@ -6,7 +6,26 @@
 //! - Windows: `PROCESS_MEMORY_COUNTERS_EX.PrivateUsage` via
 //!   `K32GetProcessMemoryInfo`.
 
-#![cfg_attr(any(target_os = "macos", target_os = "windows"), allow(unsafe_code))]
+#![cfg_attr(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    allow(unsafe_code)
+)]
+
+/// Returns freed heap pages back to the OS on platforms where the system
+/// allocator retains them (currently `malloc_trim(0)` on Linux glibc).
+pub fn trim_os_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> core::ffi::c_int;
+        }
+        // SAFETY: `malloc_trim(0)` is thread-safe in glibc and releases unused
+        // top-of-heap / free-bin pages back to the kernel via `madvise`.
+        unsafe {
+            let _ = malloc_trim(0);
+        }
+    }
+}
 
 /// Returns the current process's private resident memory footprint in bytes,
 /// or `None` if the platform does not support it or the OS query failed.

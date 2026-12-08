@@ -1423,6 +1423,9 @@ impl Interpreter {
             view.on_memory_pressure(level);
         }
         self.drain_calls();
+        if level == byard_core::MemoryPressure::Critical {
+            byard_core::telemetry::trim_os_heap();
+        }
     }
 
     /// A fresh identity for an element being lowered.

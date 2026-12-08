@@ -971,6 +971,9 @@ impl TextGlyphPipeline {
             crate::MemoryPressure::Critical => {
                 self.variation_glyphs.clear();
                 self.swash_cache = SwashCache::new();
+                crate::text::reset_font_system_caches(&mut self.font_system);
+                self.cache.clear();
+                self.cache.shrink_to_fit();
                 self.free_buffers.clear();
                 self.free_buffers.shrink_to_fit();
                 self.renderers.clear();

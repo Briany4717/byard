@@ -280,6 +280,7 @@ impl TextMeasurer {
             }
             crate::MemoryPressure::Critical => {
                 self.cache.clear();
+                reset_font_system_caches(&mut self.font_system);
             }
         }
         self.cache.shrink_to_fit();
@@ -638,6 +639,15 @@ pub fn ligatures(font: &Arc<[u8]>, candidates: &[String]) -> Vec<(String, u16)> 
 pub fn new_font_system() -> FontSystem {
     let (locale, db) = system_fonts();
     FontSystem::new_with_locale_and_db(locale.clone(), db.clone())
+}
+
+/// Drops `font_system`'s internal font, match and codepoint caches while
+/// preserving its locale and registered font database.
+pub fn reset_font_system_caches(font_system: &mut FontSystem) {
+    let placeholder =
+        FontSystem::new_with_locale_and_db(String::new(), glyphon::fontdb::Database::new());
+    let (locale, db) = std::mem::replace(font_system, placeholder).into_locale_and_db();
+    *font_system = FontSystem::new_with_locale_and_db(locale, db);
 }
 
 /// The system's fonts and locale, scanned and prepared once per process.

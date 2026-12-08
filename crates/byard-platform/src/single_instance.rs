@@ -254,4 +254,26 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn abstract_socket_claim_forwards_to_primary() {
+        let id = format!("byard-test-abstract-{}", std::process::id());
+        let Claim::Primary(lock) = claim(&id, &[]) else {
+            panic!("first process must be primary");
+        };
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        lock.spawn_forwarder(move |item| {
+            let _ = tx.send(item);
+        });
+
+        let args = vec!["myapp://open/abstract".to_string()];
+        assert!(matches!(claim(&id, &args), Claim::Forwarded));
+
+        let item = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("forwarded url over abstract socket");
+        assert_eq!(item, OpenItem::url("myapp://open/abstract"));
+    }
 }

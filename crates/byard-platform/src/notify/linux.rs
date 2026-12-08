@@ -18,3 +18,21 @@ use super::ClickSink;
 pub(crate) fn bridge(app_id: &str, on_click: ClickSink) -> Arc<dyn SystemBridge> {
     byard_core::cap::system::linux_notify_bridge(app_id.to_string(), on_click)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use byard_core::cap::system::SystemErrorKind;
+
+    #[test]
+    fn badge_and_progress_are_unsupported_on_linux() {
+        let b = bridge("com.example.test", Arc::new(|_| {}));
+        pollster::block_on(async {
+            let badge_err = b.set_badge(Some("3".to_string())).await.unwrap_err();
+            assert_eq!(badge_err.kind, SystemErrorKind::Unsupported);
+
+            let progress_err = b.set_progress(Some(0.5)).await.unwrap_err();
+            assert_eq!(progress_err.kind, SystemErrorKind::Unsupported);
+        });
+    }
+}

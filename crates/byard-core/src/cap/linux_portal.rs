@@ -1190,4 +1190,31 @@ mod tests {
             let _ = std::fs::remove_file(&sock_path);
         });
     }
+
+    #[cfg(all(unix, not(target_os = "macos"), feature = "runtime-io"))]
+    #[test]
+    fn dbus_session_bus_connects_and_queries_permission_store_when_available() {
+        let Some(addr) = session_bus_address() else {
+            return;
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            if connect_bus(&addr).await.is_err() {
+                return;
+            }
+            let client = PortalClient::new("com.example.byard.test".to_string(), Arc::new(|_| {}));
+            let conn = client
+                .ensure_connected(&addr)
+                .await
+                .expect("session D-Bus Hello and AddMatch should succeed");
+            // PermissionStore may allow, have no entry, or deny, but must not fail
+            // with a wire/protocol error.
+            if let Err(err) = client.check_permission(&conn).await {
+                assert_eq!(err.kind, crate::cap::system::SystemErrorKind::Denied);
+            }
+        });
+    }
 }

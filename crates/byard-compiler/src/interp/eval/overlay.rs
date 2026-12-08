@@ -672,9 +672,11 @@ impl Interpreter {
         if !has_dismiss {
             return;
         }
-        let Some(target) = self.anchor_target(slot.node) else {
+        let target = self.anchor_target(slot.node);
+        let has_at = attrs.iter().any(|a| a.name.as_str() == "at");
+        if target.is_none() && !has_at {
             return;
-        };
+        }
         let Ok(Some(own)) = self.atlas.resolved_rect(slot.id) else {
             return;
         };
@@ -684,7 +686,7 @@ impl Interpreter {
             own.width,
             own.height,
         )];
-        if let Some(anchor) = self.anchor_rect(&target) {
+        if let Some(anchor) = target.and_then(|t| self.anchor_rect(&t)) {
             keep.push(anchor);
         }
         if let Some(action) = self.lower_overlay_dismiss(attrs) {

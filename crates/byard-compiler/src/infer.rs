@@ -2997,6 +2997,25 @@ impl Checker<'_> {
                     });
                 }
                 tys.extend(self.check_attrs_of(Some(el.name.as_str()), &el.attrs));
+                if !is_view && el.name.as_str() == crate::menus::MENU_ITEM {
+                    for attr in &el.attrs {
+                        if attr.name.as_str() == "shortcut"
+                            && let AttrKind::Prop {
+                                value: Expr::StrLit(parts, span),
+                            } = &attr.kind
+                            && parts.iter().all(|p| matches!(p, StrPart::Text(_)))
+                        {
+                            let chord: String = parts
+                                .iter()
+                                .filter_map(|p| match p {
+                                    StrPart::Text(s) => Some(s.as_str()),
+                                    StrPart::Interp(..) => None,
+                                })
+                                .collect();
+                            self.check_chord_literal(&chord, *span);
+                        }
+                    }
+                }
                 if is_view {
                     self.check_view_args(el, &tys);
                     // The block after a view's call is its `content` slot.
@@ -3202,33 +3221,7 @@ impl Checker<'_> {
                     }
                 }
                 self.value(action);
-                match byard_core::KeyChord::parse(chord) {
-                    Ok(parsed) => {
-                        if let Some(owner) = reserved_shortcut(&parsed) {
-                            self.errors.push(CompileError::ReservedShortcut {
-                                span: *chord_span,
-                                chord: chord.clone(),
-                                owner: owner.to_string(),
-                            });
-                        }
-                        if let Some(what) = Keymap::HERE.editing_key(&parsed.key, parsed.mods) {
-                            self.errors
-                                .push(CompileError::ShortcutShadowedByTextEditing {
-                                    span: *chord_span,
-                                    chord: chord.clone(),
-                                    what: what.to_string(),
-                                });
-                        }
-                    }
-                    Err(_) => {
-                        self.errors.push(CompileError::UnknownShortcutKey {
-                            span: *chord_span,
-                            chord: chord.clone(),
-                            word: crate::util::unknown_chord_part(chord),
-                            hint: crate::util::chord_hint(chord),
-                        });
-                    }
-                }
+                self.check_chord_literal(chord, *chord_span);
             }
             Member::Change {
                 watched, action, ..
@@ -3246,6 +3239,38 @@ impl Checker<'_> {
                 self.value(expr);
             }
             Member::Style { .. } => {}
+        }
+    }
+
+    /// Checks a shortcut chord string literal from a `shortcut` member or a
+    /// `MenuItem` `shortcut` attribute (RFC-0071 §1–§3).
+    fn check_chord_literal(&mut self, chord: &str, chord_span: Span) {
+        match byard_core::KeyChord::parse(chord) {
+            Ok(parsed) => {
+                if let Some(owner) = reserved_shortcut(&parsed) {
+                    self.errors.push(CompileError::ReservedShortcut {
+                        span: chord_span,
+                        chord: chord.to_string(),
+                        owner: owner.to_string(),
+                    });
+                }
+                if let Some(what) = Keymap::HERE.editing_key(&parsed.key, parsed.mods) {
+                    self.errors
+                        .push(CompileError::ShortcutShadowedByTextEditing {
+                            span: chord_span,
+                            chord: chord.to_string(),
+                            what: what.to_string(),
+                        });
+                }
+            }
+            Err(_) => {
+                self.errors.push(CompileError::UnknownShortcutKey {
+                    span: chord_span,
+                    chord: chord.to_string(),
+                    word: crate::util::unknown_chord_part(chord),
+                    hint: crate::util::chord_hint(chord),
+                });
+            }
         }
     }
 

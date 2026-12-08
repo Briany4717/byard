@@ -370,7 +370,7 @@ impl Interpreter {
                 );
                 let cond = self.bind_value(&Expr::Ident(open_name.clone(), span));
                 self.env.push(Symbol::intern(POPUP_MARK), Value::Bool(true));
-                let env_snapshot = self.capture_env_snapshot();
+                let env_snapshot = self.env.snapshot();
                 let popup = self.menu_popup_ast(&anchor, members, Some(open_name), span);
                 let pool = self.alloc_when_pool(WhenPool {
                     cond,
@@ -483,7 +483,7 @@ impl Interpreter {
                 self.env.push(y_name.clone(), Value::Signal(y));
                 let cond = self.bind_value(&Expr::Ident(open_name.clone(), span));
                 self.env.push(Symbol::intern(POPUP_MARK), Value::Bool(true));
-                let env_snapshot = self.capture_env_snapshot();
+                let env_snapshot = self.env.snapshot();
                 let popup = self.context_popup_ast(members, &x_name, &y_name, open_name, span);
                 let pool = self.alloc_when_pool(WhenPool {
                     cond,
@@ -668,27 +668,7 @@ impl Interpreter {
             ],
             span,
         );
-        let column = crate::parser::ast::ElementNode {
-            name: Symbol::intern("Column"),
-            content: Vec::new(),
-            attrs: vec![
-                Self::menu_attr("at", at, span),
-                Self::menu_int("min_width", 180, span),
-                Self::menu_int("p", 4, span),
-                self.menu_color("bg", "surface_container", span),
-                Self::menu_int("radius", 8, span),
-                Self::menu_word("a11y_role", "menu", span),
-            ],
-            action: None,
-            children: members.to_vec(),
-            anchor_name: None,
-            span,
-        };
-        let mut overlay_attrs = vec![Self::menu_word("modal", "false", span)];
-        if self.surfaces.is_some() {
-            overlay_attrs.push(Self::menu_word("popup", "true", span));
-        }
-        overlay_attrs.push(Attr {
+        let dismiss = Attr {
             name: Symbol::intern("dismiss"),
             axis: None,
             kind: AttrKind::Event {
@@ -701,7 +681,32 @@ impl Interpreter {
                 },
             },
             span,
-        });
+        };
+        let column = crate::parser::ast::ElementNode {
+            name: Symbol::intern("Column"),
+            content: Vec::new(),
+            attrs: vec![
+                Self::menu_attr("at", at, span),
+                Self::menu_int("min_width", 180, span),
+                Self::menu_int("p", 4, span),
+                self.menu_color("bg", "surface_container", span),
+                Self::menu_int("radius", 8, span),
+                Self::menu_word("a11y_role", "menu", span),
+                dismiss.clone(),
+            ],
+            action: None,
+            children: members.to_vec(),
+            anchor_name: None,
+            span,
+        };
+        let mut overlay_attrs = vec![
+            Self::menu_word("modal", "false", span),
+            Self::menu_word("dismiss_on_outside", "true", span),
+        ];
+        if self.surfaces.is_some() {
+            overlay_attrs.push(Self::menu_word("popup", "true", span));
+        }
+        overlay_attrs.push(dismiss);
         crate::parser::ast::ElementNode {
             name: Symbol::intern("Overlay"),
             content: Vec::new(),

@@ -608,3 +608,246 @@ fn a_drawn_menu_is_in_the_accessibility_tree() {
     let text = app.access_text();
     assert!(text.contains("MenuItem"), "{text}");
 }
+
+#[test]
+fn menu_key_and_shift_f10_open_the_focused_elements_context_menu() {
+    let mut app = App::start(
+        r#"
+View Main() {
+    var hits = 0
+    Column #[p: 10] {
+        Button("Target") #[width: 100, height: 30] => {}
+        ContextMenu {
+            MenuItem("Copy") => { hits = hits + 1 }
+        }
+    }
+}
+"#,
+    );
+    let send_raw_key = |app: &mut App, key: &str, mods: KeyModifiers| {
+        app.t += 10;
+        let down = InputEvent {
+            surface: SurfaceId::MAIN,
+            kind: EventKind::KeyDown,
+            pos: (0.0, 0.0),
+            delta: (0.0, 0.0),
+            payload: Some(InputPayload::Key(key.to_string())),
+            time_ms: app.t,
+            mods,
+        };
+        let mut up = down.clone();
+        up.kind = EventKind::KeyUp;
+        app.send(&[down, up]);
+    };
+
+    // Focus the button via Tab, then press ContextMenu key.
+    app.key("Tab");
+    send_raw_key(&mut app, "ContextMenu", KeyModifiers::default());
+    assert!(
+        app.texts().contains(&"Copy".to_string()),
+        "ContextMenu key should open the menu: {:?}",
+        app.texts()
+    );
+    app.key("Escape");
+    assert!(
+        !app.texts().contains(&"Copy".to_string()),
+        "Escape should close it"
+    );
+    // Shift+F10 opens it too.
+    send_raw_key(
+        &mut app,
+        "F10",
+        KeyModifiers {
+            shift: true,
+            ..KeyModifiers::default()
+        },
+    );
+    assert!(
+        app.texts().contains(&"Copy".to_string()),
+        "Shift+F10 should open the menu: {:?}",
+        app.texts()
+    );
+}
+
+#[test]
+fn a_context_menu_in_a_window_opens_as_a_popup_surface() {
+    let src = r#"
+View Main() {
+    Window #[title: "app", width: 400, height: 300] {
+        Column #[width: 200, height: 100] {
+            ContextMenu {
+                MenuItem("Inspect") => {}
+            }
+        }
+    }
+}
+"#;
+    let parsed = parse(src);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    interp.enable_surfaces();
+    interp.set_default_namespace("test-app");
+    interp.set_default_window_title("test-app");
+    interp.set_native_menus(false);
+    interp.load_views(&parsed.views);
+    let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
+    let root = byard_compiler::parser::ast::root_view(&parsed.views).unwrap();
+    let tree = interp.lower_view(root, &known);
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    let mut out = Vec::new();
+    interp.tick();
+    interp.render_surfaces(&tree, &mut RenderFrame::new, &mut out);
+    let _ = interp.take_surface_changes();
+
+    let win = interp.surface_ids()[0];
+    interp.dispatch_events(&[
+        InputEvent {
+            surface: win,
+            kind: EventKind::PointerMove,
+            pos: (45.0, 60.0),
+            delta: (0.0, 0.0),
+            payload: None,
+            mods: KeyModifiers::default(),
+            time_ms: 1,
+        },
+        InputEvent {
+            surface: win,
+            kind: EventKind::PointerDown,
+            pos: (45.0, 60.0),
+            delta: (0.0, 0.0),
+            payload: Some(InputPayload::Bool(true)),
+            mods: KeyModifiers::default(),
+            time_ms: 2,
+        },
+        InputEvent {
+            surface: win,
+            kind: EventKind::PointerUp,
+            pos: (45.0, 60.0),
+            delta: (0.0, 0.0),
+            payload: None,
+            mods: KeyModifiers::default(),
+            time_ms: 3,
+        },
+    ]);
+    interp.tick();
+    out.clear();
+    interp.render_surfaces(&tree, &mut RenderFrame::new, &mut out);
+    let changes = interp.take_surface_changes();
+    let popup_id = changes
+        .iter()
+        .find_map(|c| match c {
+            byard_core::SurfaceChange::Create { id, spec }
+                if spec.kind == byard_core::SurfaceKind::Popup =>
+            {
+                let p = spec.popup.expect("popup spec");
+                assert_eq!(p.parent, win);
+                assert_eq!(p.anchor_rect, byard_core::surface::Rect::new(45, 60, 1, 0));
+                assert!(p.grab);
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("context menu in a Window should open a Popup surface");
+
+    // PopupDone from the compositor closes the context menu popup.
+    interp.dispatch_events(&[InputEvent {
+        surface: popup_id,
+        kind: EventKind::PopupDone,
+        pos: (0.0, 0.0),
+        delta: (0.0, 0.0),
+        payload: None,
+        mods: KeyModifiers::default(),
+        time_ms: 4,
+    }]);
+    interp.tick();
+    out.clear();
+    interp.render_surfaces(&tree, &mut RenderFrame::new, &mut out);
+    let changes = interp.take_surface_changes();
+    assert!(
+        changes
+            .iter()
+            .any(|c| matches!(c, byard_core::SurfaceChange::Destroy { id } if *id == popup_id)),
+        "PopupDone should destroy the context menu popup: {changes:?}"
+    );
+}
+
+#[test]
+fn a_drawn_menu_item_updates_reactively_while_open() {
+    let mut app = App::start(
+        r#"
+View Main() {
+    var name = "Save"
+    var can_save = true
+    var hits = 0
+    MenuBar {
+        Menu("File") {
+            MenuItem(name) #[enabled: can_save] => { hits = hits + 1 }
+        }
+    }
+}
+"#,
+    );
+    app.click((20.0, 15.0));
+    assert!(
+        app.texts().contains(&"Save".to_string()),
+        "{:?}",
+        app.texts()
+    );
+    // Mutate label and enabled while the drawn dropdown is open.
+    app.set("name", Value::Str("Save All".into()));
+    app.set("can_save", Value::Bool(false));
+    assert!(
+        app.texts().contains(&"Save All".to_string()),
+        "label should update while open: {:?}",
+        app.texts()
+    );
+    // Disabled item does not fire when clicked.
+    app.click((30.0, 44.0));
+    assert_eq!(app.var("hits"), Value::Int(0));
+}
+
+#[test]
+fn a_menu_items_shortcut_is_checked_at_compile_time() {
+    let unknown = byard_compiler::infer::check_views(
+        &parse(
+            r#"
+View Main() {
+    MenuBar {
+        Menu("File") {
+            MenuItem("New") #[shortcut: "mod+notakey"] => {}
+        }
+    }
+}
+"#,
+        )
+        .views,
+    )
+    .errors;
+    assert!(
+        unknown
+            .iter()
+            .any(|e| matches!(e, byard_compiler::CompileError::UnknownShortcutKey { .. })),
+        "{unknown:?}"
+    );
+    let reserved = byard_compiler::infer::check_views(
+        &parse(
+            r#"
+View Main() {
+    MenuBar {
+        Menu("File") {
+            MenuItem("Switch") #[shortcut: "cmd+tab"] => {}
+        }
+    }
+}
+"#,
+        )
+        .views,
+    )
+    .errors;
+    assert!(
+        reserved
+            .iter()
+            .any(|e| matches!(e, byard_compiler::CompileError::ReservedShortcut { .. })),
+        "{reserved:?}"
+    );
+}

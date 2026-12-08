@@ -165,7 +165,8 @@ fn whole(r: Rect) -> IRect {
 
 impl Interpreter {
     /// Whether the overlay holding `children` is a popup: its first child has
-    /// `anchor_to` (RFC-0068 §7).
+    /// `anchor_to` (RFC-0068 §7), or `at` on an explicit `popup: true` overlay
+    /// (e.g. a drawn `ContextMenu` at the pointer).
     pub(super) fn is_popup_overlay(
         &self,
         attrs: &[Attr],
@@ -173,14 +174,17 @@ impl Interpreter {
         pools: Pools<'_>,
         slot: AnimSlot,
     ) -> bool {
+        let opt_in = self.popup.opt_in && has_popup_prop(attrs);
         let anchored = self
             .expand_concrete_in(children, pools, slot)
             .first()
             .is_some_and(|c| {
                 matches!(c.node, RenderNode::Box { attrs, .. }
-                    if attrs.iter().any(|a| a.name.as_str() == "anchor_to"))
+                if attrs.iter().any(|a| {
+                    a.name.as_str() == "anchor_to" || (opt_in && a.name.as_str() == "at")
+                }))
             });
-        anchored && (self.popup.host || (self.popup.opt_in && has_popup_prop(attrs)))
+        anchored && (self.popup.host || opt_in)
     }
 
     /// The popups mounted in `children`, in the surface they are drawn in: the
@@ -416,11 +420,32 @@ impl Interpreter {
     }
 
     /// Where `child`'s `anchor_to` landed in surface `host`, as the last drawing
-    /// of that surface recorded it.
+    /// of that surface recorded it, or the `at` point when a popup was placed
+    /// at the pointer.
+    #[allow(clippy::cast_possible_truncation)]
     fn popup_anchor(&mut self, host: usize, child: &RenderNode) -> Option<IRect> {
-        let target = self.anchor_target(child)?;
-        let live = &self.surfaces.as_ref()?.live[host];
-        live.anchors.rect(&target).map(whole)
+        if let Some(target) = self.anchor_target(child) {
+            let live = &self.surfaces.as_ref()?.live[host];
+            return live.anchors.rect(&target).map(whole);
+        }
+        let RenderNode::Box {
+            attrs,
+            env_snapshot,
+            ..
+        } = child
+        else {
+            return None;
+        };
+        if !attrs.iter().any(|a| a.name.as_str() == "at") {
+            return None;
+        }
+        let base = self.env.len();
+        for (k, v) in env_snapshot {
+            self.env.push(k.clone(), v.clone());
+        }
+        let (x, y) = self.resolve_axis_pair(attrs, "at", (0.0, 0.0));
+        self.env.truncate(base);
+        Some(IRect::new(x.round() as i32, y.round() as i32, 1, 0))
     }
 
     /// Opens the surface of an overlay that just mounted as a popup, not yet

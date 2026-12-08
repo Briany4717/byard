@@ -879,3 +879,14 @@ on mount => {
         err e => { _message = e }
 }
 Text("{got}")
+
+//# case: latest-call-cancels-previous
+//# fragment
+//# warning: UncheckableInject
+//# text: 0
+inject Search as search
+var got = 0
+on mount => {
+    latest search.find("a") ok r => { got = r }
+}
+Text("{got}")

@@ -228,6 +228,11 @@ impl PersistentTextureStore {
         if desc.size.0 == 0 || desc.size.1 == 0 {
             return;
         }
+        let max = device.limits().max_texture_dimension_2d;
+        if desc.size.0 > max || desc.size.1 > max {
+            refused_desc(id, desc, max);
+            return;
+        }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ByardCore - Persistent Texture"),
             size: wgpu::Extent3d {
@@ -413,6 +418,23 @@ impl PersistentTextureStore {
         }
         self.victims = victims;
     }
+}
+
+/// Names a description the store refused, once per process: the texture is
+/// larger than the device can make. A mistake in a view, true on every frame or
+/// none, and refusing it keeps it from taking the app down in `create_texture`.
+fn refused_desc(id: PersistentTextureId, desc: TextureDesc, max: u32) {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        eprintln!(
+            "  a native view asked for texture {} of view {} at {}x{}, which the \
+             device cannot make (its largest is {max}x{max}); nothing was kept.",
+            id.key.raw(),
+            id.view.raw(),
+            desc.size.0,
+            desc.size.1
+        );
+    });
 }
 
 /// Names a write the store refused, once per process: the rectangle is outside

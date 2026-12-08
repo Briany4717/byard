@@ -64,6 +64,9 @@ byard-test-gpu = { path = "../byard-test-gpu" }
 # wgpu 29's bundled shader compiler, so a green naga validation predicts a clean
 # `create_shader_module` on the GPU without needing a device.
 naga = { version = "29.0", features = ["wgsl-in"] }
+# Reads the resource budgets in `ci/budgets.toml` (RFC-0046), so the persistent
+# texture test asserts the recorded ceiling instead of a number of its own.
+toml.workspace = true
 
 [features]
 default = ["telemetry", "runtime-io", "json", "net", "storage"]

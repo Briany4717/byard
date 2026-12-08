@@ -158,6 +158,7 @@ fn measure() -> Measured {
 }
 
 fn measure_in_child_process() -> Measured {
+    let _turn = byard_test_gpu::turn();
     let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "--exact",

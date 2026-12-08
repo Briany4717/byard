@@ -1276,6 +1276,7 @@ for i, name in ["Ada", "Bo"] key name {
 lifecycle := "on" ("mount" | "unmount") "=>" action
            | "on" "change" "(" expr ("," expr)* ")" "=>" action
            | "on" "measure" "=>" action
+           | "on" "memory_pressure" "(" IDENT ")" "=>" action
 timer     := ("every" | "after") expr "=>" action
 ```
 
@@ -1285,6 +1286,12 @@ timer     := ("every" | "after") expr "=>" action
   wrote. An action that writes what it watches runs again until the value settles.
 - `on measure` runs when the element it is written in changes size, with `it.width`,
   `it.height`, `it.x` and `it.y`.
+- `on memory_pressure(level)` runs when the host OS signals memory pressure, after the
+  engine has trimmed its own caches (image cache, text measurer, staging belt, arena
+  slack, and on `critical`, glyph/vector atlases and hidden surfaces' redraw targets).
+  `level` has the built-in enum type `MemoryPressure` (`moderate`, `critical`), which is
+  a reserved type name. Mounted handlers run in mount order before
+  `App::on_memory_pressure` and native view hooks.
 - `after d` runs once, `d` milliseconds after the block it is in appears. `every d` runs
   each `d` milliseconds, first after one interval. Both stop when their block goes: a
   timer inside a `when` lives while that `when` holds. A duration written as `0ms` is

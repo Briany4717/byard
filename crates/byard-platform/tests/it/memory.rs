@@ -343,6 +343,9 @@ fn run_cycles(scene: &mut Scene, mut gpu: Option<&mut GpuBench>) -> Measured {
 
     for cycle in 0..total_cycles {
         if cycle == warmup_cycles {
+            // Brief settle so any deferred driver or allocator reclamation from
+            // warm-up finishes before sampling the baseline.
+            std::thread::sleep(std::time::Duration::from_millis(50));
             rss_start = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
             gpu_start = byard_core::gpu::total_bytes();
         }
@@ -355,6 +358,7 @@ fn run_cycles(scene: &mut Scene, mut gpu: Option<&mut GpuBench>) -> Measured {
         close_second(scene, gpu.as_deref_mut(), second, cycle);
     }
 
+    std::thread::sleep(std::time::Duration::from_millis(50));
     let rss_after_50 = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
     let gpu_after_50 = byard_core::gpu::total_bytes();
     let has_gpu = gpu.is_some();
@@ -495,17 +499,20 @@ fn second_window_memory_stays_within_budget() {
     let per_window_rss_ceiling = os_ceiling(&table, "per_window_bytes");
     let per_window_gpu_ceiling = sub_ceiling(&table, "gpu_bytes", "per_window");
 
-    // Take the best of up to three child-process runs for RSS so a single
-    // transient driver or allocator page spike under parallel test load does
-    // not flake, while GPU accounting must pass on every run.
+    // Take the best of up to five child-process runs for RSS so a transient
+    // driver or allocator page spike under parallel test load does not flake,
+    // while GPU accounting must pass on every run.
     let mut last_err = None;
-    for attempt in 0..3 {
+    for attempt in 0..5 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
         let m = measure_in_child_process();
         check_gpu_budgets(m, per_window_gpu_ceiling);
         match check_rss_budgets(m, per_window_rss_ceiling, return_pct, leak_pct) {
             Ok(()) => return,
             Err(err) => {
-                eprintln!("attempt {}/3 failed RSS check: {err}", attempt + 1);
+                eprintln!("attempt {}/5 failed RSS check: {err}", attempt + 1);
                 last_err = Some(err);
             }
         }

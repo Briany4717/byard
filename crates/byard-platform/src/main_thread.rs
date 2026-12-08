@@ -174,12 +174,22 @@ impl Dispatcher {
 
 static DISPATCHER: Mutex<Option<Arc<Dispatcher>>> = Mutex::new(None);
 
+/// Removes the installed dispatcher when dropped.
+pub(crate) struct MainThreadGuard;
+
+impl Drop for MainThreadGuard {
+    fn drop(&mut self) {
+        uninstall();
+    }
+}
+
 /// Installs the dispatcher a host drains. A later host replaces it, which is
 /// what a process that runs one app at a time expects.
-pub(crate) fn install(dispatcher: Arc<Dispatcher>) {
+pub(crate) fn install(dispatcher: Arc<Dispatcher>) -> MainThreadGuard {
     if let Ok(mut slot) = DISPATCHER.lock() {
         *slot = Some(dispatcher);
     }
+    MainThreadGuard
 }
 
 /// Removes the installed dispatcher when its event loop ends.
@@ -237,6 +247,26 @@ where
     with_dispatcher(dispatcher(), f)
 }
 
+struct ReplyGuard<T> {
+    state: Option<Arc<ReplyState<T>>>,
+}
+
+impl<T> ReplyGuard<T> {
+    fn complete(mut self, value: T) {
+        if let Some(state) = self.state.take() {
+            state.complete(value);
+        }
+    }
+}
+
+impl<T> Drop for ReplyGuard<T> {
+    fn drop(&mut self) {
+        if let Some(state) = self.state.take() {
+            state.close();
+        }
+    }
+}
+
 fn with_dispatcher<F, T>(dispatcher: Option<Arc<Dispatcher>>, f: F) -> MainReply<T>
 where
     F: for<'a> FnOnce(&Windows<'a>) -> T + Send + 'static,
@@ -246,8 +276,9 @@ where
         return MainReply::closed();
     };
     let (reply, state) = MainReply::pending();
+    let guard = ReplyGuard { state: Some(state) };
     let job: Job = Box::new(move |windows| {
-        state.complete(f(windows));
+        guard.complete(f(windows));
     });
     dispatcher.post(job);
     reply
@@ -373,6 +404,25 @@ mod tests {
         let mut reply = with_dispatcher(None, |_: &Windows<'_>| 1_u32);
         assert!(matches!(
             Pin::new(&mut reply).poll(&mut Context::from_waker(&waker())),
+            Poll::Ready(Err(MainThreadClosed))
+        ));
+    }
+
+    #[test]
+    fn a_queued_job_dropped_on_shutdown_answers_closed() {
+        let dispatcher = Dispatcher::make(|| {});
+        let mut reply = with_dispatcher(Some(Arc::clone(&dispatcher)), |_: &Windows<'_>| 1_u32);
+        let woken = Arc::new(WakeCounter(AtomicBool::new(false)));
+        let wake_handle = Waker::from(Arc::clone(&woken));
+        assert!(matches!(
+            Pin::new(&mut reply).poll(&mut Context::from_waker(&wake_handle)),
+            Poll::Pending
+        ));
+
+        drop(dispatcher);
+        assert!(woken.0.load(Ordering::Relaxed));
+        assert!(matches!(
+            Pin::new(&mut reply).poll(&mut Context::from_waker(&wake_handle)),
             Poll::Ready(Err(MainThreadClosed))
         ));
     }

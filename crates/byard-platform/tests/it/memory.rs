@@ -330,10 +330,10 @@ fn close_second(scene: &mut Scene, gpu: Option<&mut GpuBench>, second: SecondWin
 }
 
 fn run_cycles(scene: &mut Scene, mut gpu: Option<&mut GpuBench>) -> Measured {
-    // Warm up thirty open/close cycles so driver command/descriptor pools (up
+    // Warm up fifty open/close cycles so driver command/descriptor pools (up
     // to 3 frames in flight), allocator arenas, and glyph caches reach steady
     // state before measuring leak return.
-    let warmup_cycles = 30;
+    let warmup_cycles = 50;
     let total_cycles = warmup_cycles + CYCLES;
 
     let mut rss_start = 0_u64;
@@ -378,6 +378,7 @@ fn measure() -> Measured {
 }
 
 fn measure_in_child_process() -> Measured {
+    let _turn = byard_test_gpu::turn();
     let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "--exact",

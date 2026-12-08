@@ -245,6 +245,7 @@ struct LoopingRuntime {
     tree: Vec<RenderNode>,
     start: Instant,
     renders: Arc<AtomicUsize>,
+    logic_ticks: Arc<AtomicUsize>,
 }
 
 impl LogicRuntime for LoopingRuntime {
@@ -254,6 +255,7 @@ impl LogicRuntime for LoopingRuntime {
         input_events: &[InputEvent],
         _dirty: &[TargetId],
     ) {
+        self.logic_ticks.fetch_add(1, Ordering::SeqCst);
         self.interp.dispatch_events(input_events);
         self.interp.tick();
         let elapsed = u32::try_from(self.start.elapsed().as_millis()).unwrap_or(u32::MAX);
@@ -295,6 +297,8 @@ View Main() {
     }));
     let renders = Arc::new(AtomicUsize::new(0));
     let renders_bg = Arc::clone(&renders);
+    let logic_ticks = Arc::new(AtomicUsize::new(0));
+    let logic_ticks_bg = Arc::clone(&logic_ticks);
     let src_owned = src.to_string();
 
     let handle = Relay::spawn_logic_from_view(&relay, move |_arena| {
@@ -304,6 +308,7 @@ View Main() {
             tree,
             start: Instant::now(),
             renders: renders_bg,
+            logic_ticks: logic_ticks_bg,
         })
     })
     .unwrap();
@@ -332,13 +337,15 @@ View Main() {
     std::thread::sleep(Duration::from_millis(40));
 
     let renders_before = renders.load(Ordering::SeqCst);
+    let ticks_before = logic_ticks.load(Ordering::SeqCst);
     let wakes_before = renderer_wakes.load(Ordering::SeqCst);
     let version_before = relay.current().map_or(0, |f| f.version());
 
-    // Watch for a full second: 0 frames published, 0 renders, 0 renderer wakes.
+    // Watch for a full second: 0 frames published, 0 renders, 0 logic wakes, 0 renderer wakes.
     std::thread::sleep(Duration::from_secs(1));
 
     let renders_after = renders.load(Ordering::SeqCst);
+    let ticks_after = logic_ticks.load(Ordering::SeqCst);
     let wakes_after = renderer_wakes.load(Ordering::SeqCst);
     let version_after = relay.current().map_or(0, |f| f.version());
 
@@ -346,6 +353,11 @@ View Main() {
         renders_after - renders_before,
         0,
         "hidden looping animation must perform 0 logic renders per second"
+    );
+    assert_eq!(
+        ticks_after - ticks_before,
+        0,
+        "hidden looping animation must produce 0 logic wakes per second"
     );
     assert_eq!(
         wakes_after - wakes_before,

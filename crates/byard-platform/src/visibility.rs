@@ -372,5 +372,18 @@ mod tests {
             Some(SurfaceVisibility::Visible)
         );
         assert!(!tracker.is_hidden(panel));
+
+        // Wayland xdg_toplevel::State::Suspended hides immediately and stays
+        // hidden across frame_done until the compositor clears Suspended.
+        assert_eq!(
+            tracker.on_occluded(panel, true, None),
+            Some(SurfaceVisibility::Hidden)
+        );
+        assert_eq!(tracker.on_wayland_frame_done(panel), None);
+        assert!(tracker.is_hidden(panel));
+        assert_eq!(
+            tracker.on_occluded(panel, false, None),
+            Some(SurfaceVisibility::Visible)
+        );
     }
 }

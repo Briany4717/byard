@@ -268,3 +268,47 @@ tree, and why there is nothing to remember to stop.
 
 `on measure => …` runs when the element it is in has been laid out. See
 [layout](layout.md#knowing-your-own-size).
+
+## Shortcuts
+
+A `shortcut` is a key chord for the whole app, not for one element. It works
+wherever focus is, in every window, as long as the view that declares it is up.
+
+```byld
+View Main() {
+    var count = 0
+
+    shortcut "mod+t" => count++
+    shortcut "mod+shift+t" => count = 0
+
+    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
+        Text("count {count}") #[color: 0xFFFFFF]
+    }
+}
+```
+
+`mod` is Cmd on macOS and Ctrl elsewhere; `ctrl` and `cmd` (also `meta`,
+`super` and `win`) name one modifier on every platform. A chord is modifiers
+joined by `+`, then one key: a character, or a named key such as `Left`,
+`Escape` or `Tab`. `byard check` refuses a chord it cannot read, and says
+what the nearest key is.
+
+A key press goes to the focused element first. A focused text field keeps its
+editing keys (`mod+a`, `mod+c`, the arrows, and the rest of its table); any
+other element with a `key_down` handler keeps every key it is sent. Only a key
+nothing took reaches the shortcut table, where the innermost mounted shortcut
+for the chord runs, if it is enabled.
+
+Two attributes tune one:
+
+```byld,fragment
+var zoom = 0
+var busy = false
+shortcut "mod+=" #[enabled: !busy] => zoom++
+shortcut "mod+-" #[repeat: true] => zoom--
+Text("{zoom}")
+```
+
+`enabled:` is read on every press, so it follows a `var`. `repeat:` is false by
+default: holding the chord fires once. It is true for zoom and navigation,
+where holding the key should keep going.

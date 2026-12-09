@@ -72,7 +72,7 @@ pub struct WindowSize {
 // modifier keys and they are independent. A bitflags type would satisfy the
 // lint and make every call site less readable than `mods.shift`.
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct KeyModifiers {
     /// Shift.
     pub shift: bool,
@@ -191,6 +191,115 @@ impl KeyModifiers {
         self.mod_held() && self.shift
     }
 }
+
+/// A key chord: the modifiers held plus the logical key, the unit a
+/// `shortcut` is declared and looked up by (RFC-0071 §1).
+///
+/// Equality is exact: every modifier must match, so `mod+t` does not fire on
+/// `mod+shift+t`. Two chords compare and hash by the whole set, which is what
+/// lets the shortcut table be a hash map instead of a walk of the view tree.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct KeyChord {
+    /// The modifiers held.
+    pub mods: KeyModifiers,
+    /// The logical key, named as the platform reports it (`"a"`,
+    /// `"ArrowLeft"`, `" "`).
+    pub key: String,
+}
+
+impl KeyChord {
+    /// Parses a chord written as a person writes it, `mod+shift+]` or
+    /// `ctrl+ArrowLeft`, with the same grammar as
+    /// [`KeyModifiers::parse_chord`].
+    ///
+    /// # Errors
+    ///
+    /// An unknown modifier or key, in words a person can act on.
+    pub fn parse(chord: &str) -> Result<Self, String> {
+        let (mods, key) = KeyModifiers::parse_chord(chord)?;
+        Ok(Self { mods, key })
+    }
+
+    /// Whether a press with `mods` on `key` is this chord.
+    #[must_use]
+    pub fn matches(&self, mods: KeyModifiers, key: &str) -> bool {
+        self.mods == mods && self.key == key
+    }
+
+    /// The chord as a menu shows it: the platform's names for the modifiers,
+    /// in the order menus write them (`Ctrl+Option+Shift+Cmd` on macOS), then
+    /// the key.
+    #[must_use]
+    pub fn label(&self) -> String {
+        let mut parts = Vec::new();
+        if self.mods.ctrl {
+            parts.push("Ctrl".to_string());
+        }
+        if self.mods.alt {
+            parts.push(
+                if cfg!(target_os = "macos") {
+                    "Option"
+                } else {
+                    "Alt"
+                }
+                .to_string(),
+            );
+        }
+        if self.mods.shift {
+            parts.push("Shift".to_string());
+        }
+        if self.mods.meta {
+            parts.push(
+                if cfg!(target_os = "macos") {
+                    "Cmd"
+                } else {
+                    "Super"
+                }
+                .to_string(),
+            );
+        }
+        parts.push(display_key(&self.key));
+        parts.join("+")
+    }
+}
+
+impl std::fmt::Display for KeyChord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label())
+    }
+}
+
+/// A key as a menu writes it: the one-character keys upper-cased (a menu says
+/// `Cmd+T`, not `Cmd+t`), the named ones as they are.
+fn display_key(key: &str) -> String {
+    if key == " " {
+        "Space".to_string()
+    } else if key.chars().count() == 1 {
+        key.to_uppercase()
+    } else {
+        key.to_string()
+    }
+}
+
+/// The named keys a chord accepts besides a single character, as the parser
+/// spells them. Also what a "did you mean" suggestion is chosen from.
+pub const NAMED_KEYS: &[&str] = &[
+    "Left",
+    "Right",
+    "Up",
+    "Down",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    "Insert",
+    "Backspace",
+    "Delete",
+    "Enter",
+    "Tab",
+    "Escape",
+    "Space",
+];
 
 /// The key names a command line accepts, as an error lists them.
 const KEY_NAMES: &str = "Left, Right, Up, Down, Home, End, PageUp, PageDown, Insert, Backspace, \
@@ -1077,6 +1186,27 @@ mod tests {
         let err = KeyModifiers::parse_chord("shift+Flibber").unwrap_err();
         assert!(err.contains("Flibber"), "{err}");
         assert!(KeyModifiers::parse_chord("").is_err());
+    }
+
+    #[test]
+    fn a_key_chord_parses_matches_and_labels_for_a_menu() {
+        let chord = KeyChord::parse("mod+shift+t").expect("a chord");
+        assert!(chord.matches(chord.mods, "t"));
+        assert!(!chord.matches(chord.mods, "y"));
+        assert!(!chord.matches(KeyModifiers::default(), "t"));
+        let label = chord.label();
+        assert!(label.contains("Shift") && label.ends_with('T'), "{label}");
+        assert_eq!(
+            KeyChord::parse("Escape").expect("a chord").label(),
+            "Escape"
+        );
+        assert_eq!(KeyChord::parse("space").expect("a chord").label(), "Space");
+        // The key is named as the platform reports it, so `Left` is `ArrowLeft`.
+        assert_eq!(
+            KeyChord::parse("ctrl+Left").expect("a chord").label(),
+            "Ctrl+ArrowLeft"
+        );
+        assert!(KeyChord::parse("Flibber").is_err());
     }
 
     #[test]

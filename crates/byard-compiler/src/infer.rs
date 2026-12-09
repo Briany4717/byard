@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::{BindTarget, BindingProblem, CompileError, Span};
 use crate::edition::{Edition, EditionMap};
+use crate::interp::edit::Keymap;
 use crate::interp::style::check_static;
 use crate::parser::ast::{
     AssignOp, AttrKind, BinOp, CHANGE_ITEM, ConstDecl, EnumDecl, Expr, FnDecl, Member, PUT_ITEM,
@@ -1315,6 +1316,12 @@ impl Checker<'_> {
             }
         }
         self.check_members(&view.body, true);
+        // RFC-0071 §2: two shortcuts with one chord in one view are told
+        // (a warning: the run time still picks the innermost). Across views
+        // they are not, that is the rule that makes a dialog's Escape override
+        // the window's.
+        let mut seen = Vec::new();
+        collect_shortcuts(&view.body, &mut seen, self.errors);
         // Run style check for all style blocks
         for member in &view.body {
             if let Member::Style { rules, .. } = member {
@@ -3152,6 +3159,75 @@ impl Checker<'_> {
             Member::Timer { dur, action, .. } => {
                 self.check_expr(dur);
                 self.value(action);
+            }
+            // RFC-0071 §2: the chord is checked here, the attributes are its
+            // own small set, and the action is an action like any other.
+            Member::Shortcut {
+                chord,
+                chord_span,
+                attrs,
+                action,
+                ..
+            } => {
+                for attr in attrs {
+                    match &attr.kind {
+                        AttrKind::Prop { value }
+                            if matches!(attr.name.as_str(), "enabled" | "repeat") =>
+                        {
+                            let found = self.value(value);
+                            let found = self.read_as_it_is(value, found);
+                            self.must_be_bool(&found, value.span());
+                        }
+                        AttrKind::Prop { .. } | AttrKind::Spread { .. } => {
+                            let hint = crate::util::closest_match(
+                                attr.name.as_str(),
+                                ["enabled", "repeat"],
+                            )
+                            .map(str::to_string);
+                            self.errors.push(CompileError::UnknownAttribute {
+                                span: attr.span,
+                                name: attr.name.as_str().to_string(),
+                                hint,
+                            });
+                        }
+                        AttrKind::Event { .. } => {
+                            self.errors.push(CompileError::WrongAttributeSeparator {
+                                span: attr.span,
+                                name: attr.name.as_str().to_string(),
+                                expected_property: true,
+                                written: "=>".to_string(),
+                            });
+                        }
+                    }
+                }
+                self.value(action);
+                match byard_core::KeyChord::parse(chord) {
+                    Ok(parsed) => {
+                        if let Some(owner) = reserved_shortcut(&parsed) {
+                            self.errors.push(CompileError::ReservedShortcut {
+                                span: *chord_span,
+                                chord: chord.clone(),
+                                owner: owner.to_string(),
+                            });
+                        }
+                        if let Some(what) = Keymap::HERE.editing_key(&parsed.key, parsed.mods) {
+                            self.errors
+                                .push(CompileError::ShortcutShadowedByTextEditing {
+                                    span: *chord_span,
+                                    chord: chord.clone(),
+                                    what: what.to_string(),
+                                });
+                        }
+                    }
+                    Err(_) => {
+                        self.errors.push(CompileError::UnknownShortcutKey {
+                            span: *chord_span,
+                            chord: chord.clone(),
+                            word: crate::util::unknown_chord_part(chord),
+                            hint: crate::util::chord_hint(chord),
+                        });
+                    }
+                }
             }
             Member::Change {
                 watched, action, ..
@@ -6233,6 +6309,68 @@ fn effect_span(expr: &Expr) -> Option<Span> {
     }
 }
 
+/// The chords the platform keeps for itself, with what keeps them
+/// (RFC-0071 §1): an app never sees these, so a shortcut on one is dead.
+fn reserved_shortcut(chord: &byard_core::KeyChord) -> Option<&'static str> {
+    const RESERVED: &[(&str, &str)] = &[
+        ("cmd+tab", "the window switcher"),
+        ("alt+f4", "the window manager"),
+        ("ctrl+alt+delete", "the system"),
+    ];
+    RESERVED.iter().find_map(|(written, owner)| {
+        byard_core::KeyChord::parse(written)
+            .ok()
+            .filter(|reserved| reserved == chord)
+            .map(|_| *owner)
+    })
+}
+
+/// Collects the shortcuts of one view, warning on a repeated chord: at most
+/// one of them can run, and which is not something the source shows.
+fn collect_shortcuts(
+    members: &[Member],
+    seen: &mut Vec<(byard_core::KeyChord, Span)>,
+    errors: &mut Vec<CompileError>,
+) {
+    for member in members {
+        match member {
+            Member::Shortcut {
+                chord, chord_span, ..
+            } => {
+                let Ok(parsed) = byard_core::KeyChord::parse(chord) else {
+                    // The unknown chord was already told by `check_member`.
+                    continue;
+                };
+                if let Some((_, first)) = seen.iter().find(|(other, _)| *other == parsed) {
+                    errors.push(CompileError::DuplicateShortcut {
+                        span: *chord_span,
+                        chord: chord.clone(),
+                        first: *first,
+                    });
+                } else {
+                    seen.push((parsed, *chord_span));
+                }
+            }
+            Member::For { body, .. } | Member::Route { body, .. } => {
+                collect_shortcuts(body, seen, errors);
+            }
+            Member::Match { arms, .. } => {
+                for arm in arms {
+                    collect_shortcuts(&arm.body, seen, errors);
+                }
+            }
+            Member::When { then, els, .. } => {
+                collect_shortcuts(then, seen, errors);
+                if let Some(els) = els {
+                    collect_shortcuts(els, seen, errors);
+                }
+            }
+            Member::Element(el) => collect_shortcuts(&el.children, seen, errors),
+            _ => {}
+        }
+    }
+}
+
 /// The span of a member (used for member-level diagnostics).
 fn member_span(member: &Member) -> Span {
     match member {
@@ -6247,6 +6385,7 @@ fn member_span(member: &Member) -> Span {
         | Member::Route { span, .. }
         | Member::Lifecycle { span, .. }
         | Member::Timer { span, .. }
+        | Member::Shortcut { span, .. }
         | Member::Measure { span, .. }
         | Member::Change { span, .. }
         | Member::Style { span, .. } => *span,

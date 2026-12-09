@@ -324,7 +324,7 @@ fn open_command(url: &str) -> std::process::Command {
 }
 
 /// Formats `path` as a `file://` URI for D-Bus `FileManager1.ShowItems`.
-#[cfg(any(not(any(target_os = "macos", target_os = "windows")), test))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn file_uri(path: &str) -> String {
     use std::fmt::Write as _;
 
@@ -348,7 +348,7 @@ fn file_uri(path: &str) -> String {
 
 /// Calls `org.freedesktop.FileManager1.ShowItems` via `dbus-send` so the
 /// Linux file manager opens the folder with the item selected.
-#[cfg(any(not(any(target_os = "macos", target_os = "windows")), test))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn file_manager_reveal_command(uri: &str) -> std::process::Command {
     let mut command = std::process::Command::new("dbus-send");
     command.args([
@@ -643,6 +643,7 @@ mod tests {
         assert!(message.contains("openUrl"), "{message}");
     }
 
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     #[test]
     fn linux_reveal_formats_file_uri_and_dbus_call() {
         let uri = file_uri("/tmp/my file#1.txt");

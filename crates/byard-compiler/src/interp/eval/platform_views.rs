@@ -14,62 +14,82 @@ use byard_core::render::{
     Placement, PlatformClip, PlatformEmitter, PlatformViewChange, PlatformViewId,
 };
 
-use super::{Interpreter, Lowered, PlatformEntry, Value};
+use super::{Interpreter, Lowered, PlatformEntry, PlatformState, Value};
 use crate::diagnostics::CompileError;
 use crate::interp::bridge::{host_to_value, value_to_host};
 use crate::parser::ast::{Arg, Attr, AttrKind, Expr};
 use crate::symbol::Symbol;
 
 impl Interpreter {
+    fn platform_mut(&mut self) -> &mut PlatformState {
+        self.platform.get_or_insert_with(Default::default)
+    }
+
+    pub(super) fn clear_rendered_platform_slots(&mut self) {
+        if let Some(p) = &mut self.platform {
+            p.rendered_slots.clear();
+        }
+    }
+
     /// Gives the interpreter the relay's change queue and input handle, so a
     /// mounted platform view can ask the main thread for an OS view and raise
     /// its events (RFC-0069 §2). A tool that runs no window leaves both unset
     /// and platform views make nothing.
+    #[inline(never)]
     pub fn set_platform_channels(&mut self, changes: PlatformChangeSender, input: InputSender) {
-        self.platform_tx = Some(changes);
-        self.platform_input = Some(input);
+        let p = self.platform_mut();
+        p.tx = Some(changes);
+        p.input = Some(input);
     }
 
     /// Queues one change for the main thread, if this run has one.
     fn send_platform_change(&self, change: PlatformViewChange) {
-        if let Some(tx) = &self.platform_tx {
+        if let Some(tx) = self.platform.as_ref().and_then(|p| p.tx.as_ref()) {
             tx.send(change);
         }
     }
 
     /// Makes the entry for a platform view element and asks the main thread
     /// for its OS view (RFC-0069 §2).
+    #[inline(never)]
     pub(super) fn mount_platform_view(
         &mut self,
         name: &str,
         anchor: Option<Symbol>,
         span: crate::diagnostics::Span,
     ) -> usize {
-        let slot = self.platform_views.len();
-        let id = PlatformViewId::new(self.platform_next_id);
-        self.platform_next_id = self.platform_next_id.wrapping_add(1);
-        let wake_slot = std::sync::Arc::new(WakeSlot::new());
-        if byard_core::render::platform::info(name).is_none() {
+        let surface = self.drawing_surface;
+        let wake_hub = std::sync::Arc::clone(&self.wake_hub);
+        let unknown = byard_core::render::platform::info(name).is_none();
+        if unknown {
             self.errors
                 .push(crate::diagnostics::CompileError::UnknownView {
                     span,
                     name: name.to_string(),
                     hint: None,
                 });
-        } else if let Some(input) = &self.platform_input {
-            self.send_platform_change(PlatformViewChange::Create {
+        }
+        let p = self.platform_mut();
+        let slot = p.views.len();
+        let id = PlatformViewId::new(p.next_id);
+        p.next_id = p.next_id.wrapping_add(1);
+        let wake_slot = std::sync::Arc::new(WakeSlot::new());
+        let create = if unknown {
+            None
+        } else {
+            p.input.as_ref().map(|input| PlatformViewChange::Create {
                 view: id,
                 name: name.to_string(),
-                surface: self.drawing_surface,
-                wake: self.wake_hub.wake_for(&wake_slot),
-                emitter: PlatformEmitter::new(id, self.drawing_surface, input.clone()),
-            });
-        }
-        self.platform_views.push(Some(PlatformEntry {
+                surface,
+                wake: wake_hub.wake_for(&wake_slot),
+                emitter: PlatformEmitter::new(id, surface, input.clone()),
+            })
+        };
+        p.views.push(Some(PlatformEntry {
             id,
             type_name: name.to_string(),
             anchor,
-            surface: self.drawing_surface,
+            surface,
             wake_slot,
             sent: Vec::new(),
             handlers: Vec::new(),
@@ -78,6 +98,9 @@ impl Interpreter {
             warned: std::collections::HashSet::new(),
             commands: Vec::new(),
         }));
+        if let Some(change) = create {
+            self.send_platform_change(change);
+        }
         slot
     }
 
@@ -105,7 +128,12 @@ impl Interpreter {
                 continue;
             };
             let change = {
-                let Some(entry) = self.platform_views.get_mut(slot).and_then(Option::as_mut) else {
+                let Some(entry) = self
+                    .platform
+                    .as_mut()
+                    .and_then(|p| p.views.get_mut(slot))
+                    .and_then(Option::as_mut)
+                else {
                     continue;
                 };
                 let changed = entry
@@ -154,8 +182,10 @@ impl Interpreter {
         if self.env.lookup(receiver).is_some() {
             return None;
         }
-        let known = self.platform_views.iter().flatten().any(|e| {
-            e.anchor.as_ref().is_some_and(|a| a == receiver) || e.type_name == receiver.as_str()
+        let known = self.platform.as_ref().is_some_and(|p| {
+            p.views.iter().flatten().any(|e| {
+                e.anchor.as_ref().is_some_and(|a| a == receiver) || e.type_name == receiver.as_str()
+            })
         });
         if !known {
             return None;
@@ -198,10 +228,12 @@ impl Interpreter {
         let pending: Vec<PendingPlatformCommand> =
             std::mem::take(&mut *self.pending_platform_commands.borrow_mut());
         for command in pending {
-            let slot = self.platform_views.iter().position(|e| {
-                e.as_ref().is_some_and(|e| {
-                    e.anchor.as_ref().is_some_and(|a| a == &command.anchor)
-                        || e.type_name == command.anchor.as_str()
+            let slot = self.platform.as_ref().and_then(|p| {
+                p.views.iter().position(|e| {
+                    e.as_ref().is_some_and(|e| {
+                        e.anchor.as_ref().is_some_and(|a| a == &command.anchor)
+                            || e.type_name == command.anchor.as_str()
+                    })
                 })
             });
             let Some(slot) = slot else {
@@ -211,7 +243,12 @@ impl Interpreter {
             };
             let text = call_text(&command.method, &command.args);
             let change = {
-                let Some(entry) = self.platform_views[slot].as_mut() else {
+                let Some(entry) = self
+                    .platform
+                    .as_mut()
+                    .and_then(|p| p.views.get_mut(slot))
+                    .and_then(Option::as_mut)
+                else {
                     continue;
                 };
                 entry.commands.push(text);
@@ -289,9 +326,10 @@ impl Interpreter {
     /// error that says what could be named.
     #[must_use]
     pub fn platform_view_names(&self) -> Vec<String> {
-        self.platform_views
-            .iter()
-            .flatten()
+        self.platform
+            .as_ref()
+            .into_iter()
+            .flat_map(|p| p.views.iter().flatten())
             .map(|e| {
                 e.anchor
                     .as_ref()
@@ -301,9 +339,10 @@ impl Interpreter {
     }
 
     fn platform_entry_named(&self, view: &str) -> Result<&PlatformEntry, String> {
-        self.platform_views
-            .iter()
-            .flatten()
+        self.platform
+            .as_ref()
+            .into_iter()
+            .flat_map(|p| p.views.iter().flatten())
             .find(|e| e.anchor.as_ref().is_some_and(|a| a.as_str() == view) || e.type_name == view)
             .ok_or_else(|| {
                 let names = self.platform_view_names();
@@ -340,22 +379,18 @@ impl Interpreter {
         transform: byard_core::frame::Transform,
         elem_idx: Option<u32>,
     ) {
-        self.rendered_platform_slots.push(slot);
+        let Some(p) = &mut self.platform else {
+            return;
+        };
+        p.rendered_slots.push(slot);
         let Some(info) = byard_core::render::platform::info(name) else {
             return;
         };
-        let Some(view_id) = self
-            .platform_views
-            .get(slot)
-            .and_then(Option::as_ref)
-            .map(|e| e.id)
-        else {
+        let Some(entry) = p.views.get(slot).and_then(Option::as_ref) else {
             return;
         };
-        if self.platform_views[slot]
-            .as_ref()
-            .is_some_and(|e| e.wake_slot.take_dirty())
-        {
+        let view_id = entry.id;
+        if entry.wake_slot.take_dirty() {
             self.wake_state.last_tick_woken = true;
         }
         // The rectangle the OS view follows: the element's box through the
@@ -405,12 +440,18 @@ impl Interpreter {
         };
         if let Some(attribute) = approximated {
             let already = self
-                .platform_views
-                .get(slot)
+                .platform
+                .as_ref()
+                .and_then(|p| p.views.get(slot))
                 .and_then(Option::as_ref)
                 .is_some_and(|e| e.warned.contains(attribute));
             if !already {
-                if let Some(entry) = self.platform_views.get_mut(slot).and_then(Option::as_mut) {
+                if let Some(entry) = self
+                    .platform
+                    .as_mut()
+                    .and_then(|p| p.views.get_mut(slot))
+                    .and_then(Option::as_mut)
+                {
                     entry.warned.insert(attribute.to_string());
                 }
                 self.perf_warnings
@@ -431,11 +472,19 @@ impl Interpreter {
         };
         let shown = placement.is_shown();
         let visible = placement.visible_rect();
-        let changed = self.platform_views[slot]
+        let changed = self
+            .platform
             .as_ref()
+            .and_then(|p| p.views.get(slot))
+            .and_then(Option::as_ref)
             .is_none_or(|e| e.shown != Some(placement.clone()));
         if changed {
-            if let Some(entry) = self.platform_views.get_mut(slot).and_then(Option::as_mut) {
+            if let Some(entry) = self
+                .platform
+                .as_mut()
+                .and_then(|p| p.views.get_mut(slot))
+                .and_then(Option::as_mut)
+            {
                 entry.shown = Some(placement.clone());
                 entry.rect = Some(placement.rect);
             }
@@ -443,8 +492,9 @@ impl Interpreter {
         }
 
         let anchor = self
-            .platform_views
-            .get(slot)
+            .platform
+            .as_ref()
+            .and_then(|p| p.views.get(slot))
             .and_then(Option::as_ref)
             .and_then(|e| e.anchor.clone());
         if self.access.on {
@@ -462,7 +512,13 @@ impl Interpreter {
         // §11): the element draws a placeholder, or the picture the view's
         // `snapshot` returns, in its own rect (clipped like the OS view would
         // be) instead.
-        if self.platform_input.is_none() && shown {
+        if self
+            .platform
+            .as_ref()
+            .and_then(|p| p.input.as_ref())
+            .is_none()
+            && shown
+        {
             self.paint_platform_placeholder(
                 frame,
                 slot,
@@ -493,7 +549,12 @@ impl Interpreter {
                 handlers.push((attr.name.to_string(), lowered));
             }
         }
-        if let Some(entry) = self.platform_views.get_mut(slot).and_then(Option::as_mut) {
+        if let Some(entry) = self
+            .platform
+            .as_mut()
+            .and_then(|p| p.views.get_mut(slot))
+            .and_then(Option::as_mut)
+        {
             entry.handlers = handlers;
         }
     }
@@ -514,8 +575,9 @@ impl Interpreter {
         opacity: f32,
     ) {
         let id = self
-            .platform_views
-            .get(slot)
+            .platform
+            .as_ref()
+            .and_then(|p| p.views.get(slot))
             .and_then(Option::as_ref)
             .map(|e| e.id);
         // A linked Rust view may know how to draw itself; a stand-in never
@@ -596,13 +658,17 @@ impl Interpreter {
     /// Tells the OS views of this surface that were not drawn this frame to
     /// hide, keeping their state (RFC-0069 §4, §Q6): a `NavStack` screen
     /// underneath, a branch a `when` stopped taking, a view scrolled away.
+    #[inline(never)]
     pub(super) fn finish_platform_frame(&mut self, frame: &mut byard_core::frame::RenderFrame) {
-        for slot in 0..self.platform_views.len() {
-            if self.platform_views[slot].is_none() {
+        let Some(p) = &mut self.platform else {
+            return;
+        };
+        for slot in 0..p.views.len() {
+            if p.views[slot].is_none() {
                 continue;
             }
-            let drawn = self.rendered_platform_slots.contains(&slot);
-            let entry = self.platform_views[slot].as_mut().expect("checked above");
+            let drawn = p.rendered_slots.contains(&slot);
+            let entry = p.views[slot].as_mut().expect("checked above");
             if entry.surface != self.drawing_surface || drawn {
                 continue;
             }
@@ -624,14 +690,18 @@ impl Interpreter {
             entry.shown = Some(hidden.clone());
             frame.push_placement(hidden);
         }
-        self.rendered_platform_slots.clear();
+        p.rendered_slots.clear();
     }
 
     /// Runs the handler for an event a platform view raised (RFC-0069 §2).
     ///
     /// The event enters through the input queue, in the same tick order as a
     /// tap, and reaches the element that owns the view by the view's id.
+    #[inline(never)]
     pub(super) fn dispatch_platform_event(&mut self, event: &byard_core::InputEvent) {
+        let Some(p) = &self.platform else {
+            return;
+        };
         let Some(byard_core::InputPayload::Platform {
             view,
             event: name,
@@ -640,20 +710,20 @@ impl Interpreter {
         else {
             return;
         };
-        let Some(slot) = self
-            .platform_views
+        let Some(slot) = p
+            .views
             .iter()
             .position(|e| e.as_ref().is_some_and(|e| e.id == *view))
         else {
             return;
         };
         let value = host_to_value(value);
-        let Self {
-            platform_views,
-            ctx,
-            ..
-        } = self;
-        let Some(entry) = platform_views.get_mut(slot).and_then(Option::as_mut) else {
+        let Self { platform, ctx, .. } = self;
+        let Some(entry) = platform
+            .as_mut()
+            .and_then(|p| p.views.get_mut(slot))
+            .and_then(Option::as_mut)
+        else {
             return;
         };
         if let Some((_, action)) = entry.handlers.iter_mut().find(|(n, _)| n == name) {
@@ -663,16 +733,27 @@ impl Interpreter {
 
     /// Retires one platform view: the main thread is told to destroy its OS
     /// view, and the slot is left empty so later slots keep their indices.
+    #[inline(never)]
     pub(super) fn retire_platform_view(&mut self, slot: usize) {
-        if let Some(entry) = self.platform_views.get_mut(slot).and_then(Option::take) {
-            self.send_platform_change(PlatformViewChange::Destroy { view: entry.id });
+        let id = self
+            .platform
+            .as_mut()
+            .and_then(|p| p.views.get_mut(slot))
+            .and_then(Option::take)
+            .map(|e| e.id);
+        if let Some(view) = id {
+            self.send_platform_change(PlatformViewChange::Destroy { view });
         }
     }
 
     /// Retires every platform view, in mount order: a re-lower is their
     /// unmount (RFC-0069 §2).
+    #[inline(never)]
     pub(super) fn retire_platform_views(&mut self) {
-        let gone: Vec<PlatformEntry> = self.platform_views.drain(..).flatten().collect();
+        let Some(p) = &mut self.platform else {
+            return;
+        };
+        let gone: Vec<PlatformEntry> = p.views.drain(..).flatten().collect();
         for entry in gone {
             self.send_platform_change(PlatformViewChange::Destroy { view: entry.id });
         }
@@ -681,10 +762,12 @@ impl Interpreter {
     /// Whether any platform view of `surface` asked to be drawn again through
     /// its [`Wake`](byard_core::Wake) (RFC-0070 §3).
     pub(super) fn platform_wants_drawing(&self, surface: byard_core::SurfaceId) -> bool {
-        self.platform_views
-            .iter()
-            .flatten()
-            .any(|e| e.surface == surface && e.wake_slot.is_dirty())
+        self.platform.as_ref().is_some_and(|p| {
+            p.views
+                .iter()
+                .flatten()
+                .any(|e| e.surface == surface && e.wake_slot.is_dirty())
+        })
     }
 }
 

@@ -388,10 +388,12 @@ fn measure_critical_pressure() -> (u64, u64, u64, u64, u64) {
     app.step(&[]);
     render_to_gpu(&app, &mut gpu);
 
-    let baseline_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
+    let baseline_rss =
+        byard_core::telemetry::private_commit_bytes().expect("private_commit_bytes supported");
 
     run_tour(&mut app, &mut gpu, true);
-    let before_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
+    let before_rss =
+        byard_core::telemetry::private_commit_bytes().expect("private_commit_bytes supported");
     let before_gpu = byard_core::gpu::total_bytes();
 
     // Inject Critical memory pressure into both the logic interpreter and the
@@ -399,7 +401,6 @@ fn measure_critical_pressure() -> (u64, u64, u64, u64, u64) {
     if let Some((device, _, _, enc, _)) = gpu.as_mut() {
         enc.trim_memory_pressure(byard_core::MemoryPressure::Critical);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        byard_core::telemetry::trim_os_heap();
     }
     app.step(&[byard_core::InputEvent {
         surface: byard_core::SurfaceId::MAIN,
@@ -412,8 +413,13 @@ fn measure_critical_pressure() -> (u64, u64, u64, u64, u64) {
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
     }]);
+    assert!(
+        byard_core::telemetry::wait_for_heap_trim(Duration::from_secs(5)),
+        "background heap trim did not finish within 5s"
+    );
 
-    let after_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
+    let after_rss =
+        byard_core::telemetry::private_commit_bytes().expect("private_commit_bytes supported");
     let after_gpu = byard_core::gpu::total_bytes();
     drop(gpu);
     (baseline_rss, before_rss, after_rss, before_gpu, after_gpu)

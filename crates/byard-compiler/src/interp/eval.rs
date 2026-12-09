@@ -1424,7 +1424,7 @@ impl Interpreter {
         }
         self.drain_calls();
         if level == byard_core::MemoryPressure::Critical {
-            byard_core::telemetry::trim_os_heap();
+            byard_core::telemetry::request_heap_trim();
         }
     }
 

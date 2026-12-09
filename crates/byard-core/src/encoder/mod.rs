@@ -2239,9 +2239,9 @@ impl EncoderSubsystem {
                 }
             }
             // Let the driver finish with the buffers just dropped before the
-            // allocator hands the pages back.
+            // background worker hands the pages back.
             let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-            crate::telemetry::trim_os_heap();
+            crate::telemetry::request_heap_trim();
         }
     }
 

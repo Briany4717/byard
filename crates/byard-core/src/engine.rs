@@ -1322,7 +1322,7 @@ impl Engine {
             r.gpu.trim_memory_pressure(level);
         }
         if level == crate::MemoryPressure::Critical {
-            crate::telemetry::trim_os_heap();
+            crate::telemetry::request_heap_trim();
         }
         self.relay.push_input(InputEvent {
             surface: SurfaceId::MAIN,

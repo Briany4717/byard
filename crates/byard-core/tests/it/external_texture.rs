@@ -709,8 +709,13 @@ mod producer {
 mod producer {
     use std::os::windows::io::FromRawHandle as _;
 
-    use windows::Win32::Graphics::Direct3D12::*;
-    use windows::Win32::Graphics::Dxgi::Common::*;
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_FENCE_FLAG_SHARED, D3D12_HEAP_FLAG_SHARED, D3D12_HEAP_PROPERTIES,
+        D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        D3D12_RESOURCE_STATE_COMMON, D3D12_TEXTURE_LAYOUT_UNKNOWN, ID3D12Fence, ID3D12Resource,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
 
     use super::*;
 
@@ -788,12 +793,12 @@ mod producer {
             let mut res: Option<ID3D12Resource> = None;
             unsafe {
                 raw_dev.CreateCommittedResource(
-                    &heap_props,
+                    &raw const heap_props,
                     D3D12_HEAP_FLAG_SHARED,
-                    &res_desc,
+                    &raw const res_desc,
                     D3D12_RESOURCE_STATE_COMMON,
                     None,
-                    &mut res,
+                    &raw mut res,
                 )
             }
             .ok()?;
@@ -1034,12 +1039,12 @@ fn second_device_compute_producer_is_drawn_with_exact_pixels() {
         eprintln!("no GPU adapter, skipping compute producer test");
         return;
     };
-    let Some((device, queue)) = consumer_device(adapter) else {
-        drop(turn);
-        return;
-    };
     let Some(prod) = producer::BackendProducer::new(adapter) else {
         eprintln!("external texture producer unavailable on this adapter, skipping");
+        return;
+    };
+    let Some((device, queue)) = consumer_device(adapter) else {
+        drop(turn);
         return;
     };
     let Some(buf) = prod.alloc_buffer(SIZE, SIZE) else {
@@ -1088,11 +1093,11 @@ fn stalled_producer_never_blocks_render_thread_and_keeps_drawing_last_complete_f
     let Some((adapter, turn)) = byard_test_gpu::adapter() else {
         return;
     };
-    let Some((device, queue)) = consumer_device(adapter) else {
-        drop(turn);
+    let Some(prod) = producer::BackendProducer::new(adapter) else {
         return;
     };
-    let Some(prod) = producer::BackendProducer::new(adapter) else {
+    let Some((device, queue)) = consumer_device(adapter) else {
+        drop(turn);
         return;
     };
     let Some(buf0) = prod.alloc_buffer(SIZE, SIZE) else {
@@ -1212,11 +1217,11 @@ fn producer_and_consumer_device_loss_notify_view_draw_placeholder_and_recover() 
     let Some((adapter, turn)) = byard_test_gpu::adapter() else {
         return;
     };
-    let Some((device, queue)) = consumer_device(adapter) else {
-        drop(turn);
+    let Some(prod) = producer::BackendProducer::new(adapter) else {
         return;
     };
-    let Some(prod) = producer::BackendProducer::new(adapter) else {
+    let Some((device, queue)) = consumer_device(adapter) else {
+        drop(turn);
         return;
     };
     let Some(buf0) = prod.alloc_buffer(SIZE, SIZE) else {
@@ -1364,11 +1369,11 @@ fn four_k_sixty_frames_performs_zero_cpu_copies_and_bounds_rss() {
     let Some((adapter, turn)) = byard_test_gpu::adapter() else {
         return;
     };
-    let Some((device, queue)) = consumer_device(adapter) else {
-        drop(turn);
+    let Some(prod) = producer::BackendProducer::new(adapter) else {
         return;
     };
-    let Some(prod) = producer::BackendProducer::new(adapter) else {
+    let Some((device, queue)) = consumer_device(adapter) else {
+        drop(turn);
         return;
     };
     let Some(b0) = prod.alloc_buffer(W4K, H4K) else {
@@ -1618,14 +1623,28 @@ fn unavailable_imports_report_specific_errors_and_fall_back_to_persistent_textur
     assert!(err_sw.to_string().contains("llvmpipe"));
 
     // 4. RenderCtx::import_texture falls back cleanly to persistent textures (#600).
-    let Some((adapter, turn)) = byard_test_gpu::adapter() else {
+    let Some((device, queue, _turn)) = byard_test_gpu::device(byard_core::engine::device_limits)
+    else {
         return;
     };
-    let Some((device, queue)) = consumer_device(adapter) else {
-        drop(turn);
-        return;
-    };
-    let mut enc = encoder_with_support(adapter, &device, &queue);
+    let mut enc = pollster::block_on(EncoderSubsystem::init(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        1.0,
+        SIZE,
+        SIZE,
+    ))
+    .expect("encoder init");
+    enc.update_viewport(
+        Viewport {
+            width: SIZE as f32,
+            height: SIZE as f32,
+        },
+        SIZE,
+        SIZE,
+        1.0,
+    );
     let target = target_texture(&device);
     let mut view = DirectImportView {
         pending: Some(ExternalTexture::new(ExternalKey(9), dummy_dmabuf.clone())),
@@ -1680,11 +1699,11 @@ fn producer_wake_delivers_frame_within_one_frame_latency() {
     let Some((adapter, turn)) = byard_test_gpu::adapter() else {
         return;
     };
-    let Some((device, queue)) = consumer_device(adapter) else {
-        drop(turn);
+    let Some(prod) = producer::BackendProducer::new(adapter) else {
         return;
     };
-    let Some(prod) = producer::BackendProducer::new(adapter) else {
+    let Some((device, queue)) = consumer_device(adapter) else {
+        drop(turn);
         return;
     };
     let Some(buf0) = prod.alloc_buffer(SIZE, SIZE) else {

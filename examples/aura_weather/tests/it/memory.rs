@@ -412,6 +412,13 @@ fn measure_critical_pressure() -> (u64, u64, u64, u64, u64) {
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
     }]);
+    // The logic trim drops its caches after the render side has already
+    // returned its pages, so give the driver and the allocator one more pass
+    // over what that released.
+    if let Some((device, _, _, _, _)) = gpu.as_ref() {
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+    byard_core::telemetry::trim_os_heap();
 
     let after_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
     let after_gpu = byard_core::gpu::total_bytes();

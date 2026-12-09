@@ -1915,7 +1915,7 @@ impl EventRouter {
             })
     }
 
-    fn focusable_at(
+    pub(crate) fn focusable_at(
         &self,
         _atlas: Option<&byard_core::atlas::layout::LayoutAtlas>,
         pos: (f32, f32),

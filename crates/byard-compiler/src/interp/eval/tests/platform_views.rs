@@ -580,6 +580,17 @@ fn a_click_on_either_side_moves_focus_and_focus_within_follows() {
         focus_changes(&rx).as_slice(),
         [PlatformViewChange::Focus { view, .. }] if *view == id
     ));
+
+    // A click on unfocusable Byard content (outside every focusable) also
+    // takes focus back from the OS view.
+    interp.dispatch_events(&[press(250.0, 250.0)]);
+    render(&mut interp, &tree);
+    assert_eq!(interp.router.focused(), None);
+    assert!(!within(&mut interp));
+    assert!(matches!(
+        focus_changes(&rx).as_slice(),
+        [PlatformViewChange::Blur { view }] if *view == id
+    ));
 }
 
 #[test]

@@ -1131,6 +1131,23 @@ impl Interpreter {
         let focused = self.router.focused();
         self.router
             .dispatch_tick(&mut self.ctx, Some(&self.atlas), comp_events);
+        // RFC-0069 §7: a press on unfocusable Byard content still takes focus
+        // back from an OS view.
+        if events.iter().enumerate().any(|(i, ev)| {
+            !consumed[i]
+                && ev.kind == CoreKind::PointerDown
+                && self
+                    .router
+                    .focusable_at(Some(&self.atlas), ev.pos)
+                    .is_none()
+        }) && self.router.focused().is_some_and(|f| {
+            self.platform_views
+                .iter()
+                .flatten()
+                .any(|e| e.elem == Some(f))
+        }) {
+            self.router.move_focus(&mut self.ctx, None, false);
+        }
         self.router.forget_address();
         self.reveal_focus(focused);
         // RFC-0040 §6: routing may have moved focus away from a composition.

@@ -584,8 +584,8 @@ mod tests {
     use byard_core::frame::Rect;
     use byard_core::relay::{InputSender, WakeHub, WakeSlot};
     use byard_core::render::{
-        HostKind, PhysicalSize, Placement, PlatformClip, PlatformEmitter, PlatformViewChange,
-        PlatformViewId,
+        FocusDirection, FocusFrom, HostKind, PhysicalSize, Placement, PlatformClip,
+        PlatformEmitter, PlatformViewChange, PlatformViewId,
     };
     use byard_core::{SurfaceId, WindowContext};
     use raw_window_handle::{
@@ -603,6 +603,13 @@ mod tests {
     use x11rb::wrapper::ConnectionExt as _;
 
     static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static LOG_LOCK: Mutex<()> = Mutex::new(());
+
+    fn log_guard() -> std::sync::MutexGuard<'static, ()> {
+        LOG_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
     struct Stub;
 
@@ -761,6 +768,7 @@ mod tests {
         };
 
         byard_core::render::platform::register::<Stub>();
+        let _guard = log_guard();
         LOG.lock().unwrap().clear();
 
         let mut hosts = super::super::Hosts::default();
@@ -931,6 +939,7 @@ mod tests {
         };
 
         byard_core::render::platform::register::<Stub>();
+        let _guard = log_guard();
         LOG.lock().unwrap().clear();
 
         let mut hosts = super::super::Hosts::default();
@@ -1002,6 +1011,218 @@ mod tests {
         assert!(hosts.live.is_empty());
         assert!(host_conn.get_geometry(child_xid).unwrap().reply().is_err());
 
+        conn.destroy_window(parent_xid).unwrap();
+        conn.sync().unwrap();
+    }
+
+    static FOCUS_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    struct FocusStub;
+
+    impl byard_core::render::NativeProps for FocusStub {
+        fn set_prop(&mut self, _name: &str, _value: &byard_core::bridge::HostValue) {}
+    }
+
+    impl byard_core::render::PlatformView for FocusStub {
+        fn create(
+            &mut self,
+            _host: &mut byard_core::render::Host<'_>,
+        ) -> Result<(), byard_core::render::PlatformViewError> {
+            Ok(())
+        }
+
+        fn focus(&mut self, from: FocusFrom, host: &mut byard_core::render::Host<'_>) -> bool {
+            FOCUS_LOG.lock().unwrap().push(format!("focus {from:?}"));
+            host.focus_left(match from {
+                FocusFrom::Start => FocusDirection::Forward,
+                FocusFrom::End => FocusDirection::Backward,
+            });
+            false
+        }
+    }
+
+    impl byard_core::render::PlatformViewMeta for FocusStub {
+        const INFO: byard_core::render::PlatformViewInfo = byard_core::render::PlatformViewInfo {
+            name: "LinuxFocusStub",
+            props: &[],
+            events: &[],
+        };
+
+        fn create() -> Box<dyn byard_core::render::PlatformView> {
+            Box::new(Self)
+        }
+    }
+
+    #[test]
+    fn wayland_focus_enters_the_view_and_let_go_comes_back_as_input() {
+        let Ok(conn) = Connection::connect_to_env() else {
+            return;
+        };
+        let mut queue = conn.new_event_queue::<TestWlState>();
+        let qh = queue.handle();
+        let mut state = TestWlState::default();
+        let _reg = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut state).unwrap();
+        let Some(compositor) = state.compositor.take() else {
+            return;
+        };
+        let parent_surface = compositor.create_surface(&qh, ());
+        let fake = WlFakeWindow {
+            conn: conn.clone(),
+            surface: parent_surface.clone(),
+        };
+
+        byard_core::render::platform::register::<FocusStub>();
+        let _guard = log_guard();
+        FOCUS_LOG.lock().unwrap().clear();
+
+        let mut hosts = super::super::Hosts::default();
+        let window = WindowContext::new(&fake, SurfaceId::MAIN, 1.0);
+        hosts.attach(&window);
+        let hub = std::sync::Arc::new(WakeHub::standalone());
+        let slot = std::sync::Arc::new(WakeSlot::new());
+        let (input, input_rx) = crossbeam_channel::unbounded();
+        let id = PlatformViewId::new(200);
+        let create = PlatformViewChange::Create {
+            view: id,
+            name: "LinuxFocusStub".to_string(),
+            surface: SurfaceId::MAIN,
+            wake: hub.wake_for(&slot),
+            emitter: PlatformEmitter::new(id, SurfaceId::MAIN, InputSender::new(input)),
+        };
+        hosts.present(SurfaceId::MAIN, &[create], &[], &mut || {});
+        queue.roundtrip(&mut state).unwrap();
+
+        hosts.present(
+            SurfaceId::MAIN,
+            &[PlatformViewChange::Focus {
+                view: id,
+                from: FocusFrom::End,
+            }],
+            &[],
+            &mut || {},
+        );
+        assert!(
+            FOCUS_LOG.lock().unwrap().iter().any(|l| l == "focus End"),
+            "{:?}",
+            FOCUS_LOG.lock().unwrap()
+        );
+        let event = input_rx.try_recv().expect("the let-go is offered back");
+        assert_eq!(event.kind, byard_core::EventKind::PlatformFocus);
+        assert!(matches!(
+            event.payload,
+            Some(byard_core::InputPayload::PlatformFocus {
+                view,
+                change: byard_core::platform::PlatformFocusChange::LeftBackward,
+            }) if view == id
+        ));
+
+        hosts.present(
+            SurfaceId::MAIN,
+            &[PlatformViewChange::Blur { view: id }],
+            &[],
+            &mut || {},
+        );
+        assert!(input_rx.try_recv().is_err());
+
+        hosts.present(
+            SurfaceId::MAIN,
+            &[PlatformViewChange::Destroy { view: id }],
+            &[],
+            &mut || {},
+        );
+        queue.roundtrip(&mut state).unwrap();
+        parent_surface.destroy();
+        let _ = conn.flush();
+    }
+
+    #[test]
+    fn x11_focus_enters_the_view_and_blur_returns_to_parent() {
+        let Ok((conn, screen_num)) = RustConnection::connect(None) else {
+            return;
+        };
+        let parent_xid = conn.generate_id().unwrap();
+        let screen = &conn.setup().roots[screen_num];
+        conn.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            parent_xid,
+            screen.root,
+            0,
+            0,
+            400,
+            300,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            screen.root_visual,
+            &CreateWindowAux::new(),
+        )
+        .unwrap();
+        conn.sync().unwrap();
+
+        let fake = X11FakeWindow {
+            window: NonZeroU32::new(parent_xid).unwrap(),
+            screen: i32::try_from(screen_num).unwrap(),
+        };
+
+        byard_core::render::platform::register::<FocusStub>();
+        let _guard = log_guard();
+        FOCUS_LOG.lock().unwrap().clear();
+
+        let mut hosts = super::super::Hosts::default();
+        let window = WindowContext::new(&fake, SurfaceId::MAIN, 1.0);
+        hosts.attach(&window);
+        let hub = std::sync::Arc::new(WakeHub::standalone());
+        let slot = std::sync::Arc::new(WakeSlot::new());
+        let (input, input_rx) = crossbeam_channel::unbounded();
+        let id = PlatformViewId::new(201);
+        let create = PlatformViewChange::Create {
+            view: id,
+            name: "LinuxFocusStub".to_string(),
+            surface: SurfaceId::MAIN,
+            wake: hub.wake_for(&slot),
+            emitter: PlatformEmitter::new(id, SurfaceId::MAIN, InputSender::new(input)),
+        };
+        let p1 = placement(id, [0.0, 0.0, 200.0, 100.0], None, true);
+        hosts.present(SurfaceId::MAIN, &[create], &[p1], &mut || {});
+
+        hosts.present(
+            SurfaceId::MAIN,
+            &[PlatformViewChange::Focus {
+                view: id,
+                from: FocusFrom::Start,
+            }],
+            &[],
+            &mut || {},
+        );
+        assert!(
+            FOCUS_LOG.lock().unwrap().iter().any(|l| l == "focus Start"),
+            "{:?}",
+            FOCUS_LOG.lock().unwrap()
+        );
+        let event = input_rx.try_recv().expect("the let-go is offered back");
+        assert_eq!(event.kind, byard_core::EventKind::PlatformFocus);
+        assert!(matches!(
+            event.payload,
+            Some(byard_core::InputPayload::PlatformFocus {
+                view,
+                change: byard_core::platform::PlatformFocusChange::LeftForward,
+            }) if view == id
+        ));
+
+        hosts.present(
+            SurfaceId::MAIN,
+            &[PlatformViewChange::Blur { view: id }],
+            &[],
+            &mut || {},
+        );
+        assert!(input_rx.try_recv().is_err());
+
+        hosts.present(
+            SurfaceId::MAIN,
+            &[PlatformViewChange::Destroy { view: id }],
+            &[],
+            &mut || {},
+        );
         conn.destroy_window(parent_xid).unwrap();
         conn.sync().unwrap();
     }

@@ -53,7 +53,7 @@ directories = { version = "6", optional = true }
 # default `xdg-portal` backend talks to the desktop portal instead of linking
 # GTK, so a Flatpak app's panels work and nothing pulls in a widget toolkit.
 # Behind `dialogs`: an app that only opens URLs does not carry it.
-rfd = { version = "0.18", optional = true }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"], optional = true }
 
 [dev-dependencies]
 # Test-only, and only to *parse* what `telemetry/trace.rs` writes.

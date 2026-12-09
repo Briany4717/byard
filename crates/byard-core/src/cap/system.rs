@@ -172,6 +172,14 @@ fn text(value: &HostValue, name: &str) -> Result<Option<String>, HostValue> {
     }
 }
 
+/// Which native panel to show.
+#[derive(Clone, Copy)]
+enum PanelKind {
+    Open,
+    Save,
+    Folder,
+}
+
 impl System {
     /// A capability that opens `http` and `https` and nothing else.
     #[must_use]
@@ -249,34 +257,26 @@ impl System {
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
-            let result = hand_over(reveal_command(path))
-                .map(|()| HostValue::Unit)
-                .map_err(|why| error("failed", &why));
-            Box::pin(async move { result })
+            ready(
+                hand_over(reveal_command(path))
+                    .map(|()| HostValue::Unit)
+                    .map_err(|why| error("failed", &why)),
+            )
         }
     }
 
-    /// The paths an open panel answers with, empty when cancelled.
-    async fn open_file(&self, opts: PanelOptions) -> Vec<String> {
-        match &self.panels {
+    /// Shows a panel (or reads its scripted answer) and returns its [`HostValue`].
+    async fn run_panel(&self, kind: PanelKind, opts: PanelOptions) -> HostValue {
+        let paths = match &self.panels {
             Panels::Scripted(answers) => answers.next().unwrap_or_default(),
-            Panels::Native => native_open(opts).await,
-        }
-    }
-
-    /// The path a save panel answers with, none when cancelled.
-    async fn save_file(&self, opts: PanelOptions) -> Option<String> {
-        match &self.panels {
-            Panels::Scripted(answers) => answers.next().and_then(|mut p| p.drain(..).next()),
-            Panels::Native => native_save(opts).await,
-        }
-    }
-
-    /// The folder a picker answers with, none when cancelled.
-    async fn pick_folder(&self, opts: PanelOptions) -> Option<String> {
-        match &self.panels {
-            Panels::Scripted(answers) => answers.next().and_then(|mut p| p.drain(..).next()),
-            Panels::Native => native_folder(opts).await,
+            Panels::Native => native_panel(kind, opts).await,
+        };
+        match kind {
+            PanelKind::Open => HostValue::List(paths.into_iter().map(HostValue::Str).collect()),
+            PanelKind::Save | PanelKind::Folder => paths
+                .into_iter()
+                .next()
+                .map_or(HostValue::Unit, HostValue::Str),
         }
     }
 }
@@ -410,75 +410,34 @@ fn panel(opts: &PanelOptions) -> rfd::FileDialog {
     dialog
 }
 
-/// Runs a blocking panel off the logic thread and answers with what it gave.
+/// Runs a blocking native panel off the logic thread and returns the picked paths.
 #[cfg(feature = "dialogs")]
-async fn panel_answer<T: Send + 'static>(
-    show: impl FnOnce() -> T + Send + 'static,
-    cancelled: T,
-) -> T {
-    tokio::task::spawn_blocking(show).await.unwrap_or(cancelled)
-}
-
-#[cfg(feature = "dialogs")]
-async fn native_open(opts: PanelOptions) -> Vec<String> {
-    panel_answer(
-        move || {
-            let dialog = panel(&opts);
-            let files = if opts.multiple {
-                dialog.pick_files()
-            } else {
-                dialog.pick_file().map(|file| vec![file])
-            };
-            files
-                .unwrap_or_default()
-                .into_iter()
-                .map(|file| file.display().to_string())
-                .collect()
-        },
-        Vec::new(),
-    )
+async fn native_panel(kind: PanelKind, opts: PanelOptions) -> Vec<String> {
+    tokio::task::spawn_blocking(move || {
+        let dialog = panel(&opts);
+        let paths = match kind {
+            PanelKind::Open if opts.multiple => dialog.pick_files(),
+            PanelKind::Open => dialog.pick_file().map(|file| vec![file]),
+            PanelKind::Save => dialog.save_file().map(|file| vec![file]),
+            PanelKind::Folder => dialog.pick_folder().map(|folder| vec![folder]),
+        };
+        paths
+            .unwrap_or_default()
+            .into_iter()
+            .map(|path| path.display().to_string())
+            .collect()
+    })
     .await
-}
-
-#[cfg(feature = "dialogs")]
-async fn native_save(opts: PanelOptions) -> Option<String> {
-    panel_answer(
-        move || {
-            panel(&opts)
-                .save_file()
-                .map(|file| file.display().to_string())
-        },
-        None,
-    )
-    .await
-}
-
-#[cfg(feature = "dialogs")]
-async fn native_folder(opts: PanelOptions) -> Option<String> {
-    panel_answer(
-        move || {
-            panel(&opts)
-                .pick_folder()
-                .map(|folder| folder.display().to_string())
-        },
-        None,
-    )
-    .await
+    .unwrap_or_default()
 }
 
 #[cfg(not(feature = "dialogs"))]
-async fn native_open(_opts: PanelOptions) -> Vec<String> {
+async fn native_panel(_kind: PanelKind, _opts: PanelOptions) -> Vec<String> {
     Vec::new()
 }
 
-#[cfg(not(feature = "dialogs"))]
-async fn native_save(_opts: PanelOptions) -> Option<String> {
-    None
-}
-
-#[cfg(not(feature = "dialogs"))]
-async fn native_folder(_opts: PanelOptions) -> Option<String> {
-    None
+fn ready(result: Result<HostValue, HostValue>) -> BoxFuture<'static, Result<HostValue, HostValue>> {
+    Box::pin(std::future::ready(result))
 }
 
 /// Whether the `dialogs` feature is compiled in, so a caller can say why a
@@ -503,80 +462,46 @@ impl Controller for System {
         match method.as_str() {
             "openUrl" => {
                 let Some(HostValue::Str(url)) = args.next() else {
-                    return Box::pin(async {
-                        Err(error("bad_argument", "`openUrl` takes a URL string"))
-                    });
+                    return ready(Err(error("bad_argument", "`openUrl` takes a URL string")));
                 };
-                let result = self.open_url(&url);
-                Box::pin(async move { result })
+                ready(self.open_url(&url))
             }
             "reveal" => {
                 let Some(HostValue::Str(path)) = args.next() else {
-                    return Box::pin(async {
-                        Err(error("bad_argument", "`reveal` takes a path string"))
-                    });
+                    return ready(Err(error("bad_argument", "`reveal` takes a path string")));
                 };
                 Self::reveal(&path)
             }
             "openFile" | "saveFile" | "pickFolder" => {
+                let kind = match method.as_str() {
+                    "openFile" => PanelKind::Open,
+                    "saveFile" => PanelKind::Save,
+                    _ => PanelKind::Folder,
+                };
                 let opts = match args.next() {
                     None | Some(HostValue::Unit) => Ok(PanelOptions::default()),
                     Some(value) => PanelOptions::from_host(&value),
                 };
                 let opts = match opts {
                     Ok(opts) => opts,
-                    Err(error) => return Box::pin(async move { Err(error) }),
+                    Err(error) => return ready(Err(error)),
                 };
                 if !dialogs_available() {
-                    return Box::pin(async {
-                        Err(error(
-                            "unsupported",
-                            "the app was built without the `dialogs` feature",
-                        ))
-                    });
+                    return ready(Err(error(
+                        "unsupported",
+                        "the app was built without the `dialogs` feature",
+                    )));
                 }
-                match method.as_str() {
-                    "openFile" => {
-                        let this = self.clone();
-                        Box::pin(async move {
-                            let paths = this.open_file(opts).await;
-                            Ok(HostValue::List(
-                                paths.into_iter().map(HostValue::Str).collect(),
-                            ))
-                        })
-                    }
-                    "saveFile" => {
-                        let this = self.clone();
-                        Box::pin(async move {
-                            Ok(this
-                                .save_file(opts)
-                                .await
-                                .map_or(HostValue::Unit, HostValue::Str))
-                        })
-                    }
-                    _ => {
-                        let this = self.clone();
-                        Box::pin(async move {
-                            Ok(this
-                                .pick_folder(opts)
-                                .await
-                                .map_or(HostValue::Unit, HostValue::Str))
-                        })
-                    }
-                }
+                let this = self.clone();
+                Box::pin(async move { Ok(this.run_panel(kind, opts).await) })
             }
-            other => {
-                let other = other.to_string();
-                Box::pin(async move {
-                    Err(error(
-                        "unknown_method",
-                        &format!(
-                            "`System` has no method `{other}`; try openUrl, reveal, openFile, \
-                             saveFile or pickFolder"
-                        ),
-                    ))
-                })
-            }
+            other => ready(Err(error(
+                "unknown_method",
+                &format!(
+                    "`System` has no method `{other}`; try openUrl, reveal, openFile, \
+                     saveFile or pickFolder"
+                ),
+            ))),
         }
     }
 }

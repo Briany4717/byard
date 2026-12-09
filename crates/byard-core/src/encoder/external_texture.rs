@@ -608,8 +608,16 @@ pub fn allocate_shared_storage_texture(
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::io::FromRawHandle as _;
-        use windows::Win32::Graphics::Direct3D12::*;
-        use windows::Win32::Graphics::Dxgi::Common::*;
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_HEAP_FLAG_SHARED, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT,
+            D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON,
+            D3D12_TEXTURE_LAYOUT_UNKNOWN, ID3D12Device_Impl, ID3D12Resource,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
+        };
 
         let hal_dev = unsafe { device.as_hal::<wgpu::hal::api::Dx12>() }?;
         let raw_dev = hal_dev.raw_device();
@@ -636,12 +644,12 @@ pub fn allocate_shared_storage_texture(
         let mut res: Option<ID3D12Resource> = None;
         unsafe {
             raw_dev.CreateCommittedResource(
-                &heap_props,
+                &raw const heap_props,
                 D3D12_HEAP_FLAG_SHARED,
-                &res_desc,
+                &raw const res_desc,
                 D3D12_RESOURCE_STATE_COMMON,
                 None,
-                &mut res,
+                &raw mut res,
             )
         }
         .ok()?;

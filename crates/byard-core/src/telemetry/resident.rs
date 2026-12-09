@@ -14,7 +14,8 @@
 /// Returns freed heap pages back to the OS on platforms where the system
 /// allocator retains them (`malloc_trim(0)` on Linux glibc,
 /// `malloc_zone_pressure_relief(NULL, 0)` on macOS, and
-/// `HeapCompact` over every process heap on Windows).
+/// `HeapCompact` over every process heap plus a working set trim on
+/// Windows).
 pub fn trim_os_heap() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -57,6 +58,12 @@ pub fn trim_os_heap() {
                 number_of_heaps: u32,
                 process_heaps: *mut *mut core::ffi::c_void,
             ) -> u32;
+            fn GetCurrentProcess() -> *mut core::ffi::c_void;
+            fn SetProcessWorkingSetSize(
+                process: *mut core::ffi::c_void,
+                minimum: usize,
+                maximum: usize,
+            ) -> i32;
             fn HeapCompact(h_heap: *mut core::ffi::c_void, dw_flags: u32) -> usize;
             fn HeapSetInformation(
                 heap_handle: *mut core::ffi::c_void,
@@ -99,6 +106,11 @@ pub fn trim_os_heap() {
                 );
                 let _ = HeapCompact(heap, 0);
             }
+            // Windows keeps freed pages in the working set until memory is
+            // tight, so a heap compaction alone leaves them resident. With
+            // both bounds at `usize::MAX` the system trims every page it can
+            // from the working set and they fault back in only if touched.
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         }
     }
 }

@@ -118,6 +118,7 @@ jobs:
             check_scales::a_thousand_calls_cost_little_more_than_ten
 
       - name: memory budgets (measured against their ceilings)
+        shell: bash
         run: |
           set -o pipefail
           cargo test --locked --workspace -- --nocapture --exact \

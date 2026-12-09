@@ -206,6 +206,7 @@ impl Interpreter {
             rect: c.rect,
             radii: c.radii,
         });
+        let exact_extras = cfg!(any(target_os = "macos", target_os = "windows"));
         let approximated = if active.is_some_and(|c| c.mask.is_some()) {
             Some("clip(path)")
         } else if transform.rotate != 0.0 {
@@ -214,6 +215,10 @@ impl Interpreter {
             || (transform.scale[1] - 1.0).abs() > f32::EPSILON
         {
             Some("scale")
+        } else if !exact_extras && active.is_some_and(|c| c.radii.iter().any(|&r| r > 0.0)) {
+            Some("rounded clip")
+        } else if !exact_extras && opacity < 1.0 - f32::EPSILON {
+            Some("opacity")
         } else {
             None
         };

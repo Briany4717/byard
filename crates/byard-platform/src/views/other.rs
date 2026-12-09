@@ -1,10 +1,12 @@
 //! The platform-view host on platforms that do not have one yet.
 //!
-//! Linux gets a `wl_subsurface` host in #598 and Windows a DirectComposition
+//! Linux gets a `wl_subsurface` host in #598 and Windows a `DirectComposition`
 //! one in its own issue (RFC-0069 §3, §9). Until then a platform view creates
 //! nothing here: the Rust half is never called, and the byld element still
 //! lays out and draws its placeholder, so a program using one runs rather than
 //! stopping on a host that cannot embed it.
+
+#![allow(clippy::unused_self)]
 
 use byard_core::render::{HostKind, HostParent, Placement};
 
@@ -16,6 +18,8 @@ pub(super) struct Backend;
 pub(super) struct HostView;
 
 impl HostView {
+    pub(super) fn place(&self, _placement: &Placement, _scale: f64) {}
+
     pub(super) fn parent(&self) -> HostParent {
         HostParent::new(std::ptr::NonNull::dangling(), HostKind::Layer)
     }

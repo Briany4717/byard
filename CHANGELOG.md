@@ -10,6 +10,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **An app's own title bar.** `Window #[titlebar: .hidden]` draws the content under where the title bar was and keeps the platform's window buttons over it: the traffic lights on macOS, the caption buttons on Windows and the app's own on Linux. `titlebar_buttons_offset` moves them (macOS), `drag_region: true` on any element makes a press there move the window while buttons inside it keep their presses, and `window.safe_insets` reads where the buttons are so content can stay clear of them, all zero in full screen. `byard shot` draws the buttons' area as a placeholder so layouts can be checked headless. RFC-0073. See `crates/byard-cli/examples/custom_titlebar`.
+
 ### Fixed
 
 - **Popups from a panel on Wayland.** An anchored `Overlay` in a `Panel` opened a popup the Wayland backend could not make, and the program stopped. It is an `xdg_popup` now, placed by the compositor; one with the grab closes on a click outside it.

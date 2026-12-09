@@ -155,6 +155,11 @@ struct Surf {
     region: Option<InputRegion>,
     /// What was sent for the input region last.
     region_sent: region::Plan,
+    /// Whether the compositor last configured this window as maximised.
+    maximized: bool,
+    /// The last press on a drag region, so a second one nearby toggles
+    /// maximised.
+    last_drag_press: Option<(std::time::Instant, (f32, f32))>,
 }
 
 /// The role object of a surface.
@@ -602,7 +607,7 @@ impl Shell {
         };
         let (wl, viewport, fractional) = self.new_wl_surface(id);
         let scale = self.first_scale(spec);
-        let decorations = if spec.decorations {
+        let decorations = if crate::decorations(spec) {
             WindowDecorations::RequestServer
         } else {
             WindowDecorations::None
@@ -630,6 +635,7 @@ impl Shell {
                 scale,
             ),
         );
+        self.host.on_safe_insets(id, byard_core::SafeInsets::ZERO);
         Ok(())
     }
 
@@ -1116,6 +1122,8 @@ impl Surf {
             misses: 0,
             region: None,
             region_sent: region::Plan::Whole,
+            maximized: false,
+            last_drag_press: None,
         }
     }
 }

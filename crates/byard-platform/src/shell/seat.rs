@@ -221,13 +221,33 @@ impl Shell {
                     self.seat.pressed(serial, |s| {
                         s.pointer.as_ref().is_some_and(|p| &p.proxy == pointer)
                     });
-                    self.host.on_pointer_input(
-                        id,
-                        keys::pointer_button(button),
-                        PointerState::Pressed,
-                        x,
-                        y,
-                    );
+                    let ptr_button = keys::pointer_button(button);
+                    if ptr_button == byard_core::PointerButton::Left
+                        && self.host.window_drag_at(id, x, y)
+                    {
+                        if let Some(surf) = self.surfs.get_mut(id) {
+                            if let super::Role::Window(window) = &surf.role {
+                                if crate::titlebar::record_drag_press(
+                                    &mut surf.last_drag_press,
+                                    std::time::Instant::now(),
+                                    (x, y),
+                                    crate::titlebar::LINUX_DOUBLE_CLICK_INTERVAL,
+                                ) {
+                                    if surf.maximized {
+                                        window.unset_maximized();
+                                    } else {
+                                        window.set_maximized();
+                                    }
+                                } else if let Some((seat_proxy, _)) = self.seat.last_press.as_ref()
+                                {
+                                    window.move_(seat_proxy, serial);
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    self.host
+                        .on_pointer_input(id, ptr_button, PointerState::Pressed, x, y);
                 }
                 PointerEventKind::Release { button, .. } => {
                     self.host.on_pointer_input(

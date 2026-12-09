@@ -454,6 +454,8 @@ impl Interpreter {
             spec,
             size: (0.0, 0.0),
             win: None,
+            insets: None,
+            insets_value: byard_core::SafeInsets::ZERO,
             site: Site::default(),
             close: None,
             state: Some(Box::default()),

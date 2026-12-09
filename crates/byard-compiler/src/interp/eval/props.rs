@@ -351,7 +351,9 @@ impl Interpreter {
     /// for a value that is always a compile-time keyword.
     pub(super) fn enum_token(value: &Expr) -> Option<&str> {
         match value {
-            Expr::Ident(sym, _) => Some(sym.as_str()),
+            // A keyword may be written with a leading dot (`.hidden`), which
+            // the parser reads as the class reference it is everywhere else.
+            Expr::Ident(sym, _) | Expr::ClassRef(sym, _) => Some(sym.as_str()),
             // A keyword may also be written as a plain string literal
             // (`fit: "cover"`). A single, non-interpolated run is a token; an
             // interpolated string is not.

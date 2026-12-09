@@ -158,6 +158,49 @@ impl Rect {
     }
 }
 
+/// One region of a frame that takes part in deciding whether a press starts a
+/// window drag (RFC-0073 §1): a `drag_region` element, or an element inside
+/// one that takes the press.
+///
+/// `order` is the paint order the region was registered in, so the platform
+/// can ask whether anything that takes a press sits above a drag region at a
+/// point. A frame with no drag region carries neither list.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HitRegion {
+    /// The element's hit rectangle, in the space it was laid out in.
+    pub rect: Rect,
+    /// The ancestors' paint transform it is drawn under, if any.
+    pub frame: Option<Transform>,
+    /// Its place in paint order: a later region is drawn over an earlier one.
+    pub order: u32,
+}
+
+impl HitRegion {
+    /// Whether the region contains `(x, y)` in viewport space.
+    #[must_use]
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        let point = match &self.frame {
+            None => [x, y],
+            Some(t) => {
+                // The inverse of `Transform::apply_point`: undo the
+                // translation, rotate back about the pivot, divide the scale
+                // out. A zero scale maps to no point rather than dividing by
+                // zero.
+                if t.scale[0] == 0.0 || t.scale[1] == 0.0 {
+                    return false;
+                }
+                let dx = x - t.translate[0] - t.origin[0];
+                let dy = y - t.translate[1] - t.origin[1];
+                let (sin, cos) = (-t.rotate).sin_cos();
+                let rx = dx * cos - dy * sin;
+                let ry = dx * sin + dy * cos;
+                [t.origin[0] + rx / t.scale[0], t.origin[1] + ry / t.scale[1]]
+            }
+        };
+        self.rect.contains(point[0], point[1])
+    }
+}
+
 /// A paint-time affine transform (RFC-0011): translate/scale/rotate about a
 /// pivot, plus an opacity multiplier. Applied in the vertex/fragment shader
 /// *after* Taffy has placed the element, layout geometry and hit-testing rects
@@ -1888,6 +1931,14 @@ pub struct RenderFrame {
     /// hands the frame out, from one relaxed atomic load; `false` on a frame
     /// nobody stamped, which is what a frame that builds no tree looks like.
     access_wanted: bool,
+
+    /// The `drag_region` elements of this frame, in paint order (RFC-0073
+    /// §1). Empty unless the program uses one, so a program that does not
+    /// pays nothing.
+    drag_regions: Vec<HitRegion>,
+    /// The elements that take a press, in paint order: what a drag region
+    /// must not steal a press from.
+    press_regions: Vec<HitRegion>,
     /// The accessibility tree of this frame (RFC-0042), present only when
     /// [`access_wanted`](Self::access_wanted) was set and the producer built
     /// one. `None` is the whole cost of the feature while nothing listens.
@@ -2209,6 +2260,40 @@ impl RenderFrame {
         self.access_wanted = wanted;
     }
 
+    /// Records one `drag_region` element of this frame (RFC-0073 §1), in paint
+    /// order.
+    pub fn push_drag_region(&mut self, region: HitRegion) {
+        self.drag_regions.push(region);
+    }
+
+    /// Records one element that takes a press (RFC-0073 §1), in paint order.
+    pub fn push_press_region(&mut self, region: HitRegion) {
+        self.press_regions.push(region);
+    }
+
+    /// The `drag_region` elements of this frame, in paint order.
+    #[must_use]
+    pub fn drag_regions(&self) -> &[HitRegion] {
+        &self.drag_regions
+    }
+
+    /// Whether a press at `(x, y)` starts a window drag (RFC-0073 §1): it is
+    /// on a drag region and no element that takes the press is drawn over it
+    /// there. A `Button` inside a drag region still receives its press.
+    #[must_use]
+    pub fn starts_window_drag(&self, x: f32, y: f32) -> bool {
+        self.drag_regions
+            .iter()
+            .rev()
+            .find(|r| r.contains(x, y))
+            .is_some_and(|region| {
+                !self
+                    .press_regions
+                    .iter()
+                    .any(|p| p.order > region.order && p.contains(x, y))
+            })
+    }
+
     /// Whether the producer should build an accessibility tree for this frame
     /// (RFC-0042).
     #[must_use]
@@ -2276,6 +2361,8 @@ impl RenderFrame {
         self.clip_masks.clear();
         self.text_input = None;
         self.access_wanted = false;
+        self.drag_regions.clear();
+        self.press_regions.clear();
         if let Some(tree) = self.access.take() {
             self.access_spare = Some(tree);
         }
@@ -3738,6 +3825,56 @@ mod tests {
     /// Whether two 2-vectors agree within a tight float tolerance.
     fn approx(a: [f32; 2], b: [f32; 2]) -> bool {
         (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4
+    }
+
+    /// RFC-0073 §1: a press on a drag region with nothing over it starts a
+    /// window drag; a press on an element drawn above the region does not.
+    #[test]
+    fn a_press_drags_only_where_nothing_above_the_drag_region_takes_it() {
+        let mut f = RenderFrame::new();
+        f.push_drag_region(HitRegion {
+            rect: Rect::new(0.0, 0.0, 200.0, 40.0),
+            frame: None,
+            order: 1,
+        });
+        assert!(f.starts_window_drag(10.0, 20.0));
+        assert!(!f.starts_window_drag(10.0, 60.0));
+        // A button painted inside the region takes the press there.
+        f.push_press_region(HitRegion {
+            rect: Rect::new(80.0, 5.0, 30.0, 30.0),
+            frame: None,
+            order: 2,
+        });
+        assert!(!f.starts_window_drag(90.0, 20.0));
+        assert!(f.starts_window_drag(10.0, 20.0));
+        // A press region registered *before* the drag region is beneath it.
+        let mut f = RenderFrame::new();
+        f.push_press_region(HitRegion {
+            rect: Rect::new(0.0, 0.0, 50.0, 40.0),
+            frame: None,
+            order: 1,
+        });
+        f.push_drag_region(HitRegion {
+            rect: Rect::new(0.0, 0.0, 200.0, 40.0),
+            frame: None,
+            order: 2,
+        });
+        assert!(f.starts_window_drag(10.0, 20.0));
+    }
+
+    /// A transformed region is hit-tested in its own space, as the router does.
+    #[test]
+    fn a_transformed_drag_region_is_hit_tested_in_its_own_space() {
+        let region = HitRegion {
+            rect: Rect::new(0.0, 0.0, 100.0, 20.0),
+            frame: Some(Transform {
+                translate: [50.0, 30.0],
+                ..Transform::IDENTITY
+            }),
+            order: 1,
+        };
+        assert!(region.contains(60.0, 35.0));
+        assert!(!region.contains(10.0, 10.0));
     }
 
     #[test]

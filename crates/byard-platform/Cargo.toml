@@ -43,6 +43,14 @@ accesskit_winit = { version = "0.34", optional = true }
 # (smithay-client-toolkit with calloop, the wlr protocols, libxkbcommon loaded
 # at run time), so these are the same crates at the same versions, named here
 # because this crate now uses them directly. Linux only.
+# RFC-0073 §1: the macOS traffic lights are repositioned and measured through
+# AppKit. The same objc2 versions winit already builds against, so there is one
+# copy of each in the graph.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.5.2"
+objc2-app-kit = { version = "0.2.2", features = ["NSButton", "NSEvent", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.2.2", features = ["NSUserDefaults"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"], optional = true }
 wayland-backend = { version = "0.3", features = ["client_system"], optional = true }

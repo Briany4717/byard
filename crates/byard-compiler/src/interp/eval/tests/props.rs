@@ -1093,3 +1093,34 @@ fn the_window_is_made_only_when_a_program_reads_it() {
     used.render(&tree, &mut frame, 640.0, 300.0);
     assert_eq!(used.ctx.peek_signal(w), Value::Float(640.0));
 }
+
+/// RFC-0073 §1: the one window has safe insets too, all zero until the
+/// platform says where its buttons are.
+#[test]
+fn the_safe_insets_of_the_one_window_follow_the_platform() {
+    let (mut interp, tree) = lower_named(
+        "View Main() { Text(\"{window.safe_insets.left}\") }",
+        "Main",
+    );
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.tick();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    let text = |f: &byard_core::frame::RenderFrame| {
+        f.texts()
+            .iter()
+            .map(|t| t.text.clone())
+            .collect::<Vec<String>>()
+    };
+    assert_eq!(text(&frame), ["0"]);
+    interp.set_safe_insets(
+        byard_core::SurfaceId::MAIN,
+        byard_core::SafeInsets {
+            left: 12.0,
+            ..byard_core::SafeInsets::ZERO
+        },
+    );
+    interp.tick();
+    frame.clear();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    assert_eq!(text(&frame), ["12"]);
+}

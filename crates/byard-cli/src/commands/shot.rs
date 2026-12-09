@@ -33,6 +33,118 @@ use crate::deps::resolve_project;
 use crate::manifest::Manifest;
 use crate::style;
 
+/// Where the platform's window buttons sit over a headless window (RFC-0073
+/// §1): the traffic lights' width on macOS, the caption buttons' on the
+/// platforms that draw them, and nothing in full screen (a shot is never
+/// full screen).
+#[must_use]
+pub fn headless_safe_insets() -> byard_core::SafeInsets {
+    #[cfg(target_os = "macos")]
+    {
+        byard_core::SafeInsets {
+            left: 74.0,
+            ..byard_core::SafeInsets::ZERO
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        byard_core::SafeInsets {
+            right: 138.0,
+            ..byard_core::SafeInsets::ZERO
+        }
+    }
+}
+
+/// The height of the placeholder title bar, logical pixels.
+const TITLEBAR_PLACEHOLDER_HEIGHT: f32 = 38.0;
+/// The width of one caption button, as Windows draws them.
+const CAPTION_BUTTON_WIDTH: f32 = 46.0;
+
+/// Draws the platform buttons' area over a headless window with a hidden
+/// title bar (RFC-0073 §1): the macOS traffic lights on the left and the
+/// Windows caption buttons on the right, so a layout can be checked against
+/// either.
+fn draw_titlebar_placeholder(frame: &mut byard_core::frame::RenderFrame, size: (f32, f32)) {
+    use byard_core::frame::{BoxInstance, Transform};
+
+    let height = TITLEBAR_PLACEHOLDER_HEIGHT.min(size.1);
+    let middle = height / 2.0;
+    // The traffic lights, in their order: close, minimise, zoom.
+    for (index, color) in [
+        [0.90, 0.30, 0.30, 1.0],
+        [0.95, 0.75, 0.20, 1.0],
+        [0.30, 0.80, 0.35, 1.0],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        #[allow(clippy::cast_precision_loss)]
+        let x = 14.0 + 20.0 * index as f32;
+        frame.push_instance(BoxInstance {
+            rect: [x, middle - 6.0, 12.0, 12.0],
+            color,
+            radii: [6.0; 4],
+            transform: Transform::IDENTITY,
+            smooth: 0.0,
+        });
+    }
+    // The caption buttons, right-aligned as Windows places them.
+    for index in 0..3 {
+        #[allow(clippy::cast_precision_loss)]
+        let centre = size.0 - CAPTION_BUTTON_WIDTH * (2.5 - index as f32);
+        match index {
+            0 => push_stroke(frame, (centre - 5.0, middle), (centre + 5.0, middle), 1.0),
+            1 => {
+                let (l, t, r, b) = (centre - 5.0, middle - 5.0, centre + 5.0, middle + 5.0);
+                push_stroke(frame, (l, t), (r, t), 1.0);
+                push_stroke(frame, (r, t), (r, b), 1.0);
+                push_stroke(frame, (r, b), (l, b), 1.0);
+                push_stroke(frame, (l, b), (l, t), 1.0);
+            }
+            _ => {
+                push_stroke(
+                    frame,
+                    (centre - 4.0, middle - 4.0),
+                    (centre + 4.0, middle + 4.0),
+                    1.0,
+                );
+                push_stroke(
+                    frame,
+                    (centre - 4.0, middle + 4.0),
+                    (centre + 4.0, middle - 4.0),
+                    1.0,
+                );
+            }
+        }
+    }
+}
+
+/// One thin line, as a rotated box, for the caption glyphs.
+fn push_stroke(
+    frame: &mut byard_core::frame::RenderFrame,
+    a: (f32, f32),
+    b: (f32, f32),
+    thickness: f32,
+) {
+    use byard_core::frame::{BoxInstance, Transform};
+
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length = (dx * dx + dy * dy).sqrt();
+    let (cx, cy) = (f32::midpoint(a.0, b.0), f32::midpoint(a.1, b.1));
+    let transform = Transform {
+        rotate: dy.atan2(dx),
+        origin: [cx, cy],
+        ..Transform::IDENTITY
+    };
+    frame.push_instance(BoxInstance {
+        rect: [cx - length / 2.0, cy - thickness / 2.0, length, thickness],
+        color: [0.75, 0.75, 0.75, 1.0],
+        radii: [thickness / 2.0; 4],
+        transform,
+        smooth: 0.0,
+    });
+}
+
 /// A key to press: its name as the platform reports it, and the modifiers held.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Key {
@@ -679,6 +791,42 @@ impl Scene {
         // A field the last frame asked for lands on this one, on any machine.
         self.interp.wait_for_background_work(BACKGROUND_WAIT);
         self.interp.set_now_ms(self.now);
+        // RFC-0073 §1: a headless window with a hidden title bar still has
+        // the platform's buttons over it, so the program reads the same
+        // safe insets the placeholder is drawn at.
+        let mut with_insets;
+        let events = if self.windows.is_some() {
+            let hidden: Vec<InputEvent> = self
+                .interp
+                .surface_ids()
+                .into_iter()
+                .filter(|id| {
+                    self.interp
+                        .surface_spec(*id)
+                        .is_some_and(|s| s.titlebar == byard_core::Titlebar::Hidden)
+                })
+                .map(|id| InputEvent {
+                    surface: id,
+                    kind: EventKind::SafeInsets,
+                    pos: (0.0, 0.0),
+                    delta: (0.0, 0.0),
+                    payload: Some(byard_core::platform::InputPayload::Insets(
+                        headless_safe_insets(),
+                    )),
+                    time_ms: u64::from(self.now),
+                    mods: byard_core::KeyModifiers::default(),
+                })
+                .collect();
+            if hidden.is_empty() {
+                events
+            } else {
+                with_insets = events.to_vec();
+                with_insets.extend(hidden);
+                &with_insets
+            }
+        } else {
+            events
+        };
         self.interp.dispatch_events(events);
         self.interp.tick();
         if self.windows.is_some() {
@@ -883,7 +1031,20 @@ impl Scene {
             );
             let open = self.interp.surface_ids();
             if let Some(w) = self.windows.as_mut() {
-                for (id, frame) in out {
+                for (id, mut frame) in out {
+                    // RFC-0073 §1: the platform buttons' area, as a
+                    // placeholder, so a layout can be checked headless.
+                    if self
+                        .interp
+                        .surface_spec(id)
+                        .is_some_and(|s| s.titlebar == byard_core::Titlebar::Hidden)
+                    {
+                        let size = self
+                            .interp
+                            .surface_size(id)
+                            .unwrap_or(byard_core::SurfaceSpec::DEFAULT_SIZE);
+                        draw_titlebar_placeholder(&mut frame, size);
+                    }
                     match w.frames.iter_mut().find(|(i, _)| *i == id) {
                         Some(slot) => slot.1 = frame,
                         None => w.frames.push((id, frame)),
@@ -1345,4 +1506,34 @@ fn read_back(
         out[y * row..(y + 1) * row].copy_from_slice(&data[src..src + row]);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RFC-0073 §1: a hidden title bar is drawn with the platform buttons'
+    /// area, so a layout can be checked against it headless.
+    #[test]
+    fn a_hidden_titlebar_is_drawn_with_both_platforms_buttons() {
+        let mut frame = RenderFrame::new();
+        draw_titlebar_placeholder(&mut frame, (400.0, 300.0));
+        // Three traffic lights, then minimise (1 stroke), maximise (4) and
+        // close (2).
+        assert_eq!(frame.instances().len(), 3 + 1 + 4 + 2);
+    }
+
+    /// The inset a headless window reports matches where the placeholder is
+    /// drawn: the traffic lights on macOS, the caption buttons elsewhere.
+    #[test]
+    fn the_headless_inset_is_the_platform_buttons_area() {
+        let insets = headless_safe_insets();
+        if cfg!(target_os = "macos") {
+            assert_eq!(insets.left, 74.0);
+            assert_eq!(insets.right, 0.0);
+        } else {
+            assert_eq!(insets.right, 138.0);
+            assert_eq!(insets.left, 0.0);
+        }
+    }
 }

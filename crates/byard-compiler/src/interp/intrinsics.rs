@@ -508,6 +508,9 @@ fn add_universal(m: &mut HashMap<&'static str, PropDef>) {
     // an element the pointer passes through.
     m.insert("autofocus", pnt(PropType::Bool));
     m.insert("interactive", pnt(PropType::Bool));
+    // RFC-0073 §1: a press that starts here, and is not taken by an element
+    // inside it, moves the window.
+    m.insert("drag_region", pnt(PropType::Bool));
     for flag in [
         "a11y_checked",
         "a11y_mixed",
@@ -1145,6 +1148,11 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
             props.insert("max_height", pnt(PropType::Float));
             props.insert("resizable", pnt(PropType::Bool));
             props.insert("decorations", pnt(PropType::Bool));
+            // RFC-0073 §1: draw the content under the title bar while the
+            // platform's window buttons stay over it, and where those buttons
+            // sit relative to their default.
+            props.insert("titlebar", pnt(PropType::Enum(&["visible", "hidden"])));
+            props.insert("titlebar_buttons_offset", pnt(PropType::Vec2));
             props.insert("transparent", pnt(PropType::Bool));
             Intrinsic {
                 arity: 0,
@@ -2277,7 +2285,9 @@ fn check_value_type(ty: PropType, value: &Expr) -> Option<CompileError> {
                 })
             }
         }
-        (PropType::Enum(set), Expr::Ident(sym, _)) => {
+        // A keyword is written bare (`hidden`) or with its leading dot
+        // (`.hidden`), which the parser reads as a class reference.
+        (PropType::Enum(set), Expr::Ident(sym, _) | Expr::ClassRef(sym, _)) => {
             let tok = sym.as_str();
             if tok == "true" || tok == "false" || set.contains(&tok) {
                 None

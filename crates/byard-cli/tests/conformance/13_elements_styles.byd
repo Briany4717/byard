@@ -405,3 +405,15 @@ View Main() {
     Text("a") #[bgg: 1]
     let = 2
 }
+
+//# case: window-titlebar-and-drag-region
+//# fragment
+//# text: page
+Window #[titlebar: .hidden, titlebar_buttons_offset: (0, 4)] {
+    Row #[drag_region: true, height: 40] { Text("page") }
+}
+
+//# case: window-titlebar-is-a-keyword
+//# fragment
+//# error: AttributeTypeMismatch
+Window #[titlebar: .sideways] { Text("x") }

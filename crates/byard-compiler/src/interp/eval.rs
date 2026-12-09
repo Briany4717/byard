@@ -1198,6 +1198,17 @@ pub struct Interpreter {
     /// The signals behind the `window` of each `Window` lowered, by the
     /// element's uid. Empty for a program with none.
     window_pairs: Vec<(u32, (SignalId, SignalId))>,
+    /// The four signals behind `window.safe_insets` of each `Window` lowered,
+    /// by the element's uid, in `top, left, bottom, right` order (RFC-0073
+    /// §1). Empty for a program with none.
+    window_insets: Vec<(u32, [SignalId; 4])>,
+    /// The four signals behind `window.safe_insets` of the implicit window
+    /// (RFC-0073 §1): `None` until a program reads one.
+    safe_insets: Option<[SignalId; 4]>,
+    /// The last insets the host sent for the implicit window, kept so a
+    /// program that reads `window.safe_insets` for the first time after a
+    /// resize still sees the current answer.
+    safe_insets_value: byard_core::SafeInsets,
     /// Where each `Window` is written, by source span: its view and its place
     /// among that view's windows (RFC-0068 §2, identity). Rebuilt by
     /// `load_views`, so a reload reads the new program's.
@@ -2508,6 +2519,10 @@ impl Interpreter {
         // same pools, and one comparison over the finished frame is both
         // cheaper and harder to get wrong than a per-site bookkeeping scheme.
         self.paint.apply(frame);
+        // RFC-0073 §1: the platform asks the frame, on a press, whether it
+        // landed on a drag region with nothing over it. A program with no
+        // drag region writes nothing.
+        self.router.publish_window_regions(frame);
 
         // RFC-0018/RFC-0026: return the (possibly grown) pools taken out for the
         // read-only build/paint phase.

@@ -51,6 +51,78 @@ impl SurfaceId {
     }
 }
 
+/// Whether a window keeps the platform's title bar (RFC-0073 §1).
+///
+/// `.hidden` draws the app's content under where the title bar was and keeps
+/// the platform's window buttons (the traffic lights on macOS, the caption
+/// buttons on Windows).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Titlebar {
+    /// The platform draws its title bar, as it always has.
+    #[default]
+    Visible,
+    /// The content fills the title bar's area; the platform's buttons stay
+    /// over it.
+    Hidden,
+}
+
+impl Titlebar {
+    /// The keyword a byld program writes it with (`.visible` or `.hidden`).
+    #[must_use]
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Visible => "visible",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    /// From the keyword a byld program writes; `None` for anything else.
+    #[must_use]
+    pub fn from_keyword(word: &str) -> Option<Self> {
+        match word {
+            "visible" => Some(Self::Visible),
+            "hidden" => Some(Self::Hidden),
+            _ => None,
+        }
+    }
+}
+
+/// Where a window's platform buttons are, in logical pixels from each edge
+/// (RFC-0073 §1): what `window.safe_insets` reads so content does not sit
+/// under them.
+///
+/// All zero in full screen, where the platform's buttons are gone, and on a
+/// platform that draws none over the content. The values are the platform's
+/// to say; a program only reads them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SafeInsets {
+    /// Space at the top.
+    pub top: f32,
+    /// Space at the left (the macOS traffic lights).
+    pub left: f32,
+    /// Space at the bottom.
+    pub bottom: f32,
+    /// Space at the right (the Windows caption buttons).
+    pub right: f32,
+}
+
+impl SafeInsets {
+    /// Nothing is covered: the full-screen answer, and the one on a platform
+    /// with no buttons over the content.
+    pub const ZERO: Self = Self {
+        top: 0.0,
+        left: 0.0,
+        bottom: 0.0,
+        right: 0.0,
+    };
+
+    /// Whether every edge is zero.
+    #[must_use]
+    pub fn is_zero(&self) -> bool {
+        *self == Self::ZERO
+    }
+}
+
 /// What kind of surface a [`SurfaceSpec`] describes.
 ///
 /// A window, a panel, or a popup of a panel (RFC-0068 §7).
@@ -101,6 +173,13 @@ pub struct SurfaceSpec {
     pub resizable: bool,
     /// Whether the platform draws its title bar and borders.
     pub decorations: bool,
+    /// Whether the app's content is drawn under the title bar while the
+    /// platform's window buttons stay over it (RFC-0073 §1).
+    pub titlebar: Titlebar,
+    /// Where the window buttons sit relative to their platform default, in
+    /// logical pixels (RFC-0073 §1). Positive `y` moves them down. macOS only
+    /// for now.
+    pub titlebar_buttons_offset: (f32, f32),
     /// Whether undrawn pixels show what is behind the window.
     pub transparent: bool,
     /// The layer-shell values of a [`SurfaceKind::Panel`]; `None` for a window.
@@ -136,6 +215,8 @@ impl SurfaceSpec {
             max_size: (None, None),
             resizable: true,
             decorations: true,
+            titlebar: Titlebar::Visible,
+            titlebar_buttons_offset: (0.0, 0.0),
             transparent: false,
             layer: None,
             popup: None,

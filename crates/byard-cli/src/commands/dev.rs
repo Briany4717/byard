@@ -1738,6 +1738,27 @@ impl PlatformHost for App {
         }
     }
 
+    fn on_safe_insets(&mut self, surface: byard_core::SurfaceId, insets: byard_core::SafeInsets) {
+        if let Some(engine) = &self.engine {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface,
+                kind: byard_core::platform::EventKind::SafeInsets,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
+                payload: Some(byard_core::platform::InputPayload::Insets(insets)),
+                time_ms: now_ms(),
+                mods: self.mods,
+            });
+        }
+    }
+
+    fn window_drag_at(&self, surface: byard_core::SurfaceId, x: f32, y: f32) -> bool {
+        self.engine
+            .as_ref()
+            .and_then(|engine| engine.latest_frame_for(surface))
+            .is_some_and(|frame| frame.starts_window_drag(x, y))
+    }
+
     fn on_redraw(&mut self, surface: byard_core::SurfaceId) -> Result<(), ByardError> {
         if self.multi {
             return self.on_redraw_round(&[surface]);

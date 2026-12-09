@@ -898,6 +898,18 @@ impl Interpreter {
                             self.router.track_region(idx, hit_rect);
                         }
                     }
+                    // RFC-0073 §1: a press on a `drag_region` element that no
+                    // element inside takes moves the window. The element's
+                    // own rect, not the 44 px touch slop around it.
+                    if attrs.iter().any(|a| a.name.as_str() == "drag_region")
+                        && self.eval_bool_prop(paint_attrs, "drag_region") == Some(true)
+                    {
+                        self.router.drag_region(scrolled_hit_rect(
+                            current_rect,
+                            scroll_shift,
+                            cull_clip,
+                        ));
+                    }
 
                     // ── Widget-specific visual lowering & handler registration ──
                     match element_name {

@@ -502,3 +502,67 @@ fn an_event_from_the_view_reaches_the_elements_handler() {
     let count = signal(&mut interp, "count");
     assert_eq!(interp.ctx.read_signal(count), Value::Int(7));
 }
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[test]
+fn rounded_clip_and_opacity_warn_on_linux() {
+    register_probe();
+    let (mut interp, tree, _rx) = wired(
+        "View V() {
+            Box #[rrect: 8] {
+                Probe #[width: 50, height: 50, opacity: 0.5]
+            }
+        }",
+    );
+    assert!(
+        interp.errors().iter().any(|e| matches!(
+            e,
+            CompileError::PlatformViewApproximated { attribute, .. } if attribute == "rounded clip"
+        )),
+        "{:?}",
+        interp.errors()
+    );
+    assert!(
+        interp.errors().iter().any(|e| matches!(
+            e,
+            CompileError::PlatformViewApproximated { attribute, .. } if attribute == "opacity"
+        )),
+        "{:?}",
+        interp.errors()
+    );
+
+    let _frame = render(&mut interp, &tree);
+    assert!(
+        interp.perf_warnings().iter().any(|w| matches!(
+            w,
+            PerfWarning::PlatformViewApproximated { attribute, .. }
+                if attribute == "rounded clip" || attribute == "opacity"
+        )),
+        "{:?}",
+        interp.perf_warnings()
+    );
+}
+
+#[test]
+fn an_idle_window_with_a_static_platform_view_has_zero_logic_wakes() {
+    let (mut interp, tree, _rx) = wired(
+        "View V() {
+            Probe #[label: \"idle\", width: 100, height: 50]
+        }",
+    );
+    let _frame = render(&mut interp, &tree);
+    let _ = interp.wake_hub.take();
+    assert!(!interp.wake_hub.has_pending());
+
+    // One second of real time with a static platform view must produce 0 wakes.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(!interp.wake_hub.has_pending());
+    assert_eq!(interp.wake_hub.take(), (false, false));
+    assert!(
+        interp
+            .platform_views
+            .iter()
+            .flatten()
+            .all(|e| !e.wake_slot.is_dirty())
+    );
+}

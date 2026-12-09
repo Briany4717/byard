@@ -123,8 +123,9 @@ partial opacity.
 An OS view sits above the surface Byard draws into, so anything Byard draws where it
 overlaps is hidden. The exception is an `Overlay`: when an overlay's bounds intersect a
 visible platform view, Byard draws it a second time into its own child surface above the
-OS view (an `NSView` with a `CAMetalLayer` on macOS), sized to the overlay and presented
-in the same transaction as the window. Menus, popovers, dialogs and toasts therefore work
+OS view (an `NSView` with a `CAMetalLayer` on macOS, a synchronised `wl_subsurface` on
+Wayland, or a child `Window` on X11), sized to the overlay and presented in the same
+transaction as the window. Menus, popovers, dialogs and toasts therefore work over
 over embedded content, and a modal overlay's scrim dims the platform view too, because
 the scrim is part of the promoted surface.
 

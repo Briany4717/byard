@@ -85,7 +85,7 @@ use crate::diagnostics::{CompileError, Span};
 use crate::parser::ast::{Attr, ElementNode, Expr, Member, Param, StateBlock, Type, ViewDecl};
 use crate::symbol::Symbol;
 use byard_core::bridge::HostValue;
-use byard_core::relay::{InputSender, PlatformChangeSender};
+use byard_core::relay::InputSender;
 use byard_core::render::{Placement, PlatformViewId};
 
 /// The source range a list of members covers, as one span, the union of their
@@ -1056,28 +1056,12 @@ pub struct Interpreter {
     wake_state: WakeState,
     /// Native-view slots painted during the current surface's render walk.
     rendered_native_slots: Vec<usize>,
-    /// Live platform-view elements (RFC-0069 §2), indexed by a lowered
-    /// element's `slot`. `None` once retired so slots stay stable.
-    platform_views: Vec<Option<PlatformEntry>>,
-    /// The next platform-view id, never reused in a run.
-    platform_next_id: u32,
-    /// The relay's ordered platform-view change queue, when this run has a
-    /// main thread to apply it.
-    platform_tx: Option<PlatformChangeSender>,
-    /// The input handle a platform view raises its events with.
-    platform_input: Option<InputSender>,
-    /// Platform-view slots painted during the current surface's walk.
-    rendered_platform_slots: Vec<usize>,
-    /// Platform views painted so far this frame, by element name and on-screen
-    /// rect, so an element drawn after one can be told it is under it
-    /// (RFC-0069 §6, `DrawnUnderPlatformView`).
-    platform_painted: Vec<(String, crate::interp::intrinsics::Rect)>,
+    /// Live platform-view state (RFC-0069 §2), allocated only when a program
+    /// actually mounts a platform view or receives platform channels.
+    platform: Option<Box<PlatformState>>,
     /// How many `Overlay`s are being painted. Their content is what is allowed
-    /// above a platform view, so the warning does not fire inside them.
+    /// above a platform view, so `DrawnUnderPlatformView` does not fire inside them.
     overlay_paint_depth: u32,
-    /// Elements already warned about, by name and layout index: once at run
-    /// time, not once a frame.
-    drawn_under_warned: std::collections::HashSet<(String, u32)>,
     /// The surface being drawn, so a platform view made while it is drawn knows
     /// which window it belongs to. `MAIN` for the one-window program.
     drawing_surface: byard_core::SurfaceId,
@@ -1281,6 +1265,24 @@ pub struct Interpreter {
 pub(super) struct NativeEntry {
     pub(super) view: Box<dyn byard_core::render::NativeView>,
     pub(super) wake_slot: std::sync::Arc<byard_core::relay::WakeSlot>,
+}
+
+/// Platform-view runtime state on [`Interpreter`], boxed so programs without
+/// platform views pay only a `None` pointer.
+#[derive(Default)]
+pub(super) struct PlatformState {
+    pub(super) views: Vec<Option<PlatformEntry>>,
+    pub(super) next_id: u32,
+    pub(super) tx: Option<byard_core::relay::PlatformChangeSender>,
+    pub(super) input: Option<InputSender>,
+    pub(super) rendered_slots: Vec<usize>,
+    /// Platform views painted so far this frame, by element name and on-screen
+    /// rect, so an element drawn after one can be told it is under it
+    /// (RFC-0069 §6, `DrawnUnderPlatformView`).
+    pub(super) painted: Vec<(String, crate::interp::intrinsics::Rect)>,
+    /// Elements already warned about, by name and layout index: once at run
+    /// time, not once a frame.
+    pub(super) drawn_under_warned: std::collections::HashSet<(String, u32)>,
 }
 
 /// What the logic side keeps about one platform-view element (RFC-0069 §2).
@@ -2241,8 +2243,10 @@ impl Interpreter {
         // that returns before layout.
         self.measure_fired = false;
         self.elem_uids.clear();
-        self.rendered_platform_slots.clear();
-        self.platform_painted.clear();
+        self.clear_rendered_platform_slots();
+        if let Some(p) = &mut self.platform {
+            p.painted.clear();
+        }
         self.overlay_paint_depth = 0;
 
         // RFC-0034: the registered families ride every frame, not just the one
@@ -2854,7 +2858,7 @@ impl Interpreter {
         // RFC-0069 §2: the platform views of the previous tree are told their
         // OS views go, in mount order, and the main thread destroys them.
         self.retire_platform_views();
-        self.rendered_platform_slots.clear();
+        self.clear_rendered_platform_slots();
         self.native_call_owners.clear();
         self.native_generation = self.native_generation.wrapping_add(1);
         // Lowered standalone (by `check`, or as an app's root) nothing calls

@@ -479,10 +479,9 @@ fn an_event_from_the_view_reaches_the_elements_handler() {
     );
     render(&mut interp, &tree);
     let view = interp
-        .platform_views
-        .iter()
-        .flatten()
-        .next()
+        .platform
+        .as_ref()
+        .and_then(|p| p.views.iter().flatten().next())
         .map(|e| e.id)
         .expect("mounted");
     let event = byard_core::InputEvent {
@@ -559,10 +558,10 @@ fn an_idle_window_with_a_static_platform_view_has_zero_logic_wakes() {
     assert!(!interp.wake_hub.has_pending());
     assert_eq!(interp.wake_hub.take(), (false, false));
     assert!(
-        interp
-            .platform_views
+        interp.platform.as_ref().is_none_or(|p| p
+            .views
             .iter()
             .flatten()
-            .all(|e| !e.wake_slot.is_dirty())
+            .all(|e| !e.wake_slot.is_dirty()))
     );
 }

@@ -86,7 +86,7 @@ use crate::parser::ast::{Attr, ElementNode, Expr, Member, Param, StateBlock, Typ
 use crate::symbol::Symbol;
 use byard_core::bridge::HostValue;
 use byard_core::relay::InputSender;
-use byard_core::render::{Placement, PlatformViewChange, PlatformViewId};
+use byard_core::render::{Placement, PlatformViewId};
 
 /// The source range a list of members covers, as one span, the union of their
 /// own spans. Used to name a `when` branch's extent so its animation state can
@@ -1063,7 +1063,7 @@ pub struct Interpreter {
     platform_next_id: u32,
     /// The relay's ordered platform-view change queue, when this run has a
     /// main thread to apply it.
-    platform_tx: Option<crossbeam_channel::Sender<PlatformViewChange>>,
+    platform_tx: Option<byard_core::relay::PlatformChangeSender>,
     /// The input handle a platform view raises its events with.
     platform_input: Option<InputSender>,
     /// Platform-view slots painted during the current surface's walk.

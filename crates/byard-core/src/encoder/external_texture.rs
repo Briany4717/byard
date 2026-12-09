@@ -534,15 +534,12 @@ pub fn allocate_shared_storage_texture(
         let get_fd = vk::MemoryGetFdInfoKHR::default()
             .memory(vk_mem)
             .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
-        let raw_fd = match unsafe { ext_mem_fd.get_memory_fd(&get_fd) } {
-            Ok(fd) => fd,
-            Err(_) => {
-                unsafe {
-                    raw_dev.free_memory(vk_mem, None);
-                    raw_dev.destroy_image(vk_image, None);
-                }
-                return None;
+        let Ok(raw_fd) = (unsafe { ext_mem_fd.get_memory_fd(&get_fd) }) else {
+            unsafe {
+                raw_dev.free_memory(vk_mem, None);
+                raw_dev.destroy_image(vk_image, None);
             }
+            return None;
         };
         let owned_fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
         let sub_layout = unsafe {
@@ -713,7 +710,7 @@ const fn fence_target(source: &ExternalSource) -> u64 {
 }
 
 fn check_external_sync(
-    _device: &wgpu::Device,
+    device: &wgpu::Device,
     sync: &crate::render::external::ExternalSync,
 ) -> FenceStatus {
     match sync {
@@ -722,10 +719,13 @@ fn check_external_sync(
         crate::render::external::ExternalSync::SyncFile(sf) => vulkan_impl::poll_sync_file(&sf.0),
         #[cfg(target_os = "linux")]
         crate::render::external::ExternalSync::TimelineSemaphore { fd, value } => {
-            vulkan_impl::check_timeline_fd(_device, fd, *value)
+            vulkan_impl::check_timeline_fd(device, fd, *value)
         }
         #[cfg(not(target_os = "linux"))]
-        _ => FenceStatus::Signaled,
+        _ => {
+            let _ = device;
+            FenceStatus::Signaled
+        }
     }
 }
 
@@ -968,7 +968,7 @@ mod metal_impl {
 
 #[cfg(target_os = "linux")]
 mod vulkan_impl {
-    use std::os::fd::{AsRawFd as _, FromRawFd as _, IntoRawFd as _, OwnedFd};
+    use std::os::fd::{FromRawFd as _, IntoRawFd as _, OwnedFd};
 
     use ash::vk;
 
@@ -981,7 +981,7 @@ mod vulkan_impl {
     pub(super) enum VulkanFence {
         SyncFile(SyncFile),
         Timeline {
-            device: ash::Device,
+            device: Box<ash::Device>,
             semaphore: vk::Semaphore,
         },
     }
@@ -1080,7 +1080,7 @@ mod vulkan_impl {
             });
         }
         Ok(VulkanFence::Timeline {
-            device: raw_dev.clone(),
+            device: Box::new(raw_dev.clone()),
             semaphore,
         })
     }
@@ -1107,47 +1107,13 @@ mod vulkan_impl {
         }
     }
 
-    pub(super) fn import_dmabuf(
-        device: &wgpu::Device,
-        format: TextureFormat,
+    fn create_dmabuf_image(
+        raw_dev: &ash::Device,
+        vk_fmt: vk::Format,
         planes: &[DmaBufPlane],
-        fourcc: u32,
         modifier: u64,
         size: (u32, u32),
-        sync: &ExternalSync,
-    ) -> Result<(wgpu::Texture, BackendFence), ImportError> {
-        let Some(hal_dev) = (unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }) else {
-            return Err(ImportError::WrongBackend {
-                expected: "Vulkan",
-                actual: "non-Vulkan",
-            });
-        };
-        let exts = hal_dev.enabled_device_extensions();
-        if !exts.contains(&ash::khr::external_memory_fd::NAME) {
-            return Err(ImportError::MissingExtension {
-                extension: "VK_KHR_external_memory_fd",
-            });
-        }
-        if !exts.contains(&ash::ext::external_memory_dma_buf::NAME) {
-            return Err(ImportError::MissingExtension {
-                extension: "VK_EXT_external_memory_dma_buf",
-            });
-        }
-        if !exts.contains(&ash::ext::image_drm_format_modifier::NAME) {
-            return Err(ImportError::MissingExtension {
-                extension: "VK_EXT_image_drm_format_modifier",
-            });
-        }
-        if planes.is_empty() || planes.len() > 4 {
-            return Err(ImportError::InvalidDescriptor {
-                reason: format!("dmabuf plane count must be 1..=4, got {}", planes.len()),
-            });
-        }
-
-        let vk_fmt = map_vk_format(fourcc, format)?;
-        let raw_dev = hal_dev.raw_device();
-        let instance = hal_dev.shared_instance().raw_instance();
-
+    ) -> Result<vk::Image, ImportError> {
         let layouts: Vec<vk::SubresourceLayout> = planes
             .iter()
             .map(|p| {
@@ -1181,52 +1147,50 @@ mod vulkan_impl {
             .push_next(&mut ext_mem_info)
             .push_next(&mut mod_info);
 
-        let vk_image = unsafe { raw_dev.create_image(&image_info, None) }.map_err(|e| {
+        unsafe { raw_dev.create_image(&image_info, None) }.map_err(|e| {
             ImportError::DriverRejected {
                 reason: format!("vkCreateImage for dmabuf failed: {e:?}"),
             }
-        })?;
+        })
+    }
 
+    fn bind_dmabuf_memory(
+        hal_dev: &wgpu::hal::vulkan::Device,
+        vk_image: vk::Image,
+        primary_fd: &ExternalFd,
+    ) -> Result<vk::DeviceMemory, ImportError> {
+        let raw_dev = hal_dev.raw_device();
+        let instance = hal_dev.shared_instance().raw_instance();
         let mem_reqs = unsafe { raw_dev.get_image_memory_requirements(vk_image) };
         let ext_mem_fd = ash::khr::external_memory_fd::Device::new(instance, raw_dev);
         let mut fd_props = vk::MemoryFdPropertiesKHR::default();
-        if let Err(e) = unsafe {
+        unsafe {
             ext_mem_fd.get_memory_fd_properties(
                 vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
-                planes[0].fd.as_raw_fd(),
+                primary_fd.as_raw_fd(),
                 &mut fd_props,
             )
-        } {
-            unsafe { raw_dev.destroy_image(vk_image, None) };
-            return Err(ImportError::DriverRejected {
-                reason: format!("vkGetMemoryFdPropertiesKHR failed: {e:?}"),
-            });
         }
+        .map_err(|e| ImportError::DriverRejected {
+            reason: format!("vkGetMemoryFdPropertiesKHR failed: {e:?}"),
+        })?;
 
         let mem_props = unsafe {
             instance.get_physical_device_memory_properties(hal_dev.raw_physical_device())
         };
         let allowed_bits = mem_reqs.memory_type_bits & fd_props.memory_type_bits;
-        let Some(mem_type_index) = (0..mem_props.memory_type_count).find(|&i| {
-            let bit = 1_u32 << i;
-            (allowed_bits & bit) != 0
-        }) else {
-            unsafe { raw_dev.destroy_image(vk_image, None) };
-            return Err(ImportError::DriverRejected {
+        let mem_type_index = (0..mem_props.memory_type_count)
+            .find(|&i| (allowed_bits & (1_u32 << i)) != 0)
+            .ok_or_else(|| ImportError::DriverRejected {
                 reason: String::from("no compatible Vulkan memory type for dmabuf fd"),
-            });
-        };
+            })?;
 
-        let dup_fd = match planes[0].fd.try_clone_fd() {
-            Ok(fd) => fd,
-            Err(e) => {
-                unsafe { raw_dev.destroy_image(vk_image, None) };
-                return Err(ImportError::InvalidDescriptor {
-                    reason: format!("dup dmabuf fd failed: {e}"),
-                });
-            }
-        };
-        let raw_fd = dup_fd.into_raw_fd();
+        let raw_fd = primary_fd
+            .try_clone_fd()
+            .map_err(|e| ImportError::InvalidDescriptor {
+                reason: format!("dup dmabuf fd failed: {e}"),
+            })?
+            .into_raw_fd();
 
         let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(vk_image);
         let mut import_fd_info = vk::ImportMemoryFdInfoKHR::default()
@@ -1239,52 +1203,103 @@ mod vulkan_impl {
             .memory_type_index(mem_type_index)
             .push_next(&mut import_fd_info);
 
-        let vk_memory = match unsafe { raw_dev.allocate_memory(&alloc_info, None) } {
-            Ok(mem) => mem,
-            Err(e) => {
-                unsafe {
-                    let _ = OwnedFd::from_raw_fd(raw_fd);
-                    raw_dev.destroy_image(vk_image, None);
-                }
-                return Err(ImportError::DriverRejected {
-                    reason: format!("vkAllocateMemory for dmabuf failed: {e:?}"),
-                });
+        let vk_memory = unsafe { raw_dev.allocate_memory(&alloc_info, None) }.map_err(|e| {
+            let _ = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+            ImportError::DriverRejected {
+                reason: format!("vkAllocateMemory for dmabuf failed: {e:?}"),
             }
-        };
+        })?;
 
         if let Err(e) = unsafe { raw_dev.bind_image_memory(vk_image, vk_memory, 0) } {
-            unsafe {
-                raw_dev.free_memory(vk_memory, None);
-                raw_dev.destroy_image(vk_image, None);
-            }
+            unsafe { raw_dev.free_memory(vk_memory, None) };
             return Err(ImportError::DriverRejected {
                 reason: format!("vkBindImageMemory for dmabuf failed: {e:?}"),
             });
         }
+        Ok(vk_memory)
+    }
 
-        let fence = match sync {
-            ExternalSync::None => BackendFence::None,
-            ExternalSync::SyncFile(sf) => BackendFence::Vulkan(VulkanFence::SyncFile(sf.clone())),
+    fn import_dmabuf_fence(
+        hal_dev: &wgpu::hal::vulkan::Device,
+        exts: &[&core::ffi::CStr],
+        sync: &ExternalSync,
+    ) -> Result<BackendFence, ImportError> {
+        match sync {
+            ExternalSync::None => Ok(BackendFence::None),
+            ExternalSync::SyncFile(sf) => {
+                Ok(BackendFence::Vulkan(VulkanFence::SyncFile(sf.clone())))
+            }
             ExternalSync::TimelineSemaphore { fd, .. } => {
                 if !exts.contains(&ash::khr::external_semaphore_fd::NAME) {
-                    unsafe {
-                        raw_dev.free_memory(vk_memory, None);
-                        raw_dev.destroy_image(vk_image, None);
-                    }
                     return Err(ImportError::MissingExtension {
                         extension: "VK_KHR_external_semaphore_fd",
                     });
                 }
-                match import_timeline_semaphore(&hal_dev, fd) {
-                    Ok(f) => BackendFence::Vulkan(f),
-                    Err(e) => {
-                        unsafe {
-                            raw_dev.free_memory(vk_memory, None);
-                            raw_dev.destroy_image(vk_image, None);
-                        }
-                        return Err(e);
-                    }
+                import_timeline_semaphore(hal_dev, fd).map(BackendFence::Vulkan)
+            }
+        }
+    }
+
+    pub(super) fn import_dmabuf(
+        device: &wgpu::Device,
+        format: TextureFormat,
+        planes: &[DmaBufPlane],
+        fourcc: u32,
+        modifier: u64,
+        size: (u32, u32),
+        sync: &ExternalSync,
+    ) -> Result<(wgpu::Texture, BackendFence), ImportError> {
+        let Some(hal_dev) = (unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }) else {
+            return Err(ImportError::WrongBackend {
+                expected: "Vulkan",
+                actual: "non-Vulkan",
+            });
+        };
+        let exts = hal_dev.enabled_device_extensions();
+        for (ext, name) in [
+            (
+                ash::khr::external_memory_fd::NAME,
+                "VK_KHR_external_memory_fd",
+            ),
+            (
+                ash::ext::external_memory_dma_buf::NAME,
+                "VK_EXT_external_memory_dma_buf",
+            ),
+            (
+                ash::ext::image_drm_format_modifier::NAME,
+                "VK_EXT_image_drm_format_modifier",
+            ),
+        ] {
+            if !exts.contains(&ext) {
+                return Err(ImportError::MissingExtension { extension: name });
+            }
+        }
+        if planes.is_empty() || planes.len() > 4 {
+            return Err(ImportError::InvalidDescriptor {
+                reason: format!("dmabuf plane count must be 1..=4, got {}", planes.len()),
+            });
+        }
+
+        let vk_fmt = map_vk_format(fourcc, format)?;
+        let raw_dev = hal_dev.raw_device();
+        let vk_image = create_dmabuf_image(raw_dev, vk_fmt, planes, modifier, size)?;
+
+        let vk_memory = match bind_dmabuf_memory(&hal_dev, vk_image, &planes[0].fd) {
+            Ok(mem) => mem,
+            Err(e) => {
+                unsafe { raw_dev.destroy_image(vk_image, None) };
+                return Err(e);
+            }
+        };
+
+        let fence = match import_dmabuf_fence(&hal_dev, exts, sync) {
+            Ok(f) => f,
+            Err(e) => {
+                unsafe {
+                    raw_dev.free_memory(vk_memory, None);
+                    raw_dev.destroy_image(vk_image, None);
                 }
+                return Err(e);
             }
         };
 

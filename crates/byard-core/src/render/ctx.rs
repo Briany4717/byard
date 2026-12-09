@@ -242,10 +242,13 @@ impl TextureDesc {
         Self { size, format }
     }
 
-    /// How many bytes the GPU texture holds.
+    /// How many bytes the GPU texture holds, saturating rather than wrapping
+    /// for a size no device would accept.
     #[must_use]
     pub const fn bytes(&self) -> u64 {
-        (self.size.0 as u64) * (self.size.1 as u64) * (self.format.bytes_per_pixel() as u64)
+        (self.size.0 as u64)
+            .saturating_mul(self.size.1 as u64)
+            .saturating_mul(self.format.bytes_per_pixel() as u64)
     }
 }
 

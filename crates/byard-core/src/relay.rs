@@ -379,8 +379,7 @@ pub struct Relay {
     /// (RFC-0069 §2), in order. A change must not be lost when frames are
     /// skipped, which is why it is a queue of its own and not carried by a
     /// frame.
-    platform_tx: crossbeam_channel::Sender<crate::render::PlatformViewChange>,
-    platform_rx: crossbeam_channel::Receiver<crate::render::PlatformViewChange>,
+    platform_changes: PlatformChangeSender,
     /// Persistent textures the render thread evicted, for the logic thread to
     /// hand to the views that owned them (RFC-0069 §10a). Empty unless a view
     /// uses persistent textures.
@@ -595,6 +594,33 @@ impl InputSender {
     }
 }
 
+/// Ordered queue of [`PlatformViewChange`](crate::render::PlatformViewChange)s
+/// from the logic thread to the main thread (RFC-0069 §2).
+#[derive(Clone, Debug, Default)]
+pub struct PlatformChangeSender(Arc<Mutex<Vec<crate::render::PlatformViewChange>>>);
+
+impl PlatformChangeSender {
+    /// Creates an empty platform-view change queue.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Queues one change to a platform view for the main thread, in order.
+    pub fn send(&self, change: crate::render::PlatformViewChange) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(change);
+    }
+
+    /// Takes every platform-view change queued since the last drain, in order.
+    #[must_use]
+    pub fn drain(&self) -> Vec<crate::render::PlatformViewChange> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
 impl Relay {
     /// Creates a new `Relay` with an empty frame slot, a seeded recycle
     /// pool, and a freshly started multi-threaded Tokio runtime for async
@@ -632,8 +658,8 @@ impl Relay {
         let (decode_result_tx, decode_result_rx) = mpsc::unbounded_channel();
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let (surface_tx, surface_rx) = crossbeam_channel::unbounded();
-        let (platform_tx, platform_rx) = crossbeam_channel::unbounded();
         let (texture_lost_tx, texture_lost_rx) = crossbeam_channel::unbounded();
+        let platform_changes = PlatformChangeSender::new();
         let idle = Arc::new(IdleGate::default());
         let wake_hub = Arc::new(WakeHub::with_idle(Arc::clone(&idle)));
 
@@ -642,8 +668,7 @@ impl Relay {
             others: RwLock::new(Vec::new()),
             surface_tx,
             surface_rx,
-            platform_tx,
-            platform_rx,
+            platform_changes,
             recycle_tx,
             recycle_rx,
             shutdown: AtomicBool::new(false),
@@ -683,24 +708,20 @@ impl Relay {
     /// Queues one change to a platform view for the main thread, in order
     /// (RFC-0069 §2).
     pub fn push_platform_change(&self, change: crate::render::PlatformViewChange) {
-        let _ = self.platform_tx.send(change);
+        self.platform_changes.send(change);
     }
 
     /// A `Send` handle to the platform-view change queue, for the interpreter
     /// that mounts the views (RFC-0069 §2).
     #[must_use]
-    pub fn platform_sender(&self) -> crossbeam_channel::Sender<crate::render::PlatformViewChange> {
-        self.platform_tx.clone()
+    pub fn platform_sender(&self) -> PlatformChangeSender {
+        self.platform_changes.clone()
     }
 
     /// Takes every platform-view change queued since the last drain, in the
     /// order the logic thread made them.
     pub fn drain_platform_changes(&self) -> Vec<crate::render::PlatformViewChange> {
-        let mut changes = Vec::new();
-        while let Ok(change) = self.platform_rx.try_recv() {
-            changes.push(change);
-        }
-        changes
+        self.platform_changes.drain()
     }
 
     /// The channel evicted persistent textures are reported through

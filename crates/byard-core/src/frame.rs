@@ -2354,7 +2354,7 @@ impl RenderFrame {
     /// clip, with its radii, or `None` when nothing is clipped.
     ///
     /// Read by a platform view's placement (RFC-0069 §3), which is why it is
-    /// public while [`active_clip`](Self::active_clip) is not: the OS view
+    /// public while `active_clip` is not: the OS view
     /// has to follow exactly the clip Byard's own content is drawn under.
     #[must_use]
     pub fn current_clip(&self) -> Option<ClipRect> {

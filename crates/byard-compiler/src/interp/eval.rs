@@ -86,7 +86,7 @@ use crate::parser::ast::{Attr, ElementNode, Expr, Member, Param, StateBlock, Typ
 use crate::symbol::Symbol;
 use byard_core::bridge::HostValue;
 use byard_core::relay::InputSender;
-use byard_core::render::{Placement, PlatformViewChange, PlatformViewId};
+use byard_core::render::{Placement, PlatformViewId};
 
 /// The source range a list of members covers, as one span, the union of their
 /// own spans. Used to name a `when` branch's extent so its animation state can
@@ -1065,18 +1065,9 @@ pub struct Interpreter {
     wake_state: WakeState,
     /// Native-view slots painted during the current surface's render walk.
     rendered_native_slots: Vec<usize>,
-    /// Live platform-view elements (RFC-0069 §2), indexed by a lowered
-    /// element's `slot`. `None` once retired so slots stay stable.
-    platform_views: Vec<Option<PlatformEntry>>,
-    /// The next platform-view id, never reused in a run.
-    platform_next_id: u32,
-    /// The relay's ordered platform-view change queue, when this run has a
-    /// main thread to apply it.
-    platform_tx: Option<crossbeam_channel::Sender<PlatformViewChange>>,
-    /// The input handle a platform view raises its events with.
-    platform_input: Option<InputSender>,
-    /// Platform-view slots painted during the current surface's walk.
-    rendered_platform_slots: Vec<usize>,
+    /// Live platform-view state (RFC-0069 §2), allocated only when a program
+    /// actually mounts a platform view or receives platform channels.
+    platform: Option<Box<PlatformState>>,
     /// The surface being drawn, so a platform view made while it is drawn knows
     /// which window it belongs to. `MAIN` for the one-window program.
     drawing_surface: byard_core::SurfaceId,
@@ -1281,6 +1272,17 @@ pub(super) struct NativeEntry {
     pub(super) id: byard_core::render::NativeViewId,
     pub(super) view: Box<dyn byard_core::render::NativeView>,
     pub(super) wake_slot: std::sync::Arc<byard_core::relay::WakeSlot>,
+}
+
+/// Platform-view runtime state on [`Interpreter`], boxed so programs without
+/// platform views pay only a `None` pointer.
+#[derive(Default)]
+pub(super) struct PlatformState {
+    pub(super) views: Vec<Option<PlatformEntry>>,
+    pub(super) next_id: u32,
+    pub(super) tx: Option<byard_core::relay::PlatformChangeSender>,
+    pub(super) input: Option<InputSender>,
+    pub(super) rendered_slots: Vec<usize>,
 }
 
 /// What the logic side keeps about one platform-view element (RFC-0069 §2).
@@ -2249,7 +2251,7 @@ impl Interpreter {
         // that returns before layout.
         self.measure_fired = false;
         self.elem_uids.clear();
-        self.rendered_platform_slots.clear();
+        self.clear_rendered_platform_slots();
         // Persistent textures of views that unmounted since the last frame are
         // released in this one (RFC-0069 §10a). The first surface of a
         // multi-surface tick carries them; the list is drained either way.
@@ -2869,7 +2871,7 @@ impl Interpreter {
         // RFC-0069 §2: the platform views of the previous tree are told their
         // OS views go, in mount order, and the main thread destroys them.
         self.retire_platform_views();
-        self.rendered_platform_slots.clear();
+        self.clear_rendered_platform_slots();
         self.native_call_owners.clear();
         self.native_generation = self.native_generation.wrapping_add(1);
         // Lowered standalone (by `check`, or as an app's root) nothing calls

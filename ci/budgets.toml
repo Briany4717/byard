@@ -29,8 +29,14 @@ first_frame_ms = 3000
 # 111_168 bytes (24_302_608 to 24_413_776), code and unwind tables of the
 # lowered operations that note them, which a shipped app needs to say where it
 # went wrong. The new ceiling leaves about 1%.
+# Raised from 24_700_000 at #594: after keeping the OS view hosts out of apps
+# that register none and dropping crossbeam_channel<PlatformViewChange>
+# (24_861_712 down to 24_702_096 locally; 24_865_432 on CI before the cut),
+# the remaining growth pays for Wake handle plumbing, RenderFrame placements,
+# Platform element lowering/painting/retirement, and [platform_views] manifest
+# validation. The new ceiling (24_702_096 + ~1%) leaves about 1%.
 # Read by the `budgets` job in .github/workflows/ci.yml.
-aura_weather_stripped_bytes = 24_700_000
+aura_weather_stripped_bytes = 24_950_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of

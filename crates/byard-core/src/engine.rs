@@ -679,9 +679,7 @@ impl Engine {
     /// The relay handle that queues platform-view changes, for the interpreter
     /// running on the logic thread (RFC-0069 §2).
     #[must_use]
-    pub fn platform_change_sender(
-        &self,
-    ) -> crossbeam_channel::Sender<crate::render::PlatformViewChange> {
+    pub fn platform_change_sender(&self) -> crate::relay::PlatformChangeSender {
         self.relay.platform_sender()
     }
 

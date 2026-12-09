@@ -570,6 +570,11 @@ impl Target {
 mod tests {
     use super::*;
 
+    /// Serializes tests that create a `wgpu::Instance` and `Device` in this
+    /// process so concurrent device creation and teardown cannot contend or
+    /// stall in the driver.
+    static GPU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// A drag is a press, one move a frame, a release, ending where it was
     /// told to; a wait is that many frames of nothing.
     #[test]
@@ -664,6 +669,9 @@ mod tests {
     /// GPU, so that half is skipped where there is none.
     #[test]
     fn a_shot_can_fix_the_wall_clock() {
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("byard-shot-clock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -701,6 +709,9 @@ mod tests {
     /// way the picture is the one `every_frame` draws.
     #[test]
     fn skipping_idle_frames_draws_the_same_picture() {
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("byard-shot-idle-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -738,6 +749,9 @@ mod tests {
 
     #[test]
     fn a_traced_shot_writes_every_frame() {
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("byard-shot-trace-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -800,6 +814,9 @@ mod tests {
                 Box::new(Self)
             }
         }
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("byard-shot-snapshot-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -832,6 +849,9 @@ mod tests {
     /// last frame. Skipped where there is no GPU to draw the picture with.
     #[test]
     fn a_shot_can_write_the_accessibility_tree() {
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("byard-shot-access-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

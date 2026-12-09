@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use byard_core::{KeyModifiers, PointerState, SurfaceId};
+use byard_core::{CursorIcon, KeyModifiers, PointerState, SurfaceId};
 use smithay_client_toolkit::reexports::calloop::RegistrationToken;
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay_client_toolkit::reexports::client::protocol::wl_keyboard::{
@@ -20,11 +20,10 @@ use smithay_client_toolkit::reexports::client::protocol::wl_seat::WlSeat;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::reexports::client::protocol::wl_touch::WlTouch;
 use smithay_client_toolkit::reexports::client::{Proxy, WEnum};
-use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
-    Shape, WpCursorShapeDeviceV1,
-};
-use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind};
 use smithay_client_toolkit::seat::Capability;
+use smithay_client_toolkit::seat::pointer::{
+    PointerEvent, PointerEventKind, ThemeSpec, ThemedPointer,
+};
 
 use super::{Shell, keys, xkb};
 
@@ -36,14 +35,9 @@ const OFF_SURFACE: f32 = -1.0e6;
 /// One seat and the devices taken from it.
 struct Seat {
     proxy: WlSeat,
-    pointer: Option<Pointer>,
+    pointer: Option<ThemedPointer>,
     keyboard: Option<Keyboard>,
     touch: Option<WlTouch>,
-}
-
-struct Pointer {
-    proxy: WlPointer,
-    shape: Option<WpCursorShapeDeviceV1>,
 }
 
 struct Keyboard {
@@ -60,6 +54,9 @@ pub(crate) struct Devices {
     seats: Vec<Seat>,
     /// The surface the pointer is over.
     pointer_focus: Option<SurfaceId>,
+    /// The cursor last applied on the focused surface, so moving within one
+    /// element makes no Wayland request (RFC-0073 §4).
+    applied_cursor: Option<CursorIcon>,
     /// The surface that has the keyboard.
     keyboard_focus: Option<SurfaceId>,
     modifiers: KeyModifiers,
@@ -75,6 +72,7 @@ impl Devices {
     pub(crate) fn surface_gone(&mut self, id: SurfaceId) {
         if self.pointer_focus == Some(id) {
             self.pointer_focus = None;
+            self.applied_cursor = None;
         }
         if self.keyboard_focus == Some(id) {
             self.keyboard_focus = None;
@@ -126,14 +124,16 @@ impl Shell {
     pub(crate) fn add_capability(&mut self, seat: &WlSeat, capability: Capability) {
         match capability {
             Capability::Pointer => {
-                let Ok(proxy) = self.seats.get_pointer(&self.qh, seat) else {
+                let Ok(pointer) = self.seats.get_pointer_with_theme(
+                    &self.qh,
+                    seat,
+                    self.shm.wl_shm(),
+                    self.compositor.create_surface(&self.qh),
+                    ThemeSpec::default(),
+                ) else {
                     return;
                 };
-                let shape = self
-                    .cursor_shape
-                    .as_ref()
-                    .map(|m| m.get_shape_device(&proxy, &self.qh));
-                self.seat.seat_mut(seat).pointer = Some(Pointer { proxy, shape });
+                self.seat.seat_mut(seat).pointer = Some(pointer);
             }
             Capability::Keyboard => {
                 let proxy = seat.get_keyboard(&self.qh, ());
@@ -161,11 +161,12 @@ impl Shell {
         match capability {
             Capability::Pointer => {
                 if let Some(p) = s.pointer.take() {
-                    if p.proxy.version() >= 3 {
-                        p.proxy.release();
+                    if p.pointer().version() >= 3 {
+                        p.pointer().release();
                     }
                 }
                 self.seat.pointer_focus = None;
+                self.seat.applied_cursor = None;
             }
             Capability::Keyboard => {
                 let held = s.keyboard.take().and_then(|k| {
@@ -205,21 +206,23 @@ impl Shell {
             };
             let (x, y) = (event.position.0 as f32, event.position.1 as f32);
             match event.kind {
-                PointerEventKind::Enter { serial } => {
+                PointerEventKind::Enter { .. } => {
                     self.seat.pointer_focus = Some(id);
-                    self.set_default_cursor(serial);
+                    self.seat.applied_cursor = None;
+                    self.apply_cursor_icon(self.host.cursor(id));
                     self.host.on_cursor_moved(id, x, y);
                 }
                 PointerEventKind::Leave { .. } => {
                     if self.seat.pointer_focus == Some(id) {
                         self.seat.pointer_focus = None;
+                        self.seat.applied_cursor = None;
                     }
                     self.host.on_cursor_moved(id, OFF_SURFACE, OFF_SURFACE);
                 }
                 PointerEventKind::Motion { .. } => self.host.on_cursor_moved(id, x, y),
                 PointerEventKind::Press { button, serial, .. } => {
                     self.seat.pressed(serial, |s| {
-                        s.pointer.as_ref().is_some_and(|p| &p.proxy == pointer)
+                        s.pointer.as_ref().is_some_and(|p| p.pointer() == pointer)
                     });
                     self.host.on_pointer_input(
                         id,
@@ -257,14 +260,37 @@ impl Shell {
         }
     }
 
-    /// The arrow, which a surface that sets no cursor would otherwise show as
-    /// whatever the last client left.
-    fn set_default_cursor(&self, serial: u32) {
+    /// Syncs the pointer cursor on the currently focused surface, issuing a
+    /// Wayland request only when the resolved cursor changed (RFC-0073 §4).
+    pub(crate) fn sync_cursor(&mut self) {
+        let Some(id) = self.seat.pointer_focus else {
+            return;
+        };
+        let want = self.host.cursor(id);
+        if self.seat.applied_cursor == Some(want) {
+            return;
+        }
+        self.apply_cursor_icon(want);
+    }
+
+    /// Sends `icon` to every seat's pointer using `wp_cursor_shape_v1` with
+    /// `wl_shm` theme fallback via `ThemedPointer` (or `hide_cursor` for
+    /// [`CursorIcon::None`]).
+    fn apply_cursor_icon(&mut self, icon: CursorIcon) {
         for s in &self.seat.seats {
-            if let Some(shape) = s.pointer.as_ref().and_then(|p| p.shape.as_ref()) {
-                shape.set_shape(serial, Shape::Default);
+            let Some(pointer) = s.pointer.as_ref() else {
+                continue;
+            };
+            match crate::cursor::to_winit_cursor(icon) {
+                Some(winit_icon) => {
+                    let _ = pointer.set_cursor(&self.conn, winit_icon);
+                }
+                None => {
+                    let _ = pointer.hide_cursor();
+                }
             }
         }
+        self.seat.applied_cursor = Some(icon);
     }
 
     // ── touch ───────────────────────────────────────────────────────────

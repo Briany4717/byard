@@ -224,6 +224,191 @@ pub enum PointerState {
     Released,
 }
 
+/// The pointer cursor shape an element or native view asks for (RFC-0073 §4).
+///
+/// Platform-independent: `byard-platform` maps each variant onto the host
+/// windowing library's cursor icon (or hides the cursor for [`CursorIcon::None`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CursorIcon {
+    /// The platform's standard arrow cursor.
+    #[default]
+    Default,
+    /// Pointing hand (links, clickable controls).
+    Pointer,
+    /// Horizontal I-beam for selectable or editable text (`TextField` default).
+    Text,
+    /// Vertical I-beam for vertical text.
+    VerticalText,
+    /// Crosshair for precision selection.
+    Crosshair,
+    /// Four-way move cursor.
+    Move,
+    /// Open hand indicating draggable content.
+    Grab,
+    /// Closed hand while dragging.
+    Grabbing,
+    /// Action not allowed / forbidden.
+    NotAllowed,
+    /// Busy / waiting (hourglass or spinner).
+    Wait,
+    /// Background activity while still interactive.
+    Progress,
+    /// Help / question mark.
+    Help,
+    /// Copy drag-and-drop indicator.
+    Copy,
+    /// Alias / shortcut link indicator.
+    Alias,
+    /// Zoom in (magnifying glass with plus).
+    ZoomIn,
+    /// Zoom out (magnifying glass with minus).
+    ZoomOut,
+    /// North edge resize.
+    ResizeN,
+    /// South edge resize.
+    ResizeS,
+    /// East edge resize.
+    ResizeE,
+    /// West edge resize.
+    ResizeW,
+    /// North-east corner resize.
+    ResizeNe,
+    /// North-west corner resize.
+    ResizeNw,
+    /// South-east corner resize.
+    ResizeSe,
+    /// South-west corner resize.
+    ResizeSw,
+    /// East-west horizontal resize.
+    ResizeEw,
+    /// North-south vertical resize.
+    ResizeNs,
+    /// North-east / south-west diagonal resize.
+    ResizeNesw,
+    /// North-west / south-east diagonal resize.
+    ResizeNwse,
+    /// Column splitter resize.
+    ResizeCol,
+    /// Row splitter resize.
+    ResizeRow,
+    /// Hide the pointer cursor.
+    None,
+}
+
+impl CursorIcon {
+    /// Every keyword `cursor:` accepts in `byld` (RFC-0073 §4).
+    pub const KEYWORDS: [&'static str; 31] = [
+        "default",
+        "pointer",
+        "text",
+        "vertical_text",
+        "crosshair",
+        "move",
+        "grab",
+        "grabbing",
+        "not_allowed",
+        "wait",
+        "progress",
+        "help",
+        "copy",
+        "alias",
+        "zoom_in",
+        "zoom_out",
+        "resize_n",
+        "resize_s",
+        "resize_e",
+        "resize_w",
+        "resize_ne",
+        "resize_nw",
+        "resize_se",
+        "resize_sw",
+        "resize_ew",
+        "resize_ns",
+        "resize_nesw",
+        "resize_nwse",
+        "resize_col",
+        "resize_row",
+        "none",
+    ];
+
+    /// Parses a `byld` `cursor:` keyword into its [`CursorIcon`] variant.
+    #[must_use]
+    pub fn from_keyword(word: &str) -> Option<Self> {
+        match word {
+            "default" => Some(Self::Default),
+            "pointer" => Some(Self::Pointer),
+            "text" => Some(Self::Text),
+            "vertical_text" => Some(Self::VerticalText),
+            "crosshair" => Some(Self::Crosshair),
+            "move" => Some(Self::Move),
+            "grab" => Some(Self::Grab),
+            "grabbing" => Some(Self::Grabbing),
+            "not_allowed" => Some(Self::NotAllowed),
+            "wait" => Some(Self::Wait),
+            "progress" => Some(Self::Progress),
+            "help" => Some(Self::Help),
+            "copy" => Some(Self::Copy),
+            "alias" => Some(Self::Alias),
+            "zoom_in" => Some(Self::ZoomIn),
+            "zoom_out" => Some(Self::ZoomOut),
+            "resize_n" => Some(Self::ResizeN),
+            "resize_s" => Some(Self::ResizeS),
+            "resize_e" => Some(Self::ResizeE),
+            "resize_w" => Some(Self::ResizeW),
+            "resize_ne" => Some(Self::ResizeNe),
+            "resize_nw" => Some(Self::ResizeNw),
+            "resize_se" => Some(Self::ResizeSe),
+            "resize_sw" => Some(Self::ResizeSw),
+            "resize_ew" => Some(Self::ResizeEw),
+            "resize_ns" => Some(Self::ResizeNs),
+            "resize_nesw" => Some(Self::ResizeNesw),
+            "resize_nwse" => Some(Self::ResizeNwse),
+            "resize_col" => Some(Self::ResizeCol),
+            "resize_row" => Some(Self::ResizeRow),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    /// The `byld` keyword for this cursor icon.
+    #[must_use]
+    pub const fn as_keyword(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Pointer => "pointer",
+            Self::Text => "text",
+            Self::VerticalText => "vertical_text",
+            Self::Crosshair => "crosshair",
+            Self::Move => "move",
+            Self::Grab => "grab",
+            Self::Grabbing => "grabbing",
+            Self::NotAllowed => "not_allowed",
+            Self::Wait => "wait",
+            Self::Progress => "progress",
+            Self::Help => "help",
+            Self::Copy => "copy",
+            Self::Alias => "alias",
+            Self::ZoomIn => "zoom_in",
+            Self::ZoomOut => "zoom_out",
+            Self::ResizeN => "resize_n",
+            Self::ResizeS => "resize_s",
+            Self::ResizeE => "resize_e",
+            Self::ResizeW => "resize_w",
+            Self::ResizeNe => "resize_ne",
+            Self::ResizeNw => "resize_nw",
+            Self::ResizeSe => "resize_se",
+            Self::ResizeSw => "resize_sw",
+            Self::ResizeEw => "resize_ew",
+            Self::ResizeNs => "resize_ns",
+            Self::ResizeNesw => "resize_nesw",
+            Self::ResizeNwse => "resize_nwse",
+            Self::ResizeCol => "resize_col",
+            Self::ResizeRow => "resize_row",
+            Self::None => "none",
+        }
+    }
+}
+
 /// The event kinds the Phase-2 router models.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EventKind {
@@ -735,6 +920,15 @@ pub trait PlatformHost {
         None
     }
 
+    /// The pointer cursor this frame resolved for `surface` (RFC-0073 §4).
+    /// The platform thread reads it after each redraw and tells the OS window
+    /// only when it differs from the cursor last applied to that surface.
+    ///
+    /// Defaults to [`CursorIcon::Default`].
+    fn cursor(&self, _surface: crate::SurfaceId) -> CursorIcon {
+        CursorIcon::Default
+    }
+
     /// Called with `true` when an assistive technology connects to the window
     /// and `false` when the last one goes (RFC-0042 §5). A host passes it on
     /// to its engine ([`Engine::set_access_active`](crate::engine::Engine::set_access_active)),
@@ -864,6 +1058,18 @@ mod tests {
     }
 
     use super::*;
+
+    /// RFC-0073 §4: every keyword the language lists parses back to the same
+    /// keyword, so the attribute's vocabulary and the platform type cannot
+    /// drift apart.
+    #[test]
+    fn every_cursor_keyword_round_trips_through_the_enum() {
+        for keyword in CursorIcon::KEYWORDS {
+            let icon = CursorIcon::from_keyword(keyword).expect("listed keyword parses");
+            assert_eq!(icon.as_keyword(), keyword);
+        }
+        assert_eq!(CursorIcon::from_keyword("flibber"), None);
+    }
 
     /// Minimal `PlatformHost` that exercises only the trait's default
     /// methods, so the default `on_close_requested` body is covered without

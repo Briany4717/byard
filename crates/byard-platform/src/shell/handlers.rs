@@ -30,10 +30,11 @@ use smithay_client_toolkit::shell::wlr_layer::{
 };
 use smithay_client_toolkit::shell::xdg::popup::{Popup, PopupConfigure, PopupHandler};
 use smithay_client_toolkit::shell::xdg::window::{Window, WindowConfigure, WindowHandler};
+use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{
     delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_touch, delegate_xdg_popup, delegate_xdg_shell, delegate_xdg_window,
-    registry_handlers,
+    delegate_seat, delegate_shm, delegate_touch, delegate_xdg_popup, delegate_xdg_shell,
+    delegate_xdg_window, registry_handlers,
 };
 
 use super::{Role, Shell, layer, popup};
@@ -47,6 +48,7 @@ delegate_layer!(Shell);
 delegate_xdg_shell!(Shell);
 delegate_xdg_window!(Shell);
 delegate_xdg_popup!(Shell);
+delegate_shm!(Shell);
 delegate_registry!(Shell);
 
 impl Shell {
@@ -396,5 +398,11 @@ impl Dispatch<WpFractionalScaleV1, SurfaceId> for Shell {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
             state.set_scale(*id, layer::fractional_scale(scale));
         }
+    }
+}
+
+impl ShmHandler for Shell {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
     }
 }

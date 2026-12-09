@@ -1029,6 +1029,9 @@ pub struct Interpreter {
     /// mount and unmount the element's own lifetime rather than a second thing
     /// for a package author to get right.
     native_views: Vec<Box<dyn byard_core::render::NativeView>>,
+    /// Per-slot cursor set by a native view's `on_event` via `cx.set_cursor`
+    /// (RFC-0073 §4). Kept in sync with [`native_views`](Self::native_views).
+    native_cursors: Vec<Option<byard_core::CursorIcon>>,
     /// Tessellated path meshes, keyed by a fingerprint of the commands that
     /// produced them (RFC-0037).
     ///
@@ -2500,6 +2503,10 @@ impl Interpreter {
         // ones that closed, and where a bound `focused:` asks.
         self.settle_focus();
 
+        // RFC-0073 §4: resolve the pointer cursor for this frame after all
+        // elements and overlays have registered their cursor regions.
+        frame.set_pointer_cursor(self.router.resolve_cursor());
+
         // RFC-0032 §R3 step 6, and the last thing this frame does before its
         // primitives leave the interpreter: replace the blanket `dirty: true`
         // every emission site writes with what actually changed, by comparing
@@ -2711,6 +2718,7 @@ impl Interpreter {
             view.on_unmount();
         }
         self.native_views.clear();
+        self.native_cursors.clear();
         self.native_call_owners.clear();
         self.native_generation = self.native_generation.wrapping_add(1);
         // Lowered standalone (by `check`, or as an app's root) nothing calls

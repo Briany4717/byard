@@ -10,6 +10,14 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Pointer cursors (`cursor:`).** Every element accepts a reactive `cursor:` attribute (`default`, `pointer`, `text`, `vertical_text`, `crosshair`, `move`, `grab`, `grabbing`, `not_allowed`, `wait`, `progress`, `help`, `copy`, `alias`, `zoom_in`, `zoom_out`, the resize cursors `resize_n` through `resize_row`, and `none`). `TextField` defaults to `text`, `disabled` elements show their own `cursor:` or `default`, the cursor follows the topmost hit element across `Overlay` and `ScrollView` (including scroll and layout changes under a still pointer), a pressed element keeps its cursor until release, and the host updates the platform cursor only when it changes. Native views can set the pointer cursor from `on_event` via `cx.set_cursor(icon)`. RFC-0073 §4.
+
+### Changed
+
+- **For Rust code: `NativeView::on_event` takes `cx: &mut EventCtx`.** The context carries `cx.set_cursor(icon)` for setting the pointer cursor while the pointer is over the view, and is re-exported alongside `CursorIcon` from `byard::render`.
+
 ### Fixed
 
 - **Popups from a panel on Wayland.** An anchored `Overlay` in a `Panel` opened a popup the Wayland backend could not make, and the program stopped. It is an `xdg_popup` now, placed by the compositor; one with the grab closes on a click outside it.

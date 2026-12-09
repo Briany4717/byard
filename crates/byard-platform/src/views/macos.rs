@@ -816,7 +816,7 @@ mod tests {
     fn an_overlay_view_sits_above_the_platform_views_and_hit_tests_as_itself() {
         let mut b = backend();
         let host = make_host(&mut b);
-        host.place(&placement([0.0, 0.0, 200.0, 100.0]));
+        host.place(&placement([0.0, 0.0, 200.0, 100.0]), 1.0);
         let overlay = promoted(1, [20.0, 30.0, 100.0, 50.0]);
         let (view, is_new) = b
             .place_overlay(byard_core::SurfaceId::MAIN, &overlay)

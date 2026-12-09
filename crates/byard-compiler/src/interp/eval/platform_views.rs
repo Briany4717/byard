@@ -8,7 +8,7 @@
 //! event comes back as an [`InputEvent`](byard_core::InputEvent) of kind
 //! [`PlatformEvent`](byard_core::EventKind::PlatformEvent).
 
-use byard_core::relay::{InputSender, WakeSlot};
+use byard_core::relay::{InputSender, PlatformChangeSender, WakeSlot};
 use byard_core::render::{
     Placement, PlatformClip, PlatformEmitter, PlatformViewChange, PlatformViewId,
 };
@@ -23,11 +23,7 @@ impl Interpreter {
     /// mounted platform view can ask the main thread for an OS view and raise
     /// its events (RFC-0069 §2). A tool that runs no window leaves both unset
     /// and platform views make nothing.
-    pub fn set_platform_channels(
-        &mut self,
-        changes: crossbeam_channel::Sender<PlatformViewChange>,
-        input: InputSender,
-    ) {
+    pub fn set_platform_channels(&mut self, changes: PlatformChangeSender, input: InputSender) {
         self.platform_tx = Some(changes);
         self.platform_input = Some(input);
     }
@@ -35,7 +31,7 @@ impl Interpreter {
     /// Queues one change for the main thread, if this run has one.
     fn send_platform_change(&self, change: PlatformViewChange) {
         if let Some(tx) = &self.platform_tx {
-            let _ = tx.send(change);
+            tx.send(change);
         }
     }
 

@@ -56,17 +56,17 @@ fn wired(
 ) -> (
     Interpreter,
     Vec<RenderNode>,
-    crossbeam_channel::Receiver<PlatformViewChange>,
+    byard_core::relay::PlatformChangeSender,
 ) {
     register_probe();
     let parsed = crate::parser::parse(src);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     let mut interp = Interpreter::new();
     interp.load_views(&parsed.views);
-    let (tx, rx) = crossbeam_channel::unbounded();
+    let changes = byard_core::relay::PlatformChangeSender::new();
     let (input, _input_rx) = crossbeam_channel::unbounded();
     // Before lowering: mounting a platform view is what asks for its OS view.
-    interp.set_platform_channels(tx, byard_core::relay::InputSender::new(input));
+    interp.set_platform_channels(changes.clone(), byard_core::relay::InputSender::new(input));
     let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
     let view = parsed
         .views
@@ -74,7 +74,7 @@ fn wired(
         .find(|v| v.name.as_str() == "V")
         .unwrap();
     let tree = interp.lower_view(view, &known);
-    (interp, tree, rx)
+    (interp, tree, changes)
 }
 
 fn render(interp: &mut Interpreter, tree: &[RenderNode]) -> byard_core::frame::RenderFrame {
@@ -83,8 +83,8 @@ fn render(interp: &mut Interpreter, tree: &[RenderNode]) -> byard_core::frame::R
     frame
 }
 
-fn drain(rx: &crossbeam_channel::Receiver<PlatformViewChange>) -> Vec<PlatformViewChange> {
-    rx.try_iter().collect()
+fn drain(rx: &byard_core::relay::PlatformChangeSender) -> Vec<PlatformViewChange> {
+    rx.drain()
 }
 
 fn signal(interp: &mut Interpreter, name: &str) -> SignalId {

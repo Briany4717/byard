@@ -12,8 +12,9 @@
 )]
 
 /// Returns freed heap pages back to the OS on platforms where the system
-/// allocator retains them (`malloc_trim(0)` on Linux glibc and
-/// `malloc_zone_pressure_relief(NULL, 0)` on macOS).
+/// allocator retains them (`malloc_trim(0)` on Linux glibc,
+/// `malloc_zone_pressure_relief(NULL, 0)` on macOS, and
+/// `HeapCompact(GetProcessHeap(), 0)` on Windows).
 pub fn trim_os_heap() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -35,6 +36,23 @@ pub fn trim_os_heap() {
         // zones, and `goal = 0` releases as many free pages as possible.
         unsafe {
             let _ = malloc_zone_pressure_relief(core::ptr::null_mut(), 0);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetProcessHeap() -> *mut core::ffi::c_void;
+            fn HeapCompact(h_heap: *mut core::ffi::c_void, dw_flags: u32) -> usize;
+        }
+        // SAFETY: `GetProcessHeap` returns the default process heap handle
+        // (serialized and valid for the lifetime of the process), and
+        // `HeapCompact(heap, 0)` coalesces and decommits free blocks.
+        unsafe {
+            let heap = GetProcessHeap();
+            if !heap.is_null() {
+                let _ = HeapCompact(heap, 0);
+            }
         }
     }
 }

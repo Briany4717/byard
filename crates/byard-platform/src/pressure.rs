@@ -496,12 +496,21 @@ mod os {
                         if signaled != WAIT_OBJECT_0 {
                             break;
                         }
-                        let mut status = MemoryStatusEx {
-                            dw_length: core::mem::size_of::<MemoryStatusEx>() as u32,
-                            ..MemoryStatusEx::default()
-                        };
-                        let level = if GlobalMemoryStatusEx(&raw mut status) != 0 {
-                            classify_windows_memory(status.ull_avail_phys, status.ull_total_phys)
+                        let level = if let Ok(dw_length) =
+                            u32::try_from(core::mem::size_of::<MemoryStatusEx>())
+                        {
+                            let mut status = MemoryStatusEx {
+                                dw_length,
+                                ..MemoryStatusEx::default()
+                            };
+                            if GlobalMemoryStatusEx(&raw mut status) != 0 {
+                                classify_windows_memory(
+                                    status.ull_avail_phys,
+                                    status.ull_total_phys,
+                                )
+                            } else {
+                                byard_core::MemoryPressure::Moderate
+                            }
                         } else {
                             byard_core::MemoryPressure::Moderate
                         };

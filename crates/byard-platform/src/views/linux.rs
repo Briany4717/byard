@@ -901,6 +901,9 @@ mod tests {
                 &[],
                 &mut || {},
             );
+            if i % 10 == 9 {
+                queue.roundtrip(&mut state).unwrap();
+            }
         }
         queue.roundtrip(&mut state).unwrap();
         assert!(hosts.live.is_empty());

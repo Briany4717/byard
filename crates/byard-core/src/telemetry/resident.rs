@@ -12,7 +12,8 @@
 )]
 
 /// Returns freed heap pages back to the OS on platforms where the system
-/// allocator retains them (currently `malloc_trim(0)` on Linux glibc).
+/// allocator retains them (`malloc_trim(0)` on Linux glibc and
+/// `malloc_zone_pressure_relief(NULL, 0)` on macOS).
 pub fn trim_os_heap() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -23,6 +24,17 @@ pub fn trim_os_heap() {
         // top-of-heap / free-bin pages back to the kernel via `madvise`.
         unsafe {
             let _ = malloc_trim(0);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut core::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: Passing a null zone relieves pressure across all malloc
+        // zones, and `goal = 0` releases as many free pages as possible.
+        unsafe {
+            let _ = malloc_zone_pressure_relief(core::ptr::null_mut(), 0);
         }
     }
 }

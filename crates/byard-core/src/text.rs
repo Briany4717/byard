@@ -280,6 +280,7 @@ impl TextMeasurer {
             }
             crate::MemoryPressure::Critical => {
                 self.cache.clear();
+                self.scratch = Buffer::new_empty(Metrics::new(16.0, 20.0));
                 reset_font_system_caches(&mut self.font_system);
             }
         }

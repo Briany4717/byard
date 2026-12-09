@@ -487,6 +487,8 @@ mod os {
             let Ok(handle) = std::thread::Builder::new()
                 .name("byard-win-pressure".to_string())
                 .spawn(move || {
+                    let notify_handle = notify_handle;
+                    let stop_handle = stop_handle;
                     let wait_handles = [notify_handle.0, stop_handle.0];
                     loop {
                         let signaled =

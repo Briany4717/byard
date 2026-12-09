@@ -2223,6 +2223,7 @@ impl EncoderSubsystem {
             );
             self.last_vectors.shrink_to_fit();
             self.groups.release_target();
+            self.pipelines.trim_pressure(level);
             self.blur_scratch.clear();
             self.blur_scratch.shrink_to_fit();
 

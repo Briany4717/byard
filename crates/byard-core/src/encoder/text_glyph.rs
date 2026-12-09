@@ -977,6 +977,7 @@ impl TextGlyphPipeline {
                 self.free_buffers.clear();
                 self.free_buffers.shrink_to_fit();
                 self.renderers.clear();
+                self.renderers.shrink_to_fit();
                 self.atlas = crate::gpu::Tracked::new(
                     crate::gpu::Kind::GlyphAtlas,
                     TextAtlas::with_color_mode(

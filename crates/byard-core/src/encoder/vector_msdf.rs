@@ -425,7 +425,7 @@ impl VectorAtlas {
     }
 
     /// Rebuilds the atlas texture to the smallest power-of-two square (down to
-    /// [`COMPACT_MIN_SIZE`]) that holds only the cells referenced by
+    /// `COMPACT_MIN_SIZE`) that holds only the cells referenced by
     /// `working_set` (RFC-0072 §4). Off-screen cells are dropped.
     pub fn rebuild_to_working_set(
         &mut self,

@@ -51,8 +51,7 @@ pub use byard_core::RegistrationError;
 pub use byard_core::bridge;
 
 /// A stream a controller method can return (RFC-0070 §1):
-/// [`Stream`](byard_core::bridge::Stream), [`feed`](byard_core::bridge::feed)
-/// and the [`Sender`](byard_core::bridge::Sender) it hands the producer.
+/// [`Stream`], [`feed`] and the [`Sender`] it hands the producer.
 pub use byard_core::bridge::{Sender, Stream, feed};
 
 /// Marks a Rust struct as a byard controller (field metadata) and, on its `impl`

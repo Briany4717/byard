@@ -113,6 +113,10 @@ impl HostView {
 
     /// The `CATransaction` applies the placement with the present, so there is
     /// nothing left to do after it.
+    #[allow(
+        clippy::unused_self,
+        reason = "the shared host code calls after_present on every host view"
+    )]
     pub(super) fn after_present(&self) {}
 
     pub(super) fn parent(&self) -> HostParent {
@@ -243,6 +247,10 @@ impl Backend {
         CATransaction::commit();
     }
 
+    #[allow(
+        clippy::unused_self,
+        reason = "the shared host code calls commit_surface on every backend"
+    )]
     pub(super) fn commit_surface(&self, _surface: byard_core::SurfaceId) {}
 }
 

@@ -1,6 +1,6 @@
 //! The platform-view host on platforms that do not have one yet.
 //!
-//! Windows gets a DirectComposition host in its own issue (RFC-0069 §3). Until
+//! Windows gets a `DirectComposition` host in its own issue (RFC-0069 §3). Until
 //! then a platform view creates nothing here: the Rust half is never called,
 //! and the byld element still lays out and draws its placeholder, so a program
 //! using one runs rather than stopping on a host that cannot embed it.

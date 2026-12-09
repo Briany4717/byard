@@ -1783,14 +1783,17 @@ mod tests {
         let relay = Arc::new(Relay::new().unwrap());
         let counter = Arc::new(AtomicUsize::new(0));
         let counter_clone = Arc::clone(&counter);
+        let (tick_tx, tick_rx) = bounded(1);
 
         let handle = Relay::spawn_logic_thread(&relay, move |_frame| {
             counter_clone.fetch_add(1, Ordering::SeqCst);
+            let _ = tick_tx.try_send(());
         })
         .expect("thread spawn should succeed in tests");
 
-        // Give the thread a moment to run, then ask it to stop.
-        thread::sleep(Duration::from_millis(20));
+        tick_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("logic thread should run at least one tick");
         relay.request_shutdown();
         handle.join().expect("logic thread must not panic");
 

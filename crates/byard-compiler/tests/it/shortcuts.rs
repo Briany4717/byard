@@ -472,13 +472,20 @@ fn a_menu_can_read_the_mounted_chords() {
         "View Main() {\n    shortcut \"mod+t\" => {}\n    shortcut \"mod+shift+w\" => {}\n}\n",
     );
     let chords = app.interp.active_shortcuts();
-    assert_eq!(
-        chords,
+    let expected = if cfg!(target_os = "macos") {
+        // "Cmd+T" < "Shift+Cmd+W"
+        [
+            KeyChord::parse("mod+t").expect("a chord"),
+            KeyChord::parse("mod+shift+w").expect("a chord"),
+        ]
+    } else {
+        // "Ctrl+Shift+W" < "Ctrl+T"
         [
             KeyChord::parse("mod+shift+w").expect("a chord"),
             KeyChord::parse("mod+t").expect("a chord"),
         ]
-    );
+    };
+    assert_eq!(chords, expected);
     // And nothing for a program that declares none.
     let plain = App::start("View Main() { Text(\"plain\") }\n");
     assert_eq!(plain.interp.active_shortcuts(), Vec::<KeyChord>::new());

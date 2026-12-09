@@ -1972,6 +1972,12 @@ pub struct RenderFrame {
     /// drained by the encoder (RFC-0039).
     native_textures: Vec<crate::render::TextureRequest>,
 
+    /// External-texture backend capabilities stamped by the relay so
+    /// [`RenderCtx::import_texture`](crate::render::RenderCtx::import_texture)
+    /// reports unavailable backends/extensions synchronously without allocating.
+    #[cfg(feature = "external-textures")]
+    external_support: Option<std::sync::Arc<crate::render::ExternalSupport>>,
+
     /// Controller requests this frame's native views issued (RFC-0039), in
     /// emission order. Drained by the engine after the walk.
     native_calls: Vec<crate::render::NativeCall>,
@@ -2531,6 +2537,16 @@ impl RenderFrame {
         self.backdrop_clips.push(c);
     }
 
+    /// Installs the shared external-texture capability probe on this frame
+    /// (RFC-0069 §10b).
+    #[cfg(feature = "external-textures")]
+    pub fn set_external_support(
+        &mut self,
+        support: Option<std::sync::Arc<crate::render::ExternalSupport>>,
+    ) {
+        self.external_support = support;
+    }
+
     /// Draws one native view into this frame (RFC-0039).
     ///
     /// The engine calls this where it lowers an intrinsic: the view is handed
@@ -2560,6 +2576,8 @@ impl RenderFrame {
             depth,
             id,
         );
+        #[cfg(feature = "external-textures")]
+        cx.set_shared_external_support(self.external_support.as_ref());
         match clip {
             Some(shape) => cx.clip(shape, |cx| view.render(layout, cx)),
             None => view.render(layout, &mut cx),

@@ -49,6 +49,7 @@ pub use platform::{
     EventKind, ImeEvent, InputEvent, InputPayload, KeyModifiers, PlatformHost, PointerButton,
     PointerState, WindowSize,
 };
+pub use relay::Wake;
 pub use surface::{PerSurface, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec};
 
 /// Trait representing a logic tick execution runner.
@@ -125,6 +126,23 @@ pub trait LogicRuntime {
         _input_events: &[InputEvent],
     ) -> relay::SurfaceTick {
         relay::SurfaceTick::default()
+    }
+
+    /// Whether this runtime tracks [`Wake`] resolution itself through
+    /// [`was_woken`](Self::was_woken) (for instance, ignoring wakes for
+    /// unmounted or hidden native views). Defaults to `false`, meaning any
+    /// wake asks the renderer for a frame.
+    fn handles_wake(&self) -> bool {
+        false
+    }
+
+    /// Notifies the runtime that a [`Wake`] fired before this tick.
+    fn on_wake(&mut self, _frame: bool, _view: bool) {}
+
+    /// Whether the tick that just ran should wake the renderer because of a
+    /// [`Wake`].
+    fn was_woken(&self) -> bool {
+        false
     }
 }
 

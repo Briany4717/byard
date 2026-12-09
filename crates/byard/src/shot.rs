@@ -249,7 +249,8 @@ impl App {
         let (w, h) = (width as f32, height as f32);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
-        let mut target = Target::new(pw, ph, scale, (w, h))?;
+        let mut target = Target::new(pw, ph, scale, (w, h), &relay)?;
+        let mut lost = Vec::new();
 
         if let Some(dark) = plan.system_dark {
             announce_scheme(&mut interp, dark);
@@ -263,6 +264,16 @@ impl App {
         let mut still = 0_u32;
         let mut gestures = plan.gestures.iter();
         loop {
+            lost.clear();
+            relay.drain_texture_lost(&mut lost);
+            if !lost.is_empty() {
+                interp.on_texture_lost(&lost);
+            }
+            let (fw, vw) = relay.take_wakes();
+            if fw || vw {
+                interp.on_wake(fw, vw);
+                still = 0;
+            }
             let mut replies = Vec::new();
             while let Some(reply) = relay.try_recv_io_result() {
                 replies.push(reply);
@@ -291,7 +302,7 @@ impl App {
                 }
             }
             interp.tick();
-            let mut frame = RenderFrame::new();
+            let mut frame = relay.acquire_recycled();
             frame.request_full_redraw();
             frame.set_access_wanted(plan.access.is_some());
             interp.render(&tree, &mut frame, w, h);
@@ -420,13 +431,19 @@ struct Target {
 }
 
 impl Target {
-    fn new(pw: u32, ph: u32, scale: f32, logical: (f32, f32)) -> Result<Self, ByardError> {
+    fn new(
+        pw: u32,
+        ph: u32,
+        scale: f32,
+        logical: (f32, f32),
+        relay: &Relay,
+    ) -> Result<Self, ByardError> {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
                 .map_err(|e| gpu("no GPU adapter", e))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let desc = wgpu::DeviceDescriptor {
             label: Some("byard shot"),
             // Asked for where the GPU has it, so a traced shot times its
             // passes; nothing else depends on it.
@@ -434,7 +451,10 @@ impl Target {
             required_limits: byard_core::engine::device_limits(&adapter),
             memory_hints: wgpu::MemoryHints::Performance,
             ..Default::default()
-        }))
+        };
+        let (device, queue) = pollster::block_on(
+            byard_core::engine::request_device_with_external_textures(&adapter, &desc),
+        )
         .map_err(|e| gpu("no GPU device", e))?;
         let (device, queue) = (Arc::new(device), Arc::new(queue));
         let format = wgpu::TextureFormat::Rgba8Unorm;
@@ -446,6 +466,14 @@ impl Target {
             pw,
             ph,
         ))?;
+        encoder.set_texture_lost_sender(relay.texture_lost_sender());
+        #[cfg(feature = "external-textures")]
+        {
+            let support =
+                byard_core::render::ExternalSupport::from_adapter_and_device(&adapter, &device);
+            encoder.set_external_support(support.clone());
+            relay.set_external_support(support);
+        }
         encoder.update_viewport(
             Viewport {
                 width: logical.0,

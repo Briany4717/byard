@@ -106,6 +106,8 @@ impl NativeView for Sparkline {
 - **`on_event`** handles a routed input event, in the view's own coordinates, and says
   whether it took it. Declining passes the event on to whatever is behind.
 - **`on_mount`** and **`on_unmount`** mark the element appearing and going.
+- **`attach`** runs once after mount on the logic thread and hands over an `AttachCtx` with
+  a [`Wake`](https://docs.rs/byard/latest/byard/struct.Wake.html) handle.
 - **`on_result`** receives the answer to a controller call the view made.
 
 The context hands out no device, no queue and no texture to keep. A view that needs a frame
@@ -162,6 +164,46 @@ impl NativeView for Thumbnail {
   next time it has the pixels. The engine budgets them per view, so one view with many
   pictures does not spend every other view's share.
 
+## Sharing GPU memory without a copy (`external-textures`)
+
+When another renderer (a web engine, a video decoder, a camera, or a separate GPU
+device) already produces frames on the GPU, copying pixels through the CPU wastes
+memory and bandwidth. Enable the opt-in `external-textures` feature on `byard` (apps that
+do not enable it compile none of this code) and hand the shared GPU handle to
+`RenderCtx::import_texture`, `RenderCtx::import`, or a double/triple-buffered
+`ExternalChain`:
+
+```rust,ignore
+use byard::render::{ExternalChain, ImageFit, Layout, NativeView, RenderCtx};
+
+struct SharedVideo {
+    chain: ExternalChain,
+}
+
+impl NativeView for SharedVideo {
+    fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
+        if let Some(frame) = cx.external(&self.chain) {
+            cx.draw_texture(frame, layout, ImageFit::Fill);
+        }
+    }
+}
+```
+
+- **Backends.** macOS imports `IOSurface` with `MTLSharedEvent` fences; Linux imports
+  `dmabuf` with DRM format modifiers via `VK_EXT_external_memory_dma_buf` and `sync_file`
+  or timeline semaphore fences; Windows imports DXGI shared NT handles with
+  `ID3D12Fence`.
+- **No blocking.** On the render thread, Byard checks the producer's fence without
+  waiting and draws the newest completed buffer in the chain (or the previous complete
+  frame if the producer stalls). When Byard's GPU work finishes reading a buffer
+  (`Queue::on_submitted_work_done`), the chain notifies the producer's release callback so
+  the slot can be reused safely.
+- **Device loss and fallback.** If either side loses its GPU device, the view receives
+  `NativeView::on_texture_lost`, draws a placeholder, and re-imports when the producer
+  re-shares. When external import is unavailable (wrong backend, missing Vulkan
+  extension, or a software adapter), `import_texture` and `import` return `ImportError`
+  naming why; fall back to `RenderCtx::texture` and `write_texture`.
+
 ## Asking for data
 
 A native view never waits or touches a thread. When it needs something, it calls a
@@ -171,6 +213,56 @@ exactly this: it notices its data changed, asks the `Stats` controller for the m
 draws the last answer it was given until a better one arrives. Nothing blocks the frame.
 
 A controller hands a view a picture as `HostValue::Bytes`.
+
+## Waking from another thread
+
+`cx.request_repaint()` only exists inside `render`, on the logic thread. When another thread
+produces values of its own, such as a decoder, a sensor or a stream of frames, ask for a
+`Wake` in `attach`:
+
+```rust,ignore,excerpt
+#[byard::native_view(name = "LiveMeter")]
+#[derive(Default)]
+struct LiveMeter {
+    #[prop]
+    color: u32,
+    latest: Arc<AtomicU64>,
+    running: Arc<AtomicBool>,
+}
+
+impl NativeView for LiveMeter {
+    fn attach(&mut self, cx: &AttachCtx<'_>) {
+        let wake = cx.wake();
+        let latest = Arc::clone(&self.latest);
+        let running = Arc::clone(&self.running);
+        running.store(true, Ordering::Release);
+        std::thread::spawn(move || {
+            let mut n = 1_u64;
+            while running.load(Ordering::Acquire) {
+                latest.store(n, Ordering::Release);
+                wake.view();
+                n += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+    }
+
+    fn on_unmount(&mut self) {
+        self.running.store(false, Ordering::Release);
+    }
+
+    fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
+        let value = self.latest.load(Ordering::Acquire);
+        // …
+    }
+}
+```
+
+`Wake` is `Send + Sync + Clone`. Calling `wake.view()` asks for this view to be rendered
+again in the next frame; `wake.frame()` asks for a frame across the whole program. Calls
+between two frames are coalesced into one frame, and a wake after the view unmounts or
+after the app exits is a no-op with no panic and no leak. An app that never wakes keeps
+zero idle work.
 
 ## Registering it
 

@@ -471,6 +471,10 @@ pub struct BatchDraw<'a> {
     /// The persistent textures the engine holds, which `texture_quad` binds
     /// `texture` from.
     pub persistent_textures: &'a super::persistent_texture::PersistentTextureStore,
+    /// Imported external textures and swap chains (`external-textures` feature,
+    /// RFC-0069 §10b).
+    #[cfg(feature = "external-textures")]
+    pub external_textures: &'a super::external_texture::ExternalTextureStore,
 }
 
 /// A pipeline whose shader failed to compile names itself.

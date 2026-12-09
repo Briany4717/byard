@@ -550,6 +550,18 @@ impl LogicRuntime for ByldRuntime {
         self.evaluate_windows(relay, input_events)
     }
 
+    fn handles_wake(&self) -> bool {
+        true
+    }
+
+    fn on_wake(&mut self, frame: bool, view: bool) {
+        self.interp.on_wake(frame, view);
+    }
+
+    fn was_woken(&self) -> bool {
+        self.interp.was_woken()
+    }
+
     fn evaluate_tick(
         &mut self,
         frame: &mut RenderFrame,

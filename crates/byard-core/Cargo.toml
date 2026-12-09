@@ -89,6 +89,34 @@ net = ["dep:reqwest", "runtime-io", "json"]
 # the blocking pool) and `json` (values are JSON on disk, so a persisted todo
 # list is a file a developer can open).
 storage = ["dep:directories", "runtime-io", "json"]
+# RFC-0069 §10b: zero-copy external GPU textures (`IOSurface`, `dmabuf`,
+# DXGI shared handle). Opt-in; nothing of it is compiled when off.
+external-textures = [
+    "dep:objc2",
+    "dep:objc2-core-foundation",
+    "dep:objc2-io-surface",
+    "dep:objc2-metal",
+    "dep:ash",
+    "dep:libc",
+    "dep:windows",
+]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6.4", optional = true }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFDictionary", "CFNumber", "CFString", "CFBase"], optional = true }
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "IOSurfaceRef", "IOSurfaceTypes", "bitflags", "objc2", "objc2-core-foundation", "libc"], optional = true }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice", "MTLEvent", "MTLTexture", "MTLPixelFormat", "MTLResource", "MTLTypes", "objc2-io-surface"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = { version = "0.38", optional = true }
+libc = { version = "0.2", default-features = false, features = ["std"], optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common", "Win32_Security"], optional = true }
+
+[[test]]
+name = "external_texture_budget"
+required-features = ["external-textures"]
 
 [lints]
 workspace = true

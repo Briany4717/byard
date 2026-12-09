@@ -197,6 +197,12 @@ impl TextureKey {
 pub enum TextureFormat {
     /// 8-bit sRGB RGBA, four bytes a pixel, which is what a decoded image is.
     Rgba8Srgb,
+    /// 8-bit linear RGBA, four bytes a pixel.
+    Rgba8Unorm,
+    /// 8-bit sRGB BGRA, four bytes a pixel.
+    Bgra8Srgb,
+    /// 8-bit linear BGRA, four bytes a pixel.
+    Bgra8Unorm,
 }
 
 impl TextureFormat {
@@ -204,7 +210,7 @@ impl TextureFormat {
     #[must_use]
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
-            Self::Rgba8Srgb => 4,
+            Self::Rgba8Srgb | Self::Rgba8Unorm | Self::Bgra8Srgb | Self::Bgra8Unorm => 4,
         }
     }
 
@@ -213,6 +219,9 @@ impl TextureFormat {
     pub(crate) const fn to_wgpu(self) -> wgpu::TextureFormat {
         match self {
             Self::Rgba8Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
+            Self::Rgba8Unorm => wgpu::TextureFormat::Rgba8Unorm,
+            Self::Bgra8Srgb => wgpu::TextureFormat::Bgra8UnormSrgb,
+            Self::Bgra8Unorm => wgpu::TextureFormat::Bgra8Unorm,
         }
     }
 }
@@ -367,6 +376,46 @@ pub enum OwnedTextureSource {
         /// The view that unmounted.
         view: NativeViewId,
     },
+    /// Import external shared GPU memory under `(view, key)` (RFC-0069 §10b).
+    #[cfg(feature = "external-textures")]
+    ImportExternal {
+        /// The view that owns the imported texture.
+        view: NativeViewId,
+        /// Key within that view.
+        key: TextureKey,
+        /// Pixel format to sample in.
+        format: TextureFormat,
+        /// Shared GPU memory source.
+        source: std::sync::Arc<super::external::ExternalSource>,
+    },
+    /// Import one buffer slot of an [`ExternalChain`](super::external::ExternalChain)
+    /// (RFC-0069 §10b).
+    #[cfg(feature = "external-textures")]
+    ImportChainSlot {
+        /// The view that owns the chain.
+        view: NativeViewId,
+        /// The chain's draw key (`chain.draw_key()`).
+        chain_key: TextureKey,
+        /// Buffer slot index within the chain.
+        slot: usize,
+        /// Pixel format to sample in.
+        format: TextureFormat,
+        /// Shared GPU memory source for this slot.
+        source: std::sync::Arc<super::external::ExternalSource>,
+        /// Shared chain metadata.
+        chain: std::sync::Arc<super::external::ExternalChainInner>,
+    },
+    /// Resolve an [`ExternalChain`](super::external::ExternalChain) non-blockingly
+    /// on the render thread to its newest completed buffer (RFC-0069 §10b).
+    #[cfg(feature = "external-textures")]
+    ResolveChain {
+        /// The view drawing the chain.
+        view: NativeViewId,
+        /// The chain's draw key (`chain.draw_key()`).
+        key: TextureKey,
+        /// Shared chain state.
+        chain: std::sync::Arc<super::external::ExternalChainInner>,
+    },
 }
 
 impl OwnedTextureSource {
@@ -412,6 +461,40 @@ impl OwnedTextureSource {
                 key: *key,
             }),
             Self::ReleaseView { view } => Some(Self::ReleaseView { view: *view }),
+            #[cfg(feature = "external-textures")]
+            Self::ImportExternal {
+                view,
+                key,
+                format,
+                source,
+            } => Some(Self::ImportExternal {
+                view: *view,
+                key: *key,
+                format: *format,
+                source: std::sync::Arc::clone(source),
+            }),
+            #[cfg(feature = "external-textures")]
+            Self::ImportChainSlot {
+                view,
+                chain_key,
+                slot,
+                format,
+                source,
+                chain,
+            } => Some(Self::ImportChainSlot {
+                view: *view,
+                chain_key: *chain_key,
+                slot: *slot,
+                format: *format,
+                source: std::sync::Arc::clone(source),
+                chain: std::sync::Arc::clone(chain),
+            }),
+            #[cfg(feature = "external-textures")]
+            Self::ResolveChain { view, key, chain } => Some(Self::ResolveChain {
+                view: *view,
+                key: *key,
+                chain: std::sync::Arc::clone(chain),
+            }),
             Self::Rgba8 { .. } | Self::Path(_) => None,
         }
     }
@@ -472,6 +555,8 @@ pub struct RenderCtx<'frame> {
     /// core primitives instead of landing on top of them.
     depth: f32,
     repaint: bool,
+    #[cfg(feature = "external-textures")]
+    external_support: Option<std::sync::Arc<super::external::ExternalSupport>>,
     /// A raw pointer field is the plain way to say "this type is not `Send`",
     /// and being explicit here is better than depending on which of the
     /// borrowed fields happens to be `!Send` today.
@@ -500,8 +585,141 @@ impl<'frame> RenderCtx<'frame> {
             clip: None,
             depth,
             repaint: false,
+            #[cfg(feature = "external-textures")]
+            external_support: None,
             _not_send: PhantomData,
         }
+    }
+
+    /// Overrides the external-texture backend support probed for this frame.
+    #[cfg(feature = "external-textures")]
+    pub fn set_external_support(&mut self, support: super::external::ExternalSupport) {
+        self.external_support = Some(std::sync::Arc::new(support));
+    }
+
+    /// Installs a shared external-texture capability probe with zero allocations.
+    #[cfg(feature = "external-textures")]
+    pub(crate) fn set_shared_external_support(
+        &mut self,
+        support: Option<&std::sync::Arc<super::external::ExternalSupport>>,
+    ) {
+        self.external_support = support.map(std::sync::Arc::clone);
+    }
+
+    #[cfg(feature = "external-textures")]
+    fn validate_external_source(
+        &self,
+        source: &super::external::ExternalSource,
+    ) -> Result<(), super::external::ImportError> {
+        match &self.external_support {
+            Some(support) => support.validate_source(source),
+            None => super::external::ExternalSupport::host_default().validate_source(source),
+        }
+    }
+
+    /// Imports an external GPU texture (`IOSurface`, `dmabuf`, or DXGI shared
+    /// handle) into Byard with zero CPU copy (RFC-0069 §10b).
+    ///
+    /// On success, returns a [`PersistentTexture`] handle that can be passed to
+    /// [`draw_texture`](Self::draw_texture). When import is unavailable on the
+    /// active backend (wrong backend, missing extension, or software adapter),
+    /// returns [`ImportError`](super::external::ImportError) naming why; use
+    /// [`texture`](Self::texture) as the persistent-texture fallback.
+    #[cfg(feature = "external-textures")]
+    pub fn import_texture(
+        &mut self,
+        texture: super::external::ExternalTexture,
+    ) -> Result<PersistentTexture, super::external::ImportError> {
+        self.validate_external_source(&texture.source)?;
+        let desc = texture.desc();
+        self.textures.push(TextureRequest {
+            id: 0,
+            source: OwnedTextureSource::ImportExternal {
+                view: self.view,
+                key: texture.key,
+                format: texture.format,
+                source: std::sync::Arc::new(texture.source),
+            },
+        });
+        Ok(PersistentTexture {
+            key: texture.key,
+            desc,
+        })
+    }
+
+    /// Imports an external GPU source under `key` with its default format
+    /// (RFC-0069 §10b).
+    ///
+    /// Shorthand for [`import_texture`](Self::import_texture) with
+    /// [`ExternalTexture::new`](super::external::ExternalTexture::new).
+    #[cfg(feature = "external-textures")]
+    pub fn import(
+        &mut self,
+        key: impl Into<TextureKey>,
+        source: super::external::ExternalSource,
+    ) -> Result<PersistentTexture, super::external::ImportError> {
+        self.import_texture(super::external::ExternalTexture::new(key, source))
+    }
+
+    /// Imports buffer `slot` of a double/triple-buffered
+    /// [`ExternalChain`](super::external::ExternalChain) (RFC-0069 §10b).
+    #[cfg(feature = "external-textures")]
+    pub fn import_chain_slot(
+        &mut self,
+        chain: &super::external::ExternalChain,
+        slot: usize,
+        source: super::external::ExternalSource,
+        format: TextureFormat,
+    ) -> Result<(), super::external::ImportError> {
+        if slot >= chain.buffer_count() {
+            return Err(super::external::ImportError::InvalidDescriptor {
+                reason: format!(
+                    "chain slot {slot} out of range for buffer count {}",
+                    chain.buffer_count()
+                ),
+            });
+        }
+        self.validate_external_source(&source)?;
+        let desc = TextureDesc::new(source.size(), format);
+        chain.inner().record_import(slot, desc);
+        self.textures.push(TextureRequest {
+            id: 0,
+            source: OwnedTextureSource::ImportChainSlot {
+                view: self.view,
+                chain_key: chain.draw_key(),
+                slot,
+                format,
+                source: std::sync::Arc::new(source),
+                chain: std::sync::Arc::clone(chain.inner()),
+            },
+        });
+        Ok(())
+    }
+
+    /// Selects the newest completed buffer in `chain` for [`draw_texture`](Self::draw_texture)
+    /// without blocking (RFC-0069 §10b).
+    ///
+    /// Returns `None` if no buffer has been submitted yet or if the chain was
+    /// lost, so the caller can draw a placeholder until recovery.
+    #[cfg(feature = "external-textures")]
+    pub fn external(
+        &mut self,
+        chain: &super::external::ExternalChain,
+    ) -> Option<PersistentTexture> {
+        if chain.is_lost() || !chain.has_submission() {
+            return None;
+        }
+        let desc = chain.desc()?;
+        let key = chain.draw_key();
+        self.textures.push(TextureRequest {
+            id: 0,
+            source: OwnedTextureSource::ResolveChain {
+                view: self.view,
+                key,
+                chain: std::sync::Arc::clone(chain.inner()),
+            },
+        });
+        Some(PersistentTexture { key, desc })
     }
 
     /// Asks a controller for something, to be answered through

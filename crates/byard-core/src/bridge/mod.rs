@@ -465,6 +465,13 @@ impl Dispatcher {
         &self.registry
     }
 
+    /// The shared [`WakeHub`](crate::relay::WakeHub) for the relay this
+    /// dispatcher talks to.
+    #[must_use]
+    pub fn wake_hub(&self) -> &Arc<crate::relay::WakeHub> {
+        self.tx.wake_hub()
+    }
+
     /// Arms a timer that delivers a [`TimerTick`] for `continuation_id`
     /// (RFC-0029 §5), repeating every `dur_ms` when `every`, or once after it.
     ///

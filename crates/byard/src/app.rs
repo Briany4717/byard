@@ -493,7 +493,6 @@ impl App {
             }
             #[cfg(not(feature = "wayland-shell"))]
             {
-                drop(single_instance_lock);
                 drop(host);
                 return Err(ByardError::Platform(byard_platform::panels_not_built()));
             }

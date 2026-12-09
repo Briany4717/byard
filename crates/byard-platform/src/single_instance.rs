@@ -104,7 +104,7 @@ fn abstract_addr(id: &str) -> io::Result<std::os::unix::net::SocketAddr> {
     std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 fn claim_at_unix_addr(addr: &std::os::unix::net::SocketAddr, args: &[String]) -> Claim {
     use std::os::unix::net::{UnixListener, UnixStream};
 

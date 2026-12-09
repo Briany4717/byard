@@ -7,8 +7,8 @@
 //! drawn at.
 //!
 //! The handle is reached through [`raw_window_handle`]'s
-//! [`HasWindowHandle`](raw_window_handle::HasWindowHandle) and
-//! [`HasDisplayHandle`](raw_window_handle::HasDisplayHandle), so a library
+//! [`HasWindowHandle`] and
+//! [`HasDisplayHandle`], so a library
 //! written against those traits (wgpu, a web view, a video layer, a printer)
 //! takes it without knowing Byard.
 //!
@@ -28,7 +28,7 @@
 //!   call that tells it still has a live window behind the context.
 //! - Every accessor that reaches the platform checks the thread it was made
 //!   on. A context used from another thread (only possible through unsafe
-//!   code) answers [`HandleError::Unavailable`](raw_window_handle::HandleError::Unavailable)
+//!   code) answers [`HandleError::Unavailable`]
 //!   rather than handing out a pointer.
 //!
 //! No `unsafe` is needed to implement or use this module: the raw handles are
@@ -47,8 +47,8 @@ use crate::SurfaceId;
 /// A window that can give the raw handles a platform library takes.
 ///
 /// Implemented for everything that already implements
-/// [`HasWindowHandle`](raw_window_handle::HasWindowHandle) and
-/// [`HasDisplayHandle`](raw_window_handle::HasDisplayHandle), which is what
+/// [`HasWindowHandle`] and
+/// [`HasDisplayHandle`], which is what
 /// `winit`'s windows and Byard's Wayland surfaces do. The trait exists so a
 /// [`WindowContext`] can borrow one of either without naming the concrete
 /// backend in this crate.

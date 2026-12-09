@@ -54,6 +54,7 @@ fn a_button_of_children_is_pressed_anywhere_and_named_by_its_text() {
                 payload: None,
                 time_ms: time + later,
                 mods: KeyModifiers::default(),
+                ..byard_core::InputEvent::default()
             }]);
         }
         interp.tick();

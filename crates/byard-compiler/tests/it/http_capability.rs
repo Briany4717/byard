@@ -155,6 +155,7 @@ fn tap(harness: &mut Harness) {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     let up = InputEvent {
         surface: byard_core::SurfaceId::MAIN,

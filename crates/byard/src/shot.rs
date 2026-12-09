@@ -121,6 +121,7 @@ impl Shot {
             payload: None,
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         let steps = frames.max(1);
         #[allow(clippy::cast_precision_loss)]
@@ -172,6 +173,7 @@ impl Shot {
             payload: Some(byard_core::platform::InputPayload::Key(name.to_string())),
             time_ms: 0,
             mods,
+            ..byard_core::InputEvent::default()
         };
         self.gestures
             .push(vec![at(EventKind::KeyDown), at(EventKind::KeyUp)]);
@@ -192,6 +194,7 @@ impl Shot {
                 payload: Some(byard_core::platform::InputPayload::Key(c.to_string())),
                 time_ms: 0,
                 mods: byard_core::KeyModifiers::default(),
+                ..byard_core::InputEvent::default()
             })
             .collect();
         self.gestures.push(events);
@@ -211,6 +214,7 @@ impl Shot {
             payload: None,
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         self.gestures
             .push(vec![at(EventKind::PointerDown), at(EventKind::PointerUp)]);
@@ -396,6 +400,7 @@ fn announce_scheme(interp: &mut Interpreter, dark: bool) {
         payload: Some(byard_core::platform::InputPayload::Bool(dark)),
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
 }
 

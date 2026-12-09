@@ -1780,6 +1780,23 @@ impl Interpreter {
                             // than holding a subscription open (RFC-0032).
                             frame.request_full_redraw();
                         }
+                        // RFC-0069 §10c: the view's caret, in its own pixels,
+                        // becomes the IME's place for this frame. The last
+                        // view to ask wins, as the last text field's caret
+                        // does, and there is one focus: a view that is not
+                        // focused does not move the IME of the one that is.
+                        if let Some(area) = outcome.ime_area {
+                            if elem_idx.is_some_and(|idx| self.router.is_focused(idx)) {
+                                frame.set_text_input(byard_core::frame::TextInputState {
+                                    caret: byard_core::frame::Rect::new(
+                                        view_rect.x + area[0],
+                                        view_rect.y + area[1],
+                                        area[2],
+                                        area[3],
+                                    ),
+                                });
+                            }
+                        }
                         // Whose calls these are is known here and nowhere
                         // else: a view is handed a context, never an identity
                         // (RFC-0039).
@@ -1799,6 +1816,7 @@ impl Interpreter {
                     );
                     self.native_targets.push(NativeTarget {
                         slot: *slot,
+                        elem: elem_idx,
                         rect: hit_rect,
                         drawn_at: self.router.handler_count(),
                     });
@@ -1820,6 +1838,21 @@ impl Interpreter {
                         }) {
                             self.router.track_region(idx, hit_rect);
                         }
+                    }
+                    // RFC-0069 §10c: a focusable native view joins the Tab
+                    // order and a click's focus target exactly as a built-in
+                    // control does, so `focus_within` on its ancestors follows
+                    // from the one router state. A view that is not focusable
+                    // can still ask for focus sugar through its attributes.
+                    if let Some(idx) = elem_idx {
+                        let declared = self.declared_role(attrs);
+                        if self.native_views.get(*slot).is_some_and(|v| v.focusable()) {
+                            let sig = self.focus_signal(attrs);
+                            self.router.focusable(idx, hit_rect, sig);
+                        } else {
+                            self.register_focusable_as(attrs, hit_rect, Some(idx), declared);
+                        }
+                        self.register_focus_extras(attrs, paint_attrs, idx, atlas_node, declared);
                     }
                     let has_events = attrs
                         .iter()

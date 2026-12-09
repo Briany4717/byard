@@ -135,6 +135,7 @@ impl PlatformHost for App {
         state: PointerState,
         _x: f32,
         _y: f32,
+        _pointer: byard_core::PointerId,
     ) {
         if button != PointerButton::Left || state != PointerState::Pressed {
             return;

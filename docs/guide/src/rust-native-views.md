@@ -119,6 +119,36 @@ linear colour with straight alpha, as the engine's own do; the engine encodes it
 the way out, so it blends like everything else. An error in the WGSL names `fs_main` and the
 line you wrote.
 
+## Focus, keys and the input method
+
+A native view that shows something interactive can take keyboard focus. Say so with a
+`focusable` bool prop, or by overriding `focusable` in your `impl NativeProps`:
+
+```rust,ignore
+#[byard::native_view(name = "Terminal")]
+#[derive(Default)]
+struct Terminal {
+    /// Whether the view can take focus. Declared in `byard.toml` as a bool.
+    #[prop]
+    focusable: bool,
+    // ...
+}
+```
+
+A focusable view joins the Tab order and takes focus on a click, like a button. While
+focused it receives `KeyDown`, `KeyUp`, `TextInput` and the input method's `Composition`,
+`CompositionCommit` and `CompositionEnd` events in `on_event`, beside the pointer events
+every view gets.
+
+`Event` carries the whole gesture: `modifiers`, `button`, `pointer`, `clicks`, `phase` and
+`precise` for a wheel, and `physical` and `repeat` for a key. Each is a small `Copy` value,
+so the added fields allocate nothing per event.
+
+While focused, a view places the input method's candidate window with
+`cx.set_ime_area([x, y, width, height])` in `render`, in its own coordinates, the same
+space as `Event::local`. The engine adds the view's origin and hands the result to the
+window. A view that does not call it leaves the IME where it was.
+
 ## Asking for data
 
 A native view never waits or touches a thread. When it needs something, it calls a

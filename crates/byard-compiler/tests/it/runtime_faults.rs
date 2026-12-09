@@ -137,6 +137,7 @@ fn a_branch_that_closes_does_not_fault_on_its_way_out() {
         payload: None,
         time_ms: 1,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     app.interp.dispatch_events(&[
         tap(byard_core::EventKind::PointerDown),
@@ -163,6 +164,7 @@ fn rows_of_a_list_that_shrank_do_not_fault() {
         payload: None,
         time_ms: 1,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     app.interp.dispatch_events(&[
         tap(byard_core::EventKind::PointerDown),
@@ -191,6 +193,7 @@ fn a_row_on_its_way_out_does_not_fault() {
         payload: None,
         time_ms: 1,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     app.interp.dispatch_events(&[
         tap(byard_core::EventKind::PointerDown),
@@ -226,6 +229,7 @@ fn a_fault_in_an_action_is_told_when_it_runs() {
         payload: None,
         time_ms: 1,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     app.interp.dispatch_events(&[
         tap(byard_core::EventKind::PointerDown),

@@ -38,6 +38,7 @@ fn written(place: &str, value: &str, taps: usize) -> Vec<String> {
             payload: None,
             time_ms: time,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         let time = 100 + t as u64 * 100;
         interp.dispatch_events(&[
@@ -140,6 +141,7 @@ fn a_var_of_no_record_type_is_not_compared() {
         payload: None,
         time_ms: time,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     interp.dispatch_events(&[
         at(EventKind::PointerDown, 100),

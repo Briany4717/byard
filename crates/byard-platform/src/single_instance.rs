@@ -71,7 +71,7 @@ impl InstanceLock {
                 });
         }
         #[cfg(not(unix))]
-        let _ = send;
+        let _ = (self, send);
     }
 }
 

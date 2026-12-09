@@ -22,11 +22,11 @@ pub(super) struct Backend;
 pub(super) struct HostView;
 
 impl HostView {
+    pub(super) fn place(&self, _placement: &Placement, _scale: f64) {}
+
     pub(super) fn parent(&self) -> HostParent {
         HostParent::new(std::ptr::NonNull::dangling(), HostKind::Layer)
     }
-
-    pub(super) fn place(&self, _placement: &Placement) {}
 
     pub(super) fn remove(&self) {}
 }

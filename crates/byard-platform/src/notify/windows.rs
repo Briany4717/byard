@@ -229,26 +229,23 @@ fn show_toast(
 fn set_badge(text: Option<&str>) -> Result<(), SystemError> {
     let hwnd = window()?;
     let list = taskbar()?;
-    match text.filter(|text| !text.is_empty()) {
-        Some(text) => {
-            let icon = badge_icon(text)?;
-            let old = BADGE.replace(icon.0 as isize);
-            unsafe { list.SetOverlayIcon(hwnd, icon, &HSTRING::from(text)) }
-                .map_err(|e| SystemError::failed(format!("the taskbar badge: {e}")))?;
-            if old != 0 {
-                unsafe {
-                    let _ = DeleteObject(HGDIOBJ(old as *mut core::ffi::c_void));
-                }
+    if let Some(text) = text.filter(|text| !text.is_empty()) {
+        let icon = badge_icon(text)?;
+        let old = BADGE.replace(icon.0 as isize);
+        unsafe { list.SetOverlayIcon(hwnd, icon, &HSTRING::from(text)) }
+            .map_err(|e| SystemError::failed(format!("the taskbar badge: {e}")))?;
+        if old != 0 {
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(old as *mut core::ffi::c_void));
             }
         }
-        None => {
-            unsafe { list.SetOverlayIcon(hwnd, HICON::default(), &HSTRING::new()) }
-                .map_err(|e| SystemError::failed(format!("the taskbar badge: {e}")))?;
-            let old = BADGE.replace(0);
-            if old != 0 {
-                unsafe {
-                    let _ = DeleteObject(HGDIOBJ(old as *mut core::ffi::c_void));
-                }
+    } else {
+        unsafe { list.SetOverlayIcon(hwnd, HICON::default(), &HSTRING::new()) }
+            .map_err(|e| SystemError::failed(format!("the taskbar badge: {e}")))?;
+        let old = BADGE.replace(0);
+        if old != 0 {
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(old as *mut core::ffi::c_void));
             }
         }
     }
@@ -279,7 +276,7 @@ fn badge_icon(text: &str) -> Result<HICON, SystemError> {
 
         // The mask is what makes the corners transparent: white is see-through,
         // black is the icon.
-        FillRect(mask_dc, &rect, white);
+        FillRect(mask_dc, &raw const rect, white);
         let old = SelectObject(mask_dc, black.into());
         let _ = Ellipse(mask_dc, 0, 0, size, size);
         SelectObject(mask_dc, old);
@@ -295,7 +292,7 @@ fn badge_icon(text: &str) -> Result<HICON, SystemError> {
         DrawTextW(
             color_dc,
             &mut wide,
-            &mut text_rect,
+            &raw mut text_rect,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
 

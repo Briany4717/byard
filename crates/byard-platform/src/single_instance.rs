@@ -12,14 +12,17 @@
 
 #[cfg(any(target_os = "linux", test))]
 use std::io::Write;
+#[cfg(any(unix, test))]
 use std::io::{self, Read};
 
 use byard_core::OpenItem;
 
 /// Maximum number of arguments accepted in a single forwarded launch.
+#[cfg(any(unix, test))]
 const MAX_ARGS: usize = 4096;
 
 /// Maximum byte length of a single forwarded argument (1 MiB).
+#[cfg(any(unix, test))]
 const MAX_ARG_BYTES: usize = 1024 * 1024;
 
 /// Result of claiming the single-instance lock for an app identifier.
@@ -51,6 +54,7 @@ impl InstanceLock {
 
     /// Spawns a background thread that reads forwarded arguments from incoming
     /// connections and passes each parsed [`OpenItem`] to `send`.
+    #[cfg_attr(not(unix), allow(clippy::unused_self))]
     pub(crate) fn spawn_forwarder(self, send: impl Fn(OpenItem) + Send + 'static) {
         #[cfg(unix)]
         if let Some(listener) = self.listener {
@@ -150,6 +154,7 @@ fn write_args(writer: &mut impl Write, args: &[String]) -> io::Result<()> {
 }
 
 /// Reads a frame written by [`write_args`].
+#[cfg(any(unix, test))]
 fn read_args(reader: &mut impl Read) -> io::Result<Vec<String>> {
     let mut buf = [0u8; 4];
     reader.read_exact(&mut buf)?;

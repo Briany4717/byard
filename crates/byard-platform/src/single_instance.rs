@@ -12,14 +12,17 @@
 
 #[cfg(any(target_os = "linux", test))]
 use std::io::Write;
+#[cfg(any(unix, test))]
 use std::io::{self, Read};
 
 use byard_core::OpenItem;
 
 /// Maximum number of arguments accepted in a single forwarded launch.
+#[cfg(any(unix, test))]
 const MAX_ARGS: usize = 4096;
 
 /// Maximum byte length of a single forwarded argument (1 MiB).
+#[cfg(any(unix, test))]
 const MAX_ARG_BYTES: usize = 1024 * 1024;
 
 /// Result of claiming the single-instance lock for an app identifier.
@@ -67,7 +70,7 @@ impl InstanceLock {
                 });
         }
         #[cfg(not(unix))]
-        let _ = send;
+        let _ = (self, send);
     }
 }
 
@@ -150,6 +153,7 @@ fn write_args(writer: &mut impl Write, args: &[String]) -> io::Result<()> {
 }
 
 /// Reads a frame written by [`write_args`].
+#[cfg(any(unix, test))]
 fn read_args(reader: &mut impl Read) -> io::Result<Vec<String>> {
     let mut buf = [0u8; 4];
     reader.read_exact(&mut buf)?;

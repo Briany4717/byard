@@ -653,8 +653,8 @@ impl EventRouter {
     /// - While a pointer button is held, the pressed element keeps its cursor
     ///   until release (looked up in the current frame's regions first so
     ///   reactive changes like `on pressed { cursor: grabbing }` apply at once).
-    /// - Otherwise, the topmost cursor region under [`pointer_pos`](Self::pointer_pos)
-    ///   above [`cursor_modal_floor`](Self::cursor_modal_floor), defaulting to
+    /// - Otherwise, the topmost cursor region under the recorded pointer position
+    ///   above the modal floor, defaulting to
     ///   [`CursorIcon::Default`](byard_core::CursorIcon::Default).
     #[must_use]
     pub fn resolve_cursor(&self) -> byard_core::CursorIcon {

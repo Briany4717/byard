@@ -1141,10 +1141,9 @@ impl Interpreter {
                     .focusable_at(Some(&self.atlas), ev.pos)
                     .is_none()
         }) && self.router.focused().is_some_and(|f| {
-            self.platform_views
-                .iter()
-                .flatten()
-                .any(|e| e.elem == Some(f))
+            self.platform
+                .as_ref()
+                .is_some_and(|p| p.views.iter().flatten().any(|e| e.elem == Some(f)))
         }) {
             self.router.move_focus(&mut self.ctx, None, false);
         }

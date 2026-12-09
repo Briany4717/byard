@@ -56,7 +56,7 @@ fn wired(
 ) -> (
     Interpreter,
     Vec<RenderNode>,
-    crossbeam_channel::Receiver<PlatformViewChange>,
+    byard_core::relay::PlatformChangeSender,
 ) {
     let (interp, tree, changes, _input, _sender) = wired_input(src);
     (interp, tree, changes)
@@ -69,7 +69,7 @@ fn wired_input(
 ) -> (
     Interpreter,
     Vec<RenderNode>,
-    crossbeam_channel::Receiver<PlatformViewChange>,
+    byard_core::relay::PlatformChangeSender,
     crossbeam_channel::Receiver<byard_core::InputEvent>,
     byard_core::relay::InputSender,
 ) {
@@ -78,11 +78,11 @@ fn wired_input(
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     let mut interp = Interpreter::new();
     interp.load_views(&parsed.views);
-    let (tx, rx) = crossbeam_channel::unbounded();
+    let changes = byard_core::relay::PlatformChangeSender::new();
     let (input, input_rx) = crossbeam_channel::unbounded();
     let sender = byard_core::relay::InputSender::new(input);
     // Before lowering: mounting a platform view is what asks for its OS view.
-    interp.set_platform_channels(tx, sender.clone());
+    interp.set_platform_channels(changes.clone(), sender.clone());
     let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
     let view = parsed
         .views
@@ -90,7 +90,7 @@ fn wired_input(
         .find(|v| v.name.as_str() == "V")
         .unwrap();
     let tree = interp.lower_view(view, &known);
-    (interp, tree, rx, input_rx, sender)
+    (interp, tree, changes, input_rx, sender)
 }
 
 fn render(interp: &mut Interpreter, tree: &[RenderNode]) -> byard_core::frame::RenderFrame {
@@ -99,8 +99,8 @@ fn render(interp: &mut Interpreter, tree: &[RenderNode]) -> byard_core::frame::R
     frame
 }
 
-fn drain(rx: &crossbeam_channel::Receiver<PlatformViewChange>) -> Vec<PlatformViewChange> {
-    rx.try_iter().collect()
+fn drain(rx: &byard_core::relay::PlatformChangeSender) -> Vec<PlatformViewChange> {
+    rx.drain()
 }
 
 fn signal(interp: &mut Interpreter, name: &str) -> SignalId {
@@ -330,10 +330,9 @@ fn an_event_from_the_view_reaches_the_elements_handler() {
     );
     render(&mut interp, &tree);
     let view = interp
-        .platform_views
-        .iter()
-        .flatten()
-        .next()
+        .platform
+        .as_ref()
+        .and_then(|p| p.views.iter().flatten().next())
         .map(|e| e.id)
         .expect("mounted");
     let event = byard_core::InputEvent {
@@ -411,7 +410,10 @@ fn press(x: f32, y: f32) -> byard_core::InputEvent {
 /// The view id and element index of the mounted probe.
 fn probe(interp: &Interpreter) -> (byard_core::render::PlatformViewId, u32) {
     let entry = interp
-        .platform_views
+        .platform
+        .as_ref()
+        .expect("platform")
+        .views
         .iter()
         .flatten()
         .next()
@@ -419,7 +421,7 @@ fn probe(interp: &Interpreter) -> (byard_core::render::PlatformViewId, u32) {
     (entry.id, entry.elem.expect("drawn once"))
 }
 
-fn focus_changes(rx: &crossbeam_channel::Receiver<PlatformViewChange>) -> Vec<PlatformViewChange> {
+fn focus_changes(rx: &byard_core::relay::PlatformChangeSender) -> Vec<PlatformViewChange> {
     drain(rx)
         .into_iter()
         .filter(|c| {
@@ -735,10 +737,10 @@ fn an_idle_window_with_a_static_platform_view_has_zero_logic_wakes() {
     assert!(!interp.wake_hub.has_pending());
     assert_eq!(interp.wake_hub.take(), (false, false));
     assert!(
-        interp
-            .platform_views
+        interp.platform.as_ref().is_none_or(|p| p
+            .views
             .iter()
             .flatten()
-            .all(|e| !e.wake_slot.is_dirty())
+            .all(|e| !e.wake_slot.is_dirty()))
     );
 }

@@ -961,6 +961,10 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 redraw(&window);
             }
 
+            WindowEvent::Occluded(occluded) => {
+                self.views.occluded(surface, occluded);
+            }
+
             _ => {}
         }
     }

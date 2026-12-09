@@ -26,7 +26,7 @@ const TRIM_COOLDOWN_DELAY: Duration = Duration::from_secs(1);
 /// Returns freed heap pages back to the OS on platforms where the system
 /// allocator retains them (`malloc_trim(0)` on Linux glibc,
 /// `malloc_zone_pressure_relief(NULL, 0)` on macOS, and
-/// `HeapOptimizeResources` + `HeapCompact(GetProcessHeap(), 0)` on Windows).
+/// `HeapOptimizeResources` + `HeapCompact` on every process heap on Windows).
 pub fn trim_os_heap() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -65,7 +65,10 @@ pub fn trim_os_heap() {
 
         #[link(name = "kernel32")]
         unsafe extern "system" {
-            fn GetProcessHeap() -> *mut core::ffi::c_void;
+            fn GetProcessHeaps(
+                number_of_heaps: u32,
+                process_heaps: *mut *mut core::ffi::c_void,
+            ) -> u32;
             fn HeapCompact(h_heap: *mut core::ffi::c_void, dw_flags: u32) -> usize;
             fn HeapSetInformation(
                 heap_handle: *mut core::ffi::c_void,
@@ -78,23 +81,48 @@ pub fn trim_os_heap() {
             version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
             flags: 0,
         };
-        // SAFETY: Passing a null heap handle with `HeapOptimizeResources`
-        // (class 3) and a valid `HeapOptimizeResourcesInformation` struct
-        // instructs the Windows heap manager to decommit unused LFH and
-        // segment/backend pages across all heaps in the current process.
-        // `GetProcessHeap` returns the serialized default process heap, and
-        // `HeapCompact` coalesces any remaining free backend blocks.
-        unsafe {
-            let _ = HeapSetInformation(
-                core::ptr::null_mut(),
-                HEAP_OPTIMIZE_RESOURCES,
-                (&raw const info).cast::<core::ffi::c_void>(),
-                core::mem::size_of::<HeapOptimizeResourcesInformation>(),
-            );
-            let heap = GetProcessHeap();
-            if !heap.is_null() {
-                let _ = HeapCompact(heap, 0);
+        // `GetProcessHeaps` writes up to the buffer size and returns the real
+        // count, which may have grown between sizing and filling; retry with
+        // the larger count until every active heap fits.
+        let mut capacity = 32_usize;
+        loop {
+            let mut heaps = vec![core::ptr::null_mut::<core::ffi::c_void>(); capacity];
+            // SAFETY: `heaps` holds `capacity` writable handle slots.
+            let count = unsafe {
+                GetProcessHeaps(
+                    u32::try_from(capacity).unwrap_or(u32::MAX),
+                    heaps.as_mut_ptr(),
+                )
+            };
+            if count == 0 {
+                break;
             }
+            let Ok(count) = usize::try_from(count) else {
+                break;
+            };
+            if count > capacity {
+                capacity = count;
+                continue;
+            }
+            // SAFETY: `GetProcessHeaps` filled `count` non-null handle slots,
+            // and each is a live heap of this process. `HeapOptimizeResources`
+            // (class 3) decommits unused LFH and segment/backend pages of that
+            // heap, then `HeapCompact` coalesces its remaining free blocks.
+            unsafe {
+                for heap in heaps.into_iter().take(count) {
+                    if heap.is_null() {
+                        continue;
+                    }
+                    let _ = HeapSetInformation(
+                        heap,
+                        HEAP_OPTIMIZE_RESOURCES,
+                        (&raw const info).cast::<core::ffi::c_void>(),
+                        core::mem::size_of::<HeapOptimizeResourcesInformation>(),
+                    );
+                    let _ = HeapCompact(heap, 0);
+                }
+            }
+            break;
         }
     }
 }

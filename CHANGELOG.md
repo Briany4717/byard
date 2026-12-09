@@ -10,6 +10,11 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **The `System` capability.** `system.openUrl(url)`, `reveal(path)`, `openFile(opts)`, `saveFile(opts)` and `pickFolder(opts)` open a link, show a file and ask for one with the platform's own panels, which never block the view. `openUrl` opens `http` and `https`, and any other scheme only when `[system] open_schemes` in `byard.toml` lists it. `byard test` answers a panel from a script with `{ answer_dialog = [...] }`. RFC-0073.
+- **URL schemes and file types in a bundle.** `[bundle.url_schemes]` and `[bundle.file_types.<name>]` are written into the macOS `Info.plist`, the Linux `.desktop` entry's `MimeType` and a Windows `register.reg`; `default_browser = true` claims `http` and `https`. `on open(item) => …` receives a URL or file the system opens into the app, and `[bundle] single_instance` forwards a second launch's arguments on Linux over an abstract Unix socket (on by default when schemes or file types are declared). RFC-0073.
+
 ### Fixed
 
 - **Popups from a panel on Wayland.** An anchored `Overlay` in a `Panel` opened a popup the Wayland backend could not make, and the program stopped. It is an `xdg_popup` now, placed by the compositor; one with the grab closes on a click outside it.

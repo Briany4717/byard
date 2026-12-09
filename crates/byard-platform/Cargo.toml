@@ -52,6 +52,16 @@ xkbcommon-dl = { version = "0.4", optional = true }
 # crate `accesskit_winit` uses underneath.
 accesskit_unix = { version = "0.24", default-features = false, optional = true }
 
+# RFC-0073 §6: macOS delivers an opened URL or file to the application
+# delegate, and winit 0.30's delegate does not forward them. These are the
+# same crates and versions winit already links on macOS (0.5.2 / 0.2.2), named
+# here because this crate now uses them directly to add the two methods to
+# that delegate's class.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.5.2"
+objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSResponder"] }
+objc2-foundation = { version = "0.2.2", features = ["NSArray", "NSString", "NSURL"] }
+
 [features]
 default = []
 # The Wayland shell backend: layer surfaces for `Panel`, and `Window` as an

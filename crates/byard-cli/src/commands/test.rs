@@ -39,6 +39,9 @@ enum Act {
     Key(Key, String),
     Type(String),
     Wait(u32),
+    /// What the next `System` panel answers with (RFC-0073 §5): the paths it
+    /// picks, or none for a cancel.
+    AnswerDialog(Vec<String>),
 }
 
 /// What the tree must and must not hold.
@@ -104,7 +107,15 @@ const TEST_KEYS: &[&str] = &[
     "not_exact",
 ];
 const ACT_KEYS: &[&str] = &[
-    "tap", "hold", "release", "hover", "drag", "key", "type", "wait",
+    "tap",
+    "hold",
+    "release",
+    "hover",
+    "drag",
+    "key",
+    "type",
+    "wait",
+    "answer_dialog",
 ];
 const CHECK_KEYS: &[&str] = &["expect", "exact", "not", "not_exact"];
 
@@ -239,8 +250,8 @@ fn step_of(t: &Table) -> Result<TestStep, String> {
         ([], true) => Ok(TestStep::Check(check_of(t)?)),
         ([], false) => Err("an empty step".into()),
         ([_], true) | ([_, _, ..], _) => Err(
-            "a step does one thing: one of tap, hold, release, hover, drag, key, type, wait, or checks \
-             (expect, exact, not, not_exact)"
+            "a step does one thing: one of tap, hold, release, hover, drag, key, type, wait, \
+             answer_dialog, or checks (expect, exact, not, not_exact)"
                 .into(),
         ),
         ([act], false) => {
@@ -261,6 +272,7 @@ fn step_of(t: &Table) -> Result<TestStep, String> {
                     Act::Key(Key { name, mods }, chord)
                 }
                 "type" => Act::Type(string_of(v, act)?),
+                "answer_dialog" => Act::AnswerDialog(strings_of(v, act)?),
                 _ => Act::Wait(ms_of(v, act)?),
             }))
         }
@@ -473,6 +485,7 @@ fn describe(act: &Act) -> String {
         Act::Key(_, chord) => format!("key {chord}"),
         Act::Type(s) => format!("type {s:?}"),
         Act::Wait(ms) => format!("wait {ms}"),
+        Act::AnswerDialog(paths) => format!("answer_dialog {paths:?}"),
     }
 }
 
@@ -559,6 +572,11 @@ fn shot_step(
         Act::Key(k, _) => (None, Step::Key(k.clone())),
         Act::Type(s) => (None, Step::Type(s.clone())),
         Act::Wait(ms) => (None, Step::Wait(*ms)),
+        Act::AnswerDialog(_) => {
+            return Err(vec![
+                "`answer_dialog` is not an input: it answers the next panel".to_string(),
+            ]);
+        }
     })
 }
 
@@ -580,6 +598,11 @@ fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) 
             wall_clock: test.now.as_deref(),
             access: true,
             screens: test.screens.clone(),
+            dialog_answers: test
+                .steps
+                .iter()
+                .any(|s| matches!(s, TestStep::Act(Act::AnswerDialog(_))))
+                .then(byard_core::cap::system::DialogAnswers::new),
         },
     ) {
         Ok(scene) => scene,
@@ -604,13 +627,18 @@ fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) 
         let failed = match step {
             TestStep::Act(act) => {
                 let desc = describe(act);
-                let failed = match shot_step(&scene, act) {
-                    Ok((surface, s)) => {
-                        scene.apply_on(surface, &s);
-                        None
-                    }
-                    Err(reasons) => {
-                        Some((format!("step {} ({desc}) could not run", i + 1), reasons))
+                let failed = if let Act::AnswerDialog(paths) = act {
+                    scene.answer_dialog(paths.clone());
+                    None
+                } else {
+                    match shot_step(&scene, act) {
+                        Ok((surface, s)) => {
+                            scene.apply_on(surface, &s);
+                            None
+                        }
+                        Err(reasons) => {
+                            Some((format!("step {} ({desc}) could not run", i + 1), reasons))
+                        }
                     }
                 };
                 prev = Some(desc);

@@ -65,6 +65,7 @@ mod native_view_keyboard;
 mod navigation;
 mod numbers_from_text;
 mod on_change;
+mod open_effect;
 mod or_else;
 mod overlay_dismiss;
 mod overlays_and_motion;

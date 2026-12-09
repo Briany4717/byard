@@ -180,7 +180,7 @@ warning[UncheckableInject]: `Greeter` is not an ambient value here
 
 A warning does not fail the check. It says the calls through `greeter` could not be
 verified, because they depend on Rust the checker has not linked. A call to a capability
-the engine provides, `Http`, `Json` and `Store`, is checked, and a misspelt method is an
+the engine provides, `Http`, `Json`, `Store` and `System`, is checked, and a misspelt method is an
 error. A call to your own controller is checked when the app runs.
 
 ## What crosses
@@ -299,7 +299,7 @@ identity to `app_id` and to `data_dir`, a constant being the simplest way to do 
   write any `var` of the view that made the call.
 - **Calling an unknown method is an error reply**, never a panic. Calling a method by its
   Rust name, `export_csv`, is one too, and it says to write `exportCsv`.
-- **Four names are taken.** `Http`, `Json`, `Store` and `Timer` are reserved for the
+- **Five names are taken.** `Http`, `Json`, `Store`, `System` and `Timer` are reserved for the
   engine's own capabilities. `App::provide` rejects a controller named one of them and
   `run` fails saying so. Name yours something else.
 

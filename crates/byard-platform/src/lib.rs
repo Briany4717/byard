@@ -18,6 +18,9 @@
 //! connected. See `access`.
 
 mod clipboard;
+#[cfg(target_os = "macos")]
+mod macos_open;
+pub mod single_instance;
 mod unsupported;
 mod windows;
 
@@ -112,6 +115,9 @@ enum UserEvent {
     /// connected or left, or asked a node to act.
     #[cfg(feature = "a11y")]
     Access(accesskit_winit::Event),
+    /// The system opened a URL or a file into the app (RFC-0073 §6).
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Opened(byard_core::OpenItem),
 }
 
 #[cfg(feature = "a11y")]
@@ -139,6 +145,8 @@ pub struct WinitHost {
     icon: Option<(Vec<u8>, u32, u32)>,
     /// The id the desktop knows the window by: see [`WinitHost::with_app_id`].
     app_id: String,
+    /// Single-instance listener for forwarded launches (RFC-0073 §6).
+    single_instance: Option<single_instance::InstanceLock>,
 }
 
 impl WinitHost {
@@ -152,6 +160,7 @@ impl WinitHost {
             poll: false,
             icon: None,
             app_id: DEFAULT_APP_ID.to_string(),
+            single_instance: None,
         }
     }
 
@@ -185,6 +194,14 @@ impl WinitHost {
         self
     }
 
+    /// Listens for arguments forwarded from a second launch of this app and
+    /// delivers them to [`PlatformHost::on_open`] (RFC-0073 §6).
+    #[must_use]
+    pub fn with_single_instance(mut self, lock: single_instance::InstanceLock) -> Self {
+        self.single_instance = Some(lock);
+        self
+    }
+
     /// Runs the `winit` event loop until the window closes, dispatching
     /// every relevant OS event to `host`.
     ///
@@ -207,6 +224,19 @@ impl WinitHost {
         let event_loop = EventLoop::<UserEvent>::with_user_event()
             .build()
             .map_err(|e| ByardError::Platform(e.to_string()))?;
+        // The delegate winit just installed does not forward opened URLs or
+        // files; this adds the two methods to it (RFC-0073 §6).
+        #[cfg(target_os = "macos")]
+        macos_open::install(event_loop.create_proxy());
+        if let Some(lock) = self.single_instance {
+            let open_proxy = event_loop.create_proxy();
+            lock.spawn_forwarder(move |item| {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                let _ = open_proxy.send_event(UserEvent::Opened(item));
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                let _ = (&open_proxy, item);
+            });
+        }
         // Poll mode for live-reload dev tools; Wait mode for shipped applications
         // (waits for OS events, no busy-loop, saves battery on static scenes).
         if self.poll {
@@ -852,6 +882,10 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::FramePublished => {}
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            UserEvent::Opened(item) => {
+                self.host.on_open(item);
+            }
             #[cfg(feature = "a11y")]
             UserEvent::Access(event) => {
                 // The window id on the event names the surface.

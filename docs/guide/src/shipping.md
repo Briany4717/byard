@@ -187,6 +187,48 @@ An id that is not reverse-DNS is an error that shows an example, and an unknown 
 one too. So is a `summary` or `license` that is empty, a `homepage` that is not a web address, and
 `categories` that is not a list of names without a `;` in them.
 
+## Handling links and files
+
+An app can say that it opens a URL scheme or a kind of file, so the system offers it when a link is
+clicked or a file is double-clicked:
+
+```toml
+[bundle.url_schemes]
+schemes = ["myapp"]
+default_browser = false
+
+[bundle.file_types.html]
+extensions = ["html", "htm"]
+mime = "text/html"
+role = "viewer"
+```
+
+`byard bundle` writes these into the macOS `Info.plist` (`CFBundleURLTypes` and
+`CFBundleDocumentTypes`), the Linux `.desktop` entry's `MimeType` (with `%u` in `Exec`), and a
+`register.reg` beside the executable in the directory layout for Windows. `role` is `"viewer"` or
+`"editor"`.
+
+`default_browser = true` also claims `http` and `https`, which makes the app eligible to be chosen
+as the default browser. The user still chooses it in the system's settings. A browser on macOS gets
+`LSHandlerRank` in its URL types, on Windows the `StartMenuInternet` capabilities in the registry
+file, and on Linux `x-scheme-handler/http` and `x-scheme-handler/https`.
+
+Apps that declare URL schemes or file types are single-instance by default on Linux: a second
+launch forwards its arguments to the running instance over an abstract Unix socket keyed by the
+bundle id and exits, so the link or file reaches `on open` in the existing window. Set
+`single_instance = false` under `[bundle]` to opt out.
+
+`system.openUrl` opens `http` and `https` always. Any other scheme has to be allowed by the app as
+well as declared:
+
+```toml
+[system]
+open_schemes = ["mailto", "myapp"]
+```
+
+That list is what stops content the app shows from opening `file:` or a custom scheme the app never
+agreed to. See [data and I/O](data-and-io.md).
+
 ## The icon
 
 ```toml

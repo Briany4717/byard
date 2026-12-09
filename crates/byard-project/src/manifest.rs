@@ -169,6 +169,9 @@ pub struct Manifest {
     /// The `[http]` table (RFC-0029): where a request that names only a
     /// path goes.
     pub http: HttpConfig,
+    /// The `[system]` table (RFC-0073 §5): the URL schemes the `System`
+    /// capability may hand to the platform besides `http` and `https`.
+    pub system: SystemConfig,
     /// The files outside the source tree the project is built from: the
     /// manifest itself and a `[theme] seed = { image = "…" }` picture. What a
     /// dev runner watches besides the sources, so editing either applies
@@ -228,6 +231,86 @@ pub struct BundleConfig {
     /// `homepage`: the app's web page, an `http` or `https` URL. `AppStream`
     /// warns about a component without one, and Flathub refuses it.
     pub homepage: Option<String>,
+    /// `[bundle.url_schemes]`: the URL schemes the app handles, and whether it
+    /// also claims `http` and `https` (RFC-0073 §6).
+    pub url_schemes: UrlSchemes,
+    /// `[bundle.file_types.<name>]`: the file types the app opens, in the order
+    /// they were written.
+    pub file_types: Vec<FileType>,
+    /// `single_instance`: whether a second launch forwards its arguments to the
+    /// running instance on Windows and Linux (RFC-0073 §6). Defaults to `true`
+    /// when the bundle declares URL schemes or file types, `false` otherwise.
+    pub single_instance: Option<bool>,
+}
+
+/// `[bundle.url_schemes]`: what a link can name the app by.
+///
+/// ```toml
+/// [bundle.url_schemes]
+/// schemes = ["myapp"]
+/// default_browser = false
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UrlSchemes {
+    /// The schemes the app owns, besides `http` and `https`.
+    pub schemes: Vec<String>,
+    /// Whether the app also claims `http` and `https`, which makes it
+    /// eligible to be chosen as the default browser.
+    pub default_browser: bool,
+}
+
+/// One `[bundle.file_types.<name>]`: a kind of file the app opens.
+///
+/// ```toml
+/// [bundle.file_types.html]
+/// extensions = ["html", "htm"]
+/// mime = "text/html"
+/// role = "viewer"
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileType {
+    /// The table's key, the name the system shows for the type.
+    pub name: String,
+    /// The file extensions, without their dot.
+    pub extensions: Vec<String>,
+    /// The MIME type, when the manifest names one.
+    pub mime: Option<String>,
+    /// Whether the app views or edits the type.
+    pub role: FileTypeRole,
+}
+
+/// What an app does with a file type it opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FileTypeRole {
+    /// It shows the file: the default.
+    #[default]
+    Viewer,
+    /// It changes the file.
+    Editor,
+}
+
+impl FileTypeRole {
+    /// The role as the macOS document type names it (`Viewer`, `Editor`).
+    #[must_use]
+    pub fn macos(self) -> &'static str {
+        match self {
+            Self::Viewer => "Viewer",
+            Self::Editor => "Editor",
+        }
+    }
+}
+
+/// The `[system]` table: what the `System` capability may open.
+///
+/// ```toml
+/// [system]
+/// open_schemes = ["mailto", "myapp"]
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SystemConfig {
+    /// Schemes `system.openUrl` may hand to the platform besides `http` and
+    /// `https`, which are always allowed.
+    pub open_schemes: Vec<String>,
 }
 
 /// One element of `[native_views]`: a name and the properties it takes.
@@ -250,6 +333,28 @@ pub struct HttpConfig {
     /// `[http.hosts]`: named origins, `http.get("air:/path")` resolving
     /// against the one named `air`. In declaration order.
     pub hosts: Vec<(String, String)>,
+}
+
+impl BundleConfig {
+    /// Whether the app declares a URL scheme or a file type, so the system may
+    /// start it with one and a bundle writes the metadata for it.
+    #[must_use]
+    pub fn handles_anything(&self) -> bool {
+        !self.url_schemes.schemes.is_empty()
+            || self.url_schemes.default_browser
+            || !self.file_types.is_empty()
+    }
+
+    /// Whether a second launch forwards its arguments to the running instance
+    /// instead of opening a second window (RFC-0073 §6).
+    ///
+    /// True by default when [`handles_anything`](Self::handles_anything) is
+    /// true, and overridable with `[bundle] single_instance`.
+    #[must_use]
+    pub fn is_single_instance(&self) -> bool {
+        self.single_instance
+            .unwrap_or_else(|| self.handles_anything())
+    }
 }
 
 impl Manifest {
@@ -336,6 +441,7 @@ impl Manifest {
                 theme: Theme::byard_base(),
                 dev: DevConfig::default(),
                 http: HttpConfig::default(),
+                system: SystemConfig::default(),
                 watch_files: Vec::new(),
                 native_views: Vec::new(),
                 icon: None,
@@ -369,6 +475,7 @@ impl Manifest {
             theme: Theme::byard_base(),
             dev: DevConfig::default(),
             http: HttpConfig::default(),
+            system: SystemConfig::default(),
             watch_files: Vec::new(),
             native_views: Vec::new(),
             icon: None,
@@ -460,6 +567,7 @@ impl Manifest {
         // RFC-0030 §V2: the dev runner's own surface.
         let dev = parse_dev(&table).map_err(in_manifest)?;
         let http = parse_http(&table).map_err(in_manifest)?;
+        let system = parse_system(&table).map_err(in_manifest)?;
         let native_views = parse_native_views(&table).map_err(in_manifest)?;
         let icon = parse_icon(project, &project_root).map_err(in_manifest)?;
         let bundle = parse_bundle(&table).map_err(in_manifest)?;
@@ -477,6 +585,7 @@ impl Manifest {
             theme,
             dev,
             http,
+            system,
             watch_files,
             native_views,
             icon,
@@ -602,6 +711,7 @@ fn reject_unknown_manifest_keys(table: &toml::Table) -> Result<(), String> {
             "theme",
             "dev",
             "http",
+            "system",
             "native_views",
             "bundle",
             "lints",
@@ -661,27 +771,45 @@ fn parse_bundle(table: &toml::Table) -> Result<BundleConfig, String> {
         return Ok(bundle);
     };
     for (key, value) in tbl {
-        if key == "categories" {
-            let list = value
-                .as_array()
-                .and_then(|items| {
-                    items
-                        .iter()
-                        .map(toml::Value::as_str)
-                        .collect::<Option<Vec<_>>>()
-                })
-                .filter(|items| {
-                    items
-                        .iter()
-                        .all(|c| !c.trim().is_empty() && !c.contains(';'))
-                })
-                .ok_or_else(|| {
-                    "byard.toml: [bundle] `categories` is a list of names, \
-                     like [\"Utility\"]"
-                        .to_string()
+        match key.as_str() {
+            "url_schemes" => {
+                bundle.url_schemes = parse_url_schemes(value)?;
+                continue;
+            }
+            "file_types" => {
+                bundle.file_types = parse_file_types(value)?;
+                continue;
+            }
+            "single_instance" => {
+                let flag = value.as_bool().ok_or_else(|| {
+                    "byard.toml: [bundle] `single_instance` is true or false".to_string()
                 })?;
-            bundle.categories = list.into_iter().map(str::to_string).collect();
-            continue;
+                bundle.single_instance = Some(flag);
+                continue;
+            }
+            "categories" => {
+                let list = value
+                    .as_array()
+                    .and_then(|items| {
+                        items
+                            .iter()
+                            .map(toml::Value::as_str)
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .filter(|items| {
+                        items
+                            .iter()
+                            .all(|c| !c.trim().is_empty() && !c.contains(';'))
+                    })
+                    .ok_or_else(|| {
+                        "byard.toml: [bundle] `categories` is a list of names, \
+                         like [\"Utility\"]"
+                            .to_string()
+                    })?;
+                bundle.categories = list.into_iter().map(str::to_string).collect();
+                continue;
+            }
+            _ => {}
         }
         let text = value
             .as_str()
@@ -728,6 +856,160 @@ fn parse_bundle(table: &toml::Table) -> Result<BundleConfig, String> {
         }
     }
     Ok(bundle)
+}
+
+/// A URL scheme as RFC 3986 writes it: a letter, then letters, digits, `+`,
+/// `-` and `.`. Returned lowercase, which is how every system compares them.
+fn parse_scheme(text: &str, where_: &str) -> Result<String, String> {
+    let valid = text.starts_with(|c: char| c.is_ascii_alphabetic())
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if !valid {
+        return Err(format!(
+            "byard.toml: {where_}: `{text}` is not a URL scheme, like `myapp` or `mailto`"
+        ));
+    }
+    Ok(text.to_ascii_lowercase())
+}
+
+/// `[bundle.url_schemes]`: the schemes the app handles.
+fn parse_url_schemes(value: &toml::Value) -> Result<UrlSchemes, String> {
+    let tbl = value
+        .as_table()
+        .ok_or_else(|| "byard.toml: [bundle.url_schemes] is a table".to_string())?;
+    reject_unknown_keys(tbl, "[bundle.url_schemes]", &["schemes", "default_browser"])?;
+    let mut out = UrlSchemes::default();
+    if let Some(schemes) = tbl.get("schemes") {
+        let list = schemes.as_array().ok_or_else(|| {
+            "byard.toml: [bundle.url_schemes] `schemes` is a list of names".to_string()
+        })?;
+        for scheme in list {
+            let text = scheme.as_str().ok_or_else(|| {
+                "byard.toml: [bundle.url_schemes] `schemes` is a list of names".to_string()
+            })?;
+            let scheme = parse_scheme(text, "[bundle.url_schemes] `schemes`")?;
+            if !out.schemes.contains(&scheme) {
+                out.schemes.push(scheme);
+            }
+        }
+    }
+    if let Some(browser) = tbl.get("default_browser") {
+        out.default_browser = browser.as_bool().ok_or_else(|| {
+            "byard.toml: [bundle.url_schemes] `default_browser` is true or false".to_string()
+        })?;
+    }
+    Ok(out)
+}
+
+/// `[bundle.file_types.<name>]`: the kinds of file the app opens.
+fn parse_file_types(value: &toml::Value) -> Result<Vec<FileType>, String> {
+    let tbl = value
+        .as_table()
+        .ok_or_else(|| "byard.toml: [bundle.file_types] is a table of types".to_string())?;
+    let mut out: Vec<FileType> = Vec::new();
+    for (name, body) in tbl {
+        let body = body
+            .as_table()
+            .ok_or_else(|| format!("byard.toml: [bundle.file_types.{name}] is a table"))?;
+        reject_unknown_keys(
+            body,
+            &format!("[bundle.file_types.{name}]"),
+            &["extensions", "mime", "role"],
+        )?;
+        let extensions = body
+            .get("extensions")
+            .and_then(toml::Value::as_array)
+            .ok_or_else(|| {
+                format!(
+                    "byard.toml: [bundle.file_types.{name}] `extensions` is a list, \
+                     like [\"html\"]"
+                )
+            })?;
+        let mut clean = Vec::new();
+        for extension in extensions {
+            let text = extension.as_str().ok_or_else(|| {
+                format!("byard.toml: [bundle.file_types.{name}] `extensions` holds names")
+            })?;
+            let text = text.strip_prefix('.').unwrap_or(text).to_ascii_lowercase();
+            let valid = !text.is_empty()
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '_'));
+            if !valid {
+                return Err(format!(
+                    "byard.toml: [bundle.file_types.{name}] `{text}` is not a file extension"
+                ));
+            }
+            if !clean.contains(&text) {
+                clean.push(text);
+            }
+        }
+        if clean.is_empty() {
+            return Err(format!(
+                "byard.toml: [bundle.file_types.{name}] names no extension"
+            ));
+        }
+        let mime = match body.get("mime") {
+            None => None,
+            Some(v) => {
+                let text = v.as_str().ok_or_else(|| {
+                    format!("byard.toml: [bundle.file_types.{name}] `mime` is a string")
+                })?;
+                if !text.contains('/') || text.contains(char::is_whitespace) {
+                    return Err(format!(
+                        "byard.toml: [bundle.file_types.{name}] `mime = \"{text}\"` is not a \
+                         MIME type, like \"text/html\""
+                    ));
+                }
+                Some(text.to_string())
+            }
+        };
+        let role = match body.get("role") {
+            None => FileTypeRole::Viewer,
+            Some(v) => match v.as_str() {
+                Some("viewer") => FileTypeRole::Viewer,
+                Some("editor") => FileTypeRole::Editor,
+                _ => {
+                    return Err(format!(
+                        "byard.toml: [bundle.file_types.{name}] `role` is \"viewer\" or \
+                         \"editor\""
+                    ));
+                }
+            },
+        };
+        out.push(FileType {
+            name: name.clone(),
+            extensions: clean,
+            mime,
+            role,
+        });
+    }
+    Ok(out)
+}
+
+/// `[system]`: the schemes `system.openUrl` may open.
+fn parse_system(table: &toml::Table) -> Result<SystemConfig, String> {
+    let mut out = SystemConfig::default();
+    let Some(tbl) = table.get("system").and_then(toml::Value::as_table) else {
+        return Ok(out);
+    };
+    reject_unknown_keys(tbl, "[system]", &["open_schemes"])?;
+    if let Some(schemes) = tbl.get("open_schemes") {
+        let list = schemes
+            .as_array()
+            .ok_or_else(|| "byard.toml: [system] `open_schemes` is a list of names".to_string())?;
+        for scheme in list {
+            let text = scheme.as_str().ok_or_else(|| {
+                "byard.toml: [system] `open_schemes` is a list of names".to_string()
+            })?;
+            let scheme = parse_scheme(text, "[system] `open_schemes`")?;
+            if !out.open_schemes.contains(&scheme) {
+                out.open_schemes.push(scheme);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// `[project] icon`: a path relative to the project, which has to be there.
@@ -2657,6 +2939,132 @@ mod tests {
         let dir = project_with("bad-key", "[bundle]\ncolour = \"red\"", &[]);
         let err = Manifest::discover(Some(&dir)).err().unwrap().to_string();
         assert!(err.contains("unknown key `colour`"), "{err}");
+    }
+
+    #[test]
+    fn the_bundle_table_names_the_schemes_and_file_types_it_handles() {
+        let dir = project_with(
+            "bundle-handlers",
+            "[bundle.url_schemes]\nschemes = [\"MyApp\", \"mailto\"]\ndefault_browser = true\n\
+             \n[bundle.file_types.html]\nextensions = [\".HTML\", \"htm\"]\nmime = \"text/html\"\n\
+             role = \"editor\"\n\
+             \n[bundle.file_types.text]\nextensions = [\"txt\"]\n",
+            &[],
+        );
+        let bundle = Manifest::discover(Some(&dir)).unwrap().bundle;
+        assert_eq!(bundle.url_schemes.schemes, ["myapp", "mailto"]);
+        assert!(bundle.url_schemes.default_browser);
+        assert_eq!(bundle.file_types.len(), 2);
+        let html = &bundle.file_types[0];
+        assert_eq!(html.name, "html");
+        assert_eq!(html.extensions, ["html", "htm"]);
+        assert_eq!(html.mime.as_deref(), Some("text/html"));
+        assert_eq!(html.role, FileTypeRole::Editor);
+        assert_eq!(bundle.file_types[1].role, FileTypeRole::Viewer);
+        assert_eq!(bundle.file_types[1].mime, None);
+    }
+
+    #[test]
+    fn a_bundle_handler_that_is_malformed_is_an_error() {
+        for (bad, what) in [
+            (
+                "[bundle.url_schemes]\nschemes = [\"1app\"]",
+                "not a URL scheme",
+            ),
+            ("[bundle.url_schemes]\nschemes = \"app\"", "list of names"),
+            (
+                "[bundle.url_schemes]\ndefault_browser = \"yes\"",
+                "true or false",
+            ),
+            ("[bundle.url_schemes]\ncolour = true", "unknown key"),
+            (
+                "[bundle.file_types.html]\nmime = \"text/html\"",
+                "`extensions` is a list",
+            ),
+            (
+                "[bundle.file_types.html]\nextensions = [\"ht ml\"]",
+                "not a file extension",
+            ),
+            (
+                "[bundle.file_types.html]\nextensions = [\"html\"]\nmime = \"html\"",
+                "not a MIME type",
+            ),
+            (
+                "[bundle.file_types.html]\nextensions = [\"html\"]\nrole = \"owner\"",
+                "\"viewer\" or \"editor\"",
+            ),
+            (
+                "[bundle.file_types.html]\nextensions = [\"html\"]\ncolour = 1",
+                "unknown key",
+            ),
+        ] {
+            let dir = project_with("bad-handlers", bad, &[]);
+            let err = Manifest::discover(Some(&dir)).err().unwrap().to_string();
+            assert!(err.contains(what), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn single_instance_defaults_to_whether_the_bundle_handles_anything() {
+        let plain = project_with("si-plain", "", &[]);
+        let plain_bundle = Manifest::discover(Some(&plain)).unwrap().bundle;
+        assert!(!plain_bundle.handles_anything());
+        assert!(!plain_bundle.is_single_instance());
+
+        let handles = project_with(
+            "si-handles",
+            "[bundle.url_schemes]\nschemes = [\"myapp\"]\n",
+            &[],
+        );
+        let handles_bundle = Manifest::discover(Some(&handles)).unwrap().bundle;
+        assert!(handles_bundle.handles_anything());
+        assert!(handles_bundle.is_single_instance());
+
+        let opted_out = project_with(
+            "si-opt-out",
+            "[bundle]\nsingle_instance = false\n[bundle.url_schemes]\nschemes = [\"myapp\"]\n",
+            &[],
+        );
+        let opted_out_bundle = Manifest::discover(Some(&opted_out)).unwrap().bundle;
+        assert!(opted_out_bundle.handles_anything());
+        assert!(!opted_out_bundle.is_single_instance());
+
+        let opted_in = project_with("si-opt-in", "[bundle]\nsingle_instance = true\n", &[]);
+        assert!(
+            Manifest::discover(Some(&opted_in))
+                .unwrap()
+                .bundle
+                .is_single_instance()
+        );
+
+        let bad = project_with("si-bad", "[bundle]\nsingle_instance = \"yes\"\n", &[]);
+        let err = Manifest::discover(Some(&bad)).err().unwrap().to_string();
+        assert!(err.contains("true or false"), "{err}");
+    }
+
+    #[test]
+    fn the_system_table_lists_the_schemes_open_url_may_open() {
+        let dir = project_with(
+            "system",
+            "[system]\nopen_schemes = [\"MailTo\", \"myapp\"]",
+            &[],
+        );
+        let manifest = Manifest::discover(Some(&dir)).unwrap();
+        assert_eq!(manifest.system.open_schemes, ["mailto", "myapp"]);
+        let none = project_with("no-system", "", &[]);
+        assert_eq!(
+            Manifest::discover(Some(&none)).unwrap().system,
+            SystemConfig::default()
+        );
+        for (bad, what) in [
+            ("[system]\nopen_schemes = [\"a b\"]", "not a URL scheme"),
+            ("[system]\nopen_schemes = \"mailto\"", "list of names"),
+            ("[system]\nopen_scheme = [\"mailto\"]", "unknown key"),
+        ] {
+            let dir = project_with("bad-system", bad, &[]);
+            let err = Manifest::discover(Some(&dir)).err().unwrap().to_string();
+            assert!(err.contains(what), "{bad}: {err}");
+        }
     }
 
     /// The manifest's error for `extra` appended to a valid project, or `None`.

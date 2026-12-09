@@ -429,8 +429,8 @@ pub enum Member {
         /// Source span.
         span: Span,
     },
-    /// `on mount => action` / `on unmount => action`, a lifecycle effect
-    /// (RFC-0028 §4b).
+    /// `on mount => action` / `on unmount => action` / `on open(item) =>
+    /// action`, a lifecycle effect (RFC-0028 §4b, RFC-0073 §6).
     ///
     /// The entry point a data-backed screen needs: something has to ask for
     /// the data when the screen appears, and every other action position in
@@ -441,6 +441,11 @@ pub enum Member {
     Lifecycle {
         /// `true` for `on mount`, `false` for `on unmount`.
         on_mount: bool,
+        /// `true` for `on open(item)`: delivered when the system hands the
+        /// app a URL or a file, not at a mount edge.
+        open: bool,
+        /// The name `on open` binds its `{ url: Str?, path: Str? }` to.
+        binding: Option<Symbol>,
         /// The action to run at that edge.
         action: Expr,
         /// Source span.

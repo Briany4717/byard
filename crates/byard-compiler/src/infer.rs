@@ -125,6 +125,7 @@ const LIST_METHODS: [&str; 32] = [
 /// type are not modelled, so nothing is claimed of them.
 fn methods_of(ty: &Ty) -> Option<&'static [&'static str]> {
     match ty {
+        Ty::Named(name) if name.as_str() == "System" => Some(&SYSTEM_METHODS),
         Ty::List(_) => Some(&LIST_METHODS),
         Ty::Map(..) => Some(&MAP_METHODS),
         Ty::Color => Some(&COLOR_METHODS),
@@ -138,6 +139,8 @@ fn methods_of(ty: &Ty) -> Option<&'static [&'static str]> {
 
 /// The methods of a `Map`, and of a `Set`.
 const MAP_METHODS: [&str; 4] = ["set", "remove", "keys", "values"];
+/// The methods of the `System` capability (RFC-0073 §5).
+const SYSTEM_METHODS: [&str; 5] = ["openUrl", "reveal", "openFile", "saveFile", "pickFolder"];
 /// The methods of a `Color`.
 const COLOR_METHODS: [&str; 4] = ["alpha", "mix", "lighten", "darken"];
 const SET_METHODS: [&str; 6] = [
@@ -3145,9 +3148,22 @@ impl Checker<'_> {
                 }
             }
             // A lifecycle effect's body is an action, checked like any other
-            // action expression; it declares no bindings of its own.
-            Member::Lifecycle { action, .. } => {
-                self.value(action);
+            // action expression; `on open(item)` binds the item it delivers.
+            Member::Lifecycle {
+                action, binding, ..
+            } => {
+                if let Some(binding) = binding {
+                    let item = Ty::Shape(vec![
+                        (Symbol::intern("url"), Ty::Optional(Box::new(Ty::Str))),
+                        (Symbol::intern("path"), Ty::Optional(Box::new(Ty::Str))),
+                    ]);
+                    let mark = self.undo.len();
+                    self.bind(binding.clone(), item);
+                    self.value(action);
+                    self.leave(mark);
+                } else {
+                    self.value(action);
+                }
             }
             Member::Timer { dur, action, .. } => {
                 self.check_expr(dur);

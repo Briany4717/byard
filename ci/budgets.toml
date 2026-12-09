@@ -29,8 +29,13 @@ first_frame_ms = 3000
 # 111_168 bytes (24_302_608 to 24_413_776), code and unwind tables of the
 # lowered operations that note them, which a shipped app needs to say where it
 # went wrong. The new ceiling leaves about 1%.
+# Raised from 24_700_000 at #591: the System capability (`rfd` with its
+# `xdg-portal` backend, without `wayland`), `on open` delivery, single-instance
+# socket forwarding and manifest scheme parsing bring `aura-weather` from
+# 24_413_776 at #526 to 24_837_176 bytes (1.7% over #526, 0.55% over the old
+# ceiling). The new ceiling leaves about 1%.
 # Read by the `budgets` job in .github/workflows/ci.yml.
-aura_weather_stripped_bytes = 24_700_000
+aura_weather_stripped_bytes = 25_100_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of

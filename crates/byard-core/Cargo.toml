@@ -49,6 +49,12 @@ reqwest = { workspace = true, features = ["rustls-tls-webpki-roots", "gzip", "ch
 # by the canonical crate rather than by hand.
 directories = { version = "6", optional = true }
 
+# RFC-0073 §5: the `System` capability's open and save panels. On Linux its
+# default `xdg-portal` backend talks to the desktop portal instead of linking
+# GTK, so a Flatpak app's panels work and nothing pulls in a widget toolkit.
+# Behind `dialogs`: an app that only opens URLs does not carry it.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"], optional = true }
+
 [dev-dependencies]
 # Test-only, and only to *parse* what `telemetry/trace.rs` writes.
 # Hand-rolling a JSON reader to validate a JSON writer would share every
@@ -66,7 +72,7 @@ byard-test-gpu = { path = "../byard-test-gpu" }
 naga = { version = "29.0", features = ["wgsl-in"] }
 
 [features]
-default = ["telemetry", "runtime-io", "json", "net", "storage"]
+default = ["telemetry", "runtime-io", "json", "net", "storage", "dialogs"]
 # Zero-allocation profiler (RFC-0013): `profile_scope!` compiles to nothing
 # when this is off, so a release build pays exactly zero cost for it.
 telemetry = []
@@ -86,6 +92,9 @@ net = ["dep:reqwest", "runtime-io", "json"]
 # the blocking pool) and `json` (values are JSON on disk, so a persisted todo
 # list is a file a developer can open).
 storage = ["dep:directories", "runtime-io", "json"]
+# RFC-0073 §5: the native open and save panels of the `System` capability.
+# Off, those methods answer `unsupported` and `rfd` is not compiled at all.
+dialogs = ["dep:rfd", "runtime-io"]
 
 [lints]
 workspace = true

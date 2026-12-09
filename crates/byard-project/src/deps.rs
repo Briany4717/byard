@@ -1458,6 +1458,7 @@ mod tests {
             theme: byard_compiler::interp::theme::Theme::byard_base(),
             dev: crate::manifest::DevConfig::default(),
             http: crate::manifest::HttpConfig::default(),
+            system: crate::manifest::SystemConfig::default(),
             watch_files: Vec::new(),
             native_views: Vec::new(),
             icon: None,

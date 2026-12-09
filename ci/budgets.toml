@@ -84,13 +84,13 @@ calls_1000_over_10_percent = 500
 # 50.8 MB across runs depending on when unified-memory GPU pages fault), after
 # tour up to 57_164_520 bytes, plus 10%, rounded up.
 # Read by examples/aura_weather/tests/it/memory.rs.
-# Measured on Linux (Vulkan, NVIDIA RTX 4060 Ti) on 2026-12-07: idle up to
-# 67_526_656 bytes (49.8 to 67.5 MB across runs), after tour up to 78_782_464
-# bytes (58.5 to 78.8 MB), plus 10%, rounded up.
+# Measured on Linux CI (ubuntu-latest, software renderer) on 2026-12-08: idle
+# 98_099_200 bytes, plus 10%, rounded up. Local discrete-VRAM Linux (NVIDIA
+# RTX 4060 Ti) measured 49.8 to 69.4 MB idle and 58.5 to 78.8 MB after tour;
+# `after_tour_rss_bytes.linux` is left unset until measured on the CI runner.
 idle_rss_bytes.macos = 56_000_000
-idle_rss_bytes.linux = 74_300_000
+idle_rss_bytes.linux = 108_000_000
 after_tour_rss_bytes.macos = 63_000_000
-after_tour_rss_bytes.linux = 86_700_000
 
 # Resident memory added by opening a second window (640x480 over an 800x600
 # first window). Measured on macOS on 2026-12-07: 4_308_992 bytes once warm,

@@ -114,8 +114,7 @@ pub struct App {
     views: WindowViews,
     /// The platform-view presenter, once the app registers a platform view
     /// (RFC-0069 §2). `None` is every app that uses none, and costs nothing:
-    /// it is a trait object, so the host's code is linked only where a
-    /// platform view was registered.
+    /// `byard_platform::views` is only instantiated inside `platform_view`.
     platform: Option<Box<dyn byard_core::render::PlatformPresenter>>,
 }
 
@@ -360,9 +359,6 @@ impl App {
             self.duplicate_views.push(V::INFO.name);
         }
         if self.platform.is_none() {
-            // Both halves are made here, where the app asked for a platform
-            // view, so an app that asks for none links neither: the host is a
-            // trait object by the time `run` sees it.
             let shared = byard_platform::PlatformViewsShared::new();
             self.views
                 .add(byard_platform::PlatformViews::new(shared.clone()));
@@ -532,7 +528,6 @@ impl App {
         let (w0, h0) = (width as f32, height as f32);
         let window_id = window_id(bundle_id.as_deref(), executable_name().as_deref());
         let shape = byard_compiler::surfaces::surface_shape(&views);
-        let platform = self.platform;
         let host = Host {
             engine: None,
             views,
@@ -551,7 +546,7 @@ impl App {
             multi: shape.is_multi(),
             title: self.title.clone(),
             app_id: window_id.clone(),
-            platform,
+            platform: self.platform,
         };
 
         // The views this app told about windows, so the host can hand the
@@ -1100,6 +1095,13 @@ impl Host {
         logical: (f32, f32),
     ) -> Result<(), ByardError> {
         engine.set_frame_waker(waker);
+        // RFC-0069 §3: the OS views are moved inside the transaction that
+        // presents the frame. Without a platform view there is no presenter
+        // and the engine presents exactly as before.
+        let has_platform = self.platform.is_some();
+        if let Some(presenter) = self.platform.take() {
+            engine.set_platform_presenter(presenter);
+        }
         self.width_bits
             .store(logical.0.to_bits(), Ordering::Relaxed);
         self.height_bits
@@ -1118,16 +1120,8 @@ impl Host {
         let title = self.title.clone();
         let app_id = self.app_id.clone();
         let faults = std::mem::take(&mut self.faults);
-        let platform_channels = self
-            .platform
-            .as_ref()
-            .map(|_| (engine.platform_change_sender(), engine.input_sender()));
-        // RFC-0069 §3: the OS views are moved inside the transaction that
-        // presents the frame. Without a platform view there is no presenter
-        // and the engine presents exactly as before.
-        if let Some(presenter) = self.platform.take() {
-            engine.set_platform_presenter(presenter);
-        }
+        let platform_channels =
+            has_platform.then(|| (engine.platform_change_sender(), engine.input_sender()));
 
         engine.start_logic_from_view(move |_arena| {
             let mut interp = Interpreter::new();

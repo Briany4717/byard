@@ -53,4 +53,6 @@ impl Backend {
     pub(super) fn begin(&self) {}
 
     pub(super) fn commit(&self) {}
+
+    pub(super) fn commit_surface(&self, _surface: byard_core::SurfaceId) {}
 }

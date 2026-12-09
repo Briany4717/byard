@@ -292,6 +292,14 @@ mod tests {
             let screen = (xlib.XDefaultScreen)(display);
             let root = (xlib.XDefaultRootWindow)(display);
             let parent = (xlib.XCreateSimpleWindow)(display, root, 0, 0, 400, 300, 0, 0, 0);
+            let mut attrs: x11_dl::xlib::XSetWindowAttributes = std::mem::zeroed();
+            attrs.override_redirect = 1;
+            (xlib.XChangeWindowAttributes)(
+                display,
+                parent,
+                x11_dl::xlib::CWOverrideRedirect,
+                &raw mut attrs,
+            );
             (xlib.XMapWindow)(display, parent);
             (xlib.XFlush)(display);
 

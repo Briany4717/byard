@@ -24,19 +24,11 @@ use raw_window_handle::{
 };
 
 mod plan;
-#[cfg(feature = "wayland-shell")]
 mod wayland;
 mod x11;
 
 /// Why a surface falls back to the external-texture path (RFC-0069 §9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(feature = "wayland-shell"),
-    allow(
-        dead_code,
-        reason = "the Wayland host is what reports these without the feature"
-    )
-)]
 pub(super) enum Fallback {
     /// `BYARD_PLATFORM_VIEW=texture` asked for it.
     Forced,
@@ -93,7 +85,6 @@ fn forced(value: Option<&str>) -> Option<Fallback> {
 
 /// The handle a host's window gives, as `raw-window-handle` types.
 enum Handle {
-    #[cfg(feature = "wayland-shell")]
     Wayland(wayland::Surface),
     X11(x11::Window),
     Unknown,
@@ -102,7 +93,6 @@ enum Handle {
 impl HasWindowHandle for Handle {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
         match self {
-            #[cfg(feature = "wayland-shell")]
             Self::Wayland(surface) => surface.window_handle(),
             Self::X11(window) => window.window_handle(),
             Self::Unknown => Err(HandleError::Unavailable),
@@ -113,7 +103,6 @@ impl HasWindowHandle for Handle {
 impl HasDisplayHandle for Handle {
     fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
         match self {
-            #[cfg(feature = "wayland-shell")]
             Self::Wayland(surface) => surface.display_handle(),
             Self::X11(window) => window.display_handle(),
             Self::Unknown => Err(HandleError::Unavailable),
@@ -123,7 +112,6 @@ impl HasDisplayHandle for Handle {
 
 /// What a window's platform views are hosted in.
 enum Hosting {
-    #[cfg(feature = "wayland-shell")]
     Wayland,
     X11,
     None(Fallback),
@@ -143,7 +131,6 @@ struct WindowSource {
 #[derive(Default)]
 pub(super) struct Backend {
     windows: Vec<WindowSource>,
-    #[cfg(feature = "wayland-shell")]
     wayland: Option<wayland::Wayland>,
     x11: Option<Rc<x11::Library>>,
     said: Said,
@@ -172,13 +159,18 @@ impl Backend {
     pub(super) fn attach(&mut self, window: &WindowContext<'_>) {
         let surface = window.surface();
         let scale = window.scale_factor();
-        let (handle, hosting) = self.classify(window);
+        let forced_env = std::env::var("BYARD_PLATFORM_VIEW").ok();
+        let (handle, hosting) = self.classify_with(window, forced_env.as_deref());
         self.remember(surface, scale, handle, hosting);
     }
 
     /// The window's handle and the host that fits it.
-    fn classify(&mut self, window: &WindowContext<'_>) -> (Handle, Hosting) {
-        if let Some(reason) = forced(std::env::var("BYARD_PLATFORM_VIEW").ok().as_deref()) {
+    fn classify_with(
+        &mut self,
+        window: &WindowContext<'_>,
+        forced_env: Option<&str>,
+    ) -> (Handle, Hosting) {
+        if let Some(reason) = forced(forced_env) {
             return (Handle::Unknown, Hosting::None(reason));
         }
         let Ok(window_handle) = window.window_handle() else {
@@ -189,7 +181,6 @@ impl Backend {
         };
         let display = window.display_handle().ok().map(|d| d.as_raw());
         match window_handle.as_raw() {
-            #[cfg(feature = "wayland-shell")]
             raw_window_handle::RawWindowHandle::Wayland(w) => {
                 let Some(raw_window_handle::RawDisplayHandle::Wayland(d)) = display else {
                     return (
@@ -278,10 +269,11 @@ impl Backend {
         let at = self.windows.iter().position(|w| w.surface == surface)?;
         let scale = Rc::clone(&self.windows[at].scale);
         match (&self.windows[at].hosting, &self.windows[at].handle) {
-            #[cfg(feature = "wayland-shell")]
             (Hosting::Wayland, Handle::Wayland(s)) => {
                 let wayland = self.wayland.as_ref()?;
-                Some(HostView::Wayland(wayland.make_host(&s.surface, scale)))
+                Some(HostView::Wayland(Box::new(
+                    wayland.make_host(&s.surface, scale),
+                )))
             }
             (Hosting::X11, Handle::X11(window)) => {
                 let library = self.x11.as_ref()?;
@@ -317,19 +309,31 @@ impl Backend {
         reason = "as begin: the present is the parent commit, which the engine already made"
     )]
     pub(super) fn commit(&self) {}
+
+    /// Commits a Wayland parent surface outside a frame present (e.g. when
+    /// hiding views on window occlusion) and flushes the connection.
+    pub(super) fn commit_surface(&self, surface: SurfaceId) {
+        let Some(source) = self.source(surface) else {
+            return;
+        };
+        if let Handle::Wayland(w) = &source.handle {
+            w.surface.commit();
+            if let Some(wayland) = &self.wayland {
+                wayland.flush();
+            }
+        }
+    }
 }
 
 /// The OS view of one platform view, as this platform hosts it.
 pub(super) enum HostView {
-    #[cfg(feature = "wayland-shell")]
-    Wayland(wayland::HostView),
+    Wayland(Box<wayland::HostView>),
     X11(x11::HostView),
 }
 
 impl HostView {
     pub(super) fn place(&self, placement: &Placement, _scale: f64) {
         match self {
-            #[cfg(feature = "wayland-shell")]
             Self::Wayland(host) => host.place(placement),
             Self::X11(host) => host.place(placement),
         }
@@ -337,7 +341,6 @@ impl HostView {
 
     pub(super) fn after_present(&self) {
         match self {
-            #[cfg(feature = "wayland-shell")]
             Self::Wayland(host) => host.after_present(),
             Self::X11(host) => host.after_present(),
         }
@@ -345,7 +348,6 @@ impl HostView {
 
     pub(super) fn parent(&self) -> HostParent {
         match self {
-            #[cfg(feature = "wayland-shell")]
             Self::Wayland(host) => host.parent(),
             Self::X11(host) => host.parent(),
         }
@@ -353,7 +355,6 @@ impl HostView {
 
     pub(super) fn remove(&self) {
         match self {
-            #[cfg(feature = "wayland-shell")]
             Self::Wayland(host) => host.remove(),
             Self::X11(host) => host.remove(),
         }
@@ -361,14 +362,9 @@ impl HostView {
 
     /// The X11 host, in a test; `None` when the host is another kind.
     #[cfg(test)]
-    #[allow(
-        clippy::unnecessary_wraps,
-        reason = "with the Wayland host compiled in, an X11 host is one of two kinds"
-    )]
     pub(super) fn as_x11(&self) -> Option<&x11::HostView> {
         match self {
             Self::X11(host) => Some(host),
-            #[cfg(feature = "wayland-shell")]
             Self::Wayland(_) => None,
         }
     }
@@ -442,17 +438,13 @@ mod tests {
         assert_eq!(backend.scale(SurfaceId::new(9)), 1.0);
     }
 
-    #[cfg(feature = "wayland-shell")]
     static LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-    #[cfg(feature = "wayland-shell")]
     #[derive(Default)]
     struct HostStub;
 
-    #[cfg(feature = "wayland-shell")]
     impl byard_core::render::NativeProps for HostStub {}
 
-    #[cfg(feature = "wayland-shell")]
     impl byard_core::render::PlatformView for HostStub {
         fn create(
             &mut self,
@@ -485,7 +477,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "wayland-shell")]
     impl byard_core::render::PlatformViewMeta for HostStub {
         const INFO: byard_core::render::PlatformViewInfo = byard_core::render::PlatformViewInfo {
             name: "LinuxHostStub",
@@ -502,13 +493,12 @@ mod tests {
     /// from a real `wl_surface`, a queued `Create`, a placement and a present,
     /// with the OS view made, sized, shown and destroyed. Without a display it
     /// does nothing, since no test can invent a Wayland server.
-    #[cfg(feature = "wayland-shell")]
     #[test]
     fn a_create_and_a_placement_reach_a_real_subsurface_in_one_present() {
         use byard_core::frame::Rect;
         use byard_core::relay::{InputSender, WakeHub, WakeSlot};
         use byard_core::render::{HostKind, PlatformEmitter, PlatformViewChange, PlatformViewId};
-        use smithay_client_toolkit::reexports::client::Connection;
+        use wayland_client::Connection;
 
         if std::env::var_os("WAYLAND_DISPLAY").is_none() {
             return;
@@ -582,6 +572,16 @@ mod tests {
             LOG.lock().unwrap()
         );
 
+        // Occluding and un-occluding the window hides and restores the view
+        // without waiting for a frame present.
+        LOG.lock().unwrap().clear();
+        hosts.occluded(SurfaceId::MAIN, true);
+        hosts.occluded(SurfaceId::MAIN, false);
+        {
+            let log = LOG.lock().unwrap();
+            assert_eq!(log.as_slice(), ["visible false", "visible true"]);
+        }
+
         hosts.present(
             SurfaceId::MAIN,
             &[PlatformViewChange::Destroy { view: id }],
@@ -591,6 +591,31 @@ mod tests {
         assert!(hosts.live.is_empty());
         assert!(LOG.lock().unwrap().iter().any(|l| l == "destroy"));
         hosts.detach(&window);
+    }
+
+    #[test]
+    fn forced_texture_fallback_overrides_a_real_wayland_window() {
+        use wayland_client::Connection;
+
+        if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            return;
+        }
+        let conn = Connection::connect_to_env().expect("a Wayland connection");
+        let display =
+            std::ptr::NonNull::new(conn.backend().display_ptr().cast::<std::ffi::c_void>())
+                .expect("libwayland's display");
+        let wayland = super::wayland::Wayland::new(display).expect("a subcompositor");
+        let surface = wayland.test_surface();
+        let source = super::wayland::Surface { display, surface };
+        let window = WindowContext::new(&source, SurfaceId::MAIN, 1.0);
+
+        let mut backend = Backend::default();
+        let (handle, hosting) = backend.classify_with(&window, Some("texture"));
+        backend.remember(window.surface(), window.scale_factor(), handle, hosting);
+        assert!(backend.make_host(SurfaceId::MAIN).is_none());
+        assert!(backend.said.0.get());
+        assert!(backend.make_host(SurfaceId::MAIN).is_none());
+        assert_eq!(backend.said.line(Fallback::Forced), None);
     }
 
     #[test]

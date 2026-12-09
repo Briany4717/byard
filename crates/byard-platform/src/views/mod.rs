@@ -191,6 +191,12 @@ impl Hosts {
                 }
             }
         }
+        self.backend.commit_surface(surface);
+        for entry in &self.live {
+            if entry.surface == surface {
+                entry.host.after_present();
+            }
+        }
         self.backend.commit();
     }
 

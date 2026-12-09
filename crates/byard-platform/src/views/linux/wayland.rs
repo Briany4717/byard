@@ -33,16 +33,17 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle, WindowHandle,
 };
-use smithay_client_toolkit::reexports::client::backend::ObjectId;
-use smithay_client_toolkit::reexports::client::globals::{GlobalListContents, registry_queue_init};
-use smithay_client_toolkit::reexports::client::protocol::{
-    wl_compositor::WlCompositor, wl_registry, wl_subcompositor::WlSubcompositor,
-    wl_subsurface::WlSubsurface, wl_surface::WlSurface,
+use wayland_backend::client::{Backend, ObjectId};
+use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::protocol::{
+    wl_compositor::WlCompositor, wl_region::WlRegion, wl_registry,
+    wl_subcompositor::WlSubcompositor, wl_subsurface::WlSubsurface, wl_surface::WlSurface,
 };
-use smithay_client_toolkit::reexports::client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+use wayland_protocols::wp::alpha_modifier::v1::client::{
+    wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1,
 };
-use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{
+use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 
@@ -102,8 +103,11 @@ no_events!(
     WlSubcompositor,
     WlSurface,
     WlSubsurface,
+    WlRegion,
     WpViewporter,
     WpViewport,
+    WpAlphaModifierV1,
+    WpAlphaModifierSurfaceV1,
 );
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
@@ -129,6 +133,7 @@ pub(super) struct Wayland {
     compositor: WlCompositor,
     subcompositor: WlSubcompositor,
     viewporter: Option<WpViewporter>,
+    alpha_modifier: Option<WpAlphaModifierV1>,
     display: NonNull<c_void>,
 }
 
@@ -140,11 +145,7 @@ impl Wayland {
         // SAFETY: the display is libwayland's, owned by the window that made
         // the handle and alive for as long as that window is; the backend
         // does not close a foreign display.
-        let backend = unsafe {
-            smithay_client_toolkit::reexports::client::backend::Backend::from_foreign_display(
-                display.as_ptr().cast(),
-            )
-        };
+        let backend = unsafe { Backend::from_foreign_display(display.as_ptr().cast()) };
         let conn = Connection::from_backend(backend);
         let (globals, events) =
             registry_queue_init::<State>(&conn).map_err(|_| Fallback::NoWaylandConnection)?;
@@ -156,6 +157,7 @@ impl Wayland {
             .bind(&queue, 1..=1, ())
             .map_err(|_| Fallback::NoWaylandSubcompositor)?;
         let viewporter = globals.bind(&queue, 1..=1, ()).ok();
+        let alpha_modifier = globals.bind(&queue, 1..=1, ()).ok();
         Ok(Self {
             conn,
             queue,
@@ -163,6 +165,7 @@ impl Wayland {
             compositor,
             subcompositor,
             viewporter,
+            alpha_modifier,
             display,
         })
     }
@@ -182,6 +185,11 @@ impl Wayland {
         WlSurface::from_id(&self.conn, id).ok()
     }
 
+    /// Flushes queued requests to the Wayland display.
+    pub(super) fn flush(&self) {
+        let _ = self.conn.flush();
+    }
+
     /// Makes a subsurface of `parent` for a new platform view.
     pub(super) fn make_host(&self, parent: &WlSurface, scale: Rc<Cell<f64>>) -> HostView {
         let surface = self.compositor.create_surface(&self.queue, ());
@@ -192,11 +200,18 @@ impl Wayland {
             .viewporter
             .as_ref()
             .map(|viewporter| viewporter.get_viewport(&surface, &self.queue, ()));
+        let alpha = self
+            .alpha_modifier
+            .as_ref()
+            .map(|alpha_modifier| alpha_modifier.get_surface(&surface, &self.queue, ()));
         HostView {
             conn: self.conn.clone(),
+            queue: self.queue.clone(),
+            compositor: self.compositor.clone(),
             surface,
             subsurface,
             viewport,
+            alpha,
             scale,
             last: RefCell::new(None),
             synchronized: Cell::new(false),
@@ -207,9 +222,12 @@ impl Wayland {
 /// The subsurface of one platform view.
 pub(in crate::views) struct HostView {
     conn: Connection,
+    queue: QueueHandle<State>,
+    compositor: WlCompositor,
     surface: WlSurface,
     subsurface: WlSubsurface,
     viewport: Option<WpViewport>,
+    alpha: Option<WpAlphaModifierSurfaceV1>,
     /// The window's scale, updated when the window is attached again.
     scale: Rc<Cell<f64>>,
     /// The placement last applied, to send only what changed.
@@ -245,6 +263,16 @@ impl HostView {
             }
             viewport.set_destination(plan.destination.0, plan.destination.1);
         }
+        if plan.shown {
+            self.surface.set_input_region(None);
+        } else {
+            let region = self.compositor.create_region(&self.queue, ());
+            self.surface.set_input_region(Some(&region));
+            region.destroy();
+        }
+        if let Some(alpha) = &self.alpha {
+            alpha.set_multiplier(plan.alpha_multiplier);
+        }
         if self.surface.version() >= 3 {
             self.surface.set_buffer_scale(plan.buffer_scale);
         }
@@ -270,6 +298,9 @@ impl HostView {
     }
 
     pub(super) fn remove(&self) {
+        if let Some(alpha) = &self.alpha {
+            alpha.destroy();
+        }
         if let Some(viewport) = &self.viewport {
             viewport.destroy();
         }
@@ -337,6 +368,15 @@ mod tests {
         host.after_present();
         wayland.roundtrip();
         // A still placement sends nothing.
+        host.place(&placement);
+        host.after_present();
+        wayland.roundtrip();
+        // Opacity and hiding update the alpha multiplier and input region.
+        placement.opacity = 0.5;
+        host.place(&placement);
+        host.after_present();
+        wayland.roundtrip();
+        placement.visible = false;
         host.place(&placement);
         host.after_present();
         wayland.roundtrip();

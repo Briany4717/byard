@@ -10,10 +10,6 @@ use byard_core::render::{PhysicalRect, Placement};
 
 /// The position a hidden host is moved to: far outside any surface, so the
 /// compositor draws nothing of it while the OS view is kept alive.
-#[cfg_attr(
-    not(feature = "wayland-shell"),
-    allow(dead_code, reason = "only the Wayland host moves a view off screen")
-)]
 const HIDDEN: i32 = -100_000;
 
 /// A scale that can be divided by: what a window with no scale reports is 1.
@@ -50,10 +46,6 @@ fn whole(v: f32) -> i32 {
 /// fractional scale exact, and the same pair at an integer scale changes
 /// nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(feature = "wayland-shell"),
-    allow(dead_code, reason = "only the Wayland host reads a Subsurface plan")
-)]
 pub(super) struct Subsurface {
     /// Where the visible part starts, in the parent's logical pixels.
     pub position: (i32, i32),
@@ -64,13 +56,13 @@ pub(super) struct Subsurface {
     /// The buffer scale to tell the surface: the whole scale, or 1 when it is
     /// fractional (the viewport does the rest).
     pub buffer_scale: i32,
+    /// Whether the view is shown (controls input region as well as alpha).
+    pub shown: bool,
+    /// `wp_alpha_modifier_v1` multiplier (`0..=u32::MAX`), 0 when hidden.
+    pub alpha_multiplier: u32,
 }
 
 /// The subsurface state for `placement` at `scale` (RFC-0069 §9).
-#[cfg_attr(
-    not(feature = "wayland-shell"),
-    allow(dead_code, reason = "only the Wayland host reads a Subsurface plan")
-)]
 pub(super) fn subsurface(placement: &Placement, scale: f64) -> Subsurface {
     let scale = useful(scale);
     let buffer_scale = if (scale - scale.round()).abs() < 1.0e-6 {
@@ -89,8 +81,17 @@ pub(super) fn subsurface(placement: &Placement, scale: f64) -> Subsurface {
             source: Some((0, 0, 1, 1)),
             destination: (1, 1),
             buffer_scale,
+            shown: false,
+            alpha_multiplier: 0,
         };
     }
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped opacity in 0.0..=1.0 scaled to u32::MAX fits in u32"
+    )]
+    let alpha_multiplier =
+        (f64::from(placement.opacity.clamp(0.0, 1.0)) * f64::from(u32::MAX)).round() as u32;
     let element = PhysicalRect::from_logical(placement.rect, scale);
     let visible = PhysicalRect::from_logical(placement.visible_rect(), scale);
     #[allow(
@@ -123,6 +124,8 @@ pub(super) fn subsurface(placement: &Placement, scale: f64) -> Subsurface {
         source,
         destination,
         buffer_scale,
+        shown: true,
+        alpha_multiplier,
     }
 }
 
@@ -392,5 +395,17 @@ mod tests {
         let f = x11(&p, 1.0);
         assert!(!f.shown);
         assert_eq!(f.outer.x, 10);
+    }
+
+    #[test]
+    fn subsurface_alpha_tracks_opacity_and_hiding() {
+        let mut p = at([10.0, 20.0, 100.0, 50.0]);
+        assert_eq!(subsurface(&p, 1.0).alpha_multiplier, u32::MAX);
+        p.opacity = 0.5;
+        let half = subsurface(&p, 1.0).alpha_multiplier;
+        assert!(half > 2_000_000_000 && half < 2_300_000_000, "{half}");
+        p.visible = false;
+        assert_eq!(subsurface(&p, 1.0).alpha_multiplier, 0);
+        assert!(!subsurface(&p, 1.0).shown);
     }
 }

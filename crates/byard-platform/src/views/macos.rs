@@ -242,6 +242,8 @@ impl Backend {
     pub(super) fn commit(&self) {
         CATransaction::commit();
     }
+
+    pub(super) fn commit_surface(&self, _surface: byard_core::SurfaceId) {}
 }
 
 /// The main-thread marker: the real one in a run, and in the unit tests one

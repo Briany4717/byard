@@ -397,8 +397,12 @@ fn measure_critical_pressure() -> (u64, u64, u64, u64, u64) {
     // Inject Critical memory pressure into both the logic interpreter and the
     // GPU encoder, matching Engine::inject_memory_pressure.
     if let Some((device, _, _, enc, _)) = gpu.as_mut() {
+        eprintln!("DBG pre {:?}", byard_core::telemetry::resident_bytes());
         enc.trim_memory_pressure(byard_core::MemoryPressure::Critical);
+        eprintln!("DBG enc {:?}", byard_core::telemetry::resident_bytes());
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        byard_core::telemetry::trim_os_heap();
+        eprintln!("DBG poll {:?}", byard_core::telemetry::resident_bytes());
     }
     app.step(&[byard_core::InputEvent {
         surface: byard_core::SurfaceId::MAIN,
@@ -412,6 +416,7 @@ fn measure_critical_pressure() -> (u64, u64, u64, u64, u64) {
         mods: byard_core::KeyModifiers::default(),
     }]);
 
+    for l in std::fs::read_to_string("/proc/self/status").unwrap().lines().filter(|l| l.starts_with("Rss")) { eprintln!("DBG {l}"); }
     let after_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
     let after_gpu = byard_core::gpu::total_bytes();
     drop(gpu);

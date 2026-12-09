@@ -676,6 +676,7 @@ dependencies = [
  "image",
  "naga",
  "pollster",
+ "raw-window-handle",
  "reqwest",
  "rustc-hash 2.1.2",
  "serde_json",

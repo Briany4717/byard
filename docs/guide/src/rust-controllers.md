@@ -309,3 +309,36 @@ If the work is a request to a server that sends JSON, `Http` already does it, wi
 Rust. Reach for a controller when you need a library, a secret that must not live in a
 `.byd` file, or a result computed off the logic thread. The same boundary is how a
 [native view](rust-native-views.md) asks for data.
+
+## Reaching a window
+
+A controller runs on the logic thread, and the window it is drawn in belongs to the
+platform, so a controller that needs the window's handle does not have it. `byard::on_main`
+hands a closure to the thread that owns the window, waits for it, and answers with a
+future, so a call that asks for a handle is a call that gets one:
+
+```rust,ignore,excerpt
+let has_window = byard::on_main(|windows| {
+    windows
+        .get("settings")
+        .and_then(|window| window.window_handle().ok())
+        .is_some()
+})
+.await;
+```
+
+The closure gets the `Windows` a host builds for one call, and looks one up by the `as`
+name a view gave its window, or by `"main"` for the one window a program with no `Window`
+has. A panel is a surface too, so a program with panels finds each by its `as` name. The
+context it finds borrows that window for the call, so it cannot be kept: use it inside the
+closure, and hand back owned data about it.
+
+A view registered with `App::window_view` is told its `WindowContext` when the window is
+made, and told the window is going before it is dropped. It implements `byard::WindowView`
+and takes the window's `raw_window_handle` and `raw_display_handle` through
+`byard::WindowContext`, for the call it is used in.
+
+The context is `!Send` and `!Sync`, so it cannot cross a thread, and it checks the thread
+it was made on: a call answered from another thread gets `HandleError::Unavailable`. A view
+is told of the window going while the window is still there, so a handle it held never
+dangles.

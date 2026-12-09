@@ -10,6 +10,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Rust can reach the window a view is drawn in.** `WindowContext` carries a window's `raw_window_handle` and `raw_display_handle` (the `raw-window-handle` 0.6 traits), its scale factor and its surface id. A view registered with `App::window_view` is told its window when the window is made, and told the window is going before it is dropped, so a handle it took never dangles. A controller asks for a window by its `as` name with `byard::on_main`, which runs the closure on the thread that owns the window and answers its result as a future. The context is `!Send` and `!Sync`, borrows from the call that made it, checks the thread it was made on, and answers `HandleError::Unavailable` off that thread, so no handle crosses a thread. A program that never asks for a window pays nothing per frame for this. RFC-0069 section 1.
+
 ### Fixed
 
 - **Popups from a panel on Wayland.** An anchored `Overlay` in a `Panel` opened a popup the Wayland backend could not make, and the program stopped. It is an `xdg_popup` now, placed by the compositor; one with the grab closes on a click outside it.

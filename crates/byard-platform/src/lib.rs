@@ -18,10 +18,12 @@
 //! connected. See `access`.
 
 mod clipboard;
+mod main_thread;
 mod unsupported;
 mod windows;
 
 pub use clipboard::SystemClipboard;
+pub use main_thread::{MainReply, MainThreadClosed, on_main};
 
 /// What a program with a `Panel` is told when the build that runs it has no
 /// Wayland shell backend (RFC-0068 §3): `PanelsUnsupported`, the platform,
@@ -47,6 +49,7 @@ pub use shell_absent::ShellHost;
 use std::sync::Arc;
 
 use byard_core::relay::FrameWaker;
+use byard_core::window::{WindowContext, WindowViews};
 use byard_core::{
     ByardError, KeyModifiers, PlatformHost, PointerButton, PointerState, SurfaceId, WindowSize,
 };
@@ -108,6 +111,9 @@ enum UserEvent {
     /// that changed in response to input. It carries no data; its only job is
     /// to wake a `Wait`-mode loop so it redraws the update.
     FramePublished,
+    /// A controller asked for something on the main thread (RFC-0069 §1):
+    /// jobs are in the dispatcher, and this only wakes the loop to drain them.
+    MainJobs,
     /// The screen-reader adapter has something to say (RFC-0042 §5): a reader
     /// connected or left, or asked a node to act.
     #[cfg(feature = "a11y")]
@@ -139,6 +145,8 @@ pub struct WinitHost {
     icon: Option<(Vec<u8>, u32, u32)>,
     /// The id the desktop knows the window by: see [`WinitHost::with_app_id`].
     app_id: String,
+    /// The views this host tells about the window (RFC-0069 §1).
+    views: WindowViews,
 }
 
 impl WinitHost {
@@ -152,6 +160,7 @@ impl WinitHost {
             poll: false,
             icon: None,
             app_id: DEFAULT_APP_ID.to_string(),
+            views: WindowViews::new(),
         }
     }
 
@@ -182,6 +191,29 @@ impl WinitHost {
     #[must_use]
     pub fn with_poll(mut self) -> Self {
         self.poll = true;
+        self
+    }
+
+    /// Tells `view` about every window this host makes (RFC-0069 §1).
+    ///
+    /// The view receives the window's [`WindowContext`] when the window is
+    /// made and hears that it is going before the window is dropped, so a
+    /// handle it attached to is never left dangling. A host with no view
+    /// builds no context and pays nothing for this.
+    #[must_use]
+    pub fn with_window_view(mut self, view: impl byard_core::window::WindowView + 'static) -> Self {
+        self.views.add(view);
+        self
+    }
+
+    /// Gives the host the views it tells about the windows it makes (RFC-0069
+    /// §1): the ones an app registered with `App::window_view`.
+    ///
+    /// A host with no views builds no context and pays nothing for this, so
+    /// an app that registered none takes the same path as before.
+    #[must_use]
+    pub fn with_window_views(mut self, views: WindowViews) -> Self {
+        self.views = views;
         self
     }
 
@@ -228,6 +260,17 @@ impl WinitHost {
             }
         });
 
+        // RFC-0069 §1: the main thread's queue for controllers that ask for a
+        // window. The proxy only wakes the loop; the jobs wait in the
+        // dispatcher until `user_event` drains them.
+        let main_proxy = Mutex::new(event_loop.create_proxy());
+        let dispatcher = main_thread::Dispatcher::make(move || {
+            if let Ok(proxy) = main_proxy.lock() {
+                let _ = proxy.send_event(UserEvent::MainJobs);
+            }
+        });
+        let _main_guard = main_thread::install(dispatcher);
+
         let mut app = WinitApp {
             multi: host.is_multi_surface(),
             host,
@@ -241,6 +284,7 @@ impl WinitHost {
             height: self.height,
             icon: self.icon,
             app_id: self.app_id,
+            views: self.views,
             fatal: None,
             poll: self.poll,
             waker,
@@ -249,20 +293,27 @@ impl WinitHost {
             access: access::Bridges::new(),
         };
 
-        event_loop
+        let ran = event_loop
             .run_app(&mut app)
-            .map_err(|e| ByardError::Platform(e.to_string()))?;
+            .map_err(|e| ByardError::Platform(e.to_string()));
+        // No host is running after this, so `on_main` is closed before the
+        // views are told the windows are going.
+        main_thread::uninstall();
+        let fatal = app.fatal.take();
+        drop(app);
+        ran?;
 
-        match app.fatal {
-            Some(err) => Err(err),
-            None => Ok(()),
-        }
+        fatal.map_or(Ok(()), Err)
     }
 }
 
 /// One open window of the program: what the host keeps beside it.
 struct Slot {
     window: Arc<Window>,
+    /// The surface this window draws.
+    surface: SurfaceId,
+    /// The `as` name the program gave it, or its title.
+    name: String,
     /// The cursor's last position in this window, logical.
     cursor_pos: (f32, f32),
     /// The caret last handed to this window's IME, `None` while it is off
@@ -271,9 +322,11 @@ struct Slot {
 }
 
 impl Slot {
-    fn new(window: Arc<Window>) -> Self {
+    fn new(window: Arc<Window>, surface: SurfaceId, name: String) -> Self {
         Self {
             window,
+            surface,
+            name,
             cursor_pos: (0.0, 0.0),
             ime_caret: None,
         }
@@ -346,6 +399,9 @@ struct WinitApp<H: PlatformHost> {
     icon: Option<(Vec<u8>, u32, u32)>,
     /// The id the desktop knows the window by.
     app_id: String,
+    /// The views the host tells about each window (RFC-0069 §1). Empty for a
+    /// program that uses none.
+    views: WindowViews,
     /// Set when a [`PlatformHost`] callback returns `Err`, since
     /// `ApplicationHandler`'s methods can't themselves return a `Result`.
     /// `WinitHost::run` checks this after the event loop exits and surfaces
@@ -403,6 +459,10 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
             .map_err(|e| e.to_string());
         app.instance = Some(instance);
         made?;
+        if !app.views.is_empty() {
+            let context = WindowContext::new(&*window, id, window.scale_factor());
+            app.views.attached(&context);
+        }
         // The appearance the program opens in, from its first window.
         if app.slots.is_empty() {
             if let Some(theme) = window.theme() {
@@ -410,7 +470,8 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
                     .on_system_scheme(theme == winit::window::Theme::Dark);
             }
         }
-        app.slots.insert(id, Slot::new(window));
+        app.slots
+            .insert(id, Slot::new(window, id, spec.name.clone()));
         Ok(())
     }
 
@@ -428,6 +489,16 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
     }
 
     fn destroy(&mut self, id: SurfaceId) {
+        // Tell every view its window is going while the window is still here,
+        // so a handle it attached is valid for the whole call (RFC-0069 §1).
+        if !self.app.views.is_empty()
+            && let Some(slot) = self.app.slots.get(id)
+        {
+            let window = Arc::clone(&slot.window);
+            let surface = slot.surface;
+            let context = WindowContext::new(&*window, surface, window.scale_factor());
+            self.app.views.destroyed(&context);
+        }
         self.app.host.on_surface_destroyed(id);
         self.app.access.remove(id);
         self.app.slots.remove(id);
@@ -446,6 +517,23 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
 
     fn exit(&mut self) {
         self.event_loop.exit();
+    }
+}
+
+impl<H: PlatformHost> Drop for WinitApp<H> {
+    fn drop(&mut self) {
+        if self.views.is_empty() {
+            return;
+        }
+        let windows: Vec<(Arc<Window>, SurfaceId)> = self
+            .slots
+            .iter()
+            .map(|(id, slot)| (Arc::clone(&slot.window), id))
+            .collect();
+        for (window, surface) in windows {
+            let context = WindowContext::new(&*window, surface, window.scale_factor());
+            self.views.destroyed(&context);
+        }
     }
 }
 
@@ -589,6 +677,33 @@ impl<H: PlatformHost> WinitApp<H> {
             }
         }
     }
+
+    /// Runs the closures controllers queued with `byard::on_main`
+    /// (RFC-0069 §1), with the windows open right now. The closures cannot
+    /// reach back into the app; each gets a [`byard_core::window::Windows`]
+    /// that borrows the slots for the call.
+    fn drain_main_jobs(&mut self) {
+        let jobs = main_thread::drain();
+        if jobs.is_empty() {
+            return;
+        }
+        let entries: Vec<byard_core::window::WindowEntry<'_>> = self
+            .slots
+            .iter()
+            .map(|(id, slot)| {
+                byard_core::window::WindowEntry::new(
+                    &slot.name,
+                    id,
+                    slot.window.scale_factor(),
+                    &*slot.window,
+                )
+            })
+            .collect();
+        let windows = byard_core::window::Windows::new(entries);
+        for job in jobs {
+            job(&windows);
+        }
+    }
 }
 
 impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
@@ -667,8 +782,16 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 .on_system_scheme(theme == winit::window::Theme::Dark);
         }
 
+        if !self.views.is_empty() {
+            let context = WindowContext::new(&*window, SurfaceId::MAIN, window.scale_factor());
+            self.views.attached(&context);
+        }
+
         window.request_redraw();
-        self.slots.insert(SurfaceId::MAIN, Slot::new(window));
+        self.slots.insert(
+            SurfaceId::MAIN,
+            Slot::new(window, SurfaceId::MAIN, self.title.clone()),
+        );
     }
 
     #[allow(clippy::too_many_lines, reason = "one arm per window event")]
@@ -852,6 +975,10 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::FramePublished => {}
+            UserEvent::MainJobs => {
+                self.drain_main_jobs();
+                return;
+            }
             #[cfg(feature = "a11y")]
             UserEvent::Access(event) => {
                 // The window id on the event names the surface.

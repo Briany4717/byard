@@ -35,6 +35,10 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 # Image decode for the `TextureSampler` pipeline. PNG/JPEG only
 # keeps the dependency tree small; the runner/host owns decode, not the interp.
 image = { workspace = true, features = ["png", "jpeg"] }
+# RFC-0069 §1: the borrowed window and display handles a view or a
+# controller receives. The crate is types and no code; the platform backend is
+# still the only place that makes a raw handle.
+raw-window-handle = { version = "0.6", features = ["std"] }
 # RFC-0029 O3: JSON parse/stringify for the `Json` capability and for `Http`'s
 # `.json` field. `preserve_order` keeps object key order, so a record that
 # round-trips through JSON comes back in the order it was written, matching

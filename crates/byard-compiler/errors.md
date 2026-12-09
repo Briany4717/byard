@@ -1467,7 +1467,7 @@ View Main() {
 ```
 
 ```diagnostic
-warning[PlatformViewApproximated]: `WebView` is inside `scale`, which an OS view cannot follow exactly on macos: it is placed by the transformed bounds instead
+warning[PlatformViewApproximated]: `WebView` is inside `scale`, which an OS view cannot follow exactly
 ```
 
 ## PredicateNotBool

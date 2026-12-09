@@ -305,7 +305,7 @@ fn run_loop(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardErro
     let (ping, ping_source) = make_ping().map_err(platform_error)?;
     let main_ping = ping.clone();
     let dispatcher = crate::main_thread::Dispatcher::make(move || main_ping.ping());
-    crate::main_thread::install(dispatcher);
+    let _main_guard = crate::main_thread::install(dispatcher);
     let waker: FrameWaker = Arc::new(move || ping.ping());
 
     #[cfg(feature = "a11y")]
@@ -388,6 +388,9 @@ fn run_loop(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardErro
             .map_err(platform_error)?;
         shell.after_dispatch();
     }
+    // No host is running after this, so `on_main` is closed before the
+    // views are told the windows are going.
+    crate::main_thread::uninstall();
     shell.fatal.take().map_or(Ok(()), Err)
 }
 

@@ -40,15 +40,45 @@ pub fn trim_os_heap() {
     }
     #[cfg(target_os = "windows")]
     {
+        // `HeapOptimizeResources` (`HEAP_INFORMATION_CLASS` = 3) with
+        // `HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION` = 1 and `Flags` = 0.
+        const HEAP_OPTIMIZE_RESOURCES: i32 = 3;
+        const HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION: u32 = 1;
+
+        #[repr(C)]
+        struct HeapOptimizeResourcesInformation {
+            version: u32,
+            flags: u32,
+        }
+
         #[link(name = "kernel32")]
         unsafe extern "system" {
             fn GetProcessHeap() -> *mut core::ffi::c_void;
             fn HeapCompact(h_heap: *mut core::ffi::c_void, dw_flags: u32) -> usize;
+            fn HeapSetInformation(
+                heap_handle: *mut core::ffi::c_void,
+                heap_information_class: i32,
+                heap_information: *const core::ffi::c_void,
+                heap_information_length: usize,
+            ) -> i32;
         }
-        // SAFETY: `GetProcessHeap` returns the default process heap handle
-        // (serialized and valid for the lifetime of the process), and
-        // `HeapCompact(heap, 0)` coalesces and decommits free blocks.
+        let info = HeapOptimizeResourcesInformation {
+            version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
+            flags: 0,
+        };
+        // SAFETY: Passing a null heap handle with `HeapOptimizeResources`
+        // (class 3) and a valid `HeapOptimizeResourcesInformation` struct
+        // instructs the Windows heap manager to decommit unused LFH and
+        // segment/backend pages across all heaps in the current process.
+        // `GetProcessHeap` returns the serialized default process heap, and
+        // `HeapCompact` coalesces any remaining free backend blocks.
         unsafe {
+            let _ = HeapSetInformation(
+                core::ptr::null_mut(),
+                HEAP_OPTIMIZE_RESOURCES,
+                (&raw const info).cast::<core::ffi::c_void>(),
+                core::mem::size_of::<HeapOptimizeResourcesInformation>(),
+            );
             let heap = GetProcessHeap();
             if !heap.is_null() {
                 let _ = HeapCompact(heap, 0);

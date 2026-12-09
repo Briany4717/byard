@@ -78,35 +78,6 @@ fn render_to_gpu(app: &App, gpu: &mut Option<GpuContext>) {
     }
 }
 
-/// Injects Critical pressure into the render side and the logic thread, the
-/// way `Engine::inject_memory_pressure` does, and lets the driver and the
-/// allocator return what the trim released.
-fn inject_critical(app: &mut App, gpu: &mut Option<GpuContext>) {
-    if let Some((device, _, _, enc, _)) = gpu.as_mut() {
-        enc.trim_memory_pressure(byard_core::MemoryPressure::Critical);
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        byard_core::telemetry::trim_os_heap();
-    }
-    app.step(&[byard_core::InputEvent {
-        surface: byard_core::SurfaceId::MAIN,
-        kind: byard_core::EventKind::MemoryPressure,
-        pos: (0.0, 0.0),
-        delta: (0.0, 0.0),
-        payload: Some(byard_core::InputPayload::MemoryPressure(
-            byard_core::MemoryPressure::Critical,
-        )),
-        time_ms: 0,
-        mods: byard_core::KeyModifiers::default(),
-    }]);
-    // The logic trim drops its caches after the render side has already
-    // returned its pages, so give the driver and the allocator one more pass
-    // over what that released.
-    if let Some((device, _, _, _, _)) = gpu.as_ref() {
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    }
-    byard_core::telemetry::trim_os_heap();
-}
-
 fn run_tour(app: &mut App, gpu: &mut Option<GpuContext>, full_settle: bool) {
     for tab in TABS {
         app.tap(tab);
@@ -417,22 +388,30 @@ fn measure_critical_pressure() -> (u64, u64, u64, u64, u64) {
     app.step(&[]);
     render_to_gpu(&app, &mut gpu);
 
-    // Visit every screen once and trim before taking the baseline. The first
-    // tour grows the I/O workers' allocator arenas and the driver's pools,
-    // which stay with the process and which no trim can return; taking the
-    // baseline after that warm-up leaves the measured growth as the caches
-    // the trim exists to free, so the ratio measures the engine and not the
-    // system allocator.
-    run_tour(&mut app, &mut gpu, true);
-    inject_critical(&mut app, &mut gpu);
-
     let baseline_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
 
     run_tour(&mut app, &mut gpu, true);
     let before_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
     let before_gpu = byard_core::gpu::total_bytes();
 
-    inject_critical(&mut app, &mut gpu);
+    // Inject Critical memory pressure into both the logic interpreter and the
+    // GPU encoder, matching Engine::inject_memory_pressure.
+    if let Some((device, _, _, enc, _)) = gpu.as_mut() {
+        enc.trim_memory_pressure(byard_core::MemoryPressure::Critical);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        byard_core::telemetry::trim_os_heap();
+    }
+    app.step(&[byard_core::InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind: byard_core::EventKind::MemoryPressure,
+        pos: (0.0, 0.0),
+        delta: (0.0, 0.0),
+        payload: Some(byard_core::InputPayload::MemoryPressure(
+            byard_core::MemoryPressure::Critical,
+        )),
+        time_ms: 0,
+        mods: byard_core::KeyModifiers::default(),
+    }]);
 
     let after_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
     let after_gpu = byard_core::gpu::total_bytes();

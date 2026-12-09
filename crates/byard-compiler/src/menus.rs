@@ -15,7 +15,7 @@
 //! [`MenuOutsideMenuBar`]: CompileError::MenuOutsideMenuBar
 //! [`MenuItemOutsideMenu`]: CompileError::MenuItemOutsideMenu
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::{CompileError, Span};
 use crate::parser::ast::{Member, ViewDecl, root_view};
@@ -44,7 +44,7 @@ pub fn is_menu_element(name: &str) -> bool {
 }
 
 /// Where a menu element is being read.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Place {
     /// Not inside any menu: only a `MenuBar` or a `ContextMenu` may start.
     Outside,
@@ -65,6 +65,7 @@ pub fn check_menus(views: &[ViewDecl], errors: &mut Vec<CompileError>) {
         by_name,
         errors,
         stack: Vec::new(),
+        clean: HashSet::new(),
         bars: HashMap::new(),
         next_region: 1,
     };
@@ -96,6 +97,9 @@ struct Walk<'a, 'e> {
     errors: &'e mut Vec<CompileError>,
     /// The views being expanded, so a recursive view is read once.
     stack: Vec<Symbol>,
+    /// `(view, place, has_region, surface)` keys whose subtree produced no
+    /// errors, menu bars or windows, so repeat calls need not re-walk it.
+    clean: HashSet<(Symbol, Place, bool, bool)>,
     /// The first `MenuBar` of each surface region.
     bars: HashMap<u32, Span>,
     next_region: u32,
@@ -224,12 +228,22 @@ impl<'a> Walk<'a, '_> {
     }
 
     fn enter_view(&mut self, view: &'a ViewDecl, place: Place, region: Option<u32>, surface: bool) {
-        if self.stack.contains(&view.name) {
+        let key = (view.name.clone(), place, region.is_some(), surface);
+        if self.clean.contains(&key) || self.stack.contains(&view.name) {
             return;
         }
+        let bars_len = self.bars.len();
+        let next_region = self.next_region;
+        let errors_len = self.errors.len();
         self.stack.push(view.name.clone());
         self.members(&view.body, place, region, surface);
         self.stack.pop();
+        if self.bars.len() == bars_len
+            && self.next_region == next_region
+            && self.errors.len() == errors_len
+        {
+            self.clean.insert(key);
+        }
     }
 }
 

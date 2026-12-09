@@ -711,7 +711,7 @@ mod win32 {
         let scale = window.scale_factor() as f32;
         if let Ok(mut windows) = WINDOWS.lock() {
             windows.retain(|(_, s, _)| *s != surface);
-            windows.push((h.window.get(), surface, scale));
+            windows.push((h.hwnd.get(), surface, scale));
         }
     }
 

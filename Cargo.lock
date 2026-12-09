@@ -721,6 +721,8 @@ dependencies = [
  "raw-window-handle",
  "smithay-client-toolkit",
  "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "wgpu",
  "winit",
  "x11-dl",

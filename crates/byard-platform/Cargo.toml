@@ -57,7 +57,9 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["
 
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"], optional = true }
-wayland-backend = { version = "0.3", features = ["client_system"], optional = true }
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 xkbcommon-dl = { version = "0.4", optional = true }
 # RFC-0069 §9: the X11 child-window host. winit already loads Xlib on X11, so
 # this is the same library, named here because this crate now calls it.
@@ -74,7 +76,6 @@ default = []
 # nothing on any other platform, where a program with a `Panel` stops at startup.
 wayland-shell = [
     "dep:smithay-client-toolkit",
-    "dep:wayland-backend",
     "dep:xkbcommon-dl",
 ]
 # Pulls in AccessKit and hands the tree to the platform's screen reader. Off

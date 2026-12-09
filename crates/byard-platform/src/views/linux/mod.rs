@@ -327,7 +327,7 @@ pub(super) enum HostView {
 }
 
 impl HostView {
-    pub(super) fn place(&self, placement: &Placement) {
+    pub(super) fn place(&self, placement: &Placement, _scale: f64) {
         match self {
             #[cfg(feature = "wayland-shell")]
             Self::Wayland(host) => host.place(placement),

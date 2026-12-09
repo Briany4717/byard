@@ -84,7 +84,7 @@ pub(super) struct HostView {
 impl HostView {
     /// Puts a view where its placement says: the outer view on the visible
     /// part, the inner at the element's full rect inside it.
-    pub(super) fn place(&self, placement: &Placement) {
+    pub(super) fn place(&self, placement: &Placement, _scale: f64) {
         let content_height = self.content.bounds().size.height;
         let shown = placement.is_shown();
         let rect = placement.rect;
@@ -372,14 +372,14 @@ mod tests {
     fn the_os_view_frame_is_the_elements_rect_after_a_move_and_a_resize() {
         let mut b = backend();
         let host = make_host(&mut b);
-        host.place(&placement([10.0, 20.0, 100.0, 50.0]));
+        host.place(&placement([10.0, 20.0, 100.0, 50.0]), 1.0);
         let f = frame_of(&host, 600.0);
         assert!(
             close(f.x, 10.0) && close(f.y, 20.0) && close(f.width, 100.0) && close(f.height, 50.0),
             "{f:?}"
         );
         // A resize and a move: the frame follows exactly.
-        host.place(&placement([40.0, 100.0, 250.0, 80.0]));
+        host.place(&placement([40.0, 100.0, 250.0, 80.0]), 1.0);
         let f = frame_of(&host, 600.0);
         assert!(
             close(f.x, 40.0) && close(f.y, 100.0) && close(f.width, 250.0) && close(f.height, 80.0),
@@ -397,7 +397,7 @@ mod tests {
             rect: byard_core::frame::Rect::new(0.0, 25.0, 200.0, 50.0),
             radii: [8.0; 4],
         });
-        host.place(&p);
+        host.place(&p, 1.0);
         // The outer is the visible part...
         let outer = host.outer.frame();
         assert!(close(outer.origin.x as f32, 0.0));
@@ -421,10 +421,10 @@ mod tests {
         let mut b = backend();
         let host = make_host(&mut b);
         let mut p = placement([0.0, 0.0, 50.0, 50.0]);
-        host.place(&p);
+        host.place(&p, 1.0);
         assert!(!host.outer.isHidden());
         p.visible = false;
-        host.place(&p);
+        host.place(&p, 1.0);
         assert!(host.outer.isHidden());
         host.remove();
     }
@@ -436,7 +436,7 @@ mod tests {
         let p = placement([5.0, 6.0, 7.0, 8.0]);
         let mut trace = Vec::new();
         b.begin();
-        host.place(&p);
+        host.place(&p, 1.0);
         let seen = host.inner.frame();
         trace.push("applied");
         trace.push("present");

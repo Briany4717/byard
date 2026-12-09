@@ -273,7 +273,7 @@ impl WinitHost {
                 let _ = proxy.send_event(UserEvent::MainJobs);
             }
         });
-        main_thread::install(dispatcher);
+        let _main_guard = main_thread::install(dispatcher);
 
         let mut app = WinitApp {
             multi: host.is_multi_surface(),
@@ -966,6 +966,10 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                     }
                 }
                 redraw(&window);
+            }
+
+            WindowEvent::Occluded(occluded) => {
+                self.views.occluded(surface, occluded);
             }
 
             _ => {}

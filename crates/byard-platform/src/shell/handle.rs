@@ -65,3 +65,139 @@ impl HasWindowHandle for WaylandTarget {
         Ok(unsafe { WindowHandle::borrow_raw(raw) })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use byard_core::SurfaceId;
+    use byard_core::window::{WindowContext, WindowEntry, WindowView, WindowViews, Windows};
+    use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+    use smithay_client_toolkit::reexports::client::globals::{
+        GlobalListContents, registry_queue_init,
+    };
+    use smithay_client_toolkit::reexports::client::protocol::{
+        wl_compositor, wl_registry, wl_surface,
+    };
+    use smithay_client_toolkit::reexports::client::{Connection, Dispatch, Proxy, QueueHandle};
+
+    use super::WaylandTarget;
+
+    struct State;
+
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+        fn event(
+            _state: &mut Self,
+            _proxy: &wl_registry::WlRegistry,
+            _event: wl_registry::Event,
+            _data: &GlobalListContents,
+            _conn: &Connection,
+            _qh: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl Dispatch<wl_compositor::WlCompositor, ()> for State {
+        fn event(
+            _state: &mut Self,
+            _proxy: &wl_compositor::WlCompositor,
+            _event: wl_compositor::Event,
+            _data: &(),
+            _conn: &Connection,
+            _qh: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl Dispatch<wl_surface::WlSurface, ()> for State {
+        fn event(
+            _state: &mut Self,
+            _proxy: &wl_surface::WlSurface,
+            _event: wl_surface::Event,
+            _data: &(),
+            _conn: &Connection,
+            _qh: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    struct RecordingView {
+        attached: bool,
+        destroyed: bool,
+        expected_surface: NonNull<std::ffi::c_void>,
+        expected_display: NonNull<std::ffi::c_void>,
+    }
+
+    impl WindowView for RecordingView {
+        fn window_attached(&mut self, window: &WindowContext<'_>) {
+            assert!(matches!(
+                window.window_handle().map(|h| h.as_raw()),
+                Ok(RawWindowHandle::Wayland(h)) if h.surface == self.expected_surface
+            ));
+            assert!(matches!(
+                window.display_handle().map(|h| h.as_raw()),
+                Ok(RawDisplayHandle::Wayland(h)) if h.display == self.expected_display
+            ));
+            self.attached = true;
+        }
+
+        fn window_destroyed(&mut self, window: &WindowContext<'_>) {
+            assert!(matches!(
+                window.window_handle().map(|h| h.as_raw()),
+                Ok(RawWindowHandle::Wayland(h)) if h.surface == self.expected_surface
+            ));
+            self.destroyed = true;
+        }
+    }
+
+    use std::ptr::NonNull;
+
+    #[test]
+    fn real_wayland_surface_exposes_handles_through_window_context_and_views() {
+        let Ok(conn) = Connection::connect_to_env() else {
+            return;
+        };
+        let Ok((globals, queue)) = registry_queue_init::<State>(&conn) else {
+            return;
+        };
+        let qh = queue.handle();
+        let Ok(compositor) = globals.bind::<wl_compositor::WlCompositor, _, _>(&qh, 1..=6, ())
+        else {
+            return;
+        };
+        // A bare wl_surface with no role and no buffer is never mapped on screen.
+        let surface = compositor.create_surface(&qh, ());
+        let target = WaylandTarget::new(&conn, &surface).expect("libwayland pointers");
+
+        let expected_surface = NonNull::new(surface.id().as_ptr().cast()).unwrap();
+        let expected_display = NonNull::new(conn.backend().display_ptr().cast()).unwrap();
+
+        let windows = Windows::new(vec![WindowEntry::new(
+            "panel",
+            SurfaceId::new(1),
+            1.5,
+            &target,
+        )]);
+        let ctx = windows.get("panel").expect("panel entry");
+        assert_eq!(ctx.surface(), SurfaceId::new(1));
+        assert!((ctx.scale_factor() - 1.5).abs() < f64::EPSILON);
+        assert!(matches!(
+            ctx.window_handle().map(|h| h.as_raw()),
+            Ok(RawWindowHandle::Wayland(h)) if h.surface == expected_surface
+        ));
+        assert!(matches!(
+            ctx.display_handle().map(|h| h.as_raw()),
+            Ok(RawDisplayHandle::Wayland(h)) if h.display == expected_display
+        ));
+
+        let mut views = WindowViews::new();
+        views.add(RecordingView {
+            attached: false,
+            destroyed: false,
+            expected_surface,
+            expected_display,
+        });
+        views.attached(&ctx);
+        views.destroyed(&ctx);
+
+        surface.destroy();
+    }
+}

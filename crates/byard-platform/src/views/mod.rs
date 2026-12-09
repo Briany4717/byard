@@ -79,6 +79,10 @@ impl WindowView for PlatformViews {
     fn window_destroyed(&mut self, window: &WindowContext<'_>) {
         self.shared.0.borrow_mut().detach(window);
     }
+
+    fn window_occluded(&mut self, surface: byard_core::SurfaceId, occluded: bool) {
+        self.shared.0.borrow_mut().occluded(surface, occluded);
+    }
 }
 
 impl PlatformPresenter for PlatformViewsShared {
@@ -128,6 +132,8 @@ fn host_for<'a>(backend: &'a backend::Backend, live: &Live) -> Option<Host<'a>> 
 struct Hosts {
     backend: backend::Backend,
     live: Vec<Live>,
+    /// Surfaces currently occluded by the windowing system.
+    occluded: Vec<byard_core::SurfaceId>,
     /// The order of a present's steps, so a test can pin that the OS views are
     /// placed inside the transaction and before the frame is presented.
     #[cfg(test)]
@@ -146,7 +152,46 @@ impl Hosts {
             }
             entry.host.remove();
         }
+        self.occluded.clear();
         self.backend.detach(window);
+    }
+
+    fn occluded(&mut self, surface: byard_core::SurfaceId, occluded: bool) {
+        let was_occluded = self.occluded.contains(&surface);
+        if was_occluded == occluded {
+            return;
+        }
+        if occluded {
+            self.occluded.push(surface);
+        } else {
+            self.occluded.retain(|&s| s != surface);
+        }
+        let scale = self.backend.scale(surface);
+        for entry in &mut self.live {
+            if entry.surface != surface {
+                continue;
+            }
+            let Some(placement) = entry.shown.as_ref() else {
+                continue;
+            };
+            if !placement.is_shown() {
+                continue;
+            }
+            if occluded {
+                let mut hidden = placement.clone();
+                hidden.visible = false;
+                entry.host.place(&hidden, scale);
+                if let Some(mut cx) = host_for(&self.backend, entry) {
+                    entry.view.visibility(false, &mut cx);
+                }
+            } else {
+                entry.host.place(placement, scale);
+                if let Some(mut cx) = host_for(&self.backend, entry) {
+                    entry.view.visibility(true, &mut cx);
+                }
+            }
+        }
+        self.backend.commit();
     }
 
     fn present(
@@ -222,13 +267,16 @@ impl Hosts {
                 }
                 // Hidden until a placement shows it: a view mounted inside a
                 // screen that never paints must not flash at the origin.
-                host.place(&Placement {
-                    view: *view,
-                    rect: byard_core::frame::Rect::default(),
-                    clip: None,
-                    opacity: 0.0,
-                    visible: false,
-                });
+                host.place(
+                    &Placement {
+                        view: *view,
+                        rect: byard_core::frame::Rect::default(),
+                        clip: None,
+                        opacity: 0.0,
+                        visible: false,
+                    },
+                    self.backend.scale(*surface),
+                );
                 self.live.push(Live {
                     id: *view,
                     surface: *surface,
@@ -276,17 +324,23 @@ impl Hosts {
         let Some(at) = self.live.iter().position(|l| l.id == placement.view) else {
             return;
         };
-        let shown = placement.is_shown();
+        let surface = self.live[at].surface;
+        let is_occluded = self.occluded.contains(&surface);
+        let shown = placement.is_shown() && !is_occluded;
         let was = self.live[at]
             .shown
             .as_ref()
-            .is_some_and(Placement::is_shown);
-        self.live[at].host.place(placement);
-        let size = PhysicalSize::from_logical(
-            placement.rect.width,
-            placement.rect.height,
-            self.backend.scale(self.live[at].surface),
-        );
+            .is_some_and(Placement::is_shown)
+            && !is_occluded;
+        let scale = self.backend.scale(surface);
+        if is_occluded {
+            let mut hidden = placement.clone();
+            hidden.visible = false;
+            self.live[at].host.place(&hidden, scale);
+        } else {
+            self.live[at].host.place(placement, scale);
+        }
+        let size = PhysicalSize::from_logical(placement.rect.width, placement.rect.height, scale);
         let entry = &mut self.live[at];
         if entry.size != size {
             entry.size = size;

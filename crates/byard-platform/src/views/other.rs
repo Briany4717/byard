@@ -5,6 +5,8 @@
 //! and the byld element still lays out and draws its placeholder, so a program
 //! using one runs rather than stopping on a host that cannot embed it.
 
+#![allow(clippy::unused_self)]
+
 use byard_core::render::{HostKind, HostParent, Placement};
 
 /// No window to host anything in.
@@ -15,7 +17,7 @@ pub(super) struct Backend;
 pub(super) struct HostView;
 
 impl HostView {
-    pub(super) fn place(&self, _placement: &Placement) {}
+    pub(super) fn place(&self, _placement: &Placement, _scale: f64) {}
 
     /// Nothing was placed in a platform transaction, so nothing is left to
     /// apply after the present.
@@ -31,7 +33,7 @@ impl HostView {
 impl Backend {
     pub(super) fn attach(&mut self, _window: &byard_core::WindowContext<'_>) {}
 
-    pub(super) fn detach(&mut self) {}
+    pub(super) fn detach(&mut self, _window: &byard_core::WindowContext<'_>) {}
 
     pub(super) fn scale(&self, _surface: byard_core::SurfaceId) -> f64 {
         1.0

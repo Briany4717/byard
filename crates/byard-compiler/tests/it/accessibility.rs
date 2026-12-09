@@ -1169,17 +1169,17 @@ fn a_platform_view_is_a_group_in_the_tree_and_focus_moves_into_and_out_of_it() {
         run.access().to_text()
     );
 
-    let (changes, change_rx) = crossbeam_channel::unbounded();
+    let changes = byard_core::relay::PlatformChangeSender::new();
     let (input, _input_rx) = crossbeam_channel::unbounded();
     run.interp
-        .set_platform_channels(changes, InputSender::new(input));
+        .set_platform_channels(changes.clone(), InputSender::new(input));
 
     // A reader focuses the platform view: Byard's focus follows, and the OS
     // view is told to take it.
     run.ask(page_id, AccessAction::Focus);
     assert_eq!(run.interp.router.focused(), Some(page_id.0));
     assert!(
-        matches!(change_rx.try_recv(), Ok(PlatformViewChange::Focus { view: v, .. }) if v == view)
+        matches!(changes.drain().as_slice(), [PlatformViewChange::Focus { view: v, .. }] if *v == view)
     );
 
     // The OS view lets Tab go: focus leaves it for the next stop, and it is
@@ -1197,5 +1197,7 @@ fn a_platform_view_is_a_group_in_the_tree_and_focus_moves_into_and_out_of_it() {
         mods: KeyModifiers::default(),
     }]);
     assert_eq!(run.interp.router.focused(), Some(after.0));
-    assert!(matches!(change_rx.try_recv(), Ok(PlatformViewChange::Blur { view: v }) if v == view));
+    assert!(
+        matches!(changes.drain().as_slice(), [PlatformViewChange::Blur { view: v }] if *v == view)
+    );
 }

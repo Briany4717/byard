@@ -1733,77 +1733,20 @@ impl Interpreter {
                 slot,
                 ..
             } => {
-                if let Ok(Some(rect)) = self.atlas.resolved_rect(atlas_node) {
-                    let elem_idx = self.atlas.node_index(atlas_node);
-                    let state = elem_idx
-                        .map_or_else(crate::interp::events::StyleState::empty, |i| {
-                            self.element_style_state(i)
-                        })
-                        .union(self.prop_style_state(attrs, None, ""))
-                        .union(self.motion_state(None, state_blocks));
-                    let paint_attrs =
-                        resolve_state_attrs(attrs, state_blocks, state, &self.elem_states, &|c| {
-                            viewport_holds(c, self.viewport, &self.theme)
-                        });
-                    let paint_attrs = paint_attrs.as_ref();
-                    let env_base = self.env.len();
-                    for (k, v) in env_snapshot {
-                        self.env.push(k.clone(), v.clone());
-                    }
-                    self.apply_platform_props(name.as_str(), *slot, paint_attrs);
-                    let view_rect = crate::interp::intrinsics::Rect::new(
-                        rect.x,
-                        rect.y,
-                        rect.width,
-                        rect.height,
-                    );
-                    let opacity = inherited_opacity
-                        * self
-                            .eval_float_prop(paint_attrs, "opacity")
-                            .map_or(1.0, |v| v as f32);
-                    let own = self.resolve_transform(paint_attrs, view_rect);
-                    let transform = inherited_transform.compose(&own);
-                    // Events: the same hit-rect rules an intrinsic follows, so
-                    // a standard pointer handler on a platform view works as
-                    // it does on any element (RFC-0003 E8 inflation included).
-                    let hit_rect = scrolled_hit_rect(
-                        crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
-                        scroll_shift,
-                        cull_clip,
-                    );
-                    self.paint_platform_view(
-                        frame,
-                        *slot,
-                        name.as_str(),
-                        paint_attrs,
-                        view_rect,
-                        hit_rect,
-                        elem_idx,
-                        opacity,
-                        transform,
-                    );
-                    let has_events = attrs
-                        .iter()
-                        .any(|a| matches!(a.kind, AttrKind::Event { .. }));
-                    if has_events {
-                        self.register_event_attrs(
-                            attrs,
-                            hit_rect,
-                            shifted_rect(view_rect, scroll_shift),
-                            elem_idx,
-                        );
-                    }
-                    if let Some(idx) = elem_idx {
-                        if state_blocks.iter().any(|sb| {
-                            sb.states.iter().any(|st| {
-                                matches!(st, StyleStateKind::Hover | StyleStateKind::Pressed)
-                            })
-                        }) {
-                            self.router.track_region(idx, hit_rect);
-                        }
-                    }
-                    self.env.truncate(env_base);
-                }
+                self.paint_platform_node(
+                    frame,
+                    atlas_node,
+                    name,
+                    attrs,
+                    state_blocks,
+                    env_snapshot,
+                    *slot,
+                    parent_rect,
+                    scroll_shift,
+                    cull_clip,
+                    inherited_opacity,
+                    inherited_transform,
+                );
             }
             // RFC-0039: hand the view its rect and let it draw. Props are
             // re-evaluated every tick through the same `eval_*` chokepoints an
@@ -2506,5 +2449,92 @@ impl Interpreter {
         if emitted_any {
             self.any_active = true;
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn paint_platform_node(
+        &mut self,
+        frame: &mut byard_core::frame::RenderFrame,
+        atlas_node: byard_core::atlas::layout::AtlasNodeId,
+        name: &Symbol,
+        attrs: &[Attr],
+        state_blocks: &[crate::parser::ast::StateBlock],
+        env_snapshot: &[(Symbol, Value)],
+        slot: usize,
+        parent_rect: crate::interp::intrinsics::Rect,
+        scroll_shift: (f32, f32),
+        cull_clip: Option<byard_core::frame::Rect>,
+        inherited_opacity: f32,
+        inherited_transform: byard_core::frame::Transform,
+    ) {
+        let Ok(Some(rect)) = self.atlas.resolved_rect(atlas_node) else {
+            return;
+        };
+        let elem_idx = self.atlas.node_index(atlas_node);
+        let state = elem_idx
+            .map_or_else(crate::interp::events::StyleState::empty, |i| {
+                self.element_style_state(i)
+            })
+            .union(self.prop_style_state(attrs, None, ""))
+            .union(self.motion_state(None, state_blocks));
+        let paint_attrs =
+            resolve_state_attrs(attrs, state_blocks, state, &self.elem_states, &|c| {
+                viewport_holds(c, self.viewport, &self.theme)
+            });
+        let paint_attrs = paint_attrs.as_ref();
+        let env_base = self.env.len();
+        for (k, v) in env_snapshot {
+            self.env.push(k.clone(), v.clone());
+        }
+        self.apply_platform_props(name.as_str(), slot, paint_attrs);
+        let view_rect =
+            crate::interp::intrinsics::Rect::new(rect.x, rect.y, rect.width, rect.height);
+        let opacity = inherited_opacity
+            * self
+                .eval_float_prop(paint_attrs, "opacity")
+                .map_or(1.0, |v| v as f32);
+        let own = self.resolve_transform(paint_attrs, view_rect);
+        let transform = inherited_transform.compose(&own);
+        // Events: the same hit-rect rules an intrinsic follows, so a standard
+        // pointer handler on a platform view works as it does on any element
+        // (RFC-0003 E8 inflation included).
+        let hit_rect = scrolled_hit_rect(
+            crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
+            scroll_shift,
+            cull_clip,
+        );
+        self.paint_platform_view(
+            frame,
+            slot,
+            name.as_str(),
+            paint_attrs,
+            view_rect,
+            hit_rect,
+            elem_idx,
+            opacity,
+            transform,
+        );
+        let has_events = attrs
+            .iter()
+            .any(|a| matches!(a.kind, AttrKind::Event { .. }));
+        if has_events {
+            self.register_event_attrs(
+                attrs,
+                hit_rect,
+                shifted_rect(view_rect, scroll_shift),
+                elem_idx,
+            );
+        }
+        if let Some(idx) = elem_idx
+            && state_blocks.iter().any(|sb| {
+                sb.states
+                    .iter()
+                    .any(|st| matches!(st, StyleStateKind::Hover | StyleStateKind::Pressed))
+            })
+        {
+            self.router.track_region(idx, hit_rect);
+        }
+        self.env.truncate(env_base);
     }
 }

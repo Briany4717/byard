@@ -75,9 +75,9 @@ impl Shell {
         let mut interp = Interpreter::new();
         interp.set_theme(manifest.theme);
         interp.load_views(&program.views);
-        let (tx, _changes) = crossbeam_channel::unbounded();
+        let changes = byard_core::relay::PlatformChangeSender::new();
         let (input, _input_rx) = crossbeam_channel::unbounded();
-        interp.set_platform_channels(tx, byard_core::relay::InputSender::new(input));
+        interp.set_platform_channels(changes, byard_core::relay::InputSender::new(input));
         let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
         let root = byard_compiler::parser::ast::root_view(&program.views).expect("a root view");
         let tree = interp.lower_view(root, &known);

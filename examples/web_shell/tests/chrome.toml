@@ -39,7 +39,7 @@ expect = ['Tab "New tab"', 'TextInput "Address" = "about:blank"', '3 tabs, 2 asl
 name = "typing an address offers suggestions and one navigates"
 steps = [
     { tap = 'TextInput "Address"' },
-    { key = "ctrl+a" },
+    { key = "mod+a" },
     { type = "byard" },
     { expect = ['Button "byard.dev"', 'Button "docs.rs/byard"'] },
     { tap = 'Button "byard.dev"' },
@@ -72,7 +72,7 @@ expect = [
 name = "back walks the history of the active tab"
 steps = [
     { tap = 'TextInput "Address"' },
-    { key = "ctrl+a" },
+    { key = "mod+a" },
     { type = "example.com" },
     { key = "Enter" },
     { tap = 'Button "Back"' },

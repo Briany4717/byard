@@ -400,6 +400,10 @@ const POINTER_EVENTS: &[&str] = &[
     "drag_start",
     "drag",
     "drag_end",
+    // RFC-0073 §2: what a drop does over an element that accepts it.
+    "drag_over",
+    "drag_leave",
+    "drop",
     // `focus =>`/`blur =>` sugar (RFC-0012 S2) makes *any* interactive
     // element focusable on demand (`register_focusable` creates a fresh
     // internal `focused_sig` when `focused:` wasn't given), so, unlike
@@ -508,6 +512,10 @@ fn add_universal(m: &mut HashMap<&'static str, PropDef>) {
     // an element the pointer passes through.
     m.insert("autofocus", pnt(PropType::Bool));
     m.insert("interactive", pnt(PropType::Bool));
+    // RFC-0073 §2: what an element takes from a drop, and what it offers to
+    // drag out. Paint class: neither moves anything.
+    m.insert("drop_accept", pnt(PropType::List));
+    m.insert("drag_out", pnt(PropType::Str));
     for flag in [
         "a11y_checked",
         "a11y_mixed",
@@ -1139,6 +1147,7 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
             props.insert("title", pnt(PropType::Str));
             props.insert("width", pnt(PropType::Float));
             props.insert("height", pnt(PropType::Float));
+            props.insert("position", pnt(PropType::Vec2));
             props.insert("min_width", pnt(PropType::Float));
             props.insert("min_height", pnt(PropType::Float));
             props.insert("max_width", pnt(PropType::Float));

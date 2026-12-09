@@ -1202,6 +1202,13 @@ impl Engine {
         self.relay.drain_surface_changes()
     }
 
+    /// Takes the next pending OS drag-out request queued by the logic thread
+    /// (RFC-0073 §2), if any.
+    #[must_use]
+    pub fn take_drag_out(&self) -> Option<crate::DragOutRequest> {
+        self.relay.take_drag_out()
+    }
+
     /// Turns what an assistive technology asked into the input events a
     /// pointer or a keyboard would have sent, read against the tree of the
     /// latest frame, and queues them for the logic thread (RFC-0042 §5).

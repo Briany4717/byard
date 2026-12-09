@@ -93,6 +93,9 @@ pub struct SurfaceSpec {
     pub name: String,
     /// The size it opens at, in logical pixels.
     pub size: (f32, f32),
+    /// Where it opens on screen, in logical screen coordinates (RFC-0073 §2).
+    /// Ignored on Wayland, where the compositor places windows.
+    pub position: Option<(f32, f32)>,
     /// The smallest size a user may resize it to, per axis.
     pub min_size: (Option<f32>, Option<f32>),
     /// The largest size a user may resize it to, per axis.
@@ -132,6 +135,7 @@ impl SurfaceSpec {
             name: title.clone(),
             title,
             size: Self::DEFAULT_SIZE,
+            position: None,
             min_size: (None, None),
             max_size: (None, None),
             resizable: true,

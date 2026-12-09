@@ -46,8 +46,8 @@ pub use encoder::BoxInstance;
 pub use encoder::text_glyph::TextLine;
 pub use engine::{Census, Engine, Gpu, SurfaceTarget};
 pub use platform::{
-    EventKind, ImeEvent, InputEvent, InputPayload, KeyModifiers, PlatformHost, PointerButton,
-    PointerState, WindowSize,
+    DragOutKind, DragOutRequest, DropData, DropKind, EventKind, ImeEvent, InputEvent, InputPayload,
+    KeyModifiers, PlatformHost, PointerButton, PointerState, WindowSize,
 };
 pub use surface::{PerSurface, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec};
 
@@ -116,6 +116,14 @@ pub trait LogicRuntime {
         _input_events: &[InputEvent],
     ) -> relay::SurfaceTick {
         relay::SurfaceTick::default()
+    }
+
+    /// Takes a pending OS drag-out request produced during the last tick
+    /// (RFC-0073 §2).
+    ///
+    /// Defaulted to `None`.
+    fn take_drag_out(&mut self) -> Option<DragOutRequest> {
+        None
     }
 }
 

@@ -318,6 +318,8 @@ fn event_value(event: &str) -> EventValue {
         "pointer_down" | "pointer_up" | "pointer_move" | "pointer_enter" | "pointer_exit"
         | "hover" => EventValue::Record("PointerEvent"),
         "drag_start" | "drag" | "drag_end" => EventValue::Record("DragEvent"),
+        // RFC-0073 §2: what a drop carries.
+        "drag_over" | "drop" => EventValue::Record("DropEvent"),
         // `tap` can come from a key, so it has no position.
         "tap" | "click" | "double_tap" | "long_press" | "secondary" => {
             EventValue::None(Some("pointer_down(e)"))
@@ -332,7 +334,11 @@ fn event_value(event: &str) -> EventValue {
 fn event_record_fields(record: &str) -> Option<&'static [&'static str]> {
     match record {
         "PointerEvent" => Some(&["x", "y", "width", "height"]),
-        "DragEvent" => Some(&["x", "y", "width", "height", "dx", "dy"]),
+        "DragEvent" => Some(&["x", "y", "width", "height", "dx", "dy", "outside", "screen"]),
+        // RFC-0073 §2: what a drop delivered.
+        "DropEvent" => Some(&["files", "urls", "text", "image", "at"]),
+        // A point, for `screen` and `at`.
+        "Point" => Some(&["x", "y"]),
         // RFC-0067: the built-in `window`.
         "Window" => Some(&["width", "height"]),
         // RFC-0068 §4: a screen of `screens`. `name` and `description` are
@@ -2472,6 +2478,19 @@ impl Checker<'_> {
                 {
                     Ty::Unknown
                 }
+                // RFC-0073 §2: `drop_accept: [.files, .urls]` is a list of
+                // kind keywords, not enum cases, so each `.kind` is read as a
+                // word rather than as the short form of an enum case.
+                AttrKind::Prop { value } if attr.name.as_str() == "drop_accept" => {
+                    self.check_drop_accept(value);
+                    Ty::Unknown
+                }
+                // RFC-0073 §2: `drag_out: { kind: .file, value: path }`, where
+                // `kind` is a keyword and `value` an ordinary expression.
+                AttrKind::Prop { value } if attr.name.as_str() == "drag_out" => {
+                    self.check_drag_out(value);
+                    Ty::Unknown
+                }
                 AttrKind::Prop { value } => {
                     if element.is_some_and(|e| self.views.contains(&Symbol::intern(e))) {
                         // Words stay words (`align_self: center`).
@@ -2524,6 +2543,64 @@ impl Checker<'_> {
             });
         }
         tys
+    }
+
+    /// Checks a `drop_accept` list (RFC-0073 §2): each `.kind` item is a
+    /// keyword of the drop kinds, and anything else is an ordinary value.
+    fn check_drop_accept(&mut self, value: &Expr) {
+        const KINDS: &[&str] = &["files", "urls", "text", "image"];
+        let Expr::Array(items, _) = value else {
+            self.value(value);
+            return;
+        };
+        for item in items {
+            match item {
+                Expr::ClassRef(kind, span) => {
+                    if !KINDS.contains(&kind.as_str()) {
+                        let hint = crate::util::closest_match(kind.as_str(), KINDS.iter().copied())
+                            .map(|h| format!(" (did you mean `{h}`?)"))
+                            .unwrap_or_default();
+                        self.errors.push(CompileError::AttributeTypeMismatch {
+                            span: *span,
+                            expected: format!("one of {KINDS:?}{hint}"),
+                        });
+                    }
+                }
+                other => {
+                    self.value(other);
+                }
+            }
+        }
+    }
+
+    /// Checks a `drag_out` record (RFC-0073 §2): `kind` is a keyword of the
+    /// drag kinds, `value` and anything else an ordinary value.
+    fn check_drag_out(&mut self, value: &Expr) {
+        const KINDS: &[&str] = &["file", "url", "text"];
+        let Expr::Record { fields, spread, .. } = value else {
+            self.value(value);
+            return;
+        };
+        if let Some(spread) = spread {
+            self.value(spread);
+        }
+        for (name, field) in fields {
+            if name.as_str() == "kind" {
+                if let Expr::ClassRef(kind, span) = field {
+                    if !KINDS.contains(&kind.as_str()) {
+                        let hint = crate::util::closest_match(kind.as_str(), KINDS.iter().copied())
+                            .map(|h| format!(" (did you mean `{h}`?)"))
+                            .unwrap_or_default();
+                        self.errors.push(CompileError::AttributeTypeMismatch {
+                            span: *span,
+                            expected: format!("one of {KINDS:?}{hint}"),
+                        });
+                    }
+                    continue;
+                }
+            }
+            self.value(field);
+        }
     }
 
     /// Checks the arguments of a call to a view of the program against the
@@ -4489,12 +4566,19 @@ impl Checker<'_> {
         if !self.records.contains_key(record) {
             if let Some(fields) = event_record_fields(record.as_str()) {
                 if fields.contains(&field.as_str()) {
-                    return if record.as_str() == "Screen"
-                        && matches!(field.as_str(), "name" | "description")
-                    {
-                        Ty::Str
-                    } else {
-                        Ty::Float
+                    return match (record.as_str(), field.as_str()) {
+                        ("Screen", "name" | "description") => Ty::Str,
+                        // RFC-0073 §2: the record a drop handler reads.
+                        ("DragEvent", "outside") => Ty::Bool,
+                        ("DragEvent", "screen") | ("DropEvent", "at") => {
+                            Ty::Named(Symbol::intern("Point"))
+                        }
+                        ("DropEvent", "files" | "urls") => Ty::List(Box::new(Ty::Str)),
+                        ("DropEvent", "text") => Ty::Optional(Box::new(Ty::Str)),
+                        ("DropEvent", "image") => {
+                            Ty::Optional(Box::new(Ty::List(Box::new(Ty::Int))))
+                        }
+                        _ => Ty::Float,
                     };
                 }
                 let hint = crate::util::closest_match(field.as_str(), fields.iter().copied())

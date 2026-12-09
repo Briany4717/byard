@@ -224,6 +224,118 @@ pub enum PointerState {
     Released,
 }
 
+/// One kind of content a drag and drop can carry (RFC-0073 §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropKind {
+    /// File paths.
+    Files,
+    /// Web or file URLs.
+    Urls,
+    /// Plain text.
+    Text,
+    /// Image bytes.
+    Image,
+}
+
+impl DropKind {
+    /// The name the `byld` `drop_accept` list uses.
+    #[must_use]
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Urls => "urls",
+            Self::Text => "text",
+            Self::Image => "image",
+        }
+    }
+
+    /// The kind a `drop_accept` keyword names, if it names one.
+    #[must_use]
+    pub fn from_keyword(word: &str) -> Option<Self> {
+        match word.trim_start_matches('.') {
+            "files" | "file" => Some(Self::Files),
+            "urls" | "url" => Some(Self::Urls),
+            "text" => Some(Self::Text),
+            "image" => Some(Self::Image),
+            _ => None,
+        }
+    }
+}
+
+/// What a drag and drop delivered to a window (RFC-0073 §2).
+///
+/// One payload for every platform: a file drop fills `files`, a URL drop
+/// `urls`, a text drop `text` and an image drop `image`. `at` is the pointer
+/// in the surface's logical pixels when the platform knows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DropData {
+    /// The dropped file paths, as the platform gives them.
+    pub files: Vec<String>,
+    /// The dropped URLs.
+    pub urls: Vec<String>,
+    /// The dropped text, when there was any.
+    pub text: Option<String>,
+    /// The dropped image bytes, when there were any.
+    pub image: Option<Vec<u8>>,
+    /// The pointer position in the surface's logical pixels.
+    pub at: (f32, f32),
+}
+
+impl DropData {
+    /// Whether this drop carries `kind`.
+    #[must_use]
+    pub fn has(&self, kind: DropKind) -> bool {
+        match kind {
+            DropKind::Files => !self.files.is_empty(),
+            DropKind::Urls => !self.urls.is_empty(),
+            DropKind::Text => self.text.is_some(),
+            DropKind::Image => self.image.is_some(),
+        }
+    }
+
+    /// Whether this drop carries nothing at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.urls.is_empty() && self.text.is_none() && self.image.is_none()
+    }
+}
+
+/// The kinds of item `drag_out` can offer to another app (RFC-0073 §2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragOutKind {
+    /// A file path.
+    File,
+    /// A URL.
+    Url,
+    /// Plain text.
+    Text,
+}
+
+impl DragOutKind {
+    /// The kind a `drag_out` `kind:` keyword names.
+    #[must_use]
+    pub fn from_keyword(word: &str) -> Option<Self> {
+        match word.trim_start_matches('.') {
+            "file" => Some(Self::File),
+            "url" => Some(Self::Url),
+            "text" => Some(Self::Text),
+            _ => None,
+        }
+    }
+}
+
+/// A request from the logic thread to start an OS drag session (RFC-0073 §2)
+/// when a drag gesture on a `drag_out` element leaves the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DragOutRequest {
+    /// The surface the drag started on.
+    pub surface: crate::SurfaceId,
+    /// What is dragged: a file, a URL or text.
+    pub kind: DragOutKind,
+    /// The path, URL or text.
+    pub value: String,
+}
+
 /// The event kinds the Phase-2 router models.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EventKind {
@@ -313,13 +425,32 @@ pub enum EventKind {
     /// element: the popup's overlay runs its `dismiss`, as a press outside runs
     /// it in a window.
     PopupDone,
+    /// A drop is hovering the window (RFC-0073 §2): what it carries is in
+    /// `InputEvent.payload` as `InputPayload::Drop`, and where it is in
+    /// `InputEvent.pos`. Routed to the element under the pointer that accepts
+    /// one of its kinds.
+    DragOver,
+    /// The drop that was hovering the window left it (RFC-0073 §2). Routed to
+    /// the element that last accepted the drop.
+    DragLeave,
+    /// The drop was released over the window (RFC-0073 §2): what it carries is
+    /// in `InputEvent.payload` as `InputPayload::Drop`. Routed to the element
+    /// under the pointer that accepts one of its kinds.
+    Drop,
+    /// The window moved on the desktop (RFC-0073 §2): its new top-left corner
+    /// in screen coordinates is in `InputEvent.pos`. Not routed to an element;
+    /// the program keeps it to turn a pointer position into a screen point.
+    WindowPosition,
 }
 
 impl EventKind {
     /// Whether this is a continuous (coalescible) event.
     #[must_use]
     pub fn is_continuous(self) -> bool {
-        matches!(self, Self::PointerMove | Self::Scroll | Self::Wheel)
+        matches!(
+            self,
+            Self::PointerMove | Self::Scroll | Self::Wheel | Self::DragOver
+        )
     }
 
     /// Whether this event happens at a place, so `InputEvent.pos` is where
@@ -342,7 +473,10 @@ impl EventKind {
             | Self::Hover
             | Self::LongPress
             | Self::DoubleTap
-            | Self::Secondary => true,
+            | Self::Secondary
+            | Self::DragOver
+            | Self::DragLeave
+            | Self::Drop => true,
             Self::Change
             | Self::KeyDown
             | Self::KeyUp
@@ -358,7 +492,8 @@ impl EventKind {
             | Self::CloseRequest
             | Self::SurfaceResized
             | Self::Screens
-            | Self::PopupDone => false,
+            | Self::PopupDone
+            | Self::WindowPosition => false,
         }
     }
 }
@@ -392,6 +527,8 @@ pub enum InputPayload {
     Key(String),
     /// The connected screens, as the host lists them (RFC-0068 §4).
     Screens(Vec<crate::surface::ScreenInfo>),
+    /// What a drag and drop carries (RFC-0073 §2).
+    Drop(DropData),
     /// An IME preedit and its cursor, a byte range inside it (RFC-0040).
     Preedit {
         /// The text being composed.
@@ -784,6 +921,44 @@ pub trait PlatformHost {
     /// Defaults to a no-op.
     fn on_wheel(&mut self, _surface: crate::SurfaceId, _dx: f32, _dy: f32, _x: f32, _y: f32) {}
 
+    // ── Drag and drop (RFC-0073 §2) ─────────────────────────────────────
+
+    /// A drop started hovering `surface` (RFC-0073 §2): what it carries, and
+    /// where the pointer is. A host usually forwards it as an
+    /// [`EventKind::DragOver`] input event with an [`InputPayload::Drop`].
+    ///
+    /// Defaults to a no-op.
+    fn on_drag_entered(&mut self, _surface: crate::SurfaceId, _data: DropData) {}
+
+    /// The drop that was hovering `surface` left it without being released.
+    /// A host usually forwards it as an [`EventKind::DragLeave`] input event.
+    ///
+    /// Defaults to a no-op.
+    fn on_drag_left(&mut self, _surface: crate::SurfaceId) {}
+
+    /// A drop was released over `surface` (RFC-0073 §2): what it carries, and
+    /// where the pointer is. A host usually forwards it as an
+    /// [`EventKind::Drop`] input event with an [`InputPayload::Drop`].
+    ///
+    /// Defaults to a no-op.
+    fn on_drop(&mut self, _surface: crate::SurfaceId, _data: DropData) {}
+
+    /// `surface`'s window moved on the desktop (RFC-0073 §2): its new
+    /// top-left corner in screen coordinates. A host usually forwards it as an
+    /// [`EventKind::WindowPosition`] input event, so a drag that ends outside
+    /// can report the screen point.
+    ///
+    /// Defaults to a no-op.
+    fn on_window_moved(&mut self, _surface: crate::SurfaceId, _x: f64, _y: f64) {}
+
+    /// Takes a pending OS drag-out request queued when a drag on a `drag_out`
+    /// element left the window (RFC-0073 §2).
+    ///
+    /// Defaults to `None`.
+    fn take_drag_out(&mut self) -> Option<DragOutRequest> {
+        None
+    }
+
     // ── Several surfaces (RFC-0068 §5) ──────────────────────────────────
 
     /// The platform's list of screens changed, or was first read (RFC-0068
@@ -1095,5 +1270,57 @@ mod tests {
 
         // Debug must not panic.
         let _ = format!("{a:?}");
+    }
+
+    /// RFC-0073 §2: one payload says what a drop carried, by kind.
+    #[test]
+    fn a_drop_says_what_it_carries() {
+        let mut data = DropData::default();
+        assert!(data.is_empty());
+        for kind in [
+            DropKind::Files,
+            DropKind::Urls,
+            DropKind::Text,
+            DropKind::Image,
+        ] {
+            assert!(!data.has(kind));
+        }
+        data.files.push("a.txt".into());
+        assert!(data.has(DropKind::Files) && !data.is_empty());
+        data.urls.push("https://byard.dev".into());
+        data.text = Some("hi".into());
+        data.image = Some(vec![1, 2, 3]);
+        for kind in [
+            DropKind::Files,
+            DropKind::Urls,
+            DropKind::Text,
+            DropKind::Image,
+        ] {
+            assert!(data.has(kind), "{kind:?}");
+        }
+        // The keywords the language writes are the ones the kinds answer to.
+        for kind in [
+            DropKind::Files,
+            DropKind::Urls,
+            DropKind::Text,
+            DropKind::Image,
+        ] {
+            assert_eq!(DropKind::from_keyword(kind.keyword()), Some(kind));
+            assert_eq!(
+                DropKind::from_keyword(&format!(".{}", kind.keyword())),
+                Some(kind)
+            );
+        }
+        assert_eq!(DropKind::from_keyword("nonsense"), None);
+    }
+
+    /// RFC-0073 §2: a drop happens at a place, a window move does not, and a
+    /// hovering drop is continuous.
+    #[test]
+    fn drag_and_drop_events_say_where_they_happen() {
+        assert!(EventKind::DragOver.is_positional() && EventKind::DragOver.is_continuous());
+        assert!(EventKind::Drop.is_positional() && !EventKind::Drop.is_continuous());
+        assert!(EventKind::DragLeave.is_positional());
+        assert!(!EventKind::WindowPosition.is_positional());
     }
 }

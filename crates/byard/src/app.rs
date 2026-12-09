@@ -984,6 +984,54 @@ impl PlatformHost for Host {
             None,
         );
     }
+
+    fn on_drag_entered(&mut self, surface: byard_core::SurfaceId, data: byard_core::DropData) {
+        let at = data.at;
+        self.push_on(
+            surface,
+            byard_core::EventKind::DragOver,
+            at,
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Drop(data)),
+        );
+    }
+
+    fn on_drag_left(&mut self, surface: byard_core::SurfaceId) {
+        self.push_on(
+            surface,
+            byard_core::EventKind::DragLeave,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            None,
+        );
+    }
+
+    fn on_drop(&mut self, surface: byard_core::SurfaceId, data: byard_core::DropData) {
+        let at = data.at;
+        self.push_on(
+            surface,
+            byard_core::EventKind::Drop,
+            at,
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Drop(data)),
+        );
+    }
+
+    fn on_window_moved(&mut self, surface: byard_core::SurfaceId, x: f64, y: f64) {
+        #[allow(clippy::cast_possible_truncation)]
+        let at = (x as f32, y as f32);
+        self.push_on(
+            surface,
+            byard_core::EventKind::WindowPosition,
+            at,
+            (0.0, 0.0),
+            None,
+        );
+    }
+
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.engine.as_ref().and_then(Engine::take_drag_out)
+    }
 }
 
 impl Host {
@@ -1249,6 +1297,10 @@ impl LogicRuntime for AppRuntime {
 
     fn multi_surface(&self) -> bool {
         self.interp.has_surfaces()
+    }
+
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.interp.take_drag_out()
     }
 
     fn evaluate_surfaces(

@@ -535,6 +535,10 @@ impl LogicRuntime for ByldRuntime {
         self.multi
     }
 
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.interp.take_drag_out()
+    }
+
     fn evaluate_surfaces(
         &mut self,
         relay: &byard_core::relay::Relay,
@@ -1597,6 +1601,27 @@ impl App {
         }
     }
 
+    /// Passes a drop on to the program (RFC-0073 §2), as a hover or a release.
+    fn push_drop(
+        &self,
+        surface: byard_core::SurfaceId,
+        kind: byard_core::platform::EventKind,
+        data: byard_core::DropData,
+    ) {
+        if let Some(engine) = &self.engine {
+            let at = data.at;
+            engine.push_input(byard_core::platform::InputEvent {
+                surface,
+                kind,
+                pos: at,
+                delta: (0.0, 0.0),
+                payload: Some(byard_core::platform::InputPayload::Drop(data)),
+                time_ms: now_ms(),
+                mods: self.mods,
+            });
+        }
+    }
+
     /// What follows every presented frame: the telemetry, the statusline, the
     /// trace and the HUD's reading.
     fn after_render(&mut self) {
@@ -2097,6 +2122,48 @@ impl PlatformHost for App {
                 mods: self.mods,
             });
         }
+    }
+
+    fn on_drag_entered(&mut self, surface: byard_core::SurfaceId, data: byard_core::DropData) {
+        self.push_drop(surface, byard_core::platform::EventKind::DragOver, data);
+    }
+
+    fn on_drag_left(&mut self, surface: byard_core::SurfaceId) {
+        if let Some(engine) = &self.engine {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface,
+                kind: byard_core::platform::EventKind::DragLeave,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
+                payload: None,
+                time_ms: now_ms(),
+                mods: self.mods,
+            });
+        }
+    }
+
+    fn on_drop(&mut self, surface: byard_core::SurfaceId, data: byard_core::DropData) {
+        self.push_drop(surface, byard_core::platform::EventKind::Drop, data);
+    }
+
+    fn on_window_moved(&mut self, surface: byard_core::SurfaceId, x: f64, y: f64) {
+        if let Some(engine) = &self.engine {
+            #[allow(clippy::cast_possible_truncation)]
+            let at = (x as f32, y as f32);
+            engine.push_input(byard_core::platform::InputEvent {
+                surface,
+                kind: byard_core::platform::EventKind::WindowPosition,
+                pos: at,
+                delta: (0.0, 0.0),
+                payload: None,
+                time_ms: now_ms(),
+                mods: self.mods,
+            });
+        }
+    }
+
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.engine.as_ref().and_then(Engine::take_drag_out)
     }
 }
 

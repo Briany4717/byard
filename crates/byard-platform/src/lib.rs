@@ -18,7 +18,17 @@
 //! connected. See `access`.
 
 mod clipboard;
+#[cfg(target_os = "macos")]
+mod macos_dnd;
 mod unsupported;
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "wayland-shell")),
+    allow(
+        dead_code,
+        reason = "pure Wayland DnD helpers are unit-tested on every OS"
+    )
+)]
+mod wayland_dnd;
 mod windows;
 
 pub use clipboard::SystemClipboard;
@@ -48,7 +58,8 @@ use std::sync::Arc;
 
 use byard_core::relay::FrameWaker;
 use byard_core::{
-    ByardError, KeyModifiers, PlatformHost, PointerButton, PointerState, SurfaceId, WindowSize,
+    ByardError, DropData, KeyModifiers, PlatformHost, PointerButton, PointerState, SurfaceId,
+    WindowSize,
 };
 use std::sync::Mutex;
 use winit::application::ApplicationHandler;
@@ -70,6 +81,17 @@ fn control_flow_for(wants_frames: bool) -> ControlFlow {
         ControlFlow::Poll
     } else {
         ControlFlow::Wait
+    }
+}
+
+/// The drop a file event carries (RFC-0073 §2): the path as text, at the
+/// pointer. winit delivers files on macOS, Windows and X11; URLs, text and
+/// images need a handler of Byard's own, and Wayland needs `wl_data_device`.
+fn file_drop(path: &std::path::Path, at: (f32, f32)) -> DropData {
+    DropData {
+        files: vec![path.to_string_lossy().into_owned()],
+        at,
+        ..DropData::default()
     }
 }
 
@@ -112,6 +134,15 @@ enum UserEvent {
     /// connected or left, or asked a node to act.
     #[cfg(feature = "a11y")]
     Access(accesskit_winit::Event),
+    /// Platform drag-and-drop hover entered or moved over `surface` (RFC-0073 §2).
+    #[cfg(target_os = "macos")]
+    DragEntered(SurfaceId, DropData),
+    /// Platform drag-and-drop hover left `surface` (RFC-0073 §2).
+    #[cfg(target_os = "macos")]
+    DragLeft(SurfaceId),
+    /// Platform drag-and-drop released over `surface` (RFC-0073 §2).
+    #[cfg(target_os = "macos")]
+    Drop(SurfaceId, DropData),
 }
 
 #[cfg(feature = "a11y")]
@@ -310,6 +341,9 @@ fn window_attributes(
         .with_transparent(spec.transparent)
         .with_window_icon(icon)
         .with_visible(!access::NEEDS_HIDDEN_START);
+    if let Some((x, y)) = spec.position {
+        attrs = attrs.with_position(winit::dpi::LogicalPosition::new(f64::from(x), f64::from(y)));
+    }
     if let Some(min) = bound_size(spec.min_size, 0.0) {
         attrs = attrs.with_min_inner_size(min);
     }
@@ -387,6 +421,8 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
             .map(Arc::new)
             .map_err(|e| e.to_string())?;
         app.attach_access(self.event_loop, &window, id);
+        #[cfg(target_os = "macos")]
+        macos_dnd::attach(&window, id, app.access_proxy.clone());
         let Some(instance) = app.instance.take() else {
             return Err("the program has no graphics instance".to_string());
         };
@@ -428,6 +464,10 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
     }
 
     fn destroy(&mut self, id: SurfaceId) {
+        #[cfg(target_os = "macos")]
+        if let Some(slot) = self.app.slots.get(id) {
+            macos_dnd::detach(&slot.window);
+        }
         self.app.host.on_surface_destroyed(id);
         self.app.access.remove(id);
         self.app.slots.remove(id);
@@ -667,7 +707,17 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 .on_system_scheme(theme == winit::window::Theme::Dark);
         }
 
+        // RFC-0073 §2: where the window is, so a drag that ends outside can
+        // report the screen point even before the window is first moved.
+        if let Ok(position) = window.outer_position() {
+            let logical = position.to_logical::<f64>(window.scale_factor());
+            self.host
+                .on_window_moved(SurfaceId::MAIN, logical.x, logical.y);
+        }
+
         window.request_redraw();
+        #[cfg(target_os = "macos")]
+        macos_dnd::attach(&window, SurfaceId::MAIN, self.access_proxy.clone());
         self.slots.insert(SurfaceId::MAIN, Slot::new(window));
     }
 
@@ -787,6 +837,32 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 redraw(&window);
             }
 
+            // RFC-0073 §2: file drops, which is what winit delivers on
+            // macOS, Windows and X11. The pointer is where the last move put
+            // it; a drop without a move yet is at the window's corner.
+            WindowEvent::HoveredFile(path) => {
+                let (x, y) = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
+                self.host.on_drag_entered(surface, file_drop(&path, (x, y)));
+                redraw(&window);
+            }
+            WindowEvent::HoveredFileCancelled => {
+                self.host.on_drag_left(surface);
+                redraw(&window);
+            }
+            WindowEvent::DroppedFile(path) => {
+                let (x, y) = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
+                self.host.on_drop(surface, file_drop(&path, (x, y)));
+                redraw(&window);
+            }
+
+            // RFC-0073 §2: where the window is, so a drag that ends outside
+            // can report a screen point. Logical pixels, like every pointer
+            // position the host forwards.
+            WindowEvent::Moved(position) => {
+                let logical = position.to_logical::<f64>(window.scale_factor());
+                self.host.on_window_moved(surface, logical.x, logical.y);
+            }
+
             WindowEvent::ModifiersChanged(state) => {
                 self.modifiers = to_key_modifiers(state.state());
                 // The host stamps them onto the events it creates next
@@ -871,6 +947,30 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                     return;
                 }
             }
+            #[cfg(target_os = "macos")]
+            UserEvent::DragEntered(surface, data) => {
+                self.host.on_drag_entered(surface, data);
+                if let Some(slot) = self.slots.get(surface) {
+                    slot.window.request_redraw();
+                }
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            UserEvent::DragLeft(surface) => {
+                self.host.on_drag_left(surface);
+                if let Some(slot) = self.slots.get(surface) {
+                    slot.window.request_redraw();
+                }
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            UserEvent::Drop(surface, data) => {
+                self.host.on_drop(surface, data);
+                if let Some(slot) = self.slots.get(surface) {
+                    slot.window.request_redraw();
+                }
+                return;
+            }
         }
         if self.multi {
             self.sync_surfaces(event_loop);
@@ -895,6 +995,14 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        while let Some(req) = self.host.take_drag_out() {
+            #[cfg(target_os = "macos")]
+            if let Some(slot) = self.slots.get(req.surface) {
+                macos_dnd::begin_drag_out(&slot.window, req.kind, &req.value);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = req;
+        }
         if self.multi {
             // Every window that asked this round is drawn together, so the
             // glyph atlas is trimmed once (RFC-0068 §5).
@@ -1276,5 +1384,13 @@ mod tests {
         // loop blocks on OS events instead of burning a core on a static scene.
         assert_eq!(control_flow_for(true), ControlFlow::Poll);
         assert_eq!(control_flow_for(false), ControlFlow::Wait);
+    }
+
+    #[test]
+    fn a_file_event_is_a_drop_of_its_path_at_the_pointer() {
+        let data = file_drop(std::path::Path::new("/tmp/a.txt"), (12.0, 34.0));
+        assert_eq!(data.files, ["/tmp/a.txt"]);
+        assert_eq!(data.at, (12.0, 34.0));
+        assert!(data.urls.is_empty() && data.text.is_none() && data.image.is_none());
     }
 }

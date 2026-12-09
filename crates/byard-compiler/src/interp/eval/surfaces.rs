@@ -677,7 +677,15 @@ impl Interpreter {
             };
             let st = self.bind_surface(index);
             self.dispatch_events_bound(&group);
+            let drag_out = self.router.take_pending_drag_out();
             self.unbind_surface(index, st);
+            if let Some((kind, value)) = drag_out {
+                self.pending_drag_out = Some(byard_core::DragOutRequest {
+                    surface: id,
+                    kind,
+                    value,
+                });
+            }
             if let Some(s) = self.surfaces.as_mut() {
                 s.live[index].input = true;
             }
@@ -1403,6 +1411,7 @@ impl Interpreter {
         spec.name = name.map_or_else(|| title.clone(), |n| n.as_str().to_string());
         if let Some(prev) = prev {
             spec.size = prev.size;
+            spec.position = prev.position;
             spec.transparent = prev.transparent;
             spec.handles_close = prev.handles_close;
         } else {
@@ -1411,6 +1420,9 @@ impl Interpreter {
             }
             if let Some(h) = self.eval_px_prop(attrs, "height") {
                 spec.size.1 = h;
+            }
+            if attrs.iter().any(|a| a.name.as_str() == "position") {
+                spec.position = Some(self.resolve_axis_pair(attrs, "position", (0.0, 0.0)));
             }
             spec.transparent = self.eval_bool_prop(attrs, "transparent").unwrap_or(false);
         }

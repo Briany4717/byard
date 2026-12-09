@@ -755,11 +755,13 @@ mod win32 {
     /// The message hook: a `WM_COMMAND` from a menu of ours becomes a command.
     /// Returns whether winit's own dispatch is disabled, which it never is.
     pub(crate) fn msg_hook(msg: *const core::ffi::c_void) -> bool {
-        let msg = unsafe { &*(msg as *const MSG) };
+        let msg = unsafe { &*msg.cast::<MSG>() };
         if msg.message != WM_COMMAND {
             return false;
         }
-        let id = i64::from(msg.wParam.0 as u32 & 0xFFFF);
+        let Ok(id) = i64::try_from(msg.wParam.0 & 0xFFFF) else {
+            return false;
+        };
         let Some(surface) = surface_of(msg.hwnd.0 as isize) else {
             return false;
         };
@@ -830,7 +832,9 @@ mod win32 {
                         None => i64::from(item.id.0),
                     };
                     let _ = surface;
-                    append(menu, flags, low as usize, &label);
+                    if let Ok(id) = usize::try_from(low) {
+                        append(menu, flags, id, &label);
+                    }
                 }
             }
         }
@@ -889,12 +893,13 @@ mod win32 {
         };
         let hmenu = build_menu(&desc, surface, false);
         let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+        #[allow(clippy::cast_possible_truncation)]
         let mut point = POINT {
             x: (pos.0 * scale) as i32,
             y: (pos.1 * scale) as i32,
         };
         unsafe {
-            let _ = ClientToScreen(hwnd, &mut point);
+            let _ = ClientToScreen(hwnd, &raw mut point);
             let _ = TrackPopupMenuEx(
                 hmenu,
                 (TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON).0,

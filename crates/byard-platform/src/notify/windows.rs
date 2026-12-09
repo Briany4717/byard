@@ -303,7 +303,7 @@ fn badge_icon(text: &str) -> Result<HICON, SystemError> {
             hbmMask: mask,
             hbmColor: color,
         };
-        let icon = CreateIconIndirect(&info)
+        let icon = CreateIconIndirect(&raw const info)
             .map_err(|e| SystemError::failed(format!("the taskbar badge: {e}")))?;
 
         SelectObject(color_dc, old_color);

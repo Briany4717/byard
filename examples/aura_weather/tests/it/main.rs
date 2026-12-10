@@ -9,6 +9,7 @@ mod budgets;
 mod common;
 mod forecast;
 mod map;
+mod memory;
 mod outlook_and_air;
 mod search;
 mod shell;

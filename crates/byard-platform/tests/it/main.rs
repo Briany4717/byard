@@ -23,6 +23,7 @@ mod group_opacity_readback;
 mod icon_variation_readback;
 mod late_mark_keeps_dirty_bits;
 mod looping_animation_readback;
+mod memory;
 mod nav_transition_readback;
 mod paint_details_readback;
 mod pipeline_registry;

@@ -33,7 +33,7 @@ const SLOT_READY: u8 = 2;
 const SLOT_FAILED: u8 = 3;
 
 struct Slot {
-    buffer: wgpu::Buffer,
+    buffer: crate::gpu::Tracked<wgpu::Buffer>,
     state: Arc<AtomicU8>,
 }
 
@@ -49,7 +49,7 @@ struct GpuScope {
 /// named GPU passes, established once at construction.
 pub struct GpuTimer {
     query_set: wgpu::QuerySet,
-    resolve_buffer: wgpu::Buffer,
+    resolve_buffer: crate::gpu::Tracked<wgpu::Buffer>,
     slots: [Slot; SLOTS],
     scopes: Vec<GpuScope>,
     period_ns: f64,
@@ -82,19 +82,27 @@ impl GpuTimer {
             count,
         });
         let resolve_size = u64::from(count) * 8;
-        let resolve_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ByardCore - GPU Timestamp Resolve"),
-            size: resolve_size,
-            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let slots = std::array::from_fn(|_| Slot {
-            buffer: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("ByardCore - GPU Timestamp Readback"),
+        let resolve_buffer = crate::gpu::Tracked::buffer(
+            device,
+            crate::gpu::Kind::Staging,
+            &wgpu::BufferDescriptor {
+                label: Some("ByardCore - GPU Timestamp Resolve"),
                 size: resolve_size,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
-            }),
+            },
+        );
+        let slots = std::array::from_fn(|_| Slot {
+            buffer: crate::gpu::Tracked::buffer(
+                device,
+                crate::gpu::Kind::Staging,
+                &wgpu::BufferDescriptor {
+                    label: Some("ByardCore - GPU Timestamp Readback"),
+                    size: resolve_size,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            ),
             state: Arc::new(AtomicU8::new(SLOT_IDLE)),
         });
         let scopes = scope_names

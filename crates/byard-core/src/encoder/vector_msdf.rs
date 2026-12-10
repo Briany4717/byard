@@ -107,7 +107,7 @@ pub fn sampler(device: &wgpu::Device) -> wgpu::Sampler {
 /// The MSDF atlas: an RGBA8 array texture plus its sampling bind group. Glyph
 /// fields land in cells via [`apply_uploads`](Self::apply_uploads).
 pub struct VectorAtlas {
-    texture: wgpu::Texture,
+    texture: crate::gpu::Tracked<wgpu::Texture>,
     /// The group-1 bind group (atlas view + sampler), rebuilt when the texture
     /// grows.
     bind_group: wgpu::BindGroup,
@@ -124,20 +124,24 @@ impl VectorAtlas {
         size: u32,
         layers: u32,
     ) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ByardCore - VectorMSDF Atlas"),
-            size: wgpu::Extent3d {
-                width: size,
-                height: size,
-                depth_or_array_layers: layers.max(1),
+        let texture = crate::gpu::Tracked::texture(
+            device,
+            crate::gpu::Kind::VectorAtlas,
+            &wgpu::TextureDescriptor {
+                label: Some("ByardCore - VectorMSDF Atlas"),
+                size: wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: layers.max(1),
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        );
         let bind_group = Self::make_bind_group(device, layout, sampler, &texture);
         Self {
             texture,

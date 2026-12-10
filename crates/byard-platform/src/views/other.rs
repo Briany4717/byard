@@ -5,10 +5,16 @@
 //! nothing here: the Rust half is never called, and the byld element still
 //! lays out and draws its placeholder, so a program using one runs rather than
 //! stopping on a host that cannot embed it.
+//!
+//! The same is true of a promoted overlay (RFC-0069 §6): without a host above
+//! the platform views there is nowhere to composite its child surface, so it
+//! draws only in the window's surface, where the OS view covers it.
 
 #![allow(clippy::unused_self)]
 
-use byard_core::render::{HostKind, HostParent, Placement};
+use byard_core::render::{
+    HostKind, HostParent, OverlayHost, OverlayId, Placement, PromotedOverlay,
+};
 
 /// No window to host anything in.
 #[derive(Default)]
@@ -46,6 +52,16 @@ impl Backend {
     pub(super) fn make_host(&mut self, _surface: byard_core::SurfaceId) -> Option<HostView> {
         None
     }
+
+    pub(super) fn show_overlay(
+        &mut self,
+        _surface: byard_core::SurfaceId,
+        _overlay: &PromotedOverlay,
+        _host: &mut OverlayHost<'_>,
+    ) {
+    }
+
+    pub(super) fn retain_overlays(&mut self, _seen: &[OverlayId]) {}
 
     pub(super) fn begin(&self) {}
 

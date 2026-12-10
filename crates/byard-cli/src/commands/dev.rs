@@ -2156,6 +2156,13 @@ fn perf_warning_text(warning: &byard_compiler::interp::eval::PerfWarning) -> Str
             "`{view}` is inside `{attribute}`, which an OS view cannot follow exactly on \
              {platform}; it is placed by the transformed bounds (RFC-0069 §4)"
         ),
+        // RFC-0069 §6: an OS view sits above Byard's surface, so a non-overlay
+        // element drawn where one is is not visible, however it got there.
+        PerfWarning::DrawnUnderPlatformView { element, view } => format!(
+            "`{element}` is drawn where the platform view `{view}` already is, so the \
+             OS view covers it; only an `Overlay` is drawn above a platform view \
+             (RFC-0069 §6)"
+        ),
     }
 }
 

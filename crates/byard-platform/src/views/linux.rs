@@ -7,7 +7,7 @@
 
 #![allow(unsafe_code)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::num::NonZeroU32;
 use std::ptr::NonNull;
@@ -32,11 +32,13 @@ use wayland_protocols::wp::viewporter::client::{
 };
 use x11rb::connection::Connection as X11Connection;
 use x11rb::protocol::xproto::{
-    ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, WindowClass,
+    ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, StackMode, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 
-use byard_core::render::{HostKind, HostParent, PhysicalRect, Placement};
+use byard_core::render::{
+    HostKind, HostParent, OverlayHost, OverlayId, PhysicalRect, Placement, PromotedOverlay,
+};
 
 /// Wayland registry state collected during `attach`.
 #[derive(Default)]
@@ -103,6 +105,7 @@ struct WaylandWindow {
     subcompositor: WlSubcompositor,
     viewporter: Option<WpViewporter>,
     alpha_modifier: Option<WpAlphaModifierV1>,
+    platform_surfaces: Rc<RefCell<Vec<WlSurface>>>,
 }
 
 impl WaylandWindow {
@@ -141,6 +144,7 @@ impl WaylandWindow {
             subcompositor,
             viewporter: state.viewporter,
             alpha_modifier: state.alpha_modifier,
+            platform_surfaces: Rc::default(),
         })
     }
 }
@@ -290,10 +294,154 @@ struct WindowSource {
     scale: f64,
 }
 
-/// The Linux half of the hosts: one Wayland or X11 parent window per surface.
+/// The Linux half of the hosts: one Wayland or X11 parent window per surface,
+/// plus any promoted overlays' child surfaces.
 #[derive(Default)]
 pub(super) struct Backend {
     windows: Vec<WindowSource>,
+    overlays: Vec<OverlayView>,
+    last_overlay: Option<(byard_core::SurfaceId, WlSurface)>,
+}
+
+struct OverlayView {
+    id: OverlayId,
+    surface: byard_core::SurfaceId,
+    kind: OverlayKind,
+}
+
+enum OverlayKind {
+    Wayland(Box<WaylandOverlay>),
+    X11(X11Overlay),
+}
+
+struct WaylandOverlay {
+    surface: WlSurface,
+    surface_ptr: NonNull<c_void>,
+    display_ptr: NonNull<c_void>,
+    subsurface: WlSubsurface,
+    viewport: Option<WpViewport>,
+    conn: Connection,
+}
+
+struct X11Overlay {
+    conn: Rc<RustConnection>,
+    window: u32,
+    display: X11DisplayKind,
+}
+
+impl OverlayView {
+    fn destroy(self) {
+        match self.kind {
+            OverlayKind::Wayland(w) => {
+                if let Some(vp) = &w.viewport {
+                    vp.destroy();
+                }
+                w.subsurface.destroy();
+                w.surface.destroy();
+                let _ = w.conn.flush();
+            }
+            OverlayKind::X11(x) => {
+                let _ = x.conn.destroy_window(x.window);
+                let _ = x.conn.flush();
+            }
+        }
+    }
+
+    fn surface_target(&self) -> Option<OverlaySurfaceTarget> {
+        match &self.kind {
+            OverlayKind::Wayland(w) => Some(OverlaySurfaceTarget::Wayland(WaylandOverlayTarget {
+                _surface: w.surface.clone(),
+                surface_ptr: w.surface_ptr,
+                display_ptr: w.display_ptr,
+                _conn: w.conn.clone(),
+            })),
+            OverlayKind::X11(x) => {
+                let window = NonZeroU32::new(x.window)?;
+                Some(OverlaySurfaceTarget::X11(X11OverlayTarget {
+                    display: x.display,
+                    window,
+                    _conn: Rc::clone(&x.conn),
+                }))
+            }
+        }
+    }
+}
+
+enum OverlaySurfaceTarget {
+    Wayland(WaylandOverlayTarget),
+    X11(X11OverlayTarget),
+}
+
+struct WaylandOverlayTarget {
+    _surface: WlSurface,
+    surface_ptr: NonNull<c_void>,
+    display_ptr: NonNull<c_void>,
+    _conn: Connection,
+}
+
+// SAFETY: `WaylandOverlayTarget` wraps a `wl_display*` and `wl_surface*` that
+// are created and used on the main/render thread; `wgpu` requires `Send + Sync`
+// on `SurfaceTarget`.
+unsafe impl Send for WaylandOverlayTarget {}
+unsafe impl Sync for WaylandOverlayTarget {}
+
+struct X11OverlayTarget {
+    display: X11DisplayKind,
+    window: NonZeroU32,
+    _conn: Rc<RustConnection>,
+}
+
+// SAFETY: `X11OverlayTarget` wraps X11 handles that are created and used on the
+// main/render thread; `wgpu` requires `Send + Sync` on `SurfaceTarget`.
+unsafe impl Send for X11OverlayTarget {}
+unsafe impl Sync for X11OverlayTarget {}
+
+impl HasWindowHandle for OverlaySurfaceTarget {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        match self {
+            Self::Wayland(w) => {
+                let raw = RawWindowHandle::Wayland(WaylandWindowHandle::new(w.surface_ptr));
+                // SAFETY: `w.surface_ptr` is kept valid by `_surface` and `_conn`.
+                Ok(unsafe { WindowHandle::borrow_raw(raw) })
+            }
+            Self::X11(x) => {
+                let raw = match x.display {
+                    X11DisplayKind::Xlib { .. } => RawWindowHandle::Xlib(XlibWindowHandle::new(
+                        std::ffi::c_ulong::from(x.window.get()),
+                    )),
+                    X11DisplayKind::Xcb { .. } => {
+                        RawWindowHandle::Xcb(XcbWindowHandle::new(x.window))
+                    }
+                };
+                // SAFETY: `x.window` is a live child window kept alive by `OverlayView`.
+                Ok(unsafe { WindowHandle::borrow_raw(raw) })
+            }
+        }
+    }
+}
+
+impl HasDisplayHandle for OverlaySurfaceTarget {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        match self {
+            Self::Wayland(w) => {
+                let raw = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(w.display_ptr));
+                // SAFETY: `w.display_ptr` is kept valid by `_conn` while the window lives.
+                Ok(unsafe { DisplayHandle::borrow_raw(raw) })
+            }
+            Self::X11(x) => {
+                let raw = match x.display {
+                    X11DisplayKind::Xlib { display, screen } => {
+                        RawDisplayHandle::Xlib(XlibDisplayHandle::new(display, screen))
+                    }
+                    X11DisplayKind::Xcb { connection, screen } => {
+                        RawDisplayHandle::Xcb(XcbDisplayHandle::new(connection, screen))
+                    }
+                };
+                // SAFETY: `x.display` is kept valid while the parent window lives.
+                Ok(unsafe { DisplayHandle::borrow_raw(raw) })
+            }
+        }
+    }
 }
 
 /// One platform view's OS host on Linux.
@@ -311,6 +459,7 @@ pub(super) struct WaylandHost {
     alpha: Option<WpAlphaModifierSurfaceV1>,
     conn: Connection,
     qh: QueueHandle<WaylandState>,
+    platform_surfaces: Rc<RefCell<Vec<WlSurface>>>,
 }
 
 pub(super) struct X11Host {
@@ -410,6 +559,9 @@ impl HostView {
     pub(super) fn remove(&self) {
         match self {
             Self::Wayland(w) => {
+                w.platform_surfaces
+                    .borrow_mut()
+                    .retain(|s| s.id() != w.surface.id());
                 if let Some(alpha) = &w.alpha {
                     alpha.destroy();
                 }
@@ -450,6 +602,10 @@ impl Backend {
     }
 
     pub(super) fn detach(&mut self) {
+        self.last_overlay = None;
+        for overlay in self.overlays.drain(..) {
+            overlay.destroy();
+        }
         self.windows.clear();
     }
 
@@ -488,6 +644,7 @@ impl Backend {
                     .as_ref()
                     .map(|am| am.get_surface(&child, &w.qh, ()));
                 let surface_ptr = NonNull::new(child.id().as_ptr().cast::<c_void>())?;
+                w.platform_surfaces.borrow_mut().push(child.clone());
                 Some(HostView::Wayland(Box::new(WaylandHost {
                     surface: child,
                     surface_ptr,
@@ -497,6 +654,7 @@ impl Backend {
                     alpha,
                     conn: w.conn.clone(),
                     qh: w.qh.clone(),
+                    platform_surfaces: Rc::clone(&w.platform_surfaces),
                 })))
             }
             WindowKind::X11(x) => {
@@ -526,11 +684,176 @@ impl Backend {
         }
     }
 
+    /// Places a promoted overlay's child surface above every platform view,
+    /// and draws it into a surface of its own (RFC-0069 §6).
+    pub(super) fn show_overlay(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        overlay: &PromotedOverlay,
+        host: &mut OverlayHost<'_>,
+    ) {
+        let scale = self.scale(surface);
+        let Some((at, is_new)) = self.place_overlay(surface, overlay) else {
+            return;
+        };
+        let child = if is_new {
+            self.overlays[at]
+                .surface_target()
+                .and_then(|target| host.instance().create_surface(target).ok())
+        } else {
+            None
+        };
+        host.show(overlay.id, overlay.rect, scale, child);
+    }
+
+    fn create_overlay(
+        &mut self,
+        win_idx: usize,
+        surface: byard_core::SurfaceId,
+        id: OverlayId,
+    ) -> Option<usize> {
+        let kind = match &self.windows[win_idx].source {
+            WindowKind::Wayland(w) => {
+                let child = w.compositor.create_surface(&w.qh, ());
+                let subsurface = w.subcompositor.get_subsurface(&child, &w.parent, &w.qh, ());
+                subsurface.set_sync();
+                let viewport = w
+                    .viewporter
+                    .as_ref()
+                    .map(|vp| vp.get_viewport(&child, &w.qh, ()));
+                child.set_input_region(None);
+                let surface_ptr = NonNull::new(child.id().as_ptr().cast::<c_void>())?;
+                OverlayKind::Wayland(Box::new(WaylandOverlay {
+                    surface: child,
+                    surface_ptr,
+                    display_ptr: w.display_ptr,
+                    subsurface,
+                    viewport,
+                    conn: w.conn.clone(),
+                }))
+            }
+            WindowKind::X11(x) => {
+                let child = x.conn.generate_id().ok()?;
+                let screen = x.conn.setup().roots.get(x.screen_num)?;
+                x.conn
+                    .create_window(
+                        x11rb::COPY_DEPTH_FROM_PARENT,
+                        child,
+                        x.parent_xid,
+                        0,
+                        0,
+                        1,
+                        1,
+                        0,
+                        WindowClass::INPUT_OUTPUT,
+                        screen.root_visual,
+                        &CreateWindowAux::new(),
+                    )
+                    .ok()?;
+                let _ = x.conn.map_window(child);
+                OverlayKind::X11(X11Overlay {
+                    conn: Rc::clone(&x.conn),
+                    window: child,
+                    display: x.display,
+                })
+            }
+        };
+        self.overlays.push(OverlayView { id, surface, kind });
+        Some(self.overlays.len() - 1)
+    }
+
     #[allow(
-        clippy::unused_self,
-        reason = "the shared host code calls begin/commit on the backend"
+        clippy::cast_possible_truncation,
+        reason = "Wayland subsurface positions/viewports and X11 geometries are integer coordinates"
     )]
-    pub(super) fn begin(&self) {}
+    fn place_overlay(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        overlay: &PromotedOverlay,
+    ) -> Option<(usize, bool)> {
+        let win_idx = self.windows.iter().position(|w| w.surface == surface)?;
+        let scale = self.windows[win_idx].scale;
+        let existing = self
+            .overlays
+            .iter()
+            .position(|o| o.id == overlay.id && o.surface == surface);
+        let (at, is_new) = if let Some(at) = existing {
+            (at, false)
+        } else {
+            (self.create_overlay(win_idx, surface, overlay.id)?, true)
+        };
+
+        match &self.overlays[at].kind {
+            OverlayKind::Wayland(ov) => {
+                if let WindowKind::Wayland(w) = &self.windows[win_idx].source {
+                    if let Some((prev_surface_id, prev_wl)) = &self.last_overlay
+                        && *prev_surface_id == surface
+                        && prev_wl.id() != ov.surface.id()
+                    {
+                        ov.subsurface.place_above(prev_wl);
+                    } else {
+                        let mut plats = w.platform_surfaces.borrow_mut();
+                        plats.retain(Proxy::is_alive);
+                        if let Some(top_platform) = plats.last() {
+                            ov.subsurface.place_above(top_platform);
+                        } else {
+                            ov.subsurface.place_above(&w.parent);
+                        }
+                    }
+                    self.last_overlay = Some((surface, ov.surface.clone()));
+                }
+                ov.subsurface
+                    .set_position(overlay.rect.x.round() as i32, overlay.rect.y.round() as i32);
+                if let Some(vp) = &ov.viewport {
+                    vp.set_destination(
+                        (overlay.rect.width.round() as i32).max(1),
+                        (overlay.rect.height.round() as i32).max(1),
+                    );
+                } else if scale > 1.0 {
+                    ov.surface.set_buffer_scale((scale.round() as i32).max(1));
+                }
+                ov.surface.commit();
+            }
+            OverlayKind::X11(ov) => {
+                let rect = PhysicalRect::from_logical(overlay.rect, scale);
+                let px = rect.x.round() as i32;
+                let py = rect.y.round() as i32;
+                #[allow(clippy::cast_sign_loss)]
+                let pw = (rect.width.round() as u32).max(1);
+                #[allow(clippy::cast_sign_loss)]
+                let ph = (rect.height.round() as u32).max(1);
+                let _ = ov.conn.configure_window(
+                    ov.window,
+                    &ConfigureWindowAux::new()
+                        .x(px)
+                        .y(py)
+                        .width(pw)
+                        .height(ph)
+                        .stack_mode(StackMode::ABOVE),
+                );
+            }
+        }
+        Some((at, is_new))
+    }
+
+    /// Removes the child surfaces of overlays that closed this frame; the
+    /// engine drops their `wgpu::Surface`s and GPU memory with them (RFC-0069 §6).
+    pub(super) fn retain_overlays(&mut self, seen: &[OverlayId]) {
+        self.last_overlay = None;
+        let mut at = 0;
+        while at < self.overlays.len() {
+            if seen.contains(&self.overlays[at].id) {
+                at += 1;
+                continue;
+            }
+            let overlay = self.overlays.swap_remove(at);
+            overlay.destroy();
+        }
+    }
+
+    pub(super) fn begin(&mut self) {
+        self.last_overlay = None;
+    }
 
     pub(super) fn commit(&self) {
         for window in &self.windows {
@@ -554,11 +877,11 @@ mod tests {
     use std::ptr::NonNull;
     use std::sync::Mutex;
 
-    use byard_core::frame::Rect;
+    use byard_core::frame::{Rect, RenderFrame};
     use byard_core::relay::{InputSender, WakeHub, WakeSlot};
     use byard_core::render::{
-        HostKind, PhysicalSize, Placement, PlatformClip, PlatformEmitter, PlatformViewChange,
-        PlatformViewId,
+        HostKind, OverlayHost, OverlayId, OverlayMemory, PhysicalSize, Placement, PlatformClip,
+        PlatformEmitter, PlatformViewChange, PlatformViewId, PromotedOverlay,
     };
     use byard_core::{SurfaceId, WindowContext};
     use raw_window_handle::{
@@ -576,6 +899,7 @@ mod tests {
     use x11rb::wrapper::ConnectionExt as _;
 
     static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     struct Stub;
 
@@ -715,6 +1039,9 @@ mod tests {
 
     #[test]
     fn wayland_host_follows_layout_scale_clip_occlusion_and_destroys() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Ok(conn) = Connection::connect_to_env() else {
             return;
         };
@@ -755,7 +1082,9 @@ mod tests {
 
         let p1 = placement(id, [10.0, 20.0, 100.0, 50.0], None, true);
         let mut presented = false;
-        hosts.present(SurfaceId::MAIN, &[create], &[p1], &mut || presented = true);
+        hosts.present(SurfaceId::MAIN, &[create], &[p1], &[], None, &mut || {
+            presented = true;
+        });
         assert!(presented);
         assert_eq!(
             hosts.trace,
@@ -786,7 +1115,7 @@ mod tests {
             Some([30.0, 20.0, 50.0, 40.0]),
             true,
         );
-        hosts.present(SurfaceId::MAIN, &[], &[p2], &mut || {});
+        hosts.present(SurfaceId::MAIN, &[], &[p2], &[], None, &mut || {});
         queue.roundtrip(&mut state).unwrap();
         assert!(
             LOG.lock().unwrap().iter().any(|l| l == "resized 150x75"),
@@ -808,6 +1137,8 @@ mod tests {
             SurfaceId::MAIN,
             &[PlatformViewChange::Destroy { view: id }],
             &[],
+            &[],
+            None,
             &mut || {},
         );
         queue.roundtrip(&mut state).unwrap();
@@ -820,6 +1151,9 @@ mod tests {
 
     #[test]
     fn wayland_100_mounts_and_unmounts_keep_no_host() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Ok(conn) = Connection::connect_to_env() else {
             return;
         };
@@ -858,12 +1192,16 @@ mod tests {
                 SurfaceId::MAIN,
                 &[create],
                 &[placement(id, [0.0, 0.0, 100.0, 100.0], None, true)],
+                &[],
+                None,
                 &mut || {},
             );
             hosts.present(
                 SurfaceId::MAIN,
                 &[PlatformViewChange::Destroy { view: id }],
                 &[],
+                &[],
+                None,
                 &mut || {},
             );
         }
@@ -876,6 +1214,9 @@ mod tests {
 
     #[test]
     fn x11_host_follows_layout_scale_clip_occlusion_and_destroys() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Ok((conn, screen_num)) = RustConnection::connect(None) else {
             return;
         };
@@ -923,7 +1264,7 @@ mod tests {
         };
 
         let p1 = placement(id, [10.0, 20.0, 120.0, 60.0], None, true);
-        hosts.present(SurfaceId::MAIN, &[create], &[p1], &mut || {});
+        hosts.present(SurfaceId::MAIN, &[create], &[p1], &[], None, &mut || {});
         let (child_xid, host_conn) = match &hosts.live[0].host {
             super::HostView::X11(x) => (x.window, std::rc::Rc::clone(&x.conn)),
             super::HostView::Wayland(_) => panic!("expected X11 host"),
@@ -948,7 +1289,7 @@ mod tests {
             Some([20.0, 25.0, 80.0, 40.0]),
             true,
         );
-        hosts.present(SurfaceId::MAIN, &[], &[p2], &mut || {});
+        hosts.present(SurfaceId::MAIN, &[], &[p2], &[], None, &mut || {});
         let geom2 = host_conn.get_geometry(child_xid).unwrap().reply().unwrap();
         assert!((f64::from(geom2.x) - 40.0).abs() <= 0.5, "{geom2:?}");
         assert!((f64::from(geom2.y) - 50.0).abs() <= 0.5, "{geom2:?}");
@@ -970,10 +1311,325 @@ mod tests {
             SurfaceId::MAIN,
             &[PlatformViewChange::Destroy { view: id }],
             &[],
+            &[],
+            None,
             &mut || {},
         );
         assert!(hosts.live.is_empty());
         assert!(host_conn.get_geometry(child_xid).unwrap().reply().is_err());
+
+        conn.destroy_window(parent_xid).unwrap();
+        conn.sync().unwrap();
+    }
+
+    fn promoted(id: u32, rect: [f32; 4]) -> PromotedOverlay {
+        PromotedOverlay {
+            id: OverlayId::new(id),
+            rect: Rect::new(rect[0], rect[1], rect[2], rect[3]),
+            modal: false,
+            frame: Box::new(RenderFrame::new()),
+        }
+    }
+
+    #[test]
+    fn wayland_promoted_overlay_places_above_platform_view_and_releases_on_close() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Ok(conn) = Connection::connect_to_env() else {
+            return;
+        };
+        let mut queue = conn.new_event_queue::<TestWlState>();
+        let qh = queue.handle();
+        let mut state = TestWlState::default();
+        let _reg = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut state).unwrap();
+        let Some(compositor) = state.compositor.take() else {
+            return;
+        };
+        let parent_surface = compositor.create_surface(&qh, ());
+        let fake = WlFakeWindow {
+            conn: conn.clone(),
+            surface: parent_surface.clone(),
+        };
+
+        byard_core::render::platform::register::<Stub>();
+        let mut hosts = super::super::Hosts::default();
+        let window = WindowContext::new(&fake, SurfaceId::MAIN, 1.0);
+        hosts.attach(&window);
+
+        let hub = std::sync::Arc::new(WakeHub::standalone());
+        let slot = std::sync::Arc::new(WakeSlot::new());
+        let (input, _rx) = crossbeam_channel::unbounded();
+        let id = PlatformViewId::new(1);
+        let create = PlatformViewChange::Create {
+            view: id,
+            name: "LinuxHostStub".to_string(),
+            surface: SurfaceId::MAIN,
+            wake: hub.wake_for(&slot),
+            emitter: PlatformEmitter::new(id, SurfaceId::MAIN, InputSender::new(input)),
+        };
+        hosts.present(
+            SurfaceId::MAIN,
+            &[create],
+            &[placement(id, [0.0, 0.0, 200.0, 200.0], None, true)],
+            &[],
+            None,
+            &mut || {},
+        );
+
+        let ov = promoted(42, [20.0, 30.0, 100.0, 50.0]);
+        let (at, is_new) = hosts
+            .backend
+            .place_overlay(SurfaceId::MAIN, &ov)
+            .expect("wayland overlay created");
+        assert!(is_new);
+        assert_eq!(hosts.backend.overlays.len(), 1);
+        assert_eq!(hosts.backend.overlays[at].id, OverlayId::new(42));
+        queue.roundtrip(&mut state).unwrap();
+
+        // Second frame reuses the same subsurface rather than creating a new one.
+        hosts.backend.begin();
+        let (_, is_new_2) = hosts
+            .backend
+            .place_overlay(SurfaceId::MAIN, &promoted(42, [25.0, 35.0, 100.0, 50.0]))
+            .expect("wayland overlay reused");
+        assert!(!is_new_2);
+        assert_eq!(hosts.backend.overlays.len(), 1);
+
+        // Closing removes the subsurface.
+        hosts.backend.retain_overlays(&[]);
+        assert!(hosts.backend.overlays.is_empty());
+        queue.roundtrip(&mut state).unwrap();
+
+        parent_surface.destroy();
+        let _ = conn.flush();
+    }
+
+    fn wgpu_device() -> Option<(wgpu::Instance, wgpu::Adapter, wgpu::Device)> {
+        let instance = wgpu::Instance::default();
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .ok()?;
+        let (device, _queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+        Some((instance, adapter, device))
+    }
+
+    #[test]
+    fn wayland_promoted_overlay_creates_wgpu_surface_in_same_transaction_and_frees_memory() {
+        let Ok(conn) = Connection::connect_to_env() else {
+            return;
+        };
+        let mut queue = conn.new_event_queue::<TestWlState>();
+        let qh = queue.handle();
+        let mut state = TestWlState::default();
+        let _reg = conn.display().get_registry(&qh, ());
+        queue.roundtrip(&mut state).unwrap();
+        let Some(compositor) = state.compositor.take() else {
+            return;
+        };
+        let parent_surface = compositor.create_surface(&qh, ());
+        let fake = WlFakeWindow {
+            conn: conn.clone(),
+            surface: parent_surface.clone(),
+        };
+
+        let Some((instance, adapter, device)) = wgpu_device() else {
+            parent_surface.destroy();
+            return;
+        };
+
+        let mut hosts = super::super::Hosts::default();
+        let window = WindowContext::new(&fake, SurfaceId::MAIN, 2.0);
+        hosts.attach(&window);
+
+        let mut memory = OverlayMemory::new();
+        let mut live_surfaces: Vec<(OverlayId, wgpu::Surface<'static>)> = Vec::new();
+        let ov = promoted(7, [10.0, 20.0, 120.0, 60.0]);
+
+        {
+            let mut render_cb = |show: byard_core::render::OverlayShow| {
+                if let Some(surface) = show.surface {
+                    let bytes = byard_core::render::PhysicalSize::from_logical(
+                        show.rect.width,
+                        show.rect.height,
+                        show.scale,
+                    );
+                    let config_bytes = OverlayMemory::swapchain_bytes(bytes);
+                    memory.add(show.id, config_bytes);
+                    live_surfaces.push((show.id, surface));
+                }
+            };
+            let mut host = OverlayHost::new(
+                &instance,
+                &adapter,
+                &device,
+                wgpu::TextureFormat::Bgra8Unorm,
+                &mut render_cb,
+            );
+            hosts.trace.clear();
+            hosts.present(
+                SurfaceId::MAIN,
+                &[],
+                &[],
+                &[ov],
+                Some(&mut host),
+                &mut || {},
+            );
+        }
+
+        assert_eq!(
+            hosts.trace,
+            ["begin", "overlays", "present", "commit"],
+            "overlay must be drawn before present in the same transaction"
+        );
+        assert_eq!(live_surfaces.len(), 1);
+        assert!(memory.bytes() > 0);
+        queue.roundtrip(&mut state).unwrap();
+
+        // Second frame: same overlay is reused, no new surface handed over.
+        let ov2 = promoted(7, [15.0, 25.0, 120.0, 60.0]);
+        let mut got_new_surface = false;
+        {
+            let mut render_cb = |show: byard_core::render::OverlayShow| {
+                if show.surface.is_some() {
+                    got_new_surface = true;
+                }
+            };
+            let mut host = OverlayHost::new(
+                &instance,
+                &adapter,
+                &device,
+                wgpu::TextureFormat::Bgra8Unorm,
+                &mut render_cb,
+            );
+            hosts.present(
+                SurfaceId::MAIN,
+                &[],
+                &[],
+                &[ov2],
+                Some(&mut host),
+                &mut || {},
+            );
+        }
+        assert!(!got_new_surface);
+
+        // Closing the overlay drops its child surface and releases GPU memory.
+        hosts.present(SurfaceId::MAIN, &[], &[], &[], None, &mut || {});
+        assert!(hosts.backend.overlays.is_empty());
+        live_surfaces.clear();
+        memory.remove(OverlayId::new(7));
+        assert!(memory.is_empty());
+        queue.roundtrip(&mut state).unwrap();
+
+        parent_surface.destroy();
+        let _ = conn.flush();
+    }
+
+    #[test]
+    fn x11_promoted_overlay_stacks_above_platform_view_and_destroys_on_close() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Ok((conn, screen_num)) = RustConnection::connect(None) else {
+            return;
+        };
+        let parent_xid = conn.generate_id().unwrap();
+        let screen = &conn.setup().roots[screen_num];
+        conn.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            parent_xid,
+            screen.root,
+            0,
+            0,
+            800,
+            600,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            screen.root_visual,
+            &CreateWindowAux::new(),
+        )
+        .unwrap();
+        conn.sync().unwrap();
+
+        let fake = X11FakeWindow {
+            window: NonZeroU32::new(parent_xid).unwrap(),
+            screen: i32::try_from(screen_num).unwrap(),
+        };
+
+        byard_core::render::platform::register::<Stub>();
+        let mut hosts = super::super::Hosts::default();
+        let window = WindowContext::new(&fake, SurfaceId::MAIN, 1.0);
+        hosts.attach(&window);
+
+        let hub = std::sync::Arc::new(WakeHub::standalone());
+        let slot = std::sync::Arc::new(WakeSlot::new());
+        let (input, _rx) = crossbeam_channel::unbounded();
+        let id = PlatformViewId::new(1);
+        let create = PlatformViewChange::Create {
+            view: id,
+            name: "LinuxHostStub".to_string(),
+            surface: SurfaceId::MAIN,
+            wake: hub.wake_for(&slot),
+            emitter: PlatformEmitter::new(id, SurfaceId::MAIN, InputSender::new(input)),
+        };
+        let p1 = placement(id, [10.0, 20.0, 200.0, 200.0], None, true);
+        hosts.present(SurfaceId::MAIN, &[create], &[p1], &[], None, &mut || {});
+        let plat_xid = match &hosts.live[0].host {
+            super::HostView::X11(x) => x.window,
+            super::HostView::Wayland(_) => panic!("expected X11 host"),
+        };
+
+        let ov = promoted(99, [20.0, 30.0, 100.0, 50.0]);
+        let (at, is_new) = hosts
+            .backend
+            .place_overlay(SurfaceId::MAIN, &ov)
+            .expect("x11 overlay created");
+        assert!(is_new);
+        let (ov_xid, host_conn) = match &hosts.backend.overlays[at].kind {
+            super::OverlayKind::X11(x) => (x.window, std::rc::Rc::clone(&x.conn)),
+            super::OverlayKind::Wayland(_) => panic!("expected X11 overlay"),
+        };
+        let _ = host_conn.flush();
+
+        let geom = host_conn.get_geometry(ov_xid).unwrap().reply().unwrap();
+        assert_eq!((geom.x, geom.y, geom.width, geom.height), (20, 30, 100, 50));
+        let attrs = host_conn
+            .get_window_attributes(ov_xid)
+            .unwrap()
+            .reply()
+            .unwrap();
+        assert_ne!(attrs.map_state, MapState::UNMAPPED);
+
+        // Overlay window must be stacked above the platform view child window.
+        let tree = host_conn.query_tree(parent_xid).unwrap().reply().unwrap();
+        let plat_pos = tree.children.iter().position(|&c| c == plat_xid).unwrap();
+        let ov_pos = tree.children.iter().position(|&c| c == ov_xid).unwrap();
+        assert!(
+            ov_pos > plat_pos,
+            "overlay must be above platform view: {:?}",
+            tree.children
+        );
+
+        // Scale change updates physical geometry and reuses the same window.
+        hosts.backend.windows[0].scale = 2.0;
+        let (_, is_new_2) = hosts
+            .backend
+            .place_overlay(SurfaceId::MAIN, &promoted(99, [20.0, 30.0, 100.0, 50.0]))
+            .expect("x11 overlay reused");
+        assert!(!is_new_2);
+        let _ = host_conn.flush();
+        let geom2 = host_conn.get_geometry(ov_xid).unwrap().reply().unwrap();
+        assert_eq!(
+            (geom2.x, geom2.y, geom2.width, geom2.height),
+            (40, 60, 200, 100)
+        );
+
+        // Closing destroys the X11 child window.
+        hosts.backend.retain_overlays(&[]);
+        assert!(hosts.backend.overlays.is_empty());
+        assert!(host_conn.get_geometry(ov_xid).unwrap().reply().is_err());
 
         conn.destroy_window(parent_xid).unwrap();
         conn.sync().unwrap();

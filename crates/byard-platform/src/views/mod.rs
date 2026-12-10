@@ -89,11 +89,13 @@ impl PlatformPresenter for PlatformViewsShared {
         surface: byard_core::SurfaceId,
         changes: &[PlatformViewChange],
         placements: &[Placement],
+        overlays: &[byard_core::render::PromotedOverlay],
+        host: Option<&mut byard_core::render::OverlayHost<'_>>,
         present: &mut dyn FnMut(),
     ) {
         self.0
             .borrow_mut()
-            .present(surface, changes, placements, present);
+            .present(surface, changes, placements, overlays, host, present);
     }
 }
 
@@ -194,9 +196,11 @@ impl Hosts {
 
     fn present(
         &mut self,
-        _surface: byard_core::SurfaceId,
+        surface: byard_core::SurfaceId,
         changes: &[PlatformViewChange],
         placements: &[Placement],
+        overlays: &[byard_core::render::PromotedOverlay],
+        mut host: Option<&mut byard_core::render::OverlayHost<'_>>,
         present: &mut dyn FnMut(),
     ) {
         self.backend.begin();
@@ -215,6 +219,21 @@ impl Hosts {
         #[cfg(test)]
         if !placements.is_empty() {
             self.trace.push("place");
+        }
+        // The child surfaces are placed above the platform views they cover,
+        // and drawn inside the same transaction that presents the window
+        // (RFC-0069 §6).
+        let mut seen = Vec::with_capacity(overlays.len());
+        for overlay in overlays {
+            seen.push(overlay.id);
+            if let Some(host) = host.as_deref_mut() {
+                self.backend.show_overlay(surface, overlay, host);
+            }
+        }
+        self.backend.retain_overlays(&seen);
+        #[cfg(test)]
+        if !overlays.is_empty() {
+            self.trace.push("overlays");
         }
         present();
         #[cfg(test)]

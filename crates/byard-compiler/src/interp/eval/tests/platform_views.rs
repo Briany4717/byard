@@ -305,6 +305,171 @@ fn lowering_again_destroys_the_os_view() {
 }
 
 #[test]
+fn an_overlay_over_a_platform_view_is_promoted_into_a_child_surface() {
+    let (mut interp, tree, _rx) = wired(
+        "View V() {
+            Column {
+                Probe #[width: 100, height: 100]
+                Overlay #[modal: false] {
+                    Box #[at: (x: 10, y: 10), width: 50, height: 50, bg: 0xFFFFFF] {}
+                }
+            }
+        }",
+    );
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    let frame = render(&mut interp, &tree);
+    assert_eq!(frame.promoted().len(), 1, "the overlay is promoted");
+    let promoted = &frame.promoted()[0];
+    assert!(!promoted.modal);
+    // The surface covers the menu (clamped to the window, so it starts at 0
+    // when the shadow allowance would reach outside it).
+    assert!(promoted.rect.x <= 10.0, "{:?}", promoted.rect);
+    assert!(promoted.rect.y <= 10.0, "{:?}", promoted.rect);
+    assert!(
+        promoted.rect.x + promoted.rect.width >= 60.0,
+        "{:?}",
+        promoted.rect
+    );
+    // The copy lives in the child surface's space: the menu was painted at
+    // the window's coordinates and moved by the surface origin.
+    let box_copy = promoted.frame.instances().first().expect("the box copy");
+    assert!(
+        (box_copy.transform.translate[0] - (10.0 - promoted.rect.x)).abs() < 0.5,
+        "{:?}",
+        box_copy.transform
+    );
+    // The window's own frame still has the overlay's primitives for the parts
+    // outside the platform view, and its placement.
+    assert!(frame.placements().iter().any(|p| p.visible));
+}
+
+#[test]
+fn an_overlay_that_misses_every_platform_view_is_not_promoted() {
+    let (mut interp, tree, _rx) = wired(
+        "View V() {
+            Column {
+                Probe #[width: 100, height: 100]
+                Overlay #[modal: false] {
+                    Box #[at: (x: 200, y: 150), width: 40, height: 30, bg: 0xFFFFFF] {}
+                }
+            }
+        }",
+    );
+    let frame = render(&mut interp, &tree);
+    assert!(
+        frame.promoted().is_empty(),
+        "a menu away from the OS view stays in the window's surface"
+    );
+}
+
+#[test]
+fn a_modal_overlays_scrim_is_promoted_over_the_platform_view_it_dims() {
+    let (mut interp, tree, _rx) = wired(
+        "View V() {
+            Column {
+                Probe #[width: 100, height: 100]
+                Overlay {
+                    Box #[anchor: center, width: 80, height: 60, bg: 0xFFFFFF] {}
+                }
+            }
+        }",
+    );
+    let frame = render(&mut interp, &tree);
+    let promoted = frame.promoted().first().expect("a modal is promoted");
+    assert!(promoted.modal);
+    // The scrim covers the viewport, so the child surface is the window.
+    assert_eq!(
+        promoted.rect,
+        byard_core::frame::Rect::new(0.0, 0.0, 300.0, 200.0)
+    );
+    // The scrim is in the copy, with alpha, so the OS view under it is dimmed.
+    assert!(
+        promoted
+            .frame
+            .instances()
+            .iter()
+            .any(|b| b.rect[2] >= 300.0 && b.color[3] > 0.0 && b.color[3] < 1.0),
+        "the scrim is part of the promoted surface"
+    );
+}
+
+#[test]
+fn a_non_overlay_drawn_over_a_platform_view_is_warned_about() {
+    let (mut interp, tree, _rx) = wired(
+        "View V() {
+            ZStack {
+                Probe #[width: 100, height: 100]
+                Box #[width: 50, height: 50, bg: 0xFF0000] {}
+            }
+        }",
+    );
+    let _ = render(&mut interp, &tree);
+    assert!(
+        interp.perf_warnings().iter().any(|w| matches!(
+            w,
+            super::super::PerfWarning::DrawnUnderPlatformView { element, view }
+                if element == "Box" && view == "Probe"
+        )),
+        "{:?}",
+        interp.perf_warnings()
+    );
+    // Once, not once a frame: the next frame reports it no more.
+    let _ = render(&mut interp, &tree);
+    assert!(
+        !interp
+            .perf_warnings()
+            .iter()
+            .any(|w| matches!(w, super::super::PerfWarning::DrawnUnderPlatformView { .. })),
+        "{:?}",
+        interp.perf_warnings()
+    );
+}
+
+#[test]
+fn an_element_behind_a_platform_view_is_not_warned_about() {
+    let (mut interp, tree, _rx) = wired(
+        "View V() {
+            ZStack {
+                Box #[width: 50, height: 50, bg: 0xFF0000] {}
+                Probe #[width: 100, height: 100]
+            }
+        }",
+    );
+    let _ = render(&mut interp, &tree);
+    assert!(
+        !interp
+            .perf_warnings()
+            .iter()
+            .any(|w| matches!(w, super::super::PerfWarning::DrawnUnderPlatformView { .. })),
+        "painted before the OS view is behind it by design: {:?}",
+        interp.perf_warnings()
+    );
+}
+
+#[test]
+fn an_overlay_over_a_platform_view_is_not_warned_about() {
+    let (mut interp, tree, _rx) = wired(
+        "View V() {
+            Column {
+                Probe #[width: 100, height: 100]
+                Overlay #[modal: false] {
+                    Box #[at: (x: 10, y: 10), width: 50, height: 50, bg: 0xFFFFFF] {}
+                }
+            }
+        }",
+    );
+    let _ = render(&mut interp, &tree);
+    assert!(
+        !interp
+            .perf_warnings()
+            .iter()
+            .any(|w| matches!(w, super::super::PerfWarning::DrawnUnderPlatformView { .. })),
+        "an overlay is the one thing allowed above a platform view: {:?}",
+        interp.perf_warnings()
+    );
+}
+
+#[test]
 fn an_event_from_the_view_reaches_the_elements_handler() {
     let (mut interp, tree, _rx) = wired(
         "View V() {

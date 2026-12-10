@@ -16,7 +16,7 @@
 //! dispatcher an action's call uses.
 
 use super::scroll::ScrollDrag;
-use super::{Interpreter, PerfWarning};
+use super::{Interpreter, NativeEntry, PerfWarning};
 use crate::diagnostics::CompileError;
 use crate::interp::env::Value;
 use crate::parser::ast::{Attr, AttrKind, Expr, StrPart};
@@ -150,11 +150,15 @@ impl Interpreter {
                 if self.router.claims_pointer_from((px, py), target.drawn_at) {
                     break;
                 }
-                let Some(view) = self.native_views.get_mut(target.slot) else {
+                let Some(entry) = self
+                    .native_views
+                    .get_mut(target.slot)
+                    .and_then(Option::as_mut)
+                else {
                     continue;
                 };
                 let layout = Layout::new([r.x, r.y, r.w, r.h]);
-                let handled = view.on_event(
+                let handled = entry.view.on_event(
                     &ViewEvent {
                         kind: ev.kind,
                         local: layout.local((px, py)),
@@ -186,8 +190,13 @@ impl Interpreter {
         span: crate::diagnostics::Span,
     ) -> usize {
         let slot = self.native_views.len();
-        if let Some(view) = byard_core::render::registry::create(name) {
-            self.native_views.push(view);
+        if let Some(mut view) = byard_core::render::registry::create(name) {
+            let wake_slot = std::sync::Arc::new(byard_core::relay::WakeSlot::new());
+            let wake = self.wake_hub.wake_for(&wake_slot);
+            let cx = byard_core::render::AttachCtx::new(&wake);
+            view.attach(&cx);
+            self.native_views
+                .push(Some(NativeEntry { view, wake_slot }));
         } else {
             // The catalog answered for this name a moment ago, so failing here
             // means the registry changed underneath the lowering, which is not
@@ -198,7 +207,11 @@ impl Interpreter {
                 name: name.to_string(),
                 hint: None,
             });
-            self.native_views.push(Box::new(MissingNativeView));
+            let wake_slot = std::sync::Arc::new(byard_core::relay::WakeSlot::new());
+            self.native_views.push(Some(NativeEntry {
+                view: Box::new(MissingNativeView),
+                wake_slot,
+            }));
         }
         slot
     }
@@ -234,8 +247,8 @@ impl Interpreter {
                 });
                 continue;
             };
-            if let Some(view) = self.native_views.get_mut(slot) {
-                view.set_prop(prop.name, &host);
+            if let Some(entry) = self.native_views.get_mut(slot).and_then(Option::as_mut) {
+                entry.view.set_prop(prop.name, &host);
             }
         }
     }
@@ -767,6 +780,12 @@ impl Interpreter {
                 | CoreKind::PopupDone => {
                     consumed[i] = true;
                 }
+                // A platform view's event belongs to the element that owns
+                // the view, not to the pointer router (RFC-0069 §2).
+                CoreKind::PlatformEvent => {
+                    consumed[i] = true;
+                    self.dispatch_platform_event(ev);
+                }
                 _ => {}
             }
         }
@@ -805,7 +824,8 @@ impl Interpreter {
                     | CoreKind::CloseRequest
                     | CoreKind::SurfaceResized
                     | CoreKind::Screens
-                    | CoreKind::PopupDone => {
+                    | CoreKind::PopupDone
+                    | CoreKind::PlatformEvent => {
                         unreachable!(
                             "composition, window focus, scheme and accessibility events are consumed before routing"
                         )
@@ -822,8 +842,11 @@ impl Interpreter {
                     InputPayload::Key(k) => Value::Str(k.clone()),
                     // Only a `Composition` carries one, and those are consumed.
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
-                    // Only `Screens` carries one, and it is consumed.
-                    InputPayload::Screens(_) => Value::Str(String::new()),
+                    // Only `Screens` and `PlatformEvent` carry one, and both
+                    // are consumed before routing.
+                    InputPayload::Screens(_) | InputPayload::Platform { .. } => {
+                        Value::Str(String::new())
+                    }
                 });
                 CompEvent {
                     kind,

@@ -1454,6 +1454,22 @@ View Main() { Canvas #[width: 100, height: 100] {
 error[PathStrokeUnsupported]: a `path(d: …)` renders fills only, and no path takes `dash`: write the path as a body (`path(stroke: …) { move(…) … }`) to stroke it, or use `arc`/`line`/`bezier` for a dashed line
 ```
 
+## PlatformViewApproximated
+
+*A warning*: the program still runs.
+
+A platform view is inside something its OS view cannot follow exactly: a `rotate`, a `scale` or a `clip(path)` on any platform, and a rounded clip or a partial `opacity` where the host cannot set a corner radius or a layer opacity. The OS view is placed by the transformed bounds (or by the plain rectangle) instead, and this names the attribute and the platform so nothing degrades silently.
+
+```byld,fails
+View Main() {
+    Box #[scale: 2] { WebView #[url: "x", width: 200, height: 100] }
+}
+```
+
+```diagnostic
+warning[PlatformViewApproximated]: `WebView` is inside `scale`, which an OS view cannot follow exactly
+```
+
 ## PredicateNotBool
 
 A `filter`/`when` predicate did not evaluate to `Bool`.

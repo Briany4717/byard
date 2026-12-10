@@ -67,10 +67,16 @@ impl Interpreter {
                 RenderNode::For { pool, .. } => self.retire_for_pool(pool),
                 RenderNode::Nav { pool, .. } => self.retire_nav_pool(pool),
                 RenderNode::Effect { index } => self.retired.effects.push(index),
+                RenderNode::Native { slot, .. } => {
+                    if let Some(mut entry) = self.native_views.get_mut(slot).and_then(Option::take)
+                    {
+                        entry.view.on_unmount();
+                    }
+                }
+                RenderNode::Platform { slot, .. } => self.retire_platform_view(slot),
                 RenderNode::Text { .. }
                 | RenderNode::Spacer { .. }
                 | RenderNode::Image { .. }
-                | RenderNode::Native { .. }
                 | RenderNode::Vector { .. }
                 | RenderNode::Canvas { .. } => {}
             }

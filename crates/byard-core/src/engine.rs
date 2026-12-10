@@ -362,6 +362,11 @@ pub struct Engine {
     /// ([`take_presented`](Engine::take_presented)): replaced each round, so
     /// it never grows past the number of surfaces.
     presented: Vec<SurfaceId>,
+    /// Applies a frame's platform-view changes and placements around the
+    /// present (RFC-0069 §3), when the app hosts one. `None` is every app
+    /// without a platform view: the present path is then the one that was
+    /// always there.
+    platform_presenter: Option<Box<dyn crate::render::PlatformPresenter>>,
 }
 
 /// Backing state for [`Engine`]'s one Signal-driven text label.
@@ -667,7 +672,29 @@ impl Engine {
             label_rx: Some(label_rx),
             logic_handle: None,
             presented: Vec::new(),
+            platform_presenter: None,
         })
+    }
+
+    /// The relay handle that queues platform-view changes, for the interpreter
+    /// running on the logic thread (RFC-0069 §2).
+    #[must_use]
+    pub fn platform_change_sender(&self) -> crate::relay::PlatformChangeSender {
+        self.relay.platform_sender()
+    }
+
+    /// The relay handle a platform view raises its events with (RFC-0069 §2).
+    #[must_use]
+    pub fn input_sender(&self) -> crate::relay::InputSender {
+        self.relay.input_sender()
+    }
+
+    /// Installs the main thread's platform-view presenter (RFC-0069 §3), so a
+    /// frame that moves an OS view is presented inside the same platform
+    /// transaction that moves it. A host with no platform view never calls
+    /// this, and the present path stays as it was.
+    pub fn set_platform_presenter(&mut self, presenter: Box<dyn crate::render::PlatformPresenter>) {
+        self.platform_presenter = Some(presenter);
     }
 
     /// The surfaces whose latest frame was presented (committed to the
@@ -1311,6 +1338,7 @@ impl Engine {
             relay,
             image_reload_rx,
             presented,
+            platform_presenter,
             ..
         } = self;
         let Some(Render {
@@ -1408,7 +1436,29 @@ impl Engine {
             // (`present.acquire`, `present.submit`) is what distinguishes "the
             // frame was slow" from "the frame was on time and waited".
             crate::profile_scope!("present.submit");
-            frame.present();
+            // RFC-0069 §3: a frame that moves an OS view, or a change to one,
+            // is applied and presented in one platform transaction by the
+            // main thread. A frame with neither takes the path it always did.
+            let changes = relay.drain_platform_changes();
+            if changes.is_empty() && !relay_frame.has_placements() {
+                frame.present();
+            } else if let Some(presenter) = platform_presenter.as_mut() {
+                // `present` consumes the texture, so the `FnMut` the presenter
+                // calls takes it out of the slot: a presenter that forgot to
+                // call it would leave the texture to drop unpresented, which
+                // is the same outcome as never acquiring it.
+                let mut texture = Some(frame);
+                let mut present = || {
+                    if let Some(texture) = texture.take() {
+                        texture.present();
+                    }
+                };
+                presenter.present(id, &changes, relay_frame.placements(), &mut present);
+            } else {
+                // No presenter: nothing can host the OS view, so the changes
+                // are dropped with the frame rather than applied nowhere.
+                frame.present();
+            }
         }
         presented.push(id);
         Ok(())

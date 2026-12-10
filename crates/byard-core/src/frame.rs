@@ -1976,6 +1976,11 @@ pub struct RenderFrame {
     /// emission order. Drained by the engine after the walk.
     native_calls: Vec<crate::render::NativeCall>,
 
+    /// Where this frame puts each platform view that changed (RFC-0069 §3),
+    /// applied by the main thread in the transaction that presents it. Empty,
+    /// and never allocated, for a program with no platform view.
+    placements: Vec<crate::render::Placement>,
+
     /// Running global emission counter, mapped to a depth by [`draw_depth`].
     /// Reset each [`clear`](Self::clear); advanced by every `push_*` drawable.
     draw_seq: u32,
@@ -2304,6 +2309,7 @@ impl RenderFrame {
         self.native.begin_frame();
         self.native_textures.clear();
         self.native_calls.clear();
+        self.placements.clear();
         self.layer_marks.clear();
         self.dev_base = None;
         self.draw_seq = 0;
@@ -2336,6 +2342,19 @@ impl RenderFrame {
     /// stack), or `None` when nothing is being clipped.
     fn active_clip(&self) -> Option<u16> {
         self.clip_stack.last().copied()
+    }
+
+    /// The clip in force right now: the intersection of every open ancestor
+    /// clip, with its radii, or `None` when nothing is clipped.
+    ///
+    /// Read by a platform view's placement (RFC-0069 §3), which is why it is
+    /// public while `active_clip` is not: the OS view
+    /// has to follow exactly the clip Byard's own content is drawn under.
+    #[must_use]
+    pub fn current_clip(&self) -> Option<ClipRect> {
+        self.active_clip()
+            .and_then(|index| self.clips.get(usize::from(index)))
+            .copied()
     }
 
     /// Opens a content clip (RFC-0005 `ScrollView`): every drawable pushed until
@@ -2413,6 +2432,26 @@ impl RenderFrame {
     /// Closes the most recently opened content clip.
     pub fn end_clip(&mut self) {
         self.clip_stack.pop();
+    }
+
+    /// Records where a platform view goes this frame (RFC-0069 §3), for the
+    /// main thread to apply in the same transaction as the present.
+    pub fn push_placement(&mut self, placement: crate::render::Placement) {
+        self.placements.push(placement);
+    }
+
+    /// This frame's platform-view placements, in emission order. Empty for a
+    /// program with none, and the vector is not allocated until one is.
+    #[must_use]
+    pub fn placements(&self) -> &[crate::render::Placement] {
+        &self.placements
+    }
+
+    /// Whether this frame has to be presented through the main thread's
+    /// platform transaction because it moves an OS view (RFC-0069 §3).
+    #[must_use]
+    pub fn has_placements(&self) -> bool {
+        !self.placements.is_empty()
     }
 
     /// Appends a [`BoxInstance`] to the frame.

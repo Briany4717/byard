@@ -1650,7 +1650,8 @@ impl Interpreter {
                 let answer = self
                     .native_views
                     .get(*slot)
-                    .map_or(known, |v| v.measure(known));
+                    .and_then(Option::as_ref)
+                    .map_or(known, |e| e.view.measure(known));
                 let id = match (answer.width, answer.height) {
                     (Some(w), Some(h)) => self.atlas.add_leaf(LeafSize::new(w, h))?,
                     (w, h) => {
@@ -1661,6 +1662,32 @@ impl Interpreter {
                         let _ = (w, h);
                         leaf
                     }
+                };
+                self.apply_flex_item(attrs, id, false)?;
+                self.env.truncate(env_base);
+                flat_ids.push(id);
+                Ok(id)
+            }
+            // RFC-0069 §2: a platform view is laid out like a native one, from
+            // the `width`/`height` it writes. It has no `measure` to ask: its
+            // Rust half runs on the main thread, which layout never touches.
+            RenderNode::Platform {
+                attrs,
+                env_snapshot,
+                ..
+            } => {
+                let env_base = self.env.len();
+                for (k, v) in env_snapshot {
+                    self.env.push(k.clone(), v.clone());
+                }
+                let w = self.eval_px_prop(attrs, "width");
+                let h = self.eval_px_prop(attrs, "height");
+                let id = match (w, h) {
+                    (Some(w), Some(h)) => self.atlas.add_leaf(LeafSize::new(w, h))?,
+                    // One free axis fills: a platform view with no size
+                    // written takes the room its parent gives it, like a
+                    // native view that answers "fill".
+                    _ => self.atlas.add_flex_leaf(1.0, 0.0)?,
                 };
                 self.apply_flex_item(attrs, id, false)?;
                 self.env.truncate(env_base);

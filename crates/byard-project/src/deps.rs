@@ -1369,6 +1369,15 @@ pub fn declare_native_views(manifest: &Manifest) {
     }
 }
 
+/// Declares the elements `manifest`'s `[platform_views]` names (RFC-0069 §2):
+/// the OS views the app hosts. As `declare_native_views`, an app that
+/// registered the real ones is left alone, and a tool gets a stand-in.
+pub fn declare_platform_views(manifest: &Manifest) {
+    for view in &manifest.platform_views {
+        byard_core::render::platform::declare(&view.name, &view.props);
+    }
+}
+
 /// Resolves the whole program for `manifest`: project sources + dependencies.
 /// The shared entry point `byard check` and `byard dev` both use, so the two
 /// commands can never disagree about what the program *is*.
@@ -1379,6 +1388,7 @@ pub fn resolve_project(
     let mut provider = FsProvider::new(manifest, lock);
     let files = project_source_files(manifest)?;
     declare_native_views(manifest);
+    declare_platform_views(manifest);
     let program = if manifest.library {
         byard_compiler::resolve::resolve_library_in(
             &manifest.name,
@@ -1460,6 +1470,7 @@ mod tests {
             http: crate::manifest::HttpConfig::default(),
             watch_files: Vec::new(),
             native_views: Vec::new(),
+            platform_views: Vec::new(),
             icon: None,
             bundle: crate::manifest::BundleConfig::default(),
             edition: byard_compiler::edition::Edition::BASELINE,

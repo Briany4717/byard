@@ -33,9 +33,11 @@
 
 pub mod batch;
 pub mod ctx;
+pub mod platform;
 pub mod registry;
 pub mod view;
 
+pub use crate::Wake;
 pub use crate::encoder::package_shader::{
     Lane, Layers, Shader, ShaderPipeline, register as register_shader,
 };
@@ -47,8 +49,13 @@ pub use ctx::{
     NativeCall, OwnedTextureSource, PipelineHandle, RenderCtx, TextureHandle, TextureRequest,
     TextureSource,
 };
+pub use platform::{
+    FocusFrom, Host, HostKind, HostParent, PhysicalRect, PhysicalSize, Placement, PlatformClip,
+    PlatformEmitter, PlatformPresenter, PlatformView, PlatformViewChange, PlatformViewError,
+    PlatformViewId, PlatformViewInfo, PlatformViewMeta,
+};
 pub use registry::{NativeProp, NativePropType, NativeViewInfo, NativeViewMeta};
-pub use view::{Event, Handled, Layout, Measure, NativeProps, NativeView, RequestKey};
+pub use view::{AttachCtx, Event, Handled, Layout, Measure, NativeProps, NativeView, RequestKey};
 
 // ── What a package needs to draw with, in one import ──────────────────────
 //

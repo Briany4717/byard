@@ -487,6 +487,16 @@ fn indent_lines(lines: &[String]) -> String {
 /// The reason the guide exists as a test: every sample in it checks.
 #[test]
 fn every_byld_sample_in_the_guide_checks() {
+    // The platform-view chapter names an element whose Rust is not linked into
+    // this test, exactly as `byard check` reads it from `[platform_views]`.
+    byard_core::render::platform::declare(
+        "WebView",
+        &[byard_core::render::registry::DeclaredProp {
+            name: "url".to_string(),
+            ty: byard_core::render::registry::NativePropType::Str,
+            layout: false,
+        }],
+    );
     let blocks = all_blocks();
     let tally = match check_samples(&blocks) {
         Ok(tally) => tally,

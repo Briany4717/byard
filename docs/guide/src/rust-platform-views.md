@@ -1,0 +1,133 @@
+# Platform views
+
+Some content is drawn by something else: a web engine, a video layer, a map SDK. A
+*platform view* is a Rust type that hosts one of those OS views inside a Byard element.
+Byard lays the element out like any other, and owns where the OS view goes: it moves,
+resizes, clips and hides it in the same frame it presents its own content.
+
+Unlike a [native view](rust-native-views.md), a platform view is never handed the
+renderer. It is handed a place in the window instead, and the OS composites it. That is
+what makes a web view cheap to embed: no readback, no copy, no second compositor.
+
+## The view
+
+Write it like a native view, with `#[byard::platform_view]`:
+
+```rust,ignore
+#[byard::platform_view(name = "WebView")]
+#[derive(Default)]
+struct WebView {
+    #[prop]
+    url: String,
+    #[event]
+    title: String,
+    web: Option<wry::WebView>,
+}
+
+impl PlatformView for WebView {
+    fn create(&mut self, host: &mut Host<'_>) -> Result<(), PlatformViewError> {
+        // `host.parent()` is the OS view Byard made for this element: an
+        // NSView on macOS. Attach the real view to it and fill it.
+        self.web = Some(build_webview(host.parent(), &self.url, host.emitter())?);
+        Ok(())
+    }
+
+    fn resized(&mut self, size: PhysicalSize, _host: &mut Host<'_>) {
+        if let Some(web) = &self.web {
+            web.set_bounds(size);
+        }
+    }
+
+    fn prop_changed(&mut self, name: &str, _host: &mut Host<'_>) {
+        if name == "url" {
+            // Navigate.
+        }
+    }
+}
+```
+
+`#[prop]`, `#[event]` and `#[prop(layout)]` mean exactly what they mean on a native view,
+and a prop's type is one of the same ones (`int`, `float`, `bool`, `str`, `color`, `vec2`,
+`floats`).
+
+`PlatformView` has one required method, `create`, and the rest are optional:
+
+- **`create`** makes the OS view and attaches it to `host.parent()`.
+- **`resized`** is told the host's new size, in physical pixels.
+- **`prop_changed`** is told a declared prop reached a new value.
+- **`visibility`** is told the element was shown or hidden. A hidden view keeps its OS
+  view: a web page would lose its scroll, its form and its process if it were destroyed
+  on every navigation. Use it to throttle, and unmount the element to destroy it.
+- **`focus`** is called when Tab reaches the view, from the start or the end.
+- **`command`** receives a command the program sent to the view.
+- **`destroy`** is called when the element unmounts, before the OS view is released.
+
+The `Host` gives `parent()` (the OS view to fill), `window()` (the native window,
+[`WindowContext`](https://docs.rs/byard/latest/byard/struct.WindowContext.html)),
+`size()` and `scale()`, `emitter()` (raise a declared event from any thread with
+`emit(name, value)`), and `wake()`.
+
+Every method runs on the main thread, where AppKit, Win32 and the Wayland connection
+live. The view is not `Send`.
+
+## Telling the tools about it
+
+`byard check`, `byard dev` and the editor never link your Rust, so declare the element
+in `byard.toml`, with its properties, exactly as a native view is declared:
+
+```toml
+[platform_views.WebView]
+url = "str"
+```
+
+The types are `int`, `float`, `bool`, `str`, `color`, `vec2` and `floats`, and
+`layout = true` says a change can move geometry. Register the real view with
+`App::platform_view::<WebView>()`.
+
+## Using it
+
+```byld
+View Main() {
+    WebView #[url: "https://example.com", width: 640, height: 400]
+}
+```
+
+It takes the layout and decoration attributes every element takes, plus its own. A typo
+in a property is an ordinary error with a span.
+
+## What follows the element
+
+Byard places the OS view at the element's laid-out rectangle, after scroll and layout
+motion, and clips it to the intersection of its ancestors' clips. It is hidden while the
+element is not shown (a `NavStack` screen underneath, a view scrolled out of its
+`ScrollView`, a hidden surface) and told through `visibility(false)`.
+
+| Property of an ancestor | Followed |
+|---|---|
+| Position, size, scroll, layout motion | Exactly |
+| Rectangular clip (`ScrollView`, `overflow: clip`) | Exactly |
+| Rounded clip (`radius` on a clipping ancestor) | Exactly where the host can set a corner radius |
+| `opacity` | Exactly where the host can set a layer opacity |
+| `translate` | Exactly |
+| `scale`, `rotate` | Approximated by the transformed bounds |
+| `blur`, `shadow`, blend modes | Not applied |
+
+Anything approximated is the warning `PlatformViewApproximated`, which `byard check`
+prints for a static attribute and the app prints once for one that changes at run time.
+It names the attribute and the platform. The approximated attributes are a rotation, a
+scale, a `clip(path)`, and on a platform that cannot set them, a rounded clip and a
+partial opacity.
+
+## Where it runs
+
+The host is an `NSView` above Byard's `CAMetalLayer` on macOS, and the placement is
+applied inside the `CATransaction` that presents the frame, so the OS view and the
+content around it move together and never one frame apart. Other hosts get the same
+element and the same Rust trait; one that cannot embed an OS view yet draws the
+element's placeholder and runs the program.
+
+## Cost
+
+A program with no platform view registered constructs nothing of this: no host, no
+placement on its frames, no transaction around its present. The window and the present
+path are the ones that run today.

@@ -313,6 +313,11 @@ pub enum EventKind {
     /// element: the popup's overlay runs its `dismiss`, as a press outside runs
     /// it in a window.
     PopupDone,
+    /// A platform view raised one of its declared events (RFC-0069 §2): the
+    /// view, the event's name and its value are in `InputEvent.payload` as
+    /// `InputPayload::Platform`. Routed to the element that owns the view, in
+    /// the same tick order as a tap.
+    PlatformEvent,
 }
 
 impl EventKind {
@@ -358,7 +363,8 @@ impl EventKind {
             | Self::CloseRequest
             | Self::SurfaceResized
             | Self::Screens
-            | Self::PopupDone => false,
+            | Self::PopupDone
+            | Self::PlatformEvent => false,
         }
     }
 }
@@ -398,6 +404,16 @@ pub enum InputPayload {
         text: String,
         /// The IME's cursor; `None` hides it.
         cursor: Option<(usize, usize)>,
+    },
+    /// An event a platform view raised (RFC-0069 §2), from its OS half on the
+    /// main thread to the element in the logic thread's tree.
+    Platform {
+        /// Which mounted view raised it.
+        view: crate::render::PlatformViewId,
+        /// The declared event's name, as `byld` writes it.
+        event: String,
+        /// Its value, in the boundary's data vocabulary.
+        value: crate::bridge::HostValue,
     },
 }
 

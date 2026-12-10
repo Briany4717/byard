@@ -242,6 +242,8 @@ pub(super) struct Live {
     /// Where the elements `anchor_to` can name landed when it was last drawn,
     /// for the popups that hang from it. Empty for a surface with none.
     pub(super) anchors: super::popups::HostAnchors,
+    /// Native-view slots drawn into this surface during its last paint.
+    pub(super) native_slots: Vec<usize>,
 }
 
 /// What a `Panel` asks, read from its attributes (RFC-0068 §3).
@@ -378,6 +380,7 @@ impl Live {
         &self,
         ctx: &crate::interp::reactive::ReactiveCtx,
         force: bool,
+        native_views: &[Option<super::NativeEntry>],
     ) -> bool {
         self.ready()
             && (self.drawn_size != Some(self.size)
@@ -385,7 +388,17 @@ impl Live {
                 || self.input
                 || self.wants_frame
                 || self.structure_moved
+                || self.has_dirty_native(native_views)
                 || ctx.reads_changed_since(&self.reads, self.drawn_seq))
+    }
+
+    fn has_dirty_native(&self, native_views: &[Option<super::NativeEntry>]) -> bool {
+        self.native_slots.iter().any(|&slot| {
+            native_views
+                .get(slot)
+                .and_then(Option::as_ref)
+                .is_some_and(|entry| entry.wake_slot.is_dirty())
+        })
     }
 
     /// Whether the surface has a size to be drawn at. A panel has none until
@@ -722,7 +735,12 @@ impl Interpreter {
         out: &mut Vec<(SurfaceId, RenderFrame)>,
     ) {
         self.enable_surfaces();
+        let (fw, vw) = self.wake_hub.take();
+        self.wake_state.pending_frame |= fw;
+        self.wake_state.pending_view |= vw;
+        self.wake_state.last_tick_woken = false;
         if self.surfaces_are_idle() {
+            self.wake_state.pending_view = false;
             return;
         }
         // The structure of the whole program, once: the mount and unmount edges
@@ -766,7 +784,8 @@ impl Interpreter {
                 Some((index, node))
             })
             .collect();
-        let force = self.surfaces.as_ref().is_some_and(|s| s.force);
+        let wake_force = std::mem::take(&mut self.wake_state.pending_frame);
+        let force = self.surfaces.as_ref().is_some_and(|s| s.force) || wake_force;
         for (_, node) in live_now {
             let RenderNode::Box { children, uid, .. } = node else {
                 continue;
@@ -805,6 +824,9 @@ impl Interpreter {
             s.leaving = leaving;
             s.idle_seq = Some(seq);
         }
+        self.wake_state.pending_view = false;
+        self.wake_state.last_tick_woken =
+            (wake_force || self.wake_state.last_tick_woken) && !out.is_empty();
     }
 
     /// Draws surface `index` from `children` if anything it showed has changed
@@ -824,7 +846,9 @@ impl Interpreter {
         let Some(live) = self.surfaces.as_ref().map(|s| &s.live[index]) else {
             return false;
         };
-        if !live.needs_drawing(&self.ctx, force) {
+        if !live.needs_drawing(&self.ctx, force, &self.native_views)
+            && !self.platform_wants_drawing(live.id)
+        {
             return false;
         }
         let (size, structure_moved) = (live.size, live.structure_moved);
@@ -837,6 +861,7 @@ impl Interpreter {
         self.popup.frame = popup;
         self.popup.a11y_hidden = live.a11y_hidden;
         let id = live.id;
+        let drawn_before = std::mem::replace(&mut self.drawing_surface, id);
         // A panel that takes every key while it is shown is a focus scope
         // (RFC-0068 §3): focus goes into it when it appears, to its
         // `autofocus` or the first element Tab reaches.
@@ -856,6 +881,7 @@ impl Interpreter {
         self.ctx.watch_reads();
         self.ctx.push_scope_tracker();
         self.panel_scope = panel_scope;
+        self.rendered_native_slots.clear();
         self.render_frame(
             children,
             &mut frame,
@@ -883,6 +909,7 @@ impl Interpreter {
         self.popup.host = false;
         self.popup.frame = None;
         self.popup.a11y_hidden = false;
+        self.drawing_surface = drawn_before;
         self.unbind_surface(index, st);
         let seq = self.ctx.seq();
         let caret_off = self.caret_off.get();
@@ -896,6 +923,7 @@ impl Interpreter {
             l.structure_moved = false;
             l.caret_seen = blink && caret_off;
             l.paints += 1;
+            std::mem::swap(&mut l.native_slots, &mut self.rendered_native_slots);
             if let Some(anchors) = anchors {
                 l.anchors = anchors;
             }
@@ -1003,6 +1031,16 @@ impl Interpreter {
         let Some(s) = self.surfaces.as_ref() else {
             return false;
         };
+        if self.wake_state.pending_frame || self.wake_hub.has_pending() {
+            return false;
+        }
+        if self.wake_state.pending_view
+            && s.live
+                .iter()
+                .any(|l| l.has_dirty_native(&self.native_views))
+        {
+            return false;
+        }
         s.idle_seq == Some(self.ctx.seq())
             && !s.force
             && !s.leaving
@@ -1346,6 +1384,7 @@ impl Interpreter {
             panel,
             popup: None,
             anchors: super::popups::HostAnchors::default(),
+            native_slots: Vec::new(),
         });
         surfaces.live.len() - 1
     }
@@ -1658,7 +1697,8 @@ impl Interpreter {
             return;
         };
         let (mw, mh) = panel.measures();
-        let want = (mw || mh) && (!panel.announced || live.needs_drawing(&self.ctx, force));
+        let want = (mw || mh)
+            && (!panel.announced || live.needs_drawing(&self.ctx, force, &self.native_views));
         let known = {
             let (sw, sh) = panel.stretched();
             let axis = |stretched: bool, written: Option<f32>, host: f32| {

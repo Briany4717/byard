@@ -294,8 +294,11 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
         spelled.push((name_str.clone(), rust_name));
 
         let (binds, call_args) = bind_arguments(f);
-        let shape = matches!(&f.sig.output, ReturnType::Type(_, ty) if stream_shape(ty).is_some());
-        if shape {
+        let shape = match &f.sig.output {
+            ReturnType::Type(_, ty) => stream_shape(ty),
+            ReturnType::Default => None,
+        };
+        if let Some(shape) = shape {
             stream_names.push(name_str.clone());
             if attrs.latest {
                 latest_names.push(name_str.clone());
@@ -303,7 +306,7 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
             if attrs.complete {
                 complete_names.push(name_str.clone());
             }
-            stream_arms.push(stream_arm(f, &name_str, &binds, &call_args));
+            stream_arms.push(stream_arm(f, &shape, &name_str, &binds, &call_args));
             // A stream method called with `ok`/`err` still has to say
             // something useful rather than "unknown method".
             arms.push(not_a_future_arm(&name_str));
@@ -493,16 +496,13 @@ fn dispatch(
 /// itself a `Result`, an `async fn`) on one path.
 fn stream_arm(
     f: &syn::ImplItemFn,
+    shape: &StreamShape<'_>,
     name: &str,
     binds: &[proc_macro2::TokenStream],
     call_args: &[proc_macro2::TokenStream],
 ) -> proc_macro2::TokenStream {
     let ident = &f.sig.ident;
     let is_async = f.sig.asyncness.is_some();
-    let ReturnType::Type(_, ty) = &f.sig.output else {
-        unreachable!("a stream method has a return type");
-    };
-    let shape = stream_shape(ty).expect("only stream methods reach here");
     let call = if is_async {
         quote! { __this.#ident(#(#call_args),*).await }
     } else {

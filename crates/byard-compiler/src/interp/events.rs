@@ -1160,6 +1160,12 @@ impl EventRouter {
         if self.inert {
             return;
         }
+        // One stop per element: a view is registered where it is drawn, and
+        // the attributes written on it may ask for focus again in the same
+        // frame. `focusables` is cleared each frame, so this is per frame.
+        if self.focusables.iter().any(|f| f.elem == elem) {
+            return;
+        }
         self.focusables.push(Focusable {
             elem,
             rect,
@@ -1976,6 +1982,27 @@ impl EventRouter {
             }
         };
         self.steal_focus(ctx, Some(scope[next_idx]), true);
+    }
+
+    /// Moves focus to the Tab stop after `elem`, or before it when `reverse`,
+    /// wrapping inside the current scope (RFC-0069 §7): what a platform view
+    /// asks for when its OS view lets Tab go. Returns whether focus moved.
+    pub fn focus_after(&mut self, ctx: &mut ReactiveCtx, elem: u32, reverse: bool) -> bool {
+        let scope = self.tab_stops(self.focusable_floor);
+        let Some(i) = scope.iter().position(|e| *e == elem) else {
+            return false;
+        };
+        let n = scope.len();
+        let next = if reverse {
+            (i + n - 1) % n
+        } else {
+            (i + 1) % n
+        };
+        if scope[next] == elem {
+            return false;
+        }
+        self.steal_focus(ctx, Some(scope[next]), true);
+        true
     }
 
     /// The places Tab stops at, from the focusable at `floor` on: the ones that

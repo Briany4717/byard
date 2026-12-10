@@ -1843,6 +1843,7 @@ impl Interpreter {
                             elem_idx,
                             view_rect,
                             &inherited_transform,
+                            *slot,
                         );
                     }
                     if let Some(idx) = elem_idx {
@@ -2495,19 +2496,24 @@ impl Interpreter {
                 .map_or(1.0, |v| v as f32);
         let own = self.resolve_transform(paint_attrs, view_rect);
         let transform = inherited_transform.compose(&own);
+        // Events: the same hit-rect rules an intrinsic follows, so a standard
+        // pointer handler on a platform view works as it does on any element
+        // (RFC-0003 E8 inflation included).
+        let hit_rect = scrolled_hit_rect(
+            crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
+            scroll_shift,
+            cull_clip,
+        );
         self.paint_platform_view(
             frame,
             slot,
             name.as_str(),
             paint_attrs,
             view_rect,
+            hit_rect,
+            elem_idx,
             opacity,
             transform,
-        );
-        let hit_rect = scrolled_hit_rect(
-            crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
-            scroll_shift,
-            cull_clip,
         );
         let has_events = attrs
             .iter()

@@ -43,6 +43,7 @@ mod list_animations_example;
 mod looping_animations_example;
 mod migration;
 mod motion_tokens_check;
+mod native_view_accessibility;
 mod native_views_declared;
 mod navigation_example;
 mod number_input_example;

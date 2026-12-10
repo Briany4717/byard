@@ -20,10 +20,11 @@ use super::animation::AnimSlot;
 use super::layout::Pools;
 use crate::Symbol;
 use byard_core::access::{
-    AccessActions, AccessFlags, AccessId, AccessLive, AccessNode, AccessRole, AccessSelection,
-    AccessText, AccessValue,
+    AccessActions, AccessFlags, AccessForeign, AccessId, AccessLive, AccessNode, AccessRole,
+    AccessSelection, AccessText, AccessValue, NativeAccessible,
 };
 use byard_core::frame::{Rect as FrameRect, RenderFrame, Transform};
+use byard_core::render::Layout;
 
 use super::{Attr, Interpreter, RenderNode, SignalId, Value};
 
@@ -58,7 +59,18 @@ pub(super) struct AccessScratch {
     /// "label beside it" rule can tell a `Row`'s own children from those of a
     /// container nested inside it.
     owners: Vec<u32>,
+    /// The nodes a native or platform view described, by id: an assistive
+    /// technology's action names one and reaches the view that owns it.
+    pub(super) foreign: Vec<(AccessId, AccessForeign)>,
+    /// The next id a view-described node gets, in the high range elements
+    /// never use.
+    next_foreign: u32,
 }
+
+/// The bit that tells a view-described node's id from an element's: elements
+/// are indices of the lowered tree, far below it. A radio group's synthetic id
+/// takes the bit above it (`radio_tree::GROUP_ID`), so the two cannot meet.
+pub(super) const FOREIGN_NODE: u32 = 1 << 30;
 
 impl AccessScratch {
     /// Takes what is walked until [`unhide`](Self::unhide) out of the tree
@@ -175,6 +187,7 @@ impl Interpreter {
             + scratch.owners.capacity()
             + scratch.hidden_overlays.capacity()
             + scratch.radios.capacity()
+            + scratch.foreign.capacity()
     }
 
     /// Starts a frame's tree if the frame asked for one (RFC-0042 §1).
@@ -192,6 +205,8 @@ impl Interpreter {
         scratch.owners.clear();
         scratch.hidden_overlays.clear();
         scratch.radios.clear();
+        scratch.foreign.clear();
+        scratch.next_foreign = 0;
     }
 
     /// Notes which overlays of the frame are written inside an `a11y_hidden`
@@ -411,7 +426,14 @@ impl Interpreter {
     }
 
     /// Records a native view (RFC-0039) with the role its catalog entry
-    /// declares, a group unless it says otherwise.
+    /// declares, a group unless it says otherwise, and whatever the view
+    /// itself describes with [`NativeView::accessibility`] (RFC-0069 §8).
+    ///
+    /// [`NativeView::accessibility`]: byard_core::render::NativeView::accessibility
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the walk hands each fact it has; a struct of them would name them twice"
+    )]
     pub(super) fn access_native(
         &mut self,
         frame: &mut RenderFrame,
@@ -420,6 +442,7 @@ impl Interpreter {
         elem: Option<u32>,
         rect: Rect,
         transform: &Transform,
+        slot: usize,
     ) {
         if !self.access.on || self.access.hidden > 0 {
             return;
@@ -428,15 +451,129 @@ impl Interpreter {
         if self.eval_bool_prop(attrs, "a11y_hidden") == Some(true) {
             return;
         }
-        let role = self
-            .declared_role(attrs)
-            .or_else(|| byard_core::render::registry::access_role(name))
-            .unwrap_or(AccessRole::Group);
+        let layout = Layout::new([rect.x, rect.y, rect.w, rect.h]);
+        let described = self
+            .native_views
+            .get_mut(slot)
+            .and_then(Option::as_mut)
+            .and_then(|entry| entry.view.accessibility(layout));
+        let declared = self.declared_role(attrs);
         let label = self.access_label(attrs);
+        let role = match &described {
+            Some(description) if declared.is_none() => description.role(),
+            _ => declared
+                .or_else(|| byard_core::render::registry::access_role(name))
+                .unwrap_or(AccessRole::Group),
+        };
         let mut node = self.leaf(role, elem, label, bounds(rect, transform));
+        let slot = u32::try_from(slot).unwrap_or(u32::MAX);
+        if let Some(description) = &described {
+            if node.name.is_none() {
+                node.name = description.name().map(str::to_string);
+            }
+            if node.description.is_none() {
+                node.description = description.description().map(str::to_string);
+            }
+            if node.value.is_none() {
+                node.value = description.value().cloned();
+            }
+            node.flags.insert(description.flags());
+            node.actions.insert(description.actions());
+            node.foreign = Some(AccessForeign::Native(slot));
+        }
         self.add_interaction(&mut node, elem);
         self.apply_declared(&mut node, attrs, false);
+        let id = node.id;
         self.push_leaf(frame, node);
+        if let Some(description) = described {
+            self.access.foreign.push((id, AccessForeign::Native(slot)));
+            // The view's children are not elements beside the view in a `Row`:
+            // a container of their own keeps the "label beside it" rule from
+            // taking one for a control's label.
+            let first = frame.access().map_or(0, |tree| tree.nodes.len());
+            self.access.containers.push(Container { row: false, first });
+            self.push_native_children(frame, id, &description, slot, transform);
+            self.access.containers.pop();
+        }
+    }
+
+    /// Records a platform view (RFC-0069 §3, §8): a group where the OS view
+    /// sits, so a reader meets it in Byard's order between what is before and
+    /// after it. Its own accessibility tree stays the OS view's.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn access_platform(
+        &mut self,
+        frame: &mut RenderFrame,
+        name: &str,
+        attrs: &[Attr],
+        elem: Option<u32>,
+        rect: Rect,
+        transform: &Transform,
+        view: byard_core::render::PlatformViewId,
+    ) {
+        if !self.access.on || self.access.hidden > 0 {
+            return;
+        }
+        let Some(elem) = elem else { return };
+        if self.eval_bool_prop(attrs, "a11y_hidden") == Some(true) {
+            return;
+        }
+        let label = self.access_label(attrs).or_else(|| Some(name.to_string()));
+        let mut node = self.leaf(AccessRole::Group, elem, label, bounds(rect, transform));
+        node.foreign = Some(AccessForeign::Platform(view));
+        if self.router.is_focus_target(elem) {
+            node.flags.insert(AccessFlags::FOCUSABLE);
+            if !self.router.is_disabled(elem) {
+                node.actions.insert(AccessActions::FOCUS);
+            }
+        }
+        if self.router.is_focused(elem) {
+            node.flags.insert(AccessFlags::FOCUSED);
+        }
+        self.apply_declared(&mut node, attrs, false);
+        let id = node.id;
+        self.push_leaf(frame, node);
+        self.access
+            .foreign
+            .push((id, AccessForeign::Platform(view)));
+    }
+
+    /// Appends the children of a native view's description under `parent`,
+    /// each with an id of its own in the reserved range (RFC-0069 §8).
+    fn push_native_children(
+        &mut self,
+        frame: &mut RenderFrame,
+        parent: AccessId,
+        description: &NativeAccessible,
+        slot: u32,
+        transform: &Transform,
+    ) {
+        for child in description.children() {
+            let id = AccessId(FOREIGN_NODE | self.access.next_foreign);
+            self.access.next_foreign = self.access.next_foreign.wrapping_add(1);
+            let rect = child.bounds;
+            let node = AccessNode {
+                id,
+                parent: Some(parent),
+                role: child.node.role(),
+                name: child.node.name().map(str::to_string),
+                description: child.node.description().map(str::to_string),
+                value: child.node.value().cloned(),
+                text: None,
+                bounds: bounds(
+                    Rect::new(rect.x, rect.y, rect.width, rect.height),
+                    transform,
+                ),
+                flags: child.node.flags(),
+                actions: child.node.actions(),
+                live: AccessLive::Off,
+                described_by: None,
+                foreign: Some(AccessForeign::Native(slot)),
+            };
+            let _ = self.push_node(frame, node);
+            self.access.foreign.push((id, AccessForeign::Native(slot)));
+            self.push_native_children(frame, id, &child.node, slot, transform);
+        }
     }
 
     /// Enters a navigation container. A `NavHost` is a tab list whose tabs are
@@ -572,6 +709,7 @@ impl Interpreter {
             },
             live: AccessLive::Off,
             described_by: None,
+            foreign: None,
         }
     }
 
@@ -583,7 +721,9 @@ impl Interpreter {
     /// Appends `node` to the tree under the innermost open node.
     fn push_node(&mut self, frame: &mut RenderFrame, mut node: AccessNode) -> Option<usize> {
         let tree = frame.access_mut()?;
-        node.parent = self.access.open.last().map(|o| tree.nodes[o.node].id);
+        if node.parent.is_none() {
+            node.parent = self.access.open.last().map(|o| tree.nodes[o.node].id);
+        }
         let index = tree.nodes.len();
         tree.nodes.push(node);
         self.access

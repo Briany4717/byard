@@ -23,7 +23,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use byard_core::render::{
-    Host, PhysicalSize, Placement, PlatformEmitter, PlatformPresenter, PlatformView,
+    FocusFrom, Host, PhysicalSize, Placement, PlatformEmitter, PlatformPresenter, PlatformView,
     PlatformViewChange, PlatformViewId,
 };
 use byard_core::window::{WindowContext, WindowView};
@@ -297,6 +297,8 @@ impl Hosts {
                     entry.view.command(name, args, &mut cx);
                 }
             }
+            PlatformViewChange::Focus { view, from } => self.take_focus(*view, *from),
+            PlatformViewChange::Blur { view } => self.drop_focus(*view),
             PlatformViewChange::Destroy { view } => {
                 let Some(at) = self.live.iter().position(|l| l.id == *view) else {
                     return;
@@ -308,6 +310,36 @@ impl Hosts {
                 entry.host.remove();
             }
         }
+    }
+
+    /// Keyboard focus entered `view` (RFC-0069 §7): ask its Rust half to move
+    /// the OS view's focus, and pass back whatever it let go.
+    fn take_focus(&mut self, view: PlatformViewId, from: FocusFrom) {
+        let Some(at) = self.live.iter().position(|l| l.id == view) else {
+            return;
+        };
+        let entry = &mut self.live[at];
+        let Some(mut cx) = host_for(&self.backend, entry) else {
+            return;
+        };
+        let took = entry.view.focus(from, &mut cx);
+        // The OS view may have handed focus straight back, or have nothing to
+        // focus: Byard moves to the next stop either way.
+        match cx.take_focus_left() {
+            Some(direction) => entry
+                .emitter
+                .focus_left(matches!(direction, FocusFrom::Start)),
+            None if !took => entry.emitter.focus_left(true),
+            None => {}
+        }
+    }
+
+    /// Keyboard focus left `view`: the OS view lets it go.
+    fn drop_focus(&mut self, view: PlatformViewId) {
+        let Some(at) = self.live.iter().position(|l| l.id == view) else {
+            return;
+        };
+        self.live[at].host.blur();
     }
 
     fn place(&mut self, placement: &Placement) {

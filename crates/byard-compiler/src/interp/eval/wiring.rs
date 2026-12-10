@@ -704,6 +704,10 @@ impl Interpreter {
             byard_core::telemetry::ScopeKind::Interpreter
         );
 
+        // Where focus was before this batch, for the platform views that have
+        // to take it or let it go after it (RFC-0069 §7).
+        let focus_before = self.router.focused();
+
         // RFC-0039: offer each event to the native views under the pointer,
         // innermost first, before anything else looks at it. A view that
         // handles one stops it there, which is the rule an intrinsic's handler
@@ -772,6 +776,21 @@ impl Interpreter {
                         }
                     }
                 }
+                // RFC-0069 §8: an action on a node a view described goes to
+                // the view, whole, rather than becoming the tap it resembles.
+                CoreKind::AccessAction => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Access { element, action }) = ev.payload.clone() {
+                        self.run_access_action(element, action);
+                    }
+                }
+                // RFC-0069 §7: the OS view let Tab go. Byard moves focus on.
+                CoreKind::PlatformFocusLeft => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::FocusLeft { view, forward }) = ev.payload.as_ref() {
+                        self.platform_focus_left(*view, *forward);
+                    }
+                }
                 // A surface's close request is the program's, not an
                 // element's (RFC-0068 §2).
                 CoreKind::CloseRequest
@@ -825,7 +844,9 @@ impl Interpreter {
                     | CoreKind::SurfaceResized
                     | CoreKind::Screens
                     | CoreKind::PopupDone
-                    | CoreKind::PlatformEvent => {
+                    | CoreKind::PlatformEvent
+                    | CoreKind::AccessAction
+                    | CoreKind::PlatformFocusLeft => {
                         unreachable!(
                             "composition, window focus, scheme and accessibility events are consumed before routing"
                         )
@@ -842,11 +863,13 @@ impl Interpreter {
                     InputPayload::Key(k) => Value::Str(k.clone()),
                     // Only a `Composition` carries one, and those are consumed.
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
-                    // Only `Screens` and `PlatformEvent` carry one, and both
-                    // are consumed before routing.
-                    InputPayload::Screens(_) | InputPayload::Platform { .. } => {
-                        Value::Str(String::new())
-                    }
+                    // Only `Screens`, `PlatformEvent`, `Access` and
+                    // `FocusLeft` carry one, and all are consumed before
+                    // routing.
+                    InputPayload::Screens(_)
+                    | InputPayload::Platform { .. }
+                    | InputPayload::Access { .. }
+                    | InputPayload::FocusLeft { .. } => Value::Str(String::new()),
                 });
                 CompEvent {
                     kind,
@@ -1065,6 +1088,9 @@ impl Interpreter {
             .dispatch_tick(&mut self.ctx, Some(&self.atlas), comp_events);
         self.router.forget_address();
         self.reveal_focus(focused);
+        // RFC-0069 §7: a platform view's OS half takes or lets go of keyboard
+        // focus with Byard's focus owner.
+        self.sync_platform_focus(focus_before);
         // RFC-0040 §6: routing may have moved focus away from a composition.
         self.drop_unfocused_preedit();
         // RFC-0041 §6: and from the field whose caret was blinking, or an edit

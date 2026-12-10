@@ -318,6 +318,16 @@ pub enum EventKind {
     /// `InputPayload::Platform`. Routed to the element that owns the view, in
     /// the same tick order as a tap.
     PlatformEvent,
+    /// An assistive technology asked a node a native or platform view
+    /// described to act (RFC-0069 §8): the node and the action are in
+    /// `InputEvent.payload` as `InputPayload::Access`. Routed to the view that
+    /// owns the node, not to a byld handler.
+    AccessAction,
+    /// The OS view of a platform view let Tab go past its end (RFC-0069 §7):
+    /// the view and the direction are in `InputEvent.payload` as
+    /// `InputPayload::FocusLeft`. Not routed to an element: keyboard focus
+    /// moves to the next or previous stop.
+    PlatformFocusLeft,
 }
 
 impl EventKind {
@@ -364,7 +374,9 @@ impl EventKind {
             | Self::SurfaceResized
             | Self::Screens
             | Self::PopupDone
-            | Self::PlatformEvent => false,
+            | Self::PlatformEvent
+            | Self::AccessAction
+            | Self::PlatformFocusLeft => false,
         }
     }
 }
@@ -414,6 +426,21 @@ pub enum InputPayload {
         event: String,
         /// Its value, in the boundary's data vocabulary.
         value: crate::bridge::HostValue,
+    },
+    /// An action an assistive technology asked of a node a view described
+    /// (RFC-0069 §8).
+    Access {
+        /// The node, by its index in the accessibility tree.
+        element: u32,
+        /// What was asked.
+        action: crate::access::AccessAction,
+    },
+    /// A platform view's OS view let keyboard focus go (RFC-0069 §7).
+    FocusLeft {
+        /// Which mounted view.
+        view: crate::render::PlatformViewId,
+        /// Whether Tab went forward (`true`) or backward (`false`).
+        forward: bool,
     },
 }
 

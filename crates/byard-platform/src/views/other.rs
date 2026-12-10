@@ -24,6 +24,8 @@ impl HostView {
         HostParent::new(std::ptr::NonNull::dangling(), HostKind::Layer)
     }
 
+    pub(super) fn blur(&self) {}
+
     pub(super) fn remove(&self) {}
 }
 

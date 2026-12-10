@@ -151,7 +151,7 @@ Because it needs no window, it runs in a test:
 
 ```rust,ignore,excerpt
         let out = std::env::temp_dir().join(format!("sparkline-{}.png", std::process::id()));
-        match super::app().shot(&out, &byard::Shot::after(600)) {
+        match super::app().shot(&out, &byard::Shot::after(600).access(&tree)) {
             Ok(()) => {}
             Err(e) if e.to_string().contains("no GPU") => {
                 eprintln!("no GPU adapter, skipping: {e}");

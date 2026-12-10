@@ -27,7 +27,7 @@
 use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 
-use crate::frame::Rect;
+pub use crate::frame::Rect;
 use crate::platform::{EventKind, InputEvent, InputPayload};
 
 /// A node's identity: the element's index in the lowered tree, the same index
@@ -523,6 +523,169 @@ impl AccessActions {
     }
 }
 
+/// The view a node belongs to, when it is not an element of the language
+/// (RFC-0069 §8): a native Rust view, or an OS platform view.
+///
+/// The interpreter writes it on every node a view describes, so an
+/// assistive technology's action reaches the view that owns the node rather
+/// than the element index the tree borrowed for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AccessForeign {
+    /// A native view, by the slot the interpreter mounted it in.
+    Native(u32),
+    /// A platform view, by the id its OS view is known by.
+    Platform(crate::render::platform::PlatformViewId),
+}
+
+/// What a native or platform view says about itself to a screen reader
+/// (RFC-0069 §8): a small builder over this crate's [`AccessNode`], so a view
+/// describes a role, a name, a value, what a reader may do, and the children
+/// it draws, each where it is.
+///
+/// ```
+/// # use byard_core::access::{AccessActions, AccessRole, AccessValue, NativeAccessible};
+/// NativeAccessible::new(AccessRole::Image)
+///     .with_label("Sales")
+///     .with_range(40.0, 0.0, 100.0, None)
+///     .with_action(AccessActions::PRESS);
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct NativeAccessible {
+    role: AccessRole,
+    name: Option<String>,
+    description: Option<String>,
+    value: Option<AccessValue>,
+    flags: AccessFlags,
+    actions: AccessActions,
+    children: Vec<NativeAccessChild>,
+}
+
+/// One child of a [`NativeAccessible`], and where it is drawn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NativeAccessChild {
+    /// The child's rectangle in the frame's logical pixels, the space
+    /// [`Layout`](crate::render::Layout) is in.
+    pub bounds: Rect,
+    /// What the child says.
+    pub node: NativeAccessible,
+}
+
+impl NativeAccessible {
+    /// A description of `role` with nothing said yet.
+    #[must_use]
+    pub const fn new(role: AccessRole) -> Self {
+        Self {
+            role,
+            name: None,
+            description: None,
+            value: None,
+            flags: AccessFlags::empty(),
+            actions: AccessActions::empty(),
+            children: Vec::new(),
+        }
+    }
+
+    /// Sets the name a screen reader calls it.
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.name = Some(label.into());
+        self
+    }
+
+    /// Sets what a reader says after the name.
+    #[must_use]
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Sets its value.
+    #[must_use]
+    pub fn with_value(mut self, value: AccessValue) -> Self {
+        self.value = Some(value);
+        self
+    }
+
+    /// Sets a numeric value with its range, the shape a slider, a gauge or a
+    /// progress bar reports.
+    #[must_use]
+    pub fn with_range(mut self, value: f64, min: f64, max: f64, step: Option<f64>) -> Self {
+        self.value = Some(AccessValue::Number {
+            value,
+            min,
+            max,
+            step,
+        });
+        self
+    }
+
+    /// Adds one state flag.
+    #[must_use]
+    pub fn with_flag(mut self, flag: AccessFlags) -> Self {
+        self.flags.insert(flag);
+        self
+    }
+
+    /// Allows one action.
+    #[must_use]
+    pub fn with_action(mut self, action: AccessActions) -> Self {
+        self.actions.insert(action);
+        self
+    }
+
+    /// Adds a child drawn at `bounds`.
+    #[must_use]
+    pub fn with_child(mut self, bounds: Rect, child: Self) -> Self {
+        self.children.push(NativeAccessChild {
+            bounds,
+            node: child,
+        });
+        self
+    }
+
+    /// What the node is.
+    #[must_use]
+    pub const fn role(&self) -> AccessRole {
+        self.role
+    }
+
+    /// What a screen reader calls it, if anything.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// What a reader says after the name, if anything.
+    #[must_use]
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    /// Its value, if it has one.
+    #[must_use]
+    pub const fn value(&self) -> Option<&AccessValue> {
+        self.value.as_ref()
+    }
+
+    /// Its state.
+    #[must_use]
+    pub const fn flags(&self) -> AccessFlags {
+        self.flags
+    }
+
+    /// What a reader may ask of it.
+    #[must_use]
+    pub const fn actions(&self) -> AccessActions {
+        self.actions
+    }
+
+    /// Its children, in reading order.
+    #[must_use]
+    pub fn children(&self) -> &[NativeAccessChild] {
+        &self.children
+    }
+}
+
 /// One control, or one piece of content, in the accessibility tree.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccessNode {
@@ -553,6 +716,10 @@ pub struct AccessNode {
     /// The node that describes this one (RFC-0066 §5, `a11y_described_by`):
     /// a tooltip's text, say. A reader says its name after this node's own.
     pub described_by: Option<AccessId>,
+    /// The view this node belongs to, when a native or platform view
+    /// described it rather than the language (RFC-0069 §8). `None` for an
+    /// ordinary element.
+    pub foreign: Option<AccessForeign>,
 }
 
 /// The accessibility tree of one frame (RFC-0042 §1): the controls and the
@@ -622,6 +789,7 @@ impl AccessTree {
             n.actions.hash(&mut h);
             n.live.hash(&mut h);
             n.described_by.hash(&mut h);
+            n.foreign.hash(&mut h);
         }
         h.finish()
     }
@@ -650,7 +818,11 @@ impl AccessTree {
                 .and_then(|p| depths.iter().find(|(id, _)| *id == p))
                 .map_or(0, |(_, d)| d + 1);
             depths.push((n.id, depth));
-            let _ = write!(out, "{:indent$}{}", "", n.role.name(), indent = depth * 2);
+            let _ = write!(out, "{:indent$}", "", indent = depth * 2);
+            if matches!(n.foreign, Some(AccessForeign::Platform(_))) {
+                out.push_str("platform view ");
+            }
+            out.push_str(n.role.name());
             match &n.name {
                 Some(name) => {
                     let _ = write!(out, " {name:?}");
@@ -851,6 +1023,10 @@ impl AccessRequest {
     /// [`to_events`](Self::to_events) for a request made of the tree of
     /// `surface`: the events it becomes belong to that surface (RFC-0068 §6).
     #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per action, each a few lines; splitting them would scatter the mapping"
+    )]
     pub fn to_events_on(
         &self,
         surface: crate::SurfaceId,
@@ -870,6 +1046,19 @@ impl AccessRequest {
             // An assistive technology's request comes with no keyboard.
             mods: crate::platform::KeyModifiers::default(),
         };
+        // A node a native or platform view described is that view's to act
+        // on (RFC-0069 §8): the action goes back to it whole, rather than
+        // being turned into the pointer or keyboard event it resembles.
+        if node.foreign.is_some() {
+            return vec![event(
+                EventKind::AccessAction,
+                (0.0, 0.0),
+                Some(InputPayload::Access {
+                    element: self.target.0,
+                    action: self.action.clone(),
+                }),
+            )];
+        }
         let allowed = |a: AccessActions| node.actions.contains(a);
         let b = node.bounds;
         // What acts at a point is aimed at an element a scroll view may have out
@@ -1045,6 +1234,7 @@ mod tests {
             actions: AccessActions::empty(),
             live: AccessLive::Off,
             described_by: None,
+            foreign: None,
         }
     }
 
@@ -1310,5 +1500,76 @@ mod tests {
         both.insert(AccessActions::FOCUS);
         assert!(both.contains(AccessActions::PRESS));
         assert!(!both.contains(AccessActions::SET_VALUE));
+    }
+
+    #[test]
+    #[allow(
+        clippy::float_cmp,
+        reason = "the numbers were written into the builder and read back unchanged"
+    )]
+    fn a_native_description_builds_up_what_a_reader_is_told() {
+        let bar = NativeAccessible::new(AccessRole::Image).with_label("bar 1");
+        let chart = NativeAccessible::new(AccessRole::Image)
+            .with_label("Sales")
+            .with_description("this week")
+            .with_range(40.0, 0.0, 100.0, Some(5.0))
+            .with_flag(AccessFlags::FOCUSABLE)
+            .with_action(AccessActions::PRESS)
+            .with_child(Rect::new(0.0, 0.0, 10.0, 20.0), bar);
+        assert_eq!(chart.role(), AccessRole::Image);
+        assert_eq!(chart.name(), Some("Sales"));
+        assert_eq!(chart.description(), Some("this week"));
+        assert!(matches!(
+            chart.value(),
+            Some(AccessValue::Number { value, min, max, step })
+                if *value == 40.0 && *min == 0.0 && *max == 100.0 && *step == Some(5.0)
+        ));
+        assert!(chart.flags().contains(AccessFlags::FOCUSABLE));
+        assert!(chart.actions().contains(AccessActions::PRESS));
+        assert_eq!(chart.children().len(), 1);
+        assert_eq!(chart.children()[0].node.name(), Some("bar 1"));
+        assert_eq!(chart.children()[0].bounds, Rect::new(0.0, 0.0, 10.0, 20.0));
+    }
+
+    #[test]
+    fn an_action_on_a_foreign_node_goes_back_to_its_view_whole() {
+        let mut described = node(1, None, AccessRole::Image);
+        described.foreign = Some(AccessForeign::Native(3));
+        let tree = AccessTree {
+            nodes: vec![described],
+            focus: None,
+        };
+        let events = AccessRequest {
+            target: AccessId(1),
+            action: AccessAction::Press,
+        }
+        .to_events(&tree, 5);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::AccessAction);
+        assert_eq!(events[0].time_ms, 5);
+        assert_eq!(
+            events[0].payload,
+            Some(InputPayload::Access {
+                element: 1,
+                action: AccessAction::Press,
+            })
+        );
+    }
+
+    #[test]
+    fn the_dump_says_which_node_is_a_platform_view() {
+        let mut platform = node(2, None, AccessRole::Group);
+        platform.name = Some("page".into());
+        platform.foreign = Some(AccessForeign::Platform(
+            crate::render::platform::PlatformViewId::new(7),
+        ));
+        let tree = AccessTree {
+            nodes: vec![platform],
+            focus: None,
+        };
+        assert_eq!(
+            tree.to_text(),
+            "platform view Group \"page\" @ 10,20 30x40\n"
+        );
     }
 }

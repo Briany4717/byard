@@ -85,18 +85,32 @@ calls_1000_over_10_percent = 500
 # tour up to 57_164_520 bytes, plus 10%, rounded up.
 # Read by examples/aura_weather/tests/it/memory.rs.
 # Measured on Linux CI (ubuntu-latest, software renderer) on 2026-12-08: idle
-# 98_099_200 bytes, plus 10%, rounded up. Local discrete-VRAM Linux (NVIDIA
-# RTX 4060 Ti) measured 49.8 to 69.4 MB idle and 58.5 to 78.8 MB after tour;
-# `after_tour_rss_bytes.linux` is left unset until measured on the CI runner.
+# 98_099_200 bytes, after tour up to 99_725_312 bytes, plus 10%, rounded up.
+# Local discrete-VRAM Linux (NVIDIA RTX 4060 Ti) measured 49.8 to 69.4 MB idle
+# and 58.5 to 78.8 MB after tour.
+# Measured on Windows CI (windows-latest, WARP software renderer) on
+# 2026-12-09: idle up to 467_402_752 bytes, after tour up to 477_138_944
+# bytes, plus 10%, rounded up. WARP keeps its rasterizer's memory in the
+# process, which is most of this.
 idle_rss_bytes.macos = 56_000_000
 idle_rss_bytes.linux = 108_000_000
+idle_rss_bytes.windows = 515_000_000
 after_tour_rss_bytes.macos = 63_000_000
+after_tour_rss_bytes.linux = 110_000_000
+after_tour_rss_bytes.windows = 525_000_000
 
 # Resident memory added by opening a second window (640x480 over an 800x600
 # first window). Measured on macOS on 2026-12-07: 4_308_992 bytes once warm,
 # plus 10%, rounded up.
+# On Linux and Windows a second window's surface lands outside the private
+# memory measured here (in VRAM, or in pools llvmpipe and WARP already hold):
+# measured 0 to 1_228_800 bytes on CI and 0 on an NVIDIA RTX 4060 Ti on
+# 2026-12-09, too close to the noise to scale by 10%. They carry the macOS
+# ceiling, so a window that starts costing real memory still fails there.
 # Read by crates/byard-platform/tests/it/memory.rs.
 per_window_bytes.macos = 4_800_000
+per_window_bytes.linux = 4_800_000
+per_window_bytes.windows = 4_800_000
 
 # Opening and closing a second window 50 times leaves RSS within this percent
 # of where it started.

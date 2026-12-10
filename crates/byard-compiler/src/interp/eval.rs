@@ -1294,6 +1294,13 @@ pub(super) struct PlatformEntry {
     /// The approximated attributes already warned about, so one warning per
     /// view per attribute, not per frame.
     pub(super) warned: std::collections::HashSet<String>,
+    /// The element's index in the frame it was last drawn in, once it has
+    /// one: its place in the Tab order and the identity Byard's focus uses
+    /// (RFC-0069 §7).
+    pub(super) elem: Option<u32>,
+    /// Whether the OS view was last told it has focus, so entering and
+    /// leaving is sent once (RFC-0069 §7).
+    pub(super) focused: bool,
 }
 
 /// Per-tick wake state tracked by [`Interpreter`].
@@ -2614,6 +2621,10 @@ impl Interpreter {
         // RFC-0066 §1: focus goes into the scopes that opened, back out of the
         // ones that closed, and where a bound `focused:` asks.
         self.settle_focus();
+        // RFC-0069 §7: a platform view is one stop in the Tab order, so the
+        // OS view is told when Byard's focus enters or leaves it, and which
+        // end to enter from.
+        self.sync_platform_focus();
 
         // RFC-0032 §R3 step 6, and the last thing this frame does before its
         // primitives leave the interpreter: replace the blanket `dirty: true`

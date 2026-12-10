@@ -98,6 +98,7 @@ impl Run {
             payload: Some(payload),
             time_ms: 5000,
             mods: KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         }]);
         self.render();
     }

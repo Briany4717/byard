@@ -938,6 +938,11 @@ impl Interpreter {
     ) {
         use byard_core::platform::{EventKind as CoreKind, InputPayload};
         for (i, ev) in events.iter().enumerate() {
+            // A native view with focus took this one (RFC-0069 §10c), so the
+            // text field's composition must not also act on it.
+            if consumed[i] {
+                continue;
+            }
             match ev.kind {
                 CoreKind::Composition => {
                     consumed[i] = true;
@@ -1006,6 +1011,16 @@ impl Interpreter {
         self.composition
             .as_ref()
             .is_some_and(|c| !c.text.is_empty() && self.router.is_focused(c.owner))
+    }
+
+    /// The text of the pending preedit, if any. Test-facing: what the IME has
+    /// composed and not yet committed.
+    #[must_use]
+    pub fn composition_text(&self) -> Option<&str> {
+        self.composition
+            .as_ref()
+            .map(|c| c.text.as_str())
+            .filter(|t| !t.is_empty())
     }
 
     /// Discards the preedit of a field that has lost focus (RFC-0040 §6).

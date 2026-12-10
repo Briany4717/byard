@@ -116,6 +116,7 @@ impl Logic {
             payload: None,
             time_ms: u64::from(self.now) + dt,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         let down = event(EventKind::PointerDown, 0);
         let up = event(EventKind::PointerUp, 8);

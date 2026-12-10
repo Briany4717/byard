@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use byard_core::{KeyModifiers, PointerState, SurfaceId};
+use byard_core::{ImeEvent, KeyModifiers, PointerState, SurfaceId};
 use smithay_client_toolkit::reexports::calloop::RegistrationToken;
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay_client_toolkit::reexports::client::protocol::wl_keyboard::{
@@ -23,10 +23,13 @@ use smithay_client_toolkit::reexports::client::{Proxy, WEnum};
 use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
     Shape, WpCursorShapeDeviceV1,
 };
+use smithay_client_toolkit::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
+    self, ZwpTextInputV3,
+};
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind};
 use smithay_client_toolkit::seat::Capability;
 
-use super::{Shell, keys, xkb};
+use super::{Shell, ime, keys, xkb};
 
 /// Where a pointer that left a surface is told it is, so nothing is under it:
 /// the engine has no "left" event of its own, and an element that was hovered
@@ -39,6 +42,7 @@ struct Seat {
     pointer: Option<Pointer>,
     keyboard: Option<Keyboard>,
     touch: Option<WlTouch>,
+    text_input: Option<ime::TextInput>,
 }
 
 struct Pointer {
@@ -82,6 +86,11 @@ impl Devices {
         if self.touch.is_some_and(|(_, s, _)| s == id) {
             self.touch = None;
         }
+        for s in &mut self.seats {
+            if let Some(ti) = s.text_input.as_mut() {
+                ti.surface_gone(id);
+            }
+        }
     }
 
     fn seat_mut(&mut self, seat: &WlSeat) -> &mut Seat {
@@ -93,6 +102,7 @@ impl Devices {
             pointer: None,
             keyboard: None,
             touch: None,
+            text_input: None,
         });
         self.seats.last_mut().expect("just pushed")
     }
@@ -117,10 +127,49 @@ impl Devices {
             .filter_map(|s| s.keyboard.as_mut())
             .find(|k| &k.proxy == proxy)
     }
+
+    fn text_input_mut(&mut self, proxy: &ZwpTextInputV3) -> Option<&mut ime::TextInput> {
+        self.seats
+            .iter_mut()
+            .filter_map(|s| s.text_input.as_mut())
+            .find(|ti| &ti.proxy == proxy)
+    }
 }
 
 impl Shell {
     // ── capabilities ────────────────────────────────────────────────────
+
+    /// A seat appeared: attach a `zwp_text_input_v3` when the compositor
+    /// offers the manager.
+    pub(crate) fn add_seat(&mut self, seat: &WlSeat) {
+        let ti = self
+            .text_input_manager
+            .as_ref()
+            .map(|mgr| ime::TextInput::new(mgr.get_text_input(seat, &self.qh, ())));
+        let s = self.seat.seat_mut(seat);
+        if s.text_input.is_none() {
+            s.text_input = ti;
+        }
+    }
+
+    /// A seat went away: tear down its devices and any active text input.
+    pub(crate) fn remove_seat(&mut self, seat: &WlSeat) {
+        let Some(pos) = self.seat.seats.iter().position(|s| &s.proxy == seat) else {
+            return;
+        };
+        let mut s = self.seat.seats.remove(pos);
+        if let Some(k) = s.keyboard.take() {
+            if let Some((_, token)) = k.held {
+                self.loop_handle.remove(token);
+            }
+        }
+        if let Some(mut ti) = s.text_input.take() {
+            if let Some(id) = ti.leave(None) {
+                self.host.on_ime(id, ImeEvent::Disabled);
+            }
+            ti.proxy.destroy();
+        }
+    }
 
     /// A seat gained a device.
     pub(crate) fn add_capability(&mut self, seat: &WlSeat, capability: Capability) {
@@ -227,6 +276,7 @@ impl Shell {
                         PointerState::Pressed,
                         x,
                         y,
+                        byard_core::PointerId::MOUSE,
                     );
                 }
                 PointerEventKind::Release { button, .. } => {
@@ -236,6 +286,7 @@ impl Shell {
                         PointerState::Released,
                         x,
                         y,
+                        byard_core::PointerId::MOUSE,
                     );
                 }
                 PointerEventKind::Axis {
@@ -248,8 +299,24 @@ impl Shell {
                         discrete: a.discrete,
                     };
                     match keys::scroll(axis(horizontal), axis(vertical)) {
-                        Some(keys::Scroll::Wheel(dx, dy)) => self.host.on_wheel(id, dx, dy, x, y),
-                        Some(keys::Scroll::Pixels(dx, dy)) => self.host.on_scroll(id, dx, dy, x, y),
+                        Some(keys::Scroll::Wheel(dx, dy)) => self.host.on_wheel(
+                            id,
+                            dx,
+                            dy,
+                            x,
+                            y,
+                            byard_core::ScrollPhase::Changed,
+                            false,
+                        ),
+                        Some(keys::Scroll::Pixels(dx, dy)) => self.host.on_scroll(
+                            id,
+                            dx,
+                            dy,
+                            x,
+                            y,
+                            byard_core::ScrollPhase::Changed,
+                            true,
+                        ),
                         None => {}
                     }
                 }
@@ -300,6 +367,7 @@ impl Shell {
             PointerState::Pressed,
             at.0,
             at.1,
+            byard_core::PointerId(u64::try_from(finger).unwrap_or_default() + 1),
         );
     }
 
@@ -335,6 +403,7 @@ impl Shell {
             PointerState::Released,
             at.0,
             at.1,
+            byard_core::PointerId(u64::try_from(f).unwrap_or_default() + 1),
         );
         self.host.on_cursor_moved(id, OFF_SURFACE, OFF_SURFACE);
     }
@@ -459,7 +528,7 @@ impl Shell {
         if let Some((_, token)) = replaced {
             self.loop_handle.remove(token);
         }
-        self.deliver_key(focus, &info, true);
+        self.deliver_key(focus, &info, true, code, false);
         if let Some(first) = first {
             let kb = proxy.clone();
             let timer = Timer::from_duration(first);
@@ -491,7 +560,7 @@ impl Shell {
                 self.loop_handle.remove(token);
             }
         }
-        self.deliver_key(focus, &info, false);
+        self.deliver_key(focus, &info, false, code, false);
     }
 
     /// The timer of a held key fired: type it again, and say when next.
@@ -502,31 +571,129 @@ impl Shell {
         let Some(k) = self.seat.keyboard_mut(proxy) else {
             return TimeoutAction::Drop;
         };
-        let (Some((code, _)), Some(interval)) = (k.held.as_ref(), k.repeat.interval()) else {
+        let (Some(&(code, _)), Some(interval)) = (k.held.as_ref(), k.repeat.interval()) else {
             return TimeoutAction::Drop;
         };
-        let Some(info) = k.keymap.as_ref().map(|m| m.key(*code)) else {
+        let Some(info) = k.keymap.as_ref().map(|m| m.key(code)) else {
             return TimeoutAction::Drop;
         };
-        self.deliver_key(focus, &info, true);
+        self.deliver_key(focus, &info, true, code, true);
         TimeoutAction::ToDuration(Duration::max(interval, Duration::from_millis(1)))
     }
 
     /// Hands a key to the host as the winit host does: the chord first, which
     /// a dev runner may claim; then the key; then the text it types.
-    fn deliver_key(&mut self, surface: SurfaceId, info: &xkb::KeyInfo, pressed: bool) {
+    fn deliver_key(
+        &mut self,
+        surface: SurfaceId,
+        info: &xkb::KeyInfo,
+        pressed: bool,
+        code: u32,
+        repeat: bool,
+    ) {
         let name = keys::key_name(info.keysym, &info.character);
         let mods = self.seat.modifiers;
         if !name.is_empty() && self.host.on_chord(surface, &name, pressed, mods) {
             return;
         }
         if !name.is_empty() {
-            self.host.on_key(surface, &name, pressed);
+            self.host.on_key(
+                surface,
+                &name,
+                pressed,
+                byard_core::PhysicalKey::Code(code),
+                repeat,
+            );
         }
         if pressed {
             if let Some(text) = keys::typed_text(&info.text) {
                 self.host.on_text(surface, text);
             }
+        }
+    }
+
+    // ── text input (IME) ────────────────────────────────────────────────
+
+    /// Handles one `zwp_text_input_v3` event from the compositor.
+    pub(crate) fn text_input_event(
+        &mut self,
+        proxy: &ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+    ) {
+        match event {
+            zwp_text_input_v3::Event::Enter { surface } => {
+                let id = self.find(&surface);
+                let Some(ti) = self.seat.text_input_mut(proxy) else {
+                    return;
+                };
+                if let Some(id) = ti.enter(id) {
+                    self.host.on_ime(id, ImeEvent::Enabled);
+                    self.sync_ime(&[id]);
+                }
+            }
+            zwp_text_input_v3::Event::Leave { surface } => {
+                let id = self.find(&surface);
+                let Some(ti) = self.seat.text_input_mut(proxy) else {
+                    return;
+                };
+                if let Some(left) = ti.leave(id) {
+                    self.host.on_ime(left, ImeEvent::Disabled);
+                }
+            }
+            zwp_text_input_v3::Event::PreeditString {
+                text,
+                cursor_begin,
+                cursor_end,
+            } => {
+                if let Some(ti) = self.seat.text_input_mut(proxy) {
+                    ti.preedit(text.as_deref(), cursor_begin, cursor_end);
+                }
+            }
+            zwp_text_input_v3::Event::CommitString { text } => {
+                if let Some(ti) = self.seat.text_input_mut(proxy) {
+                    ti.commit(text);
+                }
+            }
+            zwp_text_input_v3::Event::Done { .. } => {
+                let Some(ti) = self.seat.text_input_mut(proxy) else {
+                    return;
+                };
+                let Some(id) = ti.focus else {
+                    let _ = ti.done();
+                    return;
+                };
+                let events = ti.done();
+                for ev in events {
+                    self.host.on_ime(id, ev);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Updates `zwp_text_input_v3` enablement and cursor rectangles for the
+    /// surfaces that just presented or entered.
+    pub(crate) fn sync_ime(&mut self, ids: &[SurfaceId]) {
+        let mut changed = false;
+        for i in 0..self.seat.seats.len() {
+            let Some(id) = self.seat.seats[i]
+                .text_input
+                .as_ref()
+                .and_then(|ti| ti.focus)
+            else {
+                continue;
+            };
+            if !ids.contains(&id) {
+                continue;
+            }
+            let want = self.host.text_input(id).map(|t| t.caret);
+            if let Some(ti) = self.seat.seats[i].text_input.as_mut() {
+                ti.sync(want);
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = self.conn.flush();
         }
     }
 }

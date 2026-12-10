@@ -325,12 +325,22 @@ impl HostParent {
 }
 
 /// Which end of a platform view focus entered from (RFC-0069 §7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FocusFrom {
     /// Tab reached it: the OS view's first control takes focus.
+    #[default]
     Start,
     /// Shift+Tab reached it: the last one does.
     End,
+}
+
+/// Which way focus moves when a platform view lets Tab go (RFC-0069 §7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusDirection {
+    /// Tab went past the last control: focus moves to the next stop.
+    Forward,
+    /// Shift+Tab went past the first: focus moves to the previous stop.
+    Backward,
 }
 
 /// A `Send` handle that raises a platform view's events (RFC-0069 §2).
@@ -376,19 +386,81 @@ impl PlatformEmitter {
 
     /// Raises `event` with `value` on the view.
     pub fn emit(&self, event: &str, value: HostValue) {
-        self.input.send(crate::platform::InputEvent {
-            surface: self.surface,
-            kind: crate::platform::EventKind::PlatformEvent,
-            pos: (0.0, 0.0),
-            delta: (0.0, 0.0),
-            payload: Some(crate::platform::InputPayload::Platform {
+        self.input.send(crate::platform::InputEvent::new(
+            self.surface,
+            crate::platform::EventKind::PlatformEvent,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            Some(crate::platform::InputPayload::Platform {
                 view: self.view,
                 event: event.to_string(),
                 value,
             }),
-            time_ms: 0,
-            mods: crate::platform::KeyModifiers::default(),
+            0,
+            crate::platform::KeyModifiers::default(),
+        ));
+    }
+
+    /// Tells Byard the OS view gained (`true`) or lost (`false`) keyboard
+    /// focus, as a click on it or away from it does (RFC-0069 §7).
+    pub fn focus(&self, focused: bool) {
+        self.focus_event(if focused {
+            crate::platform::PlatformFocusChange::Gained
+        } else {
+            crate::platform::PlatformFocusChange::Lost
         });
+    }
+
+    /// Tells Byard that the OS view let Tab go past its end (RFC-0069 §7):
+    /// focus moves to the next or previous stop.
+    pub fn focus_left(&self, direction: FocusDirection) {
+        self.focus_event(match direction {
+            FocusDirection::Forward => crate::platform::PlatformFocusChange::LeftForward,
+            FocusDirection::Backward => crate::platform::PlatformFocusChange::LeftBackward,
+        });
+    }
+
+    fn focus_event(&self, change: crate::platform::PlatformFocusChange) {
+        self.input.send(crate::platform::InputEvent::new(
+            self.surface,
+            crate::platform::EventKind::PlatformFocus,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            Some(crate::platform::InputPayload::PlatformFocus {
+                view: self.view,
+                change,
+            }),
+            0,
+            crate::platform::KeyModifiers::default(),
+        ));
+    }
+
+    /// Offers a key the OS view did not handle back to Byard (RFC-0069 §7),
+    /// so a shortcut or the focused element sees it as any key.
+    pub fn key(
+        &self,
+        pressed: bool,
+        key: &str,
+        mods: crate::platform::KeyModifiers,
+        physical: crate::platform::PhysicalKey,
+        repeat: bool,
+    ) {
+        let mut event = crate::platform::InputEvent::new(
+            self.surface,
+            if pressed {
+                crate::platform::EventKind::KeyDown
+            } else {
+                crate::platform::EventKind::KeyUp
+            },
+            (0.0, 0.0),
+            (0.0, 0.0),
+            Some(crate::platform::InputPayload::Key(key.to_string())),
+            0,
+            mods,
+        );
+        event.physical = physical;
+        event.repeat = repeat;
+        self.input.send(event);
     }
 }
 
@@ -402,7 +474,7 @@ pub struct Host<'a> {
     size: PhysicalSize,
     emitter: PlatformEmitter,
     wake: Wake,
-    focus_left: Option<FocusFrom>,
+    focus_left: Option<FocusDirection>,
 }
 
 impl<'a> Host<'a> {
@@ -464,13 +536,13 @@ impl<'a> Host<'a> {
 
     /// Reports that the OS view let Tab go past its end (RFC-0069 §7): Byard
     /// moves focus to the next (`Forward`) or previous (`Backward`) stop.
-    pub fn focus_left(&mut self, direction: FocusFrom) {
+    pub fn focus_left(&mut self, direction: FocusDirection) {
         self.focus_left = Some(direction);
     }
 
     /// The focus departure reported during this call, taken by the engine.
     #[must_use]
-    pub fn take_focus_left(&mut self) -> Option<FocusFrom> {
+    pub fn take_focus_left(&mut self) -> Option<FocusDirection> {
         self.focus_left.take()
     }
 }
@@ -705,6 +777,20 @@ pub enum PlatformViewChange {
         /// Its value this tick.
         value: HostValue,
     },
+    /// Byard's focus entered the view (RFC-0069 §7): give the OS view focus,
+    /// from the end `from` names.
+    Focus {
+        /// Which view.
+        view: PlatformViewId,
+        /// Which end focus entered from.
+        from: FocusFrom,
+    },
+    /// Byard's focus left the view (RFC-0069 §7): take first responder back,
+    /// which is also what commits or cancels the OS view's composition.
+    Blur {
+        /// Which view.
+        view: PlatformViewId,
+    },
     /// The program sent a command to the view (RFC-0070 §4).
     Command {
         /// Which view.
@@ -728,6 +814,8 @@ impl PlatformViewChange {
         match self {
             Self::Create { view, .. }
             | Self::Props { view, .. }
+            | Self::Focus { view, .. }
+            | Self::Blur { view }
             | Self::Command { view, .. }
             | Self::Destroy { view } => *view,
         }
@@ -924,6 +1012,60 @@ mod tests {
     }
 
     #[test]
+    fn focus_and_keys_from_a_view_come_back_as_input_for_byard() {
+        use crate::platform::{
+            EventKind, InputPayload, KeyModifiers, PhysicalKey, PlatformFocusChange,
+        };
+
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let id = PlatformViewId::new(3);
+        let emitter = PlatformEmitter::new(
+            id,
+            crate::SurfaceId::MAIN,
+            crate::relay::InputSender::new(tx),
+        );
+        emitter.focus(true);
+        emitter.focus(false);
+        emitter.focus_left(FocusDirection::Forward);
+        emitter.focus_left(FocusDirection::Backward);
+        let focus: Vec<PlatformFocusChange> = rx
+            .try_iter()
+            .map(|e| {
+                assert_eq!(e.kind, EventKind::PlatformFocus);
+                match e.payload {
+                    Some(InputPayload::PlatformFocus { view, change }) => {
+                        assert_eq!(view, id);
+                        change
+                    }
+                    other => panic!("not a focus change: {other:?}"),
+                }
+            })
+            .collect();
+        assert_eq!(
+            focus,
+            [
+                PlatformFocusChange::Gained,
+                PlatformFocusChange::Lost,
+                PlatformFocusChange::LeftForward,
+                PlatformFocusChange::LeftBackward,
+            ]
+        );
+
+        // A key the OS view did not handle is offered back with everything a
+        // key event carries, so a shortcut sees it as any other key.
+        let mods = KeyModifiers {
+            meta: true,
+            ..KeyModifiers::default()
+        };
+        emitter.key(true, "l", mods, PhysicalKey::Named("KeyL"), false);
+        let key = rx.try_recv().unwrap();
+        assert_eq!(key.kind, EventKind::KeyDown);
+        assert_eq!(key.mods, mods);
+        assert_eq!(key.physical, PhysicalKey::Named("KeyL"));
+        assert_eq!(key.payload, Some(InputPayload::Key("l".into())));
+    }
+
+    #[test]
     fn a_focus_departure_is_reported_once() {
         let window = Window;
         let context = WindowContext::new(&window, crate::SurfaceId::MAIN, 1.0);
@@ -937,8 +1079,8 @@ mod tests {
         );
         let mut h = host(context, emitter, hub.wake_for(&slot));
         assert_eq!(h.take_focus_left(), None);
-        h.focus_left(FocusFrom::End);
-        assert_eq!(h.take_focus_left(), Some(FocusFrom::End));
+        h.focus_left(FocusDirection::Backward);
+        assert_eq!(h.take_focus_left(), Some(FocusDirection::Backward));
         assert_eq!(h.take_focus_left(), None);
     }
 
@@ -999,6 +1141,11 @@ mod tests {
                 name: "url".into(),
                 value: HostValue::Str("x".into()),
             },
+            PlatformViewChange::Focus {
+                view: id,
+                from: FocusFrom::Start,
+            },
+            PlatformViewChange::Blur { view: id },
         ];
         for change in &changes {
             assert_eq!(change.view(), id);

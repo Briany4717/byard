@@ -79,6 +79,7 @@ impl App {
             payload: None,
             time_ms: t,
             mods: KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         self.interp
             .dispatch_events(&[ev(EventKind::PointerDown, 0), ev(EventKind::PointerUp, 8)]);
@@ -96,6 +97,7 @@ impl App {
             payload: None,
             time_ms: u64::from(self.now),
             mods: KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         self.interp.set_now_ms(self.now);
         self.interp.dispatch_events(&[ev]);
@@ -626,6 +628,7 @@ fn a_click_fires_focus_in_but_does_not_show_focus() {
             payload: Some(byard_core::InputPayload::Key("Tab".into())),
             time_ms: 100,
             mods: KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
         InputEvent {
             surface: byard_core::SurfaceId::MAIN,
@@ -638,6 +641,7 @@ fn a_click_fires_focus_in_but_does_not_show_focus() {
                 shift: true,
                 ..KeyModifiers::default()
             },
+            ..byard_core::InputEvent::default()
         },
     ]);
     app.render();

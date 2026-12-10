@@ -599,10 +599,8 @@ impl<H: PlatformHost> WinitApp<H> {
             _ => {}
         }
         if let Some(caret) = want {
-            slot.window.set_ime_cursor_area(
-                winit::dpi::LogicalPosition::new(caret.x, caret.y),
-                LogicalSize::new(caret.width, caret.height),
-            );
+            let (position, size) = ime_cursor(caret);
+            slot.window.set_ime_cursor_area(position, size);
         }
         slot.ime_caret = want;
     }
@@ -894,6 +892,14 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             }
 
             WindowEvent::MouseInput { state, button, .. } => {
+                // RFC-0069 §7: a press on Byard's content takes first
+                // responder back from an OS view. The OS sends a press over
+                // the OS view to it instead, so reaching here means the press
+                // was on Byard.
+                #[cfg(target_os = "macos")]
+                if state == ElementState::Pressed {
+                    views::take_first_responder(&window);
+                }
                 let (x, y) = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
                 self.host.on_pointer_input(
                     surface,
@@ -901,15 +907,22 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                     to_pointer_state(state),
                     x,
                     y,
+                    byard_core::PointerId::MOUSE,
                 );
                 redraw(&window);
             }
 
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, phase, .. } => {
                 let (x, y) = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
+                let phase = to_scroll_phase(phase);
+                let precise = matches!(delta, MouseScrollDelta::PixelDelta(_));
                 match to_scroll_origin(delta, window.scale_factor()) {
-                    ScrollOrigin::Wheel(dx, dy) => self.host.on_wheel(surface, dx, dy, x, y),
-                    ScrollOrigin::Scroll(dx, dy) => self.host.on_scroll(surface, dx, dy, x, y),
+                    ScrollOrigin::Wheel(dx, dy) => {
+                        self.host.on_wheel(surface, dx, dy, x, y, phase, precise);
+                    }
+                    ScrollOrigin::Scroll(dx, dy) => {
+                        self.host.on_scroll(surface, dx, dy, x, y, phase, precise);
+                    }
                 }
                 redraw(&window);
             }
@@ -945,7 +958,13 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                     return;
                 }
                 if !key_str.is_empty() {
-                    self.host.on_key(surface, &key_str, pressed);
+                    self.host.on_key(
+                        surface,
+                        &key_str,
+                        pressed,
+                        to_physical_key(event.physical_key),
+                        event.repeat,
+                    );
                 }
                 // Typed text, on press. Read from `text` rather than the logical
                 // key: it is what carries a dead-key combination on Windows.
@@ -1236,6 +1255,253 @@ fn key_to_str(key: &Key) -> String {
     }
 }
 
+/// Where winit's IME candidate window goes for a frame's caret rectangle:
+/// the same logical-pixel rect, as a position and a size.
+fn ime_cursor(
+    caret: byard_core::frame::Rect,
+) -> (winit::dpi::LogicalPosition<f64>, LogicalSize<f64>) {
+    (
+        winit::dpi::LogicalPosition::new(f64::from(caret.x), f64::from(caret.y)),
+        LogicalSize::new(f64::from(caret.width), f64::from(caret.height)),
+    )
+}
+
+/// A winit scroll phase as the engine's own (RFC-0073 section 3).
+fn to_scroll_phase(phase: winit::event::TouchPhase) -> byard_core::ScrollPhase {
+    use winit::event::TouchPhase;
+    match phase {
+        TouchPhase::Started => byard_core::ScrollPhase::Began,
+        TouchPhase::Moved => byard_core::ScrollPhase::Changed,
+        TouchPhase::Ended => byard_core::ScrollPhase::Ended,
+        TouchPhase::Cancelled => byard_core::ScrollPhase::Cancelled,
+    }
+}
+
+/// Cross-platform names for winit's physical key codes, so a native view
+/// receives `KeyA` rather than an opaque number (RFC-0069 section 10c).
+macro_rules! physical_keys {
+    ($($key:ident),* $(,)?) => {
+        fn physical_name(code: winit::keyboard::KeyCode) -> &'static str {
+            match code {
+                $(winit::keyboard::KeyCode::$key => stringify!($key),)*
+                _ => "Unidentified",
+            }
+        }
+    };
+}
+
+physical_keys!(
+    Backquote,
+    Backslash,
+    BracketLeft,
+    BracketRight,
+    Comma,
+    Digit0,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
+    Digit5,
+    Digit6,
+    Digit7,
+    Digit8,
+    Digit9,
+    Equal,
+    IntlBackslash,
+    IntlRo,
+    IntlYen,
+    KeyA,
+    KeyB,
+    KeyC,
+    KeyD,
+    KeyE,
+    KeyF,
+    KeyG,
+    KeyH,
+    KeyI,
+    KeyJ,
+    KeyK,
+    KeyL,
+    KeyM,
+    KeyN,
+    KeyO,
+    KeyP,
+    KeyQ,
+    KeyR,
+    KeyS,
+    KeyT,
+    KeyU,
+    KeyV,
+    KeyW,
+    KeyX,
+    KeyY,
+    KeyZ,
+    Minus,
+    Period,
+    Quote,
+    Semicolon,
+    Slash,
+    AltLeft,
+    AltRight,
+    Backspace,
+    CapsLock,
+    ContextMenu,
+    ControlLeft,
+    ControlRight,
+    Enter,
+    SuperLeft,
+    SuperRight,
+    ShiftLeft,
+    ShiftRight,
+    Space,
+    Tab,
+    Convert,
+    KanaMode,
+    Lang1,
+    Lang2,
+    Lang3,
+    Lang4,
+    Lang5,
+    NonConvert,
+    Delete,
+    End,
+    Help,
+    Home,
+    Insert,
+    PageDown,
+    PageUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    ArrowUp,
+    NumLock,
+    Numpad0,
+    Numpad1,
+    Numpad2,
+    Numpad3,
+    Numpad4,
+    Numpad5,
+    Numpad6,
+    Numpad7,
+    Numpad8,
+    Numpad9,
+    NumpadAdd,
+    NumpadBackspace,
+    NumpadClear,
+    NumpadClearEntry,
+    NumpadComma,
+    NumpadDecimal,
+    NumpadDivide,
+    NumpadEnter,
+    NumpadEqual,
+    NumpadHash,
+    NumpadMemoryAdd,
+    NumpadMemoryClear,
+    NumpadMemoryRecall,
+    NumpadMemoryStore,
+    NumpadMemorySubtract,
+    NumpadMultiply,
+    NumpadParenLeft,
+    NumpadParenRight,
+    NumpadStar,
+    NumpadSubtract,
+    Escape,
+    Fn,
+    FnLock,
+    PrintScreen,
+    ScrollLock,
+    Pause,
+    BrowserBack,
+    BrowserFavorites,
+    BrowserForward,
+    BrowserHome,
+    BrowserRefresh,
+    BrowserSearch,
+    BrowserStop,
+    Eject,
+    LaunchApp1,
+    LaunchApp2,
+    LaunchMail,
+    MediaPlayPause,
+    MediaSelect,
+    MediaStop,
+    MediaTrackNext,
+    MediaTrackPrevious,
+    Power,
+    Sleep,
+    AudioVolumeDown,
+    AudioVolumeMute,
+    AudioVolumeUp,
+    WakeUp,
+    Meta,
+    Hyper,
+    Turbo,
+    Abort,
+    Resume,
+    Suspend,
+    Again,
+    Copy,
+    Cut,
+    Find,
+    Open,
+    Paste,
+    Props,
+    Select,
+    Undo,
+    Hiragana,
+    Katakana,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    F13,
+    F14,
+    F15,
+    F16,
+    F17,
+    F18,
+    F19,
+    F20,
+    F21,
+    F22,
+    F23,
+    F24,
+    F25,
+    F26,
+    F27,
+    F28,
+    F29,
+    F30,
+    F31,
+    F32,
+    F33,
+    F34,
+    F35,
+);
+
+/// A winit physical key as the engine's own (RFC-0069 section 10c).
+fn to_physical_key(key: winit::keyboard::PhysicalKey) -> byard_core::PhysicalKey {
+    use winit::keyboard::{NativeKeyCode, PhysicalKey};
+    match key {
+        PhysicalKey::Code(code) => byard_core::PhysicalKey::Named(physical_name(code)),
+        PhysicalKey::Unidentified(native) => match native {
+            NativeKeyCode::MacOS(c) | NativeKeyCode::Windows(c) => {
+                byard_core::PhysicalKey::Code(u32::from(c))
+            }
+            NativeKeyCode::Xkb(c) | NativeKeyCode::Android(c) => byard_core::PhysicalKey::Code(c),
+            NativeKeyCode::Unidentified => byard_core::PhysicalKey::Unidentified,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1345,6 +1611,54 @@ mod tests {
         assert_eq!(size.width, 800);
         assert_eq!(size.height, 600);
         assert!((size.scale_factor - 1.0).abs() < f64::EPSILON);
+    }
+
+    /// The caret a view reports is exactly where winit is asked to put the
+    /// IME candidate window (RFC-0069 §10c).
+    #[test]
+    fn an_ime_caret_goes_to_the_window_at_the_rect_it_names() {
+        let caret = byard_core::frame::Rect::new(10.0, 20.0, 2.0, 18.0);
+        let (position, size) = ime_cursor(caret);
+        assert_eq!((position.x, position.y), (10.0, 20.0));
+        assert_eq!((size.width, size.height), (2.0, 18.0));
+    }
+
+    /// A wheel's phase and a key's physical code cross into the engine as the
+    /// values a native view reads (RFC-0069 §10c, RFC-0073 §3).
+    #[test]
+    fn wheel_phase_and_physical_keys_map_to_the_engines_own() {
+        use winit::event::TouchPhase;
+        use winit::keyboard::{KeyCode, PhysicalKey};
+        assert_eq!(
+            to_scroll_phase(TouchPhase::Started),
+            byard_core::ScrollPhase::Began
+        );
+        assert_eq!(
+            to_scroll_phase(TouchPhase::Moved),
+            byard_core::ScrollPhase::Changed
+        );
+        assert_eq!(
+            to_scroll_phase(TouchPhase::Ended),
+            byard_core::ScrollPhase::Ended
+        );
+        assert_eq!(
+            to_scroll_phase(TouchPhase::Cancelled),
+            byard_core::ScrollPhase::Cancelled
+        );
+        assert_eq!(
+            to_physical_key(PhysicalKey::Code(KeyCode::KeyA)),
+            byard_core::PhysicalKey::Named("KeyA")
+        );
+        assert_eq!(
+            to_physical_key(PhysicalKey::Code(KeyCode::ShiftLeft)),
+            byard_core::PhysicalKey::Named("ShiftLeft")
+        );
+        assert_eq!(
+            to_physical_key(PhysicalKey::Unidentified(
+                winit::keyboard::NativeKeyCode::Xkb(42)
+            )),
+            byard_core::PhysicalKey::Code(42)
+        );
     }
 
     #[test]

@@ -215,6 +215,7 @@ impl Shell {
             payload: None,
             time_ms: t,
             mods: KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         let (down, up) = (
             ev(EventKind::PointerDown, self.t + 5),
@@ -759,6 +760,7 @@ fn the_hosts_list_of_screens_arrives_as_an_event_and_makes_the_panels() {
         payload: Some(byard_core::InputPayload::Screens(screens)),
         time_ms: 0,
         mods: KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     s.step(&[event(list.clone())]);
     s.settle();

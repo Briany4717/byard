@@ -58,15 +58,31 @@ fn wired(
     Vec<RenderNode>,
     byard_core::relay::PlatformChangeSender,
 ) {
+    let (interp, tree, changes, _input, _sender) = wired_input(src);
+    (interp, tree, changes)
+}
+
+/// [`wired`], also handing back the input queue a platform view's OS half
+/// raises events into.
+fn wired_input(
+    src: &str,
+) -> (
+    Interpreter,
+    Vec<RenderNode>,
+    byard_core::relay::PlatformChangeSender,
+    crossbeam_channel::Receiver<byard_core::InputEvent>,
+    byard_core::relay::InputSender,
+) {
     register_probe();
     let parsed = crate::parser::parse(src);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     let mut interp = Interpreter::new();
     interp.load_views(&parsed.views);
     let changes = byard_core::relay::PlatformChangeSender::new();
-    let (input, _input_rx) = crossbeam_channel::unbounded();
+    let (input, input_rx) = crossbeam_channel::unbounded();
+    let sender = byard_core::relay::InputSender::new(input);
     // Before lowering: mounting a platform view is what asks for its OS view.
-    interp.set_platform_channels(changes.clone(), byard_core::relay::InputSender::new(input));
+    interp.set_platform_channels(changes.clone(), sender.clone());
     let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
     let view = parsed
         .views
@@ -74,7 +90,7 @@ fn wired(
         .find(|v| v.name.as_str() == "V")
         .unwrap();
     let tree = interp.lower_view(view, &known);
-    (interp, tree, changes)
+    (interp, tree, changes, input_rx, sender)
 }
 
 fn render(interp: &mut Interpreter, tree: &[RenderNode]) -> byard_core::frame::RenderFrame {
@@ -331,10 +347,338 @@ fn an_event_from_the_view_reaches_the_elements_handler() {
         }),
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     interp.dispatch_events(&[event]);
     let count = signal(&mut interp, "count");
     assert_eq!(interp.ctx.read_signal(count), Value::Int(7));
+}
+
+// Focus and keyboard (RFC-0069 §7)
+
+/// A page with a field, the platform view, and another field: Tab reaches
+/// them in that order.
+const FOCUS_PAGE: &str = "View V() {
+    var a = \"\"
+    var b = \"\"
+    Column #[width: 300, height: 300] {
+        TextField #[bind: a, width: 200, height: 30]
+        Box #[width: 200, height: 80] {
+            on focus_within { bg: 0xFF0000 }
+            Probe #[width: 100, height: 50]
+        }
+        TextField #[bind: b, width: 200, height: 30]
+    }
+}";
+
+fn key_event(kind: byard_core::EventKind, name: &str, shift: bool) -> byard_core::InputEvent {
+    byard_core::InputEvent::new(
+        byard_core::SurfaceId::MAIN,
+        kind,
+        (0.0, 0.0),
+        (0.0, 0.0),
+        Some(byard_core::InputPayload::Key(name.to_string())),
+        0,
+        byard_core::KeyModifiers {
+            shift,
+            ..byard_core::KeyModifiers::default()
+        },
+    )
+}
+
+fn focus_event(
+    view: byard_core::render::PlatformViewId,
+    change: byard_core::platform::PlatformFocusChange,
+) -> byard_core::InputEvent {
+    byard_core::InputEvent::new(
+        byard_core::SurfaceId::MAIN,
+        byard_core::EventKind::PlatformFocus,
+        (0.0, 0.0),
+        (0.0, 0.0),
+        Some(byard_core::InputPayload::PlatformFocus { view, change }),
+        0,
+        byard_core::KeyModifiers::default(),
+    )
+}
+
+fn press(x: f32, y: f32) -> byard_core::InputEvent {
+    let mut ev = pointer(byard_core::EventKind::PointerDown, x, y, 10);
+    ev.button = Some(byard_core::PointerButton::Left);
+    ev
+}
+
+/// The view id and element index of the mounted probe.
+fn probe(interp: &Interpreter) -> (byard_core::render::PlatformViewId, u32) {
+    let entry = interp
+        .platform
+        .as_ref()
+        .expect("platform")
+        .views
+        .iter()
+        .flatten()
+        .next()
+        .expect("mounted");
+    (entry.id, entry.elem.expect("drawn once"))
+}
+
+fn focus_changes(rx: &byard_core::relay::PlatformChangeSender) -> Vec<PlatformViewChange> {
+    drain(rx)
+        .into_iter()
+        .filter(|c| {
+            matches!(
+                c,
+                PlatformViewChange::Focus { .. } | PlatformViewChange::Blur { .. }
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn tab_enters_at_the_start_and_shift_tab_at_the_end() {
+    let (mut interp, tree, rx) = wired(FOCUS_PAGE);
+    render(&mut interp, &tree);
+    drain(&rx);
+    let (id, _) = probe(&interp);
+
+    // Tab: the field, then the platform view.
+    interp.dispatch_events(&[key_event(byard_core::EventKind::KeyDown, "Tab", false)]);
+    render(&mut interp, &tree);
+    assert!(
+        focus_changes(&rx).is_empty(),
+        "the field is not a platform view"
+    );
+    interp.dispatch_events(&[key_event(byard_core::EventKind::KeyDown, "Tab", false)]);
+    render(&mut interp, &tree);
+    assert!(
+        matches!(
+            focus_changes(&rx).as_slice(),
+            [PlatformViewChange::Focus {
+                view,
+                from: byard_core::render::FocusFrom::Start,
+            }] if *view == id
+        ),
+        "Tab enters at the first control"
+    );
+
+    // Tab again: out to the last field, and the OS view is told.
+    interp.dispatch_events(&[key_event(byard_core::EventKind::KeyDown, "Tab", false)]);
+    render(&mut interp, &tree);
+    assert!(
+        matches!(
+            focus_changes(&rx).as_slice(),
+            [PlatformViewChange::Blur { view }] if *view == id
+        ),
+        "Tab leaves, so the OS view gives focus back"
+    );
+    // Shift+Tab: back in, from the last control.
+    interp.dispatch_events(&[key_event(byard_core::EventKind::KeyDown, "Tab", true)]);
+    render(&mut interp, &tree);
+    assert!(
+        matches!(
+            focus_changes(&rx).as_slice(),
+            [PlatformViewChange::Focus {
+                view,
+                from: byard_core::render::FocusFrom::End,
+            }] if *view == id
+        ),
+        "Shift+Tab enters at the last control"
+    );
+}
+
+#[test]
+fn a_tab_the_os_view_lets_go_moves_to_the_next_or_previous_stop() {
+    let (mut interp, tree, rx) = wired(FOCUS_PAGE);
+    render(&mut interp, &tree);
+    drain(&rx);
+    let (id, elem) = probe(&interp);
+
+    // Two Tabs put focus in the platform view.
+    for _ in 0..2 {
+        interp.dispatch_events(&[key_event(byard_core::EventKind::KeyDown, "Tab", false)]);
+        render(&mut interp, &tree);
+    }
+    assert_eq!(interp.router.focused(), Some(elem));
+    drain(&rx);
+
+    // The OS view let Tab go past its end.
+    interp.dispatch_events(&[focus_event(
+        id,
+        byard_core::platform::PlatformFocusChange::LeftForward,
+    )]);
+    render(&mut interp, &tree);
+    assert_ne!(interp.router.focused(), Some(elem), "focus moved on");
+    assert!(matches!(
+        focus_changes(&rx).as_slice(),
+        [PlatformViewChange::Blur { view }] if *view == id
+    ));
+
+    // Shift+Tab goes back in from the end, and letting it go backwards moves
+    // to the previous stop.
+    interp.dispatch_events(&[key_event(byard_core::EventKind::KeyDown, "Tab", true)]);
+    render(&mut interp, &tree);
+    assert_eq!(interp.router.focused(), Some(elem), "focus came back");
+    assert!(matches!(
+        focus_changes(&rx).as_slice(),
+        [PlatformViewChange::Focus {
+            view,
+            from: byard_core::render::FocusFrom::End,
+        }] if *view == id
+    ));
+    interp.dispatch_events(&[focus_event(
+        id,
+        byard_core::platform::PlatformFocusChange::LeftBackward,
+    )]);
+    render(&mut interp, &tree);
+    assert_ne!(interp.router.focused(), Some(elem), "focus went back");
+    assert!(matches!(
+        focus_changes(&rx).as_slice(),
+        [PlatformViewChange::Blur { view }] if *view == id
+    ));
+}
+
+#[test]
+fn a_click_on_either_side_moves_focus_and_focus_within_follows() {
+    let (mut interp, tree, rx) = wired(FOCUS_PAGE);
+    render(&mut interp, &tree);
+    drain(&rx);
+    let (id, elem) = probe(&interp);
+    let parent = interp
+        .atlas
+        .parent_node(interp.atlas.node_at(elem).expect("the probe's node"))
+        .and_then(|n| interp.atlas.node_index(n))
+        .expect("its container");
+    let within = |interp: &mut Interpreter| {
+        interp
+            .element_style_state(parent)
+            .contains(crate::interp::events::StyleState::FOCUS_WITHIN)
+    };
+    assert!(!within(&mut interp), "nothing has focus yet");
+
+    // A click on the OS view: its element takes Byard's focus too.
+    interp.dispatch_events(&[focus_event(
+        id,
+        byard_core::platform::PlatformFocusChange::Gained,
+    )]);
+    render(&mut interp, &tree);
+    assert_eq!(interp.router.focused(), Some(elem));
+    assert!(within(&mut interp), "focus_within holds on its container");
+
+    // A click on Byard content: the OS view is told it lost focus.
+    interp.dispatch_events(&[press(20.0, 20.0)]);
+    render(&mut interp, &tree);
+    assert_ne!(interp.router.focused(), Some(elem));
+    assert!(!within(&mut interp));
+    assert!(matches!(
+        focus_changes(&rx).as_slice(),
+        [PlatformViewChange::Blur { view }] if *view == id
+    ));
+
+    // A click on the platform view's place: it focuses like a button.
+    interp.dispatch_events(&[press(50.0, 75.0)]);
+    render(&mut interp, &tree);
+    assert_eq!(interp.router.focused(), Some(elem));
+    assert!(within(&mut interp));
+    assert!(matches!(
+        focus_changes(&rx).as_slice(),
+        [PlatformViewChange::Focus { view, .. }] if *view == id
+    ));
+
+    // A click on unfocusable Byard content (outside every focusable) also
+    // takes focus back from the OS view.
+    interp.dispatch_events(&[press(250.0, 250.0)]);
+    render(&mut interp, &tree);
+    assert_eq!(interp.router.focused(), None);
+    assert!(!within(&mut interp));
+    assert!(matches!(
+        focus_changes(&rx).as_slice(),
+        [PlatformViewChange::Blur { view }] if *view == id
+    ));
+}
+
+#[test]
+fn a_key_the_os_view_does_not_take_comes_back_to_byard() {
+    let (mut interp, tree, _changes, input, sender) = wired_input(
+        "View V() {
+            var last = \"\"
+            Probe #[key_down(k) => last = k, width: 100, height: 50]
+        }",
+    );
+    render(&mut interp, &tree);
+    // Tab puts Byard's focus on the platform view, as the OS view has it.
+    interp.dispatch_events(&[key_event(byard_core::EventKind::KeyDown, "Tab", false)]);
+    render(&mut interp, &tree);
+    let (id, _) = probe(&interp);
+    assert!(interp.router.focused().is_some());
+
+    // A chord the OS view did not consume is offered back by its Rust half,
+    // with the modifiers and the physical key, and reaches Byard as any key.
+    let emitter = byard_core::render::PlatformEmitter::new(id, byard_core::SurfaceId::MAIN, sender);
+    emitter.key(
+        true,
+        "l",
+        byard_core::KeyModifiers {
+            meta: true,
+            ..byard_core::KeyModifiers::default()
+        },
+        byard_core::PhysicalKey::Named("KeyL"),
+        false,
+    );
+    let event = input.try_recv().expect("the key is offered back");
+    assert_eq!(event.kind, byard_core::EventKind::KeyDown);
+    assert!(event.mods.meta);
+    interp.dispatch_events(&[event]);
+    let last = signal(&mut interp, "last");
+    assert_eq!(interp.ctx.read_signal(last), Value::Str("l".into()));
+}
+
+#[test]
+fn only_the_focus_owners_side_has_the_ime() {
+    let (mut interp, tree, _rx) = wired(FOCUS_PAGE);
+    let mut frame = render(&mut interp, &tree);
+    assert_eq!(frame.text_input(), None, "nothing is focused yet");
+
+    // The field: Byard's IME is on.
+    interp.dispatch_events(&[key_event(byard_core::EventKind::KeyDown, "Tab", false)]);
+    frame = render(&mut interp, &tree);
+    assert!(
+        frame.text_input().is_some(),
+        "the focused field places the IME"
+    );
+
+    // The platform view: Byard's IME goes off, the OS view's is its own.
+    interp.dispatch_events(&[key_event(byard_core::EventKind::KeyDown, "Tab", false)]);
+    frame = render(&mut interp, &tree);
+    assert_eq!(frame.text_input(), None, "one IME client at a time");
+
+    // Back to the field, then a composition, then into the view: Byard's
+    // pending preedit is dropped (RFC-0040 §6), the platform commits or
+    // cancels the OS view's own on blur.
+    interp.dispatch_events(&[key_event(byard_core::EventKind::KeyDown, "Tab", true)]);
+    render(&mut interp, &tree);
+    let preedit = byard_core::InputEvent::new(
+        byard_core::SurfaceId::MAIN,
+        byard_core::EventKind::Composition,
+        (0.0, 0.0),
+        (0.0, 0.0),
+        Some(byard_core::InputPayload::Preedit {
+            text: "に".into(),
+            cursor: Some((3, 3)),
+        }),
+        0,
+        byard_core::KeyModifiers::default(),
+    );
+    interp.dispatch_events(&[preedit]);
+    assert_eq!(
+        interp.composition_text(),
+        Some("に"),
+        "the field is composing"
+    );
+    interp.dispatch_events(&[key_event(byard_core::EventKind::KeyDown, "Tab", false)]);
+    assert_eq!(
+        interp.composition_text(),
+        None,
+        "focus leaving the field drops its preedit"
+    );
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

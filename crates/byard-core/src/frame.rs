@@ -2020,6 +2020,9 @@ pub struct NativeOutcome {
     /// Where this view's controller requests landed in the frame's pool, so
     /// the engine can dispatch them knowing whose they are.
     pub calls: std::ops::Range<usize>,
+    /// Where the view asked the input method's candidate window to go, in its
+    /// own logical pixels, if it asked (RFC-0069 §10c).
+    pub ime_area: Option<[f32; 4]>,
 }
 
 /// A content-clip rectangle (RFC-0005 `ScrollView`). `rect` is in logical
@@ -2602,6 +2605,7 @@ impl RenderFrame {
         NativeOutcome {
             repaint: cx.wants_repaint(),
             calls: cx.calls_issued(),
+            ime_area: cx.ime_area(),
         }
     }
 

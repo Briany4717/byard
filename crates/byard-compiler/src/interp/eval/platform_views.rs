@@ -330,12 +330,11 @@ impl Interpreter {
         let Some(p) = &mut self.platform else {
             return;
         };
-        for slot in 0..p.views.len() {
-            if p.views[slot].is_none() {
+        for (slot, entry) in p.views.iter_mut().enumerate() {
+            let Some(entry) = entry else {
                 continue;
-            }
+            };
             let drawn = p.rendered_slots.contains(&slot);
-            let entry = p.views[slot].as_mut().expect("checked above");
             if entry.surface != self.drawing_surface || drawn {
                 continue;
             }

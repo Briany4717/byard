@@ -25,7 +25,6 @@ const SIZE: u32 = 256;
 const DISPLAY: &[u8] =
     include_bytes!("../../../byard-cli/examples/assets/fonts/SpaceGrotesk-Variable.ttf");
 const BODY: &[u8] = include_bytes!("../../../byard-cli/examples/assets/fonts/Manrope-Variable.ttf");
-const ICONS: &[u8] = include_bytes!("../../../byard-cli/examples/assets/fonts/ByardIcons.ttf");
 
 fn try_device() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>, byard_test_gpu::Turn)> {
     byard_test_gpu::device(byard_core::engine::device_limits)
@@ -143,11 +142,6 @@ fn table() -> (FontTable, String, String) {
 
 /// One line of text at 40px, in `family`, on a frame carrying `fonts`.
 fn frame_in(fonts: &FontTable, family: Option<&str>) -> RenderFrame {
-    frame_in_text(fonts, family, "Handgloves")
-}
-
-/// One line of `text` at 40px, in `family`, on a frame carrying `fonts`.
-fn frame_in_text(fonts: &FontTable, family: Option<&str>, text: &str) -> RenderFrame {
     let mut frame = RenderFrame::new();
     frame.request_full_redraw();
     frame.set_fonts(Arc::new(fonts.clone()));
@@ -157,7 +151,7 @@ fn frame_in_text(fonts: &FontTable, family: Option<&str>, text: &str) -> RenderF
         ellipsis: false,
         x: 12.0,
         y: 90.0,
-        text: text.to_string(),
+        text: "Handgloves".to_string(),
         font_size: 40.0,
         weight: 400,
         family: family.map(Arc::from),
@@ -217,27 +211,11 @@ fn two_families_paint_different_pixels() {
 /// difference between two frames.
 #[test]
 fn an_unregistered_family_does_not_paint_as_the_registered_one() {
-    // Text the icon face actually covers, so the registered side paints real
-    // glyphs instead of notdef boxes.
-    const TEXT: &str = "lace";
-
     let Some((device, queue, _turn)) = try_device() else {
         eprintln!("no GPU adapter, skipping font fallback readback");
         return;
     };
-    // The family has to be one no machine has installed. With a family like
-    // Space Grotesk, a host that happens to ship it paints the same face
-    // whether the frame carried it or not, and the control fails while the
-    // feature works. The icon face comes from the examples and no system
-    // distributes it, so the only way to see it is the frame's table.
-    let icons: Arc<[u8]> = Arc::from(ICONS);
-    let family = byard_core::text::family_name(&icons).expect("icon face parses");
-    let mut fonts = FontTable::default();
-    fonts.push(FontFace {
-        declared: "icons".to_string(),
-        resolved: Arc::from(family.as_str()),
-        bytes: icons,
-    });
+    let (fonts, display, _) = table();
     // A fresh pipeline for each, and that is the point rather than an
     // inconvenience: the paint `FontSystem` keeps every face it has ever been
     // given, and its glyph cache keeps every run it has ever shaped. Reusing
@@ -245,18 +223,13 @@ fn an_unregistered_family_does_not_paint_as_the_registered_one() {
     // frame had already taught, which is the shape of a test that passes with
     // the feature switched off.
     let mut a = encoder(&device, &queue);
-    let with = render(
-        &mut a,
-        &device,
-        &queue,
-        &frame_in_text(&fonts, Some(&family), TEXT),
-    );
+    let with = render(&mut a, &device, &queue, &frame_in(&fonts, Some(&display)));
     let mut b = encoder(&device, &queue);
     let without = render(
         &mut b,
         &device,
         &queue,
-        &frame_in_text(&FontTable::default(), Some(&family), TEXT),
+        &frame_in(&FontTable::default(), Some(&display)),
     );
     assert!(
         differing(&with, &without) > 0,

@@ -1622,28 +1622,6 @@ mod tests {
         buf.layout_runs().fold(0.0_f32, |w, r| w.max(r.line_w))
     }
 
-    /// Shapes `text` on a paint-side `FontSystem` whose database holds only
-    /// the bundled fallback face, so the only way it can see the test family
-    /// is the frame's table.
-    fn painted_width_without_system_fonts(
-        fonts: &crate::frame::FontTable,
-        family: Option<&str>,
-        text: &str,
-    ) -> f32 {
-        const FALLBACK_FONT: &[u8] =
-            include_bytes!("../../../byard-cli/examples/assets/fonts/Manrope-Variable.ttf");
-        let mut db = glyphon::fontdb::Database::new();
-        db.load_font_data(FALLBACK_FONT.to_vec());
-        let mut fs = FontSystem::new_with_locale_and_db("en-US".to_string(), db);
-        let mut loaded = std::collections::HashSet::new();
-        load_missing(fs.db_mut(), &mut loaded, fonts);
-        let mut buf = Buffer::new(&mut fs, Metrics::new(32.0, 38.4));
-        let mut l = line(text, 32.0);
-        l.family = family.map(std::sync::Arc::from);
-        shape_line(&mut fs, &mut buf, &l, None, 0);
-        buf.layout_runs().fold(0.0_f32, |w, r| w.max(r.line_w))
-    }
-
     /// The invariant Phase 13 wrote and nothing has ever checked: a family
     /// registered from one source of truth measures and paints identically.
     ///
@@ -1675,22 +1653,16 @@ mod tests {
              disagree about `{resolved}`"
         );
 
-        // The control, and the reason this test cannot pass vacuously: on a
-        // paint side with no system fonts at all, the family measures only
-        // because the table delivered it, and withholding the table leaves the
-        // line without a face. This holds even on a machine that happens to
-        // have the family installed, where the agreement above could be the
-        // system's copy rather than the table's.
-        let delivered = painted_width_without_system_fonts(&fonts, Some(&resolved), text);
-        let unregistered = painted_width_without_system_fonts(
-            &crate::frame::FontTable::default(),
-            Some(&resolved),
-            text,
-        );
+        // The control, and the reason this test cannot pass vacuously: with
+        // the table withheld from the paint side, the same line falls back to
+        // the system font and the widths part company. If this assertion ever
+        // fails, the one above proves nothing.
+        let unregistered =
+            painted_width(&crate::frame::FontTable::default(), Some(&resolved), text);
         assert!(
-            (delivered - unregistered).abs() > 0.01,
-            "a paint side with no system fonts measured {unregistered} both with and \
-             without the table, so the family never arrived"
+            (from_layout - unregistered).abs() > 0.01,
+            "a family the paint side never loaded still measured {unregistered}, \
+             so the agreement above is not evidence of anything"
         );
     }
 

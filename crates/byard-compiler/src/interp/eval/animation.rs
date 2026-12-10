@@ -201,7 +201,7 @@ impl Instances {
     }
 
     /// The call that made `inst`, and who made it. `inst` must not be `0`.
-    fn call(&self, inst: u32) -> (u32, Span) {
+    pub(super) fn call(&self, inst: u32) -> (u32, Span) {
         self.paths[inst as usize - 1]
     }
 }
@@ -1271,6 +1271,7 @@ impl Interpreter {
                 .reset_signal_silent(crate::interp::env::SignalId(slot), Value::Unit);
         }
         let dead: std::collections::HashSet<u32> = dead.into_iter().collect();
+        self.cancel_for_slots(&dead);
         self.animations.retain(|k, _| !dead.contains(&k.slot));
         self.color_animations.retain(|k, _| !dead.contains(&k.slot));
         self.gradient_animations
@@ -1308,6 +1309,7 @@ impl Interpreter {
     /// from a call site that is. Rare (branch flips only), so a linear sweep of
     /// the three maps is the right trade against paying for a reverse index.
     pub(super) fn drop_animation_state(&mut self, range: Span, owner: u32) {
+        self.cancel_in_range(range, owner);
         if range.end <= range.start {
             return;
         }

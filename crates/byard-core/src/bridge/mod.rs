@@ -14,6 +14,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+mod stream;
+
+pub use stream::{
+    BoxStream, Feed, STREAM_QUEUE, Sender, Stream, StreamClosed, StreamEnd, StreamError,
+    StreamItem, feed, next_item,
+};
+
 /// A boxed, `Send` future, the return shape of an async controller method
 /// after type erasure (RFC-0028 §2).
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -301,6 +308,46 @@ pub trait Controller: Send + Sync {
         args: Vec<HostValue>,
     ) -> BoxFuture<'static, Result<HostValue, HostValue>>;
 
+    /// The methods that produce a stream rather than one answer (RFC-0070 §1),
+    /// in the byld spelling.
+    ///
+    /// `#[byard_controller]` fills this in from the methods whose return type
+    /// is a `Stream`; the interpreter reads it to tell `each`/`done` from
+    /// `ok`/`err` before a call is placed, and `byard check` reads it for the
+    /// controllers it knows statically.
+    fn stream_methods(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The stream methods whose items are coalesced to the newest one per
+    /// tick (RFC-0070 §1), marked `#[byard(latest)]`.
+    ///
+    /// A title, a progress value or a cursor position wants the latest value,
+    /// not every one of them: the queue keeps the newest and drops the rest
+    /// before an arm runs.
+    fn latest_methods(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Starts `method` as a stream, converting its items to the boundary type.
+    ///
+    /// `None` when `method` is not a stream method (or is unknown). The
+    /// default is `None`; `#[byard_controller]` implements it for the methods
+    /// [`stream_methods`](Self::stream_methods) names. The stream runs on the
+    /// pool and is dropped (cancelled) when its subscription ends.
+    fn invoke_stream(&self, method: &str, args: Vec<HostValue>) -> Option<BoxStream> {
+        let _ = (method, args);
+        None
+    }
+
+    /// Whether a call of `method` still running when its scope unmounts must
+    /// run to its end (RFC-0070 §2). By default it is cancelled with the
+    /// scope; answer `true` for a write that must not be cut short, marked
+    /// `#[byard(complete)]`.
+    fn completes_on_unmount(&self, _method: &str) -> bool {
+        false
+    }
+
     /// Whether a call of `method` still running as the app quits may be cut
     /// off. By default it may not: the app waits for it, for a couple of
     /// seconds at most, since the call may be saving something. Answer `true`
@@ -413,6 +460,44 @@ pub struct TimerHandle {
 impl Drop for TimerHandle {
     fn drop(&mut self) {
         self.abort.abort();
+    }
+}
+
+/// A controller call or stream running on the pool, cancelled when this
+/// handle is dropped (RFC-0070 §2).
+///
+/// The same ownership rule as [`TimerHandle`]: the continuation that started
+/// the work holds the handle, so a scope that unmounts (and drops its
+/// continuations) aborts the task, dropping the future at its next await
+/// point. A call marked `#[byard(complete)]` gets a detached handle, which
+/// cancels nothing.
+pub struct CallHandle {
+    abort: Option<tokio::task::AbortHandle>,
+}
+
+impl CallHandle {
+    /// A handle that aborts `task` when dropped.
+    fn aborting(task: tokio::task::AbortHandle) -> Self {
+        Self { abort: Some(task) }
+    }
+
+    /// A handle that cancels nothing: the call runs to its end.
+    fn detached() -> Self {
+        Self { abort: None }
+    }
+
+    /// Stops cancelling on drop. For a call nothing tracks (fire-and-forget),
+    /// which must still run.
+    pub fn detach(mut self) {
+        self.abort = None;
+    }
+}
+
+impl Drop for CallHandle {
+    fn drop(&mut self) {
+        if let Some(abort) = &self.abort {
+            abort.abort();
+        }
     }
 }
 
@@ -534,17 +619,22 @@ impl Dispatcher {
     /// result to arrive on the logic thread as a [`ControllerReply`] tagged
     /// with `continuation_id` (RFC-0028 §5 steps 2–3).
     ///
+    /// Returns the handle whose drop **cancels** the call (RFC-0070 §2),
+    /// unless the controller marked the method `complete`. The caller keeps it
+    /// with the continuation; a fire-and-forget call detaches it instead.
+    ///
     /// Returns immediately: nothing here awaits, and the controller's own work
     /// runs entirely on the pool. An unregistered `id` yields an
     /// **error reply** rather than silence, so the call site's `err` arm runs
     /// and the developer sees the mismatch instead of a call that vanished.
+    #[must_use]
     pub fn spawn_call(
         &self,
         id: ControllerId,
         method: String,
         args: Vec<HostValue>,
         continuation_id: u64,
-    ) {
+    ) -> CallHandle {
         let Some(controller) = self.registry.get(id) else {
             // Delivered through the same channel as a real reply so the
             // failure is observed at the same place, and in the same tick
@@ -561,13 +651,14 @@ impl Dispatcher {
                     ),
                 ])),
             }));
-            return;
+            return CallHandle::detached();
         };
+        let complete = controller.completes_on_unmount(&method);
         let tx = self.tx.clone();
         // Counted here, not in the task: a task the pool has not started yet
         // is asked for all the same.
         let held = (!controller.abandoned_on_exit(&method)).then(|| tx.hold_exit());
-        self.handle.spawn(async move {
+        let task = self.handle.spawn(async move {
             let result = controller.invoke(&method, args).await;
             drop(held);
             // The relay may already be gone on shutdown; a dropped send is
@@ -577,6 +668,91 @@ impl Dispatcher {
                 result,
             }));
         });
+        if complete {
+            CallHandle::detached()
+        } else {
+            CallHandle::aborting(task.abort_handle())
+        }
+    }
+
+    /// Polls `method` on the controller at `id` as a stream, sending each item
+    /// back as a [`StreamItem`] and ending with [`StreamEnd`] or
+    /// [`StreamError`] (RFC-0070 §1).
+    ///
+    /// At most [`STREAM_QUEUE`] items are queued for the logic thread; the
+    /// task waits for the logic thread to apply one before polling again, so a
+    /// fast producer cannot fill memory. Returns the handle whose drop cancels
+    /// the stream, dropping the stream itself.
+    #[must_use]
+    pub fn spawn_stream(
+        &self,
+        id: ControllerId,
+        method: String,
+        args: Vec<HostValue>,
+        continuation_id: u64,
+    ) -> CallHandle {
+        let Some(controller) = self.registry.get(id) else {
+            let _ = self.tx.send(Box::new(StreamError {
+                continuation_id,
+                error: HostValue::Record(vec![
+                    ("kind".into(), HostValue::Str("unregistered".into())),
+                    (
+                        "message".into(),
+                        HostValue::Str(format!(
+                            "no controller is registered for this handle (method `{method}`)"
+                        )),
+                    ),
+                ]),
+            }));
+            return CallHandle::detached();
+        };
+        let tx = self.tx.clone();
+        let task = self.handle.spawn(async move {
+            let Some(mut stream) = controller.invoke_stream(&method, args) else {
+                let _ = tx.send(Box::new(StreamError {
+                    continuation_id,
+                    error: HostValue::Record(vec![
+                        ("kind".into(), HostValue::Str("not_a_stream".into())),
+                        (
+                            "message".into(),
+                            HostValue::Str(format!("`{method}` does not produce a stream")),
+                        ),
+                    ]),
+                }));
+                return;
+            };
+            let permits = Arc::new(tokio::sync::Semaphore::new(STREAM_QUEUE));
+            loop {
+                // One slot before the poll, so that at most STREAM_QUEUE
+                // items are waiting for the logic thread.
+                let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
+                    break;
+                };
+                let next = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await;
+                match next {
+                    Some(Ok(item)) => {
+                        let message = StreamItem::with_permit(continuation_id, item, permit);
+                        if tx.send(Box::new(message)).is_err() {
+                            break;
+                        }
+                    }
+                    Some(Err(error)) => {
+                        drop(permit);
+                        let _ = tx.send(Box::new(StreamError {
+                            continuation_id,
+                            error,
+                        }));
+                        break;
+                    }
+                    None => {
+                        drop(permit);
+                        let _ = tx.send(Box::new(StreamEnd { continuation_id }));
+                        break;
+                    }
+                }
+            }
+        });
+        CallHandle::aborting(task.abort_handle())
     }
 }
 
@@ -619,8 +795,8 @@ mod tests {
         let slow = registry.insert(Arc::new(Slow(Arc::clone(&ended))));
         let relay = crate::relay::Relay::new().expect("relay");
         let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
-        dispatcher.spawn_call(slow, "read".to_string(), Vec::new(), 1);
-        dispatcher.spawn_call(slow, "write".to_string(), Vec::new(), 2);
+        let _read = dispatcher.spawn_call(slow, "read".to_string(), Vec::new(), 1);
+        let _write = dispatcher.spawn_call(slow, "write".to_string(), Vec::new(), 2);
         let asked = std::time::Instant::now();
         drop(relay);
         assert_eq!(ended.load(std::sync::atomic::Ordering::SeqCst), 1);

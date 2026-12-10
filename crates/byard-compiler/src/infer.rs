@@ -3981,9 +3981,16 @@ impl Checker<'_> {
                 }
                 Ty::Unknown
             }
-            Expr::ControllerCall { call, ok, err, .. } => {
+            Expr::ControllerCall {
+                call,
+                each,
+                done,
+                ok,
+                err,
+                ..
+            } => {
                 self.value(call);
-                for arm in [ok, err].into_iter().flatten() {
+                for arm in [each, done, ok, err].into_iter().flatten() {
                     self.check_shadowed(&arm.action, &[&arm.binding]);
                 }
                 Ty::Unknown

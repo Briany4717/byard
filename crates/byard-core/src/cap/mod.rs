@@ -76,6 +76,15 @@ pub fn is_reserved(name: &str) -> bool {
     RESERVED_NAMES.contains(&name)
 }
 
+/// The stream method names exposed by the built-in capability `name`, so
+/// `byard check` can validate `each`/`done`/`ok` arms without instantiating the
+/// capability.
+#[must_use]
+pub fn stream_methods_of(name: &str) -> &'static [&'static str] {
+    let _ = name;
+    &[]
+}
+
 /// The capabilities enabled in this build, ready to register (RFC-0029 §7).
 ///
 /// `app` names the application, which is what decides where [`Store`] writes:

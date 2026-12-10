@@ -79,6 +79,23 @@ View Main() {
             ok path => { detail = "saved to {path}" }
             err e => { detail = "could not save: {e}" }
 
+        // A stream: the Rust method keeps producing values after it returns.
+        // `each` runs once per value, `done` when the stream ends, `err` if it
+        // fails. The subscription ends with the block it is written in.
+        Button("Count down") #[
+            bg: 0x477A96,
+            radius: 10,
+            color: 0xFFFFFF,
+            p: (vertical: 10, horizontal: 18),
+        ]
+            => {
+                status = "counting"
+                greeter.countdown(5)
+                each n => { status = "countdown {n}" }
+                done => { status = "liftoff" }
+                    err e => { status = "error: {e.message}" }
+            }
+
         // Clear the field and press Greet: the controller answers with an
         // error, and the `err` arm is what runs.
         when answer != "" {

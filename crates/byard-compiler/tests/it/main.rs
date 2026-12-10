@@ -83,6 +83,7 @@ mod scope_reuse;
 mod scroll_offset;
 mod store_persist;
 mod store_persistence;
+mod streams;
 mod system_scheme;
 mod text_editing;
 mod text_field_events;

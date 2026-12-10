@@ -169,6 +169,44 @@ the request short. And `res.json as GeoReply` gives the reply a type, so
 `reply.resluts` is a check error and not an empty list, and what the server sent is
 compared with `GeoReply` when it arrives.
 
+### Streams: values that keep coming
+
+A request answers once. A web page's title, a download's bytes, a file watcher or a socket
+changes many times, and asking again with `every` both wakes the logic thread for nothing
+and shows each change late. A controller method that owns such a source returns a stream
+instead, and the view subscribes to it with `each`:
+
+```byld,fails
+View Main() {
+    inject Page as page
+    var title = ""
+    var loading = true
+    on mount => {
+        page.events()
+            each e => { title = e }
+            done => { loading = false }
+            err e => { loading = false }
+    }
+    Text(loading ? "loading" : title)
+}
+```
+
+```diagnostic
+warning[UncheckableInject]: `Page` is not an ambient value here
+```
+
+`each e => …` runs once per value, `done => …` when the stream ends and `err e => …` if it
+fails. The subscription is owned by the block, so leaving the screen cancels the Rust side:
+the stream is dropped and a producer's next send fails. Nothing polls while the stream is
+quiet, so a silent subscription costs no logic wake.
+
+Items are applied in the tick they arrive in, all of them before the screen re-evaluates:
+a thousand values from one burst are one frame. A stream faster than the screen is held at
+a queue bound (64 items not yet applied) rather than growing without limit, and a method
+marked `#[byard(latest)]` keeps only the newest value per tick, which is what a title or a
+progress bar wants. The Rust half is in
+[controllers](rust-controllers.md#streams).
+
 ## Http
 
 ```byld,fragment

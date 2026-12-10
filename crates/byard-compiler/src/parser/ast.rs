@@ -1109,11 +1109,19 @@ pub enum Expr {
         /// The call itself (`api.forecast("Tokyo")`), an [`Expr::Call`] whose
         /// callee is a [`Expr::Member`] on the injected handle.
         call: Box<Expr>,
+        /// `each name => action`: one run per stream item, the item bound to
+        /// `name` (RFC-0070 §1).
+        each: Option<ResultArm>,
+        /// `done => action`: once when the stream ends.
+        done: Option<ResultArm>,
         /// `ok name => action`: the success arm and the name its payload binds
         /// to.
         ok: Option<ResultArm>,
         /// `err name => action`: the failure arm.
         err: Option<ResultArm>,
+        /// `latest <call>` (RFC-0070 §2): cancel any earlier in-flight call
+        /// from the same call site in this instance before starting this one.
+        latest: bool,
         /// Source span.
         span: Span,
     },

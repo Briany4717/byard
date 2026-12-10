@@ -528,13 +528,16 @@ fn shift_expr(expr: &mut Expr, delta: Move) {
         }
         Expr::ControllerCall {
             call,
+            each,
+            done,
             ok,
             err,
+            latest: _,
             span,
         } => {
             shift(span, delta);
             shift_expr(call, delta);
-            for arm in [ok, err].into_iter().flatten() {
+            for arm in [each, done, ok, err].into_iter().flatten() {
                 shift(&mut arm.span, delta);
                 shift_expr(&mut arm.action, delta);
             }

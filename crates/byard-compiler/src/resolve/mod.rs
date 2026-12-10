@@ -349,9 +349,17 @@ fn view_binders(view: &mut ViewDecl) -> std::collections::HashSet<Symbol> {
             Expr::Let { name, .. } => {
                 names.insert(name.clone());
             }
-            Expr::ControllerCall { ok, err, .. } => {
-                for arm in [ok, err].into_iter().flatten() {
-                    names.insert(arm.binding.clone());
+            Expr::ControllerCall {
+                each,
+                done,
+                ok,
+                err,
+                ..
+            } => {
+                for arm in [each, done, ok, err].into_iter().flatten() {
+                    if !arm.binding.as_str().is_empty() {
+                        names.insert(arm.binding.clone());
+                    }
                 }
             }
             _ => {}

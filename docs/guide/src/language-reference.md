@@ -76,7 +76,8 @@ A keyword where a name is wanted is `KeywordAsName`.
 
 Other words mean something only in one place, and are ordinary names everywhere else:
 `type`, `enum`, `context`, `private`, `provide`, `bind`, `key`, `on`, `mount`, `unmount`,
-`change`, `measure`, `every`, `after`, `route`, `tab`, `if`, `ok`, `err` and `none`.
+`change`, `measure`, `every`, `after`, `route`, `tab`, `if`, `ok`, `err`, `each`, `done`
+and `none`.
 
 ```byld,fragment
 let on = 1
@@ -1353,7 +1354,7 @@ statement := target ("=" | "+=" | "-=") expr
            | "for" NAME ("," NAME)? "in" expr "{" statement* "}"
            | "return"
            | match
-           | call (("ok" NAME "=>" action)? ("err" NAME "=>" action)?)
+           | "latest"? call (("each" NAME "=>" action)? ("done" "=>" action)? ("ok" NAME "=>" action)? ("err" NAME "=>" action)?)
 ```
 
 Statements run in order, and each sees what the ones before it wrote. A `let` holds for the
@@ -1362,6 +1363,15 @@ statements after it, in its block. `if` needs braces.
 A call to a capability or a controller returns at once. Its `ok` arm runs later with the
 answer, its `err` arm with the error, a record with a `kind` and a `message`; both arms are
 optional.
+
+A method that returns a stream produces many values instead of one answer. `each name =>
+action` runs once per value, in the order they were sent, with the value bound to `name`;
+`done => action` runs once when the stream ends, and `err name => action` if it fails.
+`each` and `done` belong to a stream and `ok` to a one-shot call: the other pairing is an
+error. The subscription belongs to the block it is written in, like a timer: it ends, and
+the Rust side is cancelled, when that block unmounts. Writing `latest` before a call cancels
+any earlier in-flight call or stream from the same place in that view instance before starting
+the new one.
 
 Only an action may change anything or read the clock. An assignment, `now()` or a call with
 arms anywhere else, in a `let`, an attribute, a text or a `fn`, is an error

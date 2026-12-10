@@ -543,8 +543,9 @@ impl Interpreter {
                 measure: _,
                 clip_path,
                 uid,
-                inst: _,
+                inst,
             } => {
+                let prev_inst = std::mem::replace(&mut self.cur_inst, *inst);
                 // RFC-0019 §2: restore the instance environment captured at lower
                 // time so event actions re-lowered below (a forwarded callback,
                 // or any param reference in `attrs`) resolve against the scope
@@ -1494,6 +1495,7 @@ impl Interpreter {
                 // arm (balanced with `env_base`), restoring the caller's env for
                 // the remaining siblings.
                 self.env.truncate(env_base);
+                self.cur_inst = prev_inst;
             }
             // RFC-0026: a navigation container. Its own surface is an ordinary
             // background fill; the interesting part is the per-screen transform

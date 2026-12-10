@@ -1059,6 +1059,14 @@ pub struct Interpreter {
     /// Live platform-view state (RFC-0069 §2), allocated only when a program
     /// actually mounts a platform view or receives platform channels.
     platform: Option<Box<PlatformState>>,
+    /// Snapshots a platform view returned while it was drawn headless, keyed
+    /// by the texture source the frame names them with. `App::shot` uploads
+    /// each before it draws the frame (RFC-0069 §11).
+    pending_snapshots: std::collections::BTreeMap<String, byard_core::render::Image>,
+    /// Platform-view commands raised by actions and not yet dispatched, shared
+    /// with the lowered closures that raise them.
+    pending_platform_commands:
+        std::rc::Rc<std::cell::RefCell<Vec<platform_views::PendingPlatformCommand>>>,
     /// The surface being drawn, so a platform view made while it is drawn knows
     /// which window it belongs to. `MAIN` for the one-window program.
     drawing_surface: byard_core::SurfaceId,
@@ -1279,6 +1287,10 @@ pub(super) struct PlatformState {
 pub(super) struct PlatformEntry {
     /// The id the main thread knows its OS view by.
     pub(super) id: PlatformViewId,
+    /// The registered element name, as `byld` writes it.
+    pub(super) type_name: String,
+    /// The element's `as` name, which a command or a test step addresses it by.
+    pub(super) anchor: Option<Symbol>,
     /// The surface it is placed in.
     pub(super) surface: byard_core::SurfaceId,
     /// The wake slot behind the [`Wake`](byard_core::Wake) its OS half holds.
@@ -1294,6 +1306,9 @@ pub(super) struct PlatformEntry {
     /// The approximated attributes already warned about, so one warning per
     /// view per attribute, not per frame.
     pub(super) warned: std::collections::HashSet<String>,
+    /// The commands the program sent this view, formatted as `name(args)`, in
+    /// the order they were sent. What `byard test` asserts.
+    pub(super) commands: Vec<String>,
 }
 
 /// Per-tick wake state tracked by [`Interpreter`].

@@ -331,7 +331,7 @@ impl Interpreter {
                             platform: std::env::consts::OS.to_string(),
                         });
                 }
-                let slot = self.mount_platform_view(name, el.span);
+                let slot = self.mount_platform_view(name, el.anchor_name.clone(), el.span);
                 RenderNode::Platform {
                     name: el.name.clone(),
                     attrs,

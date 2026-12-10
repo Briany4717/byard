@@ -2503,6 +2503,7 @@ impl Interpreter {
             view_rect,
             opacity,
             transform,
+            elem_idx,
         );
         let hit_rect = scrolled_hit_rect(
             crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),

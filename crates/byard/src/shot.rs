@@ -300,6 +300,12 @@ impl App {
             frame.request_full_redraw();
             frame.set_access_wanted(plan.access.is_some());
             interp.render(&tree, &mut frame, w, h);
+            // A platform view's picture comes from its Rust type, not a file:
+            // upload it before the frame that names it is encoded (RFC-0069
+            // §11).
+            for (src, image) in interp.take_snapshots() {
+                target.upload_snapshot(src, image);
+            }
             faults.tell(interp.take_faults());
             // Every frame is drawn, not only the last: a layer a view wrote on
             // an earlier frame has to reach the texture it lives in.
@@ -492,6 +498,20 @@ impl Target {
         Ok(())
     }
 
+    /// Uploads one platform view snapshot under the source its frame names it
+    /// by, so the encoder draws it instead of decoding a file.
+    fn upload_snapshot(&mut self, src: String, image: byard_core::render::Image) {
+        let decoded = byard_core::encoder::DecodedImage {
+            src,
+            result: Ok(byard_core::encoder::texture_sampler::DecodedRgba {
+                width: image.width(),
+                height: image.height(),
+                bytes: image.into_rgba(),
+            }),
+        };
+        self.encoder.apply_decoded(decoded);
+    }
+
     /// The picture, as tightly packed opaque RGBA8 rows.
     fn read(&self) -> Vec<u8> {
         let (pw, ph) = self.size;
@@ -549,6 +569,11 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Serializes tests that create a `wgpu::Instance` and `Device` in this
+    /// process so concurrent device creation and teardown cannot contend or
+    /// stall in the driver.
+    static GPU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// A drag is a press, one move a frame, a release, ending where it was
     /// told to; a wait is that many frames of nothing.
@@ -644,6 +669,9 @@ mod tests {
     /// GPU, so that half is skipped where there is none.
     #[test]
     fn a_shot_can_fix_the_wall_clock() {
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("byard-shot-clock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -681,6 +709,9 @@ mod tests {
     /// way the picture is the one `every_frame` draws.
     #[test]
     fn skipping_idle_frames_draws_the_same_picture() {
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("byard-shot-idle-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -718,6 +749,9 @@ mod tests {
 
     #[test]
     fn a_traced_shot_writes_every_frame() {
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("byard-shot-trace-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -744,10 +778,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A platform view's `snapshot` is drawn in its place: the headless shot
+    /// has no OS view, so the picture is what the Rust type returns (RFC-0069
+    /// §11). Skipped where there is no GPU.
+    #[test]
+    fn a_shot_draws_a_platform_views_snapshot() {
+        use byard_core::render::{
+            Host, Image, NativeProps, PlatformView, PlatformViewError, PlatformViewInfo,
+            PlatformViewMeta,
+        };
+
+        #[derive(Default)]
+        struct Solid;
+
+        impl NativeProps for Solid {}
+
+        impl PlatformView for Solid {
+            fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
+                Ok(())
+            }
+
+            fn snapshot(&self) -> Option<Image> {
+                Some(Image::solid(2, 2, [255, 0, 0, 255]))
+            }
+        }
+
+        impl PlatformViewMeta for Solid {
+            const INFO: PlatformViewInfo = PlatformViewInfo {
+                name: "ShotSolidProbe",
+                props: &[],
+                events: &[],
+            };
+
+            fn create() -> Box<dyn PlatformView> {
+                Box::new(Self)
+            }
+        }
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("byard-shot-snapshot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("main.byd"),
+            "View Main() { ShotSolidProbe #[width: 40, height: 20] }\n",
+        )
+        .unwrap();
+        let png = dir.join("shot.png");
+        let result = App::new(dir.join("main.byd"))
+            .size(100, 50)
+            .platform_view::<Solid>()
+            .shot(&png, &Shot::after(0));
+        if let Err(ByardError::Platform(message)) = &result {
+            if message.starts_with("no GPU") {
+                return;
+            }
+        }
+        result.unwrap();
+        let image = image::open(&png).unwrap().to_rgba8();
+        // The element is 40x20 at the top left, the shot is 2 device pixels
+        // per logical pixel: its middle is red, the picture's corner outside
+        // it is not.
+        assert_eq!(image.get_pixel(40, 20).0, [255, 0, 0, 255]);
+        assert_ne!(image.get_pixel(180, 80).0, [255, 0, 0, 255]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A shot asked for the accessibility tree writes it, as text, from the
     /// last frame. Skipped where there is no GPU to draw the picture with.
     #[test]
     fn a_shot_can_write_the_accessibility_tree() {
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("byard-shot-access-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

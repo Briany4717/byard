@@ -5,7 +5,7 @@
 
 use super::*;
 use byard_core::render::{
-    Host, NativeProp, NativePropType, PlatformView, PlatformViewChange, PlatformViewError,
+    Host, Image, NativeProp, NativePropType, PlatformView, PlatformViewChange, PlatformViewError,
     PlatformViewInfo, PlatformViewMeta,
 };
 
@@ -83,8 +83,8 @@ fn render(interp: &mut Interpreter, tree: &[RenderNode]) -> byard_core::frame::R
     frame
 }
 
-fn drain(rx: &byard_core::relay::PlatformChangeSender) -> Vec<PlatformViewChange> {
-    rx.drain()
+fn drain(changes: &byard_core::relay::PlatformChangeSender) -> Vec<PlatformViewChange> {
+    changes.drain()
 }
 
 fn signal(interp: &mut Interpreter, name: &str) -> SignalId {
@@ -302,6 +302,108 @@ fn lowering_again_destroys_the_os_view() {
         })
         .collect();
     assert_eq!(destroyed, [created], "the old OS view is destroyed");
+}
+
+/// With no window, the element still takes its box and draws a faint panel
+/// there, named, with the `str` props it was given (RFC-0069 §11).
+#[test]
+fn headless_draws_the_placeholder_at_the_elements_rect() {
+    register_probe();
+    let (mut interp, tree) = lower_named(
+        "View V() {
+            Column #[m: 20] {
+                Probe #[label: \"hello\", width: 100, height: 50]
+            }
+        }",
+        "V",
+    );
+    let frame = render(&mut interp, &tree);
+    let panel = frame
+        .instances()
+        .iter()
+        .find(|b| b.rect[0] >= 20.0)
+        .expect("a placeholder panel");
+    assert!((panel.rect[0] - 20.0).abs() < 0.5, "{:?}", panel.rect);
+    assert!((panel.rect[1] - 20.0).abs() < 0.5, "{:?}", panel.rect);
+    assert!((panel.rect[2] - 100.0).abs() < 0.5, "{:?}", panel.rect);
+    assert!((panel.rect[3] - 50.0).abs() < 0.5, "{:?}", panel.rect);
+    assert_eq!(
+        panel.color[3], 0.008,
+        "the faint panel native stand-ins draw"
+    );
+    let texts: Vec<&str> = frame.texts().iter().map(|t| t.text.as_str()).collect();
+    assert!(texts.contains(&"Probe"), "{texts:?}");
+    assert!(texts.contains(&"label: hello"), "{texts:?}");
+}
+
+/// A linked view that can draw itself replaces the placeholder with its
+/// snapshot, which the shot uploads as a texture.
+#[test]
+fn a_snapshot_is_drawn_instead_of_the_placeholder() {
+    struct Pictured;
+
+    impl byard_core::render::NativeProps for Pictured {}
+
+    impl PlatformView for Pictured {
+        fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
+            Ok(())
+        }
+
+        fn snapshot(&self) -> Option<Image> {
+            Some(Image::solid(2, 2, [1, 2, 3, 255]))
+        }
+    }
+
+    impl PlatformViewMeta for Pictured {
+        const INFO: PlatformViewInfo = PlatformViewInfo {
+            name: "PicturedProbe",
+            props: &[],
+            events: &[],
+        };
+
+        fn create() -> Box<dyn PlatformView> {
+            Box::new(Self)
+        }
+    }
+    byard_core::render::platform::register::<Pictured>();
+    let (mut interp, tree) =
+        lower_named("View V() { PicturedProbe #[width: 30, height: 20] }", "V");
+    let frame = render(&mut interp, &tree);
+    let textures = frame.textures();
+    assert_eq!(textures.len(), 1, "one snapshot quad");
+    assert_eq!(textures[0].rect, [0.0, 0.0, 30.0, 20.0]);
+    let snapshots = interp.take_snapshots();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].1, Image::solid(2, 2, [1, 2, 3, 255]));
+    assert!(interp.take_snapshots().is_empty(), "taken once");
+}
+
+/// A command on an element's `as` name reaches the platform view's queue and
+/// is recorded in order (RFC-0070 §4).
+#[test]
+fn a_command_on_an_elements_name_is_sent_and_recorded() {
+    let (mut interp, tree, rx) = wired(
+        "View V() {
+            Probe #[label: \"x\"] as probe
+            on mount => probe.doThing(3)
+        }",
+    );
+    render(&mut interp, &tree);
+    interp.tick();
+    assert_eq!(
+        interp.platform_commands("probe").unwrap(),
+        ["doThing(3)"],
+        "recorded for a test"
+    );
+    let changes = drain(&rx);
+    let sent: Vec<&str> = changes
+        .iter()
+        .filter_map(|c| match c {
+            PlatformViewChange::Command { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["doThing"], "sent to the main thread too");
 }
 
 #[test]

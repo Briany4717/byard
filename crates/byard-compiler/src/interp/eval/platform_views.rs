@@ -8,14 +8,16 @@
 //! event comes back as an [`InputEvent`](byard_core::InputEvent) of kind
 //! [`PlatformEvent`](byard_core::EventKind::PlatformEvent).
 
+use byard_core::bridge::HostValue;
 use byard_core::relay::{InputSender, PlatformChangeSender, WakeSlot};
 use byard_core::render::{
     Placement, PlatformClip, PlatformEmitter, PlatformViewChange, PlatformViewId,
 };
 
-use super::{Interpreter, PlatformEntry, PlatformState};
-use crate::interp::bridge::host_to_value;
-use crate::parser::ast::{Attr, AttrKind};
+use super::{Interpreter, Lowered, PlatformEntry, PlatformState, Value};
+use crate::diagnostics::CompileError;
+use crate::interp::bridge::{host_to_value, value_to_host};
+use crate::parser::ast::{Arg, Attr, AttrKind, Expr};
 use crate::symbol::Symbol;
 
 impl Interpreter {
@@ -53,6 +55,7 @@ impl Interpreter {
     pub(super) fn mount_platform_view(
         &mut self,
         name: &str,
+        anchor: Option<Symbol>,
         span: crate::diagnostics::Span,
     ) -> usize {
         let surface = self.drawing_surface;
@@ -84,6 +87,8 @@ impl Interpreter {
         };
         p.views.push(Some(PlatformEntry {
             id,
+            type_name: name.to_string(),
+            anchor,
             surface,
             wake_slot,
             sent: Vec::new(),
@@ -91,6 +96,7 @@ impl Interpreter {
             shown: None,
             rect: None,
             warned: std::collections::HashSet::new(),
+            commands: Vec::new(),
         }));
         if let Some(change) = create {
             self.send_platform_change(change);
@@ -150,6 +156,211 @@ impl Interpreter {
         }
     }
 
+    /// Lowers `anchor.method(args)` when `anchor` names a platform view
+    /// (RFC-0070 §4), or `None` when the receiver is an ordinary value or
+    /// controller, so the caller falls through to those.
+    ///
+    /// The command is queued, not sent: an action cannot borrow the
+    /// interpreter, so it raises a [`PendingPlatformCommand`] on a shared
+    /// queue that [`drain_platform_commands`](Self::drain_platform_commands)
+    /// places at the next `&mut self` point, as a controller call does.
+    pub(super) fn lower_platform_command(
+        &mut self,
+        callee: &Expr,
+        args: &[Arg],
+        span: crate::diagnostics::Span,
+    ) -> Option<Lowered> {
+        let Expr::Member { base, field, .. } = callee else {
+            return None;
+        };
+        let Expr::Ident(receiver, _) = base.as_ref() else {
+            return None;
+        };
+        // A name in scope is a controller, a value or a collection; only an
+        // element's `as` name (or its type name) is free to be a command
+        // target.
+        if self.env.lookup(receiver).is_some() {
+            return None;
+        }
+        let known = self.platform.as_ref().is_some_and(|p| {
+            p.views.iter().flatten().any(|e| {
+                e.anchor.as_ref().is_some_and(|a| a == receiver) || e.type_name == receiver.as_str()
+            })
+        });
+        if !known {
+            return None;
+        }
+        let method = field.as_str().to_string();
+        let mut arg_computes: Vec<Lowered> = args
+            .iter()
+            .map(|a| self.lower_expr(&a.value, None))
+            .collect();
+        let queue = std::rc::Rc::clone(&self.pending_platform_commands);
+        let diagnostics = std::rc::Rc::clone(&self.bridge.diagnostics);
+        let receiver = receiver.clone();
+        Some(Box::new(move |ctx| {
+            let mut host_args = Vec::with_capacity(arg_computes.len());
+            for compute in &mut arg_computes {
+                let value = compute(ctx);
+                let Some(host) = value_to_host(&value) else {
+                    diagnostics
+                        .borrow_mut()
+                        .push(CompileError::NonDataControllerArg {
+                            span,
+                            method: method.clone(),
+                        });
+                    return Value::Unit;
+                };
+                host_args.push(host);
+            }
+            queue.borrow_mut().push(PendingPlatformCommand {
+                anchor: receiver.clone(),
+                method: method.clone(),
+                args: host_args,
+            });
+            Value::Unit
+        }))
+    }
+
+    /// Places every platform command raised since the last drain: records it
+    /// on the view (for `byard test`) and queues it for the main thread.
+    pub(super) fn drain_platform_commands(&mut self) {
+        let pending: Vec<PendingPlatformCommand> =
+            std::mem::take(&mut *self.pending_platform_commands.borrow_mut());
+        for command in pending {
+            let slot = self.platform.as_ref().and_then(|p| {
+                p.views.iter().position(|e| {
+                    e.as_ref().is_some_and(|e| {
+                        e.anchor.as_ref().is_some_and(|a| a == &command.anchor)
+                            || e.type_name == command.anchor.as_str()
+                    })
+                })
+            });
+            let Some(slot) = slot else {
+                // The element unmounted between the action and the drain: a
+                // command to a gone view has nowhere to land.
+                continue;
+            };
+            let text = call_text(&command.method, &command.args);
+            let change = {
+                let Some(entry) = self
+                    .platform
+                    .as_mut()
+                    .and_then(|p| p.views.get_mut(slot))
+                    .and_then(Option::as_mut)
+                else {
+                    continue;
+                };
+                entry.commands.push(text);
+                PlatformViewChange::Command {
+                    view: entry.id,
+                    name: command.method,
+                    args: HostValue::List(command.args),
+                }
+            };
+            self.send_platform_change(change);
+        }
+    }
+
+    /// Raises a platform view's event, as its OS half would (RFC-0069 §2),
+    /// for a test script: the handler in `byld` runs in this tick's order.
+    ///
+    /// # Errors
+    ///
+    /// When no mounted platform view has the `as` name (or type name) `view`.
+    pub fn emit_platform_event(
+        &mut self,
+        view: &str,
+        event: &str,
+        value: HostValue,
+    ) -> Result<(), String> {
+        let (id, type_name) = {
+            let entry = self.platform_entry_named(view)?;
+            (entry.id, entry.type_name.clone())
+        };
+        if let Some(info) = byard_core::render::platform::info(&type_name) {
+            if !info.events.contains(&event) {
+                let known = if info.events.is_empty() {
+                    "it raises none".to_string()
+                } else {
+                    format!(
+                        "it raises {}",
+                        info.events
+                            .iter()
+                            .map(|e| format!("`{e}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                return Err(format!("`{type_name}` raises no event `{event}`: {known}"));
+            }
+        }
+        self.dispatch_events(&[byard_core::InputEvent {
+            surface: byard_core::SurfaceId::MAIN,
+            kind: byard_core::EventKind::PlatformEvent,
+            pos: (0.0, 0.0),
+            delta: (0.0, 0.0),
+            payload: Some(byard_core::InputPayload::Platform {
+                view: id,
+                event: event.to_string(),
+                value,
+            }),
+            time_ms: 0,
+            mods: byard_core::KeyModifiers::default(),
+        }]);
+        Ok(())
+    }
+
+    /// The commands `view` has been sent, in order, formatted `name(args)`:
+    /// what a `byard test` step asserts.
+    ///
+    /// # Errors
+    ///
+    /// When no mounted platform view has the `as` name (or type name) `view`.
+    pub fn platform_commands(&self, view: &str) -> Result<Vec<String>, String> {
+        let entry = self.platform_entry_named(view)?;
+        Ok(entry.commands.clone())
+    }
+
+    /// The `as` name (or type name) of every mounted platform view, for an
+    /// error that says what could be named.
+    #[must_use]
+    pub fn platform_view_names(&self) -> Vec<String> {
+        self.platform
+            .as_ref()
+            .into_iter()
+            .flat_map(|p| p.views.iter().flatten())
+            .map(|e| {
+                e.anchor
+                    .as_ref()
+                    .map_or_else(|| e.type_name.clone(), |a| a.as_str().to_string())
+            })
+            .collect()
+    }
+
+    fn platform_entry_named(&self, view: &str) -> Result<&PlatformEntry, String> {
+        self.platform
+            .as_ref()
+            .into_iter()
+            .flat_map(|p| p.views.iter().flatten())
+            .find(|e| e.anchor.as_ref().is_some_and(|a| a.as_str() == view) || e.type_name == view)
+            .ok_or_else(|| {
+                let names = self.platform_view_names();
+                if names.is_empty() {
+                    format!("no platform view is mounted; `{view}` names nothing")
+                } else {
+                    format!(
+                        "no platform view named `{view}`; the mounted ones are {}",
+                        names
+                            .iter()
+                            .map(|n| format!("`{n}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+            })
+    }
+
     /// Lowers the handlers of a platform view's declared events, and records
     /// where the view was drawn (RFC-0069 §2, §3).
     ///
@@ -166,6 +377,7 @@ impl Interpreter {
         rect: crate::interp::intrinsics::Rect,
         opacity: f32,
         transform: byard_core::frame::Transform,
+        elem_idx: Option<u32>,
     ) {
         let Some(p) = &mut self.platform else {
             return;
@@ -258,6 +470,8 @@ impl Interpreter {
             opacity,
             visible: drawn.w > 0.0 && drawn.h > 0.0,
         };
+        let shown = placement.is_shown();
+        let visible = placement.visible_rect();
         let changed = self
             .platform
             .as_ref()
@@ -275,6 +489,50 @@ impl Interpreter {
                 entry.rect = Some(placement.rect);
             }
             frame.push_placement(placement);
+        }
+
+        let anchor = self
+            .platform
+            .as_ref()
+            .and_then(|p| p.views.get(slot))
+            .and_then(Option::as_ref)
+            .and_then(|e| e.anchor.clone());
+        if self.access.on {
+            self.access_platform(
+                frame,
+                name,
+                attrs,
+                anchor.clone(),
+                elem_idx,
+                rect,
+                &transform,
+            );
+        }
+        // Headless there is no window, so no OS view can be made (RFC-0069
+        // §11): the element draws a placeholder, or the picture the view's
+        // `snapshot` returns, in its own rect (clipped like the OS view would
+        // be) instead.
+        if self
+            .platform
+            .as_ref()
+            .and_then(|p| p.input.as_ref())
+            .is_none()
+            && shown
+        {
+            self.paint_platform_placeholder(
+                frame,
+                slot,
+                name,
+                attrs,
+                anchor,
+                crate::interp::intrinsics::Rect::new(
+                    visible.x,
+                    visible.y,
+                    visible.width,
+                    visible.height,
+                ),
+                opacity,
+            );
         }
 
         // The handlers of the events the view declared, lowered against this
@@ -299,6 +557,102 @@ impl Interpreter {
         {
             entry.handlers = handlers;
         }
+    }
+
+    /// Draws what stands in for an OS view in a run with no window (RFC-0069
+    /// §11): the view's [`snapshot`](byard_core::render::PlatformView::snapshot)
+    /// when it returns one, else a faint panel with the element's name and its
+    /// `str` props, at the element's rect.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_platform_placeholder(
+        &mut self,
+        frame: &mut byard_core::frame::RenderFrame,
+        slot: usize,
+        name: &str,
+        attrs: &[Attr],
+        anchor: Option<Symbol>,
+        rect: crate::interp::intrinsics::Rect,
+        opacity: f32,
+    ) {
+        let id = self
+            .platform
+            .as_ref()
+            .and_then(|p| p.views.get(slot))
+            .and_then(Option::as_ref)
+            .map(|e| e.id);
+        // A linked Rust view may know how to draw itself; a stand-in never
+        // does. Asking costs one registry lookup per headless frame.
+        if let Some(view) = byard_core::render::platform::create(name) {
+            if let Some(image) = view.snapshot() {
+                let Some(id) = id else { return };
+                let src = format!("platform-snapshot:{}", id.index());
+                frame.push_texture(byard_core::frame::TextureSampler {
+                    rect: [rect.x, rect.y, rect.w, rect.h],
+                    src: src.clone(),
+                    fit: byard_core::frame::ImageFit::Fill,
+                    radii: [0.0; 4],
+                    smooth: 0.0,
+                    opacity,
+                    dirty: true,
+                });
+                self.pending_snapshots.insert(src, image);
+                return;
+            }
+        }
+        frame.push_instance(byard_core::frame::BoxInstance {
+            rect: [rect.x, rect.y, rect.w, rect.h],
+            color: [1.0, 1.0, 1.0, 0.008 * opacity],
+            radii: [8.0; 4],
+            transform: byard_core::frame::Transform::IDENTITY,
+            smooth: 0.0,
+        });
+        let mut title = name.to_string();
+        if let Some(anchor) = anchor {
+            title.push_str(" \"");
+            title.push_str(anchor.as_str());
+            title.push('"');
+        }
+        let mut lines = vec![title];
+        if let Some(info) = byard_core::render::platform::info(name) {
+            for prop in info.props {
+                if prop.ty == byard_core::render::NativePropType::Str {
+                    if let Some(value) = self.eval_str_prop(attrs, prop.name) {
+                        lines.push(format!("{}: {value}", prop.name));
+                    }
+                }
+            }
+        }
+        let mut color = super::intrinsics::color_rgba_auto(self.theme.on_surface());
+        color[3] *= 0.6 * opacity;
+        let family = self.resolve_family(&[]);
+        frame.begin_clip(byard_core::frame::Rect::new(rect.x, rect.y, rect.w, rect.h));
+        let mut y = rect.y + 6.0;
+        for line in lines {
+            frame.push_text(byard_core::TextLine {
+                align: byard_core::frame::TextAlign::Start,
+                max_lines: 1,
+                ellipsis: true,
+                weight: 400,
+                family: family.clone(),
+                variations: None,
+                x: rect.x + 8.0,
+                y,
+                text: line,
+                font_size: 12.0,
+                color,
+                dirty: true,
+            });
+            y += 16.0;
+        }
+        frame.end_clip();
+    }
+
+    /// The snapshots the headless draw collected, keyed by the texture source
+    /// their frame names them with, drained so `App::shot` uploads each once.
+    pub fn take_snapshots(&mut self) -> Vec<(String, byard_core::render::Image)> {
+        std::mem::take(&mut self.pending_snapshots)
+            .into_iter()
+            .collect()
     }
 
     /// Tells the OS views of this surface that were not drawn this frame to
@@ -413,5 +767,44 @@ impl Interpreter {
                 .flatten()
                 .any(|e| e.surface == surface && e.wake_slot.is_dirty())
         })
+    }
+}
+
+/// A platform-view command raised by a running action and not yet placed.
+pub(super) struct PendingPlatformCommand {
+    /// The element `as` name (or type name) the call was written on.
+    pub(super) anchor: Symbol,
+    /// The method name, as byld writes it.
+    pub(super) method: String,
+    /// Arguments, converted to the boundary value.
+    pub(super) args: Vec<HostValue>,
+}
+
+/// Formats one command as a test writes it: `goBack()`, `find("docs")`.
+fn call_text(method: &str, args: &[HostValue]) -> String {
+    let args: Vec<String> = args.iter().map(host_text).collect();
+    format!("{method}({})", args.join(", "))
+}
+
+/// One boundary value as byld would write it, for a command assertion.
+fn host_text(value: &HostValue) -> String {
+    match value {
+        HostValue::Unit => "()".to_string(),
+        HostValue::Bool(b) => b.to_string(),
+        HostValue::Int(n) => n.to_string(),
+        HostValue::Float(f) => f.to_string(),
+        HostValue::Str(s) => format!("{s:?}"),
+        HostValue::List(items) => {
+            let items: Vec<String> = items.iter().map(host_text).collect();
+            format!("[{}]", items.join(", "))
+        }
+        HostValue::Record(fields) => {
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", host_text(v)))
+                .collect();
+            format!("{{{}}}", fields.join(", "))
+        }
+        HostValue::Bytes(bytes) => format!("bytes({})", bytes.len()),
     }
 }

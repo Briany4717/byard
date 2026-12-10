@@ -576,6 +576,7 @@ mod tests {
     use x11rb::wrapper::ConnectionExt as _;
 
     static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     struct Stub;
 
@@ -715,6 +716,9 @@ mod tests {
 
     #[test]
     fn wayland_host_follows_layout_scale_clip_occlusion_and_destroys() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Ok(conn) = Connection::connect_to_env() else {
             return;
         };
@@ -820,6 +824,9 @@ mod tests {
 
     #[test]
     fn wayland_100_mounts_and_unmounts_keep_no_host() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Ok(conn) = Connection::connect_to_env() else {
             return;
         };
@@ -866,6 +873,9 @@ mod tests {
                 &[],
                 &mut || {},
             );
+            if i % 10 == 9 {
+                queue.roundtrip(&mut state).unwrap();
+            }
         }
         queue.roundtrip(&mut state).unwrap();
         assert!(hosts.live.is_empty());
@@ -876,6 +886,9 @@ mod tests {
 
     #[test]
     fn x11_host_follows_layout_scale_clip_occlusion_and_destroys() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Ok((conn, screen_num)) = RustConnection::connect(None) else {
             return;
         };

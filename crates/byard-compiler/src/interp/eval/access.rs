@@ -439,6 +439,39 @@ impl Interpreter {
         self.push_leaf(frame, node);
     }
 
+    /// Records a platform view (RFC-0069 §8, §11) with the role its
+    /// attributes declare, a group unless they say otherwise. It has no tree
+    /// of its own in Byard, so its name is where it is: the placeholder's
+    /// `platform view Name "anchor"`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn access_platform(
+        &mut self,
+        frame: &mut RenderFrame,
+        name: &str,
+        attrs: &[Attr],
+        anchor: Option<Symbol>,
+        elem: Option<u32>,
+        rect: Rect,
+        transform: &Transform,
+    ) {
+        if !self.access.on || self.access.hidden > 0 {
+            return;
+        }
+        let Some(elem) = elem else { return };
+        if self.eval_bool_prop(attrs, "a11y_hidden") == Some(true) {
+            return;
+        }
+        let role = self.declared_role(attrs).unwrap_or(AccessRole::Group);
+        let label = self.access_label(attrs).unwrap_or_else(|| match anchor {
+            Some(anchor) => format!("platform view {name} \"{}\"", anchor.as_str()),
+            None => format!("platform view {name}"),
+        });
+        let mut node = self.leaf(role, elem, Some(label), bounds(rect, transform));
+        self.add_interaction(&mut node, elem);
+        self.apply_declared(&mut node, attrs, false);
+        self.push_leaf(frame, node);
+    }
+
     /// Enters a navigation container. A `NavHost` is a tab list whose tabs are
     /// the screens alive; a stack has no node of its own.
     pub(super) fn access_enter_nav(

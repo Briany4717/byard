@@ -233,13 +233,17 @@ pub struct BundleConfig {
     pub homepage: Option<String>,
 }
 
-/// One element of `[native_views]`: a name and the properties it takes.
+/// One element of `[native_views]`: a name, the properties it takes and the
+/// events it raises.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeViewDecl {
     /// The element's name, as `byld` writes it.
     pub name: String,
     /// Its properties, in the order written.
     pub props: Vec<byard_core::render::registry::DeclaredProp>,
+    /// The events it can raise, written as `events = ["title", …]` (RFC-0069
+    /// §Q8): what a handler in `byld` may name on the element.
+    pub events: Vec<String>,
 }
 
 /// The `[http]` table: the origins an app's requests resolve against, so its
@@ -761,11 +765,13 @@ fn parse_icon(project: Option<&toml::Value>, root: &Path) -> Result<Option<PathB
 /// [native_views.Map]
 /// lat = "float"
 /// zoom = { type = "float", layout = true }
+/// events = ["moved"]
 /// ```
 ///
 /// A property's type is one of `int`, `float`, `bool`, `str`, `color`, `vec2`
 /// or `floats`. `layout = true` says a change to it can change the element's
-/// size, which is what the Rust side's `#[prop(layout)]` says.
+/// size, which is what the Rust side's `#[prop(layout)]` says. `events` lists
+/// the events the element raises, which a handler in `byld` may name.
 fn parse_native_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String> {
     parse_declared_views(table, "native_views")
 }
@@ -811,7 +817,22 @@ fn parse_declared_views(table: &toml::Table, key: &str) -> Result<Vec<NativeView
             .as_table()
             .ok_or_else(|| err(format!("`{name}` must be a table of properties")))?;
         let mut props = Vec::new();
+        let mut events = Vec::new();
         for (prop, spec) in body {
+            if prop == "events" {
+                let list = spec.as_array().ok_or_else(|| {
+                    err(format!(
+                        "`{name}.events` must be a list of event names, like [\"title\"]"
+                    ))
+                })?;
+                for event in list {
+                    let event = event
+                        .as_str()
+                        .ok_or_else(|| err(format!("`{name}.events` must hold event names")))?;
+                    events.push(event.to_string());
+                }
+                continue;
+            }
             let (ty, layout) = match spec {
                 toml::Value::String(written) => (prop_type(name, prop, written)?, false),
                 toml::Value::Table(spec) => {
@@ -848,6 +869,7 @@ fn parse_declared_views(table: &toml::Table, key: &str) -> Result<Vec<NativeView
         out.push(NativeViewDecl {
             name: name.clone(),
             props,
+            events,
         });
     }
     Ok(out)

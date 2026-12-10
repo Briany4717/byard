@@ -6,6 +6,8 @@
 //! lays out and draws its placeholder, so a program using one runs rather than
 //! stopping on a host that cannot embed it.
 
+// The stubs keep the signatures of the real backend, so the host code above
+// compiles unchanged everywhere; some take `self` only for that.
 #![allow(clippy::unused_self)]
 
 use byard_core::render::{HostKind, HostParent, Placement};

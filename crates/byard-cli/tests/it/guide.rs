@@ -496,6 +496,7 @@ fn every_byld_sample_in_the_guide_checks() {
             ty: byard_core::render::registry::NativePropType::Str,
             layout: false,
         }],
+        &["title".to_string()],
     );
     let blocks = all_blocks();
     let tally = match check_samples(&blocks) {

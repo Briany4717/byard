@@ -494,6 +494,7 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             guarded: false,
             fns: top_fns.clone(),
             declared: HashSet::new(),
+            anchors: HashSet::new(),
             views: &names,
             view_params: &view_params,
             records: &records,
@@ -561,6 +562,7 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             guarded: false,
             fns: top_fns.clone(),
             declared: HashSet::new(),
+            anchors: HashSet::new(),
             views: &names,
             view_params: &view_params,
             records: &records,
@@ -768,6 +770,7 @@ fn check_top_fns(
         // The constants are names a function may read, public or private;
         // their types are not known yet (they may call these functions).
         declared: consts.iter().map(|c| c.name.clone()).collect(),
+        anchors: HashSet::new(),
         views: &no_views,
         view_params: &no_view_params,
         records,
@@ -988,6 +991,7 @@ fn check_consts(
                 guarded: false,
                 fns: fns.clone(),
                 declared: untyped.clone(),
+                anchors: HashSet::new(),
                 views: &no_views,
                 view_params: &no_view_params,
                 records,
@@ -1175,6 +1179,9 @@ struct Checker<'a> {
     /// Every name the view declares at its top level, whatever the order: a
     /// `let` may read a `var` written below it.
     declared: HashSet<Symbol>,
+    /// The `as` names of platform views written above, which a member call
+    /// may take as its receiver (RFC-0070 §4) though they are not values.
+    anchors: HashSet<Symbol>,
     /// The program's views, whose call arguments are values.
     views: &'a HashSet<Symbol>,
     /// The declared parameters of those views.
@@ -2937,6 +2944,14 @@ impl Checker<'_> {
                 self.check_provide(ty, fields, *span, top_level);
             }
             Member::Element(el) => {
+                // A platform view's `as` name is a command receiver for what
+                // is written below it (RFC-0070 §4), though it is never a
+                // value of its own.
+                if let Some(anchor) = &el.anchor_name {
+                    if byard_core::render::platform::info(el.name.as_str()).is_some() {
+                        self.anchors.insert(anchor.clone());
+                    }
+                }
                 // What a view is called with is a value. An intrinsic's named
                 // argument may be one of its own words.
                 let is_view = self.views.contains(&el.name);
@@ -4833,6 +4848,14 @@ impl Checker<'_> {
             return Ty::Unknown;
         }
         if let Expr::Member { base, field, span } = callee {
+            // `page.goBack()`: an element's `as` name receives commands; it
+            // is not a value, so it is not looked up as one.
+            if matches!(base.as_ref(), Expr::Ident(name, _) if self.anchors.contains(name)) {
+                for arg in args {
+                    self.check_expr(&arg.value);
+                }
+                return Ty::Unknown;
+            }
             let recv = self.value(base);
             let recv = self.read_as_it_is(base, recv);
             // What a method of a value is called with is a value. An

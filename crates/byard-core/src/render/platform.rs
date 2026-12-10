@@ -261,8 +261,9 @@ pub enum HostKind {
     /// Byard's `CAMetalLayer` on macOS, a composition visual on Windows.
     /// Placement is exact and atomic with the present.
     Layer,
-    /// A child window: an `HWND` on Windows. Placement is exact but may lag
-    /// the frame by one, as RFC-0069 §3 documents.
+    /// A child window: an `HWND` on Windows, a child `Window` on X11.
+    /// Placement is exact but may lag the frame by one, as RFC-0069 §3
+    /// documents (X11 has no atomic commit).
     ChildWindow,
     /// A `wl_subsurface` on Wayland.
     Subsurface,
@@ -292,8 +293,9 @@ impl std::error::Error for PlatformViewError {}
 /// The OS view Byard made for a platform view to fill (RFC-0069 §2).
 ///
 /// What it points at depends on [`HostKind`]: an `NSView` on macOS, an `HWND`
-/// (or an `IDCompositionVisual`) on Windows, a `wl_surface` on Wayland. It is a
-/// borrowed raw pointer: valid for the call it is handed to, never stored.
+/// (or an `IDCompositionVisual`) on Windows, a `wl_surface` on Wayland and an
+/// X11 `Window`. It is a borrowed raw pointer: valid for the call it is handed
+/// to, never stored.
 #[derive(Clone, Copy, Debug)]
 pub struct HostParent {
     ptr: NonNull<std::ffi::c_void>,

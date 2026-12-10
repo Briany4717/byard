@@ -725,7 +725,7 @@ dependencies = [
  "wayland-protocols",
  "wgpu",
  "winit",
- "x11rb",
+ "x11-dl",
  "xkbcommon-dl",
 ]
 

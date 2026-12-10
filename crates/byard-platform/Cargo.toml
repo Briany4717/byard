@@ -60,8 +60,10 @@ smithay-client-toolkit = { version = "0.19", default-features = false, features 
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
-x11rb = "0.13"
 xkbcommon-dl = { version = "0.4", optional = true }
+# RFC-0069 §9: the X11 child-window host. winit already loads Xlib on X11, so
+# this is the same library, named here because this crate now calls it.
+x11-dl = "2.21"
 # The AT-SPI adapter of a surface on the shell backend (RFC-0068 §8). The same
 # crate `accesskit_winit` uses underneath.
 accesskit_unix = { version = "0.24", default-features = false, optional = true }

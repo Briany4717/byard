@@ -27,7 +27,8 @@ struct WebView {
 impl PlatformView for WebView {
     fn create(&mut self, host: &mut Host<'_>) -> Result<(), PlatformViewError> {
         // `host.parent()` is the OS view Byard made for this element: an
-        // NSView on macOS. Attach the real view to it and fill it.
+        // NSView on macOS, a wl_surface on Wayland, an X11 Window. Attach
+        // the real view to it and fill it.
         self.web = Some(build_webview(host.parent(), &self.url, host.emitter())?);
         Ok(())
     }
@@ -122,9 +123,29 @@ partial opacity.
 
 The host is an `NSView` above Byard's `CAMetalLayer` on macOS, and the placement is
 applied inside the `CATransaction` that presents the frame, so the OS view and the
-content around it move together and never one frame apart. Other hosts get the same
-element and the same Rust trait; one that cannot embed an OS view yet draws the
-element's placeholder and runs the program.
+content around it move together and never one frame apart.
+
+On Linux there are two hosts, picked from the window's own handle:
+
+- **Wayland**: a `wl_subsurface` of the window's surface, made on the window's
+  connection, so it works for a `Window` and for a `Panel` (layer-shell) alike. While
+  the view moves it is synchronised, so its position, crop and size apply with the
+  commit that presents Byard's frame; once the frame is presented it is desynchronised
+  again and the embedded engine can present on its own. `wp_viewport` maps the
+  physical buffer onto the logical size, so a fractional scale from
+  `wp_fractional_scale_v1` is exact. A rounded clip is approximated by its rectangle.
+  This needs the `wayland-shell` feature, the one that carries the Wayland protocol
+  code (the `byard` command has it on).
+- **X11**: two child windows, the outer one the visible part of the element and the
+  inner one the element's whole rect inside it. The server clips the inner to the
+  outer, so a scroll keeps the embedded view at its full size. X11 has no atomic
+  commit, so a move can show one frame early or late; that is the one thing it cannot
+  make exact.
+
+WPE WebKit is the reference engine on Linux (it embeds without a toolkit, so Byard
+needs no GTK). When no host fits (an XCB-only window, a compositor with no
+`wl_subcompositor`, or `BYARD_PLATFORM_VIEW=texture` forcing it), the surface falls
+back to the external-texture path and says so once on standard error.
 
 ## Cost
 

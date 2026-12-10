@@ -850,6 +850,13 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let size = to_window_size(window.inner_size(), scale_factor);
                 self.host.on_resize(surface, size);
+                // The platform-view hosts keep the scale they were attached
+                // with, so a move to another monitor tells them again
+                // (RFC-0069 §1, §9). Attaching is idempotent.
+                if !self.views.is_empty() {
+                    let context = WindowContext::new(&*window, surface, scale_factor);
+                    self.views.attached(&context);
+                }
                 window.request_redraw();
             }
 

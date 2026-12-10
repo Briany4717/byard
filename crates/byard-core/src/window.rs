@@ -23,7 +23,7 @@
 //!   thread that owns them.
 //! - It borrows from the call (`&WindowContext<'_>`), so a view cannot store
 //!   it past the call that received it.
-//! - A [`WindowView`] hears [`window_destroyed`](WindowView::window_destroyed)
+//! - A [`WindowView`] hears [`WindowView::window_destroyed`]
 //!   before the platform window is dropped, so its handle cannot dangle: the
 //!   call that tells it still has a live window behind the context.
 //! - Every accessor that reaches the platform checks the thread it was made
@@ -294,7 +294,7 @@ impl<'a> Windows<'a> {
 /// [`WindowContext`] when its window is made and to hear that the window is
 /// going before the platform window is dropped. The context is borrowed for
 /// the call and cannot be stored: tie a platform object to the window here and
-/// let it go in [`window_destroyed`](Self::window_destroyed), while the handle
+/// let it go in [`WindowView::window_destroyed`](Self::window_destroyed), while the handle
 /// is still valid.
 ///
 /// It is called on the main thread, for every surface the host opens: a

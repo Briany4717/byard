@@ -10,8 +10,10 @@
 //!
 //! The presenter wraps the whole of a changed frame in the platform's
 //! transaction ([`present`](PlatformViewsShared::present)): on macOS a
-//! `CATransaction` whose commit also presents the Byard frame, so the OS views
-//! and the content around them land together and never one frame apart.
+//! `CATransaction` whose commit also presents the Byard frame, on Wayland a
+//! synchronised subsurface commit that the parent's present applies, so the OS
+//! views and the content around them land together and never one frame apart.
+//! X11 has no such transaction, and says so.
 //!
 //! # Cost when unused
 //!
@@ -143,7 +145,7 @@ impl Hosts {
         self.backend.attach(window);
     }
 
-    fn detach(&mut self, _window: &WindowContext<'_>) {
+    fn detach(&mut self, window: &WindowContext<'_>) {
         for mut entry in self.live.drain(..) {
             if let Some(mut cx) = host_for(&self.backend, &entry) {
                 entry.view.destroy(&mut cx);
@@ -151,7 +153,7 @@ impl Hosts {
             entry.host.remove();
         }
         self.occluded.clear();
-        self.backend.detach();
+        self.backend.detach(window);
     }
 
     fn occluded(&mut self, surface: byard_core::SurfaceId, occluded: bool) {
@@ -189,6 +191,12 @@ impl Hosts {
                 }
             }
         }
+        self.backend.commit_surface(surface);
+        for entry in &self.live {
+            if entry.surface == surface {
+                entry.host.after_present();
+            }
+        }
         self.backend.commit();
     }
 
@@ -219,6 +227,14 @@ impl Hosts {
         present();
         #[cfg(test)]
         self.trace.push("present");
+        // A host whose placement was applied in synchronised mode lets its
+        // embedded engine present on its own again, now that the parent
+        // commit that carried the move is done (RFC-0069 §3).
+        for placement in placements {
+            if let Some(entry) = self.live.iter().find(|l| l.id == placement.view) {
+                entry.host.after_present();
+            }
+        }
         self.backend.commit();
         #[cfg(test)]
         self.trace.push("commit");

@@ -1039,19 +1039,22 @@ impl Shell {
             return;
         }
         surf.scale = scale;
-        if !surf.configured {
-            return;
-        }
-        self.apply_scale(id);
-        if let Some(size) = self.window_size(id) {
-            if self.surfs.get(id).is_some_and(|s| s.drawable) {
-                self.host.on_resize(id, size);
+        let configured = surf.configured;
+        if configured {
+            self.apply_scale(id);
+            if let Some(size) = self.window_size(id) {
+                if self.surfs.get(id).is_some_and(|s| s.drawable) {
+                    self.host.on_resize(id, size);
+                }
+            }
+            if let Some(surf) = self.surfs.get_mut(id) {
+                surf.want_draw = true;
+                self.queued.push(id);
             }
         }
-        if let Some(surf) = self.surfs.get_mut(id) {
-            surf.want_draw = true;
-            self.queued.push(id);
-        }
+        // The platform-view hosts keep the scale they were attached with:
+        // tell them again, which is idempotent (RFC-0069 §1, §9).
+        self.attach_views(id);
     }
 
     /// Sends the input region of `id` if it differs from the one it has.

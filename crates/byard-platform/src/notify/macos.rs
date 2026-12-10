@@ -349,8 +349,13 @@ fn set_progress(fraction: Option<f64>) -> Result<(), SystemError> {
     if let Some(fraction) = fraction {
         PROGRESS.store(drawn_fraction(fraction).to_bits(), Ordering::Relaxed);
         let frame = CGRect::new(CGPoint::ZERO, unsafe { tile.size() });
+        let Some(class) = progress_class() else {
+            return Err(SystemError::failed(
+                "the dock progress view class could not be registered",
+            ));
+        };
         let view: Retained<NSView> = unsafe {
-            let allocated: Allocated<NSView> = msg_send_id![progress_class(), alloc];
+            let allocated: Allocated<NSView> = msg_send_id![class, alloc];
             msg_send_id![allocated, initWithFrame: frame]
         };
         unsafe {
@@ -367,19 +372,22 @@ fn set_progress(fraction: Option<f64>) -> Result<(), SystemError> {
 }
 
 /// The dock tile's progress view, made once.
-fn progress_class() -> &'static objc2::runtime::AnyClass {
-    if let Some(class) = objc2::runtime::AnyClass::get("ByardDockProgressView") {
-        return class;
+fn progress_class() -> Option<&'static objc2::runtime::AnyClass> {
+    const NAME: &str = "ByardDockProgressView";
+    if let Some(class) = objc2::runtime::AnyClass::get(NAME) {
+        return Some(class);
     }
-    let mut builder = ClassBuilder::new("ByardDockProgressView", NSView::class())
-        .expect("the progress view class is made once");
+    // `None` here means another thread registered the class since the lookup.
+    let Some(mut builder) = ClassBuilder::new(NAME, NSView::class()) else {
+        return objc2::runtime::AnyClass::get(NAME);
+    };
     unsafe {
         builder.add_method(
             sel!(drawRect:),
             draw_progress as unsafe extern "C" fn(_, _, _),
         );
     }
-    builder.register()
+    Some(builder.register())
 }
 
 /// Draws the app's icon with the progress bar over its bottom edge.
@@ -416,7 +424,9 @@ fn install_delegate() {
     let Some(_mtm) = MainThreadMarker::new() else {
         return;
     };
-    let class = delegate_class();
+    let Some(class) = delegate_class() else {
+        return;
+    };
     let delegate: Retained<AnyObject> = unsafe { msg_send_id![class, new] };
     let center = unsafe { UNUserNotificationCenter::currentNotificationCenter() };
     // The typed setter wants a `ProtocolObject`, which a class built by hand at
@@ -428,12 +438,15 @@ fn install_delegate() {
 }
 
 /// The delegate class, made once.
-fn delegate_class() -> &'static objc2::runtime::AnyClass {
-    if let Some(class) = objc2::runtime::AnyClass::get("ByardNotificationDelegate") {
-        return class;
+fn delegate_class() -> Option<&'static objc2::runtime::AnyClass> {
+    const NAME: &str = "ByardNotificationDelegate";
+    if let Some(class) = objc2::runtime::AnyClass::get(NAME) {
+        return Some(class);
     }
-    let mut builder = ClassBuilder::new("ByardNotificationDelegate", NSObject::class())
-        .expect("the notification delegate class is made once");
+    // `None` here means another thread registered the class since the lookup.
+    let Some(mut builder) = ClassBuilder::new(NAME, NSObject::class()) else {
+        return objc2::runtime::AnyClass::get(NAME);
+    };
     unsafe {
         builder.add_method(
             sel!(userNotificationCenter:willPresentNotification:withCompletionHandler:),
@@ -444,7 +457,7 @@ fn delegate_class() -> &'static objc2::runtime::AnyClass {
             did_receive as unsafe extern "C" fn(_, _, _, _, _),
         );
     }
-    builder.register()
+    Some(builder.register())
 }
 
 /// A notification arrives while the app is in front: show it anyway, which

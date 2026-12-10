@@ -138,19 +138,6 @@ pub fn resident_bytes() -> Option<u64> {
     platform_resident_bytes()
 }
 
-/// Returns the footprint used to measure memory freed on critical pressure.
-///
-/// On Windows, the working set (`WorkingSetSize`) is trimmed by the OS on its
-/// own schedule, so measuring it does not reflect pages the app actually gave
-/// back; this returns `PROCESS_MEMORY_COUNTERS_EX::PrivateUsage` (private
-/// commit charge via `K32GetProcessMemoryInfo`), which drops as soon as freed
-/// heap pages are decommitted. On Linux and macOS, this returns
-/// [`resident_bytes()`].
-#[must_use]
-pub fn private_commit_bytes() -> Option<u64> {
-    platform_resident_bytes()
-}
-
 struct TrimState {
     pending: AtomicBool,
     in_flight: AtomicBool,

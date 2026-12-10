@@ -710,7 +710,6 @@ dependencies = [
  "byard-compiler",
  "byard-core",
  "byard-test-gpu",
- "glyphon",
  "image",
  "pollster",
  "raw-window-handle",

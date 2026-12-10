@@ -1545,15 +1545,29 @@ mod tests {
     /// Shapes `text` the way the paint side does, on a `FontSystem` prepared
     /// the way the paint side prepares one, and returns the run's width.
     fn painted_width(fonts: &crate::frame::FontTable, family: Option<&str>, text: &str) -> f32 {
-        painted_width_in(FontSystem::new(), fonts, family, text)
+        let mut fs = FontSystem::new();
+        let mut loaded = std::collections::HashSet::new();
+        load_missing(fs.db_mut(), &mut loaded, fonts);
+        let mut buf = Buffer::new(&mut fs, Metrics::new(32.0, 38.4));
+        let mut l = line(text, 32.0);
+        l.family = family.map(std::sync::Arc::from);
+        shape_line(&mut fs, &mut buf, &l, None, 0);
+        buf.layout_runs().fold(0.0_f32, |w, r| w.max(r.line_w))
     }
 
-    fn painted_width_in(
-        mut fs: FontSystem,
+    /// Shapes `text` on a paint-side `FontSystem` whose database holds only
+    /// the bundled fallback face, so the only way it can see the test family
+    /// is the frame's table.
+    fn painted_width_without_system_fonts(
         fonts: &crate::frame::FontTable,
         family: Option<&str>,
         text: &str,
     ) -> f32 {
+        const FALLBACK_FONT: &[u8] =
+            include_bytes!("../../../byard-cli/examples/assets/fonts/Manrope-Variable.ttf");
+        let mut db = glyphon::fontdb::Database::new();
+        db.load_font_data(FALLBACK_FONT.to_vec());
+        let mut fs = FontSystem::new_with_locale_and_db("en-US".to_string(), db);
         let mut loaded = std::collections::HashSet::new();
         load_missing(fs.db_mut(), &mut loaded, fonts);
         let mut buf = Buffer::new(&mut fs, Metrics::new(32.0, 38.4));
@@ -1594,34 +1608,22 @@ mod tests {
              disagree about `{resolved}`"
         );
 
-        // The control, and the reason this test cannot pass vacuously: with
-        // the table withheld from the paint side, the same line falls back to
-        // the system font and the widths part company. If this assertion ever
-        // fails, the one above proves nothing.
-        //
-        // The control needs a font system that does not have the family, and
-        // the machine running the suite may have it installed: drop the
-        // system's own faces of it first.
-        let mut without = FontSystem::new();
-        let installed: Vec<_> = without
-            .db()
-            .faces()
-            .filter(|face| face.families.iter().any(|(name, _)| *name == resolved))
-            .map(|face| face.id)
-            .collect();
-        for id in installed {
-            without.db_mut().remove_face(id);
-        }
-        let unregistered = painted_width_in(
-            without,
+        // The control, and the reason this test cannot pass vacuously: on a
+        // paint side with no system fonts at all, the family measures only
+        // because the table delivered it, and withholding the table leaves the
+        // line without a face. This holds even on a machine that happens to
+        // have the family installed, where the agreement above could be the
+        // system's copy rather than the table's.
+        let delivered = painted_width_without_system_fonts(&fonts, Some(&resolved), text);
+        let unregistered = painted_width_without_system_fonts(
             &crate::frame::FontTable::default(),
             Some(&resolved),
             text,
         );
         assert!(
-            (from_layout - unregistered).abs() > 0.01,
-            "a family the paint side never loaded still measured {unregistered}, \
-             so the agreement above is not evidence of anything"
+            (delivered - unregistered).abs() > 0.01,
+            "a paint side with no system fonts measured {unregistered} both with and \
+             without the table, so the family never arrived"
         );
     }
 

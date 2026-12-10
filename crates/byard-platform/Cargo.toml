@@ -82,9 +82,6 @@ byard-compiler = { path = "../byard-compiler" }
 # Dumps readback frames to PNG for visual verification (gated behind
 # BYARD_DUMP_PNG); dev-only, never in the shipped engine.
 image = { workspace = true, features = ["png"] }
-# The font fallback control asks the system's font database whether a family
-# is installed. Already in the tree through byard-core, at the same version.
-glyphon = "0.11"
 
 [lints]
 workspace = true

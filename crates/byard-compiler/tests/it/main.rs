@@ -58,6 +58,7 @@ mod layout_motion;
 mod let_functions;
 mod let_in_actions;
 mod list_reductions;
+mod memory_pressure;
 mod modal_overlay;
 mod native_view_async;
 mod native_view_element;

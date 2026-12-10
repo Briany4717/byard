@@ -574,6 +574,29 @@ impl VectorJit {
         }
     }
 
+    /// Evicts every resident glyph not sampled during the most recent tick,
+    /// returning its cell to the free list (RFC-0072 §4 critical pressure).
+    pub fn evict_offscreen(&mut self) {
+        let current_tick = self.tick;
+        let mut evicted = Vec::new();
+        for (handle, entry) in &self.entries {
+            if let CacheEntry::Resident {
+                glyph,
+                last_used_tick,
+                ..
+            } = entry
+                && *last_used_tick < current_tick
+            {
+                evicted.push((handle.clone(), cell_of(glyph)));
+            }
+        }
+        for (handle, cell) in evicted {
+            self.entries.remove(&handle);
+            self.free_cells.push(cell);
+        }
+        self.entries.shrink_to_fit();
+    }
+
     /// Returns the number of free cells currently available (for testing).
     #[cfg(test)]
     fn free_cell_count(&self) -> usize {

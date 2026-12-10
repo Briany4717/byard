@@ -863,3 +863,23 @@ View Card() {
     var label = "k"
     Text(label)
 }
+
+//# case: on-memory-pressure-binds-memory-pressure-enum
+//# text: ok
+View Main() {
+    var status = "ok"
+    on memory_pressure(level) => {
+        match level {
+            MemoryPressure.moderate => status = "moderate"
+            MemoryPressure.critical => status = "critical"
+        }
+    }
+    Text(status)
+}
+
+//# case: memory-pressure-type-name-is-reserved
+//# error: ReservedTypeName
+enum MemoryPressure { low, high }
+View Main() {
+    Text("x")
+}

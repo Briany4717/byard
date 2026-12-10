@@ -101,6 +101,7 @@ fn members_span(members: &[Member]) -> Span {
             | Member::Match { span, .. }
             | Member::Route { span, .. }
             | Member::Lifecycle { span, .. }
+            | Member::MemoryPressure { span, .. }
             | Member::Timer { span, .. }
             | Member::Measure { span, .. }
             | Member::Change { span, .. }
@@ -585,6 +586,10 @@ thread_local! {
 
 /// The Dev-mode interpreter for one `View` instance: a reactive context plus
 /// the View's binding environment.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent runtime flags on the interpreter"
+)]
 #[derive(Default)]
 pub struct Interpreter {
     ctx: ReactiveCtx,
@@ -996,6 +1001,14 @@ pub struct Interpreter {
     /// frames for good but is a function of the clock alone: a shot that runs
     /// to a time need not draw the frames in between.
     endless_seq: u64,
+    /// Whether the single window of a single-surface program is currently
+    /// hidden (RFC-0072 §3). While true, `render` skips painting and
+    /// `needs_another_frame` is false.
+    main_hidden: bool,
+    /// True during the first paint of a surface right after it becomes visible
+    /// again, so `loop_elapsed` evaluates looping animations at the current
+    /// clock time instead of treating the hidden gap as offscreen pause.
+    surface_revealing: bool,
     /// First-class style values (RFC-0016): `let name = style { … }` registers
     /// its base attributes and `on <state>` blocks here, and a `..name` spread
     /// on an element splices them in at lower time. Static and view-scoped, no
@@ -1218,6 +1231,9 @@ pub struct Interpreter {
     screens_sig: Option<SignalId>,
     /// What a popup is, while one is drawn or looked for (RFC-0068 §7).
     popup: popups::PopupCtx,
+    /// Application-level memory pressure hook installed by `App::on_memory_pressure`
+    /// (RFC-0072 §4).
+    memory_pressure_hook: Option<Box<dyn FnMut(byard_core::MemoryPressure)>>,
 }
 
 /// What an `on measure` was last told, as raw bits: width, height, x, y
@@ -1368,7 +1384,48 @@ impl Interpreter {
     /// Creates an empty interpreter.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        let mut interp = Self::default();
+        let mp = crate::parser::ast::memory_pressure_enum();
+        let mut enums = super::shape::Enums::new();
+        enums.insert(mp.name.clone(), mp);
+        interp.enums = std::rc::Rc::new(enums);
+        interp
+    }
+
+    /// Installs the `App::on_memory_pressure` hook called after mounted
+    /// `on memory_pressure` view effects and before native views' hooks
+    /// (RFC-0072 §4).
+    pub fn set_memory_pressure_hook(
+        &mut self,
+        hook: impl FnMut(byard_core::MemoryPressure) + 'static,
+    ) {
+        self.memory_pressure_hook = Some(Box::new(hook));
+    }
+
+    /// Runs the logic-thread response to a memory pressure event (RFC-0072 §4):
+    /// trims engine logic caches (`TextMeasurer`, and off-screen `VectorJit`
+    /// glyphs on `critical`), runs mounted `on memory_pressure(level)` view
+    /// effects in mount order, calls `App::on_memory_pressure`, and notifies
+    /// mounted native views.
+    pub fn handle_memory_pressure(&mut self, level: byard_core::MemoryPressure) {
+        if let Some(measurer) = self.text_measurer.borrow_mut().as_mut() {
+            measurer.trim_pressure(level);
+        }
+        if level == byard_core::MemoryPressure::Critical {
+            self.vector_jit.evict_offscreen();
+        }
+        self.run_memory_pressure_effects(level);
+        if let Some(mut hook) = self.memory_pressure_hook.take() {
+            hook(level);
+            self.memory_pressure_hook = Some(hook);
+        }
+        for view in &mut self.native_views {
+            view.on_memory_pressure(level);
+        }
+        self.drain_calls();
+        if level == byard_core::MemoryPressure::Critical {
+            byard_core::telemetry::request_heap_trim();
+        }
     }
 
     /// A fresh identity for an element being lowered.
@@ -1502,6 +1559,8 @@ impl Interpreter {
             }
             kept_stores.clear();
             let mut enums = super::shape::Enums::new();
+            let mp = crate::parser::ast::memory_pressure_enum();
+            enums.insert(mp.name.clone(), mp);
             for decl in first.enums.iter() {
                 enums.insert(decl.name.clone(), decl.clone());
             }
@@ -1636,13 +1695,39 @@ impl Interpreter {
         self.vector_jit.set_cache_dir(dir);
     }
 
+    /// Whether the single window of a single-surface program is currently
+    /// hidden (RFC-0072 §3).
+    #[must_use]
+    pub const fn is_main_hidden(&self) -> bool {
+        self.main_hidden
+    }
+
+    /// Whether `surface` is currently hidden (RFC-0072 §3).
+    #[must_use]
+    pub fn is_surface_hidden(&self, surface: byard_core::SurfaceId) -> bool {
+        if let Some(s) = self.surfaces.as_ref() {
+            s.live
+                .iter()
+                .find(|l| l.id == surface)
+                .is_some_and(|l| l.hidden)
+        } else {
+            self.main_hidden
+        }
+    }
+
     /// Whether any `with` animation was still in flight as of the last
     /// [`render`](Self::render). The runner keeps requesting frames while this
     /// is true and lets the app idle (0 frames) once every animation settles.
     #[must_use]
     pub fn has_active_animations(&self) -> bool {
         if self.surfaces.is_some() {
+            if self.all_surfaces_hidden() {
+                return false;
+            }
             return self.surfaces_want_frame() || self.theme_transitioning();
+        }
+        if self.main_hidden {
+            return false;
         }
         self.any_active || self.endless_seq == self.frame_seq || self.theme_transitioning()
     }
@@ -1655,7 +1740,13 @@ impl Interpreter {
     #[must_use]
     pub fn needs_another_frame_besides_loops(&self) -> bool {
         if self.surfaces.is_some() {
+            if self.all_surfaces_hidden() {
+                return false;
+            }
             return self.surfaces_want_frame() || self.theme_transitioning();
+        }
+        if self.main_hidden {
+            return false;
         }
         self.any_active || self.theme_transitioning() || self.measure_fired
     }
@@ -1668,7 +1759,13 @@ impl Interpreter {
     #[must_use]
     pub fn needs_another_frame(&self) -> bool {
         if self.surfaces.is_some() {
+            if self.all_surfaces_hidden() {
+                return false;
+            }
             return self.surfaces_want_frame() || self.theme_transitioning();
+        }
+        if self.main_hidden {
+            return false;
         }
         self.has_active_animations() || self.measure_fired
     }
@@ -2052,6 +2149,9 @@ impl Interpreter {
         width: f32,
         height: f32,
     ) {
+        if self.main_hidden {
+            return;
+        }
         // Painting lowers the handlers of every interactive element again each
         // frame (they close over the frame's layout), and lowering a call to a
         // `fn` opens a scope for each argument. Those scopes live exactly as
@@ -2059,6 +2159,7 @@ impl Interpreter {
         // are recorded here and given back then (see `release_frame_scopes`).
         self.ctx.push_scope_tracker();
         self.render_frame(tree, frame, width, height, None);
+        self.surface_revealing = false;
         self.frame_scopes = self.ctx.pop_scope_tracker();
         // What a value raised while it was being read (a `value as Type` that
         // did not fit) is told with this frame, not the next tick's.

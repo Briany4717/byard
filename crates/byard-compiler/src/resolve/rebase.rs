@@ -266,6 +266,16 @@ fn shift_member(member: &mut Member, delta: Move) {
             shift(span, delta);
             shift_expr(action, delta);
         }
+        Member::MemoryPressure {
+            param_span,
+            action,
+            span,
+            ..
+        } => {
+            shift(span, delta);
+            shift(param_span, delta);
+            shift_expr(action, delta);
+        }
         Member::Change {
             watched,
             action,

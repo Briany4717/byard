@@ -6,7 +6,126 @@
 //! - Windows: `PROCESS_MEMORY_COUNTERS_EX.PrivateUsage` via
 //!   `K32GetProcessMemoryInfo`.
 
-#![cfg_attr(any(target_os = "macos", target_os = "windows"), allow(unsafe_code))]
+#![cfg_attr(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    allow(unsafe_code)
+)]
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread::{self, JoinHandle, Thread};
+use std::time::{Duration, Instant};
+
+/// Settle delay before running `trim_os_heap()` so concurrent render and logic
+/// pressure handlers both finish dropping their caches first.
+const TRIM_SETTLE_DELAY: Duration = Duration::from_millis(50);
+
+/// Cooldown window after a trim during which additional requests are coalesced.
+const TRIM_COOLDOWN_DELAY: Duration = Duration::from_secs(1);
+
+/// Returns freed heap pages back to the OS on platforms where the system
+/// allocator retains them (`malloc_trim(0)` on Linux glibc,
+/// `malloc_zone_pressure_relief(NULL, 0)` on macOS, and
+/// `HeapOptimizeResources` + `HeapCompact` on every process heap on Windows).
+pub fn trim_os_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> core::ffi::c_int;
+        }
+        // SAFETY: `malloc_trim(0)` is thread-safe in glibc and releases unused
+        // top-of-heap / free-bin pages back to the kernel via `madvise`.
+        unsafe {
+            let _ = malloc_trim(0);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut core::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: Passing a null zone relieves pressure across all malloc
+        // zones, and `goal = 0` releases as many free pages as possible.
+        unsafe {
+            let _ = malloc_zone_pressure_relief(core::ptr::null_mut(), 0);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // `HeapOptimizeResources` (`HEAP_INFORMATION_CLASS` = 3) with
+        // `HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION` = 1 and `Flags` = 0.
+        const HEAP_OPTIMIZE_RESOURCES: i32 = 3;
+        const HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION: u32 = 1;
+
+        #[repr(C)]
+        struct HeapOptimizeResourcesInformation {
+            version: u32,
+            flags: u32,
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetProcessHeaps(
+                number_of_heaps: u32,
+                process_heaps: *mut *mut core::ffi::c_void,
+            ) -> u32;
+            fn HeapCompact(h_heap: *mut core::ffi::c_void, dw_flags: u32) -> usize;
+            fn HeapSetInformation(
+                heap_handle: *mut core::ffi::c_void,
+                heap_information_class: i32,
+                heap_information: *const core::ffi::c_void,
+                heap_information_length: usize,
+            ) -> i32;
+        }
+        let info = HeapOptimizeResourcesInformation {
+            version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
+            flags: 0,
+        };
+        // `GetProcessHeaps` writes up to the buffer size and returns the real
+        // count, which may have grown between sizing and filling; retry with
+        // the larger count until every active heap fits.
+        let mut capacity = 32_usize;
+        loop {
+            let mut heaps = vec![core::ptr::null_mut::<core::ffi::c_void>(); capacity];
+            // SAFETY: `heaps` holds `capacity` writable handle slots.
+            let count = unsafe {
+                GetProcessHeaps(
+                    u32::try_from(capacity).unwrap_or(u32::MAX),
+                    heaps.as_mut_ptr(),
+                )
+            };
+            if count == 0 {
+                break;
+            }
+            let Ok(count) = usize::try_from(count) else {
+                break;
+            };
+            if count > capacity {
+                capacity = count;
+                continue;
+            }
+            // SAFETY: `GetProcessHeaps` filled `count` non-null handle slots,
+            // and each is a live heap of this process. `HeapOptimizeResources`
+            // (class 3) decommits unused LFH and segment/backend pages of that
+            // heap, then `HeapCompact` coalesces its remaining free blocks.
+            unsafe {
+                for heap in heaps.into_iter().take(count) {
+                    if heap.is_null() {
+                        continue;
+                    }
+                    let _ = HeapSetInformation(
+                        heap,
+                        HEAP_OPTIMIZE_RESOURCES,
+                        (&raw const info).cast::<core::ffi::c_void>(),
+                        core::mem::size_of::<HeapOptimizeResourcesInformation>(),
+                    );
+                    let _ = HeapCompact(heap, 0);
+                }
+            }
+            break;
+        }
+    }
+}
 
 /// Returns the current process's private resident memory footprint in bytes,
 /// or `None` if the platform does not support it or the OS query failed.
@@ -17,6 +136,205 @@
 #[must_use]
 pub fn resident_bytes() -> Option<u64> {
     platform_resident_bytes()
+}
+
+struct TrimState {
+    pending: AtomicBool,
+    in_flight: AtomicBool,
+    in_cooldown: AtomicBool,
+    stop: AtomicBool,
+    done_lock: Mutex<u64>,
+    done_cvar: Condvar,
+}
+
+struct HeapTrimScheduler {
+    state: Arc<TrimState>,
+    worker: Option<(Thread, JoinHandle<()>)>,
+}
+
+impl HeapTrimScheduler {
+    fn new(
+        settle: Duration,
+        cooldown: Duration,
+        mut trim_fn: impl FnMut() + Send + 'static,
+    ) -> Self {
+        let state = Arc::new(TrimState {
+            pending: AtomicBool::new(false),
+            in_flight: AtomicBool::new(false),
+            in_cooldown: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            done_lock: Mutex::new(0),
+            done_cvar: Condvar::new(),
+        });
+        let worker_state = Arc::clone(&state);
+        let worker = thread::Builder::new()
+            .name("byard-heap-trim".into())
+            .spawn(move || {
+                lower_current_thread_priority();
+                loop {
+                    while !worker_state.pending.load(Ordering::Acquire) {
+                        if worker_state.stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        thread::park();
+                    }
+                    if worker_state.stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if !settle.is_zero() {
+                        thread::sleep(settle);
+                    }
+                    if worker_state.stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    // Set `in_flight` before clearing `pending` so `wait_for_trim`
+                    // never observes both flags false while a trim is still due.
+                    worker_state.in_flight.store(true, Ordering::Release);
+                    worker_state.pending.store(false, Ordering::Release);
+                    trim_fn();
+                    {
+                        let mut done = worker_state
+                            .done_lock
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if !cooldown.is_zero() {
+                            worker_state.in_cooldown.store(true, Ordering::Release);
+                        }
+                        worker_state.in_flight.store(false, Ordering::Release);
+                        *done = done.wrapping_add(1);
+                        worker_state.done_cvar.notify_all();
+                    }
+                    if !cooldown.is_zero() {
+                        thread::sleep(cooldown);
+                        worker_state.in_cooldown.store(false, Ordering::Release);
+                    }
+                }
+            })
+            .ok()
+            .map(|handle| (handle.thread().clone(), handle));
+        Self { state, worker }
+    }
+
+    fn request(&self) {
+        let Some((worker_thread, _)) = self.worker.as_ref() else {
+            return;
+        };
+        if self.state.in_cooldown.load(Ordering::Acquire) {
+            return;
+        }
+        self.state.pending.store(true, Ordering::Release);
+        worker_thread.unpark();
+    }
+
+    fn wait_for_trim(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut guard = self
+            .state
+            .done_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while self.state.pending.load(Ordering::Acquire)
+            || self.state.in_flight.load(Ordering::Acquire)
+        {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next, res) = self
+                .state
+                .done_cvar
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard = next;
+            if res.timed_out()
+                && (self.state.pending.load(Ordering::Acquire)
+                    || self.state.in_flight.load(Ordering::Acquire))
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl Drop for HeapTrimScheduler {
+    fn drop(&mut self) {
+        self.state.stop.store(true, Ordering::Release);
+        if let Some((worker_thread, handle)) = self.worker.take() {
+            worker_thread.unpark();
+            let _ = handle.join();
+        }
+    }
+}
+
+fn lower_current_thread_priority() {
+    #[cfg(target_os = "linux")]
+    {
+        const PRIO_PROCESS: core::ffi::c_int = 0;
+        unsafe extern "C" {
+            fn setpriority(
+                which: core::ffi::c_int,
+                who: core::ffi::c_uint,
+                prio: core::ffi::c_int,
+            ) -> core::ffi::c_int;
+        }
+        // SAFETY: On Linux, `setpriority(PRIO_PROCESS, 0, 10)` lowers only the
+        // calling thread's scheduling priority.
+        unsafe {
+            let _ = setpriority(PRIO_PROCESS, 0, 10);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        const QOS_CLASS_UTILITY: u32 = 0x11;
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(
+                qos_class: u32,
+                relative_priority: core::ffi::c_int,
+            ) -> core::ffi::c_int;
+        }
+        // SAFETY: `QOS_CLASS_UTILITY` is a valid QoS class for the current thread.
+        unsafe {
+            let _ = pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> *mut core::ffi::c_void;
+            fn SetThreadPriority(h_thread: *mut core::ffi::c_void, n_priority: i32) -> i32;
+        }
+        // SAFETY: `GetCurrentThread` returns a pseudo-handle to the calling thread.
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        }
+    }
+}
+
+static HEAP_TRIM: OnceLock<HeapTrimScheduler> = OnceLock::new();
+
+/// Requests a background OS heap trim without blocking the caller.
+///
+/// Spawns a single low-priority `"byard-heap-trim"` worker thread lazily on
+/// the first request and coalesces bursts arriving within about one second into
+/// a single [`trim_os_heap()`] call after caches have been dropped.
+pub fn request_heap_trim() {
+    let scheduler = HEAP_TRIM.get_or_init(|| {
+        HeapTrimScheduler::new(TRIM_SETTLE_DELAY, TRIM_COOLDOWN_DELAY, trim_os_heap)
+    });
+    scheduler.request();
+}
+
+/// Waits up to `timeout` for any pending or in-flight background heap trim to
+/// finish. Returns `true` if idle before the deadline, or `false` on timeout.
+#[must_use]
+pub fn wait_for_heap_trim(timeout: Duration) -> bool {
+    let Some(scheduler) = HEAP_TRIM.get() else {
+        return true;
+    };
+    scheduler.wait_for_trim(timeout)
 }
 
 #[cfg(target_os = "macos")]
@@ -257,5 +575,44 @@ mod tests {
         auxv.extend_from_slice(&0_usize.to_ne_bytes());
 
         assert_eq!(parse_auxv_page_size(&auxv), Some(16384));
+    }
+
+    #[test]
+    fn heap_trim_coalesces_burst_and_returns_immediately() {
+        use std::sync::atomic::AtomicUsize;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_worker = Arc::clone(&calls);
+        let scheduler = HeapTrimScheduler::new(
+            Duration::from_millis(30),
+            Duration::from_millis(400),
+            move || {
+                calls_worker.fetch_add(1, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(40));
+            },
+        );
+
+        let start = Instant::now();
+        for _ in 0..50 {
+            scheduler.request();
+        }
+        assert!(
+            start.elapsed() < Duration::from_millis(20),
+            "requesting a burst of trims must not block the caller"
+        );
+
+        assert!(
+            scheduler.wait_for_trim(Duration::from_secs(2)),
+            "background trim should finish within timeout"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Requests arriving during the cooldown window are coalesced and do not
+        // block either.
+        let cooldown_start = Instant::now();
+        scheduler.request();
+        assert!(cooldown_start.elapsed() < Duration::from_millis(10));
+        assert!(scheduler.wait_for_trim(Duration::from_secs(1)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

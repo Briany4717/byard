@@ -369,6 +369,54 @@ impl TextureCache {
         }
     }
 
+    /// Evicts decoded images not used on the most recent frame under memory
+    /// pressure (RFC-0072 §4).
+    ///
+    /// - On `moderate`, drops off-screen `Ready` entries with a 0-frame idle
+    ///   threshold until `resident_bytes` fits `budget_bytes`.
+    /// - On `critical`, drops all off-screen `Ready` entries regardless of
+    ///   budget.
+    ///
+    /// Entries drawn on the most recent frame (`last_used == self.frame`),
+    /// pending decodes, and active reloads are never evicted, so nothing
+    /// visible changes.
+    pub fn trim_pressure(&mut self, level: crate::MemoryPressure) {
+        let target_budget = match level {
+            crate::MemoryPressure::Moderate => {
+                if self.resident_bytes <= self.budget_bytes {
+                    return;
+                }
+                self.budget_bytes
+            }
+            crate::MemoryPressure::Critical => 0,
+        };
+        let frame = self.frame;
+        let keys: Vec<&String> = self.entries.keys().collect();
+        let mut idle: Vec<(usize, u64, u64)> = keys
+            .iter()
+            .enumerate()
+            .filter_map(|(i, key)| {
+                let slot = &self.entries[*key];
+                let evictable =
+                    matches!(slot.state, TextureState::Ready(_)) && slot.last_used < frame;
+                evictable.then_some((i, slot.last_used, slot.bytes))
+            })
+            .collect();
+        let victims: Vec<String> = choose_evictions(&mut idle, self.resident_bytes, target_budget)
+            .into_iter()
+            .map(|i| keys[i].clone())
+            .collect();
+        if !victims.is_empty() {
+            for key in victims {
+                if let Some(slot) = self.entries.remove(&key) {
+                    self.resident_bytes = self.resident_bytes.saturating_sub(slot.bytes);
+                    self.evictions += 1;
+                }
+            }
+            self.entries.shrink_to_fit();
+        }
+    }
+
     /// Decodes again every entry that is the file at `changed` (dev hot
     /// reload), returning how many. An entry drawn so far keeps drawing until
     /// the new pixels are uploaded; one that had failed (the file was missing
@@ -1479,5 +1527,46 @@ mod tests {
         assert_eq!(cache.get(src).map(|e| (e.width, e.height)), Some((5, 5)));
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn pressure_trim_evicts_offscreen_with_zero_grace_and_keeps_onscreen() {
+        let Some((device, queue, _turn)) = try_device() else {
+            eprintln!("no GPU adapter, skipping pressure texture cache test");
+            return;
+        };
+        let layout = bind_group_layout(&device);
+        let smp = sampler(&device);
+        // Budget fits one 16x16 texture (1024 bytes), not two.
+        let mut cache = TextureCache::with_budget(TEX);
+        cache.begin_frame();
+        cache.apply_decoded(&device, &queue, &layout, &smp, decoded("off", 16));
+        cache.apply_decoded(&device, &queue, &layout, &smp, decoded("on", 16));
+
+        // Next frame draws only "on", so "off" is off-screen with 1 idle frame (< 30).
+        cache.begin_frame();
+        assert!(cache.mark_used("on"));
+        cache.trim();
+        assert_eq!(cache.len(), 2, "normal trim respects 30-frame grace");
+
+        // Moderate pressure uses a 0-frame idle threshold to return within budget.
+        cache.trim_pressure(crate::MemoryPressure::Moderate);
+        assert!(cache.get("off").is_none(), "off-screen image evicted");
+        assert!(cache.get("on").is_some(), "on-screen image kept");
+        assert_eq!(cache.resident_bytes(), TEX);
+
+        // Critical pressure also keeps on-screen images and evicts all off-screen ones,
+        // even when under budget.
+        let mut under = TextureCache::with_budget(10 * TEX);
+        under.begin_frame();
+        under.apply_decoded(&device, &queue, &layout, &smp, decoded("bg", 16));
+        under.apply_decoded(&device, &queue, &layout, &smp, decoded("fg", 16));
+        under.begin_frame();
+        assert!(under.mark_used("fg"));
+        under.trim_pressure(crate::MemoryPressure::Moderate);
+        assert_eq!(under.len(), 2, "moderate stays at budget");
+        under.trim_pressure(crate::MemoryPressure::Critical);
+        assert!(under.get("bg").is_none(), "critical drops all off-screen");
+        assert!(under.get("fg").is_some(), "critical keeps on-screen");
     }
 }

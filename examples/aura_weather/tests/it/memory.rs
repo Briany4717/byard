@@ -350,3 +350,165 @@ fn leak_checks_reject_regressions_past_ceiling_and_percent() {
     assert!(check_leak_percent(1000, 1020, 2).is_ok());
     assert!(check_leak_percent(1000, 1021, 2).is_err());
 }
+
+const PRESSURE_CHILD_ENV: &str = "AURA_PRESSURE_CHILD";
+const PRESSURE_PREFIX: &str = "aura-pressure:";
+
+fn measure_critical_pressure() -> (u64, u64, u64, u64, u64) {
+    byard_core::render::register_shader::<aura_weather::map::MapTiles>();
+    let srv = server();
+    let mut app = App::start(&srv);
+
+    let mut gpu = byard_test_gpu::device(byard_core::engine::device_limits).map(|(d, q, turn)| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (pw, ph) = (common::W as u32, common::H as u32);
+        let mut enc = pollster::block_on(EncoderSubsystem::init(
+            Arc::clone(&d),
+            Arc::clone(&q),
+            wgpu::TextureFormat::Rgba8Unorm,
+            1.0,
+            pw,
+            ph,
+        ))
+        .expect("encoder init");
+        enc.update_viewport(
+            byard_core::frame::Viewport::new(common::W, common::H),
+            pw,
+            ph,
+            1.0,
+        );
+        let target = make_target(&d, pw, ph);
+        (d, q, turn, enc, target)
+    });
+
+    app.answer_all();
+    app.settle();
+    render_to_gpu(&app, &mut gpu);
+    std::thread::sleep(Duration::from_millis(200));
+    app.step(&[]);
+    render_to_gpu(&app, &mut gpu);
+
+    let baseline_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
+
+    run_tour(&mut app, &mut gpu, true);
+    let before_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
+    let before_gpu = byard_core::gpu::total_bytes();
+
+    // Inject Critical memory pressure into both the logic interpreter and the
+    // GPU encoder, matching Engine::inject_memory_pressure.
+    if let Some((device, _, _, enc, _)) = gpu.as_mut() {
+        enc.trim_memory_pressure(byard_core::MemoryPressure::Critical);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+    app.step(&[byard_core::InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind: byard_core::EventKind::MemoryPressure,
+        pos: (0.0, 0.0),
+        delta: (0.0, 0.0),
+        payload: Some(byard_core::InputPayload::MemoryPressure(
+            byard_core::MemoryPressure::Critical,
+        )),
+        time_ms: 0,
+        mods: byard_core::KeyModifiers::default(),
+    }]);
+    assert!(
+        byard_core::telemetry::wait_for_heap_trim(Duration::from_secs(5)),
+        "background heap trim did not finish within 5s"
+    );
+
+    let after_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
+    let after_gpu = byard_core::gpu::total_bytes();
+    drop(gpu);
+    (baseline_rss, before_rss, after_rss, before_gpu, after_gpu)
+}
+
+fn measure_critical_in_child() -> (u64, u64, u64, u64, u64) {
+    let _turn = byard_test_gpu::turn();
+    let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "memory::aura_weather_critical_pressure_frees_rss_above_baseline",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(PRESSURE_CHILD_ENV, "1")
+        .output()
+        .expect("spawn child test process");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for line in stdout.lines() {
+        if let Some((_, rest)) = line.split_once(PRESSURE_PREFIX) {
+            let nums: Vec<u64> = rest
+                .split_whitespace()
+                .map(|s| s.parse().expect("u64 field"))
+                .collect();
+            return (nums[0], nums[1], nums[2], nums[3], nums[4]);
+        }
+    }
+    panic!(
+        "child measurement reported nothing ({}):\n{stdout}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn aura_weather_critical_pressure_frees_rss_above_baseline() {
+    if std::env::var_os(PRESSURE_CHILD_ENV).is_some() {
+        let (baseline, before, after, before_gpu, after_gpu) = measure_critical_pressure();
+        println!("{PRESSURE_PREFIX}{baseline} {before} {after} {before_gpu} {after_gpu}");
+        return;
+    }
+
+    // On a software adapter (WARP, llvmpipe) the "GPU" memory the engine
+    // releases is process memory that the rasterizer keeps in its own pools,
+    // so the share of growth handed back says nothing about Byard. The numbers
+    // are still printed; the 30% floor holds on real GPUs only.
+    let software = byard_test_gpu::adapter().is_some_and(|(adapter, _turn)| {
+        matches!(
+            adapter.get_info().device_type,
+            wgpu::DeviceType::Cpu | wgpu::DeviceType::VirtualGpu
+        )
+    });
+
+    // The share of growth the allocator returns depends on what happens to be
+    // at the top of its arenas when the trim runs, so take the best of up to
+    // five child-process runs, the way the RSS budget test does.
+    let mut last = None;
+    for attempt in 0..5 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let (baseline, before, after, before_gpu, after_gpu) = measure_critical_in_child();
+        let growth = before.saturating_sub(baseline);
+        let freed = before.saturating_sub(after);
+        #[allow(clippy::cast_precision_loss)]
+        let freed_pct = if growth > 0 {
+            (freed as f64 / growth as f64) * 100.0
+        } else {
+            100.0
+        };
+        eprintln!(
+            "Aura Weather critical pressure: baseline={baseline} B, before={before} B, \
+             after={after} B (growth={growth} B, freed={freed} B, {freed_pct:.1}% of growth); \
+             GPU {before_gpu} -> {after_gpu} B"
+        );
+        if software {
+            eprintln!("software adapter: the 30% floor is not checked here");
+            return;
+        }
+        if freed * 100 >= growth * 30 {
+            return;
+        }
+        eprintln!(
+            "attempt {}/5 freed only {freed_pct:.1}% of the growth",
+            attempt + 1
+        );
+        last = Some((baseline, before, after, freed_pct));
+    }
+    if let Some((baseline, before, after, freed_pct)) = last {
+        panic!(
+            "expected >= 30% of RSS growth above baseline freed on Critical, got {freed_pct:.1}% \
+             (baseline={baseline}, before={before}, after={after})"
+        );
+    }
+}

@@ -612,6 +612,15 @@ impl Interpreter {
                     out.push(RenderNode::Effect { index });
                 }
             }
+            // RFC-0072 §4: `on memory_pressure(level) => …`, mounted with its
+            // enclosing scope and called in mount order on memory pressure.
+            Member::MemoryPressure { param, action, .. } => {
+                if let Ok(lowered) = self.lower_action(action, Some(param.clone())) {
+                    let index =
+                        self.register_effect(controller::EffectKind::MemoryPressure, lowered);
+                    out.push(RenderNode::Effect { index });
+                }
+            }
             // RFC-0026: a `route`/`tab` case only means something as a direct
             // child of its container, the nav lowering consumes those without
             // ever coming through here, so anything reaching this arm is

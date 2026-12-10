@@ -47,10 +47,13 @@ pub use encoder::BoxInstance;
 pub use encoder::text_glyph::TextLine;
 pub use engine::{Census, Engine, Gpu, SurfaceTarget};
 pub use platform::{
-    EventKind, ImeEvent, InputEvent, InputPayload, KeyModifiers, PlatformHost, PointerButton,
-    PointerState, WindowSize,
+    EventKind, ImeEvent, InputEvent, InputPayload, KeyModifiers, MemoryPressure, PlatformHost,
+    PointerButton, PointerState, WindowSize,
 };
-pub use surface::{PerSurface, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec};
+pub use surface::{
+    HIDDEN_GRACE, PerSurface, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec,
+    SurfaceVisibility,
+};
 
 /// Trait representing a logic tick execution runner.
 pub trait LogicRuntime {
@@ -88,6 +91,16 @@ pub trait LogicRuntime {
     /// Defaulted to `false`, so a runtime that never animates idles as
     /// before.
     fn wants_another_frame(&self) -> bool {
+        false
+    }
+
+    /// Whether the single surface of a single-surface program is currently
+    /// hidden (RFC-0072 §3). While hidden, the logic loop skips painting and
+    /// publishing frames and wakes nothing until an event, timer or reveal
+    /// arrives.
+    ///
+    /// Defaulted to `false`.
+    fn is_surface_hidden(&self) -> bool {
         false
     }
 

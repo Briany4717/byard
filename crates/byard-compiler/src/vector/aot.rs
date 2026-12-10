@@ -326,6 +326,7 @@ fn walk_members(members: &[Member], visit: &mut impl FnMut(&ElementNode)) {
             | Member::Timer { .. }
             | Member::Measure { .. }
             | Member::Change { .. }
+            | Member::MemoryPressure { .. }
             | Member::Style { .. }
             | Member::Expr(_) => {}
         }

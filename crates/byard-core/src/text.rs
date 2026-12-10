@@ -259,12 +259,38 @@ impl TextMeasurer {
     /// middle down to where nothing is older, and every following miss would
     /// walk the whole cache to free a single slot.
     fn evict_least_recently_used_half(&mut self) {
+        if self.cache.is_empty() {
+            return;
+        }
         let mut accessed: Vec<u64> = self.cache.values().map(|e| e.last_access).collect();
         let half = accessed.len() / 2;
         let (_, &mut median, _) = accessed.select_nth_unstable(half);
         // Every access time is unique (the clock moves on every lookup), so
         // this keeps exactly the newer half.
         self.cache.retain(|_, entry| entry.last_access > median);
+    }
+
+    /// Trims the measurement cache under memory pressure (RFC-0072 §4):
+    /// drops the least recently used half on `moderate`, or clears all cached
+    /// measurements on `critical`, and shrinks the backing map capacity.
+    pub fn trim_pressure(&mut self, level: crate::MemoryPressure) {
+        match level {
+            crate::MemoryPressure::Moderate => {
+                self.evict_least_recently_used_half();
+            }
+            crate::MemoryPressure::Critical => {
+                self.cache.clear();
+                self.scratch = Buffer::new_empty(Metrics::new(16.0, 20.0));
+                reset_font_system_caches(&mut self.font_system);
+            }
+        }
+        self.cache.shrink_to_fit();
+    }
+
+    /// How many measurements are currently cached (for diagnostics and tests).
+    #[must_use]
+    pub fn cache_len(&self) -> usize {
+        self.cache.len()
     }
 
     /// Registers a font family's bytes with this measurer's `FontSystem` and
@@ -614,6 +640,15 @@ pub fn ligatures(font: &Arc<[u8]>, candidates: &[String]) -> Vec<(String, u16)> 
 pub fn new_font_system() -> FontSystem {
     let (locale, db) = system_fonts();
     FontSystem::new_with_locale_and_db(locale.clone(), db.clone())
+}
+
+/// Drops `font_system`'s internal font, match and codepoint caches while
+/// preserving its locale and registered font database.
+pub fn reset_font_system_caches(font_system: &mut FontSystem) {
+    let placeholder =
+        FontSystem::new_with_locale_and_db(String::new(), glyphon::fontdb::Database::new());
+    let (locale, db) = std::mem::replace(font_system, placeholder).into_locale_and_db();
+    *font_system = FontSystem::new_with_locale_and_db(locale, db);
 }
 
 /// The system's fonts and locale, scanned and prepared once per process.
@@ -1387,5 +1422,22 @@ mod tests {
             "an eviction frees half: {} left",
             m.cache.len()
         );
+    }
+
+    #[test]
+    fn pressure_trim_halves_on_moderate_and_clears_on_critical_even_when_empty() {
+        let mut m = TextMeasurer::new();
+        m.trim_pressure(crate::MemoryPressure::Moderate);
+        m.trim_pressure(crate::MemoryPressure::Critical);
+        assert_eq!(m.cache_len(), 0);
+
+        for i in 0..20 {
+            let _ = m.measure(&format!("item-{i}"), 14.0, 400, None);
+        }
+        assert_eq!(m.cache_len(), 20);
+        m.trim_pressure(crate::MemoryPressure::Moderate);
+        assert!(m.cache_len() <= 10, "moderate halves: {}", m.cache_len());
+        m.trim_pressure(crate::MemoryPressure::Critical);
+        assert_eq!(m.cache_len(), 0, "critical clears cache");
     }
 }

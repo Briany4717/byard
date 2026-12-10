@@ -513,7 +513,7 @@ fn resolve_root(
     let mut fns = Vec::new();
     let mut records: Vec<crate::parser::ast::RecordDecl> = Vec::new();
     let mut consts: Vec<ConstDecl> = Vec::new();
-    let mut enums: Vec<EnumDecl> = Vec::new();
+    let mut enums: Vec<EnumDecl> = vec![crate::parser::ast::memory_pressure_enum()];
     for name in &r.order {
         if let Some(pkg) = r.packages.get(name) {
             for module in &pkg.modules {
@@ -671,11 +671,19 @@ impl Resolver<'_> {
             let mut records = parsed.records;
             for record in &mut records {
                 rebase::shift_record(record, rebase::Move::By(base));
+                if record.name.as_str() == "MemoryPressure" {
+                    self.errors.push(CompileError::ReservedTypeName {
+                        span: record.span,
+                        name: record.name.as_str().to_string(),
+                    });
+                    continue;
+                }
                 data.record_names.insert(record.name.clone());
                 if record.private {
                     data.private_records.insert(record.name.clone());
                 }
             }
+            records.retain(|r| r.name.as_str() != "MemoryPressure");
             let mut consts = parsed.consts;
             for decl in &mut consts {
                 rebase::shift_const(decl, rebase::Move::By(base));
@@ -696,6 +704,13 @@ impl Resolver<'_> {
             let mut enums = parsed.enums;
             for decl in &mut enums {
                 rebase::shift_enum(decl, rebase::Move::By(base));
+                if decl.name.as_str() == "MemoryPressure" {
+                    self.errors.push(CompileError::ReservedTypeName {
+                        span: decl.span,
+                        name: decl.name.as_str().to_string(),
+                    });
+                    continue;
+                }
                 if decl.private {
                     data.private_enums.insert(decl.name.clone());
                 }
@@ -722,6 +737,7 @@ impl Resolver<'_> {
                     }),
                 }
             }
+            enums.retain(|e| e.name.as_str() != "MemoryPressure");
             modules.push(ParsedModule {
                 imports,
                 views,

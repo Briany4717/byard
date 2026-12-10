@@ -759,6 +759,25 @@ impl Interpreter {
                         }
                     }
                 }
+                CoreKind::SurfaceVisibility => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Bool(visible)) = ev.payload.as_ref() {
+                        let hidden = !*visible;
+                        if self.main_hidden != hidden {
+                            self.main_hidden = hidden;
+                            if hidden {
+                                self.stop_blink();
+                            } else {
+                                self.retained.invalidated = true;
+                                self.paint.reset();
+                                self.surface_revealing = true;
+                            }
+                            for view in &mut self.native_views {
+                                view.on_visibility(*visible);
+                            }
+                        }
+                    }
+                }
                 // A surface's close request is the program's, not an
                 // element's (RFC-0068 §2).
                 CoreKind::CloseRequest
@@ -766,6 +785,12 @@ impl Interpreter {
                 | CoreKind::Screens
                 | CoreKind::PopupDone => {
                     consumed[i] = true;
+                }
+                CoreKind::MemoryPressure => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::MemoryPressure(level)) = ev.payload.as_ref() {
+                        self.handle_memory_pressure(*level);
+                    }
                 }
                 _ => {}
             }
@@ -805,7 +830,9 @@ impl Interpreter {
                     | CoreKind::CloseRequest
                     | CoreKind::SurfaceResized
                     | CoreKind::Screens
-                    | CoreKind::PopupDone => {
+                    | CoreKind::PopupDone
+                    | CoreKind::SurfaceVisibility
+                    | CoreKind::MemoryPressure => {
                         unreachable!(
                             "composition, window focus, scheme and accessibility events are consumed before routing"
                         )
@@ -824,6 +851,7 @@ impl Interpreter {
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
                     // Only `Screens` carries one, and it is consumed.
                     InputPayload::Screens(_) => Value::Str(String::new()),
+                    InputPayload::MemoryPressure(level) => Value::Str(level.as_str().to_string()),
                 });
                 CompEvent {
                     kind,

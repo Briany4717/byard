@@ -253,6 +253,8 @@ View Loader(place: Str) {
 | `on mount => …` | Once, when the view appears |
 | `on unmount => …` | Once, when it goes |
 | `on change(a, b) => …` | When `a` or `b` changes. Not on mount |
+| `on measure => …` | When the element it is in changes size |
+| `on memory_pressure(level) => …` | When the system signals `MemoryPressure.moderate` or `MemoryPressure.critical` |
 | `every 5min => …` | Repeatedly, while the view is up |
 | `after 2s => …` | Once, a while after it appears |
 
@@ -268,3 +270,45 @@ tree, and why there is nothing to remember to stop.
 
 `on measure => …` runs when the element it is in has been laid out. See
 [layout](layout.md#knowing-your-own-size).
+
+### Memory pressure
+
+When the operating system reports low memory, the engine trims what it can rebuild before
+any view handler runs:
+
+- On **`MemoryPressure.moderate`**: the engine evicts decoded images not on screen down to
+  the image-cache budget, halves the text-measurement cache, shrinks the GPU staging belt
+  and clip/instance-arena slack above the last 60 frames' high-water mark, and trims the
+  glyph cache.
+- On **`MemoryPressure.critical`**: all of `moderate`, plus evicts all off-screen decoded
+  images, compacts the glyph and vector atlases to the last frame's working set, and
+  releases incremental redraw targets of hidden surfaces immediately instead of waiting
+  for the grace period.
+
+After the engine trims its own caches, mounted `on memory_pressure(level)` handlers run
+in mount order, followed by [`App::on_memory_pressure`](rust-app.md#on_memory_pressure)
+and [`NativeView::on_memory_pressure`](rust-native-views.md#drawing-it). Use them to drop
+what only your app knows is expendable: decoded thumbnails, fetched page caches, or
+off-screen tab state. Keep anything the user would notice missing on screen right away.
+
+```byld
+View Main() {
+    var thumbnails: List<Str> = ["thumb-1", "thumb-2"]
+    var note = "ready"
+
+    on memory_pressure(level) => {
+        match level {
+            MemoryPressure.moderate => note = "trimmed non-essential state"
+            MemoryPressure.critical => {
+                thumbnails = []
+                note = "cleared cache"
+            }
+        }
+    }
+
+    Column #[bg: 0x14141C, p: 24, gap: 8] {
+        Text(note) #[color: 0xFFFFFF]
+        Text("cached: {thumbnails.len}") #[color: 0x94A3B8]
+    }
+}
+```

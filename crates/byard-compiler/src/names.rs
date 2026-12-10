@@ -351,6 +351,7 @@ fn animated_outside_an_attribute(members: &[Member], out: &mut Vec<CompileError>
             }
             Member::Lifecycle { action, .. }
             | Member::Measure { action, .. }
+            | Member::MemoryPressure { action, .. }
             | Member::Timer { action, .. } => animated_in(action, "value", out),
             Member::Change {
                 watched, action, ..

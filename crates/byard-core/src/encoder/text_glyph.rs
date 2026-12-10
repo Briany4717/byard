@@ -948,6 +948,52 @@ impl TextGlyphPipeline {
         self.atlas_trims += 1;
     }
 
+    /// Trims glyph pipeline caches under memory pressure (RFC-0072 §4).
+    ///
+    /// - On `moderate`, trims the glyph atlas and bounds spare buffers.
+    /// - On `critical`, drops `SwashCache`, spare buffers, variation glyph
+    ///   state, and renderers, and replaces `TextAtlas` with a fresh initial
+    ///   atlas; the next frame rebuilds only the working set on demand.
+    pub(super) fn trim_pressure(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        level: crate::MemoryPressure,
+    ) {
+        match level {
+            crate::MemoryPressure::Moderate => {
+                self.trim_atlas();
+                if self.free_buffers.len() > 8 {
+                    self.free_buffers.truncate(8);
+                    self.free_buffers.shrink_to_fit();
+                }
+            }
+            crate::MemoryPressure::Critical => {
+                self.variation_glyphs.clear();
+                self.swash_cache = SwashCache::new();
+                crate::text::reset_font_system_caches(&mut self.font_system);
+                self.cache.clear();
+                self.cache.shrink_to_fit();
+                self.free_buffers.clear();
+                self.free_buffers.shrink_to_fit();
+                self.renderers.clear();
+                self.renderers.shrink_to_fit();
+                self.atlas = crate::gpu::Tracked::new(
+                    crate::gpu::Kind::GlyphAtlas,
+                    TextAtlas::with_color_mode(
+                        device,
+                        queue,
+                        &self.glyph_cache,
+                        self.format,
+                        ColorMode::Web,
+                    ),
+                    initial_glyph_atlas_bytes(device),
+                );
+                self.atlas_trims += 1;
+            }
+        }
+    }
+
     /// How many times the atlas has been trimmed (see
     /// [`trim_atlas`](Self::trim_atlas)).
     pub(super) const fn atlas_trims(&self) -> u64 {
@@ -982,6 +1028,13 @@ impl TextGlyphPipeline {
         std::mem::swap(&mut self.cache, &mut incoming.cache);
         std::mem::swap(&mut self.viewport, &mut incoming.viewport);
         incoming
+    }
+
+    /// Drops a parked target's cached shaped line buffers (for hidden surfaces
+    /// under critical memory pressure).
+    pub(super) fn clear_parked_target(target: &mut TextTarget) {
+        target.cache.clear();
+        target.cache.shrink_to_fit();
     }
 
     /// When the table of custom glyph ids is nearly full, empties it and glyphon's atlas together, and

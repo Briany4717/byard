@@ -531,6 +531,10 @@ impl LogicRuntime for ByldRuntime {
         self.interp.needs_another_frame()
     }
 
+    fn is_surface_hidden(&self) -> bool {
+        self.interp.is_main_hidden()
+    }
+
     fn multi_surface(&self) -> bool {
         self.multi
     }
@@ -1762,6 +1766,32 @@ impl PlatformHost for App {
             .as_ref()
             .map(|e| e.drain_surface_changes().collect())
             .unwrap_or_default()
+    }
+
+    fn on_surface_visibility(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        visibility: byard_core::SurfaceVisibility,
+    ) {
+        if let Some(e) = self.engine.as_mut() {
+            e.set_surface_visibility(surface, visibility);
+        }
+    }
+
+    fn next_visibility_deadline(&self) -> Option<std::time::Instant> {
+        self.engine.as_ref()?.next_visibility_deadline()
+    }
+
+    fn release_hidden_surfaces(&mut self, now: std::time::Instant) {
+        if let Some(e) = self.engine.as_mut() {
+            e.release_hidden_surfaces(now);
+        }
+    }
+
+    fn on_memory_pressure(&mut self, level: byard_core::MemoryPressure) {
+        if let Some(e) = self.engine.as_mut() {
+            e.on_memory_pressure(level);
+        }
     }
 
     fn on_surface_created(

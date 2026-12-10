@@ -12,7 +12,12 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Memory pressure notifications and cache trimming.** `byard-platform` now watches OS memory pressure (`DISPATCH_SOURCE_TYPE_MEMORYPRESSURE` on macOS, `CreateMemoryResourceNotification` + `GlobalMemoryStatusEx` on Windows, and `/proc/pressure/memory` PSI triggers via `poll(POLLPRI, -1)` on Linux) behind `PressureMonitor::inject` and `Engine::inject_memory_pressure` test seams. On `Moderate`, the engine trims off-screen decoded images, halves the text-measurement cache, shrinks staging and instance-arena slack above the 60-frame high-water mark, and trims the glyph cache; on `Critical`, it also evicts all off-screen images, compacts the glyph and vector atlases to the last frame's working set, releases hidden surfaces' incremental redraw targets at once, and calls `malloc_trim(0)` on Linux glibc, keeping rendered frames pixel-identical. After the engine trim, `on memory_pressure(level)` view handlers run in mount order (with the reserved `MemoryPressure` enum: `moderate`, `critical`), followed by `App::on_memory_pressure` and `NativeView::on_memory_pressure` (RFC-0072 section 4).
 - **Memory accounting and CI memory budgets.** `byard-core` now tracks GPU allocations by kind through `gpu::Tracked<T>` (`swapchain`, `redraw_target`, `instance_arena`, `glyph_atlas`, `vector_atlas`, `image_cache`, `layers`, `textures`, `staging`, and `package`) and reads process private resident memory via `telemetry::resident_bytes()` (`phys_footprint` on macOS, `/proc/self/statm` minus `RssFile` on Linux, and `PrivateUsage` on Windows). `ci/budgets.toml` gains a `[memory]` table enforced by `frame_budget::idle_gpu_memory_stays_within_budget`, `byard-platform`'s 50-cycle window open/close leak check, and Aura Weather's idle, tour, and 50-tour leak checks (RFC-0072 sections 1 and 2).
+
+### Changed
+
+- **Hidden and minimised windows stop drawing and release GPU targets.** A window that is occluded, minimised, app-hidden, or a Wayland surface whose frame callbacks stop arriving no longer paints frames or advances animations, waking nothing until an event, a wall-clock timer or reveal arrives. After a two-second grace period it drops its incremental redraw target, and a minimised window also reconfigures its swapchain to 1x1 while an occluded one keeps its swapchain for window switchers. Becoming visible redraws the current state in the first frame, and native views hear the change through `NativeView::on_visibility`. RFC-0072 section 3.
 
 ### Fixed
 

@@ -261,6 +261,34 @@ const QUAD_VERTICES: &[f32] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TargetKey(u64);
 
+/// The off-screen incremental-redraw textures owned by one [`TargetState`].
+///
+/// Dropped after a hidden surface's grace period (RFC-0072 §3) and recreated
+/// full-size on the first frame after reveal, which forces a full redraw.
+struct PersistentTarget {
+    /// Retained colour target that `LoadOp::Load` + scissor draws land on.
+    color: crate::gpu::Tracked<wgpu::Texture>,
+    /// Cached view of `color`.
+    view: wgpu::TextureView,
+    /// Frame-local draw-order depth buffer (RFC-0011), sized to match `color`.
+    _depth: crate::gpu::Tracked<wgpu::Texture>,
+    /// Cached view of `_depth`.
+    depth_view: wgpu::TextureView,
+}
+
+impl PersistentTarget {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, phys_w: u32, phys_h: u32) -> Self {
+        let (color, view) = create_persistent_target(device, format, phys_w, phys_h);
+        let (depth, depth_view) = create_depth_target(device, phys_w, phys_h);
+        Self {
+            color,
+            view,
+            _depth: depth,
+            depth_view,
+        }
+    }
+}
+
 /// Everything one surface keeps between frames: the persistent target
 /// incremental redraw draws into, what the last frame drew (so the next one can
 /// erase exactly what changed), its size and scale, and its share of the text
@@ -293,31 +321,14 @@ pub(crate) struct TargetState {
     /// content has changed, necessary after a viewport resize because glyphon's
     /// `Viewport` resolution changed.
     viewport_dirty: bool,
-    /// Persistent off-screen colour target that incremental (scissored) draws
-    /// actually land on.
-    ///
-    /// RFC §3.3's scissor clipping only makes sense against a render target
-    /// with *retained* content across frames. The swapchain image returned by
-    /// `wgpu::Surface::get_current_texture` does not offer that guarantee
-    /// under multi-buffering, wgpu is free to rotate in a stale or
-    /// uninitialised image on any given frame. `persistent_color` is the
-    /// real, always-retained surface that `LoadOp::Load` + `set_scissor_rect`
-    /// draw into; the swapchain image only ever receives a full, unscissored
-    /// copy of this texture's current contents once per frame (see
-    /// `encode_frame`'s final `copy_texture_to_texture` call).
-    persistent_color: crate::gpu::Tracked<wgpu::Texture>,
-    /// View of [`persistent_color`](Self::persistent_color), cached to avoid
-    /// recreating it every frame.
-    persistent_view: wgpu::TextureView,
-    /// Frame-local draw-order depth buffer (RFC-0011 cross-pass paint order):
-    /// cleared to the far plane every pass and rebuilt from the current
-    /// primitive list, so it needs no cross-frame bookkeeping. Recreated
-    /// alongside `persistent_color` on resize so the two always match in size.
-    persistent_depth: crate::gpu::Tracked<wgpu::Texture>,
-    persistent_depth_view: wgpu::TextureView,
-    /// Physical-pixel width of [`persistent_color`](Self::persistent_color).
+    /// Persistent off-screen colour and depth targets that incremental
+    /// (scissored) draws actually land on. `None` once released after a hidden
+    /// surface's grace period (RFC-0072 §3); recreated lazily on the next
+    /// draw, which forces a full redraw.
+    persistent: Option<PersistentTarget>,
+    /// Physical-pixel width of the persistent target.
     phys_w: u32,
-    /// Physical-pixel height of [`persistent_color`](Self::persistent_color).
+    /// Physical-pixel height of the persistent target.
     phys_h: u32,
     /// `true` when the next [`encode_frame`](EncoderSubsystem::encode_frame)
     /// must draw everything, ignoring per-`TextLine` dirty bits.
@@ -505,6 +516,16 @@ pub struct EncoderSubsystem {
     /// directly, this is the only place `Queue::write_texture` is called for
     /// it).
     vector_atlas: VectorAtlas,
+    /// Kept so [`VectorAtlas`] can rebuild its bind group when compacted on
+    /// critical memory pressure or expanded again on new uploads.
+    vector_atlas_layout: wgpu::BindGroupLayout,
+    vector_sampler: wgpu::Sampler,
+    /// `VectorInstance`s from the most recently encoded frame, used on critical
+    /// memory pressure to retain only the working set in [`vector_atlas`].
+    last_vectors: Vec<VectorInstance>,
+    /// Clip count from the most recently encoded frame, used to bound
+    /// `clip_buffer` when trimming staging slack.
+    last_clip_count: u32,
     /// Reports applied-upload ids back to whoever is re-sending unconfirmed
     /// `AtlasUpload`s (the dev JIT cache), installed via
     /// [`set_vector_ack_sender`](Self::set_vector_ack_sender). `None` skips
@@ -850,9 +871,7 @@ impl EncoderSubsystem {
             vector_msdf::ATLAS_LAYERS,
         );
 
-        let (persistent_color, persistent_view) =
-            create_persistent_target(&device, surface_format, width, height);
-        let (persistent_depth, persistent_depth_view) = create_depth_target(&device, width, height);
+        let persistent = PersistentTarget::new(&device, surface_format, width, height);
 
         let gpu_timer = GpuTimer::new(&device, &queue, &[GPU_UI_PASS_SCOPE]);
         let arena = instance_arena::InstanceArena::new(&device);
@@ -916,6 +935,10 @@ impl EncoderSubsystem {
             blur_scratch: backdrop::ScratchCache::new(),
             blur_auto_capable: false,
             vector_atlas,
+            vector_atlas_layout,
+            vector_sampler,
+            last_vectors: Vec::new(),
+            last_clip_count: 0,
             vector_ack_tx: None,
             io: None,
             surface_format,
@@ -930,10 +953,7 @@ impl EncoderSubsystem {
                 text: None,
                 scale_factor,
                 viewport_dirty: false,
-                persistent_depth,
-                persistent_depth_view,
-                persistent_color,
-                persistent_view,
+                persistent: Some(persistent),
                 phys_w: width,
                 phys_h: height,
                 // Nothing has been drawn into `persistent_color` yet, the first
@@ -1053,10 +1073,7 @@ impl EncoderSubsystem {
     pub fn add_target(&mut self, phys_w: u32, phys_h: u32, scale: f32) -> TargetKey {
         let key = TargetKey(self.next_target_key);
         self.next_target_key += 1;
-        let (persistent_color, persistent_view) =
-            create_persistent_target(&self.device, self.surface_format, phys_w, phys_h);
-        let (persistent_depth, persistent_depth_view) =
-            create_depth_target(&self.device, phys_w, phys_h);
+        let persistent = PersistentTarget::new(&self.device, self.surface_format, phys_w, phys_h);
         let text = self
             .text_pipeline
             .new_target(&self.device, &self.queue, phys_w, phys_h);
@@ -1068,10 +1085,7 @@ impl EncoderSubsystem {
             text: Some(text),
             scale_factor: scale,
             viewport_dirty: true,
-            persistent_depth,
-            persistent_depth_view,
-            persistent_color,
-            persistent_view,
+            persistent: Some(persistent),
             phys_w,
             phys_h,
             needs_full_redraw: true,
@@ -1136,6 +1150,62 @@ impl EncoderSubsystem {
         // The removed surface was parked by that bind, at the slot the next one
         // came from.
         self.remove_target(key)
+    }
+
+    /// Drops the incremental redraw target (persistent colour and depth
+    /// textures) of `key` without removing the surface state itself
+    /// (RFC-0072 §3). The next draw recreates them at full size and performs a
+    /// full redraw. When every target has released its redraw target, CPU
+    /// staging scratch is also trimmed.
+    ///
+    /// Returns `true` if `key` existed and had a redraw target to release.
+    pub fn release_target_surface(&mut self, key: TargetKey) -> bool {
+        let released = if self.t.key == key {
+            self.t.needs_full_redraw = true;
+            self.t.persistent.take().is_some()
+        } else if let Some(parked) = self.parked.iter_mut().find(|p| p.key == key) {
+            parked.needs_full_redraw = true;
+            parked.persistent.take().is_some()
+        } else {
+            return false;
+        };
+        let all_released =
+            self.t.persistent.is_none() && self.parked.iter().all(|p| p.persistent.is_none());
+        if all_released {
+            self.staging.release();
+        }
+        released
+    }
+
+    /// Whether `key` currently holds an allocated incremental redraw target.
+    #[must_use]
+    pub fn has_redraw_target(&self, key: TargetKey) -> bool {
+        if self.t.key == key {
+            self.t.persistent.is_some()
+        } else {
+            self.parked
+                .iter()
+                .find(|p| p.key == key)
+                .is_some_and(|p| p.persistent.is_some())
+        }
+    }
+
+    /// Bytes currently held by `key`'s incremental redraw target (colour plus
+    /// depth, 8 bytes per physical pixel), or `0` when released.
+    #[must_use]
+    pub fn redraw_target_bytes(&self, key: TargetKey) -> u64 {
+        let state = if self.t.key == key {
+            Some(&self.t)
+        } else {
+            self.parked.iter().find(|p| p.key == key)
+        };
+        let Some(state) = state else {
+            return 0;
+        };
+        if state.persistent.is_none() {
+            return 0;
+        }
+        u64::from(state.phys_w) * u64::from(state.phys_h) * 8
     }
 
     /// Opens a round: the frames of every surface that draws before the next
@@ -1272,6 +1342,7 @@ impl EncoderSubsystem {
     /// instance arena makes.
     fn upload_clips(&mut self, table: &[crate::frame::ClipRect]) {
         let needed = u32::try_from(table.len() + 1).unwrap_or(u32::MAX);
+        self.last_clip_count = needed;
         if needed > self.clip_capacity {
             let capacity = needed.next_power_of_two();
             self.clip_buffer = crate::gpu::Tracked::buffer(
@@ -1332,14 +1403,14 @@ impl EncoderSubsystem {
         self.t.viewport_dirty = true;
 
         if phys_w != self.t.phys_w || phys_h != self.t.phys_h {
-            let (persistent_color, persistent_view) =
-                create_persistent_target(&self.device, self.surface_format, phys_w, phys_h);
-            self.t.persistent_color = persistent_color;
-            self.t.persistent_view = persistent_view;
-            let (persistent_depth, persistent_depth_view) =
-                create_depth_target(&self.device, phys_w, phys_h);
-            self.t.persistent_depth = persistent_depth;
-            self.t.persistent_depth_view = persistent_depth_view;
+            if self.t.persistent.is_some() {
+                self.t.persistent = Some(PersistentTarget::new(
+                    &self.device,
+                    self.surface_format,
+                    phys_w,
+                    phys_h,
+                ));
+            }
             self.t.phys_w = phys_w;
             self.t.phys_h = phys_h;
             self.t.needs_full_redraw = true;
@@ -1511,7 +1582,13 @@ impl EncoderSubsystem {
                     }
                 }
             }
-            let applied = self.vector_atlas.apply_uploads(&self.queue, atlas_uploads);
+            let applied = self.vector_atlas.apply_uploads(
+                &self.device,
+                &self.queue,
+                &self.vector_atlas_layout,
+                &self.vector_sampler,
+                atlas_uploads,
+            );
             if let Some(tx) = &self.vector_ack_tx {
                 for id in applied {
                     // The dev JIT cache may have already dropped this entry (a
@@ -1541,6 +1618,15 @@ impl EncoderSubsystem {
         let native_changed = native_digest != self.t.last_native_digest;
         self.t.last_native_digest = native_digest;
 
+        if self.t.persistent.is_none() {
+            self.t.persistent = Some(PersistentTarget::new(
+                &self.device,
+                self.surface_format,
+                self.t.phys_w,
+                self.t.phys_h,
+            ));
+            self.t.needs_full_redraw = true;
+        }
         let full_redraw = needs_full_redraw_this_frame(
             self.t.needs_full_redraw || dirty.full || native_changed,
             self.t.last_instance_count,
@@ -1645,14 +1731,19 @@ impl EncoderSubsystem {
             fill: u32::try_from(fills.len()).unwrap_or(u32::MAX),
         };
         let segments = split_groups(compute_segments(layers, backdrop_marks, &totals), groups);
+        let persistent = self.t.persistent.get_or_insert_with(|| {
+            PersistentTarget::new(
+                &self.device,
+                self.surface_format,
+                self.t.phys_w,
+                self.t.phys_h,
+            )
+        });
         // RFC-0011 T4: the offscreen target exists from the first frame that
         // has a group and never before, so an application with no translucent
         // container holds no extra texture at all.
         if !groups.is_empty() {
-            let size = (
-                self.t.persistent_color.width(),
-                self.t.persistent_color.height(),
-            );
+            let size = (persistent.color.width(), persistent.color.height());
             self.groups.ensure(&self.device, self.surface_format, size);
         }
 
@@ -1740,19 +1831,27 @@ impl EncoderSubsystem {
         // the masks, because an entry that names one carries where it landed.
         self.upload_clips(clips.table);
 
+        let persistent = self.t.persistent.get_or_insert_with(|| {
+            PersistentTarget::new(
+                &self.device,
+                self.surface_format,
+                self.t.phys_w,
+                self.t.phys_h,
+            )
+        });
         if should_draw {
             let mut backdrop_draw = BackdropDraw {
                 pipes: &self.backdrop_pipelines,
                 scratch: &mut self.blur_scratch,
-                persistent: &self.t.persistent_color,
+                persistent: &persistent.color,
                 format: self.surface_format,
                 auto_capable: self.blur_auto_capable,
                 backdrops,
             };
             draw_ui_pass(
                 &mut encoder,
-                &self.t.persistent_view,
-                &self.t.persistent_depth_view,
+                &persistent.view,
+                &persistent.depth_view,
                 &self.device,
                 &DrawPipelines {
                     registry: &self.pipelines,
@@ -1814,7 +1913,7 @@ impl EncoderSubsystem {
         // swapchain's own previous contents can never be assumed valid.
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &self.t.persistent_color,
+                texture: &persistent.color,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -1831,6 +1930,9 @@ impl EncoderSubsystem {
                 depth_or_array_layers: 1,
             },
         );
+
+        self.last_vectors.clear();
+        self.last_vectors.extend_from_slice(vectors);
 
         // RFC-0030 §I1 sub-scope. Recording every primitive's bounds for next
         // frame's scissor is another whole-pool linear pass that used to sit
@@ -2065,6 +2167,89 @@ impl EncoderSubsystem {
             decoded,
         );
     }
+
+    /// Trims GPU and CPU encoder caches in response to system memory pressure
+    /// (RFC-0072 §4).
+    ///
+    /// - `Moderate`: trims off-screen decoded images above budget (0-frame idle
+    ///   threshold), shrinks CPU staging scratch and clip buffer slack, trims
+    ///   instance arena capacity above the 60-frame high-water mark, and trims
+    ///   the glyph atlas.
+    /// - `Critical`: all of `Moderate`, plus evicts all off-screen decoded
+    ///   images, rebuilds the glyph and vector atlases to the last frame's
+    ///   working set, and releases off-screen group and backdrop scratch layers.
+    pub fn trim_memory_pressure(&mut self, level: crate::MemoryPressure) {
+        self.texture_cache.trim_pressure(level);
+        self.staging.release();
+        self.gpu_samples_scratch.clear();
+        self.gpu_samples_scratch.shrink_to_fit();
+
+        if self.arena.trim_slack(&self.device) {
+            self.canvas_records.refresh(&self.device, &self.arena);
+        }
+
+        let min_clips = self.last_clip_count.max(16).next_power_of_two();
+        if self.clip_capacity > min_clips {
+            self.clip_buffer = crate::gpu::Tracked::buffer(
+                &self.device,
+                crate::gpu::Kind::Staging,
+                &wgpu::BufferDescriptor {
+                    label: Some("ByardCore - Clip Table"),
+                    size: CLIP_STRIDE * u64::from(min_clips),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            );
+            self.clip_capacity = min_clips;
+            self.viewport_bind_group = build_viewport_bind_group(
+                &self.device,
+                &self.viewport_layout,
+                &self.viewport_buffer,
+                &self.clip_buffer,
+                &self.clip_masks,
+            );
+        }
+
+        self.text_pipeline
+            .trim_pressure(&self.device, &self.queue, level);
+
+        if level == crate::MemoryPressure::Critical {
+            self.vector_atlas.rebuild_to_working_set(
+                &self.device,
+                &self.queue,
+                &self.vector_atlas_layout,
+                &self.vector_sampler,
+                &self.last_vectors,
+            );
+            self.last_vectors.shrink_to_fit();
+            self.groups.release_target();
+            self.pipelines.trim_pressure(level);
+            self.blur_scratch.clear();
+            self.blur_scratch.shrink_to_fit();
+
+            self.t.viewport_dirty = true;
+            self.t.needs_full_redraw = true;
+            for parked in &mut self.parked {
+                parked.viewport_dirty = true;
+                parked.needs_full_redraw = true;
+                if parked.persistent.is_none()
+                    && let Some(text) = parked.text.as_mut()
+                {
+                    TextGlyphPipeline::clear_parked_target(text);
+                }
+            }
+            // Let the driver finish with the buffers just dropped before the
+            // background worker hands the pages back.
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            crate::telemetry::request_heap_trim();
+        }
+    }
+
+    /// Physical edge length of the MSDF vector atlas texture, for tests.
+    #[must_use]
+    pub const fn vector_atlas_size(&self) -> u32 {
+        self.vector_atlas.physical_size()
+    }
 }
 
 /// Updates the structural-change bookkeeping consulted by
@@ -2203,6 +2388,7 @@ pub(crate) struct FrameStaging {
 pub(crate) struct StagingScratch {
     decorated: Vec<decorated_box::DecoratedInstance>,
     canvas: Vec<canvas_shape::CanvasShapeInstance>,
+    vectors: Vec<VectorInstance>,
     depth: Vec<f32>,
 }
 
@@ -2267,6 +2453,26 @@ impl FrameStaging {
             seg.fills.clear();
             seg.native.clear();
         }
+    }
+
+    /// Drops retained staging scratch when every surface is hidden and has
+    /// released its redraw target (RFC-0072 §3).
+    fn release(&mut self) {
+        self.clear_quad = None;
+        self.backdrops.clear();
+        self.backdrops.shrink_to_fit();
+        self.groups.clear();
+        self.groups.shrink_to_fit();
+        self.segments.clear();
+        self.segments.shrink_to_fit();
+        self.scratch.decorated.clear();
+        self.scratch.decorated.shrink_to_fit();
+        self.scratch.canvas.clear();
+        self.scratch.canvas.shrink_to_fit();
+        self.scratch.vectors.clear();
+        self.scratch.vectors.shrink_to_fit();
+        self.scratch.depth.clear();
+        self.scratch.depth.shrink_to_fit();
     }
 }
 
@@ -2500,7 +2706,18 @@ fn stage_segment(
         sub_slice(primitives.canvas_depths, &seg.canvas),
         record_base,
     );
-    out.vector = arena.push_vertex(&primitives.vectors[seg.vector.clone()]);
+    out.vector = if primitives.vector_atlas.is_compacted() {
+        let slice = &primitives.vectors[seg.vector.clone()];
+        scratch.vectors.clear();
+        scratch.vectors.extend(
+            slice
+                .iter()
+                .map(|&inst| primitives.vector_atlas.remap_instance(inst)),
+        );
+        arena.push_vertex(&scratch.vectors)
+    } else {
+        arena.push_vertex(&primitives.vectors[seg.vector.clone()])
+    };
     canvas_fill::stage(
         arena,
         &mut out.fills,

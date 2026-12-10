@@ -1972,6 +1972,12 @@ pub struct RenderFrame {
     /// drained by the encoder (RFC-0039).
     native_textures: Vec<crate::render::TextureRequest>,
 
+    /// External-texture backend capabilities stamped by the relay so
+    /// [`RenderCtx::import_texture`](crate::render::RenderCtx::import_texture)
+    /// reports unavailable backends/extensions synchronously without allocating.
+    #[cfg(feature = "external-textures")]
+    external_support: Option<std::sync::Arc<crate::render::ExternalSupport>>,
+
     /// Controller requests this frame's native views issued (RFC-0039), in
     /// emission order. Drained by the engine after the walk.
     native_calls: Vec<crate::render::NativeCall>,
@@ -2570,12 +2576,24 @@ impl RenderFrame {
         self.backdrop_clips.push(c);
     }
 
+    /// Installs the shared external-texture capability probe on this frame
+    /// (RFC-0069 §10b).
+    #[cfg(feature = "external-textures")]
+    pub fn set_external_support(
+        &mut self,
+        support: Option<std::sync::Arc<crate::render::ExternalSupport>>,
+    ) {
+        self.external_support = support;
+    }
+
     /// Draws one native view into this frame (RFC-0039).
     ///
     /// The engine calls this where it lowers an intrinsic: the view is handed
     /// the box layout resolved for it and a [`RenderCtx`] over this frame's
     /// pools, and whatever it emits takes the next draw-order depth and the
-    /// clip in force, exactly as a `push_*` would have.
+    /// clip in force, exactly as a `push_*` would have. `id` is the mounted
+    /// view's identity, the scope its persistent textures are kept under
+    /// (RFC-0069 §10a).
     ///
     /// Returns whether the view asked for another frame
     /// ([`RenderCtx::request_repaint`]).
@@ -2584,6 +2602,7 @@ impl RenderFrame {
     /// [`RenderCtx::request_repaint`]: crate::render::RenderCtx::request_repaint
     pub fn render_native(
         &mut self,
+        id: crate::render::NativeViewId,
         view: &mut dyn crate::render::NativeView,
         layout: crate::render::Layout,
     ) -> NativeOutcome {
@@ -2594,7 +2613,10 @@ impl RenderFrame {
             &mut self.native_textures,
             &mut self.native_calls,
             depth,
+            id,
         );
+        #[cfg(feature = "external-textures")]
+        cx.set_shared_external_support(self.external_support.as_ref());
         match clip {
             Some(shape) => cx.clip(shape, |cx| view.render(layout, cx)),
             None => view.render(layout, &mut cx),
@@ -2603,6 +2625,20 @@ impl RenderFrame {
             repaint: cx.wants_repaint(),
             calls: cx.calls_issued(),
         }
+    }
+
+    /// Queues the release of every persistent texture `view` owned, because it
+    /// unmounted (RFC-0069 §10a).
+    ///
+    /// The engine calls this on the next frame after a view goes away, and the
+    /// encoder frees what it held for it in that frame's upload pass. A view
+    /// that is still mounted keeps its textures; dropping a single one is
+    /// [`RenderCtx::drop_texture`](crate::render::RenderCtx::drop_texture).
+    pub fn release_native_textures(&mut self, view: crate::render::NativeViewId) {
+        self.native_textures.push(crate::render::TextureRequest {
+            id: 0,
+            source: crate::render::OwnedTextureSource::ReleaseView { view },
+        });
     }
 
     /// The controller requests this frame's views issued (RFC-0039), which
@@ -3244,24 +3280,17 @@ impl RenderFrame {
         self.full_redraw |= previous.full_redraw;
         // A layer a view wrote is written once. If the frame that carried it
         // was never rendered, the write is still owed, ahead of this frame's
-        // own so a newer write to the same layer wins.
+        // own so a newer write to the same layer wins. The same holds for a
+        // persistent texture's creation, write and release (RFC-0069 §10a):
+        // the view asked once, and the next frame may only draw it.
         let owed: Vec<crate::render::TextureRequest> = previous
             .native_textures
             .iter()
-            .filter_map(|request| match &request.source {
-                crate::render::OwnedTextureSource::Layer {
-                    pipeline,
-                    layer,
-                    pixels,
-                } => Some(crate::render::TextureRequest {
+            .filter_map(|request| {
+                Some(crate::render::TextureRequest {
                     id: request.id,
-                    source: crate::render::OwnedTextureSource::Layer {
-                        pipeline: *pipeline,
-                        layer: *layer,
-                        pixels: pixels.clone(),
-                    },
-                }),
-                _ => None,
+                    source: request.source.carried_over()?,
+                })
             })
             .collect();
         if !owed.is_empty() {

@@ -25,6 +25,7 @@ members = [
     "examples/sparkline_view",
     "examples/aura_weather",
     "examples/inventory",
+    "examples/web_shell",
 ]
 
 [workspace.package]

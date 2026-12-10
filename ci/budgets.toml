@@ -77,3 +77,33 @@ search_keystroke_ms = 400
 # `budgets` step in ci.yml).
 calls_1000_ms = 500
 calls_1000_over_10_percent = 500
+
+[external_texture]
+# Steady-state allocations on a frame drawing an unchanged external texture
+# chain (RFC-0069 §10b, §12). Read by crates/byard-core/tests/external_texture_budget.rs.
+steady_frame_allocations = 0
+# CPU readback/upload bytes on a 4K external texture frame (RFC-0069 §10b, §12).
+readback_bytes = 0
+
+[web_shell]
+# Wakes of the logic thread per second in examples/web_shell with its two
+# starting tabs settled (one showing, one asleep): an idle shell sleeps.
+# Read by examples/web_shell/tests/budgets.rs.
+idle_logic_wakes_per_second = 0
+# Resident set of the process running that shell with one page element
+# mounted, the Byard side only: the chrome, the interpreter and one tab. A web
+# engine's own memory is its process's, not Byard's. Read by the same test.
+idle_rss_bytes = 64000000
+# How much of a sleeping tab's memory is released. On a real engine that is
+# its web content process, measured on macOS; here it is the page view the
+# shell owns, hidden when the tab sleeps and placed again when it wakes, with
+# the tab's address and history kept in Byard. Read by the same test.
+hidden_tab_release_percent = 90
+
+[texture]
+# Bytes uploaded again for a persistent texture that did not change: the 60
+# frames after the first one of an unchanged 1024x1024 texture (RFC-0069
+# section 10a). Zero, because the engine keeps it: a view showing one image for
+# a minute uploads it once. Read by
+# crates/byard-core/tests/it/persistent_texture.rs.
+persistent_reupload_bytes = 0

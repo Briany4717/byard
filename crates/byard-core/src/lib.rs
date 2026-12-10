@@ -86,6 +86,15 @@ pub trait LogicRuntime {
         false
     }
 
+    /// The render thread evicted persistent textures this runtime's views
+    /// owned (RFC-0069 §10a), so each view can upload again when it has the
+    /// pixels. Called on the logic thread before the tick that follows the
+    /// eviction.
+    ///
+    /// Defaulted to nothing, so a runtime with no native views, every
+    /// existing one, is unaffected.
+    fn on_texture_lost(&mut self, _lost: &[render::TextureLost]) {}
+
     /// Whether the frame just produced is not the last word: something is
     /// still moving, or this tick changed state that only the next tick can
     /// show (an `on measure` that wrote a `var` after layout). The relay then

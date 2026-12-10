@@ -1586,15 +1586,21 @@ mod tests {
              disagree about `{resolved}`"
         );
 
-        // The control, and the reason this test cannot pass vacuously: with
-        // the table withheld from the paint side, the same line falls back to
-        // the system font and the widths part company. If this assertion ever
-        // fails, the one above proves nothing.
-        let unregistered =
-            painted_width(&crate::frame::FontTable::default(), Some(&resolved), text);
+        // The control, and the reason this test cannot pass vacuously: a
+        // family nobody has installed falls back to the system font, and the
+        // widths part company. Asking for the registered name would not do:
+        // a machine with that font installed (as a developer's may be) would
+        // fall back to the very face being tested, and the control would pass
+        // for the wrong reason. If this assertion fails, the one above proves
+        // nothing.
+        let fallback = painted_width(
+            &crate::frame::FontTable::default(),
+            Some("byard-no-such-family"),
+            text,
+        );
         assert!(
-            (from_layout - unregistered).abs() > 0.01,
-            "a family the paint side never loaded still measured {unregistered}, \
+            (from_layout - fallback).abs() > 0.01,
+            "a family nobody registered still measured {fallback}, \
              so the agreement above is not evidence of anything"
         );
     }

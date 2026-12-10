@@ -667,6 +667,7 @@ name = "byard-core"
 version = "0.2.0-beta.1"
 dependencies = [
  "arc-swap",
+ "ash",
  "bumpalo",
  "byard-test-gpu",
  "bytemuck",
@@ -674,7 +675,12 @@ dependencies = [
  "directories",
  "glyphon",
  "image",
+ "libc",
  "naga",
+ "objc2 0.6.4",
+ "objc2-core-foundation",
+ "objc2-io-surface",
+ "objc2-metal 0.3.2",
  "pollster",
  "raw-window-handle",
  "reqwest",
@@ -684,8 +690,10 @@ dependencies = [
  "swash",
  "taffy",
  "tokio",
+ "toml",
  "ttf-parser",
  "wgpu",
+ "windows",
 ]
 
 [[package]]
@@ -2873,6 +2881,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags 2.13.0",
+ "libc",
  "objc2 0.6.4",
  "objc2-core-foundation",
 ]
@@ -2911,6 +2920,7 @@ dependencies = [
  "block2 0.6.2",
  "objc2 0.6.4",
  "objc2-foundation 0.3.2",
+ "objc2-io-surface",
 ]
 
 [[package]]
@@ -4905,6 +4915,18 @@ dependencies = [
  "log",
  "once_cell",
  "pkg-config",
+]
+
+[[package]]
+name = "web-shell"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard",
+ "byard-compiler",
+ "byard-core",
+ "byard-project",
+ "crossbeam-channel",
+ "toml",
 ]
 
 [[package]]

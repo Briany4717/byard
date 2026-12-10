@@ -190,13 +190,18 @@ impl Interpreter {
         span: crate::diagnostics::Span,
     ) -> usize {
         let slot = self.native_views.len();
+        let id = byard_core::render::NativeViewId::new(self.next_native_view_id);
+        self.next_native_view_id = self.next_native_view_id.wrapping_add(1);
         if let Some(mut view) = byard_core::render::registry::create(name) {
             let wake_slot = std::sync::Arc::new(byard_core::relay::WakeSlot::new());
             let wake = self.wake_hub.wake_for(&wake_slot);
             let cx = byard_core::render::AttachCtx::new(&wake);
             view.attach(&cx);
-            self.native_views
-                .push(Some(NativeEntry { view, wake_slot }));
+            self.native_views.push(Some(NativeEntry {
+                id,
+                view,
+                wake_slot,
+            }));
         } else {
             // The catalog answered for this name a moment ago, so failing here
             // means the registry changed underneath the lowering, which is not
@@ -209,6 +214,7 @@ impl Interpreter {
             });
             let wake_slot = std::sync::Arc::new(byard_core::relay::WakeSlot::new());
             self.native_views.push(Some(NativeEntry {
+                id,
                 view: Box::new(MissingNativeView),
                 wake_slot,
             }));

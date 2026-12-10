@@ -6,7 +6,11 @@
 //! lays out and draws its placeholder, so a program using one runs rather than
 //! stopping on a host that cannot embed it.
 
-#![allow(clippy::unused_self)]
+#![allow(
+    clippy::unused_self,
+    reason = "the host is called through the same `Backend` and `HostView` methods on every \
+              platform, even where this one has no window to act on"
+)]
 
 use byard_core::render::{HostKind, HostParent, Placement};
 

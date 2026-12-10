@@ -131,9 +131,9 @@ fn the_draw_order_is_declared_and_two_encoders_agree_on_it() {
     );
     // The historical order, which is what made the registry a parity change:
     // these are the same pipelines, drawn at the same points, as before it
-    // existed. `canvas_fill` (RFC-0037) is the first pipeline that is not one
-    // of them, and it is *after* them, which is where a registration lands
-    // that did not exist when the order was written down.
+    // existed. `texture_quad` (RFC-0069 §10a) and `canvas_fill` (RFC-0037)
+    // are the ones that did not exist when the order was written down, and
+    // they sit where they were registered, after their neighbours.
     assert_eq!(
         first.pipeline_order(),
         vec![
@@ -142,6 +142,7 @@ fn the_draw_order_is_declared_and_two_encoders_agree_on_it() {
             "ripple",
             "canvas_shape",
             "texture_sampler",
+            "texture_quad",
             "vector_msdf",
             "canvas_fill",
         ]

@@ -380,6 +380,15 @@ pub struct Relay {
     /// skipped, which is why it is a queue of its own and not carried by a
     /// frame.
     platform_changes: PlatformChangeSender,
+    /// Persistent textures the render thread evicted, for the logic thread to
+    /// hand to the views that owned them (RFC-0069 §10a). Empty unless a view
+    /// uses persistent textures.
+    texture_lost_tx: crossbeam_channel::Sender<crate::render::TextureLost>,
+    texture_lost_rx: crossbeam_channel::Receiver<crate::render::TextureLost>,
+    /// External-texture capabilities probed from the active GPU adapter/device
+    /// (RFC-0069 §10b).
+    #[cfg(feature = "external-textures")]
+    external_support: arc_swap::ArcSwapOption<crate::render::ExternalSupport>,
     // Invoked by the logic thread after it publishes a frame that changed in
     // response to input, so a `Wait`-mode (event-driven) render loop knows to
     // wake and present it. `None` until a host installs one via
@@ -649,6 +658,7 @@ impl Relay {
         let (decode_result_tx, decode_result_rx) = mpsc::unbounded_channel();
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let (surface_tx, surface_rx) = crossbeam_channel::unbounded();
+        let (texture_lost_tx, texture_lost_rx) = crossbeam_channel::unbounded();
         let platform_changes = PlatformChangeSender::new();
         let idle = Arc::new(IdleGate::default());
         let wake_hub = Arc::new(WakeHub::with_idle(Arc::clone(&idle)));
@@ -671,6 +681,10 @@ impl Relay {
             decode_result_rx: Mutex::new(decode_result_rx),
             input_tx,
             input_rx,
+            texture_lost_tx,
+            texture_lost_rx,
+            #[cfg(feature = "external-textures")]
+            external_support: arc_swap::ArcSwapOption::empty(),
             frame_waker: Arc::new(Mutex::new(None)),
             idle,
             wake_hub,
@@ -708,6 +722,29 @@ impl Relay {
     /// order the logic thread made them.
     pub fn drain_platform_changes(&self) -> Vec<crate::render::PlatformViewChange> {
         self.platform_changes.drain()
+    }
+
+    /// The channel evicted persistent textures are reported through
+    /// (RFC-0069 §10a): the render thread holds the sender, the logic thread
+    /// drains it and hands each to the view that owned it.
+    #[must_use]
+    pub fn texture_lost_sender(&self) -> crossbeam_channel::Sender<crate::render::TextureLost> {
+        self.texture_lost_tx.clone()
+    }
+
+    /// Drains any pending texture-lost notifications queued for the logic
+    /// thread (RFC-0069 §10a, §10b).
+    pub fn drain_texture_lost(&self, out: &mut Vec<crate::render::TextureLost>) {
+        while let Ok(lost) = self.texture_lost_rx.try_recv() {
+            out.push(lost);
+        }
+    }
+
+    /// Installs the external-texture backend support probed from the active
+    /// GPU device (RFC-0069 §10b).
+    #[cfg(feature = "external-textures")]
+    pub fn set_external_support(&self, support: crate::render::ExternalSupport) {
+        self.external_support.store(Some(Arc::new(support)));
     }
 
     /// Installs the callback fired after the logic thread publishes a frame
@@ -761,6 +798,8 @@ impl Relay {
         // RFC-0042: the one relaxed load an app pays per frame for being
         // accessible, and all it pays while no assistive technology listens.
         frame.set_access_wanted(self.access_active.load(Ordering::Relaxed));
+        #[cfg(feature = "external-textures")]
+        frame.set_external_support(self.external_support.load_full());
         frame
     }
 
@@ -1229,7 +1268,19 @@ impl Relay {
                 let mut last_tree: Option<u64> = None;
                 // Decided once: whether the program has windows of its own.
                 let multi = runtime.multi_surface();
+                // Reused across ticks: the textures the render thread evicted.
+                let mut texture_lost = Vec::new();
                 while !relay.is_shutdown() {
+                    // Persistent textures evicted since the last tick
+                    // (RFC-0069 §10a), handed to the views that owned them
+                    // before this tick draws again.
+                    texture_lost.clear();
+                    while let Ok(lost) = relay.texture_lost_rx.try_recv() {
+                        texture_lost.push(lost);
+                    }
+                    if !texture_lost.is_empty() {
+                        runtime.on_texture_lost(&texture_lost);
+                    }
                     let (frame_woken, view_woken) = relay.take_wakes();
                     if frame_woken || view_woken {
                         runtime.on_wake(frame_woken, view_woken);
@@ -2218,6 +2269,65 @@ mod tests {
         assert!(
             relay.current().is_some(),
             "ticking must have published at least one frame"
+        );
+    }
+
+    #[test]
+    fn a_texture_lost_notice_reaches_the_runtime_before_its_next_tick() {
+        struct Listener {
+            seen: Arc<std::sync::Mutex<Vec<u64>>>,
+            ticks: Arc<AtomicUsize>,
+        }
+
+        impl LogicRuntime for Listener {
+            fn on_texture_lost(&mut self, lost: &[crate::render::TextureLost]) {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .extend(lost.iter().map(|item| item.key.raw()));
+            }
+
+            fn evaluate_tick(
+                &mut self,
+                _frame: &mut RenderFrame,
+                _input_events: &[InputEvent],
+                _dirty: &[crate::frame::TargetId],
+            ) {
+                self.ticks.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let relay = Arc::new(Relay::new().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let (seen_factory, ticks_factory) = (Arc::clone(&seen), Arc::clone(&ticks));
+        let handle = Relay::spawn_logic_from_view(&relay, move |_arena| {
+            Box::new(Listener {
+                seen: seen_factory,
+                ticks: ticks_factory,
+            })
+        })
+        .unwrap();
+
+        relay
+            .texture_lost_sender()
+            .send(crate::render::TextureLost {
+                view: crate::render::NativeViewId::new(1),
+                key: crate::render::TextureKey::new(7),
+            })
+            .unwrap();
+
+        let start = Instant::now();
+        while seen.lock().unwrap().is_empty() && start.elapsed() < Duration::from_secs(2) {
+            thread::yield_now();
+        }
+        relay.request_shutdown();
+        handle.join().unwrap();
+
+        assert_eq!(*seen.lock().unwrap(), vec![7]);
+        assert!(
+            ticks.load(Ordering::SeqCst) > 0,
+            "the runtime ticked while the notice was delivered"
         );
     }
 

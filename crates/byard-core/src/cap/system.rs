@@ -36,11 +36,19 @@
 //!
 //! The logic thread places the call and moves on; the panel is shown on the
 //! platform's own thread (a sheet on macOS when there is a key window) and the
-//! answer arrives as a reply, exactly like an HTTP response. With the
-//! `dialogs` feature off, the panel methods answer `err unsupported` and the
-//! `rfd` dependency is not compiled at all.
+//! answer arrives as a reply, exactly like an HTTP response.
+//!
+//! ## What an app that never uses `System` pays
+//!
+//! Nothing. The panels, the notification portal client and the platform
+//! backends are Cargo features (`dialogs`, `notifications` here, `system` on
+//! the `byard` facade), off by default. The code is reached only through a
+//! [`SystemBridge`] that a window host installs when the facade's `system`
+//! feature asked it to, so even a build in which another crate turned the
+//! features on links none of it for a program that did not. Without a bridge,
+//! every method that needs one answers `err unsupported`.
 
-#[cfg(all(unix, not(target_os = "macos"), feature = "runtime-io"))]
+#[cfg(all(unix, not(target_os = "macos"), feature = "notifications"))]
 use super::linux_portal;
 
 use std::collections::VecDeque;
@@ -220,17 +228,36 @@ pub trait SystemBridge: Send + Sync {
     /// Sets (`Some(0.0..=1.0)`) or clears (`None`) the dock or taskbar
     /// progress indicator.
     fn set_progress(&self, fraction: Option<f64>) -> BoxFuture<'static, Result<(), SystemError>>;
+
+    /// Shows a native open, save or folder panel and answers the picked paths
+    /// (none when the user cancelled).
+    ///
+    /// A bridge that has no panels keeps this default, which answers
+    /// `unsupported`; the one a window host makes answers with
+    /// [`native_panel`] when the `dialogs` feature is on.
+    fn panel(
+        &self,
+        kind: PanelKind,
+        opts: PanelOptions,
+    ) -> BoxFuture<'static, Result<Vec<String>, SystemError>> {
+        let _ = (kind, opts);
+        Box::pin(async {
+            Err(SystemError::unsupported(
+                "native panels are not available in this build",
+            ))
+        })
+    }
 }
 
 /// Linux XDG notification portal bridge (RFC-0073 §5): notifications use
 /// `org.freedesktop.portal.Notification`, while dock/taskbar `badge` and
 /// `progress` return `unsupported`.
-#[cfg(all(unix, not(target_os = "macos"), feature = "runtime-io"))]
+#[cfg(all(unix, not(target_os = "macos"), feature = "notifications"))]
 struct LinuxPortalBridge {
     client: Arc<linux_portal::PortalClient>,
 }
 
-#[cfg(all(unix, not(target_os = "macos"), feature = "runtime-io"))]
+#[cfg(all(unix, not(target_os = "macos"), feature = "notifications"))]
 impl SystemBridge for LinuxPortalBridge {
     fn notify(&self, notification: Notification) -> BoxFuture<'static, Result<(), SystemError>> {
         let client = Arc::clone(&self.client);
@@ -256,7 +283,7 @@ impl SystemBridge for LinuxPortalBridge {
 
 /// Builds a [`SystemBridge`] backed by the Linux XDG Notification portal,
 /// invoking `on_click` with the notification `id` when clicked.
-#[cfg(all(unix, not(target_os = "macos"), feature = "runtime-io"))]
+#[cfg(all(unix, not(target_os = "macos"), feature = "notifications"))]
 #[must_use]
 pub fn linux_notify_bridge(
     app_id: impl Into<String>,
@@ -368,10 +395,13 @@ fn text(value: &HostValue, name: &str) -> Result<Option<String>, HostValue> {
 }
 
 /// Which native panel to show.
-#[derive(Clone, Copy)]
-enum PanelKind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelKind {
+    /// Pick one or several files.
     Open,
+    /// Pick a path to save to.
     Save,
+    /// Pick a folder.
     Folder,
 }
 
@@ -468,19 +498,31 @@ impl System {
         }
     }
 
-    /// Shows a panel (or reads its scripted answer) and returns its [`HostValue`].
-    async fn run_panel(&self, kind: PanelKind, opts: PanelOptions) -> HostValue {
+    /// Shows a panel (or reads its scripted answer) and returns its
+    /// [`HostValue`], or `err unsupported` when no bridge brings panels.
+    async fn run_panel(&self, kind: PanelKind, opts: PanelOptions) -> Result<HostValue, HostValue> {
         let paths = match &self.panels {
             Panels::Scripted(answers) => answers.next().unwrap_or_default(),
-            Panels::Native => native_panel(kind, opts).await,
+            Panels::Native => match self.bridge.clone() {
+                Some(bridge) => bridge
+                    .panel(kind, opts)
+                    .await
+                    .map_err(SystemError::into_host_value)?,
+                None => {
+                    return Err(SystemError::unsupported(
+                        "native panels need a window host built with the `system` feature",
+                    )
+                    .into_host_value());
+                }
+            },
         };
-        match kind {
+        Ok(match kind {
             PanelKind::Open => HostValue::List(paths.into_iter().map(HostValue::Str).collect()),
             PanelKind::Save | PanelKind::Folder => paths
                 .into_iter()
                 .next()
                 .map_or(HostValue::Unit, HostValue::Str),
-        }
+        })
     }
 }
 
@@ -613,9 +655,14 @@ fn panel(opts: &PanelOptions) -> rfd::FileDialog {
     dialog
 }
 
-/// Runs a blocking native panel off the logic thread and returns the picked paths.
+/// Runs a blocking native panel off the logic thread and returns the picked
+/// paths: what a window host's [`SystemBridge::panel`] answers with.
+///
+/// Only with the `dialogs` feature, which is what brings `rfd`. Nothing in this
+/// crate calls it: a program that never installs a bridge that does reaches no
+/// panel code, even when a build elsewhere in the graph turned the feature on.
 #[cfg(feature = "dialogs")]
-async fn native_panel(kind: PanelKind, opts: PanelOptions) -> Vec<String> {
+pub async fn native_panel(kind: PanelKind, opts: PanelOptions) -> Result<Vec<String>, SystemError> {
     tokio::task::spawn_blocking(move || {
         let dialog = panel(&opts);
         let paths = match kind {
@@ -631,23 +678,11 @@ async fn native_panel(kind: PanelKind, opts: PanelOptions) -> Vec<String> {
             .collect()
     })
     .await
-    .unwrap_or_default()
-}
-
-#[cfg(not(feature = "dialogs"))]
-async fn native_panel(_kind: PanelKind, _opts: PanelOptions) -> Vec<String> {
-    Vec::new()
+    .map_err(|why| SystemError::failed(format!("the panel did not finish: {why}")))
 }
 
 fn ready(result: Result<HostValue, HostValue>) -> BoxFuture<'static, Result<HostValue, HostValue>> {
     Box::pin(std::future::ready(result))
-}
-
-/// Whether the `dialogs` feature is compiled in, so a caller can say why a
-/// panel answers `unsupported` instead of silently cancelling.
-#[must_use]
-pub const fn dialogs_available() -> bool {
-    cfg!(feature = "dialogs")
 }
 
 impl System {
@@ -781,14 +816,8 @@ impl Controller for System {
                     Ok(opts) => opts,
                     Err(error) => return ready(Err(error)),
                 };
-                if !dialogs_available() {
-                    return ready(Err(error(
-                        "unsupported",
-                        "the app was built without the `dialogs` feature",
-                    )));
-                }
                 let this = self.clone();
-                Box::pin(async move { Ok(this.run_panel(kind, opts).await) })
+                Box::pin(async move { this.run_panel(kind, opts).await })
             }
             "notify" => self.invoke_notify(args.next()),
             "badge" => self.invoke_badge(args.next()),
@@ -1136,5 +1165,96 @@ mod tests {
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
         assert!(args.contains(&"org.freedesktop.FileManager1.ShowItems".into()));
         assert!(args.contains(&format!("array:string:{uri}").into()));
+    }
+
+    fn kind_of(error: &HostValue) -> Option<&HostValue> {
+        error.field("kind")
+    }
+
+    /// The build every app gets unless it turns `system` on: no bridge and no
+    /// panel code. Each method that needs one answers `unsupported`, as RFC-0073
+    /// says of a platform without an equivalent.
+    #[test]
+    fn without_a_bridge_notify_badge_progress_and_the_panels_are_unsupported() {
+        let system = System::new();
+        let unsupported = HostValue::Str("unsupported".into());
+        let notification = HostValue::Record(vec![("title".into(), HostValue::Str("Done".into()))]);
+        let calls = [
+            ("notify", vec![notification]),
+            ("badge", vec![HostValue::Str("3".into())]),
+            ("progress", vec![HostValue::Float(0.5)]),
+            ("openFile", vec![]),
+            ("saveFile", vec![]),
+            ("pickFolder", vec![]),
+        ];
+        for (method, args) in calls {
+            let err = call(&system, method, args).expect_err(method);
+            assert_eq!(kind_of(&err), Some(&unsupported), "{method}: {err:?}");
+        }
+    }
+
+    /// A bridge that brings no panels (what a platform without `dialogs` has)
+    /// still answers `unsupported` for them, and one that does is asked.
+    #[test]
+    fn a_panel_is_the_bridges_answer_and_unsupported_when_it_has_none() {
+        struct Picker;
+        impl SystemBridge for Picker {
+            fn notify(&self, _: Notification) -> BoxFuture<'static, Result<(), SystemError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn set_badge(&self, _: Option<String>) -> BoxFuture<'static, Result<(), SystemError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn set_progress(&self, _: Option<f64>) -> BoxFuture<'static, Result<(), SystemError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn panel(
+                &self,
+                _: PanelKind,
+                _: PanelOptions,
+            ) -> BoxFuture<'static, Result<Vec<String>, SystemError>> {
+                Box::pin(async { Ok(vec!["/tmp/a.txt".to_string()]) })
+            }
+        }
+        struct NoPanels;
+        impl SystemBridge for NoPanels {
+            fn notify(&self, _: Notification) -> BoxFuture<'static, Result<(), SystemError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn set_badge(&self, _: Option<String>) -> BoxFuture<'static, Result<(), SystemError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn set_progress(&self, _: Option<f64>) -> BoxFuture<'static, Result<(), SystemError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let picks = System::new().with_bridge(Arc::new(Picker));
+        assert_eq!(
+            call(&picks, "openFile", vec![]),
+            Ok(HostValue::List(vec![HostValue::Str("/tmp/a.txt".into())]))
+        );
+        let none = System::new().with_bridge(Arc::new(NoPanels));
+        let err = call(&none, "openFile", vec![]).expect_err("no panels");
+        assert_eq!(
+            kind_of(&err),
+            Some(&HostValue::Str("unsupported".into())),
+            "{err:?}"
+        );
+    }
+
+    /// With `dialogs` off the native panel function does not exist, so nothing
+    /// a program links can show one.
+    #[cfg(not(feature = "dialogs"))]
+    #[test]
+    fn the_native_panel_code_is_absent_without_the_dialogs_feature() {
+        // `native_panel` is behind the feature: naming it would not compile.
+        // The method answers through the bridge, and a bare `System` has none.
+        let err = call(&System::new(), "pickFolder", vec![]).expect_err("unsupported");
+        assert_eq!(
+            kind_of(&err),
+            Some(&HostValue::Str("unsupported".into())),
+            "{err:?}"
+        );
     }
 }

@@ -431,6 +431,9 @@ impl App {
             source_map,
         } = load_program(&self.entry).map_err(announced)?;
         let window_id = window_id(bundle_id.as_deref(), executable_name().as_deref());
+        // Only with `system`: an app that did not ask for it forwards nothing,
+        // and a second launch simply starts a second window.
+        #[cfg(feature = "system")]
         let single_instance_lock = if single_instance {
             let raw_args: Vec<String> = std::env::args().skip(1).collect();
             match byard_platform::single_instance::claim(&window_id, &raw_args) {
@@ -440,6 +443,8 @@ impl App {
         } else {
             None
         };
+        #[cfg(not(feature = "system"))]
+        let _ = single_instance;
         let reloads = if self.hot_reload {
             Some(self.follow_project()?)
         } else {
@@ -489,9 +494,14 @@ impl App {
             // link it for that (RFC-0068 §10).
             #[cfg(feature = "wayland-shell")]
             {
+                #[allow(unused_mut)]
                 let mut shell = byard_platform::ShellHost::new(self.title.clone(), window_id);
-                if let Some(lock) = single_instance_lock {
-                    shell = shell.with_single_instance(lock);
+                #[cfg(feature = "system")]
+                {
+                    shell = shell.with_system_bridge();
+                    if let Some(lock) = single_instance_lock {
+                        shell = shell.with_single_instance(lock);
+                    }
                 }
                 return shell.run(host);
             }
@@ -503,8 +513,12 @@ impl App {
         }
         let mut window = byard_platform::WinitHost::new(self.title.clone(), width, height)
             .with_app_id(window_id);
-        if let Some(lock) = single_instance_lock {
-            window = window.with_single_instance(lock);
+        #[cfg(feature = "system")]
+        {
+            window = window.with_system_bridge();
+            if let Some(lock) = single_instance_lock {
+                window = window.with_single_instance(lock);
+            }
         }
         if let Some((rgba, w, h)) = icon {
             window = window.with_icon(rgba, w, h);

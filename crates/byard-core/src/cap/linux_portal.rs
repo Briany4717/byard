@@ -7,8 +7,8 @@
 //! kilobytes in a stripped Linux binary.
 
 #![cfg(any(
-    all(unix, not(target_os = "macos"), feature = "runtime-io"),
-    all(test, unix, feature = "runtime-io")
+    all(unix, not(target_os = "macos"), feature = "notifications"),
+    all(test, unix, feature = "notifications")
 ))]
 
 use std::collections::HashMap;
@@ -55,7 +55,7 @@ impl PortalClient {
 
     /// Posts `notification` through `org.freedesktop.portal.Notification`,
     /// checking `PermissionStore` first on every call.
-    #[cfg(all(unix, not(target_os = "macos"), feature = "runtime-io"))]
+    #[cfg(all(unix, not(target_os = "macos"), feature = "notifications"))]
     pub(crate) async fn notify(&self, notification: Notification) -> Result<(), SystemError> {
         let addr = session_bus_address().ok_or_else(|| {
             SystemError::unsupported("no D-Bus session bus (DBUS_SESSION_BUS_ADDRESS is unset)")
@@ -313,7 +313,7 @@ fn current_uid() -> u32 {
     std::fs::metadata("/proc/self").map_or(1000, |m| m.uid())
 }
 
-#[cfg(all(unix, not(target_os = "macos"), feature = "runtime-io"))]
+#[cfg(all(unix, not(target_os = "macos"), feature = "notifications"))]
 fn session_bus_address() -> Option<String> {
     if let Ok(addr) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
         if !addr.is_empty() {
@@ -1191,7 +1191,7 @@ mod tests {
         });
     }
 
-    #[cfg(all(unix, not(target_os = "macos"), feature = "runtime-io"))]
+    #[cfg(all(unix, not(target_os = "macos"), feature = "notifications"))]
     #[test]
     fn dbus_session_bus_connects_and_queries_permission_store_when_available() {
         let Some(addr) = session_bus_address() else {

@@ -52,7 +52,8 @@ directories = { version = "6", optional = true }
 # RFC-0073 §5: the `System` capability's open and save panels. On Linux its
 # default `xdg-portal` backend talks to the desktop portal instead of linking
 # GTK, so a Flatpak app's panels work and nothing pulls in a widget toolkit.
-# Behind `dialogs`: an app that only opens URLs does not carry it.
+# Behind `dialogs`, which is off by default: an app that does not use the
+# panels does not carry it.
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"], optional = true }
 
 [dev-dependencies]
@@ -72,7 +73,7 @@ byard-test-gpu = { path = "../byard-test-gpu" }
 naga = { version = "29.0", features = ["wgsl-in"] }
 
 [features]
-default = ["telemetry", "runtime-io", "json", "net", "storage", "dialogs"]
+default = ["telemetry", "runtime-io", "json", "net", "storage"]
 # Zero-allocation profiler (RFC-0013): `profile_scope!` compiles to nothing
 # when this is off, so a release build pays exactly zero cost for it.
 telemetry = []
@@ -92,9 +93,18 @@ net = ["dep:reqwest", "runtime-io", "json"]
 # the blocking pool) and `json` (values are JSON on disk, so a persisted todo
 # list is a file a developer can open).
 storage = ["dep:directories", "runtime-io", "json"]
-# RFC-0073 §5: the native open and save panels of the `System` capability.
-# Off, those methods answer `unsupported` and `rfd` is not compiled at all.
+# RFC-0073 §5: the native open and save panels of the `System` capability
+# (`rfd`). Opt-in, so an app that never shows a panel links none of it; off,
+# `openFile`, `saveFile` and `pickFolder` answer `err unsupported` and `rfd` is
+# not compiled at all. The `byard` facade turns it on with its `system`
+# feature, and `byard-cli` always does.
 dialogs = ["dep:rfd", "runtime-io"]
+# RFC-0073 §5: the XDG notification portal client of the `System` capability
+# (a small D-Bus client over the session bus, Linux and the BSDs). Opt-in, so
+# an app that never posts a notification links none of it; off, `notify`
+# answers `err unsupported` unless a host hands the capability a bridge of its
+# own. Turned on by the `byard` facade's `system` feature and by `byard-cli`.
+notifications = ["runtime-io"]
 
 [lints]
 workspace = true

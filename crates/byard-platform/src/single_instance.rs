@@ -41,7 +41,19 @@ pub struct InstanceLock {
     listener: Option<std::os::unix::net::UnixListener>,
 }
 
+/// Starts delivering forwarded launches to the sink it is handed. What a host
+/// stores instead of the [`InstanceLock`] itself, so that running the host does
+/// not by itself reach the forwarding code: only the app that asked for
+/// single-instance forwarding does.
+pub(crate) type Forwarder = Box<dyn FnOnce(Box<dyn Fn(OpenItem) + Send>)>;
+
 impl InstanceLock {
+    /// Turns the lock into the [`Forwarder`] a host runs once its event loop
+    /// exists.
+    pub(crate) fn into_forwarder(self) -> Forwarder {
+        Box::new(move |send| self.spawn_forwarder(send))
+    }
+
     /// A no-op lock used when single-instance forwarding is handled by the OS
     /// (macOS) or not active for this launch.
     #[must_use]

@@ -130,7 +130,9 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     // the logic thread, so it crosses as an atomic.
     let hud_visible = Arc::new(AtomicBool::new(manifest.dev.hud));
 
-    let mut host = WinitHost::new(&title, 1280, 720).with_poll();
+    let mut host = WinitHost::new(&title, 1280, 720)
+        .with_poll()
+        .with_system_bridge();
     // The project's icon, if it names one: `byard dev` is the app's window too.
     if let Some(icon) = manifest.icon.as_ref().and_then(|p| image::open(p).ok()) {
         let icon = icon.to_rgba8();
@@ -177,6 +179,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     };
     if panels {
         return byard_platform::ShellHost::new(&title, "dev.byard.Byard")
+            .with_system_bridge()
             .run(app)
             .map_err(|e| e.to_string());
     }

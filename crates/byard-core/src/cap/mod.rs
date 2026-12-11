@@ -16,15 +16,16 @@
 //! | `json` | on | [`Json`], and the `.json` field on an HTTP response |
 //! | `net` | on | [`Http`] (reqwest + rustls) |
 //! | `storage` | on | [`Store`], durable key/value in the OS data dir |
-//! | `dialogs` | on | the open and save panels of [`System`] |
+//! | `dialogs` | off | the open and save panels of [`System`] (`rfd`) |
+//! | `notifications` | off | the XDG notification portal client behind `System.notify` (Linux) |
 
 #[cfg(feature = "net")]
 pub mod http;
 #[cfg(feature = "json")]
 pub mod json;
 #[cfg(any(
-    all(unix, not(target_os = "macos"), feature = "runtime-io"),
-    all(test, unix, feature = "runtime-io")
+    all(unix, not(target_os = "macos"), feature = "notifications"),
+    all(test, unix, feature = "notifications")
 ))]
 mod linux_portal;
 #[cfg(feature = "storage")]

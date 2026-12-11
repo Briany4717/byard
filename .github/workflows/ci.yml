@@ -163,6 +163,21 @@ jobs:
       - name: test (a11y)
         run: cargo test --locked -p byard-platform --features a11y
 
+      # `System`'s panels, notifications and single-instance forwarding are
+      # opt-in, and `--workspace` turns them on (the `byard` command has them),
+      # so the build an app gets by default is checked on its own: no feature
+      # on, every `System` method that needs one answers `unsupported`.
+      - name: clippy (System off)
+        run: |
+          cargo clippy --locked -p byard-core -p byard-platform --all-targets
+          cargo clippy --locked -p byard --no-default-features --all-targets
+
+      - name: test (System off)
+        run: |
+          cargo test --locked -p byard-core
+          cargo test --locked -p byard-platform
+          cargo test --locked -p byard --no-default-features
+
       # Documentation is code: an intra-doc link that points at nothing, or at
       # a private item, renders as plain text in the docs and nobody notices.
       # One platform is enough, as the links do not change with the target.

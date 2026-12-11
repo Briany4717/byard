@@ -19,7 +19,8 @@
 
 use std::sync::Arc;
 
-use byard_core::cap::system::SystemBridge;
+use byard_core::bridge::BoxFuture;
+use byard_core::cap::system::{Notification, PanelKind, PanelOptions, SystemBridge, SystemError};
 
 /// Where a notification click goes: the winit host posts it to its event loop,
 /// the shell backend into its calloop loop.
@@ -83,12 +84,56 @@ pub(crate) fn set_main_window(window: &winit::window::Window) {
     let _ = window;
 }
 
+/// What makes the bridge: [`bridge`] is the one a window host is given with
+/// `with_system_bridge`. The host calls it through this pointer, so a program
+/// whose app never asked for a bridge reaches none of the code behind it.
+pub(crate) type BridgeFactory = fn(&str, ClickSink, MainScheduler) -> Arc<dyn SystemBridge>;
+
+/// The platform's bridge, with the native panels added: they are the same on
+/// every platform (the `dialogs` feature of `byard-core`), so they are not
+/// repeated in each backend.
+struct WithPanels(Arc<dyn SystemBridge>);
+
+impl SystemBridge for WithPanels {
+    fn notify(&self, notification: Notification) -> BoxFuture<'static, Result<(), SystemError>> {
+        self.0.notify(notification)
+    }
+
+    fn set_badge(&self, text: Option<String>) -> BoxFuture<'static, Result<(), SystemError>> {
+        self.0.set_badge(text)
+    }
+
+    fn set_progress(&self, fraction: Option<f64>) -> BoxFuture<'static, Result<(), SystemError>> {
+        self.0.set_progress(fraction)
+    }
+
+    fn panel(
+        &self,
+        kind: PanelKind,
+        opts: PanelOptions,
+    ) -> BoxFuture<'static, Result<Vec<String>, SystemError>> {
+        Box::pin(byard_core::cap::system::native_panel(kind, opts))
+    }
+}
+
+/// The `System` bridge for this platform and the panels, `app_id` naming the
+/// application to the OS, `on_click` receiving the id of a notification the
+/// user clicked and `on_main` running work on the event loop's thread where
+/// the platform requires it.
+pub(crate) fn bridge(
+    app_id: &str,
+    on_click: ClickSink,
+    on_main: MainScheduler,
+) -> Arc<dyn SystemBridge> {
+    Arc::new(WithPanels(platform_bridge(app_id, on_click, on_main)))
+}
+
 /// The bridge for this platform, `app_id` naming the application to the OS,
 /// `on_click` receiving the id of a notification the user clicked and
 /// `on_main` running work on the event loop's thread where the platform
 /// requires it.
 #[cfg_attr(not(target_os = "macos"), allow(clippy::needless_pass_by_value))]
-pub(crate) fn bridge(
+fn platform_bridge(
     app_id: &str,
     on_click: ClickSink,
     on_main: MainScheduler,

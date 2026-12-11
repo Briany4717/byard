@@ -29,12 +29,16 @@ first_frame_ms = 3000
 # 111_168 bytes (24_302_608 to 24_413_776), code and unwind tables of the
 # lowered operations that note them, which a shipped app needs to say where it
 # went wrong. The new ceiling leaves about 1%.
-# Raised from 24_700_000 at #592: the `System` capability (#591, #592) adds
-# `rfd` dialogs, the XDG notification portal client, single-instance
-# forwarding, and `on open` / `on notification_click` lowering (24_413_776 to
-# 25_072_240 on CI; 25_068_520 locally). The new ceiling leaves about 1%.
+# Raised from 24_700_000 at #592: `on open` and `on notification_click` (the
+# language forms, checked and lowered in every program) and the `System`
+# capability's argument handling (#591, #592) add 157_832 bytes (24_619_320 on
+# main to 24_777_152 here, both stripped and measured locally). `System` itself
+# is opt-in: `rfd` dialogs, the XDG notification portal client, the platform
+# notification backends and single-instance forwarding are behind the `system`
+# feature of `byard` and are not linked into this app. The new ceiling leaves
+# about 1% over the measured size.
 # Read by the `budgets` job in .github/workflows/ci.yml.
-aura_weather_stripped_bytes = 25_350_000
+aura_weather_stripped_bytes = 25_025_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of

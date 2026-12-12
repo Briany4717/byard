@@ -1649,6 +1649,39 @@ mod tests {
         assert_eq!(relay.drain_surface_changes().count(), 0, "drained once");
     }
 
+    /// A placement is sent once, when it changes: a newer frame published
+    /// over one that was never drawn still carries it, or a view created
+    /// in that frame would never leave its hidden start.
+    #[test]
+    fn a_placement_in_a_skipped_frame_rides_the_next_one() {
+        use crate::render::{Placement, PlatformViewId};
+        let relay = Relay::new().unwrap();
+        let placed = |view, x| {
+            Placement::new(
+                PlatformViewId::new(view),
+                crate::frame::Rect::new(x, 0.0, 10.0, 10.0),
+            )
+        };
+
+        let mut first = relay.acquire_recycled();
+        first.push_placement(placed(1, 5.0));
+        first.push_placement(placed(2, 5.0));
+        relay.publish(first);
+        // Published over the first before the render thread drew it: view 1
+        // moved again, view 2 did not and so is not in this frame.
+        let mut second = relay.acquire_recycled();
+        second.push_placement(placed(1, 9.0));
+        relay.publish(second);
+
+        let latest = relay.current().unwrap();
+        assert_eq!(latest.placements(), &[placed(2, 5.0), placed(1, 9.0)]);
+
+        // Once drawn, a frame owes nothing to the next.
+        relay.mark_rendered(latest.version());
+        relay.publish(relay.acquire_recycled());
+        assert!(relay.current().unwrap().placements().is_empty());
+    }
+
     /// A surface's slot can be published to from the logic thread while the
     /// render thread reads another's.
     #[test]

@@ -3267,6 +3267,20 @@ impl RenderFrame {
         if !owed.is_empty() {
             self.native_textures.splice(0..0, owed);
         }
+        // A placement is sent once, when it changes (RFC-0069 §3). One in a
+        // frame that was never rendered is still owed, or the OS view stays
+        // where it was, hidden off screen for a view just created, until
+        // its element happens to move. This frame's own placement of the same
+        // view is newer and wins.
+        let owed: Vec<crate::render::Placement> = previous
+            .placements
+            .iter()
+            .filter(|old| self.placements.iter().all(|new| new.view != old.view))
+            .cloned()
+            .collect();
+        if !owed.is_empty() {
+            self.placements.splice(0..0, owed);
+        }
         merge_flags(
             &mut self.instances_dirty,
             previous.instances_dirty.as_slice(),

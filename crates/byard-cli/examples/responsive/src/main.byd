@@ -40,8 +40,8 @@ View Main() {
     }
     let nav = style {
         direction: column
-        gap: 6
-        on width >= lg { direction: row, gap: 18 }
+        gap: 8
+        on width >= lg { direction: row, gap: 16 }
     }
     let grid = style {
         columns: "1fr"
@@ -65,12 +65,30 @@ View Main() {
             Text("Air quality") #[color: 0x9AA3AE, size: 14]
         }
         Grid #[..grid] {
-            Box #[..card] { Text("Morning") #[color: 0xE7ECF2, size: 15] }
-            Box #[..card] { Text("Afternoon") #[color: 0xE7ECF2, size: 15] }
-            Box #[..card] { Text("Evening") #[color: 0xE7ECF2, size: 15] }
-            Box #[..card] { Text("Night") #[color: 0xE7ECF2, size: 15] }
-            Box #[..card] { Text("Tomorrow") #[color: 0xE7ECF2, size: 15] }
-            Box #[..card] { Text("Weekend") #[color: 0xE7ECF2, size: 15] }
+            Box #[..card, gap: 8] {
+                Text("Morning") #[color: 0x9AA3AE, size: 14]
+                Text("11°") #[color: 0xE7ECF2, size: 28]
+            }
+            Box #[..card, gap: 8] {
+                Text("Afternoon") #[color: 0x9AA3AE, size: 14]
+                Text("17°") #[color: 0xE7ECF2, size: 28]
+            }
+            Box #[..card, gap: 8] {
+                Text("Evening") #[color: 0x9AA3AE, size: 14]
+                Text("14°") #[color: 0xE7ECF2, size: 28]
+            }
+            Box #[..card, gap: 8] {
+                Text("Night") #[color: 0x9AA3AE, size: 14]
+                Text("9°") #[color: 0xE7ECF2, size: 28]
+            }
+            Box #[..card, gap: 8] {
+                Text("Tomorrow") #[color: 0x9AA3AE, size: 14]
+                Text("16°") #[color: 0xE7ECF2, size: 28]
+            }
+            Box #[..card, gap: 8] {
+                Text("Weekend") #[color: 0x9AA3AE, size: 14]
+                Text("19°") #[color: 0xE7ECF2, size: 28]
+            }
         }
     }
 }

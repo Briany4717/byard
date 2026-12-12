@@ -22,11 +22,14 @@ View FormField(label: Str, value: Str, error: Str, on_change: Fn(Str) = {|t| }) 
             input(t) => on_change(t),
             width: 320,
             height: 36,
-            bg: 0x1E1E2A,
-            color: 0xFFFFFF,
+            bg: 0x1C1C24,
+            color: 0xE8E9EC,
             radius: 8,
+            p: (horizontal: 12),
+            border: 0x2C2C38,
+            border_width: 1,
         ]
-        Text(error) #[color: 0xFF6B6B, size: 12]
+        Text(error) #[color: 0xF2B8B5, size: 12]
     }
 }
 
@@ -38,16 +41,16 @@ View Main() {
     let nameError = name.len == 0 ? "A name is needed" : ""
     let emailError = (tried || email.len > 0) && !email.contains("@") ? "That is not an email" : ""
 
-    Column #[bg: 0x14141C, p: 20, gap: 14, grow: 1] {
+    Column #[bg: 0x14141C, p: 20, gap: 12, grow: 1] {
         FormField(label: "Name", value: name, error: nameError, on_change: {|t| name = t })
         FormField(label: "Email", value: email, error: emailError, on_change: {|t| email = t })
-        Button("Send") #[bg: 0x3B82F6, color: 0xFFFFFF, radius: 8] => tried = true
-        Text("name={name}, email={email}") #[color: 0xFFFFFF, size: 13]
+        Button("Send") #[bg: 0x3D63C9, color: 0xFFFFFF, radius: 8, height: 36, p: (horizontal: 16), align_self: start] => tried = true
+        Text("name={name}, email={email}") #[color: 0x9AA0AC, size: 13]
 
         Row #[width: 300, height: 12, gap: 0] {
-            Box #[basis: 30, grow: 1, bg: 0x3B82F6] {}
-            Box #[basis: 90, grow: 1, bg: 0x8FD19E] {}
-            Box #[basis: 150, grow: 1, bg: 0xF5C26B] {}
+            Box #[basis: 30, grow: 1, bg: 0x3D63C9] {}
+            Box #[basis: 90, grow: 1, bg: 0x6F8FD8] {}
+            Box #[basis: 150, grow: 1, bg: 0xA9BCE8] {}
         }
     }
 }

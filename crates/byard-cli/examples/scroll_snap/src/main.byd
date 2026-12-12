@@ -7,7 +7,7 @@
 //
 // What to verify:
 //   1. Drag the top carousel horizontally and release, it snaps to the nearest
-//      page (`snap: page`) with a bouncy `snap_spring`, and "Current page"
+//      page (`snap: page`) with a bouncy `snap_spring`, and the "Page n of 3"
 //      updates via the reflected `page:` var (`page_change` fires on settle). A
 //      fast flick projects one page in the fling direction even if it stops short.
 //   2. The middle carousel uses `snap: item, snap_align: center`, its unequal
@@ -36,8 +36,8 @@ View Main() {
 
     var pulled = false
 
-    Column #[bg: 0x14141C, p: 24, gap: 14, width: 360] {
-        Text("Advanced scroll, RFC-0021") #[color: 0xE6E1E5, size: 18]
+    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
+        Text("Snapping, paging and pull to refresh") #[color: 0xE6E1E5, size: 18, weight: medium]
 
         ScrollView #[
             axis: horizontal,
@@ -50,19 +50,19 @@ View Main() {
             height: 160,
         ] {
             Row {
-                Box #[bg: 0x381E72, p: 10, m: 5, radius: 12, width: 302, height: 150] {
-                    Text("Page 1") #[color: 0xE8DEF8, size: 20]
+                Box #[bg: 0x2B2930, p: 16, m: 5, radius: 12, width: 302, height: 150] {
+                    Text("Page 1") #[color: 0xE6E1E5, size: 20]
                 }
-                Box #[bg: 0x1F3A34, p: 10, m: 5, radius: 12, width: 302, height: 150] {
-                    Text("Page 2") #[color: 0xB8F0D8, size: 20]
+                Box #[bg: 0x2B2930, p: 16, m: 5, radius: 12, width: 302, height: 150] {
+                    Text("Page 2") #[color: 0xE6E1E5, size: 20]
                 }
-                Box #[bg: 0x633B48, p: 10, m: 5, radius: 12, width: 302, height: 150] {
-                    Text("Page 3") #[color: 0xFFD8E4, size: 20]
+                Box #[bg: 0x2B2930, p: 16, m: 5, radius: 12, width: 302, height: 150] {
+                    Text("Page 3") #[color: 0xE6E1E5, size: 20]
                 }
             }
         }
 
-        Text("Current page: {page} of 3") #[color: 0x938F99, size: 13]
+        Text("Page {page + 1} of 3") #[color: 0x938F99, size: 13]
 
         Text("snap: item · snap_align: center") #[color: 0x938F99, size: 13]
 
@@ -74,17 +74,17 @@ View Main() {
             width: 312,
             height: 96,
         ] {
-            Row #[gap: 10] {
-                Box #[bg: 0x4A4458, radius: 12, width: 120, height: 88] {
+            Row #[gap: 8] {
+                Box #[bg: 0x2B2930, radius: 12, p: 12, width: 120, height: 88] {
                     Text("A") #[color: 0xE8DEF8, size: 18]
                 }
-                Box #[bg: 0x4A4458, radius: 12, width: 200, height: 88] {
+                Box #[bg: 0x2B2930, radius: 12, p: 12, width: 200, height: 88] {
                     Text("B (wide)") #[color: 0xE8DEF8, size: 18]
                 }
-                Box #[bg: 0x4A4458, radius: 12, width: 96, height: 88] {
+                Box #[bg: 0x2B2930, radius: 12, p: 12, width: 96, height: 88] {
                     Text("C") #[color: 0xE8DEF8, size: 18]
                 }
-                Box #[bg: 0x4A4458, radius: 12, width: 160, height: 88] {
+                Box #[bg: 0x2B2930, radius: 12, p: 12, width: 160, height: 88] {
                     Text("D") #[color: 0xE8DEF8, size: 18]
                 }
             }
@@ -98,20 +98,20 @@ View Main() {
             height: 120,
         ] {
             Column #[gap: 8] {
-                Box #[bg: 0x1E1E2A, p: 5, radius: 8, width: 300, height: 56] {
+                Box #[bg: 0x1E1E2A, p: (8, 12), radius: 8, width: 300, height: 56] {
                     Text("Item 1") #[color: 0xCAC4D0, size: 15]
                 }
-                Box #[bg: 0x1E1E2A, p: 5, radius: 8, width: 300, height: 56] {
+                Box #[bg: 0x1E1E2A, p: (8, 12), radius: 8, width: 300, height: 56] {
                     Text("Item 2") #[color: 0xCAC4D0, size: 15]
                 }
-                Box #[bg: 0x1E1E2A, p: 5, radius: 8, width: 300, height: 56] {
+                Box #[bg: 0x1E1E2A, p: (8, 12), radius: 8, width: 300, height: 56] {
                     Text("Item 3") #[color: 0xCAC4D0, size: 15]
                 }
             }
         }
 
         when loaded_more {
-            Text("Reached the end, loading more…") #[color: 0x7DD3A8, size: 13]
+            Text("Reached the end, loading more") #[color: 0x7DD3A8, size: 13]
         } else {
             Text("Scroll the list to the bottom") #[color: 0x938F99, size: 13]
         }
@@ -120,19 +120,19 @@ View Main() {
 
         ScrollView #[pull_refresh: true, refresh => pulled = true, width: 312, height: 96] {
             Column #[gap: 8] {
-                Box #[bg: 0x24202C, p: 5, radius: 8, width: 300, height: 40] {
-                    Text("Pull me down…") #[color: 0xCAC4D0, size: 15]
+                Box #[bg: 0x1E1E2A, p: (8, 12), radius: 8, width: 300, height: 40] {
+                    Text("Pull down") #[color: 0xCAC4D0, size: 15]
                 }
-                Box #[bg: 0x24202C, p: 5, radius: 8, width: 300, height: 40] {
-                    Text("…then release") #[color: 0xCAC4D0, size: 15]
+                Box #[bg: 0x1E1E2A, p: (8, 12), radius: 8, width: 300, height: 40] {
+                    Text("Then let go") #[color: 0xCAC4D0, size: 15]
                 }
             }
         }
 
         when pulled {
-            Text("Refresh triggered!") #[color: 0x7DD3A8, size: 13]
+            Text("Refreshed") #[color: 0x7DD3A8, size: 13]
         } else {
-            Text("(no refresh yet)") #[color: 0x938F99, size: 13]
+            Text("Not refreshed yet") #[color: 0x938F99, size: 13]
         }
     }
 }

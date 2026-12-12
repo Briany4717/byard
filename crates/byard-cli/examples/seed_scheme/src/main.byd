@@ -29,22 +29,22 @@ View Main() {
     inject Theme as t
     var slid = false
 
-    Column #[bg: t.surface, p: 32, gap: 16, width: 560] {
-        Text("Seed-colour scheme") #[size: 28, color: t.onSurface]
-        Text("Every colour here comes from one seed in byard.toml.")
+    Column #[bg: t.surface, p: 32, gap: 16, grow: 1] {
+        Text("A scheme from one seed") #[size: 28, color: t.onSurface]
+        Text("Every colour here comes from one seed in byard.toml")
             #[size: 15, color: t.onSurfaceVariant]
 
         Row #[gap: 12] {
-            Box #[bg: t.primary, radius: 12, p: (10, 16)] {
+            Box #[bg: t.primary, radius: 12, p: (8, 16)] {
                 Text("Primary") #[size: 14, color: t.onPrimary]
             }
-            Box #[bg: t.secondary, radius: 12, p: (10, 16)] {
+            Box #[bg: t.secondary, radius: 12, p: (8, 16)] {
                 Text("Secondary") #[size: 14, color: t.onSecondary]
             }
-            Box #[bg: t.tertiary, radius: 12, p: (10, 16)] {
+            Box #[bg: t.tertiary, radius: 12, p: (8, 16)] {
                 Text("Tertiary") #[size: 14, color: t.onTertiary]
             }
-            Box #[bg: t.error, radius: 12, p: (10, 16)] {
+            Box #[bg: t.error, radius: 12, p: (8, 16)] {
                 Text("Error") #[size: 14, color: t.onError]
             }
         }
@@ -63,6 +63,7 @@ View Main() {
 
         Box #[
             bg: t.surfaceContainer,
+            max_width: 496,
             radius: 16,
             p: 16,
             border: t.outlineVariant,
@@ -178,7 +179,7 @@ View Main() {
         }
 
         Text("Motion") #[typo: t.titleMediumEmphasized, color: t.onSurface]
-        Button("Slide") #[bg: t.primary, color: t.onPrimary, radius: t.cornerXxl] => slid = !slid
+        Button("Slide") #[bg: t.primary, color: t.onPrimary, radius: t.cornerXxl, align_self: start] => slid = !slid
         Column #[gap: 10] {
             Box #[
                 bg: t.primary,

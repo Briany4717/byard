@@ -18,7 +18,7 @@
 View Main() {
     var plan = "pro"
 
-    Column #[bg: 0x14141C, p: 32, gap: 16, width: 340] {
+    Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1] {
         Text("Choose a plan") #[color: 0xE6E1E5, size: 20]
 
         Row #[gap: 12, align: center] {

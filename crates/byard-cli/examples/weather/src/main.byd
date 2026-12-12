@@ -74,7 +74,7 @@ View Main() {
     }
 
     Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1] {
-        Text("Weather over HTTP") #[color: 0xE8E9EC, size: 24, weight: medium]
+        Text("Live weather over HTTP") #[color: 0xE8E9EC, size: 24, weight: medium]
         Text("open-meteo.com · no API key · no Rust in this app")
             #[color: 0x9AA0AC, size: 13]
 

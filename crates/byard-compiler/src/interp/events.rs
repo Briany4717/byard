@@ -1639,6 +1639,16 @@ impl EventRouter {
                     if key == "Escape" && self.escape_topmost(ctx) {
                         return;
                     }
+                    // RFC-0071 §3: the Menu key or Shift+F10 opens the focused
+                    // element's ContextMenu (or its ancestor's) at its start.
+                    if ((key == "ContextMenu" && !(ev.mods.ctrl || ev.mods.alt || ev.mods.meta))
+                        || (key == "F10"
+                            && ev.mods.shift
+                            && !(ev.mods.ctrl || ev.mods.alt || ev.mods.meta)))
+                        && self.open_context_for_focused(ctx)
+                    {
+                        return;
+                    }
                 }
                 if !self.fire_focused(ctx, EventKind::KeyDown, ev.value.as_ref()) {
                     unhandled.push(ev.clone());
@@ -2025,6 +2035,61 @@ impl EventRouter {
         let mut action = std::mem::replace(&mut self.handlers[i].action, Box::new(|_, _| {}));
         action(ctx, payload);
         self.handlers[i].action = action;
+        claimed
+    }
+
+    /// Opens the focused element's `ContextMenu` (or the innermost containing
+    /// element's) at that element's top-left corner, for the Menu key or
+    /// `Shift+F10` (RFC-0071 §3).
+    fn open_context_for_focused(&mut self, ctx: &mut ReactiveCtx) -> bool {
+        let Some(focused) = self.focused else {
+            return false;
+        };
+        if self.disabled.contains(&focused) {
+            return false;
+        }
+        let exact = self.handlers[self.modal_floor..]
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, h)| h.kind == EventKind::Secondary && h.elem == focused)
+            .map(|(i, _)| self.modal_floor + i);
+        let idx = exact.or_else(|| {
+            let rect = self.focusables.iter().find(|f| f.elem == focused)?.rect;
+            let center = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+            self.handlers[self.modal_floor..]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, h)| h.kind == EventKind::Secondary && contains(h.rect, center))
+                .map(|(i, _)| self.modal_floor + i)
+        });
+        let Some(i) = idx else {
+            return false;
+        };
+        let pos = (self.handlers[i].rect.x, self.handlers[i].rect.y);
+        let prev_pos = CURRENT_EVENT_POS.with(|c| c.replace(pos));
+        let mut action = std::mem::replace(&mut self.handlers[i].action, Box::new(|_, _| {}));
+        action(ctx, None);
+        self.handlers[i].action = action;
+        CURRENT_EVENT_POS.with(|c| c.set(prev_pos));
+        true
+    }
+
+    /// Applies an Edit command's key to the focused element, as if it had been
+    /// typed with the shortcut modifier held (RFC-0071 §3): the standard Edit
+    /// menu routes to the focused `TextField` this way, through the same key
+    /// table a press uses. Returns whether the element took it.
+    pub fn apply_edit_key(
+        &mut self,
+        ctx: &mut ReactiveCtx,
+        key: &str,
+        mods: byard_core::KeyModifiers,
+    ) -> bool {
+        let was = CURRENT_EVENT_MODS.replace(mods);
+        let claimed =
+            self.fire_focused(ctx, EventKind::KeyDown, Some(&Value::Str(key.to_string())));
+        CURRENT_EVENT_MODS.set(was);
         claimed
     }
 

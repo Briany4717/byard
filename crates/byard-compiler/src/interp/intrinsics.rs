@@ -16,6 +16,7 @@ use crate::interp::theme::Theme;
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member, StrPart};
 use crate::util::closest_match;
 use byard_core::access::AccessRole;
+use byard_core::menu::MenuRole;
 
 /// The closed set of intrinsic names (RFC-0005 §4).
 pub const INTRINSIC_NAMES: &[&str] = &[
@@ -42,6 +43,11 @@ pub const INTRINSIC_NAMES: &[&str] = &[
     "ZStack",
     "NavStack",
     "NavHost",
+    "MenuBar",
+    "Menu",
+    "MenuItem",
+    "Separator",
+    "ContextMenu",
 ];
 
 /// Whether `name` is one of the RFC-0026 navigation containers, whose children
@@ -1195,6 +1201,9 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
             props.insert("modal", lay(PropType::Bool));
             props.insert("dismiss_on_outside", lay(PropType::Bool));
             props.insert("scrim", pnt(PropType::Color));
+            // RFC-0071 §4: a popup surface of its own, placed against the
+            // anchor its content names.
+            props.insert("popup", lay(PropType::Bool));
             add_universal(&mut props);
             Intrinsic {
                 arity: 0,
@@ -1204,6 +1213,83 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
                 interactive: true,
                 props,
                 events: events_from(false, &["dismiss"]),
+            }
+        }
+        // RFC-0071 §3: the menu elements. They are drawn by the platform, or
+        // by Byard on Linux, rather than laid out as ordinary content, so none
+        // of them takes layout, decoration or pointer events of its own. A
+        // `Menu` and a `MenuItem` take their title and label as content; every
+        // reactive attribute a `MenuItem` has is an ordinary value.
+        "MenuBar" => {
+            let mut props = HashMap::new();
+            add_universal(&mut props);
+            Intrinsic {
+                arity: 0,
+                content: None,
+                children: true,
+                focusable: false,
+                interactive: false,
+                props,
+                events: HashSet::new(),
+            }
+        }
+        "Menu" => {
+            let mut props = HashMap::new();
+            props.insert("enabled", pnt(PropType::Bool));
+            add_universal(&mut props);
+            Intrinsic {
+                arity: 1,
+                content: Some(PropType::Str),
+                children: true,
+                focusable: false,
+                interactive: false,
+                props,
+                events: HashSet::new(),
+            }
+        }
+        "MenuItem" => {
+            let mut props = HashMap::new();
+            props.insert("shortcut", pnt(PropType::Str));
+            props.insert("enabled", pnt(PropType::Bool));
+            props.insert("checked", pnt(PropType::Bool));
+            props.insert("role", pnt(PropType::Enum(&MenuRole::KEYWORDS)));
+            props.insert("icon", pnt(PropType::Str));
+            add_universal(&mut props);
+            Intrinsic {
+                arity: 1,
+                content: Some(PropType::Str),
+                children: false,
+                focusable: false,
+                interactive: false,
+                props,
+                events: HashSet::new(),
+            }
+        }
+        "Separator" => {
+            let mut props = HashMap::new();
+            add_universal(&mut props);
+            Intrinsic {
+                arity: 0,
+                content: None,
+                children: false,
+                focusable: false,
+                interactive: false,
+                props,
+                events: HashSet::new(),
+            }
+        }
+        "ContextMenu" => {
+            let mut props = HashMap::new();
+            props.insert("enabled", pnt(PropType::Bool));
+            add_universal(&mut props);
+            Intrinsic {
+                arity: 0,
+                content: None,
+                children: true,
+                focusable: false,
+                interactive: false,
+                props,
+                events: HashSet::new(),
             }
         }
         // RFC-0018: `Grid`, a CSS-grid container. Content: none. Children: any
@@ -1461,7 +1547,17 @@ fn member_span(m: &Member) -> crate::diagnostics::Span {
 fn takes_a_trailing_action(element: &str) -> bool {
     !matches!(
         element,
-        "Text" | "Spacer" | "Image" | "VectorIcon" | "Overlay" | "NavStack" | "NavHost"
+        "Text"
+            | "Spacer"
+            | "Image"
+            | "VectorIcon"
+            | "Overlay"
+            | "NavStack"
+            | "NavHost"
+            | "MenuBar"
+            | "Menu"
+            | "Separator"
+            | "ContextMenu"
     )
 }
 

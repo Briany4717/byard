@@ -416,6 +416,11 @@ impl Interpreter {
             else {
                 continue;
             };
+            // A name starting with `$` is the compiler's own (the anchor a
+            // drawn menu hangs from, like `$window`); no program writes one.
+            if name.as_str().starts_with('$') {
+                continue;
+            }
             let key = Symbol::intern(&format!("@{}", name.as_str()));
             if self.env.lookup(&key).is_some() || self.env.lookup(name).is_some() {
                 continue;

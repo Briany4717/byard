@@ -22,6 +22,7 @@
 - [Navigation](navigation.md)
 - [Several windows](windows.md)
 - [Panels and screens](panels.md)
+- [Menus](menus.md)
 - [Data and I/O](data-and-io.md)
 
 # Theming

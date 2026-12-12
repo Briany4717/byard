@@ -433,7 +433,9 @@ impl Interpreter {
 
         let mut style = ContainerStyle::default();
         style.direction = match element_name {
-            "Row" => FlexDir::Row,
+            // RFC-0071 §3: a drawn menu bar is a row of titles, and an item a
+            // row of its label and its chord.
+            "Row" | "MenuBar" | "MenuItem" => FlexDir::Row,
             _ => FlexDir::Column,
         };
         // RFC-0005 `ScrollView`: a scroll container, content is measured at

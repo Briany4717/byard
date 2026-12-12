@@ -1202,6 +1202,14 @@ impl Engine {
         self.relay.drain_surface_changes()
     }
 
+    /// Takes the menu changes the logic thread queued, in order (RFC-0071 §3).
+    /// The host installs, updates or clears the native menu bar and opens,
+    /// updates or closes a context menu to match. Empty for a program with no
+    /// menu.
+    pub fn drain_menu_changes(&self) -> impl Iterator<Item = crate::menu::MenuChange> + '_ {
+        self.relay.drain_menu_changes()
+    }
+
     /// Turns what an assistive technology asked into the input events a
     /// pointer or a keyboard would have sent, read against the tree of the
     /// latest frame, and queues them for the logic thread (RFC-0042 §5).

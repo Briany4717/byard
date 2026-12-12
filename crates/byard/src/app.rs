@@ -768,6 +768,27 @@ impl PlatformHost for Host {
             .unwrap_or_default()
     }
 
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.engine
+            .as_ref()
+            .map(|e| e.drain_menu_changes().collect())
+            .unwrap_or_default()
+    }
+
+    fn on_menu_command(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        command: byard_core::MenuCommand,
+    ) {
+        self.push_on(
+            surface,
+            byard_core::EventKind::MenuCommand,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Menu(command)),
+        );
+    }
+
     fn on_surface_created(
         &mut self,
         instance: &wgpu::Instance,
@@ -1018,6 +1039,9 @@ impl Host {
 
         engine.start_logic_from_view(move |_arena| {
             let mut interp = Interpreter::new();
+            // macOS has a real menu bar; elsewhere Byard draws it in the
+            // window (RFC-0071 §3).
+            interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
             interp.set_dispatcher(dispatcher);
             interp.set_asset_root(assets);
             // Copy, cut and paste in a `TextField` (RFC-0041 §3). Opens
@@ -1249,6 +1273,10 @@ impl LogicRuntime for AppRuntime {
 
     fn multi_surface(&self) -> bool {
         self.interp.has_surfaces()
+    }
+
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.interp.take_menu_changes()
     }
 
     fn evaluate_surfaces(

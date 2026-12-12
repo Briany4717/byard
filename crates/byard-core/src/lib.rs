@@ -34,6 +34,7 @@ pub mod encoder;
 pub mod engine;
 pub mod evaluator;
 pub mod frame;
+pub mod menu;
 pub mod platform;
 pub mod relay;
 pub mod render;
@@ -45,6 +46,10 @@ pub use clipboard::{Clipboard, MemoryClipboard};
 pub use encoder::BoxInstance;
 pub use encoder::text_glyph::TextLine;
 pub use engine::{Census, Engine, Gpu, SurfaceTarget};
+pub use menu::{
+    ContextMenuDesc, EditCommand, MenuBarDesc, MenuChange, MenuCommand, MenuDesc, MenuEntry,
+    MenuId, MenuItemDesc, MenuItemId, MenuRole,
+};
 pub use platform::{
     EventKind, ImeEvent, InputEvent, InputPayload, KeyChord, KeyModifiers, PlatformHost,
     PointerButton, PointerState, WindowSize,
@@ -75,6 +80,16 @@ pub trait LogicRuntime {
     /// existing one, is unaffected.
     fn apply_io_results(&mut self, _results: Vec<relay::IoResult>) -> bool {
         false
+    }
+
+    /// The menu changes the tick made, in order (RFC-0071 §3): what the relay
+    /// hands the main thread so it can install a menu bar or open a context
+    /// menu. Drained after every tick, so nothing piles up.
+    ///
+    /// Defaulted to none, so a runtime with no menus, every existing one, is
+    /// unaffected.
+    fn take_menu_changes(&mut self) -> Vec<crate::menu::MenuChange> {
+        Vec::new()
     }
 
     /// Whether the frame just produced is not the last word: something is

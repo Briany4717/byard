@@ -117,10 +117,17 @@ impl Interpreter {
         chords
     }
 
-    /// The chord of effect `index` when it is a shortcut.
+    /// The chord of effect `index` when it is a shortcut, or a menu item that
+    /// also binds one (RFC-0071 §3: a `MenuItem`'s `shortcut` is the same
+    /// binding, so it fires with the menu closed).
     fn shortcut_chord(&self, index: usize) -> Option<KeyChord> {
         match self.bridge.effects.get(index).map(|slot| &slot.kind) {
-            Some(EffectKind::Shortcut { chord, .. }) => Some(chord.clone()),
+            Some(
+                EffectKind::Shortcut { chord, .. }
+                | EffectKind::MenuCommand {
+                    chord: Some(chord), ..
+                },
+            ) => Some(chord.clone()),
             _ => None,
         }
     }
@@ -170,6 +177,11 @@ impl Interpreter {
                         EffectKind::Shortcut {
                             enabled, repeat, ..
                         } => Some((slot.mounted, *enabled, *repeat)),
+                        // A menu item's chord is a shortcut too, never
+                        // repeating: a held menu command fires once.
+                        EffectKind::MenuCommand { enabled, .. } => {
+                            Some((slot.mounted, *enabled, false))
+                        }
                         _ => None,
                     })
             else {

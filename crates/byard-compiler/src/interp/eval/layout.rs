@@ -1388,6 +1388,8 @@ impl Interpreter {
     /// expanded, so their live subtree is counted (RFC-0018).
     pub(super) fn flat_len(&self, node: &RenderNode, pools: Pools<'_>) -> usize {
         match node {
+            // A menu the host draws is one 0x0 leaf, its subtree not built.
+            RenderNode::Box { name, .. } if self.host_draws_menu(name.as_str()) => 1,
             RenderNode::Box { children, .. } => {
                 1 + self
                     .expand_concrete(children, pools)
@@ -1720,6 +1722,14 @@ impl Interpreter {
                 uid,
                 ..
             } => {
+                // RFC-0071 §3: a host that draws the menus itself gives them
+                // no room: a 0x0 leaf keeps the flat-id cursor aligned while
+                // the paint walk skips the subtree.
+                if self.host_draws_menu(name.as_str()) {
+                    let id = self.atlas.add_leaf(LeafSize::new(0.0, 0.0))?;
+                    flat_ids.push(id);
+                    return Ok(id);
+                }
                 // RFC-0016 responsive variants reach layout here, one pass ahead
                 // of paint and with no interaction state, so only viewport
                 // blocks can apply. An interaction block's layout properties

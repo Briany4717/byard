@@ -913,6 +913,9 @@ impl Scene {
             asked = true;
             w.comp.apply(change);
         }
+        // A shot always draws menus itself (RFC-0071 §3), so the description a
+        // menu bar queues has no host to go to; take it so it does not grow.
+        let _ = self.interp.take_menu_changes();
         let moved = w.comp.arrange(&mut self.interp);
         asked || moved
     }

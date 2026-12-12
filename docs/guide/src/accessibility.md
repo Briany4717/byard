@@ -191,7 +191,7 @@ View Main() {
 ```
 
 ```diagnostic
-error[AttributeTypeMismatch]: expected one of ["button", "toggle_button", "switch", "checkbox", "radio", "radio_group", "slider", "tab", "tab_list", "menu_item", "menu", "link", "text_field", "progress_bar", "list", "list_item", "dialog", "alert", "navigation", "toolbar", "group", "image", "heading", "spin_button", "grid", "row", "grid_cell"] (did you mean `checkbox`?)
+error[AttributeTypeMismatch]: expected one of ["button", "toggle_button", "switch", "checkbox", "radio", "radio_group", "slider", "tab", "tab_list", "menu_item", "menu", "menu_bar", "link", "text_field", "progress_bar", "list", "list_item", "dialog", "alert", "navigation", "toolbar", "group", "image", "heading", "spin_button", "grid", "row", "grid_cell"] (did you mean `checkbox`?)
 ```
 
 The role can come from a value, so a control that is a toggle button or a plain button

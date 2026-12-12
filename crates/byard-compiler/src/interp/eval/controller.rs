@@ -147,6 +147,16 @@ pub(crate) enum EffectKind {
         /// Whether a held chord fires again (`repeat: true`).
         repeat: bool,
     },
+    /// A `MenuItem` (RFC-0071 §3): its action, which the platform runs by id
+    /// when the item is chosen, and the chord it binds if it has a `shortcut`,
+    /// which is in the program-wide table exactly like a `shortcut` member's
+    /// while the item is mounted.
+    MenuCommand {
+        /// The chord it also answers to, if it has one.
+        chord: Option<byard_core::KeyChord>,
+        /// The memo of `enabled:`, read when it is pressed or chosen.
+        enabled: Option<ScopeId>,
+    },
 }
 
 /// One structural effect and the mount state it is tracking (RFC-0028 §4b).

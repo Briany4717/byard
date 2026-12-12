@@ -535,6 +535,10 @@ impl LogicRuntime for ByldRuntime {
         self.multi
     }
 
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.interp.take_menu_changes()
+    }
+
     fn evaluate_surfaces(
         &mut self,
         relay: &byard_core::relay::Relay,
@@ -1268,6 +1272,7 @@ impl App {
         engine.start_logic_from_view(move |_arena| {
             let (mut interp, tree, current_views) = if initial_views.is_empty() {
                 let mut interp = Interpreter::new();
+                interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
                 interp.set_dispatcher(dispatcher);
                 interp.set_theme(initial_theme);
                 if multi {
@@ -1278,6 +1283,7 @@ impl App {
                 (interp, vec![], vec![])
             } else {
                 let mut interp = Interpreter::new();
+                interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
                 // Both of these provide ambient values, and both must land
                 // before lowering: `inject` resolves against the ambient chain
                 // at lower time, so anything provided afterwards is invisible
@@ -1762,6 +1768,31 @@ impl PlatformHost for App {
             .as_ref()
             .map(|e| e.drain_surface_changes().collect())
             .unwrap_or_default()
+    }
+
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.engine
+            .as_ref()
+            .map(|e| e.drain_menu_changes().collect())
+            .unwrap_or_default()
+    }
+
+    fn on_menu_command(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        command: byard_core::MenuCommand,
+    ) {
+        if let Some(engine) = self.engine.as_ref() {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface,
+                kind: byard_core::EventKind::MenuCommand,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
+                payload: Some(byard_core::InputPayload::Menu(command)),
+                time_ms: now_ms(),
+                mods: byard_core::KeyModifiers::default(),
+            });
+        }
     }
 
     fn on_surface_created(

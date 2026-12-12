@@ -79,6 +79,8 @@ pub enum AccessRole {
     MenuItem,
     /// A menu (RFC-0052).
     Menu,
+    /// A menu bar (RFC-0071 §3).
+    MenuBar,
     /// Something that goes elsewhere when pressed (RFC-0052).
     Link,
     /// How far along something is (RFC-0052).
@@ -111,7 +113,7 @@ impl AccessRole {
     /// The keywords `a11y_role:` accepts (RFC-0052 §2), each with the role it
     /// names. The one list the checker, [`from_keyword`](Self::from_keyword)
     /// and the tests share.
-    pub const KEYWORDS: [&'static str; 27] = [
+    pub const KEYWORDS: [&'static str; 28] = [
         "button",
         "toggle_button",
         "switch",
@@ -123,6 +125,7 @@ impl AccessRole {
         "tab_list",
         "menu_item",
         "menu",
+        "menu_bar",
         "link",
         "text_field",
         "progress_bar",
@@ -157,6 +160,7 @@ impl AccessRole {
             "tab_list" => Self::TabList,
             "menu_item" => Self::MenuItem,
             "menu" => Self::Menu,
+            "menu_bar" => Self::MenuBar,
             "link" => Self::Link,
             "text_field" => Self::TextInput,
             "progress_bar" => Self::ProgressBar,
@@ -198,6 +202,7 @@ impl AccessRole {
             Self::RadioGroup => "RadioGroup",
             Self::MenuItem => "MenuItem",
             Self::Menu => "Menu",
+            Self::MenuBar => "MenuBar",
             Self::Link => "Link",
             Self::ProgressBar => "ProgressBar",
             Self::List => "List",

@@ -68,4 +68,5 @@ purpose. `byard fmt` and `byard check` are not meant for them.
 | `12_state` | `var`, `let`, inference, reactivity, lifecycle, timers |
 | `13_elements_styles` | Elements, attributes, events, styles, states, motion |
 | `14_syntax_and_recovery` | Malformed programs: one mistake, one error, never a panic |
+| `17_menus` | `MenuBar`, `Menu`, `MenuItem`, `Separator`, `ContextMenu`, and what the checker says about them |
 | `15_wanted_for_1_0` | What 1.0 needed and the language lacked, each once a gap and now a case; a new gap goes in the file of its subject |

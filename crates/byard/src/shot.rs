@@ -417,26 +417,44 @@ struct Target {
     encoder: EncoderSubsystem,
     texture: wgpu::Texture,
     size: (u32, u32),
+    /// In this crate's tests, the right to use the process's shared device,
+    /// held until the shot is done. Last, so it is released after everything
+    /// above has dropped.
+    #[cfg(test)]
+    _turn: byard_test_gpu::Turn,
+}
+
+/// A device of the shot's own, dropped with it.
+#[cfg(not(test))]
+fn shot_device() -> Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>), ByardError> {
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .map_err(|e| gpu("no GPU adapter", e))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("byard shot"),
+        // Asked for where the GPU has it, so a traced shot times its
+        // passes; nothing else depends on it.
+        required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+        required_limits: byard_core::engine::device_limits(&adapter),
+        memory_hints: wgpu::MemoryHints::Performance,
+        ..Default::default()
+    }))
+    .map_err(|e| gpu("no GPU device", e))?;
+    Ok((Arc::new(device), Arc::new(queue)))
 }
 
 impl Target {
     fn new(pw: u32, ph: u32, scale: f32, logical: (f32, f32)) -> Result<Self, ByardError> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .map_err(|e| gpu("no GPU adapter", e))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("byard shot"),
-            // Asked for where the GPU has it, so a traced shot times its
-            // passes; nothing else depends on it.
-            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
-            required_limits: byard_core::engine::device_limits(&adapter),
-            memory_hints: wgpu::MemoryHints::Performance,
-            ..Default::default()
-        }))
-        .map_err(|e| gpu("no GPU device", e))?;
-        let (device, queue) = (Arc::new(device), Arc::new(queue));
+        #[cfg(not(test))]
+        let (device, queue) = shot_device()?;
+        // Tests share one device and take turns on it: a device made and
+        // destroyed by each test, while others submit on theirs, deadlocks
+        // in some Vulkan drivers.
+        #[cfg(test)]
+        let (device, queue, turn) = byard_test_gpu::device(byard_core::engine::device_limits)
+            .ok_or_else(|| gpu("no GPU adapter", "none found"))?;
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut encoder = pollster::block_on(EncoderSubsystem::init(
             Arc::clone(&device),
@@ -477,6 +495,8 @@ impl Target {
             encoder,
             texture,
             size: (pw, ph),
+            #[cfg(test)]
+            _turn: turn,
         })
     }
 

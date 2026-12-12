@@ -53,50 +53,63 @@ View Label(text: Str) {
 View Main() {
     var notch = 18
 
-    Column #[bg: 0x0E1116, p: 28, gap: 22, width: 260] {
-        Text("Clip masks, RFC-0037") #[color: 0xE7ECF2, size: 20]
+    Column #[bg: 0x0E1116, p: 32, gap: 24, grow: 1] {
+        Text("Clip masks") #[color: 0xE7ECF2, size: 20]
 
-        Label("Clip #[rrect: 28]")
-        Clip #[rrect: 28, width: 180, height: 120] {
-            Tiles()
-        }
-
-        Label("no clip: the control")
-        Box #[width: 180, height: 120] {
-            Tiles()
-        }
-
-        Label("Clip #[rrect: (28, 28, 0, 0)]")
-        Clip #[rrect: (28, 28, 0, 0), width: 180, height: 120] {
-            Tiles()
-        }
-
-        Label("Clip with a path child")
-        Clip #[width: 180, height: 120] {
-            path {
-                move(45, 0)
-                line(135, 0)
-                line(180, 60)
-                line(135, 120)
-                line(45, 120)
-                line(0, 60)
-                close()
+        // The five specimens side by side, wrapping on a narrow window.
+        Row #[wrap: true, gap: 32, row_gap: 24] {
+            Column #[gap: 8] {
+                Label("Clip #[rrect: 28]")
+                Clip #[rrect: 28, width: 180, height: 120] {
+                    Tiles()
+                }
             }
-            Tiles()
-        }
 
-        Label("a mask that reads a var (tap)")
-        Clip #[width: 180, height: 120, tap => notch = notch == 18 ? 40 : 18] {
-            path {
-                move(0, 0)
-                line(180, 0)
-                line(180, 60 - notch)
-                cubic(180 - notch, 60 - notch, 180 - notch, 60 + notch, 180, 60 + notch)
-                line(180, 120)
-                line(0, 120)
-                close()
+            Column #[gap: 8] {
+                Label("no clip: the control")
+                Box #[width: 180, height: 120] {
+                    Tiles()
+                }
             }
-            Tiles()
+
+            Column #[gap: 8] {
+                Label("Clip #[rrect: (28, 28, 0, 0)]")
+                Clip #[rrect: (28, 28, 0, 0), width: 180, height: 120] {
+                    Tiles()
+                }
+            }
+
+            Column #[gap: 8] {
+                Label("Clip with a path child")
+                Clip #[width: 180, height: 120] {
+                    path {
+                        move(45, 0)
+                        line(135, 0)
+                        line(180, 60)
+                        line(135, 120)
+                        line(45, 120)
+                        line(0, 60)
+                        close()
+                    }
+                    Tiles()
+                }
+            }
+
+            Column #[gap: 8] {
+                Label("a mask that reads a var (tap)")
+                Clip #[width: 180, height: 120, tap => notch = notch == 18 ? 40 : 18] {
+                    path {
+                        move(0, 0)
+                        line(180, 0)
+                        line(180, 60 - notch)
+                        cubic(180 - notch, 60 - notch, 180 - notch, 60 + notch, 180, 60 + notch)
+                        line(180, 120)
+                        line(0, 120)
+                        close()
+                    }
+                    Tiles()
+                }
+            }
         }
     }
 }

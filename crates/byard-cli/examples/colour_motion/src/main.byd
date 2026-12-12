@@ -5,7 +5,7 @@
 View Main() {
     var on = false
 
-    Column #[bg: 0x141218, p: 24, gap: 24, width: 440, height: 560] {
+    Column #[bg: 0x141218, p: 24, gap: 24, grow: 1] {
         Text("Tap the chip") #[color: 0xCAC4D0]
 
         // A filter chip: container colour, outline and label animate; the
@@ -49,8 +49,8 @@ View Main() {
             radius: 24,
             bg: 0xFF000000,
             gradient: on
-                ? (angle: 90deg, from: 0xFFEF5350, to: 0xFFFFCA28)
-                : (angle: 90deg, from: 0xFF3B82F6, to: 0xFF22D3EE)
+                ? (angle: 90deg, from: 0xFFE0705A, to: 0xFFF2B36B)
+                : (angle: 90deg, from: 0xFF4F7FE0, to: 0xFF6FB7D9)
                 with anim.easeInOut(300ms),
         ] {}
 
@@ -63,12 +63,12 @@ View Main() {
             shadow: (
                 y: 6,
                 blur: 16,
-                color: on ? 0xFFEF5350 : 0xFF3B82F6 with anim.easeInOut(300ms),
+                color: on ? 0x80E0705A : 0x804F7FE0 with anim.easeInOut(300ms),
             ),
         ] {}
         Canvas #[width: 168, height: 48] {
             circle(cx: 24, cy: 24, r: 18,
-                fill: on ? 0xFFEF5350 : 0xFF3B82F6 with anim.easeInOut(300ms))
+                fill: on ? 0xFFE0705A : 0xFF4F7FE0 with anim.easeInOut(300ms))
         }
     }
 }

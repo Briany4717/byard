@@ -494,15 +494,15 @@ impl App {
             // link it for that (RFC-0068 §10).
             #[cfg(feature = "wayland-shell")]
             {
-                #[allow(unused_mut)]
-                let mut shell = byard_platform::ShellHost::new(self.title.clone(), window_id);
+                let shell = byard_platform::ShellHost::new(self.title.clone(), window_id);
                 #[cfg(feature = "system")]
-                {
-                    shell = shell.with_system_bridge();
-                    if let Some(lock) = single_instance_lock {
-                        shell = shell.with_single_instance(lock);
+                let shell = {
+                    let shell = shell.with_system_bridge();
+                    match single_instance_lock {
+                        Some(lock) => shell.with_single_instance(lock),
+                        None => shell,
                     }
-                }
+                };
                 return shell.run(host);
             }
             #[cfg(not(feature = "wayland-shell"))]

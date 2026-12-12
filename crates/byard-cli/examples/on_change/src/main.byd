@@ -16,12 +16,12 @@ View Main() {
     var shown = true
 
     let chip = style {
-        radius: 16, p: (vertical: 8, horizontal: 14), bg: 0x1E2433, color: 0x9AA8C2
-        on selected { bg: 0x3B82F6, color: 0xFFFFFF }
+        radius: 16, height: 32, p: (horizontal: 16), bg: 0x1E2433, color: 0xC9D3E6
+        on selected { bg: 0x2F5FD0 }
     }
 
-    Column #[bg: 0x0E1220, p: 28, gap: 18, grow: 1] {
-        Text("on change") #[size: 24, weight: bold, color: 0xFFFFFF]
+    Column #[bg: 0x0E1220, p: 32, gap: 16, grow: 1] {
+        Text("on change") #[size: 22, weight: medium, color: 0xE8EEF9]
         Row #[gap: 8] {
             Button("Tokyo") #[..chip, selected: city == "Tokyo"] => city = "Tokyo"
             Button("Nairobi") #[..chip, selected: city == "Nairobi"] => city = "Nairobi"
@@ -30,7 +30,7 @@ View Main() {
         when shown {
             CityCard(place: city)
         }
-        Button(shown ? "Hide" : "Show") #[..chip] => shown = !shown
+        Button(shown ? "Hide" : "Show") #[..chip, align_self: start] => shown = !shown
     }
 }
 
@@ -46,8 +46,8 @@ View CityCard(place: Str) {
     on mount => load()
     on change(place) => load()
 
-    Column #[bg: 0x161C2C, radius: 18, p: 20, gap: 6] {
-        Text(loaded) #[size: 20, color: 0xFFFFFF]
+    Column #[bg: 0x161C2C, radius: 16, p: 20, gap: 4, max_width: 480] {
+        Text(loaded) #[size: 20, color: 0xE8EEF9]
         Text("loaded {loads} {loads == 1 ? "time" : "times"} since it appeared")
             #[size: 13, color: 0x9AA8C2]
     }

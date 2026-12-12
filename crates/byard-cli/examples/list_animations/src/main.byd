@@ -75,14 +75,16 @@ View Main() {
                 bg: count < rows.len ? 0x2B2F3A : 0x1E212A,
                 color: count < rows.len ? 0xE6E1E5 : 0x555B66,
                 radius: 8,
-                height: 36, p: (0, 16),
+                height: 36,
+                p: (0, 16),
             ]
                 => count = count < rows.len ? count + 1 : count
             Button("Remove") #[
                 bg: count > 0 ? 0x2B2F3A : 0x1E212A,
                 color: count > 0 ? 0xE6E1E5 : 0x555B66,
                 radius: 8,
-                height: 36, p: (0, 16),
+                height: 36,
+                p: (0, 16),
             ]
                 => count = count > 0 ? count - 1 : count
             Button("Replay") #[bg: 0x2B2F3A, color: 0xE6E1E5, radius: 8, height: 36, p: (0, 16)]

@@ -41,9 +41,22 @@ View Main() {
 
 View Counter(name: Str) {
     var count = 0
-    Row #[gap: 12, align: center, p: (vertical: 4, horizontal: 16), bg: 0xF3EDF7, radius: 8, width: 280] {
+    Row #[
+        gap: 12,
+        align: center,
+        p: (vertical: 4, horizontal: 16),
+        bg: 0xF3EDF7,
+        radius: 8,
+        width: 280,
+    ] {
         Text(name) #[color: 0x1D1B20, size: 15, grow: 1]
         Text("{count}") #[color: 0x49454F, size: 15, width: 32, align: end]
-        Button("+") #[bg: 0x00000000, color: 0x6750A4, radius: 8, width: 36, height: 36] => count += 1
+        Button("+") #[
+            bg: 0x00000000,
+            color: 0x6750A4,
+            radius: 8,
+            width: 36,
+            height: 36,
+        ] => count += 1
     }
 }

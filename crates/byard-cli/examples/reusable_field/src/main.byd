@@ -44,7 +44,14 @@ View Main() {
     Column #[bg: 0x14141C, p: 20, gap: 12, grow: 1] {
         FormField(label: "Name", value: name, error: nameError, on_change: {|t| name = t })
         FormField(label: "Email", value: email, error: emailError, on_change: {|t| email = t })
-        Button("Send") #[bg: 0x3D63C9, color: 0xFFFFFF, radius: 8, height: 36, p: (horizontal: 16), align_self: start] => tried = true
+        Button("Send") #[
+            bg: 0x3D63C9,
+            color: 0xFFFFFF,
+            radius: 8,
+            height: 36,
+            p: (horizontal: 16),
+            align_self: start,
+        ] => tried = true
         Text("name={name}, email={email}") #[color: 0x9AA0AC, size: 13]
 
         Row #[width: 300, height: 12, gap: 0] {

@@ -56,7 +56,11 @@ View Action(label: Str, tone: Str = "primary", off: Bool = false, on_tap: Fn() =
         height: 40,
         p: (vertical: 8, horizontal: 18),
         typo: t.label,
-        bg: tone == "primary" ? t.primary : tone == "danger" ? t.error.alpha(0.14) : t.surfaceContainerHigh,
+        bg: tone == "primary"
+            ? t.primary
+            : tone == "danger"
+            ? t.error.alpha(0.14)
+            : t.surfaceContainerHigh,
         color: tone == "primary" ? t.onPrimary : tone == "danger" ? t.error : t.onSurface,
         disabled: off,
         opacity: off ? 0.4 : 1.0,

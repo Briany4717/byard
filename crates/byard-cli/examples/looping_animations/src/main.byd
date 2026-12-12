@@ -63,7 +63,13 @@ View Main() {
                 p: (0, 16),
             ]
                 => loading = !loading
-            Button("Replay entrance") #[bg: 0x4A4458, color: 0xE6E1E5, radius: 20, height: 36, p: (0, 16)]
+            Button("Replay entrance") #[
+                bg: 0x4A4458,
+                color: 0xE6E1E5,
+                radius: 20,
+                height: 36,
+                p: (0, 16),
+            ]
                 => entrance++
         }
 

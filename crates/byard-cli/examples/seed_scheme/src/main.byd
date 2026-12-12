@@ -179,7 +179,12 @@ View Main() {
         }
 
         Text("Motion") #[typo: t.titleMediumEmphasized, color: t.onSurface]
-        Button("Slide") #[bg: t.primary, color: t.onPrimary, radius: t.cornerXxl, align_self: start] => slid = !slid
+        Button("Slide") #[
+            bg: t.primary,
+            color: t.onPrimary,
+            radius: t.cornerXxl,
+            align_self: start,
+        ] => slid = !slid
         Column #[gap: 10] {
             Box #[
                 bg: t.primary,

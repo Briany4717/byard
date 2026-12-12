@@ -67,33 +67,38 @@ View Main() {
     // The page fills the window; the demo itself keeps a fixed height, so the
     // lower field's panel has room below it at the starting size.
     Column #[bg: 0x0E1116, grow: 1] {
-    Column #[p: 24, gap: 0, width: 420, height: 460] {
-        Text("Element-relative overlays") #[color: 0xE7ECF2, size: 20]
-        Text("RFC-0036") #[color: 0x69737F, size: 13]
+        Column #[p: 24, gap: 0, width: 420, height: 460] {
+            Text("Element-relative overlays") #[color: 0xE7ECF2, size: 20]
+            Text("RFC-0036") #[color: 0x69737F, size: 13]
 
-        Box #[height: 16] {}
-        TextField #[..field, value: query, placeholder: "Search locations", width: 220]
-            as searchField => query = it
+            Box #[height: 16] {}
+            TextField #[..field, value: query, placeholder: "Search locations", width: 220]
+                as searchField => query = it
 
-        Box #[height: 184] {}
-        Button("Hover target") #[
-            width: 140,
-            bg: 0x2A3242,
-            color: 0xE7ECF2,
-            radius: 8,
-            height: 36,
-            p: (horizontal: 16),
-        ]
-            as tipTarget => hovering = !hovering
+            Box #[height: 184] {}
+            Button("Hover target") #[
+                width: 140,
+                bg: 0x2A3242,
+                color: 0xE7ECF2,
+                radius: 8,
+                height: 36,
+                p: (horizontal: 16),
+            ]
+                as tipTarget => hovering = !hovering
 
-        Spacer #[grow: 1]
-        // Near the bottom on purpose: its panel has nowhere to go downward.
-        // Deliberately a different width from the field above: both panels are
-        // the same `Pane` view and come out different widths, which is the
-        // whole claim of `match`.
-        TextField #[..field, value: lower, placeholder: "Flips upward, and is wider", width: 320]
-            as bottomField => lower = it
-    }
+            Spacer #[grow: 1]
+            // Near the bottom on purpose: its panel has nowhere to go downward.
+            // Deliberately a different width from the field above: both panels are
+            // the same `Pane` view and come out different widths, which is the
+            // whole claim of `match`.
+            TextField #[
+                ..field,
+                value: lower,
+                placeholder: "Flips upward, and is wider",
+                width: 320,
+            ]
+                as bottomField => lower = it
+        }
     }
 
     // Anchored under the search field, as wide as it, and closing on a click

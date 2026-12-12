@@ -41,7 +41,12 @@ View Main() {
             ActionButton(label: "Decrement", accent: 0x2A2A36, hover: 0x363644, on_tap: { count-- })
             ActionButton(label: "Increment", accent: 0x3D63C9, hover: 0x4A71D6, on_tap: { count++ })
             ActionButton(label: "Reset", accent: 0x2A2A36, hover: 0x363644, on_tap: { count = 0 })
-            ActionButton(label: "Set to 100", accent: 0x2A2A36, hover: 0x363644, on_tap: { count = 100 })
+            ActionButton(
+                label: "Set to 100",
+                accent: 0x2A2A36,
+                hover: 0x363644,
+                on_tap: { count = 100 },
+            )
         }
 
         // A second wrapper shape (`Stepper`) proving the pattern composes: it

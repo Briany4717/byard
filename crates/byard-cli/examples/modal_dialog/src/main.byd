@@ -22,7 +22,14 @@ View Main() {
         border: 0xD5D7DC, border_width: 1, indicator: none
         on focused { border: 0x2F5FD0 }
     }
-    let order = style { bg: 0xFFFFFF, radius: 12, p: (12, 16), gap: 2, border: 0xE3E4E8, border_width: 1 }
+    let order = style {
+        bg: 0xFFFFFF,
+        radius: 12,
+        p: (12, 16),
+        gap: 2,
+        border: 0xE3E4E8,
+        border_width: 1
+    }
 
     Column #[grow: 1, bg: 0xF4F4F6, p: 24, gap: 12] {
         Text("open={open} text={text}") #[color: 0x6B6E76, size: 13]

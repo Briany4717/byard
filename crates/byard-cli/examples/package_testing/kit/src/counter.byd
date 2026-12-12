@@ -2,7 +2,13 @@
 View Counter(label: Str) {
     var n = 0
     Row #[gap: 12, align: center] {
-        Button(label) #[width: 120, height: 36, bg: 0x3B82F6, color: 0xFFFFFF, radius: 8] => n = n + 1
+        Button(label) #[
+            width: 120,
+            height: 36,
+            bg: 0x3B82F6,
+            color: 0xFFFFFF,
+            radius: 8,
+        ] => n = n + 1
         Text("{label}: {n}") #[color: 0xE6E1E5, size: 14, width: 160]
     }
 }

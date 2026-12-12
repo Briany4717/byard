@@ -94,18 +94,18 @@ View Main() {
     var name = ""
 
     Column #[bg: 0xFEF7FF, grow: 1] {
-    Column #[p: (24, 0), gap: 8, width: 420] {
-        Text("Settings") #[size: 24, color: 0x1D1B20, ml: 16]
-        Column {
-            ListItem("Wi-Fi", leading: { Dot(colour: 0x6750A4) #[ml: 0] }, trailing: { Toggle #[
-                bind: wifi,
-            ] })
-            ListItem("Bluetooth", leading: { Dot(colour: 0x7D5260) })
-            ListItem("About", on_tap: { opened += 1 }, trailing: { Text("{opened}") #[
-                color: 0x49454F,
-            ] })
+        Column #[p: (24, 0), gap: 8, width: 420] {
+            Text("Settings") #[size: 24, color: 0x1D1B20, ml: 16]
+            Column {
+                ListItem("Wi-Fi", leading: { Dot(colour: 0x6750A4) #[ml: 0] }, trailing: { Toggle #[
+                    bind: wifi,
+                ] })
+                ListItem("Bluetooth", leading: { Dot(colour: 0x7D5260) })
+                ListItem("About", on_tap: { opened += 1 }, trailing: { Text("{opened}") #[
+                    color: 0x49454F,
+                ] })
+            }
+            LabelledField(label: "Name", bind: name) #[ml: 16, mt: 16]
         }
-        LabelledField(label: "Name", bind: name) #[ml: 16, mt: 16]
-    }
     }
 }

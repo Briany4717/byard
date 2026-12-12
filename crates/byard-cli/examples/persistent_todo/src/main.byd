@@ -98,7 +98,13 @@ View Main() {
                         }
                     }
                     Text(t.text) #[color: t.done ? 0x6A7080 : 0xE8E9EC, size: 15, grow: 1]
-                    Button("Delete") #[bg: 0x00000000, color: 0x9AA0AC, radius: 8, height: 32, p: (horizontal: 8)]
+                    Button("Delete") #[
+                        bg: 0x00000000,
+                        color: 0x9AA0AC,
+                        radius: 8,
+                        height: 32,
+                        p: (horizontal: 8),
+                    ]
                         => {
                             todos = todos.filter(x => x.id != t.id)
                             store.set("todos", todos)

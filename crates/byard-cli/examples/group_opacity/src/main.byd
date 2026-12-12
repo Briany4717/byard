@@ -21,23 +21,26 @@
 //      piece instead, which is what the left card used to be: where the
 //      circles cross there is a darker, mixed lens, and the red shows through
 //      the blue. That seam is exactly what the left card does not have.
-//   3. Press "fade" to animate the left card's opacity. It stays one picture
+//   3. Press "Fade" to animate the left card's opacity. It stays one picture
 //      at every value, and the stripe behind it shows through evenly.
 View Main() {
     var faded = true
 
-    Column #[bg: 0x0E1116, p: 28, gap: 18, width: 520, height: 400] {
-        Text("Group opacity") #[color: 0xE7ECF2, size: 20]
-        Text("RFC-0011") #[color: 0x69737F, size: 13]
-        Button("fade") #[
+    Column #[bg: 0x0E1116, p: 32, gap: 16, grow: 1] {
+        Column #[gap: 4] {
+            Text("Group opacity") #[color: 0xE7ECF2, size: 20]
+            Text("RFC-0011") #[color: 0x69737F, size: 13]
+        }
+        Button("Fade") #[
             bg: 0x2A3442,
             radius: 8,
-            p: 10,
-            width: 80,
+            height: 36,
+            p: (horizontal: 16),
+            align_self: start,
             color: 0xE7ECF2,
         ] => faded = !faded
 
-        ZStack {
+        ZStack #[alignment: top_start] {
             // A stripe behind both cards, so "see-through" has something to
             // be seen through to.
             Box #[bg: 0xF2B705, width: 440, height: 24, m: (top: 60)] {}

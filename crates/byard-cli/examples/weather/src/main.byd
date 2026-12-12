@@ -73,17 +73,17 @@ View Main() {
             }
     }
 
-    Column #[bg: 0x14141C, p: 32, gap: 20, width: 720] {
-        Text("RFC-0029, weather over HTTP") #[color: 0xFFFFFF, size: 26, weight: bold]
+    Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1] {
+        Text("Live weather over HTTP") #[color: 0xE8E9EC, size: 24, weight: medium]
         Text("open-meteo.com · no API key · no Rust in this app")
             #[color: 0x9AA0AC, size: 13]
 
-        Row #[gap: 10] {
+        Row #[gap: 8, mt: 8] {
             for place in places {
                 // Each button is one request. The action sets the loading
                 // state and returns; the arms run when the answer arrives.
                 Button(place.name)
-                    #[bg: 0x262636, radius: 10, color: 0xFFFFFF, p: (vertical: 10, horizontal: 16)]
+                    #[bg: 0x262636, radius: 8, color: 0xE8E9EC, height: 36, p: (horizontal: 16)]
                     => {
                         state = "loading"
                         city = place.name
@@ -114,37 +114,37 @@ View Main() {
         }
 
         when state == "loading" {
-            Row #[bg: 0x1E1E2A, radius: 14, p: 24, gap: 14, align: center] {
+            Row #[bg: 0x1E1E2A, radius: 12, p: 24, gap: 12, align: center, max_width: 560] {
                 // A plain spinner: the request is in flight and the window is
                 // not blocked, which is the thing worth seeing.
                 Canvas #[width: 22, height: 22] {
                     arc(cx: 11, cy: 11, r: 9, start: 0deg,
                         sweep: 300deg with anim.linear(900ms, repeat: infinite),
-                        stroke: 0x477A96, stroke_width: 3)
+                        stroke: 0x7FA7C9, stroke_width: 3)
                 }
-                Text("asking about {city}…") #[color: 0x9AA0AC, size: 16]
+                Text("Asking about {city}") #[color: 0x9AA0AC, size: 16]
             }
         }
 
         when state == "ok" {
-            Column #[bg: 0x1E1E2A, radius: 14, p: 24, gap: 10] {
-                Text("{city}") #[color: 0x9AA0AC, size: 14, weight: bold]
-                Text("{temp}°C") #[color: 0xFFFFFF, size: 44, weight: bold]
+            Column #[bg: 0x1E1E2A, radius: 12, p: 24, gap: 8, max_width: 560] {
+                Text("{city}") #[color: 0x9AA0AC, size: 14]
+                Text("{temp}°C") #[color: 0xE8E9EC, size: 44, weight: medium]
                 Row #[gap: 20] {
-                    Text("high {day_high}°") #[color: 0x9AA0AC, size: 14]
-                    Text("low {day_low}°") #[color: 0x9AA0AC, size: 14]
-                    Text("wind {wind} km/h") #[color: 0x9AA0AC, size: 14]
+                    Text("High {day_high}°") #[color: 0x9AA0AC, size: 14]
+                    Text("Low {day_low}°") #[color: 0x9AA0AC, size: 14]
+                    Text("Wind {wind} km/h") #[color: 0x9AA0AC, size: 14]
                     Text("US AQI {aqi}") #[color: 0x9AA0AC, size: 14]
                 }
-                Text("auto-refreshed {refreshes} times") #[color: 0x6A7080, size: 12]
+                Text("Refreshed {refreshes} times") #[color: 0x6A7080, size: 12]
             }
         }
 
         // Turn the wifi off and press a city: the `err` arm runs, and the
         // failure is named rather than being a spinner that never stops.
         when state == "error" {
-            Column #[bg: 0x2A1E1E, radius: 14, p: 24, gap: 8, border: 0x964747] {
-                Text("could not reach the forecast") #[color: 0xFFFFFF, size: 18]
+            Column #[bg: 0x1E1E2A, radius: 12, p: 24, gap: 8, max_width: 560] {
+                Text("Could not reach the forecast") #[color: 0xE8E9EC, size: 18]
                 Text("{message}") #[color: 0xC08080, size: 13]
             }
         }

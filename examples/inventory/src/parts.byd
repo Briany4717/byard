@@ -28,10 +28,10 @@ View Pill(text: Str, bg: Int, fg: Int) {
 View StockBadge(qty: Int, min: Int) {
     inject Theme as t
     when stockState(qty, min) == "out" {
-        Pill(text: "Out", bg: t.error, fg: t.onError)
+        Pill(text: "Out", bg: t.error.alpha(0.16), fg: t.error)
     }
     when stockState(qty, min) == "low" {
-        Pill(text: "Low", bg: t.secondary, fg: t.onSecondary)
+        Pill(text: "Low", bg: t.secondary.alpha(0.16), fg: t.secondary)
     }
 }
 
@@ -46,7 +46,9 @@ View Chip(label: Str, on: Bool, on_tap: Fn() = {}) {
     Button(label) #[..look, selected: on] => on_tap()
 }
 
-// A button. `tone` is "primary", "tonal" or "danger".
+// A button. `tone` is "primary", "tonal" or "danger". A danger button is
+// tinted rather than filled, so the one filled button on a screen stays the
+// primary action.
 View Action(label: Str, tone: Str = "primary", off: Bool = false, on_tap: Fn() = {}) {
     inject Theme as t
     Button(label) #[
@@ -54,8 +56,12 @@ View Action(label: Str, tone: Str = "primary", off: Bool = false, on_tap: Fn() =
         height: 40,
         p: (vertical: 8, horizontal: 18),
         typo: t.label,
-        bg: tone == "primary" ? t.primary : tone == "danger" ? t.error : t.surfaceContainerHigh,
-        color: tone == "primary" ? t.onPrimary : tone == "danger" ? t.onError : t.onSurface,
+        bg: tone == "primary"
+            ? t.primary
+            : tone == "danger"
+            ? t.error.alpha(0.14)
+            : t.surfaceContainerHigh,
+        color: tone == "primary" ? t.onPrimary : tone == "danger" ? t.error : t.onSurface,
         disabled: off,
         opacity: off ? 0.4 : 1.0,
     ] => on_tap()
@@ -92,7 +98,7 @@ View Dialog(title: Str, on_close: Fn() = {}, content) {
             bg: t.surfaceContainerHigh,
             radius: 18,
             p: 22,
-            gap: 14,
+            gap: 16,
             width: 400,
         ] {
             Text(title) #[typo: t.title, color: t.onSurface]

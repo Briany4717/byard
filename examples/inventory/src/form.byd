@@ -61,7 +61,7 @@ View ProductForm(
     }
 
     ScrollView #[grow: 1] {
-        Column #[p: (vertical: 24, horizontal: 28), gap: 14, width: 600] {
+        Column #[p: (vertical: 24, horizontal: 28), gap: 16, width: 600] {
             Heading(title: isNew ? "New product" : "Edit product") {}
 
             FormField(
@@ -90,7 +90,7 @@ View ProductForm(
                     }
                 }
             }
-            Row #[gap: 14, align: start] {
+            Row #[gap: 16, align: start] {
                 when isNew {
                     FormField(
                         label: "Quantity",

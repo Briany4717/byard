@@ -1,4 +1,4 @@
-// RFC-0027, a live, interactive showcase of EVERY data/collection operation.
+// RFC-0027, a live, interactive showcase of every data/collection operation.
 //
 // Run it (from the repo root):
 //   cd crates/byard-cli/examples/data_ops
@@ -16,16 +16,16 @@
 // string concat, indexing, `len`, `contains`, `map`, `filter`, records, and
 // record spread all evaluate correctly and stay live.
 //
-// The DECIMALS AND SLICE block: `{x:.2}` shows n / 7 with exactly two
+// The "Decimals and slice" card: `{x:.2}` shows n / 7 with exactly two
 // decimals as n changes, and `slice` cuts the list and a timestamp. "drop
 // first" until xs is short, and xs.slice(1, 3) shrinks without failing.
 //
-// The SORT, REDUCE, FIND block: press "push n" a few times with different
+// The "Sort, reduce, find" card: press "push n" a few times with different
 // n. The sum, the largest and smallest, the first value above 2, n's index
 // (-1 when it is not in the list) and the list sorted largest first all
 // follow.
 // A `fn` called with a lambda's item runs once per item, and a lambda inside
-// a lambda reads the outer item (see the LAMBDAS block).
+// a lambda reads the outer item (see the "Lambdas" card).
 type Item = { qty: Int, cat: Str }
 fn isBig(qty: Int) -> Bool => qty > 10
 fn plus(qty: Int, by: Int) -> Int => qty + by
@@ -42,111 +42,139 @@ View Main() {
     let big = xs.filter(x => x > 2)
     let stamp = "2026-09-26T14:00"
 
-    Column #[bg: 0x14141C, p: 28, gap: 6, width: 620] {
-        Text("RFC-0027, live data ops") #[color: 0xFFFFFF, size: 24, weight: bold]
-        Text("Touch the controls; every value on the right recomputes reactively.")
-            #[color: 0x9AA0AC, size: 13]
+    // Each group of readouts is a card; the few buttons share one look.
+    let card = style { bg: 0x1B1B23, radius: 12, p: 16, gap: 8 }
+    let heading = style { color: 0x9AA0AC, size: 13, weight: medium }
+    let readout = style { color: 0xD4D6DC, size: 14 }
+    let knob = style { bg: 0x2A2A36, color: 0xE8E9EC, radius: 8, height: 32, p: (horizontal: 12) }
 
-        // ── number controls ─────────────────────────────────────────────
-        Row #[gap: 10, p: (vertical: 8, horizontal: 0)] {
-            Button("n −") #[bg: 0x3C3C52, radius: 8, p: (vertical: 8, horizontal: 16)]
-                => n = n - 1
-            Text("n = {n}") #[color: 0xFFD479, size: 20, weight: bold, width: 90]
-            Button("n +") #[bg: 0x3C3C52, radius: 8, p: (vertical: 8, horizontal: 16)]
-                => {
+    ScrollView #[bg: 0x14141C, grow: 1] {
+        Column #[p: 32, gap: 16] {
+            Column #[gap: 4] {
+                Text("Live data ops") #[color: 0xE8E9EC, size: 22, weight: medium]
+                Text("Touch the controls, and every value recomputes")
+                    #[color: 0x9AA0AC, size: 14]
+            }
+
+            // ── number controls ─────────────────────────────────────────────
+            Row #[gap: 12, align: center] {
+                Button("n −") #[..knob] => n = n - 1
+                Text("n = {n}") #[
+                    color: 0xF2C46D,
+                    size: 20,
+                    weight: medium,
+                    width: 72,
+                    align: center,
+                ]
+                Button("n +") #[..knob] => {
                     n = n + 1
                     if n > 10 { n = 10 }
                 }
-        }
+            }
 
-        // ── comparison (§1) → Bool ──────────────────────────────────────
-        Text("COMPARISON → Bool") #[color: 0x6750A4, size: 12, weight: bold]
-        Text("n > 5        →  {n > 5}") #[color: 0xCCD2E0, size: 15]
-        Text("n == 3       →  {n == 3}") #[color: 0xCCD2E0, size: 15]
-        Text("n <= 3       →  {n <= 3}") #[color: 0xCCD2E0, size: 15]
+            Grid #[columns: "1fr 1fr", gap: 16] {
+                // ── comparison (§1) → Bool ──────────────────────────────────
+                Column #[..card] {
+                    Text("Comparison, to a Bool") #[..heading]
+                    Text("n > 5  →  {n > 5}") #[..readout]
+                    Text("n == 3  →  {n == 3}") #[..readout]
+                    Text("n <= 3  →  {n <= 3}") #[..readout]
+                }
 
-        // ── logic with short-circuit (§2) ───────────────────────────────
-        Text("LOGIC  && || !") #[color: 0x6750A4, size: 12, weight: bold]
-        Text("0 < n < 10   →  {inRange}") #[color: 0xCCD2E0, size: 15]
-        Text("!(n > 5)     →  {!(n > 5)}") #[color: 0xCCD2E0, size: 15]
-        Text("n<0 || n>0   →  {n < 0 || n > 0}") #[color: 0xCCD2E0, size: 15]
+                // ── logic with short-circuit (§2) ───────────────────────────
+                Column #[..card] {
+                    Text("Logic: && || !") #[..heading]
+                    Text("0 < n < 10  →  {inRange}") #[..readout]
+                    Text("!(n > 5)  →  {!(n > 5)}") #[..readout]
+                    Text("n<0 || n>0  →  {n < 0 || n > 0}") #[..readout]
+                }
 
-        // ── string concat + scalar coercion (§3) ────────────────────────
-        Text("STRING CONCAT") #[color: 0x6750A4, size: 12, weight: bold]
-        Text("\"n = \" + n   →  {\"n = \" + n}") #[color: 0xCCD2E0, size: 15]
-        Text("count message →  {\"you have \" + xs.len + \" items\"}")
-            #[color: 0xCCD2E0, size: 15]
-        // Text made safe for a URL: the `&` stays part of the value.
-        Text("urlEncoded   →  /search?q={\"Tom & Jerry\".urlEncoded()}&n={n}")
-            #[color: 0xCCD2E0, size: 15]
+                // ── string concat + scalar coercion (§3) ────────────────────
+                Column #[..card] {
+                    Text("String concat") #[..heading]
+                    Text("\"n = \" + n  →  {\"n = \" + n}") #[..readout]
+                    Text("count message  →  {\"you have \" + xs.len + \" items\"}") #[..readout]
+                    // Text made safe for a URL: the `&` stays part of the value.
+                    Text("urlEncoded  →  /search?q={\"Tom & Jerry\".urlEncoded()}&n={n}") #[
+                        ..readout,
+                    ]
+                }
 
-        // ── list controls + ops (§4) ────────────────────────────────────
-        Row #[gap: 10, p: (vertical: 8, horizontal: 0)] {
-            Button("push n") #[bg: 0x477A96, radius: 8, p: (vertical: 8, horizontal: 16)]
-                => xs = xs.push(n)
-            Button("drop first") #[bg: 0x964747, radius: 8, p: (vertical: 8, horizontal: 16)]
-                => xs = xs.removeAt(0)
-        }
-        Text("LIST OPS  (pure, value-returning)") #[color: 0x6750A4, size: 12, weight: bold]
-        Text("xs.len       →  {xs.len}") #[color: 0xCCD2E0, size: 15]
-        Text("xs[0]        →  {xs[0]}") #[color: 0xCCD2E0, size: 15]
-        Text("xs.contains(n) →  {xs.contains(n)}") #[color: 0xCCD2E0, size: 15]
-        Text("filter(x>2).len →  {big.len}") #[color: 0xCCD2E0, size: 15]
+                // ── list controls + ops (§4) ────────────────────────────────
+                Column #[..card] {
+                    Text("List ops, pure and value-returning") #[..heading]
+                    Row #[gap: 8] {
+                        Button("push n") #[..knob] => xs = xs.push(n)
+                        Button("drop first") #[..knob] => xs = xs.removeAt(0)
+                    }
+                    Text("xs.len  →  {xs.len}") #[..readout]
+                    Text("xs[0]  →  {xs[0]}") #[..readout]
+                    Text("xs.contains(n)  →  {xs.contains(n)}") #[..readout]
+                    Text("filter(x>2).len  →  {big.len}") #[..readout]
+                    Row #[gap: 40, mt: 4] {
+                        Column #[gap: 2] {
+                            Text("xs =") #[color: 0x9AA0AC, size: 13]
+                            for x in xs {
+                                Text("• {x}") #[color: 0xD4D6DC, size: 14]
+                            }
+                        }
+                        Column #[gap: 2] {
+                            Text("xs.map(x => x * 2) =") #[color: 0x9AA0AC, size: 13]
+                            for d in doubled {
+                                Text("• {d}") #[color: 0xD4D6DC, size: 14]
+                            }
+                        }
+                    }
+                }
 
-        Row #[gap: 40] {
-            Column #[gap: 2] {
-                Text("xs =") #[color: 0x9AA0AC, size: 13]
-                for x in xs {
-                    Text("• {x}") #[color: 0x8AD1A0, size: 14]
+                // ── decimals and slice ───────────────────────────────────────
+                Column #[..card] {
+                    Text("Decimals and slice") #[..heading]
+                    Text("n / 7  →  {n / 7.0}, as :.2  →  {n / 7.0:.2}") #[..readout]
+                    Text("xs.slice(1, 3).len  →  {xs.slice(1, 3).len}") #[..readout]
+                    Text("stamp.slice(11, 16)  →  {stamp.slice(11, 16)}") #[..readout]
+                }
+
+                // ── sort, reduce and the rest of the second batch ────────────
+                Column #[..card] {
+                    Text("Sort, reduce, find") #[..heading]
+                    Text("sum  →  {xs.reduce(0, (acc, x) => acc + x)}") #[..readout]
+                    Text("max, min  →  {xs.max()}, {xs.min()}") #[..readout]
+                    Text("first above 2  →  {xs.find(x => x > 2)}") #[..readout]
+                    Text("index of n  →  {xs.indexOf(n)}") #[..readout]
+                    Row #[gap: 8] {
+                        Text("sorted, largest first:") #[color: 0x9AA0AC, size: 14]
+                        for x in xs.sortBy(x => 0 - x) {
+                            Text("{x}") #[color: 0xD4D6DC, size: 14]
+                        }
+                    }
+                }
+
+                // ── a fn and nested lambdas, per item ────────────────────────
+                Column #[..card] {
+                    Text("Lambdas") #[..heading]
+                    Text("big items  →  {items.filter(i => isBig(i.qty)).len}   (1)") #[..readout]
+                    Text("qty + 100  →  {items.map(i => plus(i.qty, 100)).join(",")}   (150,103)")
+                        #[..readout]
+                    Text("per category  →  {["a", "b"].map(k => items.filter(i => i.cat == k).len).join(",")}   (1,1)")
+                        #[..readout]
+                }
+
+                // ── records + immutable spread update (§6) ───────────────────
+                Column #[..card] {
+                    Text("Records: \{ ..r, k: v \}") #[..heading]
+                    Row #[gap: 12, align: center] {
+                        Button("score +10") #[..knob] => user = { ..user, score: user.score + 10 }
+                        Text("{user.name} · score {user.score}") #[
+                            color: 0xF2C46D,
+                            size: 15,
+                            weight: medium,
+                        ]
+                    }
+                    // `??`: a field the record does not have, with a default.
+                    Text("user.email ?? …  →  {user.email ?? "no email yet"}") #[..readout]
                 }
             }
-            Column #[gap: 2] {
-                Text("xs.map(x => x * 2) =") #[color: 0x9AA0AC, size: 13]
-                for d in doubled {
-                    Text("• {d}") #[color: 0x79B8FF, size: 14]
-                }
-            }
-        }
-
-        // ── decimals and slice ───────────────────────────────────────────
-        Text("DECIMALS AND SLICE") #[color: 0x6750A4, size: 12, weight: bold]
-        Text("n / 7  →  {n / 7.0}, as :.2 →  {n / 7.0:.2}") #[color: 0xCCD2E0, size: 15]
-        Text("xs.slice(1, 3).len →  {xs.slice(1, 3).len}") #[color: 0xCCD2E0, size: 15]
-        Text("\"2026-09-26T14:00\".slice(11, 16) →  {stamp.slice(11, 16)}")
-            #[color: 0xCCD2E0, size: 15]
-
-        // ── sort, reduce and the rest of the second batch ────────────────
-        Text("SORT, REDUCE, FIND") #[color: 0x6750A4, size: 12, weight: bold]
-        Text(
-            "sum  →  {xs.reduce(0, (acc, x) => acc + x)}   max  →  {xs.max()}   min  →  {xs.min()}",
-        )
-            #[color: 0xCCD2E0, size: 15]
-        Text("first above 2  →  {xs.find(x => x > 2)}   index of n  →  {xs.indexOf(n)}")
-            #[color: 0xCCD2E0, size: 15]
-        Row #[gap: 8] {
-            Text("sorted, largest first:") #[color: 0x9AA0AC, size: 13]
-            for x in xs.sortBy(x => 0 - x) {
-                Text("{x}") #[color: 0x8AD1A0, size: 14]
-            }
-        }
-
-        // ── a fn and nested lambdas, per item ────────────────────────────
-        Text("LAMBDAS") #[color: 0x6750A4, size: 12, weight: bold]
-        Text("big items  →  {items.filter(i => isBig(i.qty)).len}   (1)")
-            #[color: 0xCCD2E0, size: 15]
-        Text("qty + 100  →  {items.map(i => plus(i.qty, 100)).join(",")}   (150,103)")
-            #[color: 0xCCD2E0, size: 15]
-        Text("per category  →  {["a", "b"].map(k => items.filter(i => i.cat == k).len).join(",")}   (1,1)")
-            #[color: 0xCCD2E0, size: 15]
-
-        // ── records + immutable spread update (§6) ───────────────────────
-        Text("RECORDS  \{ ..r, k: v \}") #[color: 0x6750A4, size: 12, weight: bold]
-        Row #[gap: 10] {
-            Button("score +10") #[bg: 0x6750A4, radius: 8, p: (vertical: 8, horizontal: 16)]
-                => user = { ..user, score: user.score + 10 }
-            Text("{user.name} · score {user.score}") #[color: 0xFFD479, size: 16, weight: bold]
-            // `??`: a field the record does not have, with a default.
-            Text("user.email ?? …  →  {user.email ?? "no email yet"}") #[color: 0xCCD2E0, size: 15]
         }
     }
 }

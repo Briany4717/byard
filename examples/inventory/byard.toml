@@ -39,7 +39,7 @@ error = "#FF8A80"
 on_error = "#5C0B06"
 
 [theme.typography]
-headline = { size = 26, weight = "bold" }
+headline = { size = 26, weight = "medium" }
 title = { size = 17, weight = "medium" }
 body = { size = 14, weight = "regular" }
 label = { size = 13, weight = "medium" }

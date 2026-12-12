@@ -1,11 +1,17 @@
 use ds as d
 
 View Main() {
-    Column #[bg: 0x14141C, p: 24, gap: 12, width: 360] {
-        Text("built-in Button, then the design system's") #[color: 0xE6E1E5, size: 14]
+    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1, align: start] {
+        Text("The built-in Button, then the design system's") #[color: 0xE6E1E5, size: 14]
         // A bare `Button` is always the built-in.
-        Button("built-in") #[bg: 0x3C3C52, color: 0xFFFFFF, radius: 4]
-        d.Button("from the ds package")
-        d.Pair("one", "two")
+        Button("Built-in") #[
+            bg: 0x3C3C52,
+            color: 0xE6E1E5,
+            radius: 4,
+            height: 36,
+            p: (horizontal: 16),
+        ]
+        d.Button("From the ds package")
+        d.Pair("One", "Two")
     }
 }

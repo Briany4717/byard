@@ -61,12 +61,12 @@ View Main() {
         { tilt: 17deg, dim: 0.65, bar: 184 },
     ]
 
-    Column #[bg: 0x14161C, p: 28, gap: 20, width: 640] {
-        Text("one written animation, one timeline per row")
-            #[color: 0xF2F3F5, size: 20, weight: bold]
+    Column #[bg: 0x14161C, p: 32, gap: 20, grow: 1] {
+        Text("One written animation, one timeline per row")
+            #[color: 0xF2F3F5, size: 20, weight: medium]
 
-        Row #[gap: 10, align: center] {
-            Button("Shuffle") #[bg: 0x5B8DEF, color: 0xFFFFFF, radius: 8, p: (8, 14)]
+        Row #[gap: 8, align: center] {
+            Button("Shuffle") #[bg: 0x5B8DEF, color: 0xFFFFFF, radius: 8, height: 36, p: (0, 16)]
                 => shuffled = !shuffled
             // The list has as many rows as `rows` has entries, so "Add" runs out
             // of rows to add. A button that is out of range says so, it dims,
@@ -75,19 +75,21 @@ View Main() {
                 bg: count < rows.len ? 0x2B2F3A : 0x1E212A,
                 color: count < rows.len ? 0xE6E1E5 : 0x555B66,
                 radius: 8,
-                p: (8, 14),
+                height: 36,
+                p: (0, 16),
             ]
                 => count = count < rows.len ? count + 1 : count
             Button("Remove") #[
                 bg: count > 0 ? 0x2B2F3A : 0x1E212A,
                 color: count > 0 ? 0xE6E1E5 : 0x555B66,
                 radius: 8,
-                p: (8, 14),
+                height: 36,
+                p: (0, 16),
             ]
                 => count = count > 0 ? count - 1 : count
-            Button("Replay") #[bg: 0x2B2F3A, color: 0xE6E1E5, radius: 8, p: (8, 14)]
+            Button("Replay") #[bg: 0x2B2F3A, color: 0xE6E1E5, radius: 8, height: 36, p: (0, 16)]
                 => entrance = entrance + 1
-            Text("{count} / {rows.len}") #[color: 0x8A90A0, size: 12]
+            Text("{count} / {rows.len}") #[color: 0x8A90A0, size: 12, ml: 8]
         }
 
         Column #[gap: 10] {

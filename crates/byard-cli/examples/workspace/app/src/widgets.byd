@@ -3,9 +3,12 @@ let limit = 10
 
 // `private` changes nothing in an app, and is accepted.
 private View Sidebar() {
-    Row #[gap: 8, p: (vertical: 8)] {
-        Text("·") #[color: 0x6495ED]
-        Text("a sibling-file view, same project namespace") #[color: 0x9AA0AC, size: 13]
+    Row #[gap: 8, p: (vertical: 8), align: center] {
+        Box #[width: 6, height: 6, radius: 3, bg: 0x6F8FD8]
+        Text("A view from a sibling file, in the same project namespace") #[
+            color: 0x9AA0AC,
+            size: 13,
+        ]
     }
 }
 

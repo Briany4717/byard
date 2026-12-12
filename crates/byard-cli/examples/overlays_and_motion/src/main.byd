@@ -40,8 +40,8 @@ View Main() {
                 height: 90,
                 bg: 0x2B3A67,
                 radius: 14,
-                p: 14,
-                gap: 6,
+                p: 16,
+                gap: 4,
                 opacity: 1.0 with anim.easeOut(240ms),
                 translate: (0, 0) with anim.easeOut(240ms),
                 a11y_role: group,
@@ -65,7 +65,9 @@ View Main() {
             height: 10,
             bg: 0x3B3B4F,
             radius: 5,
-        ]
+        ] {
+            Box #[width: volume * 2, height: 10, radius: 5, bg: 0x8C9CF0]
+        }
 
         Text("{volume} of 100") #[color: 0xE7ECF2, a11y_live: polite]
     }
@@ -114,7 +116,7 @@ View Main() {
                 bg: 0x232334,
                 radius: 16,
                 p: 20,
-                gap: 14,
+                gap: 16,
                 width: 280,
                 a11y_role: dialog,
                 a11y_label: "Discard draft?",
@@ -122,7 +124,7 @@ View Main() {
                 on enter { opacity: 0.0, scale: (0.92, 0.92) }
                 on leave { opacity: 0.0, scale: (0.92, 0.92) }
                 Text("Discard draft?") #[color: 0xFFFFFF, typo: titleMedium]
-                Row #[gap: 10] {
+                Row #[gap: 8, justify: end] {
                     Button("Cancel") #[
                         width: 100,
                         height: 40,
@@ -133,9 +135,9 @@ View Main() {
                     Button("Discard") #[
                         width: 100,
                         height: 40,
-                        bg: 0x3A3A58,
+                        bg: 0xE7ECF2,
                         radius: 8,
-                        color: 0xE7ECF2,
+                        color: 0x14141C,
                         autofocus: true,
                     ] => { dialog = false }
                 }
@@ -150,7 +152,7 @@ View Item(label: Str, opens: Bool, expanded: Bool, on_tap: Fn() = {}) {
         a11y_label: label,
         a11y_expanded: opens ? expanded : none,
         height: 32,
-        p: (6, 10),
+        p: (6, 12),
         radius: 6,
         bg: 0x232334,
         tap => on_tap(),

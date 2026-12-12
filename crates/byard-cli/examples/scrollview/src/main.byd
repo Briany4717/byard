@@ -25,8 +25,8 @@ View Main() {
     var scrollY: Float = 0.0
     var panX: Float = 0.0
 
-    Column #[bg: 0x14141C, p: 28, gap: 16, width: 380] {
-        Text("Scrollable list") #[color: 0xFFFFFF, size: 20, weight: bold]
+    Column #[bg: 0x14141C, p: 28, gap: 16, grow: 1] {
+        Text("Scrollable list") #[color: 0xE6E1E5, size: 20, weight: medium]
 
         ScrollView #[
             width: 320,
@@ -44,13 +44,14 @@ View Main() {
                     Row #[
                         bg: 0x262636,
                         radius: 8,
-                        p: (vertical: 12, horizontal: 14),
-                        gap: 10,
+                        p: (vertical: 12, horizontal: 16),
+                        gap: 12,
                         width: 288,
                         height: 44,
                         mb: 10,
+                        align: center,
                     ] {
-                        Box #[bg: 0x6495ED, radius: 5, width: 10, height: 10]
+                        Box #[bg: 0x6F8FD8, radius: 4, width: 8, height: 8]
                         Text("{label}") #[color: 0xE6E1E5, size: 15]
                     }
                 }
@@ -59,7 +60,7 @@ View Main() {
 
         Slider #[bind: scrollY, min: 0.0, max: 320.0, step: 4.0, width: 320, height: 26]
 
-        Text("Horizontal strip") #[color: 0xFFFFFF, size: 16, weight: bold]
+        Text("Horizontal strip") #[color: 0xE6E1E5, size: 16, weight: medium, mt: 8]
         ScrollView #[
             width: 320,
             height: 84,
@@ -71,15 +72,15 @@ View Main() {
             Row #[p: 12, gap: 12] {
                 for tag in ["Work", "Home", "Travel", "Music", "Photos", "Notes",
                     "Reading", "Fitness", "Recipes", "Projects"] {
-                    Column #[bg: 0x2E2A40, radius: 10, p: 14, gap: 6, width: 96, height: 56] {
-                        Box #[bg: 0xB48EAD, radius: 6, width: 20, height: 20]
+                    Column #[bg: 0x262636, radius: 8, p: 12, gap: 4, width: 96, height: 56] {
+                        Box #[bg: 0x3A3A4E, radius: 4, width: 16, height: 16]
                         Text("{tag}") #[color: 0xE6E1E5, size: 13]
                     }
                 }
             }
         }
 
-        Text("windowed vertical list + horizontal strip · wheel or drag") #[
+        Text("Windowed vertical list and a horizontal strip: scroll with the wheel or drag") #[
             color: 0x9AA0AA,
             size: 13,
         ]

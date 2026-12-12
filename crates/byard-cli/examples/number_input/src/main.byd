@@ -36,7 +36,7 @@ View Main() {
         on invalid { border: 0xB3261E, color: 0xF2B8B5, border_width: 2 }
     }
 
-    Column #[bg: 0x14141C, p: 24, gap: 12, width: 400, grow: 1] {
+    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
         Text("RFC-0048") #[color: 0xE6E1E5, size: 20, width: 352]
 
         Text("Quantity") #[color: 0x9AA0AC, size: 13, width: 352]

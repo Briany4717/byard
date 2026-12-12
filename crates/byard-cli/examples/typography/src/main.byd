@@ -29,9 +29,11 @@ View Sample(label: Str, dim: Int, w: Int = 400, c: Int = 0xE7ECF2) {
 }
 
 View Main() {
-    Column #[bg: 0x0E1116, p: 28, gap: 24, width: 460] {
-        Text("The weight axis") #[color: 0xE7ECF2, size: 22, weight: 700]
-        Text("RFC-0034") #[color: 0x69737F, size: 13]
+    Column #[bg: 0x0E1116, p: 28, gap: 24, grow: 1] {
+        Column #[gap: 4] {
+            Text("The weight axis") #[color: 0xE7ECF2, size: 22, weight: medium]
+            Text("A keyword, a number on the axis, or a parameter") #[color: 0x69737F, size: 13]
+        }
 
         Row #[gap: 40] {
             Column #[gap: 8] {

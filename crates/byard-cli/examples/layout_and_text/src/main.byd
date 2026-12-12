@@ -15,13 +15,13 @@ View Main() {
     Column #[bg: 0x14141C, p: 20, gap: 12, grow: 1] {
         Text("A row that wraps") #[color: 0x9AA0AC, size: 12]
         Row #[wrap: true, gap: 8, row_gap: 8, bg: 0x1E1E2A, radius: 8, p: 10, width: 380] {
-            Chip("Bluegrass", 0xD0BCFF)
-            Chip("Jazz", 0xEFB8C8)
-            Chip("Folk", 0xCCC2DC)
-            Chip("Electronic dance", 0xD0BCFF)
-            Chip("Ambient", 0xEFB8C8)
-            Chip("Funk", 0xCCC2DC)
-            Chip("Classical", 0xD0BCFF)
+            Chip("Bluegrass", 0xE8DEF8)
+            Chip("Jazz", 0xE8DEF8)
+            Chip("Folk", 0xE8DEF8)
+            Chip("Electronic dance", 0xE8DEF8)
+            Chip("Ambient", 0xE8DEF8)
+            Chip("Funk", 0xE8DEF8)
+            Chip("Classical", 0xE8DEF8)
         }
 
         Text("A text capped at two lines") #[color: 0x9AA0AC, size: 12]
@@ -29,13 +29,13 @@ View Main() {
             #[color: 0xE6E0E9, size: 14, width: 380, max_lines: 2]
 
         Text("A field of three lines, and one that grows") #[color: 0x9AA0AC, size: 12]
-        TextField #[bind: notes, lines: 3, width: 380, color: 0xFFFFFF, bg: 0x1E1E2A, radius: 8]
+        TextField #[bind: notes, lines: 3, width: 380, color: 0xE6E0E9, bg: 0x1E1E2A, radius: 8]
         TextField #[
             bind: notes,
             min_lines: 1,
             max_lines: 4,
             width: 380,
-            color: 0xFFFFFF,
+            color: 0xE6E0E9,
             bg: 0x1E1E2A,
             radius: 8,
         ]
@@ -58,10 +58,11 @@ View Main() {
         }
 
         Text("Elevation 3 to 5") #[color: 0x9AA0AC, size: 12]
-        Row #[gap: 24, p: (4, 8)] {
-            Box #[bg: 0xE6E0E9, width: 56, height: 56, radius: 16, shadow: "lg"] {}
-            Box #[bg: 0xE6E0E9, width: 56, height: 56, radius: 16, shadow: "xl"] {}
-            Box #[bg: 0xE6E0E9, width: 56, height: 56, radius: 16, shadow: "2xl"] {}
+        // On a light surface, where a shadow can be seen.
+        Row #[gap: 24, p: (16, 20), bg: 0xF3EDF7, radius: 12, width: 380] {
+            Box #[bg: 0xFFFBFE, width: 56, height: 56, radius: 16, shadow: "lg"] {}
+            Box #[bg: 0xFFFBFE, width: 56, height: 56, radius: 16, shadow: "xl"] {}
+            Box #[bg: 0xFFFBFE, width: 56, height: 56, radius: 16, shadow: "2xl"] {}
         }
     }
 }

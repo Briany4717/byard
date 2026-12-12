@@ -22,10 +22,10 @@ View Dashboard(
     let recent = movements.slice(0, 10)
 
     ScrollView #[grow: 1] {
-        Column #[p: (vertical: 24, horizontal: 28), gap: 18] {
+        Column #[p: (vertical: 24, horizontal: 28), gap: 20] {
             Heading(title: "Dashboard") {}
 
-            Row #[gap: 14] {
+            Row #[gap: 16] {
                 Tile(label: "SKUs", value: "{products.len}")
                 Tile(label: "Units on hand", value: "{units:,}")
                 Tile(label: "Stock value", value: money(value))
@@ -33,15 +33,17 @@ View Dashboard(
                 Tile(label: "Out of stock", value: "{out.len}", tone: out.len > 0 ? t.error : 0)
             }
 
-            Row #[gap: 14, align: start] {
-                Column #[gap: 14, grow: 1, width: 0] {
+            Row #[gap: 16, align: start] {
+                Column #[gap: 16, grow: 1, width: 0] {
                     Card {
                         Text("Stock value by category") #[typo: t.title, color: t.onSurface]
                         for i, c in categories() {
                             Row #[gap: 12, align: center] {
                                 Text(c) #[typo: t.body, color: t.onSurfaceVariant, width: 96]
+                                // The biggest category carries the accent; the rest
+                                // are the same hue, quieter, so the eye lands on one bar.
                                 Box #[
-                                    bg: t.primary,
+                                    bg: totals[i] == biggest ? t.primary : t.primary.alpha(0.4),
                                     radius: 5,
                                     height: 18,
                                     width: biggest > 0.0 ? 2.0 + totals[i] / biggest * 260.0 : 2.0,
@@ -60,7 +62,7 @@ View Dashboard(
                         }
                     }
                 }
-                Column #[gap: 14, grow: 1, width: 0] {
+                Column #[gap: 16, grow: 1, width: 0] {
                     Card {
                         Text("Needs attention") #[typo: t.title, color: t.onSurface]
                         when attention.len == 0 {

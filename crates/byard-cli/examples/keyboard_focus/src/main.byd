@@ -29,7 +29,7 @@ View Main() {
         on focus_visible { border: 0xB69DF8, border_width: 2 }
     }
 
-    Column #[bg: 0x14141C, p: 24, gap: 16, width: 360, grow: 1] {
+    Column #[bg: 0x14141C, p: 24, gap: 16, grow: 1] {
         Text("Tab, Space, Enter and the arrow keys") #[
             font: body,
             color: 0xE6E1E5,

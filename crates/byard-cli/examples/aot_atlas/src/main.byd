@@ -11,12 +11,13 @@
 // and `vector_atlas.bin` (the packed texels). Inspect the emitted table:
 //   cat .byard/generated/vector_atlas.rs
 View Main() {
-    Column #[bg: 0x14141C, p: 32, gap: 16, width: 420] {
-        Text("Baked with byard build") #[color: 0xFFFFFF, size: 20, weight: bold]
-        Row #[gap: 16] {
+    Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1] {
+        Text("Baked with byard build") #[color: 0xE8E9EC, size: 20, weight: medium]
+        Row #[gap: 16, align: center] {
             VectorIcon("src/check.svg") #[size: 48, color: 0x8AB4F8]
-            VectorIcon("src/plus.svg") #[size: 48, color: 0x81C995]
-            VectorIcon("src/check.svg") #[size: 32, color: 0xF28B82]
+            VectorIcon("src/plus.svg") #[size: 48, color: 0x8AB4F8]
+            // The same icon again, smaller and in another colour: still one cell.
+            VectorIcon("src/check.svg") #[size: 32, color: 0x9A9DA6]
         }
     }
 }

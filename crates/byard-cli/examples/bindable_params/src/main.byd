@@ -18,7 +18,7 @@
 View Switch(bind on: Bool, label: Str = "") {
     Row #[gap: 12, align: center] {
         Toggle #[bind: on, bg: 0x3B82F6, width: 52, height: 30]
-        Button(label) #[bg: 0x00000000, color: 0xFFFFFF, p: 6] => on = !on
+        Button(label) #[bg: 0x00000000, color: 0xE8E9EC, p: 6] => on = !on
     }
 }
 
@@ -26,17 +26,17 @@ View Switch(bind on: Bool, label: Str = "") {
 // an event of the control, `text` by the control itself.
 View FormField(label: Str, bind text: Str, bind valid: Bool) {
     Column #[gap: 4] {
-        Text(label) #[color: 0xA0A8B8, size: 13]
+        Text(label) #[color: 0x9A9DA6, size: 13]
         TextField #[
             bind: text,
             input(t) => valid = t.len > 2,
             width: 320,
             height: 36,
             bg: 0x1E1E2A,
-            color: 0xFFFFFF,
+            color: 0xE8E9EC,
             radius: 8,
         ]
-        Text(valid ? "" : "At least three letters") #[color: 0xFF6B6B, size: 12]
+        Text(valid ? "" : "At least three letters") #[color: 0xF2A7A0, size: 12]
     }
 }
 
@@ -57,11 +57,11 @@ View Main() {
     Column #[bg: 0x14141C, p: 20, gap: 14, grow: 1] {
         Group(bind first: wifi, bind second: bluetooth)
         FormField(label: "Name", bind text: name, bind valid: ok)
-        Button("Turn all off") #[bg: 0x3B82F6, color: 0xFFFFFF, radius: 8] => {
+        Button("Turn all off") #[bg: 0x3B82F6, color: 0xFFFFFF, radius: 8, height: 36] => {
             wifi = false
             bluetooth = false
         }
-        Text("wifi={wifi}, bluetooth={bluetooth}") #[color: 0xFFFFFF, size: 13]
-        Text("name={name}, valid={ok}") #[color: 0xFFFFFF, size: 13]
+        Text("wifi={wifi}, bluetooth={bluetooth}") #[color: 0x9A9DA6, size: 13]
+        Text("name={name}, valid={ok}") #[color: 0x9A9DA6, size: 13]
     }
 }

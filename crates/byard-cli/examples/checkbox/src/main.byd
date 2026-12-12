@@ -18,13 +18,13 @@ View Main() {
     var bluetooth = false
     var location = false
 
-    Column #[bg: 0x14141C, p: 32, gap: 18, width: 380] {
-        Text("Checkbox, RFC-0018") #[color: 0xE6E1E5, size: 20]
+    Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1] {
+        Text("Checkbox") #[color: 0xE6E1E5, size: 20, mb: 8]
 
         // A standalone sample of the mixed ("indeterminate") visual state.
         // No `bind:`, so it is a display sample rather than a control.
         Row #[gap: 12, align: center] {
-            Checkbox #[indeterminate: true, bg: 0xD0BCFF, width: 22, height: 22]
+            Checkbox #[indeterminate: true, bg: 0x7DD3A8, width: 22, height: 22]
             Text("Mixed state (sample)") #[color: 0x938F99, size: 14]
         }
 
@@ -43,10 +43,10 @@ View Main() {
 
         // Reactive status: a live `when` re-derives the line each frame.
         when wifi {
-            Text("Wi-Fi is ON, tap the green box to turn it off")
+            Text("Wi-Fi is on, tap the green box to turn it off")
                 #[color: 0x7DD3A8, size: 13, wrap: true, width: 316]
         } else {
-            Text("Wi-Fi is OFF, tap the green box to turn it on")
+            Text("Wi-Fi is off, tap the green box to turn it on")
                 #[color: 0x938F99, size: 13, wrap: true, width: 316]
         }
     }

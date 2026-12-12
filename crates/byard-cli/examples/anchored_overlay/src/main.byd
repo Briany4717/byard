@@ -43,7 +43,7 @@
 // No `width:` here at all. The panel takes the one its anchor has, so a field
 // that changes size takes its results list with it.
 View Pane(label: Str) {
-    Column #[bg: 0x1C2430, radius: 10, p: 10, gap: 6] {
+    Column #[bg: 0x1C2430, radius: 10, p: 12, gap: 8] {
         Text(label) #[color: 0x9AA3AE, size: 12]
         // A full-width row, so "the panel is the right width" and "the panel's
         // contents are the right width" are two things you can see apart.
@@ -58,21 +58,31 @@ View Main() {
     var hovering: Bool = true
     var lower: Str = "bu"
 
-    Column #[bg: 0x0E1116, p: 24, gap: 0, width: 420, height: 460] {
+    let field = style {
+        bg: 0x161B22, color: 0xE7ECF2, radius: 8, height: 36, p: (horizontal: 12)
+        border: 0x2A3442, border_width: 1
+        on focused { border: 0x5B7FB8 }
+    }
+
+    // The page fills the window; the demo itself keeps a fixed height, so the
+    // lower field's panel has room below it at the starting size.
+    Column #[bg: 0x0E1116, grow: 1] {
+    Column #[p: 24, gap: 0, width: 420, height: 460] {
         Text("Element-relative overlays") #[color: 0xE7ECF2, size: 20]
         Text("RFC-0036") #[color: 0x69737F, size: 13]
 
         Box #[height: 16] {}
-        TextField #[value: query, placeholder: "Search locations…", width: 220]
+        TextField #[..field, value: query, placeholder: "Search locations", width: 220]
             as searchField => query = it
 
-        Box #[height: 150] {}
+        Box #[height: 184] {}
         Button("Hover target") #[
             width: 140,
             bg: 0x2A3242,
             color: 0xE7ECF2,
             radius: 8,
-            p: (vertical: 8, horizontal: 14),
+            height: 36,
+            p: (horizontal: 16),
         ]
             as tipTarget => hovering = !hovering
 
@@ -81,8 +91,9 @@ View Main() {
         // Deliberately a different width from the field above: both panels are
         // the same `Pane` view and come out different widths, which is the
         // whole claim of `match`.
-        TextField #[value: lower, placeholder: "Flips upward, and is wider…", width: 320]
+        TextField #[..field, value: lower, placeholder: "Flips upward, and is wider", width: 320]
             as bottomField => lower = it
+    }
     }
 
     // Anchored under the search field, as wide as it, and closing on a click

@@ -1984,7 +1984,11 @@ mod tests {
         relay.request_shutdown();
         handle.join().expect("logic thread must not panic");
 
-        assert_eq!(woken.load(Ordering::SeqCst), 1, "woken once, for the first frame");
+        assert_eq!(
+            woken.load(Ordering::SeqCst),
+            1,
+            "woken once, for the first frame"
+        );
         assert_eq!(
             seen_frame.load(Ordering::SeqCst),
             1,

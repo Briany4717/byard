@@ -8,8 +8,9 @@
 // What to verify:
 //   1. `checked`, tap the checkbox: its fill switches to purple via
 //      `on checked`, with no `when/else` duplication of the element.
-//   2. `selected`, the first card is statically `selected: true` and styles
-//      itself via `on selected`; hovering any card adds the `on hover` tint.
+//   2. `selected`, the first card is `selected` while the box is ticked and
+//      styles itself via `on selected`; hovering any card adds the `on hover`
+//      tint.
 //   3. Combined `on focused+hover`, focus the field (click it) and hover it:
 //      the outline is brighter than focused-only or hovered-only.
 //   4. `invalid`, the second field has `invalid: true`, so `on invalid`
@@ -19,9 +20,9 @@ View Main() {
     var texto = "Hi"
 
     let check_style = style {
-        bg: 0xFEF7FF, border: 0x234135, border_width: 2
+        bg: 0x00000000, border: 0x938F99, border_width: 2
         on checked { bg: 0x6750A4, border: 0x6750A4 }
-        on hover { border: 0x6750A4 }
+        on hover { border: 0xD0BCFF }
         on disabled { opacity: 0.38 }
     }
 
@@ -35,15 +36,15 @@ View Main() {
     }
 
     let field_style = style {
-        bg: 0x1E1E2A, radius: 10, p: 14, border: 0x49454F, border_width: 1, color: 0xE6E1E5
+        bg: 0x1E1E2A, radius: 8, p: 12, border: 0x49454F, border_width: 1, color: 0xE6E1E5
         on hover { border: 0x8A80B0 }
         on focused { border: 0x6750A4, border_width: 2 }
         on focused+hover { border: 0xD0BCFF, border_width: 2 }
         on invalid { border: 0xB3261E, color: 0xF2B8B5 }
     }
 
-    Column #[bg: 0x14141C, p: 32, gap: 18, width: 380] {
-        Text("Extended style states, RFC-0024") #[color: 0xE6E1E5, size: 18]
+    Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1] {
+        Text("Style states") #[color: 0xE6E1E5, size: 20, weight: medium]
 
         // `checked` (driven by the bound value).
         Row #[gap: 12, align: center] {
@@ -53,15 +54,15 @@ View Main() {
         }
 
         // `selected` (universal prop) + `on selected+hover`.
-        Box #[..card_style, selected: accept] {
-            Text("Selected card (on selected)") #[color: 0xD0BCFF, size: 14]
+        Box #[max_width: 316, ..card_style, selected: accept] {
+            Text("Selected card, `on selected`") #[color: 0xD0BCFF, size: 14]
         }
-        Box #[..card_style] {
-            Text("Unselected card (hover me)") #[color: 0x938F99, size: 14]
+        Box #[max_width: 316, ..card_style] {
+            Text("Unselected card: hover it") #[color: 0x938F99, size: 14]
         }
 
         // Combined `on focused+hover`, plus `on invalid`.
-        TextField #[..field_style, bind: texto, placeholder: "focus AND hover me", width: 316]
-        TextField #[..field_style, placeholder: "this field is invalid", invalid: true, width: 316]
+        TextField #[..field_style, bind: texto, placeholder: "Focus and hover me", width: 316]
+        TextField #[..field_style, placeholder: "This field is invalid", invalid: true, width: 316]
     }
 }

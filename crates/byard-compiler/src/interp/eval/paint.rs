@@ -1508,6 +1508,7 @@ impl Interpreter {
                 let Some(p) = pools.navs.get(*pool) else {
                     return;
                 };
+                p.surface.set(self.drawing_surface);
                 let nav_rect =
                     crate::interp::intrinsics::Rect::new(rect.x, rect.y, rect.width, rect.height);
                 let elem_idx = self.atlas.node_index(atlas_node);

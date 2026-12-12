@@ -882,6 +882,11 @@ impl Interpreter {
         self.ctx.push_scope_tracker();
         self.panel_scope = panel_scope;
         self.rendered_native_slots.clear();
+        // A transition reconciled before this surface was drawn sets
+        // `any_active`, but the walk below clears it first. The navigation
+        // remembers the surface it was last drawn in, so it can ask that one
+        // for another frame until it settles, without waking the other windows.
+        let nav_moving = pools.navs.iter().any(|p| p.is_moving_on(id));
         self.render_frame(
             children,
             &mut frame,
@@ -896,6 +901,7 @@ impl Interpreter {
         self.frame_scopes = self.ctx.pop_scope_tracker();
         let reads = self.ctx.take_reads();
         let wants = self.any_active
+            || nav_moving
             || self.endless_seq == self.frame_seq
             || self.theme_transitioning()
             || self.measure_fired

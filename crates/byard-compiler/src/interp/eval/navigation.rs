@@ -166,6 +166,9 @@ pub(super) struct NavPool {
     pub(super) current: usize,
     /// The in-flight transition, if any.
     anim: Option<NavAnim>,
+    /// The surface the container was last drawn in, so a transition can keep
+    /// that surface drawing until it settles (RFC-0068 §5).
+    pub(super) surface: std::cell::Cell<byard_core::SurfaceId>,
     /// The screens to lay out and paint this frame, one at rest, two during a
     /// transition, in painter's order (the moving edge last).
     pub(super) live: Vec<LiveScreen>,
@@ -202,6 +205,7 @@ impl NavPool {
         self.slots = None;
         self.live = Vec::new();
         self.anim = None;
+        self.surface.set(byard_core::SurfaceId::MAIN);
         self.current = 0;
         self.last_path = None;
         self.pending_change = None;
@@ -212,6 +216,12 @@ impl NavPool {
     /// The signal behind `path:`/`active:`, when it is a writable `var`.
     pub(super) const fn path_signal(&self) -> Option<SignalId> {
         self.path_sig
+    }
+
+    /// Whether this container is mid-transition on `surface`, so that surface
+    /// has to keep drawing until the transition settles.
+    pub(super) fn is_moving_on(&self, surface: byard_core::SurfaceId) -> bool {
+        self.anim.is_some() && self.surface.get() == surface
     }
 }
 
@@ -444,6 +454,7 @@ impl Interpreter {
             entries: Vec::new(),
             current: 0,
             anim: None,
+            surface: std::cell::Cell::new(byard_core::SurfaceId::MAIN),
             live: Vec::new(),
             progress: 1.0,
             popping: false,

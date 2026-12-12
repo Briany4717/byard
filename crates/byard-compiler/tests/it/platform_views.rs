@@ -170,3 +170,74 @@ View Main() {
         "the create names the window the element is drawn in, not the main surface"
     );
 }
+
+#[test]
+fn a_pushed_screen_hides_the_view_of_the_one_underneath() {
+    let mut app = App::new(
+        r#"
+View Main() {
+    var path = "/"
+    Window #[title: "A", width: 400, height: 600] {
+        NavStack(path: path) {
+            route "/" {
+                Column {
+                    Button("push") #[width: 120, height: 40] => path = "/detail"
+                    WinProbe #[width: 200, height: 100]
+                }
+            }
+            route "/detail" {
+                WinProbe #[width: 200, height: 100]
+            }
+        }
+    }
+}
+"#,
+    );
+    let window = app.window("A");
+    let root = app
+        .placements
+        .first()
+        .map(|(_, p)| p.view)
+        .expect("the root screen's view is placed");
+    app.tap(window, (60.0, 20.0));
+    for _ in 0..40 {
+        app.step();
+    }
+    let rows: Vec<(PlatformViewId, bool)> = app
+        .placements
+        .iter()
+        .filter(|(id, p)| {
+            *id == window
+                && (p.rect.width - 200.0).abs() < 0.5
+                && (p.rect.height - 100.0).abs() < 0.5
+        })
+        .map(|(_, p)| (p.view, p.visible))
+        .collect();
+    let mut shown: Vec<PlatformViewId> = rows
+        .iter()
+        .filter(|(_, visible)| *visible)
+        .map(|(view, _)| *view)
+        .collect();
+    shown.sort();
+    shown.dedup();
+    assert_eq!(
+        shown.len(),
+        2,
+        "both screens' views were shown at some point: {rows:?}"
+    );
+    let last = |view: PlatformViewId| {
+        rows.iter().rev().find(|(v, _)| *v == view).map_or_else(
+            || panic!("view {view:?} was never placed"),
+            |(_, visible)| *visible,
+        )
+    };
+    let detail = *shown
+        .iter()
+        .find(|view| **view != root)
+        .expect("the pushed screen is a view of its own");
+    assert!(last(detail), "the detail screen stays shown: {rows:?}");
+    assert!(
+        !last(root),
+        "the covered screen's view is hidden, not destroyed: {rows:?}"
+    );
+}

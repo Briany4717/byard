@@ -1679,7 +1679,7 @@ mod tests {
         // Once drawn, a frame owes nothing to the next.
         relay.mark_rendered(latest.version());
         relay.publish(relay.acquire_recycled());
-        assert!(relay.current().unwrap().placements().is_empty());
+        assert_eq!(relay.current().unwrap().placements(), []);
     }
 
     /// A surface's slot can be published to from the logic thread while the

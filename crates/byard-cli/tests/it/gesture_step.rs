@@ -17,8 +17,8 @@ fn project(tag: &str) -> PathBuf {
     std::fs::write(
         dir.join("main.byd"),
         "View Main() {\n    var scale = 1.0\n    var angle = 0.0\n    var direction = \"none\"\n    \
-         var progress = 0.0\n    var at = \"none\"\n    Column {\n        \
-         Box #[width: 200, height: 200, bg: 0x336699, \
+         var progress = 0.0\n    var at = \"none\"\n    Column #[grow: 1] {\n        \
+         Box #[grow: 1, bg: 0x336699, \
          pinch(e) => scale = scale * e.scale, \
          rotate(e) => angle = angle + e.angle, \
          swipe(e) => { direction = e.direction progress = e.progress }, \
@@ -86,6 +86,44 @@ fn shot_flags_reach_the_tree() {
     assert!(ok, "{text}");
     let tree = std::fs::read_to_string(tree).unwrap();
     assert!(tree.contains(AFTER_ALL), "{tree}");
+}
+
+/// A gesture happens where the pointer is, as under a real cursor: a pinch
+/// after a hover reaches the element under it and not the one at the origin.
+#[test]
+fn a_scripted_gesture_happens_under_the_pointer() {
+    let dir = project("pointer");
+    std::fs::write(
+        dir.join("main.byd"),
+        "View Main() {\n    var top = 1.0\n    var bottom = 1.0\n    \
+         Column #[grow: 1] {\n        \
+         Box #[height: 100, bg: 0x336699, pinch(e) => top = top * e.scale] {}\n        \
+         Box #[grow: 1, bg: 0x993366, pinch(e) => bottom = bottom * e.scale] {}\n        \
+         Text(\"top {top} bottom {bottom}\")\n    }\n}\n",
+    )
+    .unwrap();
+    let tree = dir.join("tree.txt");
+    let (ok, text) = run(
+        &dir,
+        &[
+            "shot",
+            "--size",
+            "200x400",
+            "--hover",
+            "100,300",
+            "--pinch",
+            "2",
+            "--hover",
+            "100,50",
+            "--pinch",
+            "3",
+            "--a11y",
+            tree.to_str().unwrap(),
+        ],
+    );
+    assert!(ok, "{text}");
+    let tree = std::fs::read_to_string(tree).unwrap();
+    assert!(tree.contains("top 3 bottom 2"), "{tree}");
 }
 
 #[test]

@@ -126,7 +126,9 @@ library package.
 | `--surface <NAME>` | | In a program of windows and panels, the surface to draw alone: its `as` name, else its namespace (a panel) or its title (a window). It is drawn at its own size, `--size` is not used, and the taps and keys are for it, in its own coordinates. A surface made once per screen needs `--screen` too. A program with no `Window` or `Panel` refuses it. |
 | `--a11y <FILE>` | | Writes the accessibility tree to a text file, one node a line. A control a screen reader could not name is marked `(unnamed)`. In a program of windows and panels, each surface starts with a `Window "title"`, `Panel "namespace" @ DP-1` or `Popup "name" @ DP-1` line and its tree is indented below it. |
 
-`--tap`, `--hold`, `--release`, `--hover`, `--drag`, `--key`, `--type`, `--wait`, `--pinch`, `--rotate`, `--swipe` and `--smart-zoom` run in the order they are written on the command line. A key is a single
+`--tap`, `--hold`, `--release`, `--hover`, `--drag`, `--key`, `--type`, `--wait`, `--pinch`, `--rotate`, `--swipe` and `--smart-zoom` run in the order they are written on the command line. A pinch, a
+rotation or a swipe happens where the pointer is, as under a real cursor: where the last `--tap`,
+`--hold`, `--release`, `--hover` or `--drag` left it, or the middle of the picture before any. A key is a single
 character or one of `Left`, `Right`, `Up`, `Down`, `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Backspace`, `Delete`, `Enter`,
 `Tab`, `Escape` and `Space`, with any of `shift`, `ctrl`, `alt`, `meta` and `mod` before it, joined
 by `+`. `mod` is Command on macOS and Control elsewhere. With `--a11y`, the picture is drawn only if

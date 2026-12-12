@@ -220,7 +220,8 @@ enum Command {
         /// (or the picture); repeatable, in order with `--tap`.
         #[arg(long, value_name = "MS")]
         wait: Vec<u32>,
-        /// Pinch by this scale factor before the picture, as a whole gesture;
+        /// Pinch by this scale factor before the picture, as a whole gesture
+        /// where the pointer is (the last pointer step, or the middle);
         /// repeatable, in order with `--tap` (RFC-0073 §3).
         #[arg(long, value_name = "SCALE")]
         pinch: Vec<f32>,

@@ -339,7 +339,7 @@ test that needs an animation to finish has a `{ wait = 400 }` where it matters.
 | `{ key = "mod+a" }` | A key, as `--key` |
 | `{ type = "text" }` | Typed text |
 | `{ wait = 200 }` | Milliseconds of app time pass |
-| `{ pinch = 1.2 }`, `{ rotate = 30 }`, `{ swipe = "right" }`, `{ smart_zoom = [x, y] }` | A trackpad gesture, as its `--` flag |
+| `{ pinch = 1.2 }`, `{ rotate = 30 }`, `{ swipe = "right" }`, `{ smart_zoom = [x, y] }` | A trackpad gesture, as its `--` flag: where the pointer is, or the middle before any pointer step |
 | `{ expect = ... }` | A check (below), on the tree at that point |
 
 Naming a node by its line is better than a point: it keeps working when a padding changes.

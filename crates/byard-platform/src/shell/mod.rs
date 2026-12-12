@@ -69,6 +69,7 @@ use smithay_client_toolkit::reexports::client::protocol::wl_output::WlOutput;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle};
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+use smithay_client_toolkit::reexports::protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
@@ -202,6 +203,9 @@ pub(crate) struct Shell {
     viewporter: Option<WpViewporter>,
     fractional_manager: Option<WpFractionalScaleManagerV1>,
     cursor_shape: Option<CursorShapeManager>,
+    /// RFC-0073 §3: the pointer-gestures global, when the compositor has it.
+    /// winit does not bind it, so Byard does, on its own connection.
+    gestures: Option<ZwpPointerGesturesV1>,
     wins: Windows,
     surfs: PerSurface<Surf>,
     waiting: Vec<Waiting>,
@@ -285,6 +289,7 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         viewporter: globals.bind(&qh, 1..=1, ()).ok(),
         fractional_manager: globals.bind(&qh, 1..=1, ()).ok(),
         cursor_shape: CursorShapeManager::bind(&globals, &qh).ok(),
+        gestures: globals.bind(&qh, 1..=3, ()).ok(),
         wins: Windows::for_shell(),
         surfs: PerSurface::new(),
         waiting: Vec::new(),

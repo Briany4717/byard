@@ -1637,9 +1637,9 @@ impl Interpreter {
                 if let Some(nav) = self.nav_elems.get_mut(*pool) {
                     *nav = elem_idx;
                 }
-                if p.swipe_back {
-                    self.nav_targets.push((hit_rect, *pool));
-                }
+                // Every container is a target; each gesture checks its own
+                // switch (`swipe_back`, `gestures`) when it begins.
+                self.nav_targets.push((hit_rect, *pool));
             }
             RenderNode::Image {
                 attrs,

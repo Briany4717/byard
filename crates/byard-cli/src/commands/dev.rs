@@ -1597,6 +1597,29 @@ impl App {
         }
     }
 
+    /// Forwards one OS input event to the engine, stamped with the modifiers
+    /// held and the clock.
+    fn push_input(
+        &self,
+        surface: byard_core::SurfaceId,
+        kind: byard_core::platform::EventKind,
+        pos: (f32, f32),
+        delta: (f32, f32),
+        payload: Option<byard_core::platform::InputPayload>,
+    ) {
+        if let Some(engine) = &self.engine {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface,
+                kind,
+                pos,
+                delta,
+                payload,
+                time_ms: now_ms(),
+                mods: self.mods,
+            });
+        }
+    }
+
     /// What follows every presented frame: the telemetry, the statusline, the
     /// trace and the HUD's reading.
     fn after_render(&mut self) {
@@ -2072,31 +2095,98 @@ impl PlatformHost for App {
     }
 
     fn on_scroll(&mut self, surface: byard_core::SurfaceId, dx: f32, dy: f32, x: f32, y: f32) {
-        if let Some(engine) = &self.engine {
-            engine.push_input(byard_core::platform::InputEvent {
-                surface,
-                kind: byard_core::platform::EventKind::Scroll,
-                pos: (x, y),
-                delta: (dx, dy),
-                payload: None,
-                time_ms: now_ms(),
-                mods: self.mods,
-            });
-        }
+        self.push_input(
+            surface,
+            byard_core::platform::EventKind::Scroll,
+            (x, y),
+            (dx, dy),
+            None,
+        );
     }
 
-    fn on_wheel(&mut self, surface: byard_core::SurfaceId, dx: f32, dy: f32, x: f32, y: f32) {
-        if let Some(engine) = &self.engine {
-            engine.push_input(byard_core::platform::InputEvent {
-                surface,
-                kind: byard_core::platform::EventKind::Wheel,
-                pos: (x, y),
-                delta: (dx, dy),
-                payload: None,
-                time_ms: now_ms(),
-                mods: self.mods,
-            });
-        }
+    fn on_wheel(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        dx: f32,
+        dy: f32,
+        x: f32,
+        y: f32,
+        phase: byard_core::GesturePhase,
+        precise: bool,
+    ) {
+        self.push_input(
+            surface,
+            byard_core::platform::EventKind::Wheel,
+            (x, y),
+            (dx, dy),
+            Some(byard_core::platform::InputPayload::Wheel { phase, precise }),
+        );
+    }
+
+    fn on_pinch(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        scale: f64,
+        phase: byard_core::GesturePhase,
+        x: f32,
+        y: f32,
+    ) {
+        self.push_input(
+            surface,
+            byard_core::platform::EventKind::Pinch,
+            (x, y),
+            (0.0, 0.0),
+            Some(byard_core::platform::InputPayload::Pinch { scale, phase }),
+        );
+    }
+
+    fn on_rotate(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        angle: f64,
+        phase: byard_core::GesturePhase,
+        x: f32,
+        y: f32,
+    ) {
+        self.push_input(
+            surface,
+            byard_core::platform::EventKind::Rotate,
+            (x, y),
+            (0.0, 0.0),
+            Some(byard_core::platform::InputPayload::Rotate { angle, phase }),
+        );
+    }
+
+    fn on_swipe(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        direction: byard_core::SwipeDirection,
+        phase: byard_core::GesturePhase,
+        progress: f64,
+        x: f32,
+        y: f32,
+    ) {
+        self.push_input(
+            surface,
+            byard_core::platform::EventKind::Swipe,
+            (x, y),
+            (0.0, 0.0),
+            Some(byard_core::platform::InputPayload::Swipe {
+                direction,
+                phase,
+                progress,
+            }),
+        );
+    }
+
+    fn on_smart_zoom(&mut self, surface: byard_core::SurfaceId, x: f32, y: f32) {
+        self.push_input(
+            surface,
+            byard_core::platform::EventKind::SmartZoom,
+            (x, y),
+            (0.0, 0.0),
+            Some(byard_core::platform::InputPayload::SmartZoom { at: (x, y) }),
+        );
     }
 }
 

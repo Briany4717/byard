@@ -19,6 +19,13 @@ use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::clie
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{
     self, WpFractionalScaleV1,
 };
+use smithay_client_toolkit::reexports::protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_pinch_v1::{
+    self, ZwpPointerGesturePinchV1,
+};
+use smithay_client_toolkit::reexports::protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_swipe_v1::{
+    self, ZwpPointerGestureSwipeV1,
+};
+use smithay_client_toolkit::reexports::protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
@@ -380,6 +387,70 @@ impl Dispatch<WpFractionalScaleManagerV1, ()> for Shell {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+    }
+}
+
+/// RFC-0073 §3: the pointer-gestures manager, which only makes the gesture
+/// objects and has no event of its own.
+impl Dispatch<ZwpPointerGesturesV1, ()> for Shell {
+    fn event(
+        _: &mut Self,
+        _: &ZwpPointerGesturesV1,
+        _: <ZwpPointerGesturesV1 as smithay_client_toolkit::reexports::client::Proxy>::Event,
+        _unit: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+/// A pinch: the protocol's scale is absolute, the engine's is per event.
+impl Dispatch<ZwpPointerGesturePinchV1, ()> for Shell {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGesturePinchV1,
+        event: zwp_pointer_gesture_pinch_v1::Event,
+        _unit: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_pointer_gesture_pinch_v1::Event::Begin { surface, .. } => {
+                state.pinch_begin(&surface);
+            }
+            zwp_pointer_gesture_pinch_v1::Event::Update {
+                scale, rotation, ..
+            } => state.pinch_update(scale, rotation),
+            zwp_pointer_gesture_pinch_v1::Event::End { cancelled, .. } => {
+                state.pinch_end(cancelled != 0);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A swipe: its travel is the progress an interactive transition follows.
+impl Dispatch<ZwpPointerGestureSwipeV1, ()> for Shell {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGestureSwipeV1,
+        event: zwp_pointer_gesture_swipe_v1::Event,
+        _unit: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_pointer_gesture_swipe_v1::Event::Begin { surface, .. } => {
+                state.swipe_begin(&surface);
+            }
+            zwp_pointer_gesture_swipe_v1::Event::Update { dx, dy, .. } => {
+                state.swipe_update(dx, dy);
+            }
+            zwp_pointer_gesture_swipe_v1::Event::End { cancelled, .. } => {
+                state.swipe_end(cancelled != 0);
+            }
+            _ => {}
+        }
     }
 }
 

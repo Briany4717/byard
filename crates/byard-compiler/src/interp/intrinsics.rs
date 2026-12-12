@@ -395,6 +395,11 @@ const POINTER_EVENTS: &[&str] = &[
     "double_tap",
     "secondary",
     "wheel",
+    // RFC-0073 §3: trackpad gestures, on any element, like the wheel.
+    "pinch",
+    "rotate",
+    "swipe",
+    "smart_zoom",
     // RFC-0063: a press that has moved past the tap slop, delivered to the
     // element it began on.
     "drag_start",
@@ -1305,6 +1310,8 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
             let mut props = props_from(&[LAYOUT, BASIS, DECORATION, EFFECTS, TRANSFORM]);
             props.insert("transition", lay(PropType::Enum(TRANSITION)));
             props.insert("swipe_back", lay(PropType::Bool));
+            // RFC-0073 §3: two-finger trackpad swipe as back.
+            props.insert("gestures", lay(PropType::Bool));
             props.insert("deep_link", lay(PropType::Bool));
             props.insert("max_depth", lay(PropType::Int));
             props.insert("anchor", lay(PropType::Enum(ANCHOR)));

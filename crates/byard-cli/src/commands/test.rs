@@ -39,6 +39,14 @@ enum Act {
     Key(Key, String),
     Type(String),
     Wait(u32),
+    /// A trackpad pinch by a scale factor (RFC-0073 §3).
+    Pinch(f32),
+    /// A rotation in degrees.
+    Rotate(f32),
+    /// A two-finger swipe.
+    Swipe(byard_core::SwipeDirection),
+    /// A smart zoom at a point.
+    SmartZoom(f32, f32),
 }
 
 /// What the tree must and must not hold.
@@ -104,7 +112,18 @@ const TEST_KEYS: &[&str] = &[
     "not_exact",
 ];
 const ACT_KEYS: &[&str] = &[
-    "tap", "hold", "release", "hover", "drag", "key", "type", "wait",
+    "tap",
+    "hold",
+    "release",
+    "hover",
+    "drag",
+    "key",
+    "type",
+    "wait",
+    "pinch",
+    "rotate",
+    "swipe",
+    "smart_zoom",
 ];
 const CHECK_KEYS: &[&str] = &["expect", "exact", "not", "not_exact"];
 
@@ -126,6 +145,32 @@ fn ms_of(v: &Value, what: &str) -> Result<u32, String> {
     v.as_integer()
         .and_then(|n| u32::try_from(n).ok())
         .ok_or_else(|| format!("`{what}` must be a whole number of milliseconds"))
+}
+
+/// A TOML number as the `f32` a gesture delta is.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "a gesture delta is a small fraction, not a 64-bit count"
+)]
+fn number_of(v: &Value, what: &str) -> Result<f32, String> {
+    v.as_float()
+        .or_else(|| v.as_integer().map(|n| n as f64))
+        .map(|n| n as f32)
+        .ok_or_else(|| format!("`{what}` must be a number"))
+}
+
+/// A swipe direction, the words the shot command takes.
+fn swipe_of(v: &Value) -> Result<byard_core::SwipeDirection, String> {
+    match string_of(v, "swipe")?.to_ascii_lowercase().as_str() {
+        "left" => Ok(byard_core::SwipeDirection::Left),
+        "right" => Ok(byard_core::SwipeDirection::Right),
+        "up" => Ok(byard_core::SwipeDirection::Up),
+        "down" => Ok(byard_core::SwipeDirection::Down),
+        other => Err(format!(
+            "`swipe` must be left, right, up or down, not `{other}`"
+        )),
+    }
 }
 
 fn size_of(v: &Value) -> Result<(u32, u32), String> {
@@ -239,8 +284,8 @@ fn step_of(t: &Table) -> Result<TestStep, String> {
         ([], true) => Ok(TestStep::Check(check_of(t)?)),
         ([], false) => Err("an empty step".into()),
         ([_], true) | ([_, _, ..], _) => Err(
-            "a step does one thing: one of tap, hold, release, hover, drag, key, type, wait, or checks \
-             (expect, exact, not, not_exact)"
+            "a step does one thing: one of tap, hold, release, hover, drag, key, type, wait, \
+             pinch, rotate, swipe, smart_zoom, or checks (expect, exact, not, not_exact)"
                 .into(),
         ),
         ([act], false) => {
@@ -261,6 +306,15 @@ fn step_of(t: &Table) -> Result<TestStep, String> {
                     Act::Key(Key { name, mods }, chord)
                 }
                 "type" => Act::Type(string_of(v, act)?),
+                "pinch" => Act::Pinch(number_of(v, act)?),
+                "rotate" => Act::Rotate(number_of(v, act)?),
+                "swipe" => Act::Swipe(swipe_of(v)?),
+                "smart_zoom" => match target_of(v, act)? {
+                    Target::Point(x, y) => Act::SmartZoom(x, y),
+                    Target::Line(_) => {
+                        return Err("`smart_zoom` takes [x, y], a point".into());
+                    }
+                },
                 _ => Act::Wait(ms_of(v, act)?),
             }))
         }
@@ -473,6 +527,10 @@ fn describe(act: &Act) -> String {
         Act::Key(_, chord) => format!("key {chord}"),
         Act::Type(s) => format!("type {s:?}"),
         Act::Wait(ms) => format!("wait {ms}"),
+        Act::Pinch(scale) => format!("pinch {scale}"),
+        Act::Rotate(degrees) => format!("rotate {degrees}"),
+        Act::Swipe(direction) => format!("swipe {}", direction.as_str()),
+        Act::SmartZoom(x, y) => format!("smart zoom at {x},{y}"),
     }
 }
 
@@ -559,6 +617,10 @@ fn shot_step(
         Act::Key(k, _) => (None, Step::Key(k.clone())),
         Act::Type(s) => (None, Step::Type(s.clone())),
         Act::Wait(ms) => (None, Step::Wait(*ms)),
+        Act::Pinch(scale) => (None, Step::Pinch(*scale)),
+        Act::Rotate(degrees) => (None, Step::Rotate(*degrees)),
+        Act::Swipe(direction) => (None, Step::Swipe(*direction)),
+        Act::SmartZoom(x, y) => (None, Step::SmartZoom(*x, *y)),
     })
 }
 
@@ -934,6 +996,29 @@ mod tests {
             (c.expect.as_slice(), c.not.as_slice()),
             (&["a".to_string()][..], &["b".to_string()][..])
         );
+    }
+
+    /// RFC-0073 §3: a scenario can script each gesture, like it scripts a tap.
+    #[test]
+    fn gestures_are_steps_of_their_own() {
+        let t = &parse(
+            "[[test]]\nname = \"t\"\nexpect = [\"x\"]\nsteps = [\n { pinch = 1.2 },\n { rotate = 30 },\n \
+             { swipe = \"right\" },\n { smart_zoom = [10, 20] },\n]\n",
+        )
+        .unwrap()[0];
+        assert_eq!(
+            t.steps,
+            [
+                TestStep::Act(Act::Pinch(1.2)),
+                TestStep::Act(Act::Rotate(30.0)),
+                TestStep::Act(Act::Swipe(byard_core::SwipeDirection::Right)),
+                TestStep::Act(Act::SmartZoom(10.0, 20.0)),
+            ]
+        );
+        let errs =
+            parse("[[test]]\nname = \"t\"\nexpect = [\"x\"]\nsteps = [{ swipe = \"sideways\" }]\n")
+                .unwrap_err();
+        assert!(errs[0].contains("left, right, up or down"), "{errs:?}");
     }
 
     #[test]

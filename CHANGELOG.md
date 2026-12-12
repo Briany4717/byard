@@ -10,6 +10,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Trackpad gestures and wheel phases.** `pinch(e)`, `rotate(e)`, `swipe(e)` and `smart_zoom(e)` reach any element, with the scale, angle, direction and progress, and where a smart zoom happened; the wheel carries its `phase` (`began`, `changed`, `ended`, `cancelled`, `momentum`) and whether it is `precise`; and `NavStack #[gestures: true]` uses a two-finger swipe for its interactive back, following the gesture and cancelling under halfway. A macOS pinch, rotation and smart zoom come from the platform; a Windows precision touchpad's pinch is Ctrl+wheel; a Wayland compositor's `zwp_pointer_gestures_v1` is bound by the shell backend; and a horizontal precise wheel is the swipe where the platform has no native one. A `ScrollView` takes momentum from the platform instead of flinging again, and stops at once when a precise scroll ends at an edge. `byard shot` takes `--pinch`, `--rotate`, `--swipe` and `--smart-zoom`, and `byard test` steps `pinch`, `rotate`, `swipe` and `smart_zoom`. RFC-0073 §3.
+
 ### Fixed
 
 - **Popups from a panel on Wayland.** An anchored `Overlay` in a `Panel` opened a popup the Wayland backend could not make, and the program stopped. It is an `xdg_popup` now, placed by the compositor; one with the grab closes on a click outside it.

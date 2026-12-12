@@ -29,6 +29,7 @@ struct Seen {
     rect: [f32; 4],
     renders: u32,
     taps: u32,
+    gesture: Option<byard_core::platform::InputPayload>,
 }
 
 #[derive(Default)]
@@ -38,6 +39,7 @@ struct Chart {
     label: String,
     renders: u32,
     taps: u32,
+    gesture: Option<byard_core::platform::InputPayload>,
 }
 
 impl NativeProps for Chart {
@@ -73,12 +75,17 @@ impl NativeView for Chart {
             rect: layout.rect,
             renders: self.renders,
             taps: self.taps,
+            gesture: self.gesture.clone(),
         });
     }
 
     fn on_event(&mut self, event: &byard_core::render::Event, _layout: Layout) -> Handled {
         if event.kind == byard_core::platform::EventKind::Tap {
             self.taps += 1;
+            Handled::Yes
+        } else if event.kind.is_gesture() {
+            // The very payload an intrinsic's handler reads (RFC-0073 §3).
+            self.gesture.clone_from(&event.payload);
             Handled::Yes
         } else {
             Handled::No
@@ -457,6 +464,34 @@ fn a_view_drawn_over_an_element_still_takes_the_press() {
     );
     assert_eq!(view, 1, "the view on top took the tap");
     assert_eq!(page, "page 0", "and the element under it did not see it");
+}
+
+/// RFC-0073 §3 (with RFC-0069 §10c): a native view is offered the gesture
+/// events with the same payload an intrinsic's handler reads.
+#[test]
+fn a_native_view_hears_the_gesture_events_an_intrinsic_does() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut interp, tree, _) =
+        run("View Main() { TestChart #[data: [], width: 120, height: 40] }");
+    let payload = byard_core::platform::InputPayload::Pinch {
+        scale: 1.5,
+        phase: byard_core::GesturePhase::Changed,
+    };
+    interp.dispatch_events(&[byard_core::InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind: byard_core::platform::EventKind::Pinch,
+        pos: (10.0, 10.0),
+        delta: (0.0, 0.0),
+        payload: Some(payload.clone()),
+        time_ms: 1,
+        mods: byard_core::KeyModifiers::default(),
+    }]);
+    interp.tick();
+    let mut frame = RenderFrame::new();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    assert_eq!(seen().gesture, Some(payload));
 }
 
 /// Next to the button, on the view, the view gets it as before.

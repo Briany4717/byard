@@ -220,6 +220,23 @@ enum Command {
         /// (or the picture); repeatable, in order with `--tap`.
         #[arg(long, value_name = "MS")]
         wait: Vec<u32>,
+        /// Pinch by this scale factor before the picture, as a whole gesture
+        /// where the pointer is (the last pointer step, or the middle);
+        /// repeatable, in order with `--tap` (RFC-0073 §3).
+        #[arg(long, value_name = "SCALE")]
+        pinch: Vec<f32>,
+        /// Rotate by this many degrees before the picture; repeatable, in
+        /// order with `--tap`.
+        #[arg(long, value_name = "DEGREES")]
+        rotate: Vec<f32>,
+        /// Swipe in a direction before the picture, `left`, `right`, `up` or
+        /// `down`; repeatable, in order with `--tap`.
+        #[arg(long, value_name = "DIRECTION", value_parser = parse_swipe)]
+        swipe: Vec<byard_core::SwipeDirection>,
+        /// Smart zoom at a logical point before the picture, `X,Y`;
+        /// repeatable, in order with `--tap`.
+        #[arg(long = "smart-zoom", value_name = "X,Y", value_parser = parse_point)]
+        smart_zoom: Vec<(f32, f32)>,
         /// In a program with several windows (`Window`), the one to draw: its
         /// `as` name, else its title. The taps and keys are for it too. A
         /// program with one window draws it with no flag; with several, this
@@ -324,6 +341,19 @@ fn parse_point(s: &str) -> Result<(f32, f32), String> {
     ))
 }
 
+/// A swipe direction, for `byard shot --swipe`.
+fn parse_swipe(s: &str) -> Result<byard_core::SwipeDirection, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "left" => Ok(byard_core::SwipeDirection::Left),
+        "right" => Ok(byard_core::SwipeDirection::Right),
+        "up" => Ok(byard_core::SwipeDirection::Up),
+        "down" => Ok(byard_core::SwipeDirection::Down),
+        other => Err(format!(
+            "`{other}` is not a swipe direction; use left, right, up or down"
+        )),
+    }
+}
+
 /// `X,Y:X,Y`, for `byard shot --drag`.
 fn parse_drag(s: &str) -> Result<commands::shot::Drag, String> {
     let (from, to) = s
@@ -352,6 +382,10 @@ fn shot_steps(
     keys: &[commands::shot::Key],
     typed: &[String],
     waits: &[u32],
+    pinches: &[f32],
+    rotations: &[f32],
+    swipes: &[byard_core::SwipeDirection],
+    smart_zooms: &[(f32, f32)],
 ) -> Vec<commands::shot::Step> {
     use commands::shot::Step;
     let Some(shot) = matches.subcommand_matches("shot") else {
@@ -410,6 +444,30 @@ fn shot_steps(
             .into_iter()
             .zip(waits)
             .map(|(i, &ms)| (i, Step::Wait(ms))),
+    );
+    steps.extend(
+        at("pinch")
+            .into_iter()
+            .zip(pinches)
+            .map(|(i, &scale)| (i, Step::Pinch(scale))),
+    );
+    steps.extend(
+        at("rotate")
+            .into_iter()
+            .zip(rotations)
+            .map(|(i, &degrees)| (i, Step::Rotate(degrees))),
+    );
+    steps.extend(
+        at("swipe")
+            .into_iter()
+            .zip(swipes)
+            .map(|(i, &direction)| (i, Step::Swipe(direction))),
+    );
+    steps.extend(
+        at("smart_zoom")
+            .into_iter()
+            .zip(smart_zooms)
+            .map(|(i, &(x, y))| (i, Step::SmartZoom(x, y))),
     );
     steps.sort_by_key(|(i, _)| *i);
     steps.into_iter().map(|(_, s)| s).collect()
@@ -502,6 +560,10 @@ pub fn main() {
             key,
             type_text,
             wait,
+            pinch,
+            rotate,
+            swipe,
+            smart_zoom,
             surface,
             screens,
             screen,
@@ -529,7 +591,19 @@ pub fn main() {
                 None
             },
             steps: &shot_steps(
-                &matches, &tap, &hold, &release, &hover, &drag, &key, &type_text, &wait,
+                &matches,
+                &tap,
+                &hold,
+                &release,
+                &hover,
+                &drag,
+                &key,
+                &type_text,
+                &wait,
+                &pinch,
+                &rotate,
+                &swipe,
+                &smart_zoom,
             ),
         }),
         Command::Test {
@@ -578,13 +652,29 @@ mod tests {
             key,
             type_text,
             wait,
+            pinch,
+            rotate,
+            swipe,
+            smart_zoom,
             ..
         } = cli.command
         else {
             panic!("a shot");
         };
         shot_steps(
-            &matches, &tap, &hold, &release, &hover, &drag, &key, &type_text, &wait,
+            &matches,
+            &tap,
+            &hold,
+            &release,
+            &hover,
+            &drag,
+            &key,
+            &type_text,
+            &wait,
+            &pinch,
+            &rotate,
+            &swipe,
+            &smart_zoom,
         )
     }
 
@@ -626,6 +716,35 @@ mod tests {
                 key("mod+a"),
             ]
         );
+    }
+
+    /// RFC-0073 §3: each gesture is a step like a tap, in the order written.
+    #[test]
+    fn gestures_are_steps_in_the_order_written() {
+        let steps = steps_of(&[
+            "shot",
+            "--pinch",
+            "1.5",
+            "--tap",
+            "1,2",
+            "--swipe",
+            "left",
+            "--rotate",
+            "45",
+            "--smart-zoom",
+            "3,4",
+        ]);
+        assert_eq!(
+            steps,
+            [
+                Step::Pinch(1.5),
+                Step::Tap(1.0, 2.0),
+                Step::Swipe(byard_core::SwipeDirection::Left),
+                Step::Rotate(45.0),
+                Step::SmartZoom(3.0, 4.0),
+            ]
+        );
+        assert!(parse_swipe("sideways").is_err());
     }
 
     /// RFC-0056: a held press and a hover are steps like a tap, in the order

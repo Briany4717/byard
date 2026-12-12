@@ -631,7 +631,7 @@ impl Interpreter {
                 // to be discarded rather than being an untracked message.
                 (None, None) => 0,
             };
-            dispatcher.spawn_call(call.controller, call.method, call.args, continuation);
+            dispatcher.spawn_call(call.controller, &call.method, call.args, continuation);
         }
     }
 

@@ -1388,6 +1388,8 @@ impl Interpreter {
     /// expanded, so their live subtree is counted (RFC-0018).
     pub(super) fn flat_len(&self, node: &RenderNode, pools: Pools<'_>) -> usize {
         match node {
+            // A menu the host draws is one 0x0 leaf, its subtree not built.
+            RenderNode::Box { name, .. } if self.host_draws_menu(name.as_str()) => 1,
             RenderNode::Box { children, .. } => {
                 1 + self
                     .expand_concrete(children, pools)

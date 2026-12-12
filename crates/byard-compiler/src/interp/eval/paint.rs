@@ -149,9 +149,12 @@ impl Interpreter {
         window: Option<WindowSpec>,
         pools: Pools<'_>,
     ) {
-        // RFC-0071 §3: a native host draws the menus itself, so they are not
-        // in this surface's paint walk at all (and have no flat id).
+        // RFC-0071 §3: a menu the host draws (and a drawn menu's model) is not
+        // painted. Layout gave it one 0x0 leaf and nothing for its subtree, so
+        // step past that one id and the nodes after it keep their own rects.
         if matches!(node, RenderNode::Box { name, .. } if self.host_draws_menu(name.as_str())) {
+            debug_assert_eq!(flat_ids.get(*flat_idx), Some(&atlas_node));
+            *flat_idx += 1;
             return;
         }
         let mut hit = inherited_transform;

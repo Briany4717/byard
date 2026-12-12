@@ -538,6 +538,71 @@ fn a_drawn_menu_bar_is_a_row_of_titles_with_a_dropdown() {
     );
 }
 
+/// Each drawn menu keeps an undrawn model of its items. Paint used to skip it
+/// without stepping past its layout leaf, so from the first menu on every
+/// node was painted at the rect of the one before it: a second title came out
+/// 0x0 and the text under the bar was drawn inside it.
+#[test]
+fn nodes_after_a_drawn_menu_keep_their_own_rects() {
+    let mut app = App::start(
+        r#"
+View Main() {
+    MenuBar {
+        Menu("File") { MenuItem("New") }
+        Menu("View") { MenuItem("Pin") }
+        Menu("Help") { MenuItem("About") }
+    }
+    Text("body")
+}
+"#,
+    );
+    let text = app.access_text();
+    let line = |needle: &str| {
+        text.lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("no {needle} in {text}"))
+            .to_string()
+    };
+    for title in ["File", "View", "Help"] {
+        let menu = line(&format!("Menu \"{title}\""));
+        assert!(!menu.ends_with(" 0x0"), "{menu}\n{text}");
+    }
+    let body = line("\"body\"");
+    assert!(
+        body.contains("@ 0,30 "),
+        "the text sits under the 30 px bar: {body}\n{text}"
+    );
+}
+
+/// Rows a `ScrollView` leaves out are stepped over by their layout size, and
+/// a row with a context menu is no bigger for the menu's undrawn model.
+#[test]
+fn culled_rows_with_context_menus_keep_what_follows_in_place() {
+    let mut app = App::start(
+        r#"
+View Main() {
+    Column {
+        ScrollView #[height: 100] {
+            for i in [1, 2, 3, 4, 5, 6, 7, 8] key i {
+                Row #[height: 40] {
+                    Text("row {i}")
+                    ContextMenu { MenuItem("Copy") }
+                }
+            }
+        }
+        Text("after")
+    }
+}
+"#,
+    );
+    let text = app.access_text();
+    let after = text
+        .lines()
+        .find(|l| l.contains("\"after\""))
+        .unwrap_or_else(|| panic!("no after in {text}"));
+    assert!(after.contains("@ 0,100 "), "{after}\n{text}");
+}
+
 #[test]
 fn a_native_host_lays_no_menu_out() {
     let app = App::start_with(DRAWN, true);

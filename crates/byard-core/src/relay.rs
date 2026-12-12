@@ -952,6 +952,9 @@ impl Relay {
                 let mut last_tree: Option<u64> = None;
                 // Decided once: whether the program has windows of its own.
                 let multi = runtime.multi_surface();
+                // Whether the last tick asked for another frame. Seeded
+                // `true`: before the first tick, a host draws as if it did.
+                let mut moving = true;
                 while !relay.is_shutdown() {
                     // Tick step 0 (RFC-0028 §6): apply everything the async
                     // pool completed *before* input is processed and before
@@ -1003,7 +1006,15 @@ impl Relay {
                     // speed so bursts drain immediately; only an idle tick parks
                     // briefly, capping idle CPU while keeping first-input latency
                     // under one short park. (RFC-0001 leaves pacing to the caller.)
-                    if tree_changed {
+                    // The frame in which motion stops (the first frame too:
+                    // a host keeps drawing until it hears otherwise) is
+                    // published after the host saw its last "keep going", so
+                    // nothing would ask for it to be drawn. A compositor that
+                    // sends no event of its own, Wayland before the window
+                    // first maps, would then never show it.
+                    let settled = moving && !more;
+                    moving = more;
+                    if tree_changed || settled {
                         relay.wake_renderer();
                     }
                     if (painted && (had_input || applied)) || more {
@@ -1934,6 +1945,53 @@ mod tests {
         );
     }
 
+    /// A still program with no input: its first frame is all it ever draws,
+    /// and nothing but the logic thread knows that frame is there.
+    #[test]
+    fn a_still_first_frame_wakes_the_renderer_once_it_is_published() {
+        let relay = Arc::new(Relay::new().unwrap());
+        let seen_frame = Arc::new(AtomicUsize::new(0));
+        let woken = Arc::new(AtomicUsize::new(0));
+        let (seen, count, reader) = (
+            Arc::clone(&seen_frame),
+            Arc::clone(&woken),
+            Arc::clone(&relay),
+        );
+        relay.set_frame_waker(Arc::new(move || {
+            if reader.current().is_some() {
+                seen.fetch_add(1, Ordering::SeqCst);
+            }
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_factory = Arc::clone(&hits);
+        let handle = Relay::spawn_logic_from_view(&relay, move |arena| {
+            Box::new(CounterRuntime {
+                signal: crate::evaluator::Signal::new_in(arena, 0_i64),
+                hits: hits_factory,
+            })
+        })
+        .expect("thread spawn should succeed in tests");
+
+        let start = Instant::now();
+        while woken.load(Ordering::SeqCst) == 0 && start.elapsed() < Duration::from_secs(2) {
+            thread::yield_now();
+        }
+        // A few more idle ticks: a settled program wakes nobody again.
+        while hits.load(Ordering::SeqCst) < 3 && start.elapsed() < Duration::from_secs(2) {
+            thread::yield_now();
+        }
+        relay.request_shutdown();
+        handle.join().expect("logic thread must not panic");
+
+        assert_eq!(woken.load(Ordering::SeqCst), 1, "woken once, for the first frame");
+        assert_eq!(
+            seen_frame.load(Ordering::SeqCst),
+            1,
+            "the wake comes after the frame is published"
+        );
+    }
+
     // ── RFC-0068 §5: a multi-surface runtime publishes to each surface's slot ──
 
     /// A program of two windows: the first tick opens both and draws both, and
@@ -2045,8 +2103,9 @@ mod tests {
         handle.join().expect("logic thread must not panic");
         assert!(ticks.load(Ordering::SeqCst) >= 20, "the loop kept ticking");
         // The first tick pushed two surface changes, which wake the renderer
-        // once each; the idle ticks after it drew nothing and woke nothing.
-        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+        // once each, and published the first frames, which wakes it once
+        // more; the idle ticks after it drew nothing and woke nothing.
+        assert_eq!(wakes.load(Ordering::SeqCst), 3);
     }
 
     // ── RFC-0028 §7: two channels, one per destination thread ────────────
@@ -2378,8 +2437,14 @@ mod tests {
     fn a_runtime_that_wants_another_frame_wakes_the_renderer_with_no_input() {
         // The frame that shows an `on measure` write has no event behind it;
         // without this it waited for the next mouse move.
-        assert_eq!(wakes_for(3), 2, "one wake per tick that asked for another");
-        assert_eq!(wakes_for(0), 0, "and a runtime that never asks idles");
+        // One wake per tick that asked for another, and one for the frame
+        // in which it stopped asking, which nothing else would draw.
+        assert_eq!(wakes_for(3), 3, "one wake per tick that asked for another");
+        assert_eq!(
+            wakes_for(0),
+            1,
+            "a runtime that never asks is woken for its first frame only"
+        );
     }
 
     #[test]
@@ -2412,9 +2477,10 @@ mod tests {
         relay.wake_logic();
         handle.join().unwrap();
 
+        // The one wake is the first frame's.
         assert_eq!(
             woke.load(Ordering::SeqCst),
-            0,
+            1,
             "a reply that wrote nothing must not wake the renderer"
         );
     }

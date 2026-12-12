@@ -33,8 +33,8 @@ View ProductDetail(
                 Heading(title: product.name) {
                     StockBadge(qty: product.qty, min: product.min)
                 }
-                Row #[gap: 14, align: start] {
-                    Column #[gap: 14, grow: 1, width: 0] {
+                Row #[gap: 16, align: start] {
+                    Column #[gap: 16, grow: 1, width: 0] {
                         Card {
                             Text("Details") #[typo: t.title, color: t.onSurface]
                             Fact(name: "SKU", value: product.sku)
@@ -64,7 +64,7 @@ View ProductDetail(
                             Action(label: "Delete", tone: "danger", on_tap: { dialog = "delete" })
                         }
                     }
-                    Column #[gap: 14, grow: 1, width: 0] {
+                    Column #[gap: 16, grow: 1, width: 0] {
                         Card {
                             Text("Movements") #[typo: t.title, color: t.onSurface]
                             when log.len == 0 {

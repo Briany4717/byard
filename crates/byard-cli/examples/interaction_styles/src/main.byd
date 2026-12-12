@@ -31,7 +31,7 @@ View Main() {
     var taps = 0
     var starred = false
 
-    Column #[bg: t.surface, p: 32, gap: 28, width: 480, grow: 1] {
+    Column #[bg: t.surface, p: 32, gap: 24, grow: 1] {
         Text("Taps: {taps}") #[color: t.onSurface, size: 16]
 
         Row #[gap: 24, align: center] {

@@ -48,7 +48,7 @@
 //      If you ever see these paragraphs collapse into long single lines
 //      running off the right edge, that is the bug (RFC-0032 §R5).
 //
-//   6. TAPPING THE COUNTER STILL LANDS ON THE COUNTER. Press "grow" a few
+//   6. TAPPING THE COUNTER STILL LANDS ON THE COUNTER. Press "Grow" a few
 //      times: the top box gets taller and everything below it moves down.
 //      Nothing marked those paragraphs dirty, they were pushed by a sibling
 //, and the tap targets move with them anyway, because the spatial grid
@@ -57,7 +57,7 @@
 //      it used to be is invisible in a screenshot; this button is how you
 //      check.
 //
-//   7. EDITING TEXT STILL REFLOWS. "longer" swaps the first paragraph for a
+//   7. EDITING TEXT STILL REFLOWS. "Longer" swaps the first paragraph for a
 //      much longer one. Text content is layout-class, so the paragraph grows
 //      and everything below it moves. If text content were misclassified as
 //      paint-only, the string would change and the line count would not.
@@ -68,14 +68,17 @@ View Main() {
 
     let paras = ["one", "two", "three", "four", "five", "six",
         "seven", "eight", "nine", "ten", "eleven", "twelve"]
-    let chip = style { radius: 18, p: (vertical: 8, horizontal: 16), color: 0xE6E1E5 }
+    let chip = style { radius: 18, height: 36, p: (horizontal: 16), color: 0xE6E1E5 }
 
-    Column #[bg: 0x101014, p: 20, gap: 12, width: 760] {
-        Text("RFC-0032, element invalidation") #[color: 0xFFFFFF, size: 24, weight: bold]
-        Text("Twelve paragraphs that never change, under one thing that changes every frame.")
-            #[color: 0x9AA0AC, size: 13]
+    ScrollView #[bg: 0x101014, grow: 1] {
+    Column #[p: 24, gap: 12, max_width: 760] {
+        Column #[gap: 4] {
+            Text("Element invalidation") #[color: 0xE8E9EC, size: 22, weight: medium]
+            Text("Twelve paragraphs that never change, under one thing that changes every frame")
+                #[color: 0x9AA0AC, size: 13]
+        }
 
-        Row #[gap: 20, align: center] {
+        Row #[gap: 16, align: center] {
             // The only thing in the frame that changes on its own. `rotate` is
             // a paint-class attribute, so it never marks layout dirty, which
             // is the invariant RFC-0010 asserted in prose and RFC-0032 turned
@@ -94,9 +97,9 @@ View Main() {
             }
 
             // Grows a box so every sibling below reflows without being marked.
-            Button(grown ? "shrink" : "grow") #[..chip, bg: 0x4A4458] => grown = !grown
-            Button(longer ? "shorter" : "longer") #[..chip, bg: 0x4A4458] => longer = !longer
-            Button("tapped {count}") #[..chip, bg: 0x6750A4] => count++
+            Button(grown ? "Shrink" : "Grow") #[..chip, bg: 0x2B2930] => grown = !grown
+            Button(longer ? "Shorter" : "Longer") #[..chip, bg: 0x2B2930] => longer = !longer
+            Button("Tapped {count}") #[..chip, bg: 0x4A4458] => count++
         }
 
         // Layout-class: its height is a value, so changing it marks this node
@@ -106,12 +109,13 @@ View Main() {
         Column #[gap: 8] {
             Text(longer
                     ? "Text content is layout-class, and this is the row the whole RFC turns on: the string that reaches the frame is hashed alongside the font size and the offered width, so an edit marks this leaf and Taffy re-measures it, and only it. Everything below moves; nothing above is touched; no other paragraph is re-shaped."
-                    : "Text content is layout-class. Press \"longer\".")
+                    : "Text content is layout-class. Press \"Longer\".")
                 #[color: 0xCCD2E0, size: 14]
             for p in paras {
                 Text("Paragraph {p}, this text never changes. It is measured once, shaped once, and then skipped on every frame after that, which is where the twenty-fold difference on this scene comes from. It wraps, and it must stay wrapped across a retained frame.")
                     #[color: 0x8E8B94, size: 13]
             }
         }
+    }
     }
 }

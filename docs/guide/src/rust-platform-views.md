@@ -96,6 +96,11 @@ View Main() {
 It takes the layout and decoration attributes every element takes, plus its own. A typo
 in a property is an ordinary error with a span.
 
+On Linux, [`examples/platform_view_probe`](https://github.com/Briany4717/byard/tree/main/examples/platform_view_probe)
+is the complete picture: one `Probe` view placed plain, inside a scrolling clip, under a
+`NavStack` push, beside a spring, and in a layer-shell `Panel`. Its README says what to
+look at and how to force the external-texture fallback.
+
 ## What follows the element
 
 Byard places the OS view at the element's laid-out rectangle, after scroll and layout
@@ -134,8 +139,10 @@ On Linux there are two hosts, picked from the window's own handle:
   again and the embedded engine can present on its own. `wp_viewport` maps the
   physical buffer onto the logical size, so a fractional scale from
   `wp_fractional_scale_v1` is exact. A rounded clip is approximated by its rectangle.
-  This needs the `wayland-shell` feature, the one that carries the Wayland protocol
-  code (the `byard` command has it on).
+  The host itself needs no extra feature: it is made on the connection the window
+  already has. A `Panel` is only available with the `wayland-shell` feature, which
+  carries the layer-shell code (the `byard` command has it on), so a view inside a
+  `Panel` needs it too.
 - **X11**: two child windows, the outer one the visible part of the element and the
   inner one the element's whole rect inside it. The server clips the inner to the
   outer, so a scroll keeps the embedded view at its full size. X11 has no atomic

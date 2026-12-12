@@ -16,7 +16,7 @@ use super::{Interpreter, RenderNode, controller, members_span};
 use crate::diagnostics::{CompileError, Span};
 use crate::interp::env::Value;
 use crate::interp::intrinsics::validate_element_in;
-use crate::parser::ast::{ElementNode, Expr, Member};
+use crate::parser::ast::{ElementNode, Expr, LifecycleKind, Member};
 use crate::symbol::Symbol;
 
 impl Interpreter {
@@ -551,24 +551,25 @@ impl Interpreter {
             // was written in, and emitted as a node so its position in the
             // tree is what decides when it mounts.
             Member::Lifecycle {
-                on_mount,
-                open,
+                kind,
                 binding,
                 action,
                 ..
             } => {
-                if *open {
-                    if let Ok(lowered) = self.lower_action(action, binding.clone()) {
-                        let index = self.register_effect(controller::EffectKind::Open, lowered);
-                        out.push(RenderNode::Effect { index });
-                    }
-                } else if let Ok(lowered) = self.lower_action(action, None) {
-                    let kind = if *on_mount {
-                        controller::EffectKind::Mount
+                let effect = match kind {
+                    LifecycleKind::Mount => controller::EffectKind::Mount,
+                    LifecycleKind::Unmount => controller::EffectKind::Unmount,
+                    LifecycleKind::Open => controller::EffectKind::Open,
+                    LifecycleKind::NotificationClick => controller::EffectKind::NotificationClick,
+                };
+                let lowered =
+                    if matches!(kind, LifecycleKind::Open | LifecycleKind::NotificationClick) {
+                        self.lower_action(action, binding.clone())
                     } else {
-                        controller::EffectKind::Unmount
+                        self.lower_action(action, None)
                     };
-                    let index = self.register_effect(kind, lowered);
+                if let Ok(lowered) = lowered {
+                    let index = self.register_effect(effect, lowered);
                     out.push(RenderNode::Effect { index });
                 }
             }

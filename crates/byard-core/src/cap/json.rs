@@ -153,16 +153,9 @@ impl Controller for Json {
     }
 }
 
-/// The shape every capability's `err` arm receives (RFC-0029 §2): a record with
-/// a machine-readable `kind` and a human-readable `message`, so a view can
-/// branch on the first and show the second.
-#[must_use]
-pub fn error(kind: &str, message: &str) -> HostValue {
-    HostValue::Record(vec![
-        ("kind".to_string(), HostValue::Str(kind.to_string())),
-        ("message".to_string(), HostValue::Str(message.to_string())),
-    ])
-}
+/// The shape every capability's `err` arm receives (RFC-0029 §2), kept here
+/// for the callers that always had it at this path.
+pub use super::error;
 
 #[cfg(test)]
 mod tests {

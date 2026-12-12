@@ -58,12 +58,83 @@ accesskit_unix = { version = "0.24", default-features = false, optional = true }
 # here because this crate now uses them directly to add the two methods to
 # that delegate's class.
 [target.'cfg(target_os = "macos")'.dependencies]
+# The completion handlers of the notification APIs are Objective-C blocks.
+# Opt-in with the rest of the notification backend (`system`).
+block2 = { version = "0.5.1", optional = true }
 objc2 = "0.5.2"
-objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSResponder"] }
-objc2-foundation = { version = "0.2.2", features = ["NSArray", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.2.2", features = [
+    "NSApplication",
+    "NSResponder",
+] }
+objc2-foundation = { version = "0.2.2", features = [
+    "NSArray",
+    "NSString",
+    "NSURL",
+    "NSObject",
+    "NSDictionary",
+    "NSBundle",
+    "NSGeometry",
+    "NSError",
+] }
+# RFC-0073 §5: notifications through UNUserNotificationCenter.
+objc2-user-notifications = { version = "0.2.2", optional = true, features = [
+    "UNUserNotificationCenter",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationSettings",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "block2",
+] }
+
+# RFC-0073 §5: toast notifications (WinRT), the taskbar overlay badge and
+# progress (ITaskbarList3), and GDI to draw the badge. `windows` is already in
+# the tree through wgpu, so this names features rather than a new crate. Opt-in
+# with the rest of the notification backend (`system`).
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = { version = "0.6", optional = true }
+windows = { version = "0.62", optional = true, features = [
+    "Data_Xml_Dom",
+    "Foundation",
+    "UI_Notifications",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [features]
 default = []
+# RFC-0073 §5, §6: the parts of the `System` capability that carry code or
+# dependencies. Opt-in, so an app that never uses `System` links none of it
+# (the `byard` facade turns it on with its own `system` feature, `byard-cli`
+# always does):
+#
+# - the native open and save panels (`rfd`, through `byard-core/dialogs`);
+# - notifications: the XDG notification portal client on Linux
+#   (`byard-core/notifications`), `UNUserNotificationCenter` and the dock tile
+#   on macOS, toast notifications and the taskbar overlay on Windows;
+# - single-instance forwarding of a second launch's arguments (`on open`).
+#
+# Off, every `System` method that needs one of them answers `err unsupported`,
+# as RFC-0073 says of a platform with no equivalent.
+system = [
+    "byard-core/dialogs",
+    "byard-core/notifications",
+    "dep:block2",
+    "dep:objc2-user-notifications",
+    "objc2-app-kit/NSDockTile",
+    "objc2-app-kit/NSView",
+    "objc2-app-kit/NSImage",
+    "objc2-app-kit/NSColor",
+    "objc2-app-kit/NSBezierPath",
+    "objc2-app-kit/NSGraphics",
+    "dep:windows",
+    "dep:raw-window-handle",
+]
 # The Wayland shell backend: layer surfaces for `Panel`, and `Window` as an
 # `xdg_toplevel` on the same connection. Opt-in, so a program with no panel
 # does not carry it (RFC-0068 §10); `byard-cli` turns it on. Linux only, and

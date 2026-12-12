@@ -55,6 +55,16 @@ a11y = ["byard-platform/a11y", "byard-cli?/a11y"]
 # command has it through `cli`, so `cargo install byard` runs panels; an app is
 # not charged for that, since only this feature lets `App::run` reach it.
 wayland-shell = ["byard-platform/wayland-shell", "byard-cli?/wayland-shell"]
+# RFC-0073 §5, §6: the parts of the `System` capability that carry code or
+# dependencies: the native open and save panels (`rfd`), notifications (the XDG
+# portal client on Linux, `UNUserNotificationCenter` on macOS, toasts on
+# Windows), the dock and taskbar badge and progress, and single-instance
+# forwarding of a second launch's arguments. Opt-in, so an app that never uses
+# `System` links none of it: `byard = { version = "0.1", features = ["system"] }`.
+# Off, those `System` methods answer `err unsupported`. The `byard` command has
+# it through `cli`, and an app is not charged for that, since only this feature
+# lets `App::run` reach it.
+system = ["byard-platform/system"]
 
 [lints]
 workspace = true

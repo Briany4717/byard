@@ -20,8 +20,8 @@ use crate::diagnostics::{BindTarget, BindingProblem, CompileError, Span};
 use crate::edition::{Edition, EditionMap};
 use crate::interp::style::check_static;
 use crate::parser::ast::{
-    AssignOp, AttrKind, BinOp, CHANGE_ITEM, ConstDecl, EnumDecl, Expr, FnDecl, Member, PUT_ITEM,
-    Param, Pattern, PostfixOp, StrPart, Type, UnOp, ViewDecl,
+    AssignOp, AttrKind, BinOp, CHANGE_ITEM, ConstDecl, EnumDecl, Expr, FnDecl, LifecycleKind,
+    Member, PUT_ITEM, Param, Pattern, PostfixOp, StrPart, Type, UnOp, ViewDecl,
 };
 use crate::symbol::Symbol;
 
@@ -140,7 +140,16 @@ fn methods_of(ty: &Ty) -> Option<&'static [&'static str]> {
 /// The methods of a `Map`, and of a `Set`.
 const MAP_METHODS: [&str; 4] = ["set", "remove", "keys", "values"];
 /// The methods of the `System` capability (RFC-0073 §5).
-const SYSTEM_METHODS: [&str; 5] = ["openUrl", "reveal", "openFile", "saveFile", "pickFolder"];
+const SYSTEM_METHODS: [&str; 8] = [
+    "openUrl",
+    "reveal",
+    "openFile",
+    "saveFile",
+    "pickFolder",
+    "notify",
+    "badge",
+    "progress",
+];
 /// The methods of a `Color`.
 const COLOR_METHODS: [&str; 4] = ["alpha", "mix", "lighten", "darken"];
 const SET_METHODS: [&str; 6] = [
@@ -3148,17 +3157,24 @@ impl Checker<'_> {
                 }
             }
             // A lifecycle effect's body is an action, checked like any other
-            // action expression; `on open(item)` binds the item it delivers.
+            // action expression; `on open(item)` binds the item it delivers,
+            // `on notification_click(id)` the id as text.
             Member::Lifecycle {
-                action, binding, ..
+                kind,
+                action,
+                binding,
+                ..
             } => {
                 if let Some(binding) = binding {
-                    let item = Ty::Shape(vec![
-                        (Symbol::intern("url"), Ty::Optional(Box::new(Ty::Str))),
-                        (Symbol::intern("path"), Ty::Optional(Box::new(Ty::Str))),
-                    ]);
+                    let delivered = match kind {
+                        LifecycleKind::NotificationClick => Ty::Str,
+                        _ => Ty::Shape(vec![
+                            (Symbol::intern("url"), Ty::Optional(Box::new(Ty::Str))),
+                            (Symbol::intern("path"), Ty::Optional(Box::new(Ty::Str))),
+                        ]),
+                    };
                     let mark = self.undo.len();
-                    self.bind(binding.clone(), item);
+                    self.bind(binding.clone(), delivered);
                     self.value(action);
                     self.leave(mark);
                 } else {

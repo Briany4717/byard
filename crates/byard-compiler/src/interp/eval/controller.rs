@@ -139,6 +139,10 @@ pub(crate) enum EffectKind {
     /// URL or a file while the scope is mounted. It has no mount or unmount
     /// action of its own; being mounted is what makes it a receiver.
     Open,
+    /// `on notification_click(id) => …` (RFC-0073 §5): run when the user
+    /// clicks one of the app's system notifications. Like [`Self::Open`], it
+    /// receives while mounted and has no mount edge of its own.
+    NotificationClick,
 }
 
 /// One structural effect and the mount state it is tracking (RFC-0028 §4b).
@@ -660,15 +664,38 @@ impl Interpreter {
                 path.map_or(Value::Unit, |path| Value::Str(path.to_string())),
             ),
         ]);
+        took |= self.deliver_to_effects(|kind| matches!(kind, EffectKind::Open), &payload);
+        took
+    }
+
+    /// Delivers the `id` of a clicked system notification to the mounted
+    /// `on notification_click(id)` handlers (RFC-0073 §5).
+    ///
+    /// Returns whether any handler took it.
+    pub fn apply_notification_click(&mut self, id: &str) -> bool {
+        self.deliver_to_effects(
+            |kind| matches!(kind, EffectKind::NotificationClick),
+            &Value::Str(id.to_string()),
+        )
+    }
+
+    /// Runs every mounted effect of `wanted` with `payload` bound, and
+    /// schedules what they called. Returns whether any ran.
+    fn deliver_to_effects(
+        &mut self,
+        wanted: impl Fn(&EffectKind) -> bool,
+        payload: &Value,
+    ) -> bool {
+        let mut took = false;
         for index in 0..self.bridge.effects.len() {
             let slot = &self.bridge.effects[index];
-            if !slot.mounted || !matches!(slot.kind, EffectKind::Open) {
+            if !slot.mounted || !wanted(&slot.kind) {
                 continue;
             }
             let action = Rc::clone(&slot.action);
             self.bridge.running_effect.set(Some(index));
             if let Some(run) = action.borrow_mut().ok.as_mut() {
-                run(&mut self.ctx, Some(&payload));
+                run(&mut self.ctx, Some(payload));
             }
             self.bridge.running_effect.set(None);
             took = true;

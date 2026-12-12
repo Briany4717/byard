@@ -205,8 +205,9 @@ role = "viewer"
 
 `byard bundle` writes these into the macOS `Info.plist` (`CFBundleURLTypes` and
 `CFBundleDocumentTypes`), the Linux `.desktop` entry's `MimeType` (with `%u` in `Exec`), and a
-`register.reg` beside the executable in the directory layout for Windows. `role` is `"viewer"` or
-`"editor"`.
+`register.reg` beside the executable in the directory layout for Windows. That registry file
+also registers the app's `AppUserModelId`, the identity `system.notify` shows a Windows toast
+under. `role` is `"viewer"` or `"editor"`.
 
 `default_browser = true` also claims `http` and `https`, which makes the app eligible to be chosen
 as the default browser. The user still chooses it in the system's settings. A browser on macOS gets
@@ -217,6 +218,8 @@ Apps that declare URL schemes or file types are single-instance by default on Li
 launch forwards its arguments to the running instance over an abstract Unix socket keyed by the
 bundle id and exits, so the link or file reaches `on open` in the existing window. Set
 `single_instance = false` under `[bundle]` to opt out.
+The forwarding is part of the opt-in `system` feature (`features = ["system"]` on `byard`); an app built
+without it starts a second window instead.
 
 `system.openUrl` opens `http` and `https` always. Any other scheme has to be allowed by the app as
 well as declared:

@@ -93,7 +93,10 @@ use crate::windows::{Backend, Windows};
 pub struct ShellHost {
     title: String,
     app_id: String,
-    single_instance: Option<crate::single_instance::InstanceLock>,
+    #[cfg(feature = "system")]
+    single_instance: Option<crate::single_instance::Forwarder>,
+    #[cfg(feature = "system")]
+    system_bridge: Option<crate::notify::BridgeFactory>,
 }
 
 impl ShellHost {
@@ -104,15 +107,30 @@ impl ShellHost {
         Self {
             title: title.into(),
             app_id: app_id.into(),
+            #[cfg(feature = "system")]
             single_instance: None,
+            #[cfg(feature = "system")]
+            system_bridge: None,
         }
     }
 
     /// Listens for arguments forwarded from a second launch of this app and
-    /// delivers them to [`PlatformHost::on_open`] (RFC-0073 §6).
+    /// delivers them to [`PlatformHost::on_open`] (RFC-0073 §6). Behind the
+    /// `system` feature.
+    #[cfg(feature = "system")]
     #[must_use]
     pub fn with_single_instance(mut self, lock: crate::single_instance::InstanceLock) -> Self {
-        self.single_instance = Some(lock);
+        self.single_instance = Some(lock.into_forwarder());
+        self
+    }
+
+    /// Gives the program a `System` bridge: notifications and the native
+    /// panels. Without it `System` answers `err unsupported` for them, and none
+    /// of their code is reachable from this host. Behind the `system` feature.
+    #[cfg(feature = "system")]
+    #[must_use]
+    pub fn with_system_bridge(mut self) -> Self {
+        self.system_bridge = Some(crate::notify::bridge);
         self
     }
 
@@ -335,7 +353,8 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         })
         .map_err(|e| platform_error(e.error))?;
 
-    if let Some(lock) = cfg.single_instance {
+    #[cfg(feature = "system")]
+    if let Some(start) = cfg.single_instance {
         let (open_tx, open_rx) =
             smithay_client_toolkit::reexports::calloop::channel::channel::<byard_core::OpenItem>();
         loop_handle
@@ -346,9 +365,9 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
                 }
             })
             .map_err(|e| platform_error(e.error))?;
-        lock.spawn_forwarder(move |item| {
+        start(Box::new(move |item| {
             let _ = open_tx.send(item);
-        });
+        }));
     }
 
     // winit reads no system appearance on Wayland either, and the portal that
@@ -357,6 +376,28 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         "  the Wayland shell backend cannot read the system's light or dark setting yet; \
          `scheme = \"system\"` uses the theme's own scheme"
     );
+    #[cfg(feature = "system")]
+    if let Some(make) = cfg.system_bridge {
+        // Notification clicks arrive on the D-Bus reader task of the System
+        // bridge; this channel brings them onto the loop that owns the program.
+        let (notify_tx, notify_rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
+        loop_handle
+            .insert_source(notify_rx, |event, (), shell: &mut Shell| {
+                if let smithay_client_toolkit::reexports::calloop::channel::Event::Msg(id) = event {
+                    shell.host.on_notification_click(id);
+                }
+            })
+            .map_err(|e| platform_error(e.error))?;
+        let system_bridge = make(
+            &shell.app_id,
+            Arc::new(move |id| {
+                let _ = notify_tx.send(id);
+            }),
+            // No platform here needs work on the Wayland thread to draw a badge.
+            Arc::new(|_| {}),
+        );
+        shell.host.on_system_bridge(system_bridge);
+    }
     shell.host.on_start(waker)?;
     shell.tell_screens();
 

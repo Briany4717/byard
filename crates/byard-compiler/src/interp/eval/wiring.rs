@@ -729,6 +729,12 @@ impl Interpreter {
                         self.apply_open(item.url.as_deref(), item.path.as_deref());
                     }
                 }
+                CoreKind::NotificationClick => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::NotificationClick(id)) = ev.payload.as_ref() {
+                        self.apply_notification_click(id);
+                    }
+                }
                 CoreKind::AccessFocus => {
                     consumed[i] = true;
                     if let Some(InputPayload::Element(elem)) = ev.payload {
@@ -812,7 +818,8 @@ impl Interpreter {
                     | CoreKind::SurfaceResized
                     | CoreKind::Screens
                     | CoreKind::PopupDone
-                    | CoreKind::Open => {
+                    | CoreKind::Open
+                    | CoreKind::NotificationClick => {
                         unreachable!(
                             "composition, window focus, scheme and accessibility events are consumed before routing"
                         )
@@ -829,8 +836,11 @@ impl Interpreter {
                     InputPayload::Key(k) => Value::Str(k.clone()),
                     // Only a `Composition` carries one, and those are consumed.
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
-                    // Only `Screens` or `Open` carries one, and each is consumed.
-                    InputPayload::Screens(_) | InputPayload::Open(_) => Value::Str(String::new()),
+                    // Only `Screens`, `Open` or a notification click carries
+                    // one, and each is consumed.
+                    InputPayload::Screens(_)
+                    | InputPayload::Open(_)
+                    | InputPayload::NotificationClick(_) => Value::Str(String::new()),
                 });
                 CompEvent {
                     kind,

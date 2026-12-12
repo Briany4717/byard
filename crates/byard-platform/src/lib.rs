@@ -20,6 +20,9 @@
 mod clipboard;
 #[cfg(target_os = "macos")]
 mod macos_open;
+#[cfg(feature = "system")]
+mod notify;
+#[cfg(feature = "system")]
 pub mod single_instance;
 mod unsupported;
 mod windows;
@@ -116,8 +119,16 @@ enum UserEvent {
     #[cfg(feature = "a11y")]
     Access(accesskit_winit::Event),
     /// The system opened a URL or a file into the app (RFC-0073 §6).
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "system")))]
     Opened(byard_core::OpenItem),
+    /// The user clicked one of the app's system notifications (RFC-0073 §5),
+    /// carrying the id it was posted with.
+    #[cfg(feature = "system")]
+    NotificationClicked(String),
+    /// Work the System bridge needs on this thread, which is the only one
+    /// some of its platform APIs may run on.
+    #[cfg(feature = "system")]
+    Main(notify::MainTask),
 }
 
 #[cfg(feature = "a11y")]
@@ -146,7 +157,12 @@ pub struct WinitHost {
     /// The id the desktop knows the window by: see [`WinitHost::with_app_id`].
     app_id: String,
     /// Single-instance listener for forwarded launches (RFC-0073 §6).
-    single_instance: Option<single_instance::InstanceLock>,
+    #[cfg(feature = "system")]
+    single_instance: Option<single_instance::Forwarder>,
+    /// How to make the `System` bridge, when the app asked for one (see
+    /// [`WinitHost::with_system_bridge`]).
+    #[cfg(feature = "system")]
+    system_bridge: Option<notify::BridgeFactory>,
 }
 
 impl WinitHost {
@@ -160,7 +176,10 @@ impl WinitHost {
             poll: false,
             icon: None,
             app_id: DEFAULT_APP_ID.to_string(),
+            #[cfg(feature = "system")]
             single_instance: None,
+            #[cfg(feature = "system")]
+            system_bridge: None,
         }
     }
 
@@ -195,10 +214,23 @@ impl WinitHost {
     }
 
     /// Listens for arguments forwarded from a second launch of this app and
-    /// delivers them to [`PlatformHost::on_open`] (RFC-0073 §6).
+    /// delivers them to [`PlatformHost::on_open`] (RFC-0073 §6). Behind the
+    /// `system` feature.
+    #[cfg(feature = "system")]
     #[must_use]
     pub fn with_single_instance(mut self, lock: single_instance::InstanceLock) -> Self {
-        self.single_instance = Some(lock);
+        self.single_instance = Some(lock.into_forwarder());
+        self
+    }
+
+    /// Gives the program a `System` bridge: notifications, the dock or taskbar
+    /// badge and progress, and the native open and save panels. Without it
+    /// `System` answers `err unsupported` for those, and none of their code is
+    /// reachable from this host. Behind the `system` feature.
+    #[cfg(feature = "system")]
+    #[must_use]
+    pub fn with_system_bridge(mut self) -> Self {
+        self.system_bridge = Some(notify::bridge);
         self
     }
 
@@ -224,18 +256,36 @@ impl WinitHost {
         let event_loop = EventLoop::<UserEvent>::with_user_event()
             .build()
             .map_err(|e| ByardError::Platform(e.to_string()))?;
+        // The System bridge (RFC-0073 §5): notifications, dock or taskbar
+        // badges and progress, the click callback that wakes this loop, and
+        // the way back to this thread for the APIs that only run here.
+        #[cfg(feature = "system")]
+        let system_bridge = self.system_bridge.map(|make| {
+            let click_proxy = event_loop.create_proxy();
+            let main_proxy = event_loop.create_proxy();
+            make(
+                &self.app_id,
+                Arc::new(move |id| {
+                    let _ = click_proxy.send_event(UserEvent::NotificationClicked(id));
+                }),
+                Arc::new(move |task| {
+                    let _ = main_proxy.send_event(UserEvent::Main(task));
+                }),
+            )
+        });
         // The delegate winit just installed does not forward opened URLs or
         // files; this adds the two methods to it (RFC-0073 §6).
         #[cfg(target_os = "macos")]
         macos_open::install(event_loop.create_proxy());
-        if let Some(lock) = self.single_instance {
+        #[cfg(feature = "system")]
+        if let Some(start) = self.single_instance {
             let open_proxy = event_loop.create_proxy();
-            lock.spawn_forwarder(move |item| {
+            start(Box::new(move |item| {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 let _ = open_proxy.send_event(UserEvent::Opened(item));
                 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                 let _ = (&open_proxy, item);
-            });
+            }));
         }
         // Poll mode for live-reload dev tools; Wait mode for shipped applications
         // (waits for OS events, no busy-loop, saves battery on static scenes).
@@ -278,6 +328,13 @@ impl WinitHost {
             access_proxy,
             access: access::Bridges::new(),
         };
+
+        // Before the program starts, as `on_system_bridge` promises: the
+        // registry `inject System` resolves against is built after this.
+        #[cfg(feature = "system")]
+        if let Some(bridge) = system_bridge {
+            app.host.on_system_bridge(bridge);
+        }
 
         event_loop
             .run_app(&mut app)
@@ -417,6 +474,8 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
             .map(Arc::new)
             .map_err(|e| e.to_string())?;
         app.attach_access(self.event_loop, &window, id);
+        #[cfg(feature = "system")]
+        crate::notify::set_main_window(&window);
         let Some(instance) = app.instance.take() else {
             return Err("the program has no graphics instance".to_string());
         };
@@ -545,6 +604,22 @@ impl<H: PlatformHost> WinitApp<H> {
         slot.ime_caret = want;
     }
 
+    /// Brings the app forward after a notification click (RFC-0073 §5): the
+    /// focused window of a program of several, else the first, else the one
+    /// window. A window that was hidden is shown again.
+    #[cfg(feature = "system")]
+    fn bring_forward(&mut self) {
+        let surface = if self.multi {
+            self.wins.focused().or_else(|| self.wins.ids().next())
+        } else {
+            Some(SurfaceId::MAIN)
+        };
+        if let Some(slot) = surface.and_then(|id| self.slots.get(id)) {
+            slot.window.set_visible(true);
+            slot.window.focus_window();
+        }
+    }
+
     /// The surface and window an event of `window_id` is about. The hidden
     /// anchor of a program of several windows is nobody's.
     fn locate(&self, window_id: WindowId) -> Option<(SurfaceId, Arc<Window>)> {
@@ -662,6 +737,8 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             }
         };
         self.attach_access(event_loop, &window, SurfaceId::MAIN);
+        #[cfg(feature = "system")]
+        crate::notify::set_main_window(&window);
 
         // create_surface requires the window to be Arc'd ('static bound).
         // No `unsafe` needed with wgpu 24+ + winit 0.30.
@@ -882,9 +959,18 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::FramePublished => {}
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "system")))]
             UserEvent::Opened(item) => {
                 self.host.on_open(item);
+            }
+            #[cfg(feature = "system")]
+            UserEvent::NotificationClicked(id) => {
+                self.bring_forward();
+                self.host.on_notification_click(id);
+            }
+            #[cfg(feature = "system")]
+            UserEvent::Main(task) => {
+                task.run();
             }
             #[cfg(feature = "a11y")]
             UserEvent::Access(event) => {

@@ -1063,7 +1063,10 @@ impl<'a> Parser<'a> {
             return false;
         }
         let word = word.as_str();
-        if matches!(word, "mount" | "unmount" | "measure" | "change" | "open") {
+        if matches!(
+            word,
+            "mount" | "unmount" | "measure" | "change" | "open" | "notification_click"
+        ) {
             return false;
         }
         // `on field.focused { … }` (RFC-0062): a name, a dot, a state.
@@ -1129,7 +1132,7 @@ impl<'a> Parser<'a> {
             Some(Token::Ident(name))
                 if name.as_str() == "on"
                     && matches!(self.peek2(), Some(Token::Ident(ref s))
-                        if matches!(s.as_str(), "mount" | "unmount" | "open")) =>
+                        if matches!(s.as_str(), "mount" | "unmount" | "open" | "notification_click")) =>
             {
                 Some(self.parse_lifecycle())
             }
@@ -1279,33 +1282,49 @@ impl<'a> Parser<'a> {
         names
     }
 
-    /// `lifecycle := "on" ("mount" | "unmount" | "open" ["(" ident ")"]) "=>"
-    /// action` (RFC-0028 §4b, RFC-0073 §6).
+    /// `lifecycle := "on" ("mount" | "unmount" | ("open" | "notification_click")
+    /// ["(" ident ")"]) "=>" action` (RFC-0028 §4b, RFC-0073 §5, §6).
     fn parse_lifecycle(&mut self) -> Member {
+        use ast::LifecycleKind;
         let start = self.cur_span();
         self.advance(); // on
         let word = match self.cur() {
             Some(Token::Ident(word)) => word.as_str().to_string(),
             _ => String::new(),
         };
-        self.advance(); // mount | unmount | open
-        let (on_mount, open, binding) = if word == "open" {
-            let binding = if self.eat(&Token::LParen) {
-                let name = self.expect_ident("the name the opened item binds to");
-                self.expect(&Token::RParen, "')'");
-                name
-            } else {
-                Some(Symbol::intern("item"))
-            };
-            (false, true, binding)
-        } else {
-            (word == "mount", false, None)
+        self.advance(); // mount | unmount | open | notification_click
+        let kind = match word.as_str() {
+            "open" => LifecycleKind::Open,
+            "notification_click" => LifecycleKind::NotificationClick,
+            "mount" => LifecycleKind::Mount,
+            _ => LifecycleKind::Unmount,
+        };
+        let binding = match kind {
+            LifecycleKind::Open | LifecycleKind::NotificationClick => {
+                let default = if kind == LifecycleKind::Open {
+                    "item"
+                } else {
+                    "id"
+                };
+                let what = if kind == LifecycleKind::Open {
+                    "the name the opened item binds to"
+                } else {
+                    "the name the clicked notification's id binds to"
+                };
+                if self.eat(&Token::LParen) {
+                    let name = self.expect_ident(what);
+                    self.expect(&Token::RParen, "')'");
+                    name
+                } else {
+                    Some(Symbol::intern(default))
+                }
+            }
+            LifecycleKind::Mount | LifecycleKind::Unmount => None,
         };
         self.expect(&Token::Arrow, "'=>'");
         let action = self.parse_expr(0);
         Member::Lifecycle {
-            on_mount,
-            open,
+            kind,
             binding,
             action,
             span: self.span_from(start),

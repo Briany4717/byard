@@ -130,7 +130,9 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     // the logic thread, so it crosses as an atomic.
     let hud_visible = Arc::new(AtomicBool::new(manifest.dev.hud));
 
-    let mut host = WinitHost::new(&title, 1280, 720).with_poll();
+    let mut host = WinitHost::new(&title, 1280, 720)
+        .with_poll()
+        .with_system_bridge();
     // The project's icon, if it names one: `byard dev` is the app's window too.
     if let Some(icon) = manifest.icon.as_ref().and_then(|p| image::open(p).ok()) {
         let icon = icon.to_rgba8();
@@ -173,9 +175,11 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         panels,
         title: title.clone(),
         namespace: manifest.name.clone(),
+        system_bridge: None,
     };
     if panels {
         return byard_platform::ShellHost::new(&title, "dev.byard.Byard")
+            .with_system_bridge()
             .run(app)
             .map_err(|e| e.to_string());
     }
@@ -1152,13 +1156,21 @@ struct App {
     title: String,
     /// The namespace of a panel that names none: the project's name.
     namespace: String,
+    /// The platform bridge for notifications, badges and progress, handed
+    /// over by the window host before the program starts (RFC-0073 §5).
+    system_bridge: Option<Arc<dyn byard_core::cap::system::SystemBridge>>,
 }
 
 impl App {
     /// The capabilities a `.byd` file may `inject`, with the project's
     /// `[http]` origins applied.
     fn capabilities(&self) -> byard_core::bridge::ControllerRegistry {
-        crate::capabilities::registry(&self.project, &self.http, &self.system)
+        crate::capabilities::registry(
+            &self.project,
+            &self.http,
+            &self.system,
+            self.system_bridge.clone(),
+        )
     }
 
     /// Starts the file watcher and returns the two channels the logic thread
@@ -1991,6 +2003,24 @@ impl PlatformHost for App {
                 pos: (0.0, 0.0),
                 delta: (0.0, 0.0),
                 payload: Some(byard_core::platform::InputPayload::Open(item)),
+                time_ms: now_ms(),
+                mods: byard_core::KeyModifiers::default(),
+            });
+        }
+    }
+
+    fn on_system_bridge(&mut self, bridge: Arc<dyn byard_core::cap::system::SystemBridge>) {
+        self.system_bridge = Some(bridge);
+    }
+
+    fn on_notification_click(&mut self, id: String) {
+        if let Some(engine) = &self.engine {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface: byard_core::SurfaceId::MAIN,
+                kind: byard_core::platform::EventKind::NotificationClick,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
+                payload: Some(byard_core::platform::InputPayload::NotificationClick(id)),
                 time_ms: now_ms(),
                 mods: byard_core::KeyModifiers::default(),
             });

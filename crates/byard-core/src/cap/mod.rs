@@ -16,12 +16,18 @@
 //! | `json` | on | [`Json`], and the `.json` field on an HTTP response |
 //! | `net` | on | [`Http`] (reqwest + rustls) |
 //! | `storage` | on | [`Store`], durable key/value in the OS data dir |
-//! | `dialogs` | on | the open and save panels of [`System`] |
+//! | `dialogs` | off | the open and save panels of [`System`] (`rfd`) |
+//! | `notifications` | off | the XDG notification portal client behind `System.notify` (Linux) |
 
 #[cfg(feature = "net")]
 pub mod http;
 #[cfg(feature = "json")]
 pub mod json;
+#[cfg(any(
+    all(unix, not(target_os = "macos"), feature = "notifications"),
+    all(test, unix, feature = "notifications")
+))]
+mod linux_portal;
 #[cfg(feature = "storage")]
 pub mod store;
 pub mod system;
@@ -30,6 +36,26 @@ pub mod system;
 pub use http::Http;
 #[cfg(feature = "json")]
 pub use json::Json;
+
+/// The shape every capability's `err` arm receives (RFC-0029 §2): a record
+/// with a machine-readable `kind` and a human-readable `message`, so a view
+/// can branch on the first and show the second.
+///
+/// Lives here, not in one capability, because every capability answers with
+/// it, including the ones that do not need JSON.
+#[must_use]
+pub fn error(kind: &str, message: &str) -> crate::bridge::HostValue {
+    crate::bridge::HostValue::Record(vec![
+        (
+            "kind".to_string(),
+            crate::bridge::HostValue::Str(kind.to_string()),
+        ),
+        (
+            "message".to_string(),
+            crate::bridge::HostValue::Str(message.to_string()),
+        ),
+    ])
+}
 #[cfg(feature = "storage")]
 pub use store::{Store, data_dir};
 pub use system::System;
@@ -110,10 +136,24 @@ pub fn default_registry(app: &str) -> crate::bridge::ControllerRegistry {
 /// A registry without `System` (an app that opted out of the defaults) is left
 /// alone, like [`configure_http`].
 pub fn configure_system(registry: &mut crate::bridge::ControllerRegistry, open_schemes: &[String]) {
+    configure_system_with(registry, open_schemes, None);
+}
+
+/// Points the registry's `System` at `[system] open_schemes` and attaches
+/// `bridge` for notifications, dock/taskbar badges and progress (RFC-0073 §5).
+///
+/// A registry without `System` is left alone.
+pub fn configure_system_with(
+    registry: &mut crate::bridge::ControllerRegistry,
+    open_schemes: &[String],
+    bridge: Option<std::sync::Arc<dyn system::SystemBridge>>,
+) {
     if registry.contains("System") {
-        registry.insert(std::sync::Arc::new(
-            System::new().with_open_schemes(open_schemes.iter().cloned()),
-        ));
+        let mut sys = System::new().with_open_schemes(open_schemes.iter().cloned());
+        if let Some(bridge) = bridge {
+            sys = sys.with_bridge(bridge);
+        }
+        registry.insert(std::sync::Arc::new(sys));
     }
 }
 

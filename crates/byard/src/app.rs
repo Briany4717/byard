@@ -423,6 +423,7 @@ impl App {
             http,
             system,
             opens,
+            click,
             icon,
             bundle_id,
             single_instance,
@@ -430,6 +431,9 @@ impl App {
             source_map,
         } = load_program(&self.entry).map_err(announced)?;
         let window_id = window_id(bundle_id.as_deref(), executable_name().as_deref());
+        // Only with `system`: an app that did not ask for it forwards nothing,
+        // and a second launch simply starts a second window.
+        #[cfg(feature = "system")]
         let single_instance_lock = if single_instance {
             let raw_args: Vec<String> = std::env::args().skip(1).collect();
             match byard_platform::single_instance::claim(&window_id, &raw_args) {
@@ -439,6 +443,8 @@ impl App {
         } else {
             None
         };
+        #[cfg(not(feature = "system"))]
+        let _ = single_instance;
         let reloads = if self.hot_reload {
             Some(self.follow_project()?)
         } else {
@@ -447,6 +453,7 @@ impl App {
         let mut registry = self.registry();
         byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
         byard_core::cap::configure_system(&mut registry, &system.open_schemes);
+        let open_schemes = system.open_schemes.clone();
         let trace = self.trace.as_deref().map(trace_to).transpose()?;
 
         let (width, height) = self.size;
@@ -474,7 +481,9 @@ impl App {
             multi: shape.is_multi(),
             title: self.title.clone(),
             app_id: window_id.clone(),
+            open_schemes,
             initial_open: opens,
+            pending_notification_clicks: click.into_iter().collect(),
         };
         if shape.has_panel {
             // Panels are layer surfaces, which only the Wayland shell backend
@@ -485,10 +494,15 @@ impl App {
             // link it for that (RFC-0068 §10).
             #[cfg(feature = "wayland-shell")]
             {
-                let mut shell = byard_platform::ShellHost::new(self.title.clone(), window_id);
-                if let Some(lock) = single_instance_lock {
-                    shell = shell.with_single_instance(lock);
-                }
+                let shell = byard_platform::ShellHost::new(self.title.clone(), window_id);
+                #[cfg(feature = "system")]
+                let shell = {
+                    let shell = shell.with_system_bridge();
+                    match single_instance_lock {
+                        Some(lock) => shell.with_single_instance(lock),
+                        None => shell,
+                    }
+                };
                 return shell.run(host);
             }
             #[cfg(not(feature = "wayland-shell"))]
@@ -499,8 +513,12 @@ impl App {
         }
         let mut window = byard_platform::WinitHost::new(self.title.clone(), width, height)
             .with_app_id(window_id);
-        if let Some(lock) = single_instance_lock {
-            window = window.with_single_instance(lock);
+        #[cfg(feature = "system")]
+        {
+            window = window.with_system_bridge();
+            if let Some(lock) = single_instance_lock {
+                window = window.with_single_instance(lock);
+            }
         }
         if let Some((rgba, w, h)) = icon {
             window = window.with_icon(rgba, w, h);
@@ -588,6 +606,9 @@ pub(crate) struct Program {
     /// URLs and files the system started the app with (RFC-0073 §6), when the
     /// bundle handles any: the arguments of a launch from a link or a file.
     pub(crate) opens: Vec<byard_core::OpenItem>,
+    /// The id of a notification whose click started the app (RFC-0073 §5),
+    /// from the launch argument Windows gives a toast.
+    pub(crate) click: Option<String>,
     /// `[bundle] id`, the id the app's window carries when it names one.
     pub(crate) bundle_id: Option<String>,
     /// Whether a second launch forwards its arguments to the running instance.
@@ -670,6 +691,7 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
         } else {
             Vec::new()
         },
+        click: notification_click_from_arguments(),
         single_instance: manifest.bundle.is_single_instance(),
         bundle_id: manifest.bundle.id,
         source_map: program.source_map,
@@ -681,6 +703,26 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
 /// or a clicked link on Windows and Linux (RFC-0073 §6). Flags are left alone.
 fn open_items_from_arguments() -> Vec<byard_core::OpenItem> {
     byard_core::OpenItem::from_args(std::env::args().skip(1))
+}
+
+/// The prefix Windows puts before the id in a toast's launch text (RFC-0073
+/// §5), so a click that starts the app is found again in its arguments.
+const NOTIFICATION_CLICK_PREFIX: &str = "byard-notification:";
+
+/// The id of the notification whose click started this app, if one did.
+fn notification_click_from_arguments() -> Option<String> {
+    notification_click_from_args(std::env::args().skip(1))
+}
+
+/// [`notification_click_from_arguments`] over any arguments, so a test can
+/// say them.
+fn notification_click_from_args(args: impl IntoIterator<Item = String>) -> Option<String> {
+    args.into_iter()
+        .filter(|arg| !arg.starts_with('-'))
+        .find_map(|arg| {
+            arg.strip_prefix(NOTIFICATION_CLICK_PREFIX)
+                .map(str::to_string)
+        })
 }
 
 /// A program with nothing to run, as a diagnostic: it is anchored to the start
@@ -730,6 +772,12 @@ struct Host {
     /// URLs and files this launch was started with (RFC-0073 §6), delivered
     /// once the engine is up.
     initial_open: Vec<byard_core::OpenItem>,
+    /// `[system] open_schemes`, kept so a bridge arriving after the registry
+    /// was configured reconfigures `System` with both.
+    open_schemes: Vec<String>,
+    /// Notification clicks that arrived before the engine was up (a click
+    /// that relaunched the app, RFC-0073 §5), delivered once it is.
+    pending_notification_clicks: Vec<String>,
 }
 
 impl PlatformHost for Host {
@@ -790,9 +838,10 @@ impl PlatformHost for Host {
     }
 
     fn on_redraw_round(&mut self, surfaces: &[byard_core::SurfaceId]) -> Result<(), ByardError> {
-        // The first frame has mounted the tree, so its `on open` handlers can
-        // take what this launch was started with.
-        self.deliver_initial_open();
+        // The first frame has mounted the tree, so its `on open` and
+        // `on notification_click` handlers can take what this launch was
+        // started with.
+        self.deliver_initial_events();
         match self.engine.as_mut() {
             Some(engine) => engine.render_surfaces(surfaces),
             None => Ok(()),
@@ -889,7 +938,7 @@ impl PlatformHost for Host {
     }
 
     fn on_redraw(&mut self, surface: byard_core::SurfaceId) -> Result<(), ByardError> {
-        self.deliver_initial_open();
+        self.deliver_initial_events();
         let Some(engine) = self.engine.as_mut() else {
             return Ok(());
         };
@@ -929,6 +978,22 @@ impl PlatformHost for Host {
             (0.0, 0.0),
             Some(byard_core::InputPayload::Open(item)),
         );
+    }
+
+    fn on_system_bridge(&mut self, bridge: Arc<dyn byard_core::cap::system::SystemBridge>) {
+        byard_core::cap::configure_system_with(
+            &mut self.registry,
+            &self.open_schemes,
+            Some(bridge),
+        );
+    }
+
+    fn on_notification_click(&mut self, id: String) {
+        if self.engine.is_none() {
+            self.pending_notification_clicks.push(id);
+            return;
+        }
+        self.push_notification_click(&id);
     }
 
     fn on_system_scheme(&mut self, dark: bool) {
@@ -1157,12 +1222,26 @@ impl Host {
     }
 
     /// Forwards one OS event of `surface` to the logic thread's queue.
-    /// Hands the engine the URLs and files this launch was started with, once
-    /// it is up (`on open` handlers are mounted by then).
-    fn deliver_initial_open(&mut self) {
+    /// Hands the engine the URLs, files and notification clicks this launch
+    /// was started with, once it is up (their handlers are mounted by then).
+    fn deliver_initial_events(&mut self) {
         for item in std::mem::take(&mut self.initial_open) {
             self.on_open(item);
         }
+        for id in std::mem::take(&mut self.pending_notification_clicks) {
+            self.push_notification_click(&id);
+        }
+    }
+
+    /// Queues one notification click for the logic thread.
+    fn push_notification_click(&self, id: &str) {
+        self.push_on(
+            byard_core::SurfaceId::MAIN,
+            byard_core::EventKind::NotificationClick,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::NotificationClick(id.to_string())),
+        );
     }
 
     fn push_on(
@@ -1970,6 +2049,26 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_toast_launch_argument_is_a_notification_click() {
+        assert_eq!(
+            notification_click_from_args([
+                "--flag".to_string(),
+                "byard-notification:dl-1".to_string()
+            ]),
+            Some("dl-1".to_string())
+        );
+        assert_eq!(
+            notification_click_from_args(["myapp://doc/1".to_string()]),
+            None
+        );
+        // A flag is never the launch text, even if it looks like one.
+        assert_eq!(
+            notification_click_from_args(["--byard-notification:x".to_string()]),
+            None
+        );
     }
 
     /// A controller the app provides, under a name of its own.

@@ -10,13 +10,13 @@ context TabsStyle {
 
 View Main() {
     var page = 1
-    Column #[bg: 0x14141C, p: 24, gap: 24, width: 420] {
+    Column #[bg: 0x14141C, p: 24, gap: 24, grow: 1] {
         Tabs(bind: page) {
             Tab("Flights", 0)
             Tab("Hotels and stays", 1)
             Tab("Cars", 2)
         }
-        Row #[gap: 12] {
+        Row #[gap: 8] {
             Pill("Default")
             Pill("Tinted", color: 0x3B82F6)
         }
@@ -50,18 +50,18 @@ View Tab(label: Str, index: Int) {
             tw = it.w
             s.place(index, tx, tw)
         }
-        Text(label) #[color: index == s.current ? 0xFFFFFF : 0x8A8AA0]
+        Text(label) #[color: index == s.current ? 0xE8E9EC : 0x8A8AA0]
     }
 }
 
 View Pill(label: Str, color: Color? = none) {
-    Box #[bg: color ?? 0x2A2A3A, p: 10, radius: 16] {
-        Text(label) #[color: 0xFFFFFF]
+    Box #[bg: color ?? 0x2A2A3A, p: (vertical: 8, horizontal: 16), radius: 16] {
+        Text(label) #[color: 0xE8E9EC]
     }
 }
 
 View Counter(bind n: Int = 0) {
     Box #[bg: 0x2A2A3A, p: 12, radius: 8, tap => n = n + 1] {
-        Text("Taps: {n}") #[color: 0xFFFFFF]
+        Text("Taps: {n}") #[color: 0xE8E9EC]
     }
 }

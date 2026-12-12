@@ -10,7 +10,7 @@
 // continuous-corner profile; `1.0` is a pronounced squircle.
 //
 // What to look for, top to bottom:
-//   1. The ramp: same `radius: 28`, seven profiles. The circle's corner meets
+//   1. The ramp: same `radius: 28`, six profiles. The circle's corner meets
 //      its straight edge at a curvature discontinuity you can see once you know
 //      to look; the squircle's does not.
 //   2. The shadow and the border follow the *same* profile as the fill, a
@@ -21,12 +21,14 @@
 View Main() {
     var squircled = false
 
-    Column #[bg: 0x14161C, p: 32, gap: 28, width: 760] {
+    // Every shape is the same blue, so the only thing that differs between
+    // them is the corner.
+    Column #[bg: 0x14161C, p: 32, gap: 12, grow: 1] {
         Text("smooth, the corner profile radius is measured with")
-            #[color: 0xF2F3F5, size: 20, weight: bold]
+            #[color: 0xF2F3F5, size: 20, weight: medium]
 
         // ── 1. The ramp ──────────────────────────────────────────────────
-        Text("radius: 28, smooth 0 → 1") #[color: 0x8A90A0, size: 13]
+        Text("radius: 28, smooth 0 → 1") #[color: 0x8A90A0, size: 13, mt: 12]
         Row #[gap: 12] {
             Box #[bg: 0x5B8DEF, radius: 28, smooth: 0.0, width: 92, height: 92] {}
             Box #[bg: 0x5B8DEF, radius: 28, smooth: 0.2, width: 92, height: 92] {}
@@ -38,7 +40,7 @@ View Main() {
 
         // ── 2. Shadow and border take the same profile (§Q2) ─────────────
         Text("the shadow and the border share the caster's profile")
-            #[color: 0x8A90A0, size: 13]
+            #[color: 0x8A90A0, size: 13, mt: 12]
         Row #[gap: 20] {
             Box #[
                 bg: 0xFFFFFF,
@@ -69,9 +71,9 @@ View Main() {
 
         // ── 3. It animates (paint-class, RFC-0010) ───────────────────────
         Text("tap the card, smooth is animatable, and moves no layout")
-            #[color: 0x8A90A0, size: 13]
+            #[color: 0x8A90A0, size: 13, mt: 12]
         Box #[
-            bg: 0xE8734A,
+            bg: 0x5B8DEF,
             radius: 44,
             width: 220,
             height: 120,
@@ -80,11 +82,11 @@ View Main() {
             => squircled = !squircled
 
         // ── 4. The Canvas `rect` kind takes the same scalar (§S3) ────────
-        Text("Canvas rect(…, smooth:)") #[color: 0x8A90A0, size: 13]
-        Canvas #[width: 320, height: 110, bg: 0x1C1F27] {
-            rect(x: 16, y: 15, w: 80, h: 80, radius: 34, smooth: 0.0, fill: 0x4CC38A)
-            rect(x: 120, y: 15, w: 80, h: 80, radius: 34, smooth: 0.6, fill: 0x4CC38A)
-            rect(x: 224, y: 15, w: 80, h: 80, radius: 34, smooth: 1.0, fill: 0x4CC38A)
+        Text("Canvas rect(…, smooth:)") #[color: 0x8A90A0, size: 13, mt: 12]
+        Canvas #[width: 320, height: 112, bg: 0x1C1F27] {
+            rect(x: 16, y: 16, w: 80, h: 80, radius: 34, smooth: 0.0, fill: 0x5B8DEF)
+            rect(x: 120, y: 16, w: 80, h: 80, radius: 34, smooth: 0.6, fill: 0x5B8DEF)
+            rect(x: 224, y: 16, w: 80, h: 80, radius: 34, smooth: 1.0, fill: 0x5B8DEF)
         }
     }
 }

@@ -160,7 +160,9 @@ error that names it and suggests the closest one, not something quietly ignored.
 - **`[theme.typography]`** declares text styles: `{ size, family, weight, tracking,
   line_height }`. Only `size` is required. `weight` is `thin`, `light`, `regular`,
   `medium`, `semibold`, `bold` or `black`, and `family` names one of your fonts.
-- **`[theme.shape]`** declares corner radii.
+- **`[theme.shape]`** declares corner radii: a number for all four corners, or a list
+  of four for a shape that is round in some corners and sharp in others. See
+  [shapes with four corners](#shapes-with-four-corners).
 - **`[theme.motion]`** names springs and durations for `with`: a table with `stiffness`
   and a `damping_ratio` is a spring, a whole number is a duration in milliseconds. See
   [named motion](motion.md#named-motion).
@@ -179,6 +181,39 @@ View Main() {
 
 A `typo` is written bare, as above, or through the theme as `t.hero`. A screen says
 which *kind* of text it shows, and the theme says how that looks.
+
+## Shapes with four corners
+
+A shape token is one radius, or four. A list gives each corner its own, in the order a
+`radius:` quad takes them: top left, top right, bottom right, bottom left.
+
+```toml
+[theme.shape]
+ticket = [16, 16, 0, 16]
+leaf = [28, 0, 28, 0]
+leaf_alt = [0, 28, 0, 28]
+```
+
+`radius: t.ticket` is then the same as writing `radius: (16, 16, 0, 16)`, and the shape
+lives in the theme with the colours: a design system whose shapes mix round and sharp
+corners names each one once, and a screen says which shape a thing has, not its four
+numbers. A `with` moves each corner on its own, so one shape token morphs into another:
+
+```byld,ignore
+// Uses the shape tokens declared in byard.toml above.
+View Main() {
+    inject Theme as t
+    Box #[bg: t.primary, width: 160, height: 48, radius: t.ticket with t.springSpatialFast] {
+        on hover { radius: t.cornerFull with t.springSpatialFast }
+        on pressed { radius: t.cornerNone with t.springEffectsFast }
+    }
+}
+```
+
+A list of anything but four lengths, or a negative radius, is an error in `byard.toml`
+that shows both forms. A four-corner token is a radius and nothing else: where a single
+length is wanted, as in `p:`, it is a type error. The sample `examples/identity` builds
+Byard's own identity this way.
 
 ## One colour is enough: seeds
 

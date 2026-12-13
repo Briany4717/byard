@@ -653,6 +653,36 @@ fn theme_shape_accessor_sets_corner_radius() {
     );
 }
 
+/// A shape token with a radius per corner paints each corner its own: a
+/// design system whose shapes mix round and sharp corners names them once.
+#[test]
+fn theme_shape_token_with_four_corners_rounds_each_corner_on_its_own() {
+    let mut theme = super::super::theme::Theme::byard_base();
+    theme.set_shape_corners("ticket", [16.0, 16.0, 0.0, 16.0]);
+    let mut interp = Interpreter::new();
+    interp.set_theme(theme);
+    let frame = theme_render(
+        &mut interp,
+        "View C() {\n inject Theme as t\n Box #[bg: 0x222222, radius: t.ticket, width: 80, height: 40] {}\n}",
+    );
+    assert_eq!(frame.instances()[0].radii, [16.0, 16.0, 0.0, 16.0]);
+}
+
+/// The quad token reads as the tuple a `radius:` writes, so a `?:` between two
+/// shape tokens picks one or the other whole.
+#[test]
+fn a_four_corner_shape_token_works_on_either_side_of_a_choice() {
+    let mut theme = super::super::theme::Theme::byard_base();
+    theme.set_shape_corners("ticket", [16.0, 16.0, 0.0, 16.0]);
+    let mut interp = Interpreter::new();
+    interp.set_theme(theme);
+    let frame = theme_render(
+        &mut interp,
+        "View C() {\n inject Theme as t\n let on = false\n Box #[bg: 0x222222, radius: on ? t.cornerNone : t.ticket, width: 80, height: 40] {}\n}",
+    );
+    assert_eq!(frame.instances()[0].radii, [16.0, 16.0, 0.0, 16.0]);
+}
+
 #[test]
 fn manifest_custom_token_resolves_over_base() {
     let mut theme = super::super::theme::Theme::byard_base();

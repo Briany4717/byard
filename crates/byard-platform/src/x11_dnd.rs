@@ -13,27 +13,51 @@
 //! owns the window (winit's connection), never to another. What a second
 //! client can ask is the server where the pointer is, and that answer does
 //! not depend on the grab: the server tracks the pointer through the whole
-//! drag. So when a file event is handled, the pointer is queried against
-//! the window it was dropped on, on a fresh connection (file events are
-//! rare: one hover and one drop per drag). The query is exact server
+//! drag. So the pointer is queried against the window the file hovers, on
+//! a connection of this module's own, opened on first use and kept for the
+//! thread (the hover is polled about once a frame while it lasts, so a
+//! connection per query would be one per frame). The query is exact server
 //! state, inside the window or out, so it needs no plausibility check:
 //! routing at it hits the element under the pointer, or nothing, which is
 //! the same answer the stale cursor would have given by accident.
 
+use std::cell::RefCell;
+
 use x11rb::protocol::xproto::{ConnectionExt, Window};
+use x11rb::rust_connection::RustConnection;
+
+thread_local! {
+    /// The connection the pointer is asked on: opened on first use, kept
+    /// while it answers, dropped after an error so the next query reopens
+    /// it.
+    static CONNECTION: RefCell<Option<RustConnection>> = const { RefCell::new(None) };
+}
 
 /// The pointer's position against `window`, in logical pixels: where it
 /// is, inside the window or out. `None` only where there is no X server
 /// to ask; the caller then keeps the last cursor move, all a non-X11
 /// backend ever had.
 pub(crate) fn pointer_in(window: Window, scale: f64) -> Option<(f32, f32)> {
-    let (conn, _screen) = x11rb::connect(None).ok()?;
-    let reply = conn.query_pointer(window).ok()?.reply().ok()?;
-    Some(local_point(
-        i32::from(reply.win_x),
-        i32::from(reply.win_y),
-        scale,
-    ))
+    CONNECTION.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = x11rb::connect(None).ok().map(|(conn, _screen)| conn);
+        }
+        let reply = slot
+            .as_ref()?
+            .query_pointer(window)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok());
+        if reply.is_none() {
+            *slot = None;
+        }
+        let reply = reply?;
+        Some(local_point(
+            i32::from(reply.win_x),
+            i32::from(reply.win_y),
+            scale,
+        ))
+    })
 }
 
 /// A physical point inside a window as a logical one: the scale division a

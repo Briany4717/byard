@@ -28,7 +28,8 @@ View Main() {
                         drag_out: { kind: .text, value: t },
                         drag_end(e) => {
                             if e.outside {
-                                torn = torn + [{ id: next_id, name: t, x: e.screen.x, y: e.screen.y }]
+                                torn = torn
+                                    + [{ id: next_id, name: t, x: e.screen.x, y: e.screen.y }]
                                 next_id = next_id + 1
                             }
                         },
@@ -43,12 +44,7 @@ View Main() {
     }
 
     for w in torn key w.id {
-        Window #[
-            title: "Torn off: {w.name}",
-            width: 320,
-            height: 200,
-            position: (w.x, w.y),
-        ] {
+        Window #[title: "Torn off: {w.name}", width: 320, height: 200, position: (w.x, w.y)] {
             Column #[p: 16, gap: 8, bg: 0xECE6F0, grow: 1] {
                 Text("{w.name}") #[size: 20, weight: 600, color: 0x1D1B20]
                 Text("This window was opened where the tab was dropped.")

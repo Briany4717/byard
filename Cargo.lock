@@ -720,6 +720,7 @@ dependencies = [
  "wayland-backend",
  "wgpu",
  "winit",
+ "x11rb",
  "xkbcommon-dl",
 ]
 

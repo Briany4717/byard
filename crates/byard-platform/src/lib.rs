@@ -30,6 +30,8 @@ mod unsupported;
 )]
 mod wayland_dnd;
 mod windows;
+#[cfg(target_os = "linux")]
+mod x11_dnd;
 
 pub use clipboard::SystemClipboard;
 
@@ -93,6 +95,15 @@ fn file_drop(path: &std::path::Path, at: (f32, f32)) -> DropData {
         at,
         ..DropData::default()
     }
+}
+
+/// Where a winit file event is routed (RFC-0073 §2): the pointer position
+/// asked of the X server (`x11_dnd`) when it was inside the window, else
+/// the last cursor move into it. On X11 the stale cursor is where the
+/// pointer was before the drag began, under the source's pointer grab
+/// never updated by the drag at all, so the asked position is the drop's.
+fn drag_event_point(stale: (f32, f32), refreshed: Option<(f32, f32)>) -> (f32, f32) {
+    refreshed.unwrap_or(stale)
 }
 
 #[cfg(feature = "a11y")]
@@ -259,6 +270,14 @@ impl WinitHost {
             }
         });
 
+        #[cfg(target_os = "linux")]
+        let x11_backend = {
+            use winit::platform::x11::EventLoopExtX11;
+            event_loop.is_x11()
+        };
+        #[cfg(not(target_os = "linux"))]
+        let x11_backend = false;
+
         let mut app = WinitApp {
             multi: host.is_multi_surface(),
             host,
@@ -278,6 +297,7 @@ impl WinitHost {
             modifiers: KeyModifiers::default(),
             access_proxy,
             access: access::Bridges::new(),
+            x11_backend,
         };
 
         event_loop
@@ -299,16 +319,41 @@ struct Slot {
     /// The caret last handed to this window's IME, `None` while it is off
     /// (RFC-0040 §4). Kept so the window is only told when something changed.
     ime_caret: Option<byard_core::frame::Rect>,
+    /// The window's id on the X server (RFC-0073 §2), `0` off X11: what a
+    /// file event's pointer position is queried against (`x11_dnd`).
+    x11_id: u32,
 }
 
 impl Slot {
     fn new(window: Arc<Window>) -> Self {
+        let x11_id = xlib_window_id(&window);
         Self {
             window,
             cursor_pos: (0.0, 0.0),
             ime_caret: None,
+            x11_id,
         }
     }
+}
+
+/// The window's id on the X server, for the drag-position watch, or `0`
+/// where the window has none (Wayland, and every non-Linux platform).
+#[cfg(target_os = "linux")]
+fn xlib_window_id(window: &Window) -> u32 {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle().map(|h| h.as_raw()) {
+        // An X resource id fits a `u32` on any server there is; one that
+        // did not would simply never be watched. winit's X11 backend
+        // reports the XCB spelling of the same id.
+        Ok(RawWindowHandle::Xlib(handle)) => u32::try_from(handle.window).unwrap_or(u32::MAX),
+        Ok(RawWindowHandle::Xcb(handle)) => handle.window.get(),
+        _ => 0,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn xlib_window_id(_window: &Window) -> u32 {
+    0
 }
 
 /// The smallest or largest size a window may be resized to, from a bound per
@@ -360,6 +405,10 @@ fn window_attributes(
 /// no window at first: the logic thread is started, and a window is made for
 /// each [`byard_core::SurfaceChange::Create`] it asks for, the first of which
 /// is the engine's first surface.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag is its own startup fact, read where it is used"
+)]
 struct WinitApp<H: PlatformHost> {
     host: H,
     /// Whether the program has several windows, asked of the host once.
@@ -403,6 +452,10 @@ struct WinitApp<H: PlatformHost> {
     access_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     /// The screen-reader adapter of each window, once it exists (RFC-0042).
     access: access::Bridges,
+    /// Whether the event loop runs on X11, asked of winit once at startup:
+    /// only there does a file event arrive without its position (RFC-0073
+    /// §2, see `x11_dnd`).
+    x11_backend: bool,
 }
 
 /// The host's windows as [`windows::Backend`]: the real thing.
@@ -562,6 +615,38 @@ impl<H: PlatformHost> WinitApp<H> {
             .iter()
             .find(|(_, s)| s.window.id() == window_id)
             .map(|(id, s)| (id, s.window.clone()))
+    }
+
+    /// Where a file event on `surface` is routed (RFC-0073 §2): where the
+    /// pointer is now, on X11, else the last cursor move into the window.
+    /// The chosen point becomes the slot's cursor, so the next event
+    /// starts from it.
+    fn drag_point(&mut self, surface: SurfaceId) -> (f32, f32) {
+        let stale = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
+        #[cfg(target_os = "linux")]
+        let refreshed = self.refreshed_drag_position(surface);
+        #[cfg(not(target_os = "linux"))]
+        let refreshed: Option<(f32, f32)> = None;
+        let point = drag_event_point(stale, refreshed);
+        if let Some(slot) = self.slots.get_mut(surface) {
+            slot.cursor_pos = point;
+        }
+        point
+    }
+
+    /// The pointer's position in `surface`'s window right now, asked of
+    /// the X server (`x11_dnd`). `None` off X11, or where the pointer is
+    /// not in the window.
+    #[cfg(target_os = "linux")]
+    fn refreshed_drag_position(&self, surface: SurfaceId) -> Option<(f32, f32)> {
+        if !self.x11_backend {
+            return None;
+        }
+        let slot = self.slots.get(surface)?;
+        if slot.x11_id == 0 {
+            return None;
+        }
+        x11_dnd::pointer_in(slot.x11_id, slot.window.scale_factor())
     }
 
     /// Runs `f` on the window bookkeeping with a [`Real`] backend; a window
@@ -838,10 +923,12 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             }
 
             // RFC-0073 §2: file drops, which is what winit delivers on
-            // macOS, Windows and X11. The pointer is where the last move put
-            // it; a drop without a move yet is at the window's corner.
+            // macOS, Windows and X11, with no position of their own. On X11
+            // `drag_point` asks the server where the pointer is (`x11_dnd`);
+            // everywhere else the point is where the last move put it, the
+            // window's corner until the first.
             WindowEvent::HoveredFile(path) => {
-                let (x, y) = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
+                let (x, y) = self.drag_point(surface);
                 self.host.on_drag_entered(surface, file_drop(&path, (x, y)));
                 redraw(&window);
             }
@@ -850,7 +937,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 redraw(&window);
             }
             WindowEvent::DroppedFile(path) => {
-                let (x, y) = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
+                let (x, y) = self.drag_point(surface);
                 self.host.on_drop(surface, file_drop(&path, (x, y)));
                 redraw(&window);
             }
@@ -1392,5 +1479,19 @@ mod tests {
         assert_eq!(data.files, ["/tmp/a.txt"]);
         assert_eq!(data.at, (12.0, 34.0));
         assert!(data.urls.is_empty() && data.text.is_none() && data.image.is_none());
+    }
+
+    #[test]
+    fn a_file_event_routes_to_the_drag_position_not_the_stale_cursor() {
+        // The stale cursor is where the last move into the window left the
+        // pointer (here, outside it entirely, from window creation). The
+        // point asked of the X server is where the pointer actually is,
+        // and it is the one the drop must land on.
+        assert_eq!(
+            drag_event_point((-5.0, 533.0), Some((280.0, 60.0))),
+            (280.0, 60.0)
+        );
+        // With no drag heard of, the last move is all there is.
+        assert_eq!(drag_event_point((-5.0, 533.0), None), (-5.0, 533.0));
     }
 }

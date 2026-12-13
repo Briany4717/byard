@@ -204,6 +204,12 @@ View Main() {
 }
 ```
 
+What arrives depends on the platform. On X11 a drop is always files: an image file dragged
+in is one of `d.files`, not `d.image`, so an element that accepts only `.image` never lights
+up for it. The drop lands under the pointer the X server reports, which is exact for an X11
+source. Under XWayland a drag from a Wayland app moves a pointer the X server never sees,
+so the drop lands where the pointer was before the drag began.
+
 An element with `drag_out: { kind: .file, value: path }` (or `.url` or `.text`) offers that
 item to another app when a drag on it leaves the window; inside the window it is an
 ordinary drag, so a tab strip can still reorder. When a drag ends outside every window,

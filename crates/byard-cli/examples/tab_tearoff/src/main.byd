@@ -6,8 +6,9 @@
 // Drag a tab out of the window and let go: `drag_end(e)` says `e.outside` and
 // where on the screen it was, and the tab gets a window of its own. Every
 // tear-off is its own entry in `torn`, so tearing off again opens another
-// window. Inside the window the same gesture is an ordinary drag, so the strip
-// could reorder.
+// window, and closing one takes its entry out again (a window with no `close =>`
+// would end the program). Inside the window the same gesture is an ordinary
+// drag, so the strip could reorder.
 type Torn = { id: Int, name: Str, x: Float, y: Float }
 
 View Main() {
@@ -44,7 +45,13 @@ View Main() {
     }
 
     for w in torn key w.id {
-        Window #[title: "Torn off: {w.name}", width: 320, height: 200, position: (w.x, w.y)] {
+        Window #[
+            title: "Torn off: {w.name}",
+            width: 320,
+            height: 200,
+            position: (w.x, w.y),
+            close => torn = torn.filter(x => x.id != w.id),
+        ] {
             Column #[p: 16, gap: 8, bg: 0xECE6F0, grow: 1] {
                 Text("{w.name}") #[size: 20, weight: 600, color: 0x1D1B20]
                 Text("This window was opened where the tab was dropped.")

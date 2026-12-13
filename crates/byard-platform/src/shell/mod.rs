@@ -93,6 +93,10 @@ use crate::windows::{Backend, Windows};
 pub struct ShellHost {
     title: String,
     app_id: String,
+    /// Whether the program writes no `Panel`: it then ends with its last
+    /// window, as a program of windows always has, instead of running until
+    /// it is stopped. See [`windows_only`](Self::windows_only).
+    windows_only: bool,
 }
 
 impl ShellHost {
@@ -103,20 +107,35 @@ impl ShellHost {
         Self {
             title: title.into(),
             app_id: app_id.into(),
+            windows_only: false,
         }
+    }
+
+    /// Marks the program as one of windows only, with no `Panel`: it ends when
+    /// its last window closes (RFC-0068 §2), as on every other backend, rather
+    /// than running until it is told to stop, which is what a program with
+    /// panels does, having no last window.
+    ///
+    /// The compositor's `zwlr_layer_shell_v1` is then not needed, and a program
+    /// that writes a `Panel` still stops at startup with `PanelsUnsupported`
+    /// saying the layer shell is missing.
+    #[must_use]
+    pub fn windows_only(mut self) -> Self {
+        self.windows_only = true;
+        self
     }
 
     /// Connects to the compositor and runs `host` until the program is
     /// stopped. A program with panels has no last window, so it ends when it is
     /// told to (a `Window`'s `close =>` that quits, a signal), not because a
-    /// surface went.
+    /// surface went; a windows-only program ends with its last window.
     ///
     /// # Errors
     ///
     /// [`ByardError::Platform`] saying `PanelsUnsupported` when there is no
-    /// Wayland session or the compositor has no `zwlr_layer_shell_v1`, before
-    /// anything is made; or whatever a host callback or the connection fails
-    /// with.
+    /// Wayland session, or when the program writes a `Panel` and the
+    /// compositor has no `zwlr_layer_shell_v1`, before anything is made; or
+    /// whatever a host callback or the connection fails with.
     pub fn run(self, host: impl PlatformHost + 'static) -> Result<(), ByardError> {
         run(self, Box::new(host))
     }
@@ -195,9 +214,11 @@ pub(crate) struct Shell {
     compositor: CompositorState,
     outputs: OutputState,
     seats: SeatState,
-    layers: LayerShell,
-    /// The layer-shell version bound, 1 to 4.
-    layer_version: u32,
+    /// The layer shell, when the compositor offers `zwlr_layer_shell_v1`;
+    /// `None` on one that does not, where only windows and popups are made.
+    layers: Option<LayerShell>,
+    /// The layer-shell version bound, 1 to 4, with [`layers`](Self::layers).
+    layer_version: Option<u32>,
     xdg: Option<XdgShell>,
     viewporter: Option<WpViewporter>,
     fractional_manager: Option<WpFractionalScaleManagerV1>,
@@ -251,11 +272,10 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
     })?;
     let qh = queue.handle();
 
-    let layer_version = advertised(&globals, layer::INTERFACE)
-        .map(layer::bound_version)
-        .ok_or_else(|| platform_error(unsupported::no_layer_shell()))?;
-    let layers = LayerShell::bind(&globals, &qh)
-        .map_err(|_| platform_error(unsupported::no_layer_shell()))?;
+    let layers = LayerShell::bind(&globals, &qh).ok();
+    let layer_version = layers.as_ref().map(|_| {
+        advertised(&globals, layer::INTERFACE).map_or(layer::MAX_VERSION, layer::bound_version)
+    });
     let compositor = CompositorState::bind(&globals, &qh)
         .map_err(|e| platform_error(format!("this compositor has no wl_compositor: {e}")))?;
 
@@ -285,7 +305,11 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         viewporter: globals.bind(&qh, 1..=1, ()).ok(),
         fractional_manager: globals.bind(&qh, 1..=1, ()).ok(),
         cursor_shape: CursorShapeManager::bind(&globals, &qh).ok(),
-        wins: Windows::for_shell(),
+        wins: if cfg.windows_only {
+            Windows::default()
+        } else {
+            Windows::for_shell()
+        },
         surfs: PerSurface::new(),
         waiting: Vec::new(),
         queued: Vec::new(),
@@ -531,6 +555,11 @@ impl Shell {
     }
 
     fn make_panel(&mut self, id: SurfaceId, spec: &SurfaceSpec) -> Result<(), String> {
+        let (Some(layers), Some(layer_version)) = (self.layers.as_ref(), self.layer_version) else {
+            // The compositor offers no zwlr_layer_shell_v1, so no panel can be
+            // made on it (RFC-0068 §3).
+            return Err(unsupported::no_layer_shell());
+        };
         let Some(l) = spec.layer.as_ref() else {
             return Err("a panel has no layer-shell part".to_string());
         };
@@ -547,14 +576,14 @@ impl Shell {
         let output = output.flatten();
         let (wl, viewport, fractional) = self.new_wl_surface(id);
         let scale = self.first_scale(spec);
-        let layer_surface = self.layers.create_layer_surface(
+        let layer_surface = layers.create_layer_surface(
             &self.qh,
             wl.clone(),
             layer::layer(l.layer),
             Some(l.namespace.clone()),
             output.as_ref(),
         );
-        let wire = layer::Wire::of(l, spec.size, self.layer_version, false);
+        let wire = layer::Wire::of(l, spec.size, layer_version, false);
         let changes = wire.changes_from(None);
         if changes.anchor {
             layer_surface.set_anchor(wire.anchor);
@@ -719,7 +748,10 @@ impl Shell {
             return;
         }
         let focused_field = self.host.text_input(id).is_some();
-        let version = self.layer_version;
+        // A layer surface only exists when the layer shell was bound, so the
+        // version is there with it; 0 stands in elsewhere, where no layer
+        // wire is ever built.
+        let version = self.layer_version.unwrap_or(0);
         let Some(surf) = self.surfs.get_mut(id) else {
             return;
         };
@@ -1047,7 +1079,10 @@ impl Shell {
     /// follows whether it has a focused text field (RFC-0068 §3). Looked at
     /// after each frame, which is when focus moves.
     fn refresh_keyboard_modes(&mut self, ids: &[SurfaceId]) {
-        if self.layer_version >= layer::ON_DEMAND_SINCE {
+        if self
+            .layer_version
+            .is_none_or(|v| v >= layer::ON_DEMAND_SINCE)
+        {
             return;
         }
         for &id in ids {

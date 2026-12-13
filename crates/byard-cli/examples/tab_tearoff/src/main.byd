@@ -4,13 +4,16 @@
 //   cargo run -p byard-cli -- dev crates/byard-cli/examples/tab_tearoff
 //
 // Drag a tab out of the window and let go: `drag_end(e)` says `e.outside` and
-// where on the screen it was, and the tab gets a window of its own. Inside the
-// window the same gesture is an ordinary drag, so the strip could reorder.
+// where on the screen it was, and the tab gets a window of its own. Every
+// tear-off is its own entry in `torn`, so tearing off again opens another
+// window. Inside the window the same gesture is an ordinary drag, so the strip
+// could reorder.
+type Torn = { id: Int, name: Str, x: Float, y: Float }
+
 View Main() {
     var tabs = ["Docs", "News"]
-    var torn = ""
-    var drop_x = 0.0
-    var drop_y = 0.0
+    var torn: List<Torn> = []
+    var next_id = 1
 
     Window #[title: "Tabs", width: 420, height: 260] as main {
         Column #[p: 16, gap: 12, bg: 0xFFFBFE, grow: 1] {
@@ -25,9 +28,8 @@ View Main() {
                         drag_out: { kind: .text, value: t },
                         drag_end(e) => {
                             if e.outside {
-                                torn = t
-                                drop_x = e.screen.x
-                                drop_y = e.screen.y
+                                torn = torn + [{ id: next_id, name: t, x: e.screen.x, y: e.screen.y }]
+                                next_id = next_id + 1
                             }
                         },
                     ] {
@@ -35,20 +37,20 @@ View Main() {
                     }
                 }
             }
-            Text(torn == "" ? "Drag a tab out of the window." : "Tore off {torn}")
+            Text(torn.len == 0 ? "Drag a tab out of the window." : "Torn off: {torn.len}")
                 #[color: 0x49454F]
         }
     }
 
-    when torn != "" {
+    for w in torn key w.id {
         Window #[
-            title: "Torn off: {torn}",
+            title: "Torn off: {w.name}",
             width: 320,
             height: 200,
-            position: (drop_x, drop_y),
-        ] as torn_window {
+            position: (w.x, w.y),
+        ] {
             Column #[p: 16, gap: 8, bg: 0xECE6F0, grow: 1] {
-                Text("{torn}") #[size: 20, weight: 600, color: 0x1D1B20]
+                Text("{w.name}") #[size: 20, weight: 600, color: 0x1D1B20]
                 Text("This window was opened where the tab was dropped.")
                     #[color: 0x49454F]
             }

@@ -219,6 +219,10 @@ View Main() {
 }
 ```
 
+For a window per tear-off, keep the drops in a list and make the windows with a keyed `for`
+([windows](windows.md)): each `drag_end` that is `outside` appends a record, so tearing off
+again opens another window instead of moving the first. The `tab_tearoff` example in `crates/byard-cli/examples` does this.
+
 ### Handlers that take a value
 
 A handler can name what it is told. On a `TextField`, `input` and `change` run after

@@ -5,3 +5,15 @@ steps = [
     { drag = ["66,70", "500,300"] },
     { expect = "Torn off: Docs" },
 ]
+
+# The first window is the screen, so the torn window is centred over it at
+# +50+30 (a compositor places it; `position` is only a hint) and covers most of
+# the strip. The second drag starts on the part of "Docs" it leaves showing.
+[[test]]
+name = "tearing off again opens another window"
+size = "420x260"
+steps = [
+    { drag = ["66,70", "500,300"] },
+    { drag = ["30,70", "700,400"] },
+    { expect = "Torn off: 2" },
+]

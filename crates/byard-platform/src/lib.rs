@@ -169,8 +169,11 @@ impl WinitHost {
     }
 
     /// Gives the window an icon: tightly packed 8-bit RGBA, `width` by
-    /// `height`. Shown in the title bar and the taskbar on Windows and Linux;
-    /// macOS takes an app's icon from its bundle instead, and ignores this.
+    /// `height`. Shown in the title bar and the taskbar on Windows and on X11;
+    /// on Wayland the icon comes from the app's `.desktop` file through the
+    /// app id, and winit 0.30 (and the shell backend, which takes no icon)
+    /// ignore this there. macOS takes an app's icon from its bundle instead,
+    /// and ignores this.
     #[must_use]
     pub fn with_icon(mut self, rgba: Vec<u8>, width: u32, height: u32) -> Self {
         self.icon = Some((rgba, width, height));

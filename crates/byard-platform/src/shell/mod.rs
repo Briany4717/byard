@@ -58,7 +58,7 @@ use std::time::Duration;
 use byard_core::relay::FrameWaker;
 use byard_core::surface::InputRegion;
 use byard_core::{
-    ByardError, PerSurface, PlatformHost, ScreenInfo, SurfaceId, SurfaceKind,
+    ByardError, PerSurface, PlatformHost, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind,
     SurfaceSpec, WindowSize,
 };
 use smithay_client_toolkit::compositor::{CompositorState, Region};
@@ -100,6 +100,9 @@ pub struct ShellHost {
     /// window, as a program of windows always has, instead of running until
     /// it is stopped. See [`windows_only`](Self::windows_only).
     windows_only: bool,
+    /// The size the main window of a single-window program opens at, in
+    /// logical pixels. See [`with_size`](Self::with_size).
+    size: (u32, u32),
 }
 
 impl ShellHost {
@@ -107,11 +110,30 @@ impl ShellHost {
     /// whose windows carry `app_id` (the id a desktop matches `.desktop` files
     /// and window rules to).
     pub fn new(title: impl Into<String>, app_id: impl Into<String>) -> Self {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the default window size is small positive whole logical pixels"
+        )]
+        let size = (
+            byard_core::SurfaceSpec::DEFAULT_SIZE.0 as u32,
+            byard_core::SurfaceSpec::DEFAULT_SIZE.1 as u32,
+        );
         Self {
             title: title.into(),
             app_id: app_id.into(),
             windows_only: false,
+            size,
         }
+    }
+
+    /// The size the one window of a single-window program opens at, in logical
+    /// pixels, the size the winit host's `new` takes. The default is the one a
+    /// window has always opened at, [`SurfaceSpec::DEFAULT_SIZE`].
+    #[must_use]
+    pub fn with_size(mut self, width: u32, height: u32) -> Self {
+        self.size = (width, height);
+        self
     }
 
     /// Marks the program as one of windows only, with no `Panel`: it ends when
@@ -247,6 +269,11 @@ pub(crate) struct Shell {
     a11y_tx: smithay_client_toolkit::reexports::calloop::channel::Sender<a11y::Message>,
     app_id: String,
     title: String,
+    /// The size the main window of a single-window program opens at.
+    main_size: (u32, u32),
+    /// The frame waker of the loop, handed to the host at `on_start` or, for
+    /// a single-window program, at `on_resume` with its main surface.
+    waker: FrameWaker,
     done: bool,
     fatal: Option<ByardError>,
 }
@@ -326,6 +353,8 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         a11y_tx,
         app_id: cfg.app_id,
         title: cfg.title,
+        main_size: cfg.size,
+        waker: waker.clone(),
         done: false,
         fatal: None,
     };
@@ -358,7 +387,34 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         "  the Wayland shell backend cannot read the system's light or dark setting yet; \
          `scheme = \"system\"` uses the theme's own scheme"
     );
-    shell.host.on_start(waker)?;
+    if shell.host.is_multi_surface() {
+        // A program of several surfaces opens no window until the logic
+        // thread asks for one.
+        shell.host.on_start(waker)?;
+    } else {
+        // A program of one window: the backend makes its window itself, as
+        // the winit host does at resume, and the host is told of it through
+        // `on_resume` when the compositor first configures it. The bookkeeping
+        // is the one a program of windows has, so the program ends with its
+        // last window.
+        let mut spec = SurfaceSpec::window(&shell.title);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "window sizes are small positive whole logical pixels"
+        )]
+        {
+            spec.size = (shell.main_size.0 as f32, shell.main_size.1 as f32);
+        }
+        let create = SurfaceChange::Create {
+            id: SurfaceId::MAIN,
+            spec,
+        };
+        if let Err(e) = shell.with_windows(|w, b| w.apply(&[create], b)) {
+            return Err(platform_error(e));
+        }
+    }
     shell.tell_screens();
 
     while !shell.done && shell.fatal.is_none() {
@@ -369,6 +425,7 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
             .map_err(platform_error)?;
         shell.after_dispatch();
     }
+    shell.host.on_exit();
     shell.fatal.take().map_or(Ok(()), Err)
 }
 
@@ -902,8 +959,15 @@ impl Shell {
         let Some(size) = self.window_size(id) else {
             return Ok(());
         };
-        self.host
-            .on_surface_created(&self.instance, id, wgpu_surface, size, transparent)?;
+        if id == SurfaceId::MAIN && !self.host.is_multi_surface() {
+            // The one window of a single-window program: the host starts its
+            // engine on it, as the winit host does at resume.
+            self.host
+                .on_resume(&self.instance, wgpu_surface, size, self.waker.clone())?;
+        } else {
+            self.host
+                .on_surface_created(&self.instance, id, wgpu_surface, size, transparent)?;
+        }
         if let Some(surf) = self.surfs.get_mut(id) {
             surf.drawable = true;
         }

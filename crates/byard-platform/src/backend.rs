@@ -1,9 +1,9 @@
 //! Which backend a program runs on, chosen once at startup (RFC-0068 §8,
-//! RFC-0071 §3/§4): on Linux with a Wayland session every program with a
-//! surface of its own runs on Byard's own Wayland backend, so a `Window`'s
-//! menus can be `xdg_popup`s of that window; without a Wayland session (X11)
-//! it runs on winit, as on macOS and Windows. One backend per display server,
-//! no setting to choose between them.
+//! RFC-0071 §3/§4): on Linux with a Wayland session every program runs on
+//! Byard's own Wayland backend, so a `Window`'s menus can be `xdg_popup`s of
+//! that window; without a Wayland session (X11) it runs on winit, as on macOS
+//! and Windows. One backend per display server, no setting to choose between
+//! them.
 //!
 //! The decision is a pure function of whether there is a Wayland session and
 //! the program's shape, so it is unit-tested without a display.
@@ -47,22 +47,19 @@ fn session_from_display(value: Option<&std::ffi::OsStr>) -> bool {
 }
 
 /// The backend for a program of this shape on this machine: the shell when
-/// there is a Wayland session and the program has a surface of its own (a
-/// `Window` or a `Panel`, so its menus can be popups of that window), winit
-/// otherwise, and a `Panel` with no Wayland session cannot run at all.
+/// there is a Wayland session, whatever the program writes (and a `Panel`
+/// makes it keep running past its last window, a program without one end with
+/// it), winit otherwise, and a `Panel` with no Wayland session cannot run at
+/// all.
 #[must_use]
-pub fn choose_backend(is_multi: bool, has_panel: bool) -> Backend {
-    choose_backend_on(
-        cfg!(target_os = "linux") && wayland_session(),
-        is_multi,
-        has_panel,
-    )
+pub fn choose_backend(has_panel: bool) -> Backend {
+    choose_backend_on(cfg!(target_os = "linux") && wayland_session(), has_panel)
 }
 
 /// [`choose_backend`], with the Wayland question answered by the caller, so
 /// the decision itself is testable without a display.
-fn choose_backend_on(wayland: bool, is_multi: bool, has_panel: bool) -> Backend {
-    if wayland && is_multi {
+fn choose_backend_on(wayland: bool, has_panel: bool) -> Backend {
+    if wayland {
         Backend::Shell {
             windows_only: !has_panel,
         }
@@ -78,33 +75,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_wayland_session_runs_a_multi_surface_program_on_the_shell() {
-        // A program with a `Window` on Wayland: the shell, ending with its
-        // last window.
+    fn a_wayland_session_runs_every_program_on_the_shell() {
+        // Any program without a `Panel` on Wayland, a single-window one
+        // included: the shell, ending with its last window, one path per
+        // platform.
         assert_eq!(
-            choose_backend_on(true, true, false),
+            choose_backend_on(true, false),
             Backend::Shell { windows_only: true }
         );
         // A program with a `Panel` on Wayland: the shell, running until it is
         // stopped, since a shell has no last window (RFC-0068 §2, Q11).
         assert_eq!(
-            choose_backend_on(true, true, true),
+            choose_backend_on(true, true),
             Backend::Shell {
                 windows_only: false
             }
         );
-        // A single-window program on Wayland still runs on winit for now.
-        assert_eq!(choose_backend_on(true, false, false), Backend::Winit);
     }
 
     #[test]
     fn without_wayland_windows_run_on_winit_and_a_panel_cannot_run() {
-        assert_eq!(choose_backend_on(false, true, false), Backend::Winit);
-        assert_eq!(choose_backend_on(false, false, false), Backend::Winit);
-        assert_eq!(
-            choose_backend_on(false, true, true),
-            Backend::PanelWithoutWayland
-        );
+        assert_eq!(choose_backend_on(false, false), Backend::Winit);
+        assert_eq!(choose_backend_on(false, true), Backend::PanelWithoutWayland);
     }
 
     #[test]

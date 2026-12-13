@@ -173,23 +173,18 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         title: title.clone(),
         namespace: manifest.name.clone(),
     };
-    run_app(app, &title, multi, panels, host)
+    run_app(app, &title, panels, host)
 }
 
 /// Runs the dev runner's `app` on the backend this display server gives a
 /// program of this shape: the Wayland shell backend in a Wayland session,
 /// where a `Window`'s menus can be `xdg_popup`s of that window, winit otherwise
 /// (RFC-0068 §8, RFC-0071 §3).
-fn run_app(
-    app: App,
-    title: &str,
-    multi: bool,
-    panels: bool,
-    host: WinitHost,
-) -> Result<(), String> {
-    match byard_platform::choose_backend(multi, panels) {
+fn run_app(app: App, title: &str, panels: bool, host: WinitHost) -> Result<(), String> {
+    match byard_platform::choose_backend(panels) {
         byard_platform::Backend::Shell { windows_only } => {
-            let shell = byard_platform::ShellHost::new(title, "dev.byard.Byard");
+            let shell =
+                byard_platform::ShellHost::new(title, "dev.byard.Byard").with_size(1280, 720);
             let shell = if windows_only {
                 shell.windows_only()
             } else {

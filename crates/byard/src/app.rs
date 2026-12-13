@@ -463,20 +463,32 @@ impl App {
             app_id: window_id.clone(),
         };
         if let byard_platform::Backend::Shell { windows_only } =
-            byard_platform::choose_backend(shape.is_multi(), shape.has_panel)
+            byard_platform::choose_backend(shape.has_panel)
         {
-            // On a Wayland session a program with surfaces of its own runs on
-            // the Wayland shell backend (RFC-0068 §8): windows are
-            // xdg_toplevels, and a menu of a window is an xdg_popup of it,
-            // which winit cannot make. Without one (X11) the program runs on
-            // winit as before.
+            // On a Wayland session every surface of the program runs on the
+            // Wayland shell backend (RFC-0068 §8): windows are xdg_toplevels,
+            // and a menu of a window is an xdg_popup of it, which winit cannot
+            // make. Without one (X11) the program runs on winit as before.
             let shell = byard_platform::ShellHost::new(self.title.clone(), window_id);
             let shell = if windows_only {
                 shell.windows_only()
             } else {
                 shell
             };
-            return shell.run(host);
+            return shell.with_size(width, height).run(host);
+        }
+        if shape.has_panel {
+            // A `Panel` needs a Wayland session (RFC-0068 §3). On Linux the
+            // shell backend is always built, so running it says what is
+            // missing the way it always has; elsewhere the build has no shell
+            // backend at all.
+            #[cfg(target_os = "linux")]
+            return byard_platform::ShellHost::new(self.title.clone(), window_id).run(host);
+            #[cfg(not(target_os = "linux"))]
+            {
+                drop(host);
+                return Err(ByardError::Platform(byard_platform::panels_not_built()));
+            }
         }
         let mut window = byard_platform::WinitHost::new(self.title.clone(), width, height)
             .with_app_id(window_id);

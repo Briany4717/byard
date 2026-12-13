@@ -18,7 +18,16 @@
 //! - **Wayland:** a surface whose `wl_surface.frame` callback has not arrived
 //!   for [`HIDDEN_GRACE`] is treated as hidden until the callback arrives; a
 //!   compositor that reports `Occluded` or minimised/suspended state is also
-//!   honoured.
+//!   honoured. On Hyprland 0.57 both signals exist: switching to another
+//!   workspace sends `xdg_toplevel` state `suspended` (xdg-shell v6) and stops
+//!   frame callbacks, and a fully covered window gets no `suspended` configure
+//!   but its frame callbacks stop too. winit's Wayland backend surfaces neither
+//!   (it never emits `Occluded` and does not expose the `suspended` bit), so a
+//!   winit window is detected through the callback stall alone: the host calls
+//!   `Window::pre_present_notify()` before each present, winit requests one
+//!   frame callback and withholds `RedrawRequested` until it returns, and the
+//!   stall is measured between presents. The Shell host, which owns its
+//!   Wayland queue, reads `suspended` directly as well.
 
 use std::time::Instant;
 
@@ -162,6 +171,38 @@ impl VisibilityTracker {
         if let Some(state) = self.surfaces.get_mut(id) {
             state.wayland_callback_since.get_or_insert(now);
         }
+    }
+
+    /// Forgets surface `id`'s pending Wayland frame clock without clearing a
+    /// stall: used when no frame is expected any more (the program settled),
+    /// so a visible but still window is not hidden for keeping no callback in
+    /// flight, while a surface already marked stalled stays hidden until a
+    /// callback really returns.
+    pub fn forget_wayland_pending(&mut self, id: SurfaceId) {
+        if let Some(state) = self.surfaces.get_mut(id) {
+            state.wayland_callback_since = None;
+        }
+    }
+
+    /// Forgets every surface's pending Wayland frame clock (see
+    /// [`Self::forget_wayland_pending`]).
+    pub fn forget_all_wayland_pending(&mut self) {
+        for (_, state) in self.surfaces.iter_mut() {
+            state.wayland_callback_since = None;
+        }
+    }
+
+    /// Whether surface `id` is hidden because its Wayland frame callback
+    /// stalled past [`HIDDEN_GRACE`].
+    #[must_use]
+    pub fn is_frame_stalled(&self, id: SurfaceId) -> bool {
+        self.surfaces.get(id).is_some_and(|s| s.frame_stalled)
+    }
+
+    /// Whether any surface is currently frame-stalled.
+    #[must_use]
+    pub fn any_frame_stalled(&self) -> bool {
+        self.surfaces.iter().any(|(_, state)| state.frame_stalled)
     }
 
     /// Records that Wayland surface `id` received its `wl_surface.frame`
@@ -385,5 +426,46 @@ mod tests {
             tracker.on_occluded(panel, false, None),
             Some(SurfaceVisibility::Visible)
         );
+    }
+
+    #[test]
+    fn settled_window_forgets_its_frame_clock_but_a_stalled_one_stays_hidden() {
+        let mut tracker = VisibilityTracker::new();
+        let panel = SurfaceId::new(1);
+        tracker.register(panel);
+        let t0 = Instant::now();
+
+        // A settled program presents once and then has no frame work: the
+        // pending clock is forgotten, so no stall can ever be declared for a
+        // window that is simply still.
+        tracker.on_wayland_frame_pending(panel, t0);
+        tracker.forget_wayland_pending(panel);
+        assert_eq!(tracker.next_stall_deadline(), None);
+        assert_eq!(
+            tracker.check_wayland_stalls(t0 + HIDDEN_GRACE + Duration::from_secs(60)),
+            Vec::new()
+        );
+        assert!(!tracker.is_hidden(panel));
+
+        // Once stalled, forgetting the clock (the program stops wanting
+        // frames because the surface is hidden) must not reveal it: only a
+        // returned callback does.
+        tracker.on_wayland_frame_pending(panel, t0);
+        assert_eq!(
+            tracker.check_wayland_stalls(t0 + HIDDEN_GRACE),
+            vec![(panel, SurfaceVisibility::Hidden)]
+        );
+        assert!(tracker.is_frame_stalled(panel));
+        assert!(tracker.any_frame_stalled());
+        tracker.forget_all_wayland_pending();
+        assert!(tracker.is_hidden(panel));
+        assert!(tracker.is_frame_stalled(panel));
+
+        // The returned callback reveals it.
+        assert_eq!(
+            tracker.on_wayland_frame_done(panel),
+            Some(SurfaceVisibility::Visible)
+        );
+        assert!(!tracker.is_frame_stalled(panel));
     }
 }

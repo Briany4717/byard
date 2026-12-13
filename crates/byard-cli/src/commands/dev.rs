@@ -65,9 +65,9 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     // entry file.
     let (program, provider) = resolve_project(&manifest).map_err(|e| e.to_string())?;
     let shape = byard_compiler::surfaces::surface_shape(&program.views);
-    // Panels are layer surfaces, which the winit host cannot make: a program
-    // with one runs on the Wayland shell backend (RFC-0068 §8), and says so
-    // when it cannot.
+    // Panels are layer surfaces, which the winit host cannot make: on a
+    // Wayland session the program runs on the Wayland shell backend
+    // (RFC-0068 §8), and elsewhere a program with one stops and says so.
     let panels = shape.has_panel;
     let multi = shape.is_multi();
 
@@ -173,10 +173,42 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         title: title.clone(),
         namespace: manifest.name.clone(),
     };
-    if panels {
-        return byard_platform::ShellHost::new(&title, "dev.byard.Byard")
-            .run(app)
-            .map_err(|e| e.to_string());
+    run_app(app, &title, multi, panels, host)
+}
+
+/// Runs the dev runner's `app` on the backend this display server gives a
+/// program of this shape: the Wayland shell backend in a Wayland session,
+/// where a `Window`'s menus can be `xdg_popup`s of that window, winit otherwise
+/// (RFC-0068 §8, RFC-0071 §3).
+fn run_app(
+    app: App,
+    title: &str,
+    multi: bool,
+    panels: bool,
+    host: WinitHost,
+) -> Result<(), String> {
+    match byard_platform::choose_backend(multi, panels) {
+        byard_platform::Backend::Shell { windows_only } => {
+            let shell = byard_platform::ShellHost::new(title, "dev.byard.Byard");
+            let shell = if windows_only {
+                shell.windows_only()
+            } else {
+                shell
+            };
+            return shell.run(app).map_err(|e| e.to_string());
+        }
+        byard_platform::Backend::PanelWithoutWayland => {
+            // A `Panel` needs a Wayland session (RFC-0068 §3). On Linux the
+            // shell backend is always built, so running it says what is
+            // missing the way it always has; elsewhere there is no backend.
+            #[cfg(target_os = "linux")]
+            return byard_platform::ShellHost::new(title, "dev.byard.Byard")
+                .run(app)
+                .map_err(|e| e.to_string());
+            #[cfg(not(target_os = "linux"))]
+            return Err(byard_platform::panels_not_built());
+        }
+        byard_platform::Backend::Winit => {}
     }
     host.run(app).map_err(|e| format!("event loop error: {e}"))
 }

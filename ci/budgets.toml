@@ -33,8 +33,14 @@ first_frame_ms = 3000
 # brought the stripped binary to 24_847_144 bytes locally (24_850_864 on CI)
 # from 24_413_776 at #526, for the menu checker, lowering, relay queue and
 # popup positioning code and unwind tables. The new ceiling leaves about 1%.
+# Raised from 25_100_000 at #587 again: on Linux the Wayland shell backend is
+# now always built and reached from `App::run` at run time (WAYLAND_DISPLAY
+# decides, so an X11 program still runs on winit), which makes the linker keep
+# it in every app instead of dropping it as unreachable: the stripped binary is
+# 25_304_872 bytes locally, from 24_855_264 before the change. The new ceiling
+# is that measured size plus 1%, rounded up.
 # Read by the `budgets` job in .github/workflows/ci.yml.
-aura_weather_stripped_bytes = 25_100_000
+aura_weather_stripped_bytes = 25_560_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of

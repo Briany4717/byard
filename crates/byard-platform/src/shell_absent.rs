@@ -1,5 +1,7 @@
-//! What stands in for the Wayland shell backend where there is none: another
-//! platform, or a build with `wayland-shell` turned off (RFC-0068 §3).
+//! What stands in for the Wayland shell backend where there is none: a
+//! platform other than Linux, where the backend is not built at all (on Linux
+//! it always is, and is chosen at run time from `WAYLAND_DISPLAY`)
+//! (RFC-0068 §3).
 //!
 //! A program with a `Panel` stops at startup, with `PanelsUnsupported` and the
 //! name of what is missing. Panels never fall back to windows: a bar that

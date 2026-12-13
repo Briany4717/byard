@@ -24,26 +24,28 @@ mod windows;
 
 pub use clipboard::SystemClipboard;
 
-/// What a program with a `Panel` is told when the build that runs it has no
-/// Wayland shell backend (RFC-0068 §3): `PanelsUnsupported`, the platform,
-/// and on Linux the `Cargo.toml` line that turns the backend on.
+/// What a program with a `Panel` is told where no Wayland shell backend can
+/// run, which since the backend is always built on Linux is every platform
+/// but Linux (RFC-0068 §3): `PanelsUnsupported`, the platform, and the
+/// `Cargo.toml` line that would not help.
 ///
-/// Public so that `byard::App` can say it without referring to the backend at
-/// all, which keeps the backend out of an app that never enabled it even when
-/// another crate in the same build (the `byard` command) did.
+/// Public so that `byard::App` can say it without referring to the backend.
 #[must_use]
 pub fn panels_not_built() -> String {
     unsupported::not_built(std::env::consts::OS)
 }
 
-#[cfg(all(target_os = "linux", feature = "wayland-shell"))]
+#[cfg(target_os = "linux")]
 mod shell;
-#[cfg(all(target_os = "linux", feature = "wayland-shell"))]
+#[cfg(target_os = "linux")]
 pub use shell::ShellHost;
-#[cfg(not(all(target_os = "linux", feature = "wayland-shell")))]
+#[cfg(not(target_os = "linux"))]
 mod shell_absent;
-#[cfg(not(all(target_os = "linux", feature = "wayland-shell")))]
+#[cfg(not(target_os = "linux"))]
 pub use shell_absent::ShellHost;
+
+mod backend;
+pub use backend::{Backend, choose_backend, wayland_session};
 
 use std::sync::Arc;
 

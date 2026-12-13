@@ -462,20 +462,21 @@ impl App {
             title: self.title.clone(),
             app_id: window_id.clone(),
         };
-        if shape.has_panel {
-            // Panels are layer surfaces, which only the Wayland shell backend
-            // makes (RFC-0068 §8): the program says it can't where it can't.
-            // Only `byard`'s own feature reaches the backend. `byard-platform`'s
-            // may be on in the same build because the `byard` command (`cli`)
-            // asked for it, and an app that never enabled panels must not
-            // link it for that (RFC-0068 §10).
-            #[cfg(feature = "wayland-shell")]
-            return byard_platform::ShellHost::new(self.title.clone(), window_id).run(host);
-            #[cfg(not(feature = "wayland-shell"))]
-            {
-                drop(host);
-                return Err(ByardError::Platform(byard_platform::panels_not_built()));
-            }
+        if let byard_platform::Backend::Shell { windows_only } =
+            byard_platform::choose_backend(shape.is_multi(), shape.has_panel)
+        {
+            // On a Wayland session a program with surfaces of its own runs on
+            // the Wayland shell backend (RFC-0068 §8): windows are
+            // xdg_toplevels, and a menu of a window is an xdg_popup of it,
+            // which winit cannot make. Without one (X11) the program runs on
+            // winit as before.
+            let shell = byard_platform::ShellHost::new(self.title.clone(), window_id);
+            let shell = if windows_only {
+                shell.windows_only()
+            } else {
+                shell
+            };
+            return shell.run(host);
         }
         let mut window = byard_platform::WinitHost::new(self.title.clone(), width, height)
             .with_app_id(window_id);

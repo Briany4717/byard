@@ -10,7 +10,7 @@ pub(crate) const NAME: &str = "PanelsUnsupported";
 
 /// There is no Wayland session to connect to.
 #[cfg_attr(
-    not(all(target_os = "linux", feature = "wayland-shell")),
+    not(target_os = "linux"),
     allow(dead_code, reason = "only the Wayland backend connects")
 )]
 pub(crate) fn no_wayland(detail: &str) -> String {
@@ -23,7 +23,7 @@ pub(crate) fn no_wayland(detail: &str) -> String {
 
 /// The compositor does not offer layer shell.
 #[cfg_attr(
-    not(all(target_os = "linux", feature = "wayland-shell")),
+    not(target_os = "linux"),
     allow(dead_code, reason = "only the Wayland backend connects")
 )]
 pub(crate) fn no_layer_shell() -> String {
@@ -34,23 +34,15 @@ pub(crate) fn no_layer_shell() -> String {
     )
 }
 
-/// The build has no shell backend: another platform, or the `wayland-shell`
-/// feature turned off.
+/// The build has no Wayland shell backend: a platform other than Linux. The
+/// backend is always built on Linux, where it is chosen at run time from
+/// `WAYLAND_DISPLAY`, so this message never names Linux.
 pub(crate) fn not_built(platform: &str) -> String {
-    if platform == "linux" {
-        format!(
-            "{NAME}: this program writes `Panel`, which is a Wayland layer surface, and this build \
-             leaves out the Wayland shell backend; enable it in Cargo.toml with \
-             `byard = {{ version = \"0.1\", features = [\"wayland-shell\"] }}` (or the \
-             `wayland-shell` feature of byard-platform)"
-        )
-    } else {
-        format!(
-            "{NAME}: this program writes `Panel`, which is a Wayland layer surface, and \
-             {platform} has no layer shell; panels need Linux and a Wayland compositor that \
-             offers zwlr_layer_shell_v1"
-        )
-    }
+    format!(
+        "{NAME}: this program writes `Panel`, which is a Wayland layer surface, and \
+         {platform} has no layer shell; panels need Linux and a Wayland compositor that \
+         offers zwlr_layer_shell_v1"
+    )
 }
 
 #[cfg(test)]
@@ -69,12 +61,6 @@ mod tests {
         assert!(
             other.starts_with("PanelsUnsupported:") && other.contains("macos"),
             "{other}"
-        );
-        let linux = not_built("linux");
-        assert!(linux.starts_with("PanelsUnsupported:"), "{linux}");
-        assert!(
-            linux.contains("features = [\"wayland-shell\"]"),
-            "the exact Cargo.toml line: {linux}"
         );
     }
 }

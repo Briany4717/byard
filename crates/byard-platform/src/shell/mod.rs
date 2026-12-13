@@ -1,8 +1,11 @@
-//! The Wayland shell backend (RFC-0068 §8): a program with a `Panel` runs here.
+//! The Wayland shell backend (RFC-0068 §8): in a Wayland session every
+//! program runs here, one per display server, with no setting to choose
+//! between it and winit (X11, macOS and Windows run on winit).
 //!
 //! One Wayland connection, one calloop event loop, and every surface of the
 //! program on them: a layer surface for each `Panel`, an `xdg_toplevel` for
-//! each `Window`. Built on smithay-client-toolkit, the 0.19 winit already links.
+//! each `Window`, an `xdg_popup` for each popup. Built on smithay-client-
+//! toolkit, the 0.19 winit already links.
 //!
 //! # How a frame gets to the screen
 //!
@@ -385,6 +388,9 @@ impl Shell {
                 return;
             }
         }
+        // The menus are drawn by the program itself on this backend (Linux
+        // has no native menu), so the queue is only drained, never installed.
+        let _ = self.host.take_menu_changes();
         let versions: Vec<(SurfaceId, Option<u64>)> = self
             .wins
             .ids()

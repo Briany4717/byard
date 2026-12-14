@@ -144,6 +144,7 @@ impl NativeViewMeta for PressureRecorderView {
         name: "PressureRecorder",
         props: &[],
         events: &[],
+        commands: &[],
     };
 
     fn create() -> Box<dyn NativeView> {

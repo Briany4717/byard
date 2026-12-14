@@ -45,6 +45,10 @@ only when something wakes it. The wings are the two halves of an app, byld and
 Rust. Head and wings are ink (paper on a dark ground) and the light is
 `signal-500`, flat, with no glow.
 
+byld's icon is the same light between a pair of braces: the code that switches
+it on. The braces are ink with round ends, like the firefly's curves, and the
+light is the firefly's own shape at a smaller size.
+
 | File | Use |
 |------|-----|
 | `assets/brand/byard-mark-light.svg` | Light grounds |
@@ -53,7 +57,8 @@ Rust. Head and wings are ink (paper on a dark ground) and the light is
 | `assets/brand/byard-mark-mono.svg` | One colour, taken from the text around it: stamps, engraving, one-ink print |
 | `assets/brand/byard-icon.svg`, `logo.png` at the root | App icon: always the dark tile, whatever the page theme |
 | `docs/guide/theme/favicon.svg`, `favicon.png` | Favicon: a drawing of its own, with a bigger light and wider gaps |
-| `assets/brand/byld-icon.svg`, `byld-file-*.svg` | The byld language and its files |
+| `assets/brand/byld-icon.svg` | byld's app icon, on the same dark tile |
+| `assets/brand/byld-file-light.svg`, `byld-file-dark.svg` | The `.byd` file icon: a drawing of its own for 16 px, with heavier braces and a bigger light |
 
 - Use the files as they are. Do not recolour, outline, rotate, animate or
   redraw the mark, and never separate the light from the wings. The motion

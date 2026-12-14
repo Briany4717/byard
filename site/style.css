@@ -349,20 +349,8 @@ footer {
 .head { display: grid; gap: var(--space-3); margin-bottom: var(--space-7); max-width: 44rem; }
 .head h2 { margin: 0; font-size: clamp(32px, 4.5vw, 44px); line-height: 1; letter-spacing: -0.02em; }
 .head p { margin: 0; color: var(--ink-200); font-size: 17px; line-height: 26px; }
-/* The hero: a label like a drawing's title block, and the last word printed
-   in fresh ink that dries. */
+/* The last word of the hero's line is printed in fresh ink that dries. */
 
-.label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin-bottom: var(--space-5);
-  padding: var(--space-1) var(--space-3);
-  border: var(--border-line) solid var(--ink-100);
-  border-radius: var(--radius-1);
-  font: 400 12px/18px var(--font-mono);
-}
-.label i { width: var(--space-2); height: var(--space-2); background: var(--signal-500); }
 .fresh { animation: dry var(--duration-dry) ease-in 400ms both; }
 @keyframes dry {
   from { color: var(--signal-500); }
@@ -590,18 +578,35 @@ footer {
 :root[data-theme=light] .band { color-scheme: dark; }
 :root[data-theme=dark] .band { color-scheme: light; }
 
-/* The release beside the name, like the version in a drawing's title block. */
+/* The release is a value, so it is a dimension tag with pointed ends. The
+   pre-release stands beside it in a dashed box, the shape for "not here yet":
+   0.2.0 is not out until the beta ends. */
 
-.top .brand + .ver { margin-right: auto; }
-.ver {
-  padding: 0 var(--space-2);
-  border: var(--border-line) solid var(--ink-100);
-  border-radius: var(--radius-1);
-  color: var(--ink-100);
-  font: 400 12px/22px var(--font-mono);
+.top .brand + .version { margin-right: auto; }
+.version {
+  --h: 22px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font: 400 12px/var(--h) var(--font-mono);
   text-decoration: none;
 }
-.ver:hover { background: var(--ink-100); color: var(--paper-100); }
+.version .v-num {
+  padding: 0 calc(var(--h) * 0.4 + var(--space-1));
+  background: var(--ink-100);
+  color: var(--paper-100);
+  clip-path: polygon(calc(var(--h) * 0.4) 0, calc(100% - var(--h) * 0.4) 0, 100% 50%,
+    calc(100% - var(--h) * 0.4) 100%, calc(var(--h) * 0.4) 100%, 0 50%);
+}
+.v-pre {
+  padding: 0 var(--space-2);
+  border: var(--border-line) dashed var(--line-200);
+  color: var(--ink-200);
+  line-height: calc(var(--h) - 2 * var(--border-line));
+}
+.version:hover .v-num { background: var(--signal-500); }
+.version:hover .v-pre { border-color: var(--ink-100); color: var(--ink-100); }
+.version.large { --h: 28px; font-size: 14px; }
 
 /* The mark and the logo come in a file for each ground. A page that can switch
    theme shows the one that matches the theme in use, not only the system's. */
@@ -655,6 +660,8 @@ footer {
 .card.release { grid-column: span 12; background: var(--signal-500); border-color: #101114; }
 .card.release, .card.release h3, .card.release p, .card.release a { color: #101114; }
 .card.release h3 { font-size: 32px; line-height: 36px; letter-spacing: -0.02em; }
+.card.release .release-name { display: flex; align-items: center; gap: var(--space-3); }
+.card.release .v-pre { --h: 36px; border-color: #101114; color: #101114; font: 400 16px/1 var(--font-mono); padding-block: var(--space-2); }
 .card.release .when { font: 400 12px/18px var(--font-mono); }
 .card.release code { background: rgb(16 17 20 / 0.12); }
 .card.release a { font-weight: 500; }
@@ -747,63 +754,116 @@ footer .cols a:hover { color: var(--signal-600); }
 :root[data-theme=dark] .band .on-light { display: block; }
 :root[data-theme=dark] .band .on-dark { display: none; }
 
-/* The cover: the bar and the hero in one band. The hero sits on a drafting
-   grid, with the name large, one line under it, and the ways into the site
-   stacked beside it. */
+/* The cover: the bar and the hero in one band. The hero is a drawing sheet on
+   a field of registration crosses: a frame with a ruler along its edges, the
+   name in the middle, and the ways into the site in the title block at the
+   foot of the sheet. */
 
 .top.band { padding-block: var(--space-5); }
-.hero {
-  position: relative;
-  isolation: isolate;
-  display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
-  gap: var(--space-8);
-  align-items: center;
-}
-main > section.hero { padding-block: var(--space-8) var(--space-9); }
+.hero { position: relative; isolation: isolate; }
+main > section.hero { padding-block: var(--space-6) var(--space-9); }
 .hero::before {
   content: "";
   position: absolute;
   inset: 0 calc(50% - 50vw);
   z-index: -1;
-  background:
-    linear-gradient(var(--line-100) 1px, transparent 1px) 0 0 / 48px 48px,
-    linear-gradient(90deg, var(--line-100) 1px, transparent 1px) 0 0 / 48px 48px;
-  background-position: center top;
+  background: var(--line-100);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Cpath d='M24 19v10M19 24h10' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E") center top / 48px 48px;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Cpath d='M24 19v10M19 24h10' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E") center top / 48px 48px;
 }
-.hero h1 { margin: 0 0 var(--space-5); max-width: none; }
-.hero h1 img { height: clamp(64px, 9vw, 112px); width: auto; }
-.tagline {
-  margin-bottom: var(--space-4);
-  font: 500 clamp(24px, 3vw, 32px)/1.15 var(--font-display);
-  letter-spacing: -0.02em;
-  max-width: 24ch;
-}
-.hero .lead { max-width: 46ch; }
 
-.ways-in { display: grid; gap: var(--space-3); }
+.sheet {
+  background: var(--paper-100);
+  border: var(--border-line) solid var(--line-200);
+}
+.claim::before, .claim::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+/* The ruler: a short tick every 8 px and a long one every 48 px, along the top
+   of the sheet and down both sides as far as the title block. */
+.claim::before {
+  inset: 0 0 auto;
+  height: var(--space-3);
+  background:
+    linear-gradient(90deg, var(--line-200) 1px, transparent 0) 0 0 / 8px 6px repeat-x,
+    linear-gradient(90deg, var(--line-200) 1px, transparent 0) 0 0 / 48px 12px repeat-x;
+}
+.claim::after {
+  inset: 0;
+  background:
+    linear-gradient(var(--line-200) 1px, transparent 0) 0 0 / 6px 8px repeat-y,
+    linear-gradient(var(--line-200) 1px, transparent 0) 0 0 / 12px 48px repeat-y,
+    linear-gradient(var(--line-200) 1px, transparent 0) 100% 0 / 6px 8px repeat-y,
+    linear-gradient(var(--line-200) 1px, transparent 0) 100% 0 / 12px 48px repeat-y;
+}
+
+.claim {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--space-9) var(--space-6) var(--space-8);
+  text-align: center;
+}
+.stage {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-6);
+  color: var(--ink-200);
+  font: 400 14px/28px var(--font-mono);
+}
+.hero h1 { margin: 0 0 var(--space-6); max-width: none; }
+.hero h1 img { height: clamp(64px, 10vw, 128px); width: auto; }
+.tagline {
+  margin: 0 auto var(--space-4);
+  font: 500 clamp(24px, 3vw, 34px)/1.15 var(--font-display);
+  letter-spacing: -0.02em;
+  max-width: 26ch;
+}
+.hero .lead { max-width: 52ch; margin-inline: auto; }
+.hero .actions { justify-content: center; }
+
+/* The title block: one row of cells that share their rules, each with what it
+   is for in small type and where it goes. */
+.ways-in {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--border-line);
+  background: var(--line-200);
+  border-top: var(--border-line) solid var(--line-200);
+}
 .ways-in a {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) 24px;
-  align-items: center;
-  gap: var(--space-4);
-  min-height: 64px;
-  padding: 0 var(--space-5);
-  background: var(--paper-000);
-  border: var(--border-line) solid var(--line-200);
+  grid-template-columns: minmax(0, 1fr) 24px;
+  grid-template-rows: 24px auto auto;
+  row-gap: var(--space-1);
+  padding: var(--space-4);
+  background: var(--paper-100);
   color: var(--ink-100);
-  font: 500 17px/24px var(--font-display);
   text-decoration: none;
-  transition: transform var(--duration-snap) steps(2), box-shadow var(--duration-snap) steps(2);
 }
-.ways-in a:hover {
-  border-color: var(--ink-100);
-  box-shadow: 4px 4px 0 var(--ink-100);
-  transform: translate(-2px, -2px);
-  color: var(--ink-100);
+.ways-in a > .icon:first-child { grid-row: 1; }
+.ways-in small {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  margin-top: var(--space-4);
+  color: var(--ink-300);
+  font: 400 12px/18px var(--font-mono);
 }
-.ways-in .i-arrow-right { color: var(--ink-300); transition: transform var(--duration-quick) steps(2, jump-none); }
+.ways-in span { grid-row: 3; font: 500 16px/22px var(--font-display); }
+.ways-in .i-arrow-right {
+  grid-row: 3;
+  grid-column: 2;
+  align-self: end;
+  color: var(--ink-300);
+  transition: transform var(--duration-quick) steps(2, jump-none);
+}
+.ways-in a:hover { background: var(--paper-200); color: var(--ink-100); }
 .ways-in a:hover .i-arrow-right { color: var(--signal-500); transform: translateX(4px); }
+.ways-in a:focus-visible { outline-offset: calc(-1 * var(--space-2)); }
 
 /* Icons in the sections: above a heading, or beside it. */
 
@@ -863,8 +923,14 @@ main > section.hero { padding-block: var(--space-8) var(--space-9); }
 .dates time { color: var(--ink-300); font: 400 12px/18px var(--font-mono); }
 .dates span { font-size: 14px; line-height: 22px; }
 
+@media (max-width: 960px) {
+  .ways-in { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ways-in a:last-child { grid-column: 1 / -1; }
+}
+
 @media (max-width: 760px) {
-  .hero, .origin { grid-template-columns: 1fr; }
-  .hero { gap: var(--space-7); }
+  .origin { grid-template-columns: 1fr; }
+  .claim { padding: var(--space-8) var(--space-4) var(--space-7); }
+  .ways-in { grid-template-columns: 1fr; }
   .dates { border-left: 0; border-top: var(--border-hair) solid var(--line-100); }
 }

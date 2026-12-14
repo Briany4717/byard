@@ -19,7 +19,7 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
     <img class="on-light" src="brand/byard-logo-light.svg" alt="Byard" width="111" height="32">
     <img class="on-dark" src="brand/byard-logo-dark.svg" alt="Byard" width="111" height="32">
   </a>
-  <a class="ver" href="#versions" title="The latest release">0.2.0-beta.1</a>
+  <a class="version" href="#versions" title="The latest release, 0.2.0-beta.1"><span class="v-num">0.2.0</span><span class="v-pre">beta.1</span></a>
   <nav aria-label="Main">
     <a href="guide/latest/">Guide</a>
     <a href="#learn">Learn</a>
@@ -31,33 +31,38 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
 
 <main>
   <section class="hero band cover">
-    <div class="claim">
-      <p class="label"><i></i>Pre-alpha · 0.2.0-beta.1</p>
-      <h1>
-        <img class="on-light" src="brand/byard-logo-light.svg" alt="Byard" width="389" height="112">
-        <img class="on-dark" src="brand/byard-logo-dark.svg" alt="Byard" width="389" height="112">
-      </h1>
-      <p class="tagline">Describe the interface, and <span class="fresh">Rust</span> does the rest.</p>
-      <p class="lead">Native apps drawn straight to the GPU. The interface is byld, a small typed
-        language, and everything else is ordinary Rust. There is no web view and no JavaScript.</p>
-      <p class="actions">
-        <a class="button primary" href="guide/latest/"><span>Get started</span></a>
-        <a class="button" href="#install"><span>Install</span></a>
-      </p>
-      <div class="get">
-        <code id="get-cmd">cargo install byard</code>
-        <button class="copy" type="button" data-copy="get-cmd"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button>
+    <div class="sheet">
+      <div class="claim">
+        <p class="stage">
+          <a class="version large" href="#versions" title="The latest release, 0.2.0-beta.1"><span class="v-num">0.2.0</span><span class="v-pre">beta.1</span></a>
+          <span>Pre-alpha</span>
+        </p>
+        <h1>
+          <img class="on-light" src="brand/byard-logo-light.svg" alt="Byard" width="389" height="112">
+          <img class="on-dark" src="brand/byard-logo-dark.svg" alt="Byard" width="389" height="112">
+        </h1>
+        <p class="tagline">Describe the interface, and <span class="fresh">Rust</span> does the rest.</p>
+        <p class="lead">Native apps drawn straight to the GPU. The interface is byld, a small typed
+          language, and everything else is ordinary Rust. There is no web view and no JavaScript.</p>
+        <p class="actions">
+          <a class="button primary" href="guide/latest/"><span>Get started</span></a>
+          <a class="button" href="#install"><span>Install</span></a>
+        </p>
+        <div class="get">
+          <code id="get-cmd">cargo install byard</code>
+          <button class="copy" type="button" data-copy="get-cmd"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button>
+        </div>
+        <p class="get-alt">That installs 0.1.0 from crates.io. The 0.2.0 beta is a download on the
+          <a href="https://github.com/Briany4717/byard/releases">release page</a>.</p>
       </div>
-      <p class="get-alt">That installs 0.1.0 from crates.io. The 0.2.0 beta is a download on the
-        <a href="https://github.com/Briany4717/byard/releases">release page</a>.</p>
+      <nav class="ways-in" aria-label="Start here">
+        <a href="#learn"><i class="icon i-steps" aria-hidden="true"></i><small>Start</small><span>Learn byld</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
+        <a href="#examples"><i class="icon i-grid" aria-hidden="true"></i><small>See</small><span>Examples</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
+        <a href="guide/latest/"><i class="icon i-book" aria-hidden="true"></i><small>Read</small><span>The guide</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
+        <a href="#cli"><i class="icon i-terminal" aria-hidden="true"></i><small>Run</small><span>The byard command</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
+        <a href="#engine"><i class="icon i-chip" aria-hidden="true"></i><small>Look inside</small><span>How a frame is made</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
+      </nav>
     </div>
-    <nav class="ways-in" aria-label="Start here">
-      <a href="#learn"><i class="icon i-steps" aria-hidden="true"></i><span>Learn byld</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
-      <a href="#examples"><i class="icon i-grid" aria-hidden="true"></i><span>Examples</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
-      <a href="guide/latest/"><i class="icon i-book" aria-hidden="true"></i><span>The guide</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
-      <a href="#cli"><i class="icon i-terminal" aria-hidden="true"></i><span>The byard command</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
-      <a href="#engine"><i class="icon i-chip" aria-hidden="true"></i><span>How a frame is made</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
-    </nav>
   </section>
 
   <section class="whys" aria-label="Why Byard">
@@ -406,7 +411,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
       <article class="card release">
         <i class="icon i-tag" aria-hidden="true"></i>
         <p class="when"><time datetime="2026-12-05">5 December 2026</time> · pre-release</p>
-        <h3>0.2.0-beta.1</h3>
+        <h3 class="release-name">0.2.0 <span class="v-pre">beta.1</span></h3>
         <p>Editions, values that may be missing, <code>match</code> and enums that carry values,
           <code>Map</code> and <code>Set</code>, <code>store</code> kept between runs, and a
           language reference with a conformance suite.</p>

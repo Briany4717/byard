@@ -63,12 +63,7 @@ View Main() {
 View Action(label: Str, primary: Bool = false, on_tap: Fn() = {}) {
     inject Theme as t
 
-    Row #[
-        gap: 4,
-        height: 44,
-        a11y_role: button,
-        tap => on_tap(),
-    ] as button {
+    Row #[gap: 4, height: 44, a11y_role: button, tap => on_tap()] as button {
         on pressed {
             translate: (0, 2) with t.springPress
         }

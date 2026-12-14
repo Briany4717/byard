@@ -263,6 +263,11 @@ impl App {
         let mut still = 0_u32;
         let mut gestures = plan.gestures.iter();
         loop {
+            let (fw, vw) = relay.take_wakes();
+            if fw || vw {
+                interp.on_wake(fw, vw);
+                still = 0;
+            }
             let mut replies = Vec::new();
             while let Some(reply) = relay.try_recv_io_result() {
                 replies.push(reply);

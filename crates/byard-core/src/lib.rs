@@ -49,6 +49,7 @@ pub use platform::{
     CursorIcon, DragOutKind, DragOutRequest, DropData, DropKind, EventKind, ImeEvent, InputEvent,
     InputPayload, KeyChord, KeyModifiers, PlatformHost, PointerButton, PointerState, WindowSize,
 };
+pub use relay::Wake;
 pub use surface::{
     HIDDEN_GRACE, PerSurface, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec,
     SurfaceVisibility,
@@ -137,6 +138,23 @@ pub trait LogicRuntime {
     /// Defaulted to `None`.
     fn take_drag_out(&mut self) -> Option<DragOutRequest> {
         None
+    }
+
+    /// Whether this runtime tracks [`Wake`] resolution itself through
+    /// [`was_woken`](Self::was_woken) (for instance, ignoring wakes for
+    /// unmounted or hidden native views). Defaults to `false`, meaning any
+    /// wake asks the renderer for a frame.
+    fn handles_wake(&self) -> bool {
+        false
+    }
+
+    /// Notifies the runtime that a [`Wake`] fired before this tick.
+    fn on_wake(&mut self, _frame: bool, _view: bool) {}
+
+    /// Whether the tick that just ran should wake the renderer because of a
+    /// [`Wake`].
+    fn was_woken(&self) -> bool {
+        false
     }
 }
 

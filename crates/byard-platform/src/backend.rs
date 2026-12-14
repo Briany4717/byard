@@ -42,6 +42,13 @@ pub fn wayland_session() -> bool {
 }
 
 /// Whether the `WAYLAND_DISPLAY` value names a session: set and non-empty.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "only Linux asks, but it is unit-tested on every OS"
+    )
+)]
 fn session_from_display(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|v| !v.is_empty())
 }

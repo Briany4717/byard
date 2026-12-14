@@ -900,6 +900,10 @@ impl<H: PlatformHost> WinitApp<H> {
     /// X11 hover timer on top while a file drag hovers a window, so the
     /// loop wakes every [`HOVER_POLL_INTERVAL`] to follow the pointer and
     /// never otherwise.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(clippy::unused_self, reason = "only Linux follows an X11 hover")
+    )]
     fn end_of_iteration_flow(&self, base: ControlFlow) -> ControlFlow {
         #[cfg(target_os = "linux")]
         {

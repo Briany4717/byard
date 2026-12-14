@@ -5,16 +5,21 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Byard: native apps in Rust and byld</title>
 <meta name="description" content="Byard is a UI framework for native apps, rendered straight to the GPU. Describe the interface in byld, a small typed language, and write everything else in Rust.">
-<link rel="icon" href="brand/byard-icon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon.png" type="image/png" sizes="512x512">
 <link rel="stylesheet" href="style.css">
-<script>document.documentElement.classList.add("js");</script>
+<script>
+document.documentElement.classList.add("js");
+try { const t = localStorage.getItem("theme"); if (t) document.documentElement.dataset.theme = t; } catch {}
+</script>
 </head>
 <body>
 <header class="top">
   <a class="brand" href="./">
-    <img src="brand/byard-icon.svg" alt="" width="32" height="32">
-    <span>Byard</span>
+    <img class="on-light" src="brand/byard-logo-light.svg" alt="Byard" width="111" height="32">
+    <img class="on-dark" src="brand/byard-logo-dark.svg" alt="Byard" width="111" height="32">
   </a>
+  <a class="ver" href="#versions" title="The latest release">0.2.0-beta.1</a>
   <nav aria-label="Main">
     <a href="guide/latest/">Guide</a>
     <a href="#learn">Learn</a>
@@ -26,6 +31,7 @@
 
 <main>
   <section class="hero">
+    <div class="claim">
     <p class="label"><i></i>Pre-alpha · 0.2.0-beta.1</p>
     <h1>Describe the interface, and <span class="fresh">Rust</span> does the rest</h1>
     <p class="lead">Byard is a UI framework for native apps, drawn straight to the GPU. The
@@ -35,6 +41,38 @@
       <a class="button primary" href="guide/latest/"><span>Read the guide</span></a>
       <a class="button" href="#install"><span>Install</span></a>
     </p>
+    <div class="get">
+      <code id="get-cmd">cargo install byard</code>
+      <button class="copy" type="button" data-copy="get-cmd">Copy</button>
+    </div>
+    <p class="get-alt">That installs 0.1.0 from crates.io. The 0.2.0 beta is a download on the
+      <a href="https://github.com/Briany4717/byard/releases">release page</a>.</p>
+    </div>
+    <figure class="firefly">
+      <img class="on-light" src="brand/byard-mark-light.svg" alt="" width="256" height="256">
+      <img class="on-dark" src="brand/byard-mark-dark.svg" alt="" width="256" height="256">
+    </figure>
+  </section>
+
+  <section class="whys" aria-label="Why Byard">
+    <div>
+      <h2>Drawn by the GPU</h2>
+      <p>Every frame goes straight to Metal, Direct3D 12, Vulkan or OpenGL. There is no web
+        view and no browser engine between your app and the screen.</p>
+      <a href="guide/latest/introduction.html">Introduction</a>
+    </div>
+    <div>
+      <h2>Checked before it runs</h2>
+      <p>byld has types. <code>byard check</code> finds a wrong type, a misspelt name or a
+        missing argument before a window opens, and every error has a page that explains it.</p>
+      <a href="guide/latest/errors.html">The errors</a>
+    </div>
+    <div>
+      <h2>Styled like the web</h2>
+      <p>Padding, borders, radius and a look for hover and press, collected into a named
+        style and spread where you need it, the way a CSS class is.</p>
+      <a href="guide/latest/styling.html">Styling</a>
+    </div>
   </section>
 
   <section class="sample" aria-labelledby="sample-title">
@@ -67,8 +105,8 @@
     <div class="head">
       <span class="num">01</span>
       <h2 id="learn-title">Learn byld in four steps</h2>
-      <p>Each step is a whole program. The pictures under it were drawn from that program, as
-        it is written here.</p>
+      <p>One small app, a list of tags, grows a step at a time. Each step is the whole program,
+        with what it adds marked, and the pictures were drawn from it as it is written here.</p>
     </div>
 
     <div class="steps" role="tablist" aria-label="Steps">
@@ -82,7 +120,7 @@
       <div class="code">
         <div class="file">main.byd <button class="copy" type="button" data-copy="c-views">Copy</button></div>
 <pre><code id="c-views">View Main() {
-    Column #[bg: 0xF3F1EC, p: 24, gap: 12, align: start, grow: 1] {
+    Row #[bg: 0xF3F1EC, p: 24, gap: 8, align: start, grow: 1] {
         Tag("Draft")
         Tag(label: "In review", tint: 0x45474D)
     }
@@ -95,13 +133,12 @@ View Tag(label: Str, tint: Int = 0x101114) {
 }</code></pre>
       </div>
       <div class="says">
-        <p><strong>A view is a function that returns what to draw.</strong> Its parameters
-          have types, and a default makes one optional. Call it by position or by name.</p>
+        <p><strong>A view is a function that returns what to draw.</strong> <code>Tag</code> takes a label and a colour with a default, so it can be called by position or by name.</p>
         <div class="shots">
           <figure class="shot plot">
             <div class="frame">
-              <img src="shots/learn-views.png" width="320" height="112" alt="Two tags: Draft in black and In review in grey">
-              <svg viewBox="0 0 320 112" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="112" pathLength="100"/></svg>
+              <img src="shots/learn-1.png" width="320" height="80" alt="Two tags: Draft in black and In review in grey">
+              <svg viewBox="0 0 320 80" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="80" pathLength="100"/></svg>
             </div>
             <figcaption>byard shot</figcaption>
           </figure>
@@ -114,33 +151,46 @@ View Tag(label: Str, tint: Int = 0x101114) {
       <div class="code">
         <div class="file">main.byd <button class="copy" type="button" data-copy="c-state">Copy</button></div>
 <pre><code id="c-state">View Main() {
-    var name = ""
+<mark>    var tags = ["Draft", "In review"]</mark>
+<mark>    var name = ""</mark>
 
-    Column #[bg: 0xF3F1EC, p: 24, gap: 12, grow: 1] {
-        TextField #[bind: name, placeholder: "Your name", width: 220,
-                   color: 0x101114]
-        Text(name == "" ? "Who is there?" : "Hello, {name}")
-            #[size: 20, color: 0x101114]
+<mark>    Column #[bg: 0xF3F1EC, p: 24, gap: 16, align: start, grow: 1] {</mark>
+<mark>        Row #[gap: 8] {</mark>
+<mark>            for tag in tags key tag { Tag(tag) }</mark>
+<mark>        }</mark>
+<mark>        Row #[gap: 8, align: center] {</mark>
+<mark>            TextField #[bind: name, placeholder: "New tag", width: 160,</mark>
+<mark>                       color: 0x101114]</mark>
+<mark>            Button("Add") =&gt; {</mark>
+<mark>                tags = tags.push(name)</mark>
+<mark>                name = ""</mark>
+<mark>            }</mark>
+<mark>        }</mark>
+    }
+}
+
+View Tag(label: Str, tint: Int = 0x101114) {
+    Box #[bg: tint, radius: 2, p: (4, 10)] {
+        Text(label) #[color: 0xF3F1EC, size: 13]
     }
 }</code></pre>
       </div>
       <div class="says">
-        <p><strong><code>var</code> is a value the view keeps.</strong> Bind a field to it, and
-          everything that reads it follows as you type.</p>
+        <p><strong><code>var</code> is a value the view keeps.</strong> The field is bound to <code>name</code>, the button adds it to <code>tags</code>, and the row of tags follows the list.</p>
         <div class="shots">
           <figure class="shot plot">
             <div class="frame">
-              <img src="shots/learn-state-empty.png" width="320" height="128" alt="An empty text field above the words Who is there?">
-              <svg viewBox="0 0 320 128" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="128" pathLength="100"/></svg>
+              <img src="shots/learn-2-before.png" width="320" height="140" alt="The two tags above an empty field and an Add button">
+              <svg viewBox="0 0 320 140" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="140" pathLength="100"/></svg>
             </div>
             <figcaption>Before</figcaption>
           </figure>
           <figure class="shot plot">
             <div class="frame">
-              <img src="shots/learn-state.png" width="320" height="128" alt="The field holds Ada and the text reads Hello, Ada">
-              <svg viewBox="0 0 320 128" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="128" pathLength="100"/></svg>
+              <img src="shots/learn-2-after.png" width="320" height="140" alt="A third tag, Ship, after typing it and pressing Add">
+              <svg viewBox="0 0 320 140" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="140" pathLength="100"/></svg>
             </div>
-            <figcaption>After typing Ada</figcaption>
+            <figcaption>After adding Ship</figcaption>
           </figure>
         </div>
         <a class="more" href="guide/latest/state.html">State and reactivity</a>
@@ -151,30 +201,46 @@ View Tag(label: Str, tint: Int = 0x101114) {
       <div class="code">
         <div class="file">main.byd <button class="copy" type="button" data-copy="c-styles">Copy</button></div>
 <pre><code id="c-styles">View Main() {
-    let key = style {
-        bg: 0xFBFAF7, border: 0x64666C, border_width: 1.5
-        radius: 2, p: (8, 14)
-        on hover { bg: 0xE8E5DD }
-        on pressed { translate: (0, 2) }
-    }
+    var tags = ["Draft", "In review"]
+    var name = ""
 
-    Row #[bg: 0xF3F1EC, p: 24, gap: 8, align: start, grow: 1] {
-        Box #[..key] { Text("Cut") #[color: 0x101114] }
-        Box #[..key] { Text("Copy") #[color: 0x101114] }
-        Box #[..key] { Text("Paste") #[color: 0x101114] }
+<mark>    let key = style {</mark>
+<mark>        bg: 0xFBFAF7, border: 0x64666C, border_width: 1.5</mark>
+<mark>        radius: 2, p: (8, 14)</mark>
+<mark>        on hover { bg: 0xE8E5DD }</mark>
+<mark>        on pressed { translate: (0, 2) }</mark>
+<mark>    }</mark>
+
+    Column #[bg: 0xF3F1EC, p: 24, gap: 16, align: start, grow: 1] {
+        Row #[gap: 8] {
+            for tag in tags key tag { Tag(tag) }
+        }
+        Row #[gap: 8, align: center] {
+            TextField #[bind: name, placeholder: "New tag", width: 160,
+                       color: 0x101114]
+<mark>            Box #[..key, tap =&gt; {</mark>
+                tags = tags.push(name)
+                name = ""
+<mark>            }] { Text("Add") #[color: 0x101114] }</mark>
+        }
+    }
+}
+
+View Tag(label: Str, tint: Int = 0x101114) {
+    Box #[bg: tint, radius: 2, p: (4, 10)] {
+        Text(label) #[color: 0xF3F1EC, size: 13]
     }
 }</code></pre>
       </div>
       <div class="says">
-        <p><strong>A style is a set of properties with a name.</strong> It can say how it looks
-          on hover and while pressed, and <code>..key</code> spreads it into any element.</p>
+        <p><strong>A style is a set of properties with a name.</strong> It says how the key looks on hover and while pressed, and <code>..key</code> spreads it into the box that replaces the button.</p>
         <div class="shots">
           <figure class="shot plot">
             <div class="frame">
-              <img src="shots/learn-styles.png" width="320" height="96" alt="Three keys, Cut, Copy and Paste, with Copy under the pointer and darker">
-              <svg viewBox="0 0 320 96" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="96" pathLength="100"/></svg>
+              <img src="shots/learn-3.png" width="320" height="140" alt="The Add key, now square with a border, darker under the pointer">
+              <svg viewBox="0 0 320 140" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="140" pathLength="100"/></svg>
             </div>
-            <figcaption>The pointer on Copy</figcaption>
+            <figcaption>The pointer on Add</figcaption>
           </figure>
         </div>
         <a class="more" href="guide/latest/styling.html">Styling</a>
@@ -185,33 +251,54 @@ View Tag(label: Str, tint: Int = 0x101114) {
       <div class="code">
         <div class="file">main.byd <button class="copy" type="button" data-copy="c-motion">Copy</button></div>
 <pre><code id="c-motion">View Main() {
-    var wet = false
+    var tags = ["Draft", "In review"]
+    var name = ""
 
-    Column #[bg: 0xF3F1EC, p: 24, gap: 12, grow: 1] {
-        Box #[width: 120, height: 48, radius: 2,
-              bg: wet ? 0xE0531A : 0x101114 with anim.easeIn(1600ms),
-              tap =&gt; wet = !wet] {}
-        Text("Tap to print, tap again to dry") #[color: 0x45474D]
+    let key = style {
+        bg: 0xFBFAF7, border: 0x64666C, border_width: 1.5
+        radius: 2, p: (8, 14)
+        on hover { bg: 0xE8E5DD }
+        on pressed { translate: (0, 2) }
+    }
+
+    Column #[bg: 0xF3F1EC, p: 24, gap: 16, align: start, grow: 1] {
+        Row #[gap: 8] {
+            for tag in tags key tag { Tag(tag) }
+        }
+        Row #[gap: 8, align: center] {
+            TextField #[bind: name, placeholder: "New tag", width: 160,
+                       color: 0x101114]
+            Box #[..key, tap =&gt; {
+                tags = tags.push(name)
+                name = ""
+            }] { Text("Add") #[color: 0x101114] }
+        }
+    }
+}
+
+View Tag(label: Str, tint: Int = 0x101114) {
+<mark>    Box #[bg: tint with anim.easeIn(1600ms), radius: 2, p: (4, 10)] {</mark>
+<mark>        on enter { bg: 0xE0531A }</mark>
+        Text(label) #[color: 0xF3F1EC, size: 13]
     }
 }</code></pre>
       </div>
       <div class="says">
-        <p><strong>Put <code>with</code> and an animation after a value,</strong> and when the
-          value changes the property moves to it instead of jumping.</p>
+        <p><strong>Put <code>with</code> and an animation after a value,</strong> and the property moves to it instead of jumping. <code>on enter</code> gives a tag the colour it starts at, so each one arrives orange and dries to ink.</p>
         <div class="shots">
           <figure class="shot plot">
             <div class="frame">
-              <img src="shots/learn-motion-dry.png" width="320" height="128" alt="A black block above the line Tap to print, tap again to dry">
-              <svg viewBox="0 0 320 128" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="128" pathLength="100"/></svg>
+              <img src="shots/learn-4-fresh.png" width="320" height="140" alt="The two tags in orange, a quarter of a second after the app opens">
+              <svg viewBox="0 0 320 140" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="140" pathLength="100"/></svg>
             </div>
-            <figcaption>Before</figcaption>
+            <figcaption>At 0.25 s</figcaption>
           </figure>
           <figure class="shot plot">
             <div class="frame">
-              <img src="shots/learn-motion.png" width="320" height="128" alt="The block is orange after a tap">
-              <svg viewBox="0 0 320 128" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="128" pathLength="100"/></svg>
+              <img src="shots/learn-4-dry.png" width="320" height="140" alt="The same tags, dried to black">
+              <svg viewBox="0 0 320 140" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="140" pathLength="100"/></svg>
             </div>
-            <figcaption>Two seconds after a tap</figcaption>
+            <figcaption>At 2 s</figcaption>
           </figure>
         </div>
         <a class="more" href="guide/latest/motion.html">Motion</a>
@@ -282,7 +369,40 @@ View Tag(label: Str, tint: Int = 0x101114) {
           <p>The ergonomics and readability of React or SwiftUI are achievable with the memory
             safety, concurrency, and low-level control of Rust, provided the declarative and the
             systems layers are strictly separated.</p>
-          <footer>RFC-0001, May 2026</footer>
+          <footer>
+  <div class="cols">
+    <div>
+      <h2>Learn</h2>
+      <a href="guide/latest/">Guide</a>
+      <a href="#learn">Learn byld</a>
+      <a href="#examples">Examples</a>
+      <a href="#versions">Versions</a>
+    </div>
+    <div>
+      <h2>Project</h2>
+      <a href="https://github.com/Briany4717/byard">Source</a>
+      <a href="https://github.com/Briany4717/byard/releases">Releases</a>
+      <a href="https://github.com/Briany4717/byard/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://crates.io/crates/byard">crates.io</a>
+    </div>
+    <div>
+      <h2>Take part</h2>
+      <a href="https://github.com/Briany4717/byard/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="https://github.com/Briany4717/byard/tree/main/docs/rfcs">RFCs</a>
+      <a href="https://github.com/Briany4717/byard/issues">Issues</a>
+    </div>
+    <fieldset class="theme">
+      <legend>Theme</legend>
+      <label><input type="radio" name="theme" value="auto" checked> Auto</label>
+      <label><input type="radio" name="theme" value="light"> Light</label>
+      <label><input type="radio" name="theme" value="dark"> Dark</label>
+    </fieldset>
+  </div>
+  <p class="license">Byard is licensed under either of the
+    <a href="https://github.com/Briany4717/byard/blob/main/LICENSE-APACHE">Apache License 2.0</a>
+    or the <a href="https://github.com/Briany4717/byard/blob/main/LICENSE-MIT">MIT license</a>, at
+    your option.</p>
+</footer>
         </blockquote>
       </div>
       <ol class="dates">
@@ -301,14 +421,37 @@ View Tag(label: Str, tint: Int = 0x101114) {
     </div>
   </section>
 
-  <section aria-labelledby="around-title">
+  <section aria-labelledby="news-title">
     <div class="head">
       <span class="num">04</span>
+      <h2 id="news-title">What's new</h2>
+      <p>The latest design documents, and what has changed on the main branch since the last
+        release.</p>
+    </div>
+    <ol class="news">
+      <li><time datetime="2026-11-15">15 Nov 2026</time><a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0068-windows-panels-and-screens.md">RFC-0068</a><span>Windows, panels and screens.</span></li>
+      <li><time datetime="2026-11-14">14 Nov 2026</time><a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0067-window-and-roles.md">RFC-0067</a><span>The window as a value, spin buttons and grids, text styles on a canvas, aligned fields.</span></li>
+      <li><time datetime="2026-11-14">14 Nov 2026</time><a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0066-overlays-motion-and-announcements.md">RFC-0066</a><span>Overlays, motion in and out, and what a screen reader is told.</span></li>
+      <li><span class="date">Unreleased</span><a href="https://github.com/Briany4717/byard/blob/main/CHANGELOG.md">Changelog</a><span>An anchored overlay in a panel opens as a popup on Wayland.</span></li>
+    </ol>
+  </section>
+
+  <section aria-labelledby="around-title">
+    <div class="head">
+      <span class="num">05</span>
       <h2 id="around-title">Around the framework</h2>
       <p>The language comes with a formatter, a language server, packages and a guide for
         every release.</p>
     </div>
     <div class="around">
+      <article class="card release">
+        <p class="when"><time datetime="2026-12-05">5 December 2026</time> · pre-release</p>
+        <h3>0.2.0-beta.1</h3>
+        <p>Editions, values that may be missing, <code>match</code> and enums that carry values,
+          <code>Map</code> and <code>Set</code>, <code>store</code> kept between runs, and a
+          language reference with a conformance suite.</p>
+        <a href="https://github.com/Briany4717/byard/blob/main/CHANGELOG.md">Read the changelog</a>
+      </article>
       <article class="card c1">
         <h3>Packages</h3>
         <p><code>byard add</code> puts a dependency in <code>byard.toml</code> and locks it. A
@@ -346,7 +489,7 @@ use material as m</code></pre>
 
   <section class="tint" aria-labelledby="cli-title">
     <div class="head">
-      <span class="num">05</span>
+      <span class="num">06</span>
       <h2 id="cli-title">One command for the whole loop</h2>
       <p>The <code>byard</code> command makes a project, runs it, tests it and ships it.</p>
     </div>
@@ -386,7 +529,7 @@ use material as m</code></pre>
 
   <section class="band" aria-labelledby="engine-title">
     <div class="head">
-      <span class="num">06</span>
+      <span class="num">07</span>
       <h2 id="engine-title">How a frame is made</h2>
       <p>The engine has four parts on two threads. One thread works out what to draw, the
         other draws it, and they swap finished frames.</p>
@@ -436,8 +579,39 @@ use material as m</code></pre>
       <div><b>Relay</b><code>relay.rs</code><p>The two threads, a double-buffered swap of finished frames, and the pool for async I/O.</p></div>
       <div><b>Encoder</b><code>encoder/</code><p>Small <code>wgpu</code> pipelines for boxes, text, images, icons and paths, in one pass.</p></div>
     </div>
-    <p class="stack">Underneath: <code>wgpu</code> for Metal, Direct3D 12, Vulkan and OpenGL,
-      <code>taffy</code> for layout and <code>cosmic-text</code> for text.</p>
+    <h3 class="built">Built on</h3>
+    <div class="found">
+      <a href="https://crates.io/crates/wgpu"><b>wgpu</b><span>Talks to Metal, Direct3D 12, Vulkan and OpenGL, so the Encoder's pipelines run on all of them.</span></a>
+      <a href="https://crates.io/crates/taffy"><b>taffy</b><span>Works out flexbox and grid layout for the Atlas.</span></a>
+      <a href="https://crates.io/crates/cosmic-text"><b>cosmic-text</b><span>Shapes and lays out text, with fallback between fonts.</span></a>
+    </div>
+  </section>
+
+  <section aria-labelledby="involved-title">
+    <div class="head">
+      <span class="num">08</span>
+      <h2 id="involved-title">Get involved</h2>
+      <p>Byard is open source and still taking its shape, which makes this a good time to
+        change it.</p>
+    </div>
+    <div class="involved">
+      <div>
+        <h3>Read the guide</h3>
+        <p>Try the language on something small, and tell what was hard to follow.</p>
+        <a href="guide/latest/">Open the guide</a>
+      </div>
+      <div>
+        <h3>Propose an RFC</h3>
+        <p>Decisions about the design are written down first and argued in the open.</p>
+        <a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0000-template.md">The template</a>
+      </div>
+      <div>
+        <h3>Open an issue</h3>
+        <p>A bug, a missing control or a question. Read how to contribute before a pull request.</p>
+        <a href="https://github.com/Briany4717/byard/issues/new/choose">New issue</a>
+        <a href="https://github.com/Briany4717/byard/blob/main/CONTRIBUTING.md">Contributing</a>
+      </div>
+    </div>
   </section>
 
   <section id="install" class="install" aria-labelledby="install-title">
@@ -568,6 +742,18 @@ byard dev</code></pre>
       select(tabs[to]);
     });
   });
+
+  // Theme: auto follows the system; light and dark are kept in localStorage.
+  const root = document.documentElement;
+  for (const r of document.querySelectorAll(".theme input")) {
+    r.checked = r.value === (root.dataset.theme || "auto");
+    r.addEventListener("change", () => {
+      if (r.value === "auto") delete root.dataset.theme; else root.dataset.theme = r.value;
+      try {
+        if (r.value === "auto") localStorage.removeItem("theme"); else localStorage.setItem("theme", r.value);
+      } catch {}
+    });
+  }
 
   // How a frame is made: send one frame through the engine on request.
   const diagram = document.getElementById("diagram");

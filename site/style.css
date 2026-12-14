@@ -140,7 +140,7 @@ main > section { padding-block: var(--space-9); }
 .lead { font-size: 18px; line-height: 28px; color: var(--ink-200); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-6); }
 
-/* Buttons are a stem and a body, like the b in the mark. The stem prints
+/* Buttons are a stem and a body. The stem prints
    orange while pressed and dries back to ink when let go. Focus closes four
    crop marks in on the button. */
 
@@ -633,4 +633,167 @@ footer {
   .js .cli.plot dl div { animation: none; opacity: 1; }
   .odo i { transition: none; }
   .diagram.run .token { animation: none; }
+}
+
+/* The theme switch in the footer overrides the system's choice. A band keeps
+   to the other scheme from whichever one the page is in. */
+
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+:root[data-theme=light] .band { color-scheme: dark; }
+:root[data-theme=dark] .band { color-scheme: light; }
+
+/* The release beside the name, like the version in a drawing's title block. */
+
+.top .brand + .ver { margin-right: auto; }
+.ver {
+  padding: 0 var(--space-2);
+  border: var(--border-line) solid var(--ink-100);
+  border-radius: var(--radius-1);
+  color: var(--ink-100);
+  font: 400 12px/22px var(--font-mono);
+  text-decoration: none;
+}
+.ver:hover { background: var(--ink-100); color: var(--paper-100); }
+
+/* The hero: the claim on the left and the firefly on the right. */
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: var(--space-7);
+  align-items: center;
+}
+.firefly { margin: 0; justify-self: end; width: min(100%, 18rem); }
+.firefly img { display: block; width: 100%; height: auto; }
+
+/* The mark and the logo come in a file for each ground. A page that can switch
+   theme shows the one that matches the theme in use, not only the system's. */
+
+.on-dark { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme=light]) .on-light { display: none; }
+  :root:not([data-theme=light]) .on-dark { display: block; }
+}
+:root[data-theme=dark] .on-light { display: none; }
+:root[data-theme=dark] .on-dark { display: block; }
+.brand img { height: 32px; width: auto; }
+
+/* The install command under the buttons, ready to copy. */
+
+.get {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin-top: var(--space-6);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-4);
+  background: var(--paper-200);
+  border: var(--border-line) solid var(--line-200);
+  border-radius: var(--radius-1);
+}
+.get code { font-size: 14px; }
+.get code::before { content: "$ "; color: var(--ink-300); }
+.get-alt { margin-top: var(--space-3); color: var(--ink-200); font-size: 14px; line-height: 22px; }
+
+/* Three reasons, one line of proof each. */
+
+.whys {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-6);
+}
+main > section.whys { padding-top: 0; }
+.whys div { display: grid; gap: var(--space-3); align-content: start; padding-top: var(--space-4); border-top: var(--border-line) solid var(--ink-100); }
+.whys h2 { margin: 0; font-size: 22px; line-height: 28px; }
+.whys p { margin: 0; color: var(--ink-200); }
+.whys a { font-weight: 500; }
+
+/* Learn byld: what a step adds is printed in fresh ink. */
+
+.lesson pre mark {
+  background: color-mix(in srgb, var(--signal-500) 18%, transparent);
+  color: inherit;
+}
+
+/* What's new: dated lines, newest first. */
+
+.news { margin: 0; padding: 0; list-style: none; border-top: var(--border-line) solid var(--ink-100); }
+.news li {
+  display: grid;
+  grid-template-columns: 9rem 7rem minmax(0, 1fr);
+  gap: var(--space-4);
+  padding-block: var(--space-3);
+  border-bottom: var(--border-hair) solid var(--line-100);
+}
+.news time, .news .date { color: var(--ink-300); font: 400 13px/24px var(--font-mono); }
+.news a { font: 400 14px/24px var(--font-mono); }
+.news span:last-child { color: var(--ink-200); }
+
+/* The release: the one card in orange. */
+
+.card.release { grid-column: span 12; background: var(--signal-500); border-color: #101114; }
+.card.release, .card.release h3, .card.release p, .card.release a { color: #101114; }
+.card.release h3 { font-size: 32px; line-height: 36px; letter-spacing: -0.02em; }
+.card.release .when { font: 400 12px/18px var(--font-mono); }
+.card.release code { background: rgb(16 17 20 / 0.12); }
+.card.release a { font-weight: 500; }
+
+/* Built on: the three crates under the engine. */
+
+.built { margin: var(--space-7) 0 var(--space-4); font-size: 16px; line-height: 22px; }
+.found { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); }
+.found a {
+  display: grid;
+  gap: var(--space-2);
+  align-content: start;
+  padding: var(--space-4) var(--space-5);
+  border: var(--border-line) solid var(--ink-100);
+  background: var(--paper-000);
+  color: var(--ink-100);
+  text-decoration: none;
+  transition: transform var(--duration-snap) steps(2), box-shadow var(--duration-snap) steps(2);
+}
+.found a:hover { box-shadow: 4px 4px 0 var(--ink-100); transform: translate(-2px, -2px); }
+.found b { font: 400 16px/22px var(--font-mono); }
+.found span { color: var(--ink-200); font-size: 14px; line-height: 22px; }
+
+/* Get involved. */
+
+.involved { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-6); }
+.involved div { display: grid; gap: var(--space-3); align-content: start; padding-top: var(--space-4); border-top: var(--border-line) solid var(--ink-100); }
+.involved p { margin: 0; color: var(--ink-200); }
+.involved a { font-weight: 500; }
+
+/* The footer: links in columns, and the theme. */
+
+footer .cols {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-6);
+  margin-bottom: var(--space-6);
+}
+footer .cols div { display: grid; gap: var(--space-2); align-content: start; }
+footer h2, .theme legend {
+  margin: 0 0 var(--space-1);
+  padding: 0;
+  color: var(--ink-300);
+  font: 400 12px/18px var(--font-mono);
+}
+footer .cols a { color: var(--ink-100); text-decoration: none; font-size: 14px; }
+footer .cols a:hover { color: var(--signal-600); }
+.theme { display: grid; gap: var(--space-2); align-content: start; margin: 0; padding: 0; border: 0; }
+.theme label { display: flex; align-items: center; gap: var(--space-2); color: var(--ink-100); font-size: 14px; cursor: pointer; }
+.theme input { accent-color: var(--ink-100); margin: 0; }
+.license { color: var(--ink-200); }
+
+@media (max-width: 760px) {
+  .hero, .whys, .found, .involved { grid-template-columns: 1fr; }
+  .firefly { justify-self: start; width: min(100%, 10rem); }
+  .news li { grid-template-columns: 1fr; gap: 0; }
+  footer .cols { grid-template-columns: 1fr 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .found a { transition: none; }
+  .found a:hover { transform: none; }
 }

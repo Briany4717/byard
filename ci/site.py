@@ -116,6 +116,8 @@ def main():
         sys.exit(f"{out} exists already; give a folder that does not")
     shutil.copytree(ROOT / "site", out)
     shutil.copytree(ROOT / "assets" / "brand", out / "brand")
+    for icon in ("favicon.svg", "favicon.png"):
+        shutil.copy(ROOT / "docs" / "guide" / "theme" / icon, out / icon)
     (out / ".nojekyll").write_text("")
 
     listed = [{"name": "dev", "path": "guide/dev/", "prerelease": False}]

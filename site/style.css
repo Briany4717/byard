@@ -66,12 +66,13 @@
 
 body {
   margin: 0;
+  overflow-x: clip;
   background: var(--paper-100);
   color: var(--ink-100);
   font: 400 15px/24px var(--font-ui);
 }
 
-main, .top, footer {
+main > section, .top, footer {
   width: min(100% - 2 * var(--space-5), 64rem);
   margin-inline: auto;
 }
@@ -88,7 +89,7 @@ h1 {
   font-size: clamp(40px, 7vw, 64px);
   line-height: 0.94;
   letter-spacing: -0.03em;
-  max-width: 14ch;
+  max-width: 18ch;
 }
 h2 { font-size: 32px; line-height: 36px; margin-bottom: var(--space-5); }
 h3 { font-size: 20px; line-height: 26px; }
@@ -102,7 +103,7 @@ p code, li code, dd code {
   line-height: 18px;
 }
 
-section { margin-block: var(--space-9); }
+main > section { padding-block: var(--space-9); }
 
 /* The bar at the top: the icon, the name and three quiet links. */
 
@@ -134,7 +135,7 @@ section { margin-block: var(--space-9); }
 
 /* The claim. */
 
-.hero { margin-top: var(--space-8); }
+.hero { padding-top: var(--space-8); }
 .hero h1 { margin-bottom: var(--space-5); }
 .lead { font-size: 18px; line-height: 28px; color: var(--ink-200); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-6); }
@@ -333,4 +334,303 @@ footer {
   .button:focus-visible::after { animation: none; inset: calc(-1 * var(--space-1)); }
   .window rect { animation: none; stroke-dashoffset: 0; }
   .window img { animation: none; opacity: 1; }
+}
+
+/* Bands. A band is a section drawn in the other scheme: ink with paper type on
+   a light page, paper on a dark one. The tokens follow, so everything inside
+   keeps its roles. The band bleeds to the edges of the window. */
+
+.band {
+  color-scheme: dark;
+  background: var(--paper-100);
+  color: var(--ink-100);
+  box-shadow: 0 0 0 100vmax var(--paper-100);
+  clip-path: inset(0 -100vmax);
+}
+@media (prefers-color-scheme: dark) {
+  .band { color-scheme: light; }
+}
+
+.tint {
+  background: var(--paper-200);
+  box-shadow: 0 0 0 100vmax var(--paper-200);
+  clip-path: inset(0 -100vmax);
+}
+
+/* A section opens with a number, a heading and one line under it. */
+
+.head { display: grid; gap: var(--space-3); margin-bottom: var(--space-7); max-width: 44rem; }
+.head h2 { margin: 0; font-size: clamp(32px, 4.5vw, 44px); line-height: 1; letter-spacing: -0.02em; }
+.head p { margin: 0; color: var(--ink-200); font-size: 17px; line-height: 26px; }
+.num {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--ink-300);
+  font: 400 13px/18px var(--font-mono);
+}
+.num::after { content: ""; width: var(--space-8); border-top: var(--border-hair) solid var(--line-200); }
+
+/* The hero: a label like a drawing's title block, and the last word printed
+   in fresh ink that dries. */
+
+.label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-5);
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-line) solid var(--ink-100);
+  border-radius: var(--radius-1);
+  font: 400 12px/18px var(--font-mono);
+}
+.label i { width: var(--space-2); height: var(--space-2); background: var(--signal-500); }
+.fresh { animation: dry var(--duration-dry) ease-in 400ms both; }
+@keyframes dry {
+  from { color: var(--signal-500); }
+  to { color: var(--ink-100); }
+}
+
+/* Learn byld: four numbered steps, each a whole program and what it draws. */
+
+.steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: var(--border-line) solid var(--ink-100);
+}
+.steps button {
+  display: grid;
+  gap: var(--space-1);
+  min-height: 72px;
+  padding: var(--space-4) var(--space-4) var(--space-4) 0;
+  border: 0;
+  border-bottom: var(--border-hair) solid var(--line-100);
+  background: none;
+  color: var(--ink-300);
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--duration-quick) linear;
+}
+.steps button span { font: 400 12px/16px var(--font-mono); }
+.steps button b { font: 500 20px/26px var(--font-display); }
+.steps button:hover { color: var(--ink-100); }
+.steps button[aria-selected=true] {
+  color: var(--ink-100);
+  box-shadow: inset 0 -3px 0 var(--signal-500);
+}
+.steps button:focus-visible { outline-offset: calc(-1 * var(--space-1)); }
+
+.lesson {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: var(--space-6);
+  padding-top: var(--space-6);
+}
+.lesson[hidden] { display: none; }
+.lesson .code { border: var(--border-line) solid var(--line-200); }
+.lesson .says { display: grid; align-content: start; gap: var(--space-5); }
+.lesson .says p { margin: 0; color: var(--ink-200); }
+.lesson .says p strong { color: var(--ink-100); font-weight: 500; }
+.lesson .more { font-weight: 500; }
+
+/* A window that something was drawn into. Two of them side by side read as
+   before and after. */
+
+.shots { display: flex; flex-wrap: wrap; gap: var(--space-4); }
+.shot { margin: 0; display: grid; gap: var(--space-2); }
+.shot .frame { position: relative; width: 240px; }
+.shot img { display: block; width: 100%; height: auto; }
+.shot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.shot rect { fill: none; stroke: var(--ink-100); stroke-width: var(--border-line); }
+.shot figcaption { color: var(--ink-300); font: 400 12px/16px var(--font-mono); }
+
+/* Plotting: once a frame comes into view its outline is drawn in a few
+   strokes and then the picture appears. It never repeats on its own. */
+
+.js .plot rect { stroke-dasharray: 100; stroke-dashoffset: 100; }
+.js .plot img { opacity: 0; }
+.js .plot.in rect { animation: plot var(--duration-slow) steps(6, jump-none) forwards; }
+.js .plot.in img { animation: show 1ms var(--duration-slow) forwards; }
+
+/* Examples: real programs from the repository, drawn by byard shot. The
+   first is larger, the rest share the space. */
+
+.gallery {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--space-5);
+}
+.gallery figure { margin: 0; display: grid; gap: var(--space-3); align-content: start; }
+.gallery .g1 { grid-column: span 4; grid-row: span 2; }
+.gallery .g2, .gallery .g3 { grid-column: span 2; }
+.gallery .g4, .gallery .g5 { grid-column: span 3; }
+.gallery a.pic {
+  position: relative;
+  display: block;
+  box-shadow: 0 0 0 var(--ink-100);
+  transition: box-shadow var(--duration-quick) steps(2, jump-none), transform var(--duration-quick) steps(2, jump-none);
+}
+.gallery a.pic:hover { box-shadow: 6px 6px 0 var(--ink-100); transform: translate(-3px, -3px); }
+.gallery img { display: block; width: 100%; height: auto; }
+.gallery svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.gallery rect { fill: none; stroke: var(--ink-100); stroke-width: 1.5; }
+.js .gallery .plot img { opacity: 0; }
+.gallery figcaption { display: grid; gap: var(--space-1); }
+.gallery figcaption b { font: 400 13px/18px var(--font-mono); }
+.gallery figcaption span { color: var(--ink-200); font-size: 14px; line-height: 22px; }
+.gallery-foot { margin-top: var(--space-6); }
+
+@media (max-width: 760px) {
+  .gallery { grid-template-columns: 1fr 1fr; }
+  .gallery .g1 { grid-column: span 2; grid-row: auto; }
+  .gallery .g2, .gallery .g3, .gallery .g4, .gallery .g5 { grid-column: span 1; }
+}
+
+/* Where it comes from: the author's words, the thesis from the first RFC,
+   and the dates in the repository. */
+
+.origin { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-7); }
+.story { display: grid; gap: var(--space-5); align-content: start; }
+.pending {
+  padding: var(--space-5);
+  border: var(--border-line) dashed var(--line-200);
+  color: var(--ink-300);
+}
+.pending p { margin: 0; }
+.why { margin: 0; font: 400 20px/30px var(--font-display); letter-spacing: -0.01em; max-width: 34ch; }
+.thesis {
+  margin: 0;
+  padding-left: var(--space-5);
+  border-left: 3px solid var(--signal-500);
+}
+.thesis p { margin: 0 0 var(--space-3); color: var(--ink-200); }
+.thesis footer, .thesis cite { all: unset; color: var(--ink-300); font: 400 13px/20px var(--font-mono); }
+
+.dates { margin: 0; padding: 0; list-style: none; border-top: var(--border-line) solid var(--ink-100); }
+.dates li {
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr);
+  gap: var(--space-4);
+  padding-block: var(--space-3);
+  border-bottom: var(--border-hair) solid var(--line-100);
+}
+.dates time { color: var(--ink-300); font: 400 13px/24px var(--font-mono); }
+
+/* Counters roll to their value like an odometer, a digit at a time. */
+
+.counts { display: flex; flex-wrap: wrap; gap: var(--space-7); margin-top: var(--space-7); }
+.counts div { display: grid; gap: var(--space-1); }
+.counts b { font: 500 56px/56px var(--font-display); letter-spacing: -0.03em; }
+.counts span { color: var(--ink-200); font-size: 14px; }
+.counts small { flex-basis: 100%; color: var(--ink-300); font: 400 12px/16px var(--font-mono); }
+.odo { display: inline-flex; height: 56px; overflow: hidden; }
+.odo i { display: flex; flex-direction: column; font-style: normal; transition: transform 900ms steps(var(--n, 1), jump-none); }
+.odo i em { font-style: normal; height: 56px; }
+
+/* Around the framework: cards of different weights, not a grid of equals. */
+
+.around {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--space-5);
+}
+.card {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  background: var(--paper-000);
+  border: var(--border-line) solid var(--ink-100);
+}
+.card h3 { margin: 0; }
+.card p { margin: 0; color: var(--ink-200); }
+.card pre { padding: var(--space-3) var(--space-4); background: var(--paper-200); font-size: 13px; line-height: 20px; }
+.card.c1 { grid-column: span 7; }
+.card.c2 { grid-column: span 5; }
+.card.c3 { grid-column: span 5; }
+.card.c4 { grid-column: span 7; }
+/* The dog-ear: the one card that is about a page, the guide. */
+.card.ear { clip-path: polygon(0 0, calc(100% - 24px) 0, 100% 24px, 100% 100%, 0 100%); }
+.card.ear::after {
+  content: "";
+  position: absolute;
+  top: -1.5px;
+  right: -1.5px;
+  width: 24px;
+  height: 24px;
+  background: linear-gradient(to bottom left, transparent 50%, var(--ink-100) 50%, var(--ink-100) calc(50% + 1.5px), var(--paper-200) calc(50% + 1.5px));
+}
+.tags { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.tags li { padding: 0 var(--space-2); border: var(--border-hair) solid var(--line-200); border-radius: var(--radius-1); font: 400 12px/22px var(--font-mono); color: var(--ink-200); }
+
+@media (max-width: 760px) {
+  .card.c1, .card.c2, .card.c3, .card.c4 { grid-column: span 12; }
+}
+
+/* The command line: every command on one sheet, grouped by when you use it. */
+
+.cli {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--space-6) var(--space-7);
+}
+.cli h3 { margin-bottom: var(--space-3); padding-bottom: var(--space-2); border-bottom: var(--border-line) solid var(--ink-100); font-size: 16px; line-height: 22px; }
+.cli dl { margin: 0; }
+.cli dl div { padding-block: var(--space-2); border-bottom: var(--border-hair) solid var(--line-100); }
+.cli dt { font: 400 14px/22px var(--font-mono); }
+.cli dt::before { content: "$ "; color: var(--ink-300); }
+.cli dd { margin: 0; color: var(--ink-200); font-size: 14px; line-height: 22px; }
+.js .cli.plot dl div { opacity: 0; }
+.js .cli.plot.in dl div { animation: show 1ms forwards; animation-delay: calc(var(--i) * 40ms); }
+
+/* How a frame is made: a drafting diagram of the engine. A frame is printed
+   in fresh ink, passes through the four parts in steps and dries on the
+   screen. */
+
+.diagram { overflow-x: auto; margin-bottom: var(--space-6); }
+.diagram svg { display: block; min-width: 760px; width: 100%; height: auto; }
+.diagram .box { fill: var(--paper-000); stroke: var(--ink-100); stroke-width: 1.5; }
+.diagram .group { fill: none; stroke: var(--line-200); stroke-width: 1; stroke-dasharray: 4 4; }
+.diagram .wire { fill: none; stroke: var(--ink-100); stroke-width: 1.5; }
+.diagram .tick { stroke: var(--ink-300); stroke-width: 1; }
+.diagram text { fill: var(--ink-100); font: 500 17px var(--font-display); }
+.diagram .small { fill: var(--ink-200); font: 400 12px var(--font-mono); }
+.diagram .dim { fill: var(--ink-300); font: 400 12px var(--font-mono); }
+.diagram .token { fill: var(--ink-100); }
+.js .diagram.plot .wire { stroke-dasharray: 100; stroke-dashoffset: 100; }
+.js .diagram.plot.in .wire { animation: plot var(--duration-slow) steps(6, jump-none) forwards; }
+.diagram.run .token { animation: travel 1500ms step-end forwards, dry var(--duration-dry) ease-in 1500ms both; }
+.diagram.run .token { fill: currentColor; }
+@keyframes travel {
+  0% { transform: translateX(0); }
+  20% { transform: translateX(240px); }
+  40% { transform: translateX(415px); }
+  60% { transform: translateX(570px); }
+  80%, 100% { transform: translateX(735px); }
+}
+.diagram-actions { display: flex; align-items: center; gap: var(--space-4); margin-bottom: var(--space-6); color: var(--ink-200); font-size: 14px; }
+
+.parts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-5); border-top: var(--border-line) solid var(--ink-100); padding-top: var(--space-5); }
+.parts div { display: grid; gap: var(--space-2); align-content: start; }
+.parts b { font: 500 20px/26px var(--font-display); }
+.parts code { color: var(--ink-300); font-size: 12px; }
+.parts p { margin: 0; color: var(--ink-200); font-size: 14px; line-height: 22px; }
+.stack { margin-top: var(--space-6); color: var(--ink-200); }
+
+@media (max-width: 760px) {
+  .steps { grid-template-columns: 1fr 1fr; }
+  .lesson, .origin { grid-template-columns: 1fr; }
+  .parts { grid-template-columns: 1fr 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fresh { animation: none; }
+  .steps button, .gallery a.pic { transition: none; }
+  .gallery a.pic:hover { transform: none; }
+  .js .plot rect, .js .plot.in rect, .js .diagram.plot .wire { animation: none; stroke-dashoffset: 0; }
+  .js .plot img, .js .plot.in img { animation: none; opacity: 1; }
+  .js .cli.plot dl div { animation: none; opacity: 1; }
+  .odo i { transition: none; }
+  .diagram.run .token { animation: none; }
 }

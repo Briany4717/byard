@@ -4,9 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Byard: native apps in Rust and byld</title>
-<meta name="description" content="Byard is a UI framework for native apps, written in Rust and rendered straight to the GPU. You describe the interface in byld, a small typed language.">
+<meta name="description" content="Byard is a UI framework for native apps, rendered straight to the GPU. Describe the interface in byld, a small typed language, and write everything else in Rust.">
 <link rel="icon" href="brand/byard-icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
+<script>document.documentElement.classList.add("js");</script>
 </head>
 <body>
 <header class="top">
@@ -16,6 +17,8 @@
   </a>
   <nav aria-label="Main">
     <a href="guide/latest/">Guide</a>
+    <a href="#learn">Learn</a>
+    <a href="#examples">Examples</a>
     <a href="#versions">Versions</a>
     <a href="https://github.com/Briany4717/byard">GitHub</a>
   </nav>
@@ -23,16 +26,15 @@
 
 <main>
   <section class="hero">
-    <div>
-      <h1>Native apps, drawn straight to the GPU</h1>
-      <p class="lead">Byard is a UI framework written in Rust. You describe the interface in
-        byld, a small typed language for views, styles and state, and write everything else in
-        ordinary Rust. There is no web view, no browser engine and no JavaScript.</p>
-      <p class="actions">
-        <a class="button primary" href="guide/latest/"><span>Read the guide</span></a>
-        <a class="button" href="#install"><span>Install</span></a>
-      </p>
-    </div>
+    <p class="label"><i></i>Pre-alpha · 0.2.0-beta.1</p>
+    <h1>Describe the interface, and <span class="fresh">Rust</span> does the rest</h1>
+    <p class="lead">Byard is a UI framework for native apps, drawn straight to the GPU. The
+      interface is byld, a small typed language for views, styles and state. Everything else is
+      ordinary Rust. There is no web view, no browser engine and no JavaScript.</p>
+    <p class="actions">
+      <a class="button primary" href="guide/latest/"><span>Read the guide</span></a>
+      <a class="button" href="#install"><span>Install</span></a>
+    </p>
   </section>
 
   <section class="sample" aria-labelledby="sample-title">
@@ -61,40 +63,381 @@
       changes with it. There is no listener to attach and no state object to update.</p>
   </section>
 
-  <section aria-labelledby="get-title">
-    <h2 id="get-title">What you get</h2>
-    <dl class="spec">
+  <section id="learn" class="band" aria-labelledby="learn-title">
+    <div class="head">
+      <span class="num">01</span>
+      <h2 id="learn-title">Learn byld in four steps</h2>
+      <p>Each step is a whole program. The pictures under it were drawn from that program, as
+        it is written here.</p>
+    </div>
+
+    <div class="steps" role="tablist" aria-label="Steps">
+      <button type="button" role="tab" id="t-views" aria-controls="p-views" aria-selected="true"><span>Step 1</span><b>Views</b></button>
+      <button type="button" role="tab" id="t-state" aria-controls="p-state" aria-selected="false" tabindex="-1"><span>Step 2</span><b>State</b></button>
+      <button type="button" role="tab" id="t-styles" aria-controls="p-styles" aria-selected="false" tabindex="-1"><span>Step 3</span><b>Styles</b></button>
+      <button type="button" role="tab" id="t-motion" aria-controls="p-motion" aria-selected="false" tabindex="-1"><span>Step 4</span><b>Motion</b></button>
+    </div>
+
+    <div class="lesson" id="p-views" role="tabpanel" aria-labelledby="t-views" tabindex="0">
+      <div class="code">
+        <div class="file">main.byd <button class="copy" type="button" data-copy="c-views">Copy</button></div>
+<pre><code id="c-views">View Main() {
+    Column #[bg: 0xF3F1EC, p: 24, gap: 12, align: start, grow: 1] {
+        Tag("Draft")
+        Tag(label: "In review", tint: 0x45474D)
+    }
+}
+
+View Tag(label: Str, tint: Int = 0x101114) {
+    Box #[bg: tint, radius: 2, p: (4, 10)] {
+        Text(label) #[color: 0xF3F1EC, size: 13]
+    }
+}</code></pre>
+      </div>
+      <div class="says">
+        <p><strong>A view is a function that returns what to draw.</strong> Its parameters
+          have types, and a default makes one optional. Call it by position or by name.</p>
+        <div class="shots">
+          <figure class="shot plot">
+            <div class="frame">
+              <img src="shots/learn-views.png" width="320" height="112" alt="Two tags: Draft in black and In review in grey">
+              <svg viewBox="0 0 320 112" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="112" pathLength="100"/></svg>
+            </div>
+            <figcaption>byard shot</figcaption>
+          </figure>
+        </div>
+        <a class="more" href="guide/latest/views-and-parameters.html">Views and parameters</a>
+      </div>
+    </div>
+
+    <div class="lesson" id="p-state" role="tabpanel" aria-labelledby="t-state" tabindex="0" hidden>
+      <div class="code">
+        <div class="file">main.byd <button class="copy" type="button" data-copy="c-state">Copy</button></div>
+<pre><code id="c-state">View Main() {
+    var name = ""
+
+    Column #[bg: 0xF3F1EC, p: 24, gap: 12, grow: 1] {
+        TextField #[bind: name, placeholder: "Your name", width: 220,
+                   color: 0x101114]
+        Text(name == "" ? "Who is there?" : "Hello, {name}")
+            #[size: 20, color: 0x101114]
+    }
+}</code></pre>
+      </div>
+      <div class="says">
+        <p><strong><code>var</code> is a value the view keeps.</strong> Bind a field to it, and
+          everything that reads it follows as you type.</p>
+        <div class="shots">
+          <figure class="shot plot">
+            <div class="frame">
+              <img src="shots/learn-state-empty.png" width="320" height="128" alt="An empty text field above the words Who is there?">
+              <svg viewBox="0 0 320 128" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="128" pathLength="100"/></svg>
+            </div>
+            <figcaption>Before</figcaption>
+          </figure>
+          <figure class="shot plot">
+            <div class="frame">
+              <img src="shots/learn-state.png" width="320" height="128" alt="The field holds Ada and the text reads Hello, Ada">
+              <svg viewBox="0 0 320 128" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="128" pathLength="100"/></svg>
+            </div>
+            <figcaption>After typing Ada</figcaption>
+          </figure>
+        </div>
+        <a class="more" href="guide/latest/state.html">State and reactivity</a>
+      </div>
+    </div>
+
+    <div class="lesson" id="p-styles" role="tabpanel" aria-labelledby="t-styles" tabindex="0" hidden>
+      <div class="code">
+        <div class="file">main.byd <button class="copy" type="button" data-copy="c-styles">Copy</button></div>
+<pre><code id="c-styles">View Main() {
+    let key = style {
+        bg: 0xFBFAF7, border: 0x64666C, border_width: 1.5
+        radius: 2, p: (8, 14)
+        on hover { bg: 0xE8E5DD }
+        on pressed { translate: (0, 2) }
+    }
+
+    Row #[bg: 0xF3F1EC, p: 24, gap: 8, align: start, grow: 1] {
+        Box #[..key] { Text("Cut") #[color: 0x101114] }
+        Box #[..key] { Text("Copy") #[color: 0x101114] }
+        Box #[..key] { Text("Paste") #[color: 0x101114] }
+    }
+}</code></pre>
+      </div>
+      <div class="says">
+        <p><strong>A style is a set of properties with a name.</strong> It can say how it looks
+          on hover and while pressed, and <code>..key</code> spreads it into any element.</p>
+        <div class="shots">
+          <figure class="shot plot">
+            <div class="frame">
+              <img src="shots/learn-styles.png" width="320" height="96" alt="Three keys, Cut, Copy and Paste, with Copy under the pointer and darker">
+              <svg viewBox="0 0 320 96" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="96" pathLength="100"/></svg>
+            </div>
+            <figcaption>The pointer on Copy</figcaption>
+          </figure>
+        </div>
+        <a class="more" href="guide/latest/styling.html">Styling</a>
+      </div>
+    </div>
+
+    <div class="lesson" id="p-motion" role="tabpanel" aria-labelledby="t-motion" tabindex="0" hidden>
+      <div class="code">
+        <div class="file">main.byd <button class="copy" type="button" data-copy="c-motion">Copy</button></div>
+<pre><code id="c-motion">View Main() {
+    var wet = false
+
+    Column #[bg: 0xF3F1EC, p: 24, gap: 12, grow: 1] {
+        Box #[width: 120, height: 48, radius: 2,
+              bg: wet ? 0xE0531A : 0x101114 with anim.easeIn(1600ms),
+              tap =&gt; wet = !wet] {}
+        Text("Tap to print, tap again to dry") #[color: 0x45474D]
+    }
+}</code></pre>
+      </div>
+      <div class="says">
+        <p><strong>Put <code>with</code> and an animation after a value,</strong> and when the
+          value changes the property moves to it instead of jumping.</p>
+        <div class="shots">
+          <figure class="shot plot">
+            <div class="frame">
+              <img src="shots/learn-motion-dry.png" width="320" height="128" alt="A black block above the line Tap to print, tap again to dry">
+              <svg viewBox="0 0 320 128" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="128" pathLength="100"/></svg>
+            </div>
+            <figcaption>Before</figcaption>
+          </figure>
+          <figure class="shot plot">
+            <div class="frame">
+              <img src="shots/learn-motion.png" width="320" height="128" alt="The block is orange after a tap">
+              <svg viewBox="0 0 320 128" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="128" pathLength="100"/></svg>
+            </div>
+            <figcaption>Two seconds after a tap</figcaption>
+          </figure>
+        </div>
+        <a class="more" href="guide/latest/motion.html">Motion</a>
+      </div>
+    </div>
+  </section>
+
+  <section id="examples" aria-labelledby="examples-title">
+    <div class="head">
+      <span class="num">02</span>
+      <h2 id="examples-title">From the examples folder</h2>
+      <p>The repository holds 79 small programs, each one you can open with
+        <code>byard dev</code>. These five were drawn by <code>byard shot</code>.</p>
+    </div>
+    <div class="gallery">
+      <figure class="g1">
+        <a class="pic plot" href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/identity">
+          <img src="shots/gal-identity.png" width="520" height="400" alt="Byard's own identity as an app: a large Byard heading, two stem buttons and two cards on paper">
+          <svg viewBox="0 0 520 400" preserveAspectRatio="none" aria-hidden="true"><rect width="520" height="400" pathLength="100"/></svg>
+        </a>
+        <figcaption><b>identity</b><span>Paper, ink and one orange signal, built from the theme in <code>byard.toml</code>.</span></figcaption>
+      </figure>
+      <figure class="g2">
+        <a class="pic plot" href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/navigation">
+          <img src="shots/gal-navigation.png" width="520" height="400" alt="A library list of three books with a tab bar at the bottom">
+          <svg viewBox="0 0 520 400" preserveAspectRatio="none" aria-hidden="true"><rect width="520" height="400" pathLength="100"/></svg>
+        </a>
+        <figcaption><b>navigation</b><span>Stacks, tabs and transitions.</span></figcaption>
+      </figure>
+      <figure class="g3">
+        <a class="pic plot" href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/shape_morph">
+          <img src="shots/gal-shape_morph.png" width="520" height="400" alt="A row of shapes: a hexagon, a four-lobed scallop, a burst and a star">
+          <svg viewBox="0 0 520 400" preserveAspectRatio="none" aria-hidden="true"><rect width="520" height="400" pathLength="100"/></svg>
+        </a>
+        <figcaption><b>shape_morph</b><span>One shape kind for polygons, scallops, bursts and stars, and the morphs between them.</span></figcaption>
+      </figure>
+      <figure class="g4">
+        <a class="pic plot" href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/area_chart">
+          <img src="shots/gal-area_chart.png" width="520" height="400" alt="Weather trends: a filled curve fading to the baseline above a slider">
+          <svg viewBox="0 0 520 400" preserveAspectRatio="none" aria-hidden="true"><rect width="520" height="400" pathLength="100"/></svg>
+        </a>
+        <figcaption><b>area_chart</b><span>A filled curved path on a canvas, with a gradient fill.</span></figcaption>
+      </figure>
+      <figure class="g5">
+        <a class="pic plot" href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/typography">
+          <img src="shots/gal-typography.png" width="520" height="400" alt="The weight axis: the words thin, regular, medium and bold next to their numbers">
+          <svg viewBox="0 0 520 400" preserveAspectRatio="none" aria-hidden="true"><rect width="520" height="400" pathLength="100"/></svg>
+        </a>
+        <figcaption><b>typography</b><span>Font weight as a number that reaches the glyphs.</span></figcaption>
+      </figure>
+    </div>
+    <p class="gallery-foot"><a href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples">All the examples</a>,
+      and <a href="https://github.com/Briany4717/byard/tree/main/examples/aura_weather">Aura Weather</a>, a reference app with several screens.</p>
+  </section>
+
+  <section class="tint" aria-labelledby="origin-title">
+    <div class="head">
+      <span class="num">03</span>
+      <h2 id="origin-title">Where Byard comes from</h2>
+    </div>
+    <div class="origin">
+      <div class="story">
+        <p class="why">Byard started from wanting to write interfaces the way SwiftUI and Jetpack
+          Compose allow, in Rust. The aim grew from there: native apps that are fast, styled with
+          something as plain as CSS, and open to other languages through an engine that is still
+          being built.</p>
+        <blockquote class="thesis">
+          <p>The ergonomics and readability of React or SwiftUI are achievable with the memory
+            safety, concurrency, and low-level control of Rust, provided the declarative and the
+            systems layers are strictly separated.</p>
+          <footer>RFC-0001, May 2026</footer>
+        </blockquote>
+      </div>
+      <ol class="dates">
+        <li><time datetime="2026-05-03">3 May 2026</time><span>RFC-0001 sets out the engine: four parts and a language of its own.</span></li>
+        <li><time datetime="2026-05-14">14 May 2026</time><span>First commit.</span></li>
+        <li><time datetime="2026-06-17">17 Jun 2026</time><span>The language takes the name byld, and its files the <code>.byd</code> extension.</span></li>
+        <li><time datetime="2026-06-20">20 Jun 2026</time><span>RFC-0002 defines byld, its compiler and its reactivity.</span></li>
+        <li><time datetime="2026-11-15">15 Nov 2026</time><span>0.1.0, the first release, on crates.io.</span></li>
+        <li><time datetime="2026-12-05">5 Dec 2026</time><span>0.2.0-beta.1, a pre-release on GitHub.</span></li>
+      </ol>
+    </div>
+    <div class="counts plot">
+      <div><b class="odo" data-value="67">67</b><span>RFCs, the design documents</span></div>
+      <div><b class="odo" data-value="79">79</b><span>examples you can run</span></div>
+      <small>As of 14 December 2026</small>
+    </div>
+  </section>
+
+  <section aria-labelledby="around-title">
+    <div class="head">
+      <span class="num">04</span>
+      <h2 id="around-title">Around the framework</h2>
+      <p>The language comes with a formatter, a language server, packages and a guide for
+        every release.</p>
+    </div>
+    <div class="around">
+      <article class="card c1">
+        <h3>Packages</h3>
+        <p><code>byard add</code> puts a dependency in <code>byard.toml</code> and locks it. A
+          package can come from a folder, a git tag or a registry, and <code>byard publish</code>
+          puts yours in one.</p>
+<pre><code>byard add material
+use material as m</code></pre>
+        <p><code>material</code> is byard-material, the first name in the built-in index.</p>
+      </article>
+      <article class="card c2">
+        <h3>Editors</h3>
+        <p>The VS Code extension colours <code>.byd</code> files and has a colour picker on hex
+          literals. Through <code>byld-lsp</code> it also checks as you type.</p>
+        <ul class="tags">
+          <li>hover</li><li>completion</li><li>go to definition</li><li>rename</li>
+          <li>quick fixes</li><li>formatting</li><li>outline</li>
+        </ul>
+        <p>There is a JetBrains plugin in the same folder of the repository.</p>
+      </article>
+      <article class="card c3">
+        <h3>Rust where you need it</h3>
+        <p>A database, a device or a library with no byld equivalent goes in a controller: a
+          Rust struct a view can call, <code>async</code> when it waits.</p>
+        <a href="guide/latest/rust-controllers.html">Controllers</a>
+      </article>
+      <article class="card c4 ear">
+        <h3>A guide for each version</h3>
+        <p>From getting started to shipping: layout, state, styling, motion, navigation,
+          windows, accessibility and the language reference. Each release keeps the guide it
+          shipped with.</p>
+        <a href="guide/latest/">Open the guide</a>
+      </article>
+    </div>
+  </section>
+
+  <section class="tint" aria-labelledby="cli-title">
+    <div class="head">
+      <span class="num">05</span>
+      <h2 id="cli-title">One command for the whole loop</h2>
+      <p>The <code>byard</code> command makes a project, runs it, tests it and ships it.</p>
+    </div>
+    <div class="cli plot">
       <div>
-        <dt>Two halves</dt>
-        <dd>The interface is byld. Networking beyond HTTP, a database or a chart that needs its
-          own drawing is Rust. They meet through generated bindings, not a bridge.</dd>
+        <h3>While you work</h3>
+        <dl>
+          <div style="--i:0"><dt>byard new</dt><dd>A project with a starter <code>main.byd</code>.</dd></div>
+          <div style="--i:1"><dt>byard dev</dt><dd>Opens the app and reloads it as you save.</dd></div>
+          <div style="--i:2"><dt>byard check</dt><dd>Validates the project without a window. Fit for CI.</dd></div>
+          <div style="--i:3"><dt>byard fmt</dt><dd>Formats <code>.byd</code> files, in the one layout there is.</dd></div>
+          <div style="--i:4"><dt>byard explain</dt><dd>What an error means, and a program that has it.</dd></div>
+        </dl>
       </div>
       <div>
-        <dt>Live reload</dt>
-        <dd><code>byard dev</code> reloads the window on every save and keeps your app's state
-          through most edits.</dd>
+        <h3>To prove it works</h3>
+        <dl>
+          <div style="--i:5"><dt>byard shot</dt><dd>Draws the project to a PNG, with no window.</dd></div>
+          <div style="--i:6"><dt>byard test</dt><dd>Runs scenario files that draw a view with no window and drive it.</dd></div>
+          <div style="--i:7"><dt>byard fix</dt><dd>Moves a project to the next edition of the language.</dd></div>
+          <div style="--i:8"><dt>byard doc</dt><dd>A Markdown page for every view, function and type.</dd></div>
+          <div style="--i:9"><dt>byard clean</dt><dd>Removes the project's cache.</dd></div>
+        </dl>
       </div>
       <div>
-        <dt>Cheap when idle</dt>
-        <dd>A frame redraws only what changed. When nothing moves, the app draws nothing and
-          waits for an input, a timer or a reply.</dd>
+        <h3>To share and ship</h3>
+        <dl>
+          <div style="--i:10"><dt>byard add</dt><dd>Adds a package and locks it.</dd></div>
+          <div style="--i:11"><dt>byard get</dt><dd>Fetches packages and writes <code>byard.lock</code>.</dd></div>
+          <div style="--i:12"><dt>byard publish</dt><dd>Puts a package in a registry.</dd></div>
+          <div style="--i:13"><dt>byard build</dt><dd>Bakes the vector icons the app uses.</dd></div>
+          <div style="--i:14"><dt>byard bundle</dt><dd>Packages the app to run where its sources are not.</dd></div>
+        </dl>
       </div>
-      <div>
-        <dt>Errors that help</dt>
-        <dd>Every error names its line and suggests the closest name when there is one.
-          <code>byard fix</code> moves a project to a newer language edition.</dd>
-      </div>
-      <div>
-        <dt>Accessible</dt>
-        <dd>Keyboard focus, and text input with a caret, selection, clipboard and input methods.
-          Screen readers with the <code>a11y</code> feature.</dd>
-      </div>
-      <div>
-        <dt>macOS, Linux, Windows</dt>
-        <dd>Metal, Direct3D 12 and Vulkan or OpenGL, through <code>wgpu</code>. Layout is
-          <code>taffy</code>, text is <code>cosmic-text</code>.</dd>
-      </div>
-    </dl>
+    </div>
+  </section>
+
+  <section class="band" aria-labelledby="engine-title">
+    <div class="head">
+      <span class="num">06</span>
+      <h2 id="engine-title">How a frame is made</h2>
+      <p>The engine has four parts on two threads. One thread works out what to draw, the
+        other draws it, and they swap finished frames.</p>
+    </div>
+    <div class="diagram plot" id="diagram">
+      <svg viewBox="0 0 960 260" role="img" aria-labelledby="diagram-title">
+        <title id="diagram-title">Evaluator and Atlas on the logic thread pass a frame through the Relay to the Encoder on the render thread, which draws it on the GPU with wgpu.</title>
+        <line class="tick" x1="10" y1="24" x2="480" y2="24"/><line class="tick" x1="10" y1="16" x2="10" y2="32"/><line class="tick" x1="480" y1="16" x2="480" y2="32"/>
+        <text class="dim" x="245" y="14" text-anchor="middle">logic thread</text>
+        <line class="tick" x1="600" y1="24" x2="950" y2="24"/><line class="tick" x1="600" y1="16" x2="600" y2="32"/><line class="tick" x1="950" y1="16" x2="950" y2="32"/>
+        <text class="dim" x="775" y="14" text-anchor="middle">render thread</text>
+        <rect class="group" x="10" y="44" width="470" height="196"/>
+        <rect class="group" x="600" y="44" width="350" height="196"/>
+
+        <rect class="box" x="30" y="90" width="190" height="80"/>
+        <text x="125" y="126" text-anchor="middle">Evaluator</text>
+        <text class="small" x="125" y="150" text-anchor="middle">state, dirty flags</text>
+        <rect class="box" x="270" y="90" width="190" height="80"/>
+        <text x="365" y="126" text-anchor="middle">Atlas</text>
+        <text class="small" x="365" y="150" text-anchor="middle">layout, hit-testing</text>
+        <rect class="box" x="495" y="80" width="90" height="100"/>
+        <text x="540" y="122" text-anchor="middle">Relay</text>
+        <text class="small" x="540" y="146" text-anchor="middle">swap</text>
+        <rect class="box" x="620" y="90" width="150" height="80"/>
+        <text x="695" y="126" text-anchor="middle">Encoder</text>
+        <text class="small" x="695" y="150" text-anchor="middle">pipelines</text>
+        <rect class="box" x="795" y="90" width="135" height="80"/>
+        <text x="862" y="126" text-anchor="middle">GPU</text>
+        <text class="small" x="862" y="150" text-anchor="middle">wgpu</text>
+
+        <path class="wire" d="M220 130 H262 M256 124 L262 130 L256 136" pathLength="100"/>
+        <path class="wire" d="M460 130 H487 M481 124 L487 130 L481 136" pathLength="100"/>
+        <path class="wire" d="M585 130 H612 M606 124 L612 130 L606 136" pathLength="100"/>
+        <path class="wire" d="M770 130 H787 M781 124 L787 130 L781 136" pathLength="100"/>
+
+        <rect class="token" x="117" y="196" width="16" height="16"/>
+        <text class="dim" x="141" y="209">frame</text>
+      </svg>
+    </div>
+    <div class="diagram-actions">
+      <button class="button" type="button" id="draw"><span>Draw a frame</span></button>
+      <span>The frame prints in fresh ink and dries once it reaches the GPU.</span>
+    </div>
+    <div class="parts">
+      <div><b>Evaluator</b><code>evaluator/</code><p>Reactive state. A change to a value sets dirty flags on what reads it.</p></div>
+      <div><b>Atlas</b><code>atlas/</code><p>Layout through <code>taffy</code>, and a spatial grid that finds what is under the pointer.</p></div>
+      <div><b>Relay</b><code>relay.rs</code><p>The two threads, a double-buffered swap of finished frames, and the pool for async I/O.</p></div>
+      <div><b>Encoder</b><code>encoder/</code><p>Small <code>wgpu</code> pipelines for boxes, text, images, icons and paths, in one pass.</p></div>
+    </div>
+    <p class="stack">Underneath: <code>wgpu</code> for Metal, Direct3D 12, Vulkan and OpenGL,
+      <code>taffy</code> for layout and <code>cosmic-text</code> for text.</p>
   </section>
 
   <section id="install" class="install" aria-labelledby="install-title">
@@ -123,8 +466,8 @@ byard dev</code></pre>
     <p>Each release keeps the guide it shipped with. Development follows the main branch and
       may describe things no release has yet.</p>
     <ul id="version-list" class="version-list">
-      <li><a href="guide/latest/">Latest release</a></li>
-      <li><a href="guide/dev/">Development</a></li>
+      <li><a href="guide/latest/">0.2.0-beta.1 (pre-release)</a><span class="tag">Latest release</span></li>
+      <li><a href="guide/dev/">Development</a><span class="tag">Main branch</span></li>
     </ul>
     <noscript><p>The full list of versions needs JavaScript. The two links above always work.</p></noscript>
   </section>
@@ -143,6 +486,8 @@ byard dev</code></pre>
 
 <script>
 {
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
   // Copy buttons: copy the block they belong to.
   for (const b of document.querySelectorAll(".copy")) {
     b.addEventListener("click", () => {
@@ -153,6 +498,85 @@ byard dev</code></pre>
       }).catch(() => { b.textContent = "Select and copy"; });
     });
   }
+
+  // Odometer: each digit becomes a column of 0 to 9 that rolls to its value.
+  for (const el of document.querySelectorAll(".odo")) {
+    el.setAttribute("aria-label", el.dataset.value);
+    el.textContent = "";
+    for (const d of el.dataset.value) {
+      const col = document.createElement("i");
+      col.setAttribute("aria-hidden", "true");
+      col.dataset.d = d;
+      col.style.setProperty("--n", Math.max(1, Number(d)));
+      for (let k = 0; k <= 9; k++) {
+        const e = document.createElement("em");
+        e.textContent = k;
+        col.append(e);
+      }
+      el.append(col);
+    }
+  }
+  const roll = (box) => {
+    for (const col of box.querySelectorAll(".odo i")) {
+      col.style.transform = `translateY(-${col.dataset.d * 56}px)`;
+    }
+  };
+
+  // Plotting: draw each frame once, when it first comes into view.
+  const marks = document.querySelectorAll(".plot");
+  if (reduce || !("IntersectionObserver" in window)) {
+    for (const m of marks) { m.classList.add("in"); roll(m); }
+  } else {
+    const seen = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        e.target.classList.add("in");
+        roll(e.target);
+        seen.unobserve(e.target);
+      }
+    }, { threshold: 0.35 });
+    for (const m of marks) seen.observe(m);
+  }
+
+  // Learn byld: tabs, with the arrow keys moving between them.
+  const tabs = [...document.querySelectorAll("[role=tab]")];
+  const select = (tab) => {
+    for (const t of tabs) {
+      const on = t === tab;
+      t.setAttribute("aria-selected", String(on));
+      t.tabIndex = on ? 0 : -1;
+      const panel = document.getElementById(t.getAttribute("aria-controls"));
+      panel.hidden = !on;
+      if (on && !reduce) for (const p of panel.querySelectorAll(".plot")) {
+        p.classList.remove("in");
+        void p.offsetWidth;
+        p.classList.add("in");
+      }
+    }
+  };
+  tabs.forEach((t, i) => {
+    t.addEventListener("click", () => select(t));
+    t.addEventListener("keydown", (e) => {
+      let to = null;
+      if (e.key === "ArrowRight") to = (i + 1) % tabs.length;
+      if (e.key === "ArrowLeft") to = (i - 1 + tabs.length) % tabs.length;
+      if (e.key === "Home") to = 0;
+      if (e.key === "End") to = tabs.length - 1;
+      if (to === null) return;
+      e.preventDefault();
+      tabs[to].focus();
+      select(tabs[to]);
+    });
+  });
+
+  // How a frame is made: send one frame through the engine on request.
+  const diagram = document.getElementById("diagram");
+  document.getElementById("draw").addEventListener("click", () => {
+    if (reduce) return;
+    diagram.classList.remove("run");
+    void diagram.getBoundingClientRect();
+    diagram.classList.add("run");
+  });
 }
 </script>
 <script src="versions.js" defer></script>

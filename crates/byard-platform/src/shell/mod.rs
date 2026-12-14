@@ -35,15 +35,18 @@
 //!
 //! [`PopupSpec`]: byard_core::surface::PopupSpec
 //!
-//! # What is not here
+//! # Text input
 //!
-//! Text input (IME) and compose keys: a text field in a panel takes the keys
-//! the keymap gives and nothing an input method would add.
+//! A focused text field turns the IME on: `zwp_text_input_v3` per seat, its
+//! caret rectangle following the field the presented frame reports, and its
+//! preedit and commit events mapped onto [`ImeEvent`](byard_core::ImeEvent)
+//! the way winit maps them (RFC-0040 §3/§4). See [`ime`].
 
 #[cfg(feature = "a11y")]
 mod a11y;
 mod handle;
 mod handlers;
+mod ime;
 mod keys;
 mod layer;
 mod outputs;
@@ -199,6 +202,11 @@ struct Surf {
     region: Option<InputRegion>,
     /// What was sent for the input region last.
     region_sent: region::Plan,
+    /// The seat text inputs that entered this surface (IME, RFC-0040).
+    text_inputs: Vec<ime::ZwpTextInputV3>,
+    /// The caret the IME is allowed at: `Some` when the surface's frame has a
+    /// focused text field, which turns the IME on; `None` turns it off.
+    ime: Option<byard_core::frame::Rect>,
 }
 
 /// The role object of a surface.
@@ -248,6 +256,9 @@ pub(crate) struct Shell {
     viewporter: Option<WpViewporter>,
     fractional_manager: Option<WpFractionalScaleManagerV1>,
     cursor_shape: Option<CursorShapeManager>,
+    /// `zwp_text_input_manager_v3`, when the compositor offers it (IME,
+    /// RFC-0040).
+    text_input: Option<ime::ZwpTextInputManagerV3>,
     wins: Windows,
     surfs: PerSurface<Surf>,
     waiting: Vec<Waiting>,
@@ -335,6 +346,7 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         viewporter: globals.bind(&qh, 1..=1, ()).ok(),
         fractional_manager: globals.bind(&qh, 1..=1, ()).ok(),
         cursor_shape: CursorShapeManager::bind(&globals, &qh).ok(),
+        text_input: None,
         wins: if cfg.windows_only {
             Windows::default()
         } else {
@@ -358,6 +370,10 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         done: false,
         fatal: None,
     };
+
+    // The text input manager before the first round trips, so the seats that
+    // arrive with a keyboard get their `zwp_text_input_v3` at once (RFC-0040).
+    shell.bind_text_input(&globals);
 
     // The registry's first answers: the outputs with their names and sizes,
     // the seats with what they can do, the keymaps. Two round trips, so the
@@ -903,6 +919,9 @@ impl Shell {
         if let Some(v) = surf.viewport {
             v.destroy();
         }
+        for ti in surf.text_inputs {
+            ti.destroy();
+        }
         // The role object destroys itself, and its `wl_surface`, when dropped.
         drop(surf.role);
     }
@@ -1140,6 +1159,7 @@ impl Shell {
             }
         }
         self.refresh_keyboard_modes(&ids);
+        self.sync_ime(&presented);
         #[cfg(feature = "a11y")]
         self.sync_access(&ids);
         let _ = self.conn.flush();
@@ -1221,6 +1241,8 @@ impl Surf {
             misses: 0,
             region: None,
             region_sent: region::Plan::Whole,
+            text_inputs: Vec::new(),
+            ime: None,
         }
     }
 }

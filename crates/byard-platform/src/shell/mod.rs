@@ -624,16 +624,10 @@ impl Shell {
 
     /// Makes the surface of `id` from `spec`, or waits for its screen.
     fn make_surface(&mut self, id: SurfaceId, spec: &SurfaceSpec) -> Result<(), String> {
-        match spec.kind {
-            SurfaceKind::Panel => self.make_panel(id, spec),
-            SurfaceKind::Window => self.make_toplevel(id, spec),
-            SurfaceKind::Popup => self.make_popup(id, spec),
-            // A surface kind this backend has no way to make yet; a new
-            // kind's arm goes above this one.
-            _ => Err(format!(
-                "this backend cannot make a surface of kind {:?} yet",
-                spec.kind
-            )),
+        match role_kind(spec)? {
+            RoleKind::Layer => self.make_panel(id, spec),
+            RoleKind::Window => self.make_toplevel(id, spec),
+            RoleKind::Popup => self.make_popup(id, spec),
         }
     }
 
@@ -782,6 +776,7 @@ impl Shell {
         let (wl, viewport, fractional) = self.new_wl_surface(id);
         // It opens on its parent's screen, at its parent's scale.
         let scale = parent.scale;
+        let parent_kind = role_kind(&parent.spec)?;
         let parent_xdg = match &parent.role {
             Role::Layer(_) => None,
             Role::Window(w) => Some(w.xdg_surface()),
@@ -789,8 +784,10 @@ impl Shell {
         };
         let made = Popup::from_surface(parent_xdg, &positioner, &self.qh, wl.clone(), xdg)
             .map_err(|e| format!("a popup could not be made: {e}"))?;
-        if let Role::Layer(ls) = &parent.role {
-            ls.get_popup(made.xdg_popup());
+        if popup_parent(parent_kind) == PopupParent::Layer {
+            if let Role::Layer(ls) = &parent.role {
+                ls.get_popup(made.xdg_popup());
+            }
         }
         if wanted.grab {
             // A grab names the press that opened the popup. With no press yet
@@ -1339,5 +1336,86 @@ impl Backend for Real<'_> {
             s.region = Some(region.clone());
         }
         self.shell.apply_region(id);
+    }
+}
+
+// ── the role decisions, pure so they are testable without a compositor ──
+
+/// The Wayland role a surface is made as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RoleKind {
+    /// A layer surface.
+    Layer,
+    /// An `xdg_toplevel`.
+    Window,
+    /// An `xdg_popup`.
+    Popup,
+}
+
+/// The role a spec asks for, or why no role can be made of it. A surface kind
+/// this backend has no way to make yet is the error; a new kind's arm goes in
+/// the match.
+fn role_kind(spec: &SurfaceSpec) -> Result<RoleKind, String> {
+    match spec.kind {
+        SurfaceKind::Panel => Ok(RoleKind::Layer),
+        SurfaceKind::Window => Ok(RoleKind::Window),
+        SurfaceKind::Popup => Ok(RoleKind::Popup),
+        other => Err(format!(
+            "this backend cannot make a surface of kind {other:?} yet"
+        )),
+    }
+}
+
+/// How a popup is parented to its parent's role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PopupParent {
+    /// An `xdg_popup` of the parent's `xdg_surface`, when the parent is a
+    /// window or another popup.
+    Xdg,
+    /// A popup of a layer surface, which the parent takes through
+    /// `get_popup` instead.
+    Layer,
+}
+
+/// The parent a popup of a parent of this role gets. A popup of a window is
+/// an `xdg_popup` of that window's `xdg_surface`, never another toplevel:
+/// that is what keeps a menu of a window from opening as a window of its own.
+fn popup_parent(parent: RoleKind) -> PopupParent {
+    match parent {
+        RoleKind::Layer => PopupParent::Layer,
+        RoleKind::Window | RoleKind::Popup => PopupParent::Xdg,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spec_gets_the_role_its_kind_asks_for() {
+        use byard_core::surface::popup::{Align, Side};
+        use byard_core::surface::{PopupSpec, Rect};
+        assert_eq!(role_kind(&SurfaceSpec::window("w")), Ok(RoleKind::Window));
+        assert_eq!(role_kind(&SurfaceSpec::panel("ns")), Ok(RoleKind::Layer));
+        let popup = PopupSpec::anchored(
+            SurfaceId::MAIN,
+            Rect::default(),
+            Side::Below,
+            Align::Start,
+            0,
+            true,
+            false,
+        );
+        assert_eq!(
+            role_kind(&SurfaceSpec::popup("ov", popup)),
+            Ok(RoleKind::Popup)
+        );
+    }
+
+    #[test]
+    fn a_popup_of_a_window_is_an_xdg_popup_of_it_never_a_toplevel() {
+        assert_eq!(popup_parent(RoleKind::Window), PopupParent::Xdg);
+        assert_eq!(popup_parent(RoleKind::Popup), PopupParent::Xdg);
+        assert_eq!(popup_parent(RoleKind::Layer), PopupParent::Layer);
     }
 }

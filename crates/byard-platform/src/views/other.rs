@@ -63,6 +63,8 @@ impl Backend {
 
     pub(super) fn retain_overlays(&mut self, _seen: &[OverlayId]) {}
 
+    pub(super) fn focus(&self, _surface: byard_core::SurfaceId, _host: Option<&HostView>) {}
+
     pub(super) fn begin(&self) {}
 
     pub(super) fn commit(&self) {}

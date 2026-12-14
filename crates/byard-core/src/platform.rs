@@ -907,6 +907,11 @@ pub enum EventKind {
     /// Not routed to an element; the interpreter runs mounted
     /// `on notification_click` handlers.
     NotificationClick,
+    /// A platform view's OS view gained or lost keyboard focus, or let Tab go
+    /// past one of its ends (RFC-0069 §7): what happened, and which view, are
+    /// in `InputEvent.payload` as `InputPayload::PlatformFocus`. Consumed by
+    /// the interpreter, which moves Byard's focus to match.
+    PlatformFocus,
     /// A platform view raised one of its declared events (RFC-0069 §2): the
     /// view, the event's name and its value are in `InputEvent.payload` as
     /// `InputPayload::Platform`. Routed to the element that owns the view, in
@@ -1008,6 +1013,7 @@ impl EventKind {
             | Self::MenuCommand
             | Self::Open
             | Self::NotificationClick
+            | Self::PlatformFocus
             | Self::PlatformEvent
             | Self::SurfaceVisibility
             | Self::WindowPosition
@@ -1113,6 +1119,26 @@ pub enum InputPayload {
         /// Its value, in the boundary's data vocabulary.
         value: crate::bridge::HostValue,
     },
+    /// What happened to a platform view's OS focus (RFC-0069 §7).
+    PlatformFocus {
+        /// Which mounted view.
+        view: crate::render::PlatformViewId,
+        /// Gained, lost, or left through one end.
+        change: PlatformFocusChange,
+    },
+}
+
+/// What happened to a platform view's OS focus (RFC-0069 §7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlatformFocusChange {
+    /// The OS view became first responder, as a click on it does.
+    Gained,
+    /// It stopped being first responder, as a click on Byard content does.
+    Lost,
+    /// Tab went past its last control: Byard moves to the next stop.
+    LeftForward,
+    /// Shift+Tab went past its first: Byard moves to the previous stop.
+    LeftBackward,
 }
 
 /// System memory pressure severity delivered to the engine and application

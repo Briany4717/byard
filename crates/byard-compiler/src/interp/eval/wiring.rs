@@ -1163,6 +1163,15 @@ impl Interpreter {
                     consumed[i] = true;
                     self.dispatch_platform_event(ev);
                 }
+                // The OS view's focus (a click on it or away from it) or a
+                // Tab it let go is Byard's focus to follow (RFC-0069 §7).
+                CoreKind::PlatformFocus => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::PlatformFocus { view, change }) = ev.payload.as_ref()
+                    {
+                        self.apply_platform_focus(*view, *change);
+                    }
+                }
                 // RFC-0073 §2: where the window is, for a drag that ends
                 // outside and reports a screen point.
                 CoreKind::WindowPosition => {
@@ -1226,6 +1235,7 @@ impl Interpreter {
                     | CoreKind::MenuCommand
                     | CoreKind::Open
                     | CoreKind::NotificationClick
+                    | CoreKind::PlatformFocus
                     | CoreKind::PlatformEvent
                     | CoreKind::SurfaceVisibility
                     | CoreKind::WindowPosition
@@ -1247,14 +1257,15 @@ impl Interpreter {
                     // Only a `Composition` carries one, and those are consumed.
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
                     // Only `Screens`, `Open`, `MenuCommand`, `SafeInsets`, a
-                    // notification click and `PlatformEvent` carry one, and
-                    // each is consumed before routing.
+                    // notification click, `PlatformEvent` and `PlatformFocus`
+                    // carry one, and each is consumed before routing.
                     InputPayload::Screens(_)
                     | InputPayload::Open(_)
                     | InputPayload::Menu(_)
                     | InputPayload::Insets(_)
                     | InputPayload::NotificationClick(_)
-                    | InputPayload::Platform { .. } => {
+                    | InputPayload::Platform { .. }
+                    | InputPayload::PlatformFocus { .. } => {
                         Value::Str(String::new())
                     }
                     // RFC-0073 §3: the gesture records a handler reads as
@@ -1598,6 +1609,22 @@ impl Interpreter {
             if let Some(Value::Str(key)) = &ev.value {
                 let _ = self.fire_shortcut(ev.mods, key);
             }
+        }
+        // RFC-0069 §7: a press on unfocusable Byard content still takes focus
+        // back from an OS view.
+        if events.iter().enumerate().any(|(i, ev)| {
+            !consumed[i]
+                && ev.kind == CoreKind::PointerDown
+                && self
+                    .router
+                    .focusable_at(Some(&self.atlas), ev.pos)
+                    .is_none()
+        }) && self.router.focused().is_some_and(|f| {
+            self.platform
+                .as_ref()
+                .is_some_and(|p| p.views.iter().flatten().any(|e| e.elem == Some(f)))
+        }) {
+            self.router.move_focus(&mut self.ctx, None, false);
         }
         // A secondary press on an element with a `ContextMenu` recorded where
         // it happened; the menu is built now that the tree is settled.

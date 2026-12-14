@@ -138,6 +138,30 @@ transform) is still under it. Byard warns `DrawnUnderPlatformView` once when tha
 happens, naming the element and the platform view, because the element is invisible
 where they overlap.
 
+## Focus and keyboard
+
+A platform view is one stop in the Tab order, at its place in the tree. Tab reaching it
+calls `focus(FocusFrom::Start, host)` and Shift+Tab calls `focus(FocusFrom::End, host)`: the
+view gives its OS view first responder and moves to its first or last control, and returns
+whether it took focus. A view with nothing to focus returns `false` (or calls
+`host.focus_left(direction)`), and Byard moves to the next or previous stop.
+
+When the OS view lets Tab go past one of its ends, it says so with
+`host.focus_left(FocusDirection::Forward)` or `PlatformEmitter::focus_left`, and Byard
+moves to the next or previous stop. A key the OS view does not handle can be offered back
+with `PlatformEmitter::key`, so it reaches the focused element and the app's shortcuts as
+any key does.
+
+Byard's focus owner follows the OS view: a click on the OS view focuses the platform view
+element (so `focus_within` holds on its ancestors), and a click on Byard content takes
+first responder back. Only the focus owner's side has an IME. While the platform view has
+focus no `TextField` does, so Byard's IME is off; leaving the OS view commits or cancels
+its composition the way the platform does on blur, and Byard drops its own pending preedit
+when focus leaves a field (RFC-0040).
+
+A standard edit command (copy, cut, paste, undo, redo, select all) goes to the focus
+owner: the `TextField` that has focus, or the OS view's own responder chain.
+
 ## Where it runs
 
 The host is an `NSView` above Byard's `CAMetalLayer` on macOS, and the placement is

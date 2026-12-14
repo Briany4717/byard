@@ -6,13 +6,13 @@
 @font-face {
   font-family: "Space Grotesk";
   src: url("byard-fonts/SpaceGrotesk-Variable.ttf") format("truetype");
-  font-weight: 300 700;
+  font-weight: 400 500;
   font-display: swap;
 }
 @font-face {
   font-family: "Manrope";
   src: url("byard-fonts/Manrope-Variable.ttf") format("truetype");
-  font-weight: 200 800;
+  font-weight: 400 500;
   font-display: swap;
 }
 @font-face {
@@ -21,20 +21,12 @@
   font-weight: 400;
   font-display: swap;
 }
-@font-face {
-  font-family: "Space Mono";
-  src: url("byard-fonts/SpaceMono-Bold.woff2") format("woff2");
-  font-weight: 700;
-  font-display: swap;
-}
 
 :root {
   --mono-font: "Space Mono", ui-monospace, monospace;
   --code-font-size: 0.86em;
   --font-display: "Space Grotesk", system-ui, sans-serif;
   --font-ui: "Manrope", system-ui, sans-serif;
-  --shape-card: 28px 28px 0 28px;
-  --shape-ticket: 16px 16px 0 16px;
 }
 
 .light, .rust, html:not(.js) {
@@ -124,22 +116,26 @@ body { font-size: 1.6rem; line-height: 1.6; }
 
 .content h1, .content h2, .content h3, .content h4, .menu-title {
   font-family: var(--font-display);
-  letter-spacing: -0.01em;
+  font-weight: 500;
 }
-.content h1 { font-weight: 700; letter-spacing: -0.03em; }
-.content h2, .content h3 { font-weight: 600; }
+.content h1 { letter-spacing: -0.02em; }
+
+/* Two weights: regular for text, medium for headings and emphasis. Space Mono
+   has no bold here, so highlighted code stays at one weight. */
+strong, b, th, dt { font-weight: 500; }
+pre code * { font-weight: 400; }
 
 .content a:focus-visible, .sidebar a:focus-visible, button:focus-visible {
   outline: 2.5px solid var(--cobalt-500);
   outline-offset: 4px;
 }
 
-/* Code blocks: a card on a sunken surface. Inline code: a barely rounded tag. */
+/* Code blocks: a square well on a sunken surface. Inline code: a barely rounded tag. */
 pre, pre > code.hljs, .hljs {
   background: var(--paper-200);
 }
 pre {
-  border-radius: var(--shape-card);
+  border-radius: 0;
   overflow: hidden;
 }
 pre > code { padding: 1.4rem 1.8rem; }
@@ -152,13 +148,13 @@ pre > code { padding: 1.4rem 1.8rem; }
 /* The chapter in the sidebar that is open is marked with the signal. */
 .sidebar .chapter li.chapter-item a.active {
   color: var(--sidebar-active);
-  font-weight: 700;
+  font-weight: 500;
 }
 
 blockquote {
   border-block: none;
   border-inline-start: 3px solid var(--quote-border);
-  border-radius: 0 16px 16px 0;
+  border-radius: 0;
 }
 
 table {
@@ -167,5 +163,5 @@ table {
 }
 
 .nav-chapters {
-  border-radius: var(--shape-ticket);
+  border-radius: 2px;
 }

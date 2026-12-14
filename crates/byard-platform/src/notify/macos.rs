@@ -25,16 +25,18 @@ use super::{ClickSink, MainScheduler, MainTask};
 use block2::{Block, RcBlock};
 use byard_core::bridge::BoxFuture;
 use byard_core::cap::system::{Notification, SystemBridge, SystemError};
-use objc2_winit::rc::{Allocated, Retained};
-use objc2_winit::runtime::{AnyObject, Bool, ClassBuilder, NSObject, Sel};
-use objc2_winit::{ClassType, msg_send_id, sel};
 use objc2_app_kit_winit::{NSApplication, NSBezierPath, NSColor, NSView};
-use objc2_foundation_winit::{CGPoint, CGRect, CGSize, MainThreadMarker, NSBundle, NSError, NSString};
+use objc2_foundation_winit::{
+    CGPoint, CGRect, CGSize, MainThreadMarker, NSBundle, NSError, NSString,
+};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
     UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
     UNNotificationSound, UNUserNotificationCenter,
 };
+use objc2_winit::rc::{Allocated, Retained};
+use objc2_winit::runtime::{AnyObject, Bool, ClassBuilder, NSObject, Sel};
+use objc2_winit::{ClassType, msg_send_id, sel};
 
 /// Where a notification click goes. Installed once, before the event loop
 /// runs.

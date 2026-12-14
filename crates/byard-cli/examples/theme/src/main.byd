@@ -21,20 +21,20 @@
 View Main() {
     inject Theme as t
 
-    Column #[bg: t.surface, p: 32, gap: 20, width: 520] {
+    Column #[bg: t.surface, p: 32, gap: 20, grow: 1] {
         Text("Theme runtime") #[typo: t.headlineLarge, color: t.onSurface]
-        Text("Colour, type, and shape from the manifest, no hex literals here.")
+        Text("Colour, type and shape from the manifest, with no hex literals here")
             #[typo: t.bodyLarge, color: t.onSurfaceVariant]
 
         // A filled card painted entirely from tokens.
-        Column #[bg: t.primaryContainer, radius: t.cornerXl, p: 20, gap: 8] {
+        Column #[bg: t.primaryContainer, radius: t.cornerXl, p: 20, gap: 8, max_width: 456] {
             Text("Primary container") #[typo: t.titleLarge, color: t.onPrimaryContainer]
-            Box #[bg: t.primary, radius: t.cornerMd, p: (10, 16)] {
+            Box #[bg: t.primary, radius: t.cornerMd, p: (8, 16), align_self: start] {
                 Text("Primary") #[typo: t.labelLarge, color: t.onPrimary]
             }
             // A tint of a token: the same colour at 16%, so it follows the
             // theme and the scheme instead of being a hex of its own.
-            Box #[bg: t.primary.alpha(0.16), radius: t.cornerMd, p: (6, 12)] {
+            Box #[bg: t.primary.alpha(0.16), radius: t.cornerMd, p: (8, 16), align_self: start] {
                 Text("Primary at 16%") #[typo: t.labelLarge, color: t.onPrimaryContainer]
             }
         }
@@ -44,10 +44,10 @@ View Main() {
             Box #[
                 bg: t.surfaceContainer,
                 radius: t.cornerLg,
-                p: (10, 16),
+                p: (8, 16),
                 tap => t.dark = t.dark ? false : true,
             ] {
-                Text("Toggle light / dark") #[typo: t.labelLarge, color: t.onSurface]
+                Text("Switch scheme") #[typo: t.labelLarge, color: t.onSurface]
             }
             Toggle #[bind: t.dark, bg: t.primary, width: 52, height: 30]
             Text("Scheme: {t.mode}") #[typo: t.bodyLarge, color: t.onSurfaceVariant]

@@ -73,6 +73,9 @@ pub enum Step {
     Swipe(byard_core::SwipeDirection),
     /// A smart zoom at a logical point (RFC-0073 §3).
     SmartZoom(f32, f32),
+    /// Drop what `data` carries at its point (RFC-0073 §2): the drop hovers
+    /// first, then is released, as a platform sends it.
+    Drop(byard_core::DropData),
 }
 
 impl Step {
@@ -140,6 +143,20 @@ impl Step {
             Self::Pinch(_) | Self::Rotate(_) | Self::Swipe(_) | Self::SmartZoom(..) => {
                 self.gesture_events(time_ms, pointer)
             }
+            // RFC-0073 §2: the drop hovers first, then is released, which is
+            // the order a platform delivers them in.
+            Self::Drop(data) => [EventKind::DragOver, EventKind::Drop]
+                .into_iter()
+                .map(|kind| InputEvent {
+                    surface: byard_core::SurfaceId::MAIN,
+                    kind,
+                    pos: data.at,
+                    delta: (0.0, 0.0),
+                    payload: Some(byard_core::platform::InputPayload::Drop(data.clone())),
+                    time_ms,
+                    mods: byard_core::KeyModifiers::default(),
+                })
+                .collect(),
         }
     }
 
@@ -241,6 +258,7 @@ impl Step {
             }
             Self::Drag(from, _) => Some(*from),
             Self::SmartZoom(x, y) => Some((*x, *y)),
+            Self::Drop(data) => Some(data.at),
             Self::Key(_)
             | Self::Type(_)
             | Self::Wait(_)
@@ -290,6 +308,12 @@ impl Step {
             Self::SmartZoom(x, y) => {
                 let (x, y) = at((*x, *y));
                 Self::SmartZoom(x, y)
+            }
+            Self::Drop(data) => {
+                let mut data = data.clone();
+                let (x, y) = at(data.at);
+                data.at = (x, y);
+                Self::Drop(data)
             }
             other => other.clone(),
         }

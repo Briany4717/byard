@@ -41,6 +41,8 @@ pub use byard_project::{ProjectError, ResolveError};
 /// Re-exported so an app's `main` can name the error `App::run` returns
 /// without depending on `byard-core` directly.
 pub use byard_core::ByardError;
+/// Pointer cursor shapes an element or native view can request (RFC-0073 §4).
+pub use byard_core::CursorIcon;
 /// Which names an app registered that it may not, in a
 /// [`ByardError::Registration`].
 pub use byard_core::RegistrationError;
@@ -49,6 +51,10 @@ pub use byard_core::RegistrationError;
 /// [`Controller`](bridge::Controller) trait, [`ControllerRegistry`](bridge::ControllerRegistry),
 /// the `From`/`IntoHostValue` conversions, and the reply/timer wire types.
 pub use byard_core::bridge;
+
+/// A stream a controller method can return (RFC-0070 §1):
+/// [`Stream`], [`feed`] and the [`Sender`] it hands the producer.
+pub use byard_core::bridge::{Sender, Stream, feed};
 
 /// Marks a Rust struct as a byard controller (field metadata) and, on its `impl`
 /// block, generates the method dispatch shim (`impl Controller`) for every
@@ -77,3 +83,7 @@ pub use byard_core::render;
 /// Marks a Rust struct as a native view (RFC-0039): generates its catalog entry
 /// and the prop assignment behind it, leaving the drawing to the author.
 pub use byard_macro::native_view;
+
+/// A `Send + Sync + Clone` handle for waking the app from another thread
+/// (RFC-0070 §3).
+pub use byard_core::Wake;

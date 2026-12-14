@@ -109,13 +109,27 @@ pub enum EventKind {
     Swipe,
     /// A smart zoom, with `{ at: { x, y } }` as its payload.
     SmartZoom,
+    // ── RFC-0073 §2 drag and drop ────────────────────────────────────────
+    /// A drop hovers an element that accepts one of its kinds (RFC-0073 §2).
+    /// **Internal**: fired by the router on the accepting element, with the
+    /// drop record as its value.
+    DragOver,
+    /// The drop that hovered an element left it, or was released (RFC-0073
+    /// §2). **Internal**: fired by the router on the element that accepted it.
+    DragLeave,
+    /// A drop was released over an element that accepts one of its kinds
+    /// (RFC-0073 §2), with the drop record as its value.
+    Drop,
 }
 
 impl EventKind {
     /// Whether this is a continuous (coalescible) event (E7).
     #[must_use]
     pub fn is_continuous(self) -> bool {
-        matches!(self, Self::PointerMove | Self::Scroll | Self::Wheel)
+        matches!(
+            self,
+            Self::PointerMove | Self::Scroll | Self::Wheel | Self::DragOver
+        )
     }
 
     /// Whether this is a press gesture: the kinds one element owns outright
@@ -207,6 +221,76 @@ thread_local! {
     /// (RFC-0063). The event's own position when no press is held.
     pub static CURRENT_PRESS_POS: std::cell::Cell<(f32, f32)> =
         const { std::cell::Cell::new((0.0, 0.0)) };
+    /// Whether the drag that is ending was released outside the window
+    /// (RFC-0073 §2), for `drag_end`'s `outside`.
+    pub static CURRENT_DRAG_OUTSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The pointer in screen coordinates for the drag that is ending
+    /// (RFC-0073 §2), for `drag_end`'s `screen`.
+    pub static CURRENT_SCREEN_POS: std::cell::Cell<(f32, f32)> =
+        const { std::cell::Cell::new((0.0, 0.0)) };
+}
+
+/// The kinds a drop target accepts (RFC-0073 §2), as a bit set.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct DropAccept(u8);
+
+impl DropAccept {
+    /// Accepts file paths.
+    pub const FILES: Self = Self(1);
+    /// Accepts URLs.
+    pub const URLS: Self = Self(1 << 1);
+    /// Accepts text.
+    pub const TEXT: Self = Self(1 << 2);
+    /// Accepts images.
+    pub const IMAGE: Self = Self(1 << 3);
+
+    /// The bit for one kind.
+    #[must_use]
+    pub const fn of(kind: byard_core::DropKind) -> Self {
+        match kind {
+            byard_core::DropKind::Files => Self::FILES,
+            byard_core::DropKind::Urls => Self::URLS,
+            byard_core::DropKind::Text => Self::TEXT,
+            byard_core::DropKind::Image => Self::IMAGE,
+        }
+    }
+
+    /// Adds a kind.
+    pub fn insert(&mut self, kind: byard_core::DropKind) {
+        self.0 |= Self::of(kind).0;
+    }
+
+    /// Whether `kind` is accepted.
+    #[must_use]
+    pub const fn contains(self, kind: byard_core::DropKind) -> bool {
+        self.0 & Self::of(kind).0 != 0
+    }
+
+    /// Whether any kind is accepted.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether a drop carrying `data` has a kind this target accepts.
+    #[must_use]
+    pub fn accepts(self, data: &byard_core::DropData) -> bool {
+        use byard_core::DropKind;
+        [
+            DropKind::Files,
+            DropKind::Urls,
+            DropKind::Text,
+            DropKind::Image,
+        ]
+        .into_iter()
+        .any(|kind| self.contains(kind) && data.has(kind))
+    }
+
+    /// Whether the two sets share a kind.
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
 }
 
 /// A handler's reactive action. Receives the context (for `var` mutation) and
@@ -225,6 +309,24 @@ struct Handler {
     /// pointer goes through it to what is beneath. Keys and the router's own
     /// events still reach it.
     through: bool,
+    /// Which keys of a `KeyDown` this handler takes (RFC-0071 §2 step 1): a
+    /// text field's editing takes its own table, so a chord it does not edit
+    /// with still reaches a shortcut.
+    key_claim: KeyClaim,
+}
+
+/// Which keys a `KeyDown` handler claims.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum KeyClaim {
+    /// Every key that reaches it: an ordinary `key_down` handler.
+    All,
+    /// Only the keys a focused text field edits with, the fixed table of
+    /// [`Keymap::editing_key`](crate::interp::edit::Keymap::editing_key).
+    TextEditing,
+    /// Only the key names listed (every spelling of one, the modifiers do not
+    /// matter): a control's built-in Space, Enter or arrow handling, which
+    /// leaves every other chord to a shortcut (RFC-0071 §2).
+    Named(&'static [&'static str]),
 }
 
 struct Focusable {
@@ -238,6 +340,36 @@ struct Focusable {
     /// How many handlers were registered before this one: where it sits in the
     /// paint order relative to them, for deciding who owns a press.
     after: usize,
+}
+
+/// An element that takes drops (RFC-0073 §2): what it accepts, and where.
+struct DropTarget {
+    elem: u32,
+    rect: Rect,
+    frame: Option<Transform>,
+    accept: DropAccept,
+    /// See [`Handler::through`].
+    through: bool,
+}
+
+/// The kinds of item `drag_out` can offer (RFC-0073 §2).
+pub use byard_core::DragOutKind;
+
+/// Whether the current drag has already triggered an OS drag-out request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DragOutPhase {
+    #[default]
+    Ready,
+    Sent,
+}
+
+/// What an element offers to drag out to another app (RFC-0073 §2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DragOut {
+    /// What is dragged: a file, a URL or text.
+    pub kind: DragOutKind,
+    /// The path, URL or text.
+    pub value: String,
 }
 
 struct DownState {
@@ -352,6 +484,8 @@ impl StyleState {
     /// The element is leaving, kept drawn until its motion settles (RFC-0066
     /// `on leave`). Not reported by the router: the paint walk adds it.
     pub const LEAVING: StyleState = StyleState(1 << 12);
+    /// An accepted drop is hovering the element (RFC-0073 §2).
+    pub const DROP_TARGET: StyleState = StyleState(1 << 13);
 
     /// The empty state (no interaction flags).
     #[must_use]
@@ -520,6 +654,54 @@ pub struct EventRouter {
     /// focus that moves by itself shows its ring only then, as a Tab after a
     /// click does (RFC-0052). Gesture state, kept across the render rebuild.
     key_modality: bool,
+    /// The elements that take drops this frame (RFC-0073 §2), in paint order.
+    /// Rebuilt every render.
+    drop_targets: Vec<DropTarget>,
+    /// The element an accepted drop hovers, for `drag_over`/`drag_leave` and
+    /// the `drop_target` style state. Gesture state, kept across the rebuild.
+    drop_hover: Option<u32>,
+    /// The elements offering a drag out this frame, by element (RFC-0073 §2).
+    /// Rebuilt every render.
+    drag_out: std::collections::HashMap<u32, DragOut>,
+    /// Whether the current drag has already triggered an OS drag-out request,
+    /// so moving further outside does not start a second session.
+    drag_out_phase: DragOutPhase,
+    /// Queued OS drag-out request when a drag on a `drag_out` element left
+    /// the window (RFC-0073 §2).
+    pending_drag_out: Option<(DragOutKind, String)>,
+    /// The surface's size in logical pixels, for telling a drag that ends
+    /// outside the window (RFC-0073 §2). Set by the interpreter each dispatch.
+    surface_size: (f32, f32),
+    /// The window's top-left corner in screen coordinates (RFC-0073 §2), from
+    /// [`EventKind::WindowPosition`]. Starts at the origin.
+    window_origin: (f32, f32),
+    /// Cursor hit regions recorded in paint order (RFC-0073 §4). Rebuilt every
+    /// render, retaining its allocation.
+    cursor_regions: Vec<CursorRegion>,
+    /// Modality floor for [`cursor_regions`](Self::cursor_regions), matching
+    /// [`modal_floor`](Self::modal_floor): regions before this index are behind
+    /// the topmost modal overlay's scrim. Rebuilt every render.
+    cursor_modal_floor: usize,
+    /// Last known pointer position in surface logical coordinates, preserved
+    /// across render rebuilds so scroll and layout changes under a still
+    /// pointer resolve the updated cursor (RFC-0073 §4).
+    pointer_pos: Option<(f32, f32)>,
+    /// Element that held the cursor when the current press began, preserved
+    /// across render rebuilds until release so a pressed element keeps its
+    /// cursor (RFC-0073 §4).
+    pressed_cursor_elem: Option<u32>,
+    /// Cursor icon captured at `PointerDown` as a fallback when the pressed
+    /// region had no element index or was unmounted mid-press.
+    pressed_cursor: Option<byard_core::CursorIcon>,
+}
+
+/// One cursor hit region recorded in paint order (RFC-0073 §4).
+#[derive(Clone, Copy, Debug)]
+struct CursorRegion {
+    elem: Option<u32>,
+    rect: Rect,
+    frame: Option<Transform>,
+    icon: byard_core::CursorIcon,
 }
 
 /// A focus scope mounted this frame (RFC-0066 §1): an overlay that is modal, or
@@ -581,6 +763,10 @@ impl EventRouter {
         self.submenu_openers.clear();
         self.escapes.clear();
         self.light_seq = 0;
+        self.cursor_regions.clear();
+        self.cursor_modal_floor = 0;
+        self.drop_targets.clear();
+        self.drag_out.clear();
     }
 
     /// Marks what is registered next as leaving (RFC-0066 §3), or not, and
@@ -605,6 +791,66 @@ impl EventRouter {
     #[must_use]
     pub fn passes_pointer(&self) -> bool {
         self.pass_through > 0
+    }
+
+    /// Registers a cursor hit region in paint order (RFC-0073 §4).
+    ///
+    /// Ignored while inside an `interactive: false` or leaving (`inert`)
+    /// subtree, or when the clipped rect is empty.
+    pub fn register_cursor(&mut self, elem: Option<u32>, rect: Rect, icon: byard_core::CursorIcon) {
+        if self.inert || self.pass_through > 0 || rect.w <= 0.0 || rect.h <= 0.0 {
+            return;
+        }
+        self.cursor_regions.push(CursorRegion {
+            elem,
+            rect,
+            frame: self.current_frame,
+            icon,
+        });
+    }
+
+    /// Records the pointer's current position in surface logical coordinates,
+    /// even when a native view consumed the event (RFC-0073 §4).
+    pub fn set_pointer_pos(&mut self, pos: (f32, f32)) {
+        self.pointer_pos = Some(pos);
+    }
+
+    /// Resolves the pointer cursor for the current frame (RFC-0073 §4):
+    /// - While a pointer button is held, the pressed element keeps its cursor
+    ///   until release (looked up in the current frame's regions first so
+    ///   reactive changes like `on pressed { cursor: grabbing }` apply at once).
+    /// - Otherwise, the topmost cursor region under the recorded pointer position
+    ///   above the modal floor, defaulting to
+    ///   [`CursorIcon::Default`](byard_core::CursorIcon::Default).
+    #[must_use]
+    pub fn resolve_cursor(&self) -> byard_core::CursorIcon {
+        if self.down.is_some() {
+            if let Some(elem) = self.pressed_cursor_elem
+                && let Some(region) = self.cursor_regions[self.cursor_modal_floor..]
+                    .iter()
+                    .rev()
+                    .find(|r| r.elem == Some(elem))
+            {
+                return region.icon;
+            }
+            if let Some(icon) = self.pressed_cursor {
+                return icon;
+            }
+        }
+        let Some(pos) = self.pointer_pos else {
+            return byard_core::CursorIcon::Default;
+        };
+        self.cursor_hit(pos)
+            .map_or(byard_core::CursorIcon::Default, |(_, icon)| icon)
+    }
+
+    /// Topmost cursor region containing `pos` above the modal floor.
+    fn cursor_hit(&self, pos: (f32, f32)) -> Option<(Option<u32>, byard_core::CursorIcon)> {
+        self.cursor_regions[self.cursor_modal_floor..]
+            .iter()
+            .rev()
+            .find(|r| hits(r.rect, r.frame, pos))
+            .map(|r| (r.elem, r.icon))
     }
 
     /// Records the elements inside `elem`, for the crossings its `pointer_enter`,
@@ -867,6 +1113,7 @@ impl EventRouter {
         }
         self.modal_floor = self.handlers.len();
         self.focusable_floor = self.focusables.len();
+        self.cursor_modal_floor = self.cursor_regions.len();
         let idx = self.handlers.len();
         let dismissable = dismiss.is_some();
         self.handlers.push(Handler {
@@ -878,6 +1125,7 @@ impl EventRouter {
             frame: None,
             kind: EventKind::Tap,
             action: dismiss.unwrap_or_else(|| Box::new(|_, _| {})),
+            key_claim: KeyClaim::All,
         });
         self.modal_scrims.push(idx);
         // Escape reaches a scrim that has a `dismiss` to run, and no other.
@@ -1025,6 +1273,77 @@ impl EventRouter {
         self.hover_regions.push((elem, rect, self.current_frame));
     }
 
+    /// Registers `elem` as taking drops of `accept` over `rect` (RFC-0073 §2).
+    /// Rebuilt every render, like the handler set.
+    pub fn drop_target(&mut self, elem: u32, rect: Rect, accept: DropAccept) {
+        if self.inert || accept.is_empty() {
+            return;
+        }
+        self.drop_targets.push(DropTarget {
+            elem,
+            rect,
+            frame: self.current_frame,
+            accept,
+            through: self.pass_through > 0,
+        });
+    }
+
+    /// Registers what `elem` offers to drag out to another app (RFC-0073 §2).
+    pub fn set_drag_out(&mut self, elem: u32, drag: DragOut) {
+        if self.inert {
+            return;
+        }
+        self.drag_out.insert(elem, drag);
+    }
+
+    /// What `elem` offers to drag out, if anything (RFC-0073 §2).
+    #[must_use]
+    pub fn drag_out_of(&self, elem: u32) -> Option<&DragOut> {
+        self.drag_out.get(&elem)
+    }
+
+    /// Takes a pending OS drag-out request queued when a drag left the window
+    /// (RFC-0073 §2).
+    pub fn take_pending_drag_out(&mut self) -> Option<(DragOutKind, String)> {
+        self.pending_drag_out.take()
+    }
+
+    /// The surface's size in logical pixels, for telling whether a drag ended
+    /// outside the window (RFC-0073 §2).
+    pub fn set_surface_size(&mut self, size: (f32, f32)) {
+        self.surface_size = size;
+    }
+
+    /// Where the window is on the desktop, for `drag_end`'s screen point
+    /// (RFC-0073 §2).
+    pub fn set_window_origin(&mut self, origin: (f32, f32)) {
+        self.window_origin = origin;
+    }
+
+    /// Where the window is on the desktop, in screen coordinates.
+    #[must_use]
+    pub const fn window_origin(&self) -> (f32, f32) {
+        self.window_origin
+    }
+
+    /// Whether `pos` is outside the surface's rectangle (RFC-0073 §2).
+    #[must_use]
+    fn outside_surface(&self, pos: (f32, f32)) -> bool {
+        let (w, h) = self.surface_size;
+        w > 0.0 && h > 0.0 && (pos.0 < 0.0 || pos.1 < 0.0 || pos.0 > w || pos.1 > h)
+    }
+
+    /// The innermost element that takes a drop of `kinds` at `pos`
+    /// (RFC-0073 §2): the topmost registered target that accepts one of them,
+    /// with `interactive: false` passing the pointer through.
+    fn drop_target_at(&self, pos: (f32, f32), kinds: DropAccept) -> Option<u32> {
+        self.drop_targets
+            .iter()
+            .rev()
+            .find(|t| !t.through && t.accept.intersects(kinds) && hits(t.rect, t.frame, pos))
+            .map(|t| t.elem)
+    }
+
     /// Marks `elem` disabled for this tick (RFC-0012 S5): it reports the
     /// `DISABLED` [`StyleState`] and its handlers never fire. Rebuilt every
     /// render, so an element re-enabled by a `var` flip simply isn't re-marked.
@@ -1063,6 +1382,9 @@ impl EventRouter {
         if self.dragging == Some(elem) {
             s.insert(StyleState::DRAGGING);
         }
+        if self.drop_hover == Some(elem) {
+            s.insert(StyleState::DROP_TARGET);
+        }
         s
     }
 
@@ -1085,6 +1407,43 @@ impl EventRouter {
             kind,
             action,
             through: self.pass_through > 0,
+            key_claim: KeyClaim::All,
+        });
+    }
+
+    /// Registers a `KeyDown` handler that claims only the keys a focused text
+    /// field edits with (RFC-0071 §2 step 1), so any other chord still reaches
+    /// a shortcut while the field has focus. Registered last for the element,
+    /// like [`on`](Self::on).
+    pub fn on_text_key(&mut self, elem: u32, rect: Rect, action: Action) {
+        self.on_key_claim(elem, rect, KeyClaim::TextEditing, action);
+    }
+
+    /// Registers a `KeyDown` handler that claims only the key names in `keys`
+    /// (every spelling of one), so a control's built-in Space or arrow handling
+    /// does not hide a shortcut on any other chord.
+    pub fn on_named_key(
+        &mut self,
+        elem: u32,
+        rect: Rect,
+        keys: &'static [&'static str],
+        action: Action,
+    ) {
+        self.on_key_claim(elem, rect, KeyClaim::Named(keys), action);
+    }
+
+    fn on_key_claim(&mut self, elem: u32, rect: Rect, key_claim: KeyClaim, action: Action) {
+        if self.inert {
+            return;
+        }
+        self.handlers.push(Handler {
+            elem,
+            rect,
+            frame: self.current_frame,
+            kind: EventKind::KeyDown,
+            action,
+            through: self.pass_through > 0,
+            key_claim,
         });
     }
 
@@ -1224,6 +1583,7 @@ impl EventRouter {
             || self.down.is_some()
             || self.dragging.is_some()
             || self.hovered.is_some()
+            || self.drop_hover.is_some()
     }
 
     /// Moves the pointer's elements (the press, the drag, the hover, the last
@@ -1235,6 +1595,7 @@ impl EventRouter {
         }
         self.dragging = self.dragging.and_then(to);
         self.hovered = self.hovered.and_then(to);
+        self.drop_hover = self.drop_hover.and_then(to);
         if let Some((_, e)) = &mut self.last_tap {
             *e = e.and_then(to);
         }
@@ -1310,12 +1671,16 @@ impl EventRouter {
     /// Drains one tick's events: coalesces continuous ones (E7), dispatches in
     /// order (E4 ordering, E1 write-back, E3 focus), marking only. The caller
     /// runs the single pull afterwards (§8).
+    ///
+    /// Returns the `KeyDown` events no focused element claimed, for the
+    /// caller's shortcut table (RFC-0071 §2): the router knows who has focus
+    /// and what they handled, the program-wide table is not its business.
     pub fn dispatch_tick(
         &mut self,
         ctx: &mut ReactiveCtx,
         atlas: Option<&byard_core::atlas::layout::LayoutAtlas>,
         events: Vec<InputEvent>,
-    ) {
+    ) -> Vec<InputEvent> {
         // E7, coalesce continuous events per (kind, element); keep discrete in
         // FIFO order.
         let mut ordered: Vec<InputEvent> = Vec::new();
@@ -1345,9 +1710,11 @@ impl EventRouter {
             }
         }
 
+        let mut unhandled = Vec::new();
         for ev in ordered {
-            self.dispatch(ctx, atlas, &ev);
+            self.dispatch(ctx, atlas, &ev, &mut unhandled);
         }
+        unhandled
     }
 
     fn dispatch(
@@ -1355,6 +1722,7 @@ impl EventRouter {
         ctx: &mut ReactiveCtx,
         atlas: Option<&byard_core::atlas::layout::LayoutAtlas>,
         ev: &InputEvent,
+        unhandled: &mut Vec<InputEvent>,
     ) {
         // Expose position to handlers (e.g. Slider drag), and the modifiers
         // and time a text field edits by.
@@ -1366,6 +1734,7 @@ impl EventRouter {
 
         match ev.kind {
             EventKind::PointerDown => {
+                self.pointer_pos = Some(ev.pos);
                 self.key_modality = false;
                 // RFC-0036: an anchored overlay dismisses on a press outside
                 // itself and its anchor. Before the press is routed, not
@@ -1374,6 +1743,9 @@ impl EventRouter {
                 // it.
                 self.fire_light_dismiss(ctx, ev.pos);
                 let elem = self.hit_any(atlas, ev.pos);
+                let cursor_hit = self.cursor_hit(ev.pos);
+                self.pressed_cursor_elem = cursor_hit.and_then(|(e, _)| e).or(elem);
+                self.pressed_cursor = cursor_hit.map(|(_, icon)| icon);
                 let secondary = matches!(ev.value, Some(Value::Bool(true)));
                 self.down = Some(DownState {
                     elem,
@@ -1385,6 +1757,7 @@ impl EventRouter {
                 });
                 // A fresh press starts a new gesture, not yet a drag (RFC-0024).
                 self.dragging = None;
+                self.drag_out_phase = DragOutPhase::Ready;
                 CURRENT_PRESS_POS.with(|c| c.set(ev.pos));
                 if secondary {
                     self.fire(ctx, atlas, EventKind::Secondary, ev.pos, None);
@@ -1399,6 +1772,9 @@ impl EventRouter {
                 }
             }
             EventKind::PointerUp => {
+                self.pointer_pos = Some(ev.pos);
+                self.pressed_cursor_elem = None;
+                self.pressed_cursor = None;
                 // E4 precedence: pointer_up fires before tap. A press that an
                 // element keeps (a text field mid-selection) is released to
                 // it wherever the pointer is.
@@ -1414,10 +1790,21 @@ impl EventRouter {
                     .dragging
                     .filter(|_| self.down.as_ref().is_some_and(|d| !d.secondary))
                 {
+                    // RFC-0073 §2: a drag that ends outside the window says
+                    // so, with the screen point an app can open a window at.
+                    let outside = self.outside_surface(ev.pos);
+                    CURRENT_DRAG_OUTSIDE.with(|c| c.set(outside));
+                    CURRENT_SCREEN_POS.with(|c| {
+                        c.set((
+                            ev.pos.0 + self.window_origin.0,
+                            ev.pos.1 + self.window_origin.1,
+                        ));
+                    });
                     self.fire_on_elem(ctx, Some(elem), EventKind::DragEnd, ev.pos, None);
                 }
                 // The gesture ends, clear the drag latch (RFC-0024).
                 self.dragging = None;
+                self.drag_out_phase = DragOutPhase::Ready;
                 if let Some(down) = self.down.take() {
                     let up_elem = self.hit_any(atlas, ev.pos);
                     let dx = ev.pos.0 - down.pos.0;
@@ -1463,6 +1850,7 @@ impl EventRouter {
                 self.fire(ctx, atlas, EventKind::Change, ev.pos, ev.value.as_ref());
             }
             EventKind::PointerMove | EventKind::Scroll => {
+                self.pointer_pos = Some(ev.pos);
                 self.fire(ctx, atlas, ev.kind, ev.pos, None);
                 if ev.kind == EventKind::PointerMove {
                     // Synthesize PointerDrag when the button is held (Slider).
@@ -1483,6 +1871,18 @@ impl EventRouter {
                         // press point the pointer comes back to.
                         if primary && self.dragging.is_some() {
                             self.fire_on_elem(ctx, self.dragging, EventKind::Drag, ev.pos, None);
+                            // RFC-0073 §2: a drag on a `drag_out` element that
+                            // leaves the window starts an OS drag session once.
+                            if self.drag_out_phase == DragOutPhase::Ready
+                                && self.outside_surface(ev.pos)
+                            {
+                                if let Some(drag) =
+                                    self.dragging.and_then(|e| self.drag_out.get(&e))
+                                {
+                                    self.drag_out_phase = DragOutPhase::Sent;
+                                    self.pending_drag_out = Some((drag.kind, drag.value.clone()));
+                                }
+                            }
                         }
                         match self.captured_drag() {
                             Some(elem) => self.fire_on_elem(
@@ -1528,6 +1928,11 @@ impl EventRouter {
             | EventKind::Rotate
             | EventKind::Swipe
             | EventKind::SmartZoom => {
+                // A wheel moves nothing, but it says where the pointer is,
+                // which hover and the cursor follow.
+                if ev.kind == EventKind::Wheel {
+                    self.pointer_pos = Some(ev.pos);
+                }
                 self.fire(ctx, atlas, ev.kind, ev.pos, ev.value.as_ref());
             }
             EventKind::Tap
@@ -1542,6 +1947,39 @@ impl EventRouter {
             | EventKind::DoubleTap
             | EventKind::Secondary => {
                 self.fire(ctx, atlas, ev.kind, ev.pos, None);
+            }
+            // RFC-0073 §2: a drop goes to the innermost element under the
+            // pointer that accepts one of its kinds, and the element it
+            // hovers hears when the drop leaves it.
+            EventKind::DragOver | EventKind::Drop => {
+                let kinds = ev
+                    .value
+                    .as_ref()
+                    .map_or(DropAccept::default(), drop_kinds_of);
+                let target = if kinds.is_empty() {
+                    None
+                } else {
+                    self.drop_target_at(ev.pos, kinds)
+                };
+                if self.drop_hover != target {
+                    if let Some(old) = self.drop_hover.take() {
+                        self.fire_on_elem(ctx, Some(old), EventKind::DragLeave, ev.pos, None);
+                    }
+                    self.drop_hover = target;
+                }
+                if let Some(elem) = target {
+                    self.fire_on_elem(ctx, Some(elem), ev.kind, ev.pos, ev.value.as_ref());
+                }
+                if ev.kind == EventKind::Drop {
+                    if let Some(old) = self.drop_hover.take() {
+                        self.fire_on_elem(ctx, Some(old), EventKind::DragLeave, ev.pos, None);
+                    }
+                }
+            }
+            EventKind::DragLeave => {
+                if let Some(old) = self.drop_hover.take() {
+                    self.fire_on_elem(ctx, Some(old), EventKind::DragLeave, ev.pos, None);
+                }
             }
             // Keyboard events are routed to the focused element.
             EventKind::KeyDown => {
@@ -1601,7 +2039,9 @@ impl EventRouter {
                         return;
                     }
                 }
-                self.fire_focused(ctx, EventKind::KeyDown, ev.value.as_ref());
+                if !self.fire_focused(ctx, EventKind::KeyDown, ev.value.as_ref()) {
+                    unhandled.push(ev.clone());
+                }
             }
             EventKind::KeyUp => {
                 if let Some(Value::Str(key)) = &ev.value {
@@ -1609,10 +2049,10 @@ impl EventRouter {
                         self.activation_held = None;
                     }
                 }
-                self.fire_focused(ctx, EventKind::KeyUp, ev.value.as_ref());
+                let _ = self.fire_focused(ctx, EventKind::KeyUp, ev.value.as_ref());
             }
             EventKind::TextInput => {
-                self.fire_focused(ctx, EventKind::TextInput, ev.value.as_ref());
+                let _ = self.fire_focused(ctx, EventKind::TextInput, ev.value.as_ref());
             }
             // Never produced as a raw `InputEvent`, these are fired directly by
             // the engine via `fire_on_elem`/`fire_event` (`steal_focus` for
@@ -1942,28 +2382,49 @@ impl EventRouter {
     }
 
     /// Fires the handler of `kind` registered on the currently focused element,
-    /// if any (keyboard routing).
-    fn fire_focused(&mut self, ctx: &mut ReactiveCtx, kind: EventKind, payload: Option<&Value>) {
+    /// if any (keyboard routing). Returns whether the key was claimed: a
+    /// handler ran and, for a text field's editing handler, the key is one it
+    /// edits with (RFC-0071 §2 step 1). An unclaimed `KeyDown` goes on to the
+    /// shortcut table.
+    fn fire_focused(
+        &mut self,
+        ctx: &mut ReactiveCtx,
+        kind: EventKind,
+        payload: Option<&Value>,
+    ) -> bool {
         let Some(focused) = self.focused else {
-            return;
+            return false;
         };
         // A disabled element dispatches nothing (RFC-0012 S5).
         if self.disabled.contains(&focused) {
-            return;
+            return false;
         }
-        let i = self
+        let Some(i) = self
             .handlers
             .iter()
             .enumerate()
             .rev()
             .find(|(_, h)| h.kind == kind && h.elem == focused)
-            .map(|(i, _)| i);
-        let Some(i) = i else {
-            return;
+            .map(|(i, _)| i)
+        else {
+            return false;
+        };
+        let claim = self.handlers[i].key_claim;
+        let claimed = match (kind, claim, payload) {
+            (EventKind::KeyDown, KeyClaim::TextEditing, Some(Value::Str(key))) => {
+                crate::interp::edit::Keymap::HERE
+                    .editing_key(key, CURRENT_EVENT_MODS.with(std::cell::Cell::get))
+                    .is_some()
+            }
+            (EventKind::KeyDown, KeyClaim::Named(keys), Some(Value::Str(key))) => {
+                keys.contains(&key.as_str())
+            }
+            _ => true,
         };
         let mut action = std::mem::replace(&mut self.handlers[i].action, Box::new(|_, _| {}));
         action(ctx, payload);
         self.handlers[i].action = action;
+        claimed
     }
 
     /// Advances keyboard focus to the next (or previous) focusable element
@@ -2224,11 +2685,19 @@ impl EventRouter {
                             | EventKind::LongPress
                             | EventKind::DoubleTap
                             | EventKind::Secondary
+                            | EventKind::DragOver
+                            | EventKind::DragLeave
+                            | EventKind::Drop
                     )
             })
             .map(|h| bounds(h.rect, h.frame));
         let hovers = self.hover_regions.iter().map(|(_, r, f)| bounds(*r, *f));
-        handlers.chain(hovers).collect()
+        let drops = self
+            .drop_targets
+            .iter()
+            .filter(|t| !t.through)
+            .map(|t| bounds(t.rect, t.frame));
+        handlers.chain(hovers).chain(drops).collect()
     }
 
     /// Returns `true` while a pointer is held down (between `PointerDown` and
@@ -2268,6 +2737,30 @@ pub fn write_back_action(sig: SignalId) -> Action {
 
 fn contains(r: Rect, p: (f32, f32)) -> bool {
     p.0 >= r.x && p.0 <= r.x + r.w && p.1 >= r.y && p.1 <= r.y + r.h
+}
+
+/// The kinds a drop record carries (RFC-0073 §2), from its fields: a non-empty
+/// list of files or URLs, text or an image that is not nothing.
+fn drop_kinds_of(value: &Value) -> DropAccept {
+    use byard_core::DropKind;
+    let mut kinds = DropAccept::default();
+    let Value::Record(fields) = value else {
+        return kinds;
+    };
+    for (name, value) in fields {
+        match name.as_str() {
+            "files" if matches!(value, Value::List(items) if !items.is_empty()) => {
+                kinds.insert(DropKind::Files);
+            }
+            "urls" if matches!(value, Value::List(items) if !items.is_empty()) => {
+                kinds.insert(DropKind::Urls);
+            }
+            "text" if !matches!(value, Value::Unit) => kinds.insert(DropKind::Text),
+            "image" if !matches!(value, Value::Unit) => kinds.insert(DropKind::Image),
+            _ => {}
+        }
+    }
+    kinds
 }
 
 /// Whether `p` lands in `r` as it is drawn under `frame` (RFC-0011).

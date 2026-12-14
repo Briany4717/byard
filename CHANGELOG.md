@@ -22,7 +22,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Popups from a panel on Wayland.** An anchored `Overlay` in a `Panel` opened a popup the Wayland backend could not make, and the program stopped. It is an `xdg_popup` now, placed by the compositor; one with the grab closes on a click outside it.
 
-- **An X11 popup no longer opens black.** An override-redirect popup window was mapped before its first frame, so it showed an undefined (black) rectangle until the frame landed; it is created hidden and shown when that frame is presented. Its screen position is computed in physical pixels now as well, so it lands at its anchor on scaled and second monitors instead of drifting. RFC-0071.
+- **A drawn menu is no longer a black box.** The menus Byard draws asked the theme for `surface_container`, `on_surface`, `on_surface_variant` and `outline_variant`, but its tokens are `surfaceContainer` and so on; every lookup but `surface` found nothing and fell back to black, so an open menu was black with black labels. The roles are typed now, and one a theme leaves out falls back to the base scheme. An X11 popup is also created hidden and shown once its first frame is presented, and its screen position is computed in physical pixels, so it lands at its anchor on scaled and second monitors. RFC-0071.
 
 ## [0.2.0-beta.1] - 2026-12-05
 

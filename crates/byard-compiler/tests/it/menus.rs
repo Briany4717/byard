@@ -641,6 +641,49 @@ View Main() {
 }
 
 #[test]
+fn a_drawn_context_menu_is_painted_in_the_themes_colours() {
+    // The menu asked the theme for roles it spells in camelCase; a role it
+    // could not find used to come back black, so the open menu was a black
+    // box with black labels. Two reference elements carry the base light
+    // scheme's `surfaceContainer` and `onSurface` written by hand.
+    let mut app = App::start(
+        r#"
+View Main() {
+    Column #[width: 200, height: 100] {
+        Row #[width: 10, height: 10, bg: 0xF1ECF4] { }
+        Text("reference") #[color: 0x1C1B1F]
+        ContextMenu {
+            MenuItem("Run") => { }
+        }
+    }
+}
+"#,
+    );
+    let reference_bg = app.frame.instances()[0].color;
+    app.right_click((20.0, 60.0));
+    let menu = app
+        .frame
+        .instances()
+        .iter()
+        .find(|i| i.radii.iter().all(|r| (r - 8.0).abs() < f32::EPSILON))
+        .expect("the open menu's background");
+    assert_eq!(menu.color, reference_bg, "the menu is surfaceContainer");
+    let color_of = |text: &str| {
+        app.frame
+            .texts()
+            .iter()
+            .find(|t| t.text == text)
+            .map(|t| t.color)
+            .expect(text)
+    };
+    assert_eq!(
+        color_of("Run"),
+        color_of("reference"),
+        "a label is onSurface"
+    );
+}
+
+#[test]
 fn a_menu_bar_that_unmounts_clears_the_host_bar() {
     let mut app = App::start(
         r#"

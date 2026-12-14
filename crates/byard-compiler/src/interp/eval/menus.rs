@@ -37,6 +37,7 @@ use super::controller::EffectKind;
 use super::layout::{Pools, WhenPool};
 use super::{Interpreter, RenderNode};
 use crate::interp::env::{SignalId, Value};
+use crate::interp::theme::Role;
 use crate::parser::ast::{Attr, AttrKind, Expr, Member};
 use crate::symbol::Symbol;
 
@@ -285,8 +286,8 @@ impl Interpreter {
     }
 
     /// A synthetic colour attribute from a theme role.
-    fn menu_color(&self, name: &str, role: &str, span: crate::diagnostics::Span) -> Attr {
-        let hex = self.theme.color(role, self.theme_is_dark()).unwrap_or(0);
+    fn menu_color(&self, name: &str, role: Role, span: crate::diagnostics::Span) -> Attr {
+        let hex = self.theme.role_color(role, self.theme_is_dark());
         #[allow(clippy::cast_possible_wrap)]
         Self::menu_attr(name, Expr::IntLit(hex, span), span)
     }
@@ -332,7 +333,7 @@ impl Interpreter {
         match name {
             MENU_BAR => {
                 let children = self.lower_members(members, known_views);
-                node_attrs.push(self.menu_color("bg", "surface", span));
+                node_attrs.push(self.menu_color("bg", Role::Surface, span));
                 node_attrs.push(Self::menu_int("height", 30, span));
                 node_attrs.push(Self::menu_int("gap", 2, span));
                 node_attrs.push(Self::menu_int("pl", 6, span));
@@ -430,7 +431,7 @@ impl Interpreter {
                         .map(|index| RenderNode::Effect { index })
                 };
                 let label = label.unwrap_or_else(|| Expr::StrLit(Vec::new(), span));
-                let color = self.menu_color("color", "on_surface", span);
+                let color = self.menu_color("color", Role::OnSurface, span);
                 let text = self.menu_text(&label, vec![color]);
                 let mut children = vec![text];
                 let chord = self
@@ -443,7 +444,7 @@ impl Interpreter {
                         attrs: vec![Self::menu_int("grow", 1, span)],
                         inst: self.cur_inst,
                     });
-                    let color = self.menu_color("color", "on_surface_variant", span);
+                    let color = self.menu_color("color", Role::OnSurfaceVariant, span);
                     children.push(self.menu_text(
                         &Expr::StrLit(vec![crate::parser::ast::StrPart::Text(chord)], span),
                         vec![color],
@@ -465,7 +466,7 @@ impl Interpreter {
                 node_attrs.push(Self::menu_int("height", 1, span));
                 node_attrs.push(Self::menu_int("my", 4, span));
                 node_attrs.push(Self::menu_int("mx", 6, span));
-                node_attrs.push(self.menu_color("bg", "outline_variant", span));
+                node_attrs.push(self.menu_color("bg", Role::OutlineVariant, span));
                 node_attrs.push(Self::menu_word("a11y_hidden", "true", span));
                 return Self::menu_box(SEPARATOR, node_attrs, None, Vec::new(), uid, self.cur_inst);
             }
@@ -572,7 +573,7 @@ impl Interpreter {
         span: crate::diagnostics::Span,
     ) -> RenderNode {
         let label = label.unwrap_or_else(|| Expr::StrLit(Vec::new(), span));
-        let color = self.menu_color("color", "on_surface", span);
+        let color = self.menu_color("color", Role::OnSurface, span);
         self.menu_text(&label, vec![color])
     }
 
@@ -591,7 +592,7 @@ impl Interpreter {
             Self::menu_word("anchor_align", "start", span),
             Self::menu_int("min_width", 180, span),
             Self::menu_int("p", 4, span),
-            self.menu_color("bg", "surface_container", span),
+            self.menu_color("bg", Role::SurfaceContainer, span),
             Self::menu_int("radius", 8, span),
             Self::menu_word("a11y_role", "menu", span),
         ];
@@ -689,7 +690,7 @@ impl Interpreter {
                 Self::menu_attr("at", at, span),
                 Self::menu_int("min_width", 180, span),
                 Self::menu_int("p", 4, span),
-                self.menu_color("bg", "surface_container", span),
+                self.menu_color("bg", Role::SurfaceContainer, span),
                 Self::menu_int("radius", 8, span),
                 Self::menu_word("a11y_role", "menu", span),
                 dismiss.clone(),

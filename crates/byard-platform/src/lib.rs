@@ -103,41 +103,6 @@ fn control_flow_with_deadline(
     }
 }
 
-/// Whether Wayland frame-callback stall tracking is armed this round
-/// (RFC-0072 §3): only a poll-mode loop that expects continuous frames can
-/// tell a stalled callback from a settled program that simply has nothing
-/// new to present. Split out as a pure function so the rule is unit-testable
-/// without a window.
-fn stall_tracking_active(poll: bool, wants_frames: bool) -> bool {
-    poll && wants_frames
-}
-
-/// Whether `window` is a Wayland window, where the frame-callback stall is
-/// the hidden signal (see `visibility.rs` module doc). The `xdg_toplevel`
-/// extension returns `Some` only for Wayland windows.
-#[cfg(any(
-    target_os = "linux",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-fn window_is_wayland(window: &Window) -> bool {
-    winit::platform::wayland::WindowExtWayland::xdg_toplevel(window).is_some()
-}
-
-/// No-op on platforms without a Wayland backend.
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-)))]
-fn window_is_wayland(_window: &Window) -> bool {
-    false
-}
-
 /// The drop a file event carries (RFC-0073 §2): the path as text, at the
 /// pointer. winit delivers files on macOS, Windows and X11; URLs, text and
 /// images need a handler of Byard's own, and Wayland needs `wl_data_device`.
@@ -291,9 +256,10 @@ impl WinitHost {
     }
 
     /// Names the app the window belongs to, the id a Linux desktop matches to
-    /// the app's `.desktop` file, its icon and its window rules (Wayland
-    /// `app_id`, X11 `WM_CLASS`). Defaults to `dev.byard.Byard`, the id of
-    /// Byard's own tools. Other platforms have no such id and ignore it.
+    /// the app's `.desktop` file, its icon and its window rules (`WM_CLASS` on
+    /// X11, where `WinitHost` runs on Linux; Wayland runs on [`ShellHost`]).
+    /// Defaults to `dev.byard.Byard`, the id of Byard's own tools. Other
+    /// platforms have no such id and ignore it.
     #[must_use]
     pub fn with_app_id(mut self, app_id: impl Into<String>) -> Self {
         self.app_id = app_id.into();
@@ -301,11 +267,10 @@ impl WinitHost {
     }
 
     /// Gives the window an icon: tightly packed 8-bit RGBA, `width` by
-    /// `height`. Shown in the title bar and the taskbar on Windows and on X11;
-    /// on Wayland the icon comes from the app's `.desktop` file through the
-    /// app id, and winit 0.30 (and the shell backend, which takes no icon)
-    /// ignore this there. macOS takes an app's icon from its bundle instead,
-    /// and ignores this.
+    /// `height`. Shown in the title bar and the taskbar on Windows and on X11
+    /// (the Linux backend `WinitHost` runs on; Wayland apps take their icon
+    /// from their `.desktop` file via `app_id`). macOS takes an app's icon
+    /// from its bundle instead, and ignores this.
     #[must_use]
     pub fn with_icon(mut self, rgba: Vec<u8>, width: u32, height: u32) -> Self {
         self.icon = Some((rgba, width, height));
@@ -398,7 +363,6 @@ impl WinitHost {
             waker,
             modifiers: KeyModifiers::default(),
             visibility: VisibilityTracker::new(),
-            unmatched_notify: Vec::new(),
             access_proxy,
             access: access::Bridges::new(),
             menus: menus::Menus::new(),
@@ -588,7 +552,7 @@ fn is_popup_ancestor(
 }
 
 /// The window's id on the X server, for the drag-position watch, or `0`
-/// where the window has none (Wayland).
+/// off X11.
 #[cfg(target_os = "linux")]
 fn xlib_window_id(window: &Window) -> u32 {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -692,11 +656,6 @@ struct WinitApp<H: PlatformHost> {
     modifiers: KeyModifiers,
     /// Per-surface visibility state machine (RFC-0072 §3).
     visibility: VisibilityTracker,
-    /// Wayland surfaces whose last `pre_present_notify` was not followed by a
-    /// present (the swapchain was lost and reconfigured by that very draw):
-    /// their outstanding frame callback has no commit to complete on, so the
-    /// stall transition gets one direct redraw attempt to rescue them.
-    unmatched_notify: Vec<SurfaceId>,
     /// The proxy the screen-reader adapter posts its events through.
     #[cfg_attr(
         not(feature = "a11y"),
@@ -823,7 +782,6 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
 
     fn destroy(&mut self, id: SurfaceId) {
         self.app.visibility.unregister(id);
-        self.app.unmatched_notify.retain(|u| u != &id);
         #[cfg(target_os = "macos")]
         if let Some(slot) = self.app.slots.get(id) {
             macos_dnd::detach(&slot.window);
@@ -872,71 +830,6 @@ impl<H: PlatformHost> WinitApp<H> {
                 slot.window.request_redraw();
             }
         }
-    }
-
-    /// Keeps the winit redraw flag set on frame-stalled windows (RFC-0072
-    /// §3): winit withholds `RedrawRequested` while a frame callback is in
-    /// flight, and emitting it at reveal requires the flag to be set then.
-    /// Drawing stays gated by the stall check in the redraw handler, so this
-    /// never draws a hidden window; it only makes the returned callback
-    /// observable. Directly on the slots, bypassing the backend's
-    /// hidden check, for the same reason.
-    fn arm_stalled_reveals(&mut self) {
-        if !self.visibility.any_frame_stalled() {
-            return;
-        }
-        let stalled: Vec<SurfaceId> = self
-            .slots
-            .iter()
-            .map(|(id, _)| id)
-            .filter(|id| self.visibility.is_frame_stalled(*id))
-            .collect();
-        for id in stalled {
-            if let Some(slot) = self.slots.get(id) {
-                slot.window.request_redraw();
-            }
-        }
-    }
-
-    /// Asks winit to pace the next redraw on a Wayland frame callback for
-    /// `surface` (RFC-0072 §3), arming the stall clock, and reports whether
-    /// it did. Only when a frame is actually there to present: a frame
-    /// callback requested with no following commit may never return, which
-    /// would withhold every later redraw. Off Wayland this never notifies,
-    /// so other platforms keep their exact previous pacing. `window` is
-    /// passed in because the single-window path holds it outside the slots.
-    fn notify_before_present(&mut self, surface: SurfaceId, window: &Window) -> bool {
-        if !window_is_wayland(window) || self.host.frame_version(surface).is_none() {
-            return false;
-        }
-        window.pre_present_notify();
-        self.visibility
-            .on_wayland_frame_pending(surface, std::time::Instant::now());
-        true
-    }
-
-    /// The notified surfaces the host did not present in the round just
-    /// drawn, updating `unmatched_notify` (RFC-0072 §3): presented ones are
-    /// forgotten, unpresented ones remembered for the stall-transition
-    /// rescue. A host that does not say what it presented
-    /// (`take_presented` is `None`) is assumed to have presented, as the
-    /// Shell host assumes.
-    fn missing_presented(&mut self, notified: &[SurfaceId]) -> Vec<SurfaceId> {
-        let Some(presented) = self.host.take_presented() else {
-            return Vec::new();
-        };
-        let mut missing = Vec::new();
-        for id in notified {
-            if presented.contains(id) {
-                self.unmatched_notify.retain(|u| u != id);
-            } else {
-                missing.push(*id);
-                if !self.unmatched_notify.contains(id) {
-                    self.unmatched_notify.push(*id);
-                }
-            }
-        }
-        missing
     }
 
     /// Records a fatal error and asks the event loop to exit on its next
@@ -1199,8 +1092,8 @@ impl<H: PlatformHost> WinitApp<H> {
         if self.redraws.is_empty() {
             return;
         }
-        // A surface hidden since it asked (a Wayland stall declared this
-        // round, an occlusion) draws nothing this round.
+        // A surface hidden since it asked (e.g. occluded or minimised) draws
+        // nothing this round.
         let ids: Vec<SurfaceId> = std::mem::take(&mut self.redraws)
             .into_iter()
             .filter(|id| !self.visibility.is_hidden(*id))
@@ -1208,34 +1101,9 @@ impl<H: PlatformHost> WinitApp<H> {
         if ids.is_empty() {
             return;
         }
-        // RFC-0072 §3 (Wayland): notify winit before presenting so it requests
-        // a frame callback and withholds the next RedrawRequested until it
-        // returns; a callback that never returns is the hidden signal.
-        let mut notified = Vec::new();
-        for id in &ids {
-            // Cloned out of the slot so the notify helper can borrow `self`.
-            let window = self.slots.get(*id).map(|s| s.window.clone());
-            if let Some(window) = window
-                && self.notify_before_present(*id, &window)
-            {
-                notified.push(*id);
-            }
-        }
         if let Err(e) = self.host.on_redraw_round(&ids) {
             self.fail(event_loop, e);
             return;
-        }
-        // A surface whose swapchain was lost and reconfigured by the draw
-        // above presented nothing, leaving its frame callback with no commit
-        // to complete on: draw those once more, now that the reconfigure has
-        // landed, so the callback completes on a real commit.
-        let missing = self.missing_presented(&notified);
-        if !missing.is_empty() {
-            if let Err(e) = self.host.on_redraw_round(&missing) {
-                self.fail(event_loop, e);
-                return;
-            }
-            self.missing_presented(&missing);
         }
         for id in ids {
             self.reveal_after_first_frame(id);
@@ -1427,13 +1295,6 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             }
 
             WindowEvent::RedrawRequested => {
-                // On Wayland a delivered redraw proves the outstanding frame
-                // callback returned (winit withholds this event while one is
-                // in flight, see `flush_redraws`), so it clears any stall
-                // hidden state before the hidden check below.
-                if let Some(vis) = self.visibility.on_wayland_frame_done(surface) {
-                    self.apply_visibility(surface, vis);
-                }
                 if self.visibility.is_hidden(surface) {
                     return;
                 }
@@ -1444,20 +1305,9 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                     }
                     return;
                 }
-                // RFC-0072 §3 (Wayland): see `flush_redraws`.
-                let notified = self.notify_before_present(surface, &window);
                 if let Err(e) = self.host.on_redraw(surface) {
                     self.fail(event_loop, e);
                     return;
-                }
-                if notified && !self.missing_presented(&[surface]).is_empty() {
-                    // Lost/outdated swapchain reconfigured by the draw above:
-                    // present now so the requested callback has its commit.
-                    if let Err(e) = self.host.on_redraw(surface) {
-                        self.fail(event_loop, e);
-                        return;
-                    }
-                    self.missing_presented(&[surface]);
                 }
                 self.reveal_after_first_frame(surface);
                 self.sync_ime(surface);
@@ -1745,40 +1595,8 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
         self.poll_drag_hover();
         let now = std::time::Instant::now();
         let wants = self.host.wants_frames();
-        // RFC-0072 §3 (Wayland): declare a stall once the grace period has
-        // passed with no frame callback return, but only while continuous
-        // frames are expected; a settled program forgets its frame clock
-        // instead (a stalled surface stays stalled, see the tracker).
-        let tracking = stall_tracking_active(self.poll, wants);
-        if tracking {
-            for (id, vis) in self.visibility.check_wayland_stalls(now) {
-                // A surface whose last notify presented nothing (its
-                // swapchain was reconfigured by that draw, twice in a row)
-                // has a frame callback no commit can complete: give it one
-                // direct draw, bypassing winit's pacing, before declaring it
-                // hidden. If the window is in fact visible, that commit
-                // completes the callback and the reveal follows at once; if
-                // it is hidden, this is one discarded frame per hide episode
-                // and the surface stays hidden.
-                if vis.is_hidden() && self.unmatched_notify.contains(&id) {
-                    self.unmatched_notify.retain(|u| u != &id);
-                    if let Err(e) = self.host.on_redraw_round(&[id]) {
-                        self.fail(event_loop, e);
-                        return;
-                    }
-                    self.host.take_presented();
-                }
-                self.apply_visibility(id, vis);
-            }
-        } else {
-            self.visibility.forget_all_wayland_pending();
-        }
         self.host.release_hidden_surfaces(now);
-        let host_deadline = self.host.next_visibility_deadline();
-        let stall_deadline = tracking
-            .then(|| self.visibility.next_stall_deadline())
-            .flatten();
-        let deadline = [host_deadline, stall_deadline].into_iter().flatten().min();
+        let deadline = self.host.next_visibility_deadline();
         let all_hidden = self.visibility.all_hidden();
         if self.multi {
             // Every window that asked this round is drawn together, so the
@@ -1790,7 +1608,6 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             if self.poll && wants && !all_hidden {
                 self.sync_surfaces(event_loop);
             }
-            self.arm_stalled_reveals();
             return;
         }
         event_loop.set_control_flow(self.end_of_iteration_flow(control_flow_with_deadline(
@@ -1801,26 +1618,25 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 slot.window.request_redraw();
             }
         }
-        self.arm_stalled_reveals();
     }
 }
 
-/// The free-desktop application id (Wayland `app_id` / X11 `WM_CLASS`) of a
-/// window whose app named none: Byard's own tools, such as `byard dev`.
+/// The free-desktop application id (`WM_CLASS` on X11) of a window whose app
+/// named none: Byard's own tools, such as `byard dev`.
 ///
 /// An app names its own through [`WinitHost::with_app_id`], so the desktop
-/// shell attributes each window to its application instead of the generic
-/// "Unknown"/"Desconocido" label a Wayland toplevel with no `app_id` gets, and
-/// a `.desktop` file of that name can supply the taskbar icon and name.
+/// shell attributes each window to its application instead of a generic
+/// fallback, and a `.desktop` file of that name can supply the taskbar icon
+/// and name.
 const DEFAULT_APP_ID: &str = "dev.byard.Byard";
 
-/// Applies the free-desktop application id to `attrs` on Wayland and X11.
+/// Applies the X11 `WM_CLASS` application id to `attrs`.
 ///
-/// winit exposes the app id only through its per-backend attribute extension
-/// traits. Both are available on free-desktop targets and applying both is
-/// correct: a Wayland session ignores the X11 `WM_CLASS` and vice versa. On
-/// macOS/Windows/mobile there is no such concept, so the other definition below
-/// is the identity.
+/// On Linux `WinitHost` is the X11 backend (Wayland windows run on
+/// [`ShellHost`]), and winit exposes `WM_CLASS` through
+/// [`WindowAttributesExtX11::with_name`](winit::platform::x11::WindowAttributesExtX11::with_name).
+/// On macOS/Windows/mobile there is no such concept, so the other definition
+/// below is the identity.
 #[cfg(any(
     target_os = "linux",
     target_os = "freebsd",
@@ -1832,11 +1648,6 @@ fn with_app_id(
     attrs: winit::window::WindowAttributes,
     app_id: &str,
 ) -> winit::window::WindowAttributes {
-    // Fully-qualified rather than `use`d as a trait: both extension traits
-    // expose `with_name`, so bringing them into scope would be ambiguous (and
-    // an unused import on the call that doesn't resolve through it).
-    let attrs =
-        winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, app_id, "byard");
     winit::platform::x11::WindowAttributesExtX11::with_name(attrs, app_id, "byard")
 }
 
@@ -2178,18 +1989,6 @@ mod tests {
             control_flow_with_deadline(false, true, true, None),
             ControlFlow::Wait
         );
-    }
-
-    #[test]
-    fn frame_stall_tracking_is_armed_only_while_frames_are_expected() {
-        // RFC-0072 §3 on Wayland: a missing frame callback only means hidden
-        // when the program expected continuous frames. A settled program
-        // legitimately keeps no callback in flight, and a non-poll loop never
-        // promises a cadence, so neither may declare a stall.
-        assert!(stall_tracking_active(true, true));
-        assert!(!stall_tracking_active(true, false));
-        assert!(!stall_tracking_active(false, true));
-        assert!(!stall_tracking_active(false, false));
     }
 
     #[test]

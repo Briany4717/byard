@@ -34,27 +34,34 @@ and dries to black, and things move in visible steps, like a plotter.
    odometer or a plotter's pen, and never overshoot. New ink prints in orange
    and dries. Nothing loops unless work is running.
 5. **Print, not glass.** Shadows are hard offsets with no blur, like ink a
-   little off register. Borders come from the mark's line weights. No
+   little off register. Borders use drafting line weights. No
    gradients, glass or glow on identity surfaces.
 
 ## The mark
 
-The mark is a lowercase **b** built from two blocks, a straight stem and a
-squared bowl, inside a thin registration frame. Three hollow corner markers sit
-on the frame; the fourth corner is a solid orange square.
+The mark is a firefly seen from above: a head, two open wings and one orange
+light between them. A firefly lights up only when it needs to, and Byard draws
+only when something wakes it. The wings are the two halves of an app, byld and
+Rust. Head and wings are ink (paper on a dark ground) and the light is
+`signal-500`, flat, with no glow.
 
 | File | Use |
 |------|-----|
 | `assets/brand/byard-mark-light.svg` | Light grounds |
 | `assets/brand/byard-mark-dark.svg` | Dark grounds |
-| `assets/brand/byard-icon.svg`, `logo.png` at the root | App icon and favicon: always the dark tile, whatever the page theme |
+| `assets/brand/byard-logo-light.svg`, `byard-logo-dark.svg` | The mark beside the name, for light and dark grounds |
+| `assets/brand/byard-mark-mono.svg` | One colour, taken from the text around it: stamps, engraving, one-ink print |
+| `assets/brand/byard-icon.svg`, `logo.png` at the root | App icon: always the dark tile, whatever the page theme |
+| `docs/guide/theme/favicon.svg`, `favicon.png` | Favicon: a drawing of its own, with a bigger light and wider gaps |
 | `assets/brand/byld-icon.svg`, `byld-file-*.svg` | The byld language and its files |
 
 - Use the files as they are. Do not recolour, outline, rotate, animate or
-  redraw the mark, and never separate the orange square from the b. The motion
+  redraw the mark, and never separate the light from the wings. The motion
   language is for the interface, never for the logo.
-- Keep clear space of one corner-marker width (about 8% of the mark) around it.
-- The full mark from 48 px up; below that, the icon. The icon from 24 px.
+- The name in the logo is drawn, not set in a typeface. Use the logo files, and
+  do not set the name in Space Grotesk beside the mark.
+- Keep clear space of the light's width (about a quarter of the mark) around it.
+- The mark and the icon from 24 px; below that, the favicon drawing.
 - Swap the light and dark marks with `prefers-color-scheme` (a `<picture>` on
   the web) wherever the theme can change.
 
@@ -139,7 +146,7 @@ Rules:
 
 - Two weights: regular (400) for text, medium (500) for headings, labels and
   emphasis. Nothing is semibold or bold.
-- Display sizes track tight so the face reads as solid blocks, like the mark.
+- Display sizes track tight so the face reads as solid blocks.
   Text under 20 px is never tracked.
 - Sentence case everywhere, labels included. No style is set in capitals.
 - No italics: none of the three faces ships one here. Emphasis is medium
@@ -156,7 +163,7 @@ and each one has a meaning. Use a shape for its meaning, never as ornament.
 | Shape | Drawn as | Means | Where |
 |-------|----------|-------|-------|
 | Crop marks | Four L marks, 12 px long and 2 px thick, in ink, just outside a box's corners | Focus: "this is the thing" | Focus on every control, the island |
-| Stem and body | An 8 px stem beside the main block, the same height, 4 px apart, like the b's stem | The stem carries state: ink at rest, orange when pressed or busy | Button, floating button, list rows, snackbar |
+| Stem and body | An 8 px stem beside the main block, the same height, 4 px apart | The stem carries state: ink at rest, orange when pressed or busy | Button, floating button, list rows, snackbar |
 | Crease | A fold line that a surface opens from | Where a surface comes from | Menus and sheets |
 | Dog-ear | The top right corner folded over | Changed and not saved | Text field, documents |
 | Dimension tag (cota) | A tag with pointed ends and a mono label | A measured value: a time, a size, a name | Tooltips, durations, the active nav tab, timers |

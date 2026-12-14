@@ -182,14 +182,18 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
 /// (RFC-0068 §8, RFC-0071 §3).
 fn run_app(app: App, title: &str, panels: bool, host: WinitHost) -> Result<(), String> {
     match byard_platform::choose_backend(panels) {
-        byard_platform::Backend::Shell { windows_only } => {
-            let shell =
+        byard_platform::Backend::Shell {
+            windows_only,
+            connection,
+        } => {
+            let mut shell =
                 byard_platform::ShellHost::new(title, "dev.byard.Byard").with_size(1280, 720);
-            let shell = if windows_only {
-                shell.windows_only()
-            } else {
-                shell
-            };
+            if windows_only {
+                shell = shell.windows_only();
+            }
+            if let Some(conn) = connection {
+                shell = shell.with_connection(conn);
+            }
             return shell.run(app).map_err(|e| e.to_string());
         }
         byard_platform::Backend::PanelWithoutWayland => {

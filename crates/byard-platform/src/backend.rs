@@ -24,7 +24,7 @@ pub struct WaylandConnection {
 }
 
 /// The backend a program runs on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Backend {
     /// Byard's own Wayland backend: every surface of the program on one
     /// Wayland connection, windows as `xdg_toplevel` and popups as
@@ -34,6 +34,12 @@ pub enum Backend {
     Shell {
         /// Whether the program writes no `Panel`.
         windows_only: bool,
+        /// The Wayland connection opened while probing for X11 fallback, if
+        /// any, so [`ShellHost`](crate::ShellHost) does not open a second one.
+        /// `None` when no probe was needed (for example when no X11 fallback
+        /// is possible), so `ShellHost` connects once itself and reports any
+        /// connection error in full.
+        connection: Option<WaylandConnection>,
     },
     /// winit: X11 only on Linux, and every program on macOS and Windows.
     Winit,
@@ -63,11 +69,13 @@ fn x11_session() -> bool {
     session_from_display(std::env::var_os("DISPLAY").as_deref())
 }
 
-/// Whether the Wayland shell backend can connect to the compositor named by
-/// the environment.
+/// Connects to the Wayland compositor named by the environment, keeping the
+/// live connection so [`ShellHost`](crate::ShellHost) does not connect again.
 #[cfg(target_os = "linux")]
-fn wayland_shell_connects() -> bool {
-    smithay_client_toolkit::reexports::client::Connection::connect_to_env().is_ok()
+fn connect_wayland() -> Option<WaylandConnection> {
+    smithay_client_toolkit::reexports::client::Connection::connect_to_env()
+        .ok()
+        .map(|inner| WaylandConnection { inner })
 }
 
 /// Whether an environment display value (`WAYLAND_DISPLAY` or `DISPLAY`) names
@@ -84,13 +92,13 @@ fn session_from_display(value: Option<&std::ffi::OsStr>) -> bool {
 }
 
 /// Whether a Wayland session is present and reachable.
-#[derive(Clone, Copy)]
 enum WaylandSession {
     /// `WAYLAND_DISPLAY` is unset or empty.
     Absent,
-    /// `WAYLAND_DISPLAY` is set and the shell backend can connect (or we have
-    /// not needed to probe because no X11 fallback is possible).
-    Reachable,
+    /// `WAYLAND_DISPLAY` is set and the shell backend can connect, carrying
+    /// the probed connection when one was opened (or `None` when no probe
+    /// was needed because no X11 fallback is possible).
+    Reachable(Option<WaylandConnection>),
     /// `WAYLAND_DISPLAY` is set, but connecting to the Wayland compositor failed.
     Unreachable,
 }
@@ -108,13 +116,17 @@ pub fn choose_backend(has_panel: bool) -> Backend {
         let x11 = x11_session();
         let wayland = if !wayland_session() {
             WaylandSession::Absent
-        } else if !has_panel && x11 && !wayland_shell_connects() {
+        } else if !has_panel && x11 {
             // Probe the Wayland socket only when an X11 fallback is possible
             // (`!has_panel && x11`): otherwise `ShellHost::run` connects once
-            // and reports any connection error in full.
-            WaylandSession::Unreachable
+            // and reports any connection error in full. Keep the live
+            // connection so `ShellHost` does not open a second one.
+            match connect_wayland() {
+                Some(conn) => WaylandSession::Reachable(Some(conn)),
+                None => WaylandSession::Unreachable,
+            }
         } else {
-            WaylandSession::Reachable
+            WaylandSession::Reachable(None)
         };
         choose_backend_on(wayland, x11, has_panel)
     }
@@ -128,15 +140,19 @@ pub fn choose_backend(has_panel: bool) -> Backend {
 /// the decision itself is testable without a display.
 fn choose_backend_on(wayland: WaylandSession, x11: bool, has_panel: bool) -> Backend {
     match wayland {
-        WaylandSession::Reachable => Backend::Shell {
+        WaylandSession::Reachable(connection) => Backend::Shell {
             windows_only: !has_panel,
+            connection,
         },
         WaylandSession::Unreachable if has_panel => Backend::PanelWithoutWayland,
         WaylandSession::Unreachable if !x11 => {
             // `WAYLAND_DISPLAY` is set with no `DISPLAY` to fall back to: keep
             // the shell path so startup fails with the Wayland connection
             // error rather than trying X11 without a display.
-            Backend::Shell { windows_only: true }
+            Backend::Shell {
+                windows_only: true,
+                connection: None,
+            }
         }
         WaylandSession::Unreachable | WaylandSession::Absent if has_panel => {
             Backend::PanelWithoutWayland
@@ -155,19 +171,26 @@ mod tests {
         // included: the shell, ending with its last window, one path per
         // platform.
         assert_eq!(
-            choose_backend_on(WaylandSession::Reachable, false, false),
-            Backend::Shell { windows_only: true }
+            choose_backend_on(WaylandSession::Reachable(None), false, false),
+            Backend::Shell {
+                windows_only: true,
+                connection: None,
+            }
         );
         assert_eq!(
-            choose_backend_on(WaylandSession::Reachable, true, false),
-            Backend::Shell { windows_only: true }
+            choose_backend_on(WaylandSession::Reachable(None), true, false),
+            Backend::Shell {
+                windows_only: true,
+                connection: None,
+            }
         );
         // A program with a `Panel` on Wayland: the shell, running until it is
         // stopped, since a shell has no last window (RFC-0068 §2, Q11).
         assert_eq!(
-            choose_backend_on(WaylandSession::Reachable, true, true),
+            choose_backend_on(WaylandSession::Reachable(None), true, true),
             Backend::Shell {
-                windows_only: false
+                windows_only: false,
+                connection: None,
             }
         );
     }
@@ -184,7 +207,10 @@ mod tests {
         // it fails with the Wayland connection error rather than trying X11.
         assert_eq!(
             choose_backend_on(WaylandSession::Unreachable, false, false),
-            Backend::Shell { windows_only: true }
+            Backend::Shell {
+                windows_only: true,
+                connection: None,
+            }
         );
         // A `Panel` never falls back to X11/winit even when `DISPLAY` is set.
         assert_eq!(

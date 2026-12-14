@@ -462,20 +462,24 @@ impl App {
             title: self.title.clone(),
             app_id: window_id.clone(),
         };
-        if let byard_platform::Backend::Shell { windows_only } =
-            byard_platform::choose_backend(shape.has_panel)
+        if let byard_platform::Backend::Shell {
+            windows_only,
+            connection,
+        } = byard_platform::choose_backend(shape.has_panel)
         {
             // On a Wayland session every surface of the program runs on the
             // Wayland shell backend (RFC-0068 §8): windows are xdg_toplevels,
             // and a menu of a window is an xdg_popup of it, which winit cannot
             // make. Without one (X11) the program runs on winit as before.
-            let shell = byard_platform::ShellHost::new(self.title.clone(), window_id);
-            let shell = if windows_only {
-                shell.windows_only()
-            } else {
-                shell
-            };
-            return shell.with_size(width, height).run(host);
+            let mut shell = byard_platform::ShellHost::new(self.title.clone(), window_id)
+                .with_size(width, height);
+            if windows_only {
+                shell = shell.windows_only();
+            }
+            if let Some(conn) = connection {
+                shell = shell.with_connection(conn);
+            }
+            return shell.run(host);
         }
         if shape.has_panel {
             // A `Panel` needs a Wayland session (RFC-0068 §3). On Linux the

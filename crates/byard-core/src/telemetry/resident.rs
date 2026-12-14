@@ -23,6 +23,51 @@ const TRIM_SETTLE_DELAY: Duration = Duration::from_millis(50);
 /// Cooldown window after a trim during which additional requests are coalesced.
 const TRIM_COOLDOWN_DELAY: Duration = Duration::from_secs(1);
 
+/// The malloc arenas a Byard process lets glibc keep (RFC-0072 §4).
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const HEAP_ARENAS: core::ffi::c_int = 2;
+
+/// Caps glibc's malloc arenas for this process at two, once, so that what a
+/// pressure drop frees can go back to the system (RFC-0072 §4).
+///
+/// glibc gives a thread that finds the arenas busy an arena of its own, up to
+/// eight per core. The logic, render, relay and driver threads then each
+/// dirty pages in arenas of their own, which [`trim_os_heap`] rarely hands
+/// back because a few live blocks keep every page in use: a window that drops
+/// its caches under `critical` pressure kept nearly all the memory it had grown
+/// by. Two arenas keep the logic and render threads off one lock (small blocks
+/// come from each thread's cache without it either way), and the freed memory
+/// sits in arenas a trim can return.
+///
+/// Hosts call this before they start any thread, and so does the
+/// interpreter, which every program builds first. It leaves the limit alone
+/// when `MALLOC_ARENA_MAX` or `GLIBC_TUNABLES` already sets one, and does
+/// nothing on other platforms, whose allocators do not keep arenas per thread.
+pub fn limit_heap_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            // From `<malloc.h>`.
+            const M_ARENA_MAX: core::ffi::c_int = -8;
+            unsafe extern "C" {
+                fn mallopt(param: core::ffi::c_int, value: core::ffi::c_int) -> core::ffi::c_int;
+            }
+            let set_by_user = std::env::var_os("MALLOC_ARENA_MAX").is_some()
+                || std::env::var("GLIBC_TUNABLES")
+                    .is_ok_and(|tunables| tunables.contains("glibc.malloc.arena_max"));
+            if set_by_user {
+                return;
+            }
+            // SAFETY: `mallopt(M_ARENA_MAX, n)` only bounds how many arenas
+            // glibc creates from now on; arenas that exist keep working.
+            unsafe {
+                let _ = mallopt(M_ARENA_MAX, HEAP_ARENAS);
+            }
+        });
+    }
+}
+
 /// Returns freed heap pages back to the OS on platforms where the system
 /// allocator retains them (`malloc_trim(0)` on Linux glibc,
 /// `malloc_zone_pressure_relief(NULL, 0)` on macOS, and

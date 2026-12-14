@@ -120,6 +120,8 @@ impl ShellHost {
     /// anything is made; or whatever a host callback or the connection fails
     /// with.
     pub fn run(self, host: impl PlatformHost + 'static) -> Result<(), ByardError> {
+        // Before any thread of the program allocates (RFC-0072 §4).
+        byard_core::telemetry::limit_heap_arenas();
         run(self, Box::new(host))
     }
 }

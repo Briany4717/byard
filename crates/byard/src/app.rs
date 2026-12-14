@@ -443,6 +443,9 @@ impl App {
     ///   produces; [`ByardError::Platform`] means the window, the surface or
     ///   the event loop failed, and little else.
     pub fn run(self) -> Result<(), ByardError> {
+        // First, before the watcher, the relays or the host start a thread
+        // (RFC-0072 §4).
+        byard_core::telemetry::limit_heap_arenas();
         self.check_registrations()?;
         let Program {
             views,

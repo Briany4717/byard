@@ -1414,6 +1414,8 @@ impl Interpreter {
     /// Creates an empty interpreter.
     #[must_use]
     pub fn new() -> Self {
+        // Before the program starts any thread (RFC-0072 §4).
+        byard_core::telemetry::limit_heap_arenas();
         let mut interp = Self::default();
         let mp = crate::parser::ast::memory_pressure_enum();
         let mut enums = super::shape::Enums::new();

@@ -3,12 +3,12 @@ name = "identity"
 entry = "src/main.byd"
 
 # Byard's own visual identity as a theme: paper, ink and one orange signal,
-# Space Grotesk, Manrope and Space Mono, and shapes from print and drafting.
+# Gantari, Manrope and Space Mono, and shapes from print and drafting.
 # The rules behind every value are in docs/design/identity.md. Copy this file's
 # [theme] and [assets.fonts] into an app to dress it the same way.
 
 [assets.fonts]
-display = "../assets/fonts/SpaceGrotesk-Variable.ttf"
+display = "../assets/fonts/Gantari-Variable.ttf"
 ui = "../assets/fonts/Manrope-Variable.ttf"
 mono = "../assets/fonts/SpaceMono-Regular.ttf"
 

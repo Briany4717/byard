@@ -2,8 +2,8 @@
    one orange signal, square boxes, two weights, and motion in visible steps. */
 
 @font-face {
-  font-family: "Space Grotesk";
-  src: url("fonts/SpaceGrotesk-Variable.ttf") format("truetype");
+  font-family: "Gantari";
+  src: url("fonts/Gantari-Variable.ttf") format("truetype");
   font-weight: 400 500;
   font-display: swap;
 }
@@ -57,7 +57,7 @@
   --duration-slow: 420ms;
   --duration-dry: 1600ms;
 
-  --font-display: "Space Grotesk", system-ui, sans-serif;
+  --font-display: "Gantari", system-ui, sans-serif;
   --font-ui: "Manrope", system-ui, sans-serif;
   --font-mono: "Space Mono", ui-monospace, monospace;
 }

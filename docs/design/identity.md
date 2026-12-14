@@ -59,7 +59,7 @@ Rust. Head and wings are ink (paper on a dark ground) and the light is
   redraw the mark, and never separate the light from the wings. The motion
   language is for the interface, never for the logo.
 - The name in the logo is drawn, not set in a typeface. Use the logo files, and
-  do not set the name in Space Grotesk beside the mark.
+  do not set the name in Gantari beside the mark.
 - Keep clear space of the light's width (about a quarter of the mark) around it.
 - The mark and the icon from 24 px; below that, the favicon drawing.
 - Swap the light and dark marks with `prefers-color-scheme` (a `<picture>` on
@@ -133,12 +133,12 @@ Rules:
 
 | Family | Token family | Use |
 |--------|--------------|-----|
-| Space Grotesk (variable, used at 400 and 500) | `display` | Display and headline styles: names, headings, big numbers |
+| Gantari (variable, used at 400 and 500) | `display` | Display and headline styles: names, headings, big numbers |
 | Manrope (variable, used at 400 and 500) | `ui` | Body and label styles: all interface and running text |
 | Space Mono (400) | `mono` | Code, technical labels, version tags, figures |
 
-Space Grotesk was drawn from Space Mono, so the two read as one family with two
-voices. All three are SIL OFL 1.1; the files and licences are in
+Gantari is wide and geometric and Manrope narrower and humanist, so at the same
+weight a heading never reads as larger body text. All three are SIL OFL 1.1; the files and licences are in
 `crates/byard-cli/examples/assets/fonts/`.
 
 | Style | Size / line | Weight | Use |

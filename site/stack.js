@@ -403,7 +403,7 @@
           ctx.stroke();
           const words = [["only ", ink], ["Rust", signal]];
           const shown = Math.floor(clamp((t - 9.0) / 0.5) * 9);
-          ctx.font = `500 ${g.big}px "Space Grotesk", sans-serif`;
+          ctx.font = `500 ${g.big}px Gantari, sans-serif`;
           const full = ctx.measureText("only Rust").width;
           let wx = g.narrow ? g.x0 + (g.sw - full) / 2 : x + 22;
           const wy = g.narrow ? top(7, g, t) + g.sh + g.big * 0.95 : (from + to) / 2;

@@ -20,6 +20,18 @@ impl ShellHost {
         Self { _private: () }
     }
 
+    /// The size the first window opens at, as on Linux; nothing here.
+    #[must_use]
+    pub fn with_size(self, _width: u32, _height: u32) -> Self {
+        self
+    }
+
+    /// Marks the program as one of windows only, as on Linux; nothing here.
+    #[must_use]
+    pub fn windows_only(self) -> Self {
+        self
+    }
+
     /// Always fails: this build has no Wayland shell backend.
     ///
     /// # Errors

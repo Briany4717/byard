@@ -92,6 +92,13 @@ fn session_from_display(value: Option<&std::ffi::OsStr>) -> bool {
 }
 
 /// Whether a Wayland session is present and reachable.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "only Linux has a Wayland session; the decision is still tested everywhere"
+    )
+)]
 enum WaylandSession {
     /// `WAYLAND_DISPLAY` is unset or empty.
     Absent,

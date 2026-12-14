@@ -1650,7 +1650,8 @@ impl Interpreter {
                 let answer = self
                     .native_views
                     .get(*slot)
-                    .map_or(known, |v| v.measure(known));
+                    .and_then(Option::as_ref)
+                    .map_or(known, |e| e.view.measure(known));
                 let id = match (answer.width, answer.height) {
                     (Some(w), Some(h)) => self.atlas.add_leaf(LeafSize::new(w, h))?,
                     (w, h) => {

@@ -14,19 +14,19 @@
 use kit as k
 
 View Main() {
-    Column #[bg: 0x14141C, p: 24, gap: 12, width: 400] {
-        Text("Gallery") #[color: 0xFFFFFF, size: 20, width: 352]
+    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
+        Text("Gallery") #[color: 0xE6E1E5, size: 20, width: 352]
         Text("Pages: Counters, Settings") #[color: 0x938F99, size: 14, width: 352]
     }
 }
 
 // A heading every page uses. It has a required parameter, so it is not a page.
 View Section(title: Str) {
-    Text(title) #[color: 0xFFFFFF, size: 20, width: 352]
+    Text(title) #[color: 0xE6E1E5, size: 20, width: 352]
 }
 
 View Counters() {
-    Column #[bg: 0x14141C, p: 24, gap: 12, width: 400] {
+    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
         Section("Counters")
         k.Counter("Clicks")
         k.Counter("Taps")
@@ -34,7 +34,7 @@ View Counters() {
 }
 
 View Settings() {
-    Column #[bg: 0x14141C, p: 24, gap: 12, width: 400] {
+    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
         Section("Settings")
         k.Setting("Wi-Fi")
         k.Setting("Bluetooth")

@@ -5,7 +5,7 @@ use byard_compiler::CompileError;
 use byard_compiler::interp::env::Value;
 use byard_compiler::interp::eval::{Interpreter, RenderNode};
 use byard_compiler::interp::seed::{self, TEXT_PAIRS};
-use byard_compiler::interp::theme::{Theme, spring_damping};
+use byard_compiler::interp::theme::{ShapeToken, Theme, spring_damping};
 use byard_compiler::parser::parse;
 use byard_compiler::symbol::Symbol;
 use byard_core::frame::RenderFrame;
@@ -118,9 +118,15 @@ fn the_base_theme_meets_the_contrast_pairs_the_seed_is_held_to() {
 #[test]
 fn the_expressive_shapes_and_emphasized_type_are_in_the_base() {
     let t = Theme::byard_base();
-    assert_eq!(t.shape("cornerLgIncreased"), Some(20.0));
-    assert_eq!(t.shape("cornerXlIncreased"), Some(32.0));
-    assert_eq!(t.shape("cornerXxl"), Some(48.0));
+    assert_eq!(
+        t.shape("cornerLgIncreased"),
+        Some(ShapeToken::Uniform(20.0))
+    );
+    assert_eq!(
+        t.shape("cornerXlIncreased"),
+        Some(ShapeToken::Uniform(32.0))
+    );
+    assert_eq!(t.shape("cornerXxl"), Some(ShapeToken::Uniform(48.0)));
     for style in [
         "displayLarge",
         "headlineSmall",

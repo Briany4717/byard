@@ -182,9 +182,23 @@ pub(crate) fn free_reads(expr: &Expr) -> Vec<(Symbol, Span)> {
             bound.push((var.clone(), at));
             bound.extend(index.iter().map(|i| (i.clone(), at)));
         }
-        Expr::ControllerCall { ok, err, .. } => {
-            for arm in ok.iter().chain(err.iter()) {
-                bound.push((arm.binding.clone(), arm.action.span()));
+        Expr::ControllerCall {
+            each,
+            done,
+            ok,
+            err,
+            ..
+        } => {
+            for arm in each
+                .iter()
+                .chain(done.iter())
+                .chain(ok.iter())
+                .chain(err.iter())
+            {
+                // `done` has no payload, so nothing is bound.
+                if !arm.binding.as_str().is_empty() {
+                    bound.push((arm.binding.clone(), arm.action.span()));
+                }
             }
         }
         Expr::Ident(name, span) => used.push((name.clone(), *span)),

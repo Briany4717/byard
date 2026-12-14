@@ -50,6 +50,8 @@ pub struct Options<'a> {
 }
 
 pub fn run(opts: Options<'_>) -> Result<(), String> {
+    // First, before the watcher or the host start a thread (RFC-0072 §4).
+    byard_core::telemetry::limit_heap_arenas();
     let started = std::time::Instant::now();
     let Options {
         file,

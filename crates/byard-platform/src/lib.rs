@@ -401,6 +401,8 @@ impl WinitHost {
     /// `ApplicationHandler` callbacks are themselves infallible, so such
     /// errors are captured internally and surfaced here once the loop exits.
     pub fn run<H: PlatformHost>(self, host: H) -> Result<(), ByardError> {
+        // Before any thread of the program allocates (RFC-0072 §4).
+        byard_core::telemetry::limit_heap_arenas();
         // A user-event loop so the logic thread can wake it via a proxy when it
         // publishes a changed frame (see `FramePublished` / the frame waker).
         let mut builder = EventLoop::<UserEvent>::with_user_event();

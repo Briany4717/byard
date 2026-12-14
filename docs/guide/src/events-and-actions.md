@@ -268,3 +268,33 @@ tree, and why there is nothing to remember to stop.
 
 `on measure => …` runs when the element it is in has been laid out. See
 [layout](layout.md#knowing-your-own-size).
+
+## Pointer cursor
+
+Every element takes `cursor:` to choose the pointer shape while hovering it:
+
+```byld
+View Main() {
+    var busy = false
+
+    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
+        Text("byard.dev") #[cursor: pointer, color: 0x3B82F6, tap => busy = !busy]
+        Box #[width: 160, height: 40, bg: 0x262634, cursor: busy ? wait : grab] {
+            on pressed { cursor: grabbing }
+            Text(busy ? "Working..." : "Drag me") #[color: 0xFFFFFF]
+        }
+        TextField #[width: 220, placeholder: "Shows text cursor by default"]
+    }
+}
+```
+
+`cursor:` accepts `default`, `pointer`, `text`, `vertical_text`, `crosshair`, `move`,
+`grab`, `grabbing`, `not_allowed`, `wait`, `progress`, `help`, `copy`, `alias`, `zoom_in`,
+`zoom_out`, the resize cursors (`resize_n`, `resize_s`, `resize_e`, `resize_w`, `resize_ne`,
+`resize_nw`, `resize_se`, `resize_sw`, `resize_ew`, `resize_ns`, `resize_nesw`,
+`resize_nwse`, `resize_col`, `resize_row`) and `none`.
+
+`TextField` defaults to `text`, and everything else defaults to `default`. A `disabled`
+element shows its own `cursor:` if it sets one and `default` otherwise. An element that sets
+no `cursor:` inherits from its nearest ancestor that does, and a pressed element keeps its
+cursor until release.

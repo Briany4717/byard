@@ -28,6 +28,7 @@ mod composing_components;
 mod context_and_optional;
 mod control_grow;
 mod controller_boundary;
+mod cursor;
 mod disabled_gate;
 mod ecosystem_vector_wrapper;
 mod element_measure;

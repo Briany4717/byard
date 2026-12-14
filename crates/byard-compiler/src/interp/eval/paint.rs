@@ -498,35 +498,44 @@ impl Interpreter {
                         frame.end_group();
                     }
 
+                    let self_rect = crate::interp::intrinsics::Rect::new(
+                        rect.x,
+                        rect.y,
+                        rect.width,
+                        rect.height,
+                    );
+                    let through = attrs.iter().any(|a| a.name.as_str() == "interactive")
+                        && self.eval_bool_prop(attrs, "interactive") == Some(false);
+                    if through {
+                        self.router.enter_pass_through();
+                    }
+                    self.register_element_cursor(
+                        "Text",
+                        attrs,
+                        elem_idx,
+                        self_rect,
+                        scroll_shift,
+                        cull_clip,
+                        None,
+                    );
                     let has_events = attrs
                         .iter()
                         .any(|a| matches!(a.kind, AttrKind::Event { .. }));
                     if has_events {
-                        let self_rect = crate::interp::intrinsics::Rect::new(
-                            rect.x,
-                            rect.y,
-                            rect.width,
-                            rect.height,
-                        );
                         let hit_rect = scrolled_hit_rect(
                             crate::interp::intrinsics::inflate_hit_rect(self_rect, parent_rect),
                             scroll_shift,
                             cull_clip,
                         );
-                        let through = attrs.iter().any(|a| a.name.as_str() == "interactive")
-                            && self.eval_bool_prop(attrs, "interactive") == Some(false);
-                        if through {
-                            self.router.enter_pass_through();
-                        }
                         self.register_event_attrs(
                             attrs,
                             hit_rect,
                             shifted_rect(self_rect, scroll_shift),
                             elem_idx,
                         );
-                        if through {
-                            self.router.leave_pass_through();
-                        }
+                    }
+                    if through {
+                        self.router.leave_pass_through();
                     }
                 }
                 self.env.truncate(env_base);
@@ -881,6 +890,15 @@ impl Interpreter {
                         self.router.enter_pass_through();
                         through_open = true;
                     }
+                    self.register_element_cursor(
+                        element_name,
+                        paint_attrs,
+                        elem_idx,
+                        current_rect,
+                        scroll_shift,
+                        cull_clip,
+                        None,
+                    );
                     // RFC-0016: an element that styles `on hover`/`on pressed` but
                     // registers no handler still needs the engine to track the
                     // pointer over it, so register a bare hover/press hit region.
@@ -1718,6 +1736,29 @@ impl Interpreter {
                         // always-dirty lowering.
                         dirty: true,
                     });
+                    let img_rect = crate::interp::intrinsics::Rect::new(
+                        rect.x,
+                        rect.y,
+                        rect.width,
+                        rect.height,
+                    );
+                    let through = attrs.iter().any(|a| a.name.as_str() == "interactive")
+                        && self.eval_bool_prop(attrs, "interactive") == Some(false);
+                    if through {
+                        self.router.enter_pass_through();
+                    }
+                    self.register_element_cursor(
+                        "Image",
+                        attrs,
+                        self.atlas.node_index(atlas_node),
+                        img_rect,
+                        scroll_shift,
+                        cull_clip,
+                        None,
+                    );
+                    if through {
+                        self.router.leave_pass_through();
+                    }
                 }
                 self.env.truncate(env_base);
             }
@@ -1756,14 +1797,31 @@ impl Interpreter {
                         self.env.push(k.clone(), v.clone());
                     }
                     self.apply_native_props(name.as_str(), *slot, paint_attrs);
-                    self.env.truncate(env_base);
-
                     let view_rect = crate::interp::intrinsics::Rect::new(
                         rect.x,
                         rect.y,
                         rect.width,
                         rect.height,
                     );
+                    let native_cursor = self.native_cursors.get(*slot).copied().flatten();
+                    let through = paint_attrs.iter().any(|a| a.name.as_str() == "interactive")
+                        && self.eval_bool_prop(paint_attrs, "interactive") == Some(false);
+                    if through {
+                        self.router.enter_pass_through();
+                    }
+                    self.register_element_cursor(
+                        name.as_str(),
+                        paint_attrs,
+                        elem_idx,
+                        view_rect,
+                        scroll_shift,
+                        cull_clip,
+                        native_cursor,
+                    );
+                    if through {
+                        self.router.leave_pass_through();
+                    }
+                    self.env.truncate(env_base);
                     if let Some(view) = self.native_views.get_mut(*slot) {
                         let outcome = frame.render_native(
                             view.as_mut(),
@@ -1920,6 +1978,29 @@ impl Interpreter {
                         px_range,
                         layer,
                     ));
+                    let vec_rect = crate::interp::intrinsics::Rect::new(
+                        rect.x,
+                        rect.y,
+                        rect.width,
+                        rect.height,
+                    );
+                    let through = attrs.iter().any(|a| a.name.as_str() == "interactive")
+                        && self.eval_bool_prop(attrs, "interactive") == Some(false);
+                    if through {
+                        self.router.enter_pass_through();
+                    }
+                    self.register_element_cursor(
+                        "VectorIcon",
+                        attrs,
+                        self.atlas.node_index(atlas_node),
+                        vec_rect,
+                        scroll_shift,
+                        cull_clip,
+                        None,
+                    );
+                    if through {
+                        self.router.leave_pass_through();
+                    }
                 }
                 self.env.truncate(env_base);
             }
@@ -1969,6 +2050,23 @@ impl Interpreter {
                         rect.width,
                         rect.height,
                     );
+                    let through = paint_attrs.iter().any(|a| a.name.as_str() == "interactive")
+                        && self.eval_bool_prop(paint_attrs, "interactive") == Some(false);
+                    if through {
+                        self.router.enter_pass_through();
+                    }
+                    self.register_element_cursor(
+                        "Canvas",
+                        paint_attrs,
+                        elem_idx,
+                        canvas_rect,
+                        scroll_shift,
+                        cull_clip,
+                        None,
+                    );
+                    if through {
+                        self.router.leave_pass_through();
+                    }
 
                     if self.access.on {
                         self.access_image(

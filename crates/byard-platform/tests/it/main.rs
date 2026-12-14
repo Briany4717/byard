@@ -13,6 +13,7 @@ mod clip_mask_readback;
 mod clip_path_readback;
 mod colour_truth_readback;
 mod corner_smoothing_readback;
+mod cursor_host;
 mod font_families_example_readback;
 mod font_family_readback;
 mod frame_budget;

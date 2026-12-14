@@ -10,8 +10,13 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Pointer cursors (`cursor:`).** Every element accepts a reactive `cursor:` attribute (`default`, `pointer`, `text`, `vertical_text`, `crosshair`, `move`, `grab`, `grabbing`, `not_allowed`, `wait`, `progress`, `help`, `copy`, `alias`, `zoom_in`, `zoom_out`, the resize cursors `resize_n` through `resize_row`, and `none`). `TextField` defaults to `text`, `disabled` elements show their own `cursor:` or `default`, the cursor follows the topmost hit element across `Overlay` and `ScrollView` (including scroll and layout changes under a still pointer), a pressed element keeps its cursor until release, and the host updates the platform cursor only when it changes. Native views can set the pointer cursor from `on_event` via `cx.set_cursor(icon)`. RFC-0073 §4.
+
 ### Changed
 
+- **For Rust code: `NativeView::on_event` takes `cx: &mut EventCtx`.** The context carries `cx.set_cursor(icon)` for setting the pointer cursor while the pointer is over the view, and is re-exported alongside `CursorIcon` from `byard::render`.
 - **Hidden and minimised windows stop drawing and release GPU targets.** A window that is occluded, minimised, app-hidden, or (on Wayland) whose `wl_surface.frame` callbacks stop arriving no longer paints frames or advances animations, waking nothing until an event, a wall-clock timer or reveal arrives. On Wayland the host now notifies winit before each present (`pre_present_notify`), so redraws are paced on frame callbacks: on Hyprland a window on another workspace gets the `xdg_toplevel` `suspended` state and no callbacks, and a fully covered window gets no callbacks either, and in both cases the window stops presenting within a frame and idles until reveal, when the outstanding callback completes and drawing resumes. After a two-second grace period it drops its incremental redraw target, and a minimised window also reconfigures its swapchain to 1x1 while an occluded one keeps its swapchain for window switchers. Becoming visible redraws the current state in the first frame, and native views hear the change through `NativeView::on_visibility`. RFC-0072 section 3.
 
 ### Fixed

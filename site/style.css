@@ -404,34 +404,72 @@ footer {
   to { color: var(--ink-100); }
 }
 
-/* Learn byld: four numbered steps, each a whole program and what it draws. */
+/* Learn byld: four steps, each a whole program and what it draws. The tabs
+   are buttons, a body between two stems, on one ruled line. The open step is
+   solid ink with its stems in amber; the line is ink up to it and faint after,
+   because the app grows one step at a time. */
 
 .steps {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  border-top: var(--border-line) solid var(--ink-100);
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: stretch;
 }
 .steps button {
-  display: grid;
+  display: flex;
   gap: var(--space-1);
-  min-height: 72px;
-  padding: var(--space-4) var(--space-4) var(--space-4) 0;
+  padding: 0;
   border: 0;
-  border-bottom: var(--border-hair) solid var(--line-100);
   background: none;
   color: var(--ink-300);
+  font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: color var(--duration-quick) linear;
 }
-.steps button span { font: 400 12px/16px var(--font-mono); }
-.steps button b { font: 500 20px/26px var(--font-display); }
+.steps button::after {
+  content: "";
+  flex: 1;
+  align-self: center;
+  min-width: var(--space-3);
+  height: var(--border-line);
+  margin-inline: var(--space-2);
+  background: var(--ink-100);
+}
+.steps button:last-child::after { display: none; }
+.steps button[aria-selected=true]::after,
+.steps button[aria-selected=true] ~ button::after { background: var(--line-100); }
+.steps .stem {
+  width: var(--space-2);
+  flex: none;
+  box-shadow: inset 0 0 0 var(--border-line) currentColor;
+}
+.steps .stem:first-child { border-radius: var(--shape-stem-start); }
+.steps .stem:last-of-type { border-radius: var(--shape-stem-end); }
+.steps .body {
+  display: grid;
+  gap: 2px;
+  padding: var(--space-3) var(--space-5);
+  border-radius: var(--radius-1);
+  box-shadow: inset 0 0 0 var(--border-line) currentColor;
+  transition: background-color var(--duration-quick) linear;
+}
+.steps small { font: 400 12px/16px var(--font-mono); }
+.steps b { font: 500 20px/24px var(--font-display); }
 .steps button:hover { color: var(--ink-100); }
-.steps button[aria-selected=true] {
-  color: var(--ink-100);
-  box-shadow: inset 0 -3px 0 var(--signal-500);
+.steps button:hover .body { background: var(--paper-200); }
+.steps button[aria-selected=true] { color: var(--paper-100); }
+.steps button[aria-selected=true] .body { background: var(--ink-100); box-shadow: none; }
+.steps button[aria-selected=true] .stem {
+  background: var(--signal-500);
+  box-shadow: none;
+  animation: dry-stem var(--duration-dry) ease-in 400ms both;
 }
-.steps button:focus-visible { outline-offset: calc(-1 * var(--space-1)); }
+@keyframes dry-stem {
+  from { background: var(--signal-500); }
+  to { background: var(--ink-100); }
+}
+.steps button:active { transform: translateY(2px); }
+.steps button:focus-visible { outline: none; }
+.steps button:focus-visible .body { outline: var(--border-line) solid var(--cobalt-500); outline-offset: 3px; }
 
 .lesson {
   display: grid;
@@ -501,11 +539,6 @@ footer {
 
 /* Counters roll to their value like an odometer, a digit at a time. */
 
-.counts { display: flex; flex-wrap: wrap; gap: var(--space-7); margin-top: var(--space-7); }
-.counts div { display: grid; gap: var(--space-1); }
-.counts b { font: 500 56px/56px var(--font-display); letter-spacing: -0.03em; }
-.counts span { color: var(--ink-200); font-size: 14px; }
-.counts small { flex-basis: 100%; color: var(--ink-300); font: 400 12px/16px var(--font-mono); }
 .odo { display: inline-flex; height: 56px; overflow: hidden; }
 .odo i { display: flex; flex-direction: column; font-style: normal; transition: transform 900ms steps(var(--n, 1), jump-none); }
 .odo i em { font-style: normal; height: 56px; }
@@ -587,14 +620,17 @@ footer {
 .parts p { margin: 0; color: var(--ink-200); font-size: 14px; line-height: 22px; }
 
 @media (max-width: 760px) {
-  .steps { grid-template-columns: 1fr 1fr; }
+  .steps { grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+  .steps button::after { display: none; }
+  .steps .body { flex: 1; }
   .lesson { grid-template-columns: 1fr; }
   .parts { grid-template-columns: 1fr 1fr; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .fresh { animation: none; }
-  .steps button, .gallery a.pic { transition: none; }
+  .steps .body, .gallery a.pic { transition: none; }
+  .steps button[aria-selected=true] .stem { animation: none; background: var(--ink-100); }
   .gallery a.pic:hover { transform: none; }
   .js .plot rect, .js .plot.in rect, .js .diagram.plot .wire { animation: none; stroke-dashoffset: 0; }
   .js .plot img, .js .plot.in img { animation: none; opacity: 1; }
@@ -778,14 +814,14 @@ footer .cols a:hover { color: var(--signal-600); }
 /* Inside a band the ground is the other scheme, so the logo files swap the
    other way round. */
 
-.band .on-light { display: none; }
-.band .on-dark { display: block; }
+.band .on-light, .inverse .on-light { display: none; }
+.band .on-dark, .inverse .on-dark { display: block; }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme=light]) .band .on-light { display: block; }
-  :root:not([data-theme=light]) .band .on-dark { display: none; }
+  :root:not([data-theme=light]) :is(.band, .inverse) .on-light { display: block; }
+  :root:not([data-theme=light]) :is(.band, .inverse) .on-dark { display: none; }
 }
-:root[data-theme=dark] .band .on-light { display: block; }
-:root[data-theme=dark] .band .on-dark { display: none; }
+:root[data-theme=dark] :is(.band, .inverse) .on-light { display: block; }
+:root[data-theme=dark] :is(.band, .inverse) .on-dark { display: none; }
 
 /* The cover: the bar and the hero in one band. The hero is centred over a few
    fireflies drifting in the dark (fireflies.js): the release, the name, one
@@ -866,31 +902,45 @@ main > section.hero { padding-block: var(--space-9); }
 .cli h3 .icon { width: 20px; height: 20px; }
 .theme .icon { width: 16px; height: 16px; }
 
-/* Where it comes from: one sheet. The author's words and the thesis of the
-   first RFC on the left, the dates on a ruler on the right, the latest in
-   fresh ink. */
+/* Where it comes from: a bento of boxes between brackets. The why and the
+   mark on top, the thesis beside the dates, and the two counts under it. The
+   mark sits on the one box in the other scheme. */
 
-.origin {
+.bento {
   display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
-  background: var(--paper-000);
-  border: var(--border-line) solid var(--ink-100);
-  box-shadow: 4px 4px 0 var(--ink-100);
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-template-areas:
+    "story story story story story story story story mark mark mark mark"
+    "thesis thesis thesis thesis thesis thesis dates dates dates dates dates dates"
+    "rfcs rfcs rfcs examples examples examples dates dates dates dates dates dates";
+  gap: var(--space-4);
 }
-.story { display: grid; gap: var(--space-6); align-content: start; padding: var(--space-7) var(--space-6); }
-.why { margin: 0; font: 400 22px/32px var(--font-display); letter-spacing: -0.01em; max-width: 32ch; }
-.thesis { display: grid; gap: var(--space-3); margin: 0; padding-top: var(--space-5); border-top: var(--border-hair) solid var(--line-100); }
+.tile { display: grid; gap: var(--space-4); align-content: start; margin: 0; }
+.t-story { grid-area: story; align-content: space-between; }
+.t-mark { grid-area: mark; }
+.t-thesis { grid-area: thesis; }
+.t-dates { grid-area: dates; }
+.t-rfcs { grid-area: rfcs; }
+.t-examples { grid-area: examples; }
+.tile .label { margin: 0; color: var(--ink-300); font: 400 12px/16px var(--font-mono); }
+.why { margin: 0; font: 400 24px/34px var(--font-display); letter-spacing: -0.01em; max-width: 34ch; }
+
+.inverse { --plate: var(--ink-100); color: var(--paper-100); }
+.t-mark { align-content: space-between; justify-items: start; min-height: 240px; }
+.t-mark img { width: 96px; height: 96px; }
+.t-mark figcaption { color: inherit; font-size: 15px; line-height: 23px; max-width: 26ch; }
+
 .thesis blockquote { margin: 0; }
-.thesis p { margin: 0; color: var(--ink-200); font-size: 17px; line-height: 27px; }
+.thesis blockquote p { margin: 0; color: var(--ink-200); font-size: 17px; line-height: 27px; }
 .thesis figcaption { display: flex; align-items: center; gap: var(--space-2); color: var(--ink-300); font: 400 13px/20px var(--font-mono); }
 .thesis figcaption .icon { width: 16px; height: 16px; }
 
-.dates {
-  margin: 0;
-  padding: var(--space-7) var(--space-6);
-  list-style: none;
-  border-left: var(--border-hair) solid var(--line-100);
-}
+.t-count { align-content: end; gap: var(--space-2); }
+.t-count b { font: 500 56px/56px var(--font-display); letter-spacing: -0.03em; }
+.t-count span { color: var(--ink-200); font-size: 14px; }
+.asof { margin: var(--space-4) 0 0; color: var(--ink-300); font: 400 12px/16px var(--font-mono); }
+
+.dates { margin: 0; padding: 0; list-style: none; }
 .dates li { position: relative; display: grid; gap: 2px; padding: 0 0 var(--space-5) var(--space-6); }
 .dates li:last-child { padding-bottom: 0; }
 .dates li::before {
@@ -915,13 +965,17 @@ main > section.hero { padding-block: var(--space-9); }
 .dates li:last-child::before { border-color: var(--signal-500); background: var(--signal-500); }
 .dates time { color: var(--ink-300); font: 400 12px/18px var(--font-mono); }
 .dates span { font-size: 14px; line-height: 22px; }
-
+@media (max-width: 960px) {
+  .bento {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas: "story story" "mark thesis" "dates dates" "rfcs examples";
+  }
+}
 @media (max-width: 760px) {
-  .origin { grid-template-columns: 1fr; }
+  .bento { grid-template-areas: "story story" "mark mark" "thesis thesis" "dates dates" "rfcs examples"; }
   main > section.hero { padding-block: var(--space-8); }
   .ways-in { flex-direction: column; align-items: center; }
   .ways-in a + a { border-left: 0; }
-  .dates { border-left: 0; border-top: var(--border-hair) solid var(--line-100); }
 }
 
 /* The line over the tagline: what is not under a Byard app. */

@@ -173,10 +173,10 @@ Button("Refresh") =&gt; weather.fetch(city)</code></pre>
     </div>
 
     <div class="steps" role="tablist" aria-label="Steps">
-      <button type="button" role="tab" id="t-views" aria-controls="p-views" aria-selected="true"><span>Step 1</span><b>Views</b></button>
-      <button type="button" role="tab" id="t-state" aria-controls="p-state" aria-selected="false" tabindex="-1"><span>Step 2</span><b>State</b></button>
-      <button type="button" role="tab" id="t-styles" aria-controls="p-styles" aria-selected="false" tabindex="-1"><span>Step 3</span><b>Styles</b></button>
-      <button type="button" role="tab" id="t-motion" aria-controls="p-motion" aria-selected="false" tabindex="-1"><span>Step 4</span><b>Motion</b></button>
+      <button type="button" role="tab" id="t-views" aria-controls="p-views" aria-selected="true"><i class="stem"></i><span class="body"><small>Step 1</small><b>Views</b></span><i class="stem"></i></button>
+      <button type="button" role="tab" id="t-state" aria-controls="p-state" aria-selected="false" tabindex="-1"><i class="stem"></i><span class="body"><small>Step 2</small><b>State</b></span><i class="stem"></i></button>
+      <button type="button" role="tab" id="t-styles" aria-controls="p-styles" aria-selected="false" tabindex="-1"><i class="stem"></i><span class="body"><small>Step 3</small><b>Styles</b></span><i class="stem"></i></button>
+      <button type="button" role="tab" id="t-motion" aria-controls="p-motion" aria-selected="false" tabindex="-1"><i class="stem"></i><span class="body"><small>Step 4</small><b>Motion</b></span><i class="stem"></i></button>
     </div>
 
     <div class="lesson" id="p-views" role="tabpanel" aria-labelledby="t-views" tabindex="0">
@@ -422,35 +422,44 @@ View Tag(label: Str, tint: Int = 0x101114) {
     <div class="head">
       <h2 id="origin-title">Where Byard comes from</h2>
     </div>
-    <div class="origin">
-      <div class="story">
+    <div class="bento plot">
+      <div class="bracket tile t-story">
+        <p class="label">Why</p>
         <p class="why">Byard started from wanting to write interfaces the way SwiftUI and Jetpack
           Compose allow, in Rust. The aim grew from there: native apps that are fast, styled with
           something as plain as CSS, and open to other languages through an engine that is still
           being built.</p>
-        <figure class="thesis">
-          <blockquote>
-            <p>The ergonomics and readability of React or SwiftUI are achievable with the memory
-              safety, concurrency, and low-level control of Rust, provided the declarative and the
-              systems layers are strictly separated.</p>
-          </blockquote>
-          <figcaption><i class="icon i-document" aria-hidden="true"></i><a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0001-core-architecture.md">RFC-0001</a>, the first design document</figcaption>
-        </figure>
       </div>
-      <ol class="dates">
-        <li><time datetime="2026-05-03">3 May 2026</time><span>RFC-0001 sets out the engine: four parts and a language of its own.</span></li>
-        <li><time datetime="2026-05-14">14 May 2026</time><span>First commit.</span></li>
-        <li><time datetime="2026-06-17">17 Jun 2026</time><span>The language takes the name byld, and its files the <code>.byd</code> extension.</span></li>
-        <li><time datetime="2026-06-20">20 Jun 2026</time><span>RFC-0002 defines byld, its compiler and its reactivity.</span></li>
-        <li><time datetime="2026-11-15">15 Nov 2026</time><span>0.1.0, the first release, on crates.io.</span></li>
-        <li><time datetime="2026-12-05">5 Dec 2026</time><span>0.2.0-beta.1, a pre-release on GitHub.</span></li>
-      </ol>
+      <figure class="bracket tile inverse t-mark">
+        <img class="on-light" src="brand/byard-mark-light.svg" alt="" width="96" height="96">
+        <img class="on-dark" src="brand/byard-mark-dark.svg" alt="" width="96" height="96">
+        <figcaption>A firefly lights up only when it needs to, and Byard draws only when
+          something wakes it.</figcaption>
+      </figure>
+      <figure class="bracket tile t-thesis thesis">
+        <p class="label">The thesis</p>
+        <blockquote>
+          <p>The ergonomics and readability of React or SwiftUI are achievable with the memory
+            safety, concurrency, and low-level control of Rust, provided the declarative and the
+            systems layers are strictly separated.</p>
+        </blockquote>
+        <figcaption><i class="icon i-document" aria-hidden="true"></i><a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0001-core-architecture.md">RFC-0001</a>, the first design document</figcaption>
+      </figure>
+      <div class="bracket tile t-dates">
+        <p class="label">Dates</p>
+        <ol class="dates">
+          <li><time datetime="2026-05-03">3 May 2026</time><span>RFC-0001 sets out the engine: four parts and a language of its own.</span></li>
+          <li><time datetime="2026-05-14">14 May 2026</time><span>First commit.</span></li>
+          <li><time datetime="2026-06-17">17 Jun 2026</time><span>The language takes the name byld, and its files the <code>.byd</code> extension.</span></li>
+          <li><time datetime="2026-06-20">20 Jun 2026</time><span>RFC-0002 defines byld, its compiler and its reactivity.</span></li>
+          <li><time datetime="2026-11-15">15 Nov 2026</time><span>0.1.0, the first release, on crates.io.</span></li>
+          <li><time datetime="2026-12-05">5 Dec 2026</time><span>0.2.0-beta.1, a pre-release on GitHub.</span></li>
+        </ol>
+      </div>
+      <div class="bracket tile t-count t-rfcs"><b class="odo" data-value="67">67</b><span>RFCs, the design documents</span></div>
+      <div class="bracket tile t-count t-examples"><b class="odo" data-value="79">79</b><span>examples you can run</span></div>
     </div>
-    <div class="counts plot">
-      <div><b class="odo" data-value="67">67</b><span>RFCs, the design documents</span></div>
-      <div><b class="odo" data-value="79">79</b><span>examples you can run</span></div>
-      <small>As of 14 December 2026</small>
-    </div>
+    <p class="asof">Counts as of 14 December 2026</p>
   </section>
 
   <section aria-labelledby="around-title">

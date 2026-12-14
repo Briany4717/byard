@@ -150,6 +150,7 @@ main > section { padding-block: var(--space-9); }
   font: 500 15px/20px var(--font-ui);
   text-decoration: none;
 }
+button.button { padding: 0; border: 0; background: none; cursor: pointer; }
 .button::before, .button::after {
   content: "";
   width: var(--space-2);
@@ -889,4 +890,58 @@ main > section.hero { padding-block: var(--space-9); }
   .ways-in { flex-direction: column; align-items: center; }
   .ways-in a + a { border-left: 0; }
   .dates { border-left: 0; border-top: var(--border-hair) solid var(--line-100); }
+}
+
+/* The line over the tagline: what is not under a Byard app. */
+
+.kicker {
+  margin: 0 0 var(--space-3);
+  color: var(--signal-500);
+  font: 400 14px/22px var(--font-mono);
+  letter-spacing: 0.02em;
+}
+.kicker span { color: var(--ink-300); padding-inline: var(--space-1); }
+
+/* Two drawings that run (stack.js). Their canvases read the theme from these
+   colours: ink, ground, signal, line, muted, and the panel. */
+
+.cut canvas, .lanes canvas {
+  display: block;
+  width: 100%;
+  color: var(--ink-100);
+  background-color: var(--paper-100);
+  border-top-color: var(--signal-500);
+  outline-color: var(--line-100);
+  caret-color: var(--ink-300);
+  column-rule-color: var(--paper-100);
+}
+.cut, .lanes { margin: 0; }
+.cut figcaption, .lanes figcaption { color: var(--ink-300); font-size: 14px; line-height: 22px; }
+
+.cut { width: min(100%, 46rem); margin-top: var(--space-8); }
+.cut canvas { aspect-ratio: 16 / 10; background-color: transparent; }
+.cut figcaption { margin-top: var(--space-3); }
+
+.lanes {
+  grid-column: 1 / -1;
+  margin-top: var(--space-6);
+  border: var(--border-line) solid var(--ink-100);
+  background: var(--paper-000);
+}
+.lanes canvas { aspect-ratio: 16 / 6; background-color: var(--paper-000); }
+.lanes figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-5);
+  padding: var(--space-4);
+  border-top: var(--border-hair) solid var(--line-100);
+}
+.acts { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+
+@media (max-width: 760px) {
+  .cut { margin-top: var(--space-7); }
+  .cut canvas { aspect-ratio: 4 / 5; }
+  .lanes canvas { aspect-ratio: 4 / 5; }
 }

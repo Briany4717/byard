@@ -41,9 +41,11 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
         <img class="on-light" src="brand/byard-logo-light.svg" alt="Byard" width="389" height="112">
         <img class="on-dark" src="brand/byard-logo-dark.svg" alt="Byard" width="389" height="112">
       </h1>
+      <p class="kicker">No browser <span aria-hidden="true">·</span> No virtual machine <span aria-hidden="true">·</span> No garbage collector</p>
       <p class="tagline">Describe the interface, and <span class="fresh">Rust</span> does the rest.</p>
-      <p class="lead">Native apps drawn straight to the GPU. The interface is byld, a small typed
-        language, and everything else is ordinary Rust. There is no web view and no JavaScript.</p>
+      <p class="lead">The interface is byld, a small typed language for views, styles and state.
+        Everything else is ordinary Rust, joined to it by generated bindings, and every frame
+        goes straight to the GPU.</p>
       <p class="actions">
         <a class="button primary" href="guide/latest/"><span>Get started</span></a>
         <a class="button" href="#install"><span>Install</span></a>
@@ -54,6 +56,10 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
       </div>
       <p class="get-alt">That installs 0.1.0 from crates.io. The 0.2.0 beta is a download on the
         <a href="https://github.com/Briany4717/byard/releases">release page</a>.</p>
+      <figure class="cut">
+        <canvas role="img" aria-label="A cut through the layers under an app. Your views in byld sit at the top and the GPU at the bottom. A browser engine, a JavaScript runtime, a virtual machine, a garbage collector and a bridge appear between them, turn dashed and leave. Only Rust is left between the views and the GPU, and a firefly drops through it."></canvas>
+        <figcaption>What other stacks put between your interface and the GPU, and what Byard puts there.</figcaption>
+      </figure>
       <nav class="ways-in" aria-label="Start here">
         <a href="#learn"><i class="icon i-steps" aria-hidden="true"></i><span>Learn byld</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
         <a href="#examples"><i class="icon i-grid" aria-hidden="true"></i><span>Examples</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
@@ -67,25 +73,33 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
   <section class="whys" aria-label="Why Byard">
     <div>
       <i class="icon i-chip" aria-hidden="true"></i>
-      <h2>Drawn by the GPU</h2>
-      <p>Every frame goes straight to Metal, Direct3D 12, Vulkan or OpenGL. There is no web
-        view and no browser engine between your app and the screen.</p>
+      <h2>Nothing in between</h2>
+      <p>Your views, your Rust and the GPU. No web view, no browser engine, no JavaScript and
+        no garbage collector. Frames go to Metal, Direct3D 12, Vulkan or OpenGL.</p>
       <a href="guide/latest/introduction.html">Introduction</a>
     </div>
     <div>
-      <i class="icon i-checked" aria-hidden="true"></i>
-      <h2>Checked before it runs</h2>
-      <p>byld has types. <code>byard check</code> finds a wrong type, a misspelt name or a
-        missing argument before a window opens, and every error has a page that explains it.</p>
-      <a href="guide/latest/errors.html">The errors</a>
+      <i class="icon i-auto" aria-hidden="true"></i>
+      <h2>A view never waits</h2>
+      <p>A call to the network or to your Rust runs on a thread pool, and the window keeps
+        drawing. When nothing moves, nothing is drawn.</p>
+      <a href="guide/latest/data-and-io.html">Data and I/O</a>
     </div>
     <div>
-      <i class="icon i-sliders" aria-hidden="true"></i>
-      <h2>Styled like the web</h2>
-      <p>Padding, borders, radius and a look for hover and press, collected into a named
-        style and spread where you need it, the way a CSS class is.</p>
-      <a href="guide/latest/styling.html">Styling</a>
+      <i class="icon i-window" aria-hidden="true"></i>
+      <h2>A whole app in byld</h2>
+      <p>HTTP, JSON, timers and storage are part of it. A weather app that reads a public API
+        and keeps its settings on disk needs no Rust. You add Rust when you reach what byld
+        does not do.</p>
+      <a href="guide/latest/rust-controllers.html">Controllers</a>
     </div>
+    <figure class="lanes">
+      <canvas role="img" aria-label="On the left, a window with a tap counter and the weather. On the right, three of Byard's threads over time: the logic thread, the thread pool and the render thread. A tap leaves a short block on the logic thread and a single drawn frame. A weather fetch runs long on the thread pool while the render thread keeps drawing the spinner. When nothing happens, the lanes stay empty."></canvas>
+      <figcaption>
+        <span>Three of Byard's threads, as they run. The fetch is pretend and the times are only to show the shape.</span>
+        <span class="acts"><button class="button" type="button" data-lane="tap"><span>Tap +</span></button><button class="button" type="button" data-lane="fetch"><span>Fetch the weather</span></button></span>
+      </figcaption>
+    </figure>
   </section>
 
   <section class="sample" aria-labelledby="sample-title">
@@ -755,6 +769,7 @@ byard dev</code></pre>
 }
 </script>
 <script src="fireflies.js" defer></script>
+<script src="stack.js" defer></script>
 <script src="versions.js" defer></script>
 </body>
 </html>

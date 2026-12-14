@@ -52,8 +52,19 @@ first_frame_ms = 3000
 # backend. The stripped binary drops from 25_718_840 to 24_488_192 bytes
 # locally (398_968 bytes below main's 24_887_160). The new ceiling is that
 # measured size plus 1%, rounded up.
+# Raised from 24_740_000 for the 0.2.0 features that landed after the
+# menus: element commands, memory budgets and pressure, the custom title bar,
+# trackpad gestures, opening URLs and files and URL schemes, notifications,
+# the window handle, platform views (overlays, input, focus, accessibility,
+# the Linux host, headless drawing) and persistent and external textures. The
+# stripped binary went from 24_489_472 to 25_017_168 bytes locally. The
+# growth is Byard's own code and its generic instantiations, spread across
+# those changes, the largest being opening and URL schemes (about 112 KB) and
+# platform views (about 110 KB); no new dependency reaches the binary, and the
+# opt-in panels and notifications are still dropped by the linker. The new
+# ceiling is that measured size plus 1%, rounded up.
 # Read by the `budgets` job in .github/workflows/ci.yml.
-aura_weather_stripped_bytes = 24_740_000
+aura_weather_stripped_bytes = 25_270_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of

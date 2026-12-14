@@ -61,8 +61,10 @@ pub struct DecodedRgba {
     pub width: u32,
     /// Pixel height.
     pub height: u32,
-    /// Tightly packed RGBA8 rows (`4 * width * height` bytes).
-    pub bytes: Vec<u8>,
+    /// Tightly packed RGBA8 rows (`4 * width * height` bytes), in a buffer
+    /// of the decode pool that goes back to it once this is dropped after the
+    /// upload (RFC-0074 §5).
+    pub bytes: bytes::Bytes,
 }
 
 /// The result of one async decode, sent back through the I/O channel and
@@ -483,13 +485,20 @@ impl TextureCache {
     }
 }
 
-/// Spawns the decode of `src` on the I/O pool; the result comes back through
-/// `tx`, which also wakes the render loop.
+/// Reads `src` on the I/O pool and decodes it on the decode threads
+/// (RFC-0074 §5); the result comes back through `tx`, which also wakes the
+/// render loop.
 fn spawn_decode(io_handle: &tokio::runtime::Handle, tx: &DecodeResultSender, src: &str) {
     let src_owned = src.to_string();
     let tx = tx.clone();
     io_handle.spawn(async move {
-        let result = decode_rgba(&src_owned);
+        let result = match tokio::fs::read(&src_owned).await {
+            Ok(encoded) => crate::imaging::decode(encoded)
+                .await
+                .map(into_rgba)
+                .map_err(|e| e.to_string()),
+            Err(e) => Err(not_found(&e)),
+        };
         // The receiver (the render thread) may already be gone on shutdown;
         // a dropped send is fine, nothing left to paint into.
         tx.send(Box::new(DecodedImage {
@@ -499,24 +508,29 @@ fn spawn_decode(io_handle: &tokio::runtime::Handle, tx: &DecodeResultSender, src
     });
 }
 
-/// Decodes an image file to RGBA8 **off the render thread** (no `wgpu` calls).
-///
-/// Blocking file read + CPU decode; this is what the I/O pool runs. The result
-/// is uploaded later by [`upload_rgba`]. `pub(crate)` so the encoder's
-/// no-relay fallback path can decode synchronously.
+/// What a file that could not be read is reported as, with where it was
+/// looked for.
+fn not_found(err: &std::io::Error) -> String {
+    let cwd = std::env::current_dir().map_or_else(|_| "?".to_string(), |p| p.display().to_string());
+    format!("searched relative to {cwd}: {err}")
+}
+
+fn into_rgba(image: crate::imaging::DecodedImage) -> DecodedRgba {
+    DecodedRgba {
+        width: image.width,
+        height: image.height,
+        bytes: image.pixels,
+    }
+}
+
+/// Decodes an image file to RGBA8 on the calling thread, into the decode
+/// pool (no `wgpu` calls). The encoder's no-relay fallback, which has no
+/// runtime to hand the work to. The result is uploaded by [`upload_rgba`].
 pub(crate) fn decode_rgba(src: &str) -> Result<DecodedRgba, String> {
-    let img = image::open(src).map_err(|err| {
-        let cwd =
-            std::env::current_dir().map_or_else(|_| "?".to_string(), |p| p.display().to_string());
-        format!("searched relative to {cwd}: {err}")
-    })?;
-    let img = img.to_rgba8();
-    let (width, height) = img.dimensions();
-    Ok(DecodedRgba {
-        width,
-        height,
-        bytes: img.into_raw(),
-    })
+    let encoded = std::fs::read(src).map_err(|e| not_found(&e))?;
+    crate::imaging::decode_blocking(&encoded)
+        .map(into_rgba)
+        .map_err(|e| e.to_string())
 }
 
 /// Uploads decoded RGBA8 pixels to a fresh GPU texture + bind group. Runs on
@@ -1228,7 +1242,7 @@ mod tests {
             result: Ok(DecodedRgba {
                 width: side,
                 height: side,
-                bytes: vec![200; (4 * side * side) as usize],
+                bytes: vec![200; (4 * side * side) as usize].into(),
             }),
         }
     }

@@ -252,6 +252,15 @@ pub trait NativeView: NativeProps + 'static {
     fn on_result(&mut self, key: RequestKey, value: &HostValue) {
         let _ = (key, value);
     }
+
+    /// Called when the surface holding this view becomes hidden (`false`) or
+    /// visible again (`true`) (RFC-0072 §3).
+    ///
+    /// A view that drives a background producer or holds a rebuildable cache
+    /// can pause or trim while unseen. The default does nothing.
+    fn on_visibility(&mut self, visible: bool) {
+        let _ = visible;
+    }
 }
 
 #[cfg(test)]

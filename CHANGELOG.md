@@ -10,6 +10,10 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Hidden and minimised windows stop drawing and release GPU targets.** A window that is occluded, minimised, app-hidden, or (on Wayland) whose `wl_surface.frame` callbacks stop arriving no longer paints frames or advances animations, waking nothing until an event, a wall-clock timer or reveal arrives. On Wayland the host now notifies winit before each present (`pre_present_notify`), so redraws are paced on frame callbacks: on Hyprland a window on another workspace gets the `xdg_toplevel` `suspended` state and no callbacks, and a fully covered window gets no callbacks either, and in both cases the window stops presenting within a frame and idles until reveal, when the outstanding callback completes and drawing resumes. After a two-second grace period it drops its incremental redraw target, and a minimised window also reconfigures its swapchain to 1x1 while an occluded one keeps its swapchain for window switchers. Becoming visible redraws the current state in the first frame, and native views hear the change through `NativeView::on_visibility`. RFC-0072 section 3.
+
 ### Fixed
 
 - **A persisted store kept a stale value.** Setting a key twice in a row, or changing several fields of a `store … persist` in one action, could leave the file with an earlier value: the writes ran as tasks the pool could start in either order. Controller calls now begin in the order the program made them, and `Store` keeps the last value set for each key.

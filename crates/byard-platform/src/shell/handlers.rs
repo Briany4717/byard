@@ -29,6 +29,7 @@ use smithay_client_toolkit::shell::wlr_layer::{
     LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
 };
 use smithay_client_toolkit::shell::xdg::popup::{Popup, PopupConfigure, PopupHandler};
+use smithay_client_toolkit::reexports::csd_frame::WindowState;
 use smithay_client_toolkit::shell::xdg::window::{Window, WindowConfigure, WindowHandler};
 use smithay_client_toolkit::{
     delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
@@ -292,6 +293,7 @@ impl WindowHandler for Shell {
             current,
             opening,
         );
+        self.set_suspended(id, configure.state.contains(WindowState::SUSPENDED));
         self.configured(id, size);
     }
 }

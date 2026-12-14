@@ -816,6 +816,26 @@ impl PlatformHost for Host {
             .map(|f| f.version())
     }
 
+    fn on_surface_visibility(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        visibility: byard_core::SurfaceVisibility,
+    ) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_surface_visibility(surface, visibility);
+        }
+    }
+
+    fn next_visibility_deadline(&self) -> Option<std::time::Instant> {
+        self.engine.as_ref()?.next_visibility_deadline()
+    }
+
+    fn release_hidden_surfaces(&mut self, now: std::time::Instant) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.release_hidden_surfaces(now);
+        }
+    }
+
     fn on_surface_close(&mut self, surface: byard_core::SurfaceId) {
         self.push_on(
             surface,
@@ -1245,6 +1265,10 @@ impl LogicRuntime for AppRuntime {
 
     fn wants_another_frame(&self) -> bool {
         self.interp.needs_another_frame() || self.reloaded.take()
+    }
+
+    fn is_surface_hidden(&self) -> bool {
+        self.interp.is_main_hidden()
     }
 
     fn multi_surface(&self) -> bool {

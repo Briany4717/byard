@@ -585,6 +585,10 @@ thread_local! {
 
 /// The Dev-mode interpreter for one `View` instance: a reactive context plus
 /// the View's binding environment.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent runtime flags on the interpreter"
+)]
 #[derive(Default)]
 pub struct Interpreter {
     ctx: ReactiveCtx,
@@ -996,6 +1000,14 @@ pub struct Interpreter {
     /// frames for good but is a function of the clock alone: a shot that runs
     /// to a time need not draw the frames in between.
     endless_seq: u64,
+    /// Whether the single window of a single-surface program is currently
+    /// hidden (RFC-0072 §3). While true, `render` skips painting and
+    /// `needs_another_frame` is false.
+    main_hidden: bool,
+    /// True during the first paint of a surface right after it becomes visible
+    /// again, so `loop_elapsed` evaluates looping animations at the current
+    /// clock time instead of treating the hidden gap as offscreen pause.
+    surface_revealing: bool,
     /// First-class style values (RFC-0016): `let name = style { … }` registers
     /// its base attributes and `on <state>` blocks here, and a `..name` spread
     /// on an element splices them in at lower time. Static and view-scoped, no
@@ -1636,13 +1648,39 @@ impl Interpreter {
         self.vector_jit.set_cache_dir(dir);
     }
 
+    /// Whether the single window of a single-surface program is currently
+    /// hidden (RFC-0072 §3).
+    #[must_use]
+    pub const fn is_main_hidden(&self) -> bool {
+        self.main_hidden
+    }
+
+    /// Whether `surface` is currently hidden (RFC-0072 §3).
+    #[must_use]
+    pub fn is_surface_hidden(&self, surface: byard_core::SurfaceId) -> bool {
+        if let Some(s) = self.surfaces.as_ref() {
+            s.live
+                .iter()
+                .find(|l| l.id == surface)
+                .is_some_and(|l| l.hidden)
+        } else {
+            self.main_hidden
+        }
+    }
+
     /// Whether any `with` animation was still in flight as of the last
     /// [`render`](Self::render). The runner keeps requesting frames while this
     /// is true and lets the app idle (0 frames) once every animation settles.
     #[must_use]
     pub fn has_active_animations(&self) -> bool {
         if self.surfaces.is_some() {
+            if self.all_surfaces_hidden() {
+                return false;
+            }
             return self.surfaces_want_frame() || self.theme_transitioning();
+        }
+        if self.main_hidden {
+            return false;
         }
         self.any_active || self.endless_seq == self.frame_seq || self.theme_transitioning()
     }
@@ -1655,7 +1693,13 @@ impl Interpreter {
     #[must_use]
     pub fn needs_another_frame_besides_loops(&self) -> bool {
         if self.surfaces.is_some() {
+            if self.all_surfaces_hidden() {
+                return false;
+            }
             return self.surfaces_want_frame() || self.theme_transitioning();
+        }
+        if self.main_hidden {
+            return false;
         }
         self.any_active || self.theme_transitioning() || self.measure_fired
     }
@@ -1668,7 +1712,13 @@ impl Interpreter {
     #[must_use]
     pub fn needs_another_frame(&self) -> bool {
         if self.surfaces.is_some() {
+            if self.all_surfaces_hidden() {
+                return false;
+            }
             return self.surfaces_want_frame() || self.theme_transitioning();
+        }
+        if self.main_hidden {
+            return false;
         }
         self.has_active_animations() || self.measure_fired
     }
@@ -2052,6 +2102,9 @@ impl Interpreter {
         width: f32,
         height: f32,
     ) {
+        if self.main_hidden {
+            return;
+        }
         // Painting lowers the handlers of every interactive element again each
         // frame (they close over the frame's layout), and lowering a call to a
         // `fn` opens a scope for each argument. Those scopes live exactly as
@@ -2059,6 +2112,7 @@ impl Interpreter {
         // are recorded here and given back then (see `release_frame_scopes`).
         self.ctx.push_scope_tracker();
         self.render_frame(tree, frame, width, height, None);
+        self.surface_revealing = false;
         self.frame_scopes = self.ctx.pop_scope_tracker();
         // What a value raised while it was being read (a `value as Type` that
         // did not fit) is told with this frame, not the next tick's.

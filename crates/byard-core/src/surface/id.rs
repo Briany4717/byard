@@ -51,6 +51,47 @@ impl SurfaceId {
     }
 }
 
+/// How long a surface stays hidden before its GPU targets are released, so
+/// a quick window switch does not thrash (RFC-0072 §3).
+pub const HIDDEN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether a surface can be seen on screen (RFC-0072 §3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SurfaceVisibility {
+    /// At least part of the surface is visible.
+    #[default]
+    Visible,
+    /// Fully covered, on another workspace, app-hidden, or a Wayland surface
+    /// whose frame callbacks stopped arriving. Stops drawing and drops its
+    /// incremental redraw target after [`HIDDEN_GRACE`], but keeps its
+    /// swapchain so window switchers (such as macOS Mission Control) still
+    /// have its layer contents.
+    Hidden,
+    /// Minimised: shows nothing at all. After [`HIDDEN_GRACE`] it drops both
+    /// its incremental redraw target and its swapchain (reconfigured to 1x1).
+    Minimised,
+}
+
+impl SurfaceVisibility {
+    /// Whether the surface is visible.
+    #[must_use]
+    pub const fn is_visible(self) -> bool {
+        matches!(self, Self::Visible)
+    }
+
+    /// Whether the surface is hidden (occluded, app-hidden, stalled or minimised).
+    #[must_use]
+    pub const fn is_hidden(self) -> bool {
+        !self.is_visible()
+    }
+
+    /// Whether the surface is minimised.
+    #[must_use]
+    pub const fn is_minimised(self) -> bool {
+        matches!(self, Self::Minimised)
+    }
+}
+
 /// What kind of surface a [`SurfaceSpec`] describes.
 ///
 /// A window, a panel, or a popup of a panel (RFC-0068 §7).
@@ -336,6 +377,14 @@ impl<T> PerSurface<T> {
             .chain(self.others.iter().map(|(i, v)| (*i, v)))
     }
 
+    /// Every value mutably with its surface, [`SurfaceId::MAIN`]'s first.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (SurfaceId, &mut T)> {
+        self.main
+            .iter_mut()
+            .map(|v| (SurfaceId::MAIN, v))
+            .chain(self.others.iter_mut().map(|(i, v)| (*i, v)))
+    }
+
     /// Every value mutably, [`SurfaceId::MAIN`]'s first.
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut T> {
         self.main
@@ -396,6 +445,17 @@ mod tests {
             *v += 1;
         }
         assert_eq!(map.get(SurfaceId::MAIN), Some(&1));
+    }
+
+    #[test]
+    fn visibility_says_who_is_seen_and_who_is_not() {
+        assert!(SurfaceVisibility::default().is_visible());
+        assert!(!SurfaceVisibility::default().is_hidden());
+        assert!(SurfaceVisibility::Hidden.is_hidden());
+        assert!(!SurfaceVisibility::Hidden.is_minimised());
+        assert!(SurfaceVisibility::Minimised.is_hidden());
+        assert!(SurfaceVisibility::Minimised.is_minimised());
+        assert_eq!(HIDDEN_GRACE, std::time::Duration::from_secs(2));
     }
 
     #[test]

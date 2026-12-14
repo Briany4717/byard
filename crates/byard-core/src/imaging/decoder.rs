@@ -6,11 +6,11 @@
 //! instead of buffering, and a caller that stops waiting (its future was
 //! dropped) has its request skipped if it has not started.
 
+use std::collections::VecDeque;
 use std::future::Future;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use bytes::Bytes;
-use crossbeam_channel::{Receiver, Sender};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 use super::decode::{DecodeError, DecodedImage, decode_into};
@@ -29,10 +29,66 @@ struct Request {
     _slot: OwnedSemaphorePermit,
 }
 
+/// The requests waiting for a decode thread. A plain locked deque: the
+/// semaphore already bounds it to [`QUEUE`], and a channel type would be one
+/// more generic instantiation in every binary for nothing.
+#[derive(Default)]
+struct Queue {
+    state: Mutex<QueueState>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct QueueState {
+    waiting: VecDeque<Request>,
+    closed: bool,
+}
+
+impl Queue {
+    fn lock(&self) -> MutexGuard<'_, QueueState> {
+        // Only whole pushes and pops happen under the lock.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Queues `req`, or hands it back if the decoder has stopped.
+    fn push(&self, req: Request) -> Result<(), Request> {
+        let mut state = self.lock();
+        if state.closed {
+            return Err(req);
+        }
+        state.waiting.push_back(req);
+        drop(state);
+        self.ready.notify_one();
+        Ok(())
+    }
+
+    /// The next request, waiting for one; `None` once closed and drained.
+    fn pop(&self) -> Option<Request> {
+        let mut state = self.lock();
+        loop {
+            if let Some(req) = state.waiting.pop_front() {
+                return Some(req);
+            }
+            if state.closed {
+                return None;
+            }
+            state = self
+                .ready
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn close(&self) {
+        self.lock().closed = true;
+        self.ready.notify_all();
+    }
+}
+
 /// The decode threads, the queue in front of them and the pool they decode
-/// into.
+/// into. Dropping it lets the threads finish what is queued and exit.
 pub struct Decoder {
-    tx: Sender<Request>,
+    queue: Arc<Queue>,
     slots: Arc<Semaphore>,
     pool: BufferPool,
 }
@@ -51,15 +107,15 @@ impl Decoder {
     ///
     /// The OS's error when no thread could be started.
     pub fn start(threads: usize, pool: BufferPool) -> std::io::Result<Self> {
-        let (tx, rx) = crossbeam_channel::unbounded::<Request>();
+        let queue = Arc::new(Queue::default());
         let mut started = 0;
         let mut last_err = None;
         for _ in 0..threads.max(1) {
-            let rx = rx.clone();
+            let queue = Arc::clone(&queue);
             let pool = pool.clone();
             match std::thread::Builder::new()
                 .name(THREAD_NAME.to_string())
-                .spawn(move || serve(&rx, &pool))
+                .spawn(move || serve(&queue, &pool))
             {
                 Ok(_) => started += 1,
                 Err(e) => last_err = Some(e),
@@ -69,7 +125,7 @@ impl Decoder {
             return Err(last_err.unwrap_or_else(|| std::io::Error::other("no decode thread")));
         }
         Ok(Self {
-            tx,
+            queue,
             slots: Arc::new(Semaphore::new(QUEUE)),
             pool,
         })
@@ -87,25 +143,32 @@ impl Decoder {
         encoded: Bytes,
     ) -> impl Future<Output = Result<DecodedImage, DecodeError>> + Send + 'static {
         let slots = Arc::clone(&self.slots);
-        let tx = self.tx.clone();
+        let queue = Arc::clone(&self.queue);
         async move {
             let gone = || DecodeError::Corrupt("the decode threads have stopped".to_string());
             let slot = slots.acquire_owned().await.map_err(|_| gone())?;
             let (reply, answer) = oneshot::channel();
-            tx.send(Request {
-                encoded,
-                reply,
-                _slot: slot,
-            })
-            .map_err(|_| gone())?;
+            queue
+                .push(Request {
+                    encoded,
+                    reply,
+                    _slot: slot,
+                })
+                .map_err(|_| gone())?;
             answer.await.map_err(|_| gone())?
         }
     }
 }
 
-/// One decode thread: answers requests until every sender is gone.
-fn serve(rx: &Receiver<Request>, pool: &BufferPool) {
-    while let Ok(req) = rx.recv() {
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        self.queue.close();
+    }
+}
+
+/// One decode thread: answers requests until the queue is closed and empty.
+fn serve(queue: &Queue, pool: &BufferPool) {
+    while let Some(req) = queue.pop() {
         // Nobody waits for it any more: the view unmounted, or a newer
         // request replaced it.
         if req.reply.is_closed() {
@@ -232,22 +295,22 @@ mod tests {
     fn a_request_whose_waiter_left_is_skipped() {
         let pool = BufferPool::default();
         let slots = Arc::new(Semaphore::new(2));
-        let (tx, rx) = crossbeam_channel::unbounded();
+        let queue = Queue::default();
         let mut answers = Vec::new();
         for (side, waits) in [(300, false), (100, true)] {
             let (reply, answer) = oneshot::channel();
             if waits {
                 answers.push(answer);
             }
-            tx.send(Request {
+            let queued = queue.push(Request {
                 encoded: png(side, side),
                 reply,
                 _slot: Arc::clone(&slots).try_acquire_owned().expect("a slot"),
-            })
-            .expect("queued");
+            });
+            assert!(queued.is_ok(), "queued");
         }
-        drop(tx);
-        serve(&rx, &pool);
+        queue.close();
+        serve(&queue, &pool);
         assert_eq!(slots.available_permits(), 2, "both slots are free again");
         let waited = answers
             .pop()

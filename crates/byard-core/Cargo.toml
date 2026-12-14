@@ -39,7 +39,7 @@ crossbeam-channel.workspace = true
 # tree through the HTTP capability (reqwest/hyper), so it adds a name to the
 # graph and nothing to the build.
 futures-core = "0.3"
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "fs"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 # Image decode for the `TextureSampler` pipeline. PNG/JPEG only
 # keeps the dependency tree small; the runner/host owns decode, not the interp.
 image = { workspace = true, features = ["png", "jpeg"] }

@@ -7,7 +7,6 @@
 //! 64 KiB, and the exact size above 16 MiB. A buffer that comes back to a pool
 //! already holding its budget is freed.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use bytes::Bytes;
@@ -32,8 +31,9 @@ fn class_of(len: usize) -> usize {
 
 #[derive(Debug, Default)]
 struct Inner {
-    /// Idle buffers by capacity.
-    idle: BTreeMap<usize, Vec<Vec<u8>>>,
+    /// Idle buffers, in no order. At most a few dozen fit the budget, so a
+    /// scan is cheaper than a map, in time and in code.
+    idle: Vec<Vec<u8>>,
     /// The capacity of every idle buffer, summed.
     idle_bytes: usize,
     /// The capacity of every buffer out of the pool now, summed.
@@ -46,11 +46,8 @@ struct Inner {
 
 impl Inner {
     fn take_idle(&mut self, class: usize) -> Option<Vec<u8>> {
-        let list = self.idle.get_mut(&class)?;
-        let buf = list.pop()?;
-        if list.is_empty() {
-            self.idle.remove(&class);
-        }
+        let at = self.idle.iter().position(|b| b.capacity() == class)?;
+        let buf = self.idle.swap_remove(at);
         self.idle_bytes -= buf.capacity();
         Some(buf)
     }
@@ -58,15 +55,10 @@ impl Inner {
     /// Frees idle buffers, largest first, until at most `keep` bytes are idle.
     fn shrink_to(&mut self, keep: usize) {
         while self.idle_bytes > keep {
-            let Some(mut entry) = self.idle.last_entry() else {
+            let Some(at) = (0..self.idle.len()).max_by_key(|&i| self.idle[i].capacity()) else {
                 break;
             };
-            let list = entry.get_mut();
-            let freed = list.pop().map_or(0, |b| b.capacity());
-            if list.is_empty() {
-                entry.remove();
-            }
-            self.idle_bytes -= freed;
+            self.idle_bytes -= self.idle.swap_remove(at).capacity();
         }
     }
 }
@@ -137,7 +129,7 @@ impl BufferPool {
         }
         buf.clear();
         inner.idle_bytes += class;
-        inner.idle.entry(class).or_default().push(buf);
+        inner.idle.push(buf);
     }
 
     /// The first `len` bytes of `buf` as a [`Bytes`] that gives `buf` back to

@@ -492,12 +492,17 @@ fn spawn_decode(io_handle: &tokio::runtime::Handle, tx: &DecodeResultSender, src
     let src_owned = src.to_string();
     let tx = tx.clone();
     io_handle.spawn(async move {
-        let result = match tokio::fs::read(&src_owned).await {
-            Ok(encoded) => crate::imaging::decode(encoded)
+        let read = {
+            let src = src_owned.clone();
+            tokio::task::spawn_blocking(move || std::fs::read(src)).await
+        };
+        let result = match read {
+            Ok(Ok(encoded)) => crate::imaging::decode(encoded)
                 .await
                 .map(into_rgba)
                 .map_err(|e| e.to_string()),
-            Err(e) => Err(not_found(&e)),
+            Ok(Err(e)) => Err(not_found(&e)),
+            Err(e) => Err(e.to_string()),
         };
         // The receiver (the render thread) may already be gone on shutdown;
         // a dropped send is fine, nothing left to paint into.

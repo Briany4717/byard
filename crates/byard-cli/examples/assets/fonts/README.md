@@ -9,10 +9,11 @@ the family selector through the same file.
 |---|---|---|---|
 | `SpaceGrotesk-Variable.ttf` | Space Grotesk | `wght 300..700` | SIL OFL 1.1, `OFL-SpaceGrotesk.txt` |
 | `Manrope-Variable.ttf` | Manrope | `wght 200..800` | SIL OFL 1.1, `OFL-Manrope.txt` |
-| `SpaceMono-Regular.ttf`, `SpaceMono-Bold.ttf` | Space Mono | static 400 and 700 | SIL OFL 1.1, `OFL-SpaceMono.txt` |
+| `SpaceMono-Regular.ttf` | Space Mono | static 400 | SIL OFL 1.1, `OFL-SpaceMono.txt` |
 
 Those two are deliberately unalike: Space Grotesk is a geometric display face and
 Manrope a humanist UI face, so "the two families render differently" is a claim
 about the engine rather than about two cuts of the same design. Space Mono is
 the identity's code and numeral face (see `docs/design/identity.md`); it has no
-variable axis, so it ships as two files and a theme names each as a family.
+variable axis and the identity uses only its regular weight, so it ships as one
+file.

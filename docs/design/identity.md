@@ -108,9 +108,9 @@ Rules:
 
 | Family | Token family | Use |
 |--------|--------------|-----|
-| Space Grotesk (variable, 300 to 700) | `display` | Display and headline styles: names, headings, big numbers |
-| Manrope (variable, 200 to 800) | `ui` | Body and label styles: all interface and running text |
-| Space Mono (400 and 700) | `mono`, `mono_bold` | Code, technical labels, version tags, figures |
+| Space Grotesk (variable, used at 400 and 500) | `display` | Display and headline styles: names, headings, big numbers |
+| Manrope (variable, used at 400 and 500) | `ui` | Body and label styles: all interface and running text |
+| Space Mono (400) | `mono` | Code, technical labels, version tags, figures |
 
 Space Grotesk was drawn from Space Mono, so the two read as one family with two
 voices. All three are SIL OFL 1.1; the files and licences are in
@@ -118,30 +118,32 @@ voices. All three are SIL OFL 1.1; the files and licences are in
 
 | Style | Size / line | Weight | Use |
 |-------|-------------|--------|-----|
-| `display_xl` | 96 / 88 | bold, -3.8 px | The cover name, once per screen at most |
-| `display_lg` | 64 / 60 | bold, -1.9 px | Landing heroes and splash screens |
-| `display_md` | 48 / 48 | bold, -1 px | Section openers, big numerals |
-| `headline_lg` | 32 / 36 | bold | Page titles |
-| `headline_md` | 24 / 30 | semibold | Sections and dialog titles |
-| `headline_sm` | 20 / 26 | semibold | Card titles |
+| `display_xl` | 96 / 88 | medium, -3.8 px | The cover name, once per screen at most |
+| `display_lg` | 64 / 60 | medium, -1.9 px | Landing heroes and splash screens |
+| `display_md` | 48 / 48 | medium, -1 px | Section openers, big numerals |
+| `headline_lg` | 32 / 36 | medium | Page titles |
+| `headline_md` | 24 / 30 | medium | Sections and dialog titles |
+| `headline_sm` | 20 / 26 | medium | Card titles |
 | `body_lg` | 18 / 28 | regular | Lead paragraphs and long-form docs |
 | `body_md` | 15 / 24 | regular | Default text |
 | `body_sm` | 13 / 20 | regular | Captions and metadata, in `ink-200` |
-| `label_lg` | 15 / 20 | bold | Buttons and primary tabs |
-| `label_md` | 13 / 16 | semibold | Chips, menus, form labels |
-| `label_sm` | 11 / 14 | bold, +0.9 px | Badges and overlines, typed in capitals |
+| `label_lg` | 15 / 20 | medium | Buttons and primary tabs |
+| `label_md` | 13 / 16 | medium | Chips, menus, form labels |
+| `label_sm` | 11 / 14 | medium | Badges and small captions |
 | `mono_md` | 14 / 22 | 400 | Code blocks |
 | `mono_sm` | 12 / 18 | 400 | Inline code, file and token names |
-| `mono_caps` | 11 / 14 | 700, +0.7 px | Version tags, keycaps, technical overlines, in capitals |
-| `mono_numeral` | 32 / 36 | 700 | Stats and counters, so digits line up |
+| `mono_label` | 11 / 14 | 400 | Version tags, keycaps, technical captions |
+| `mono_numeral` | 32 / 36 | 400 | Stats and counters, so digits line up |
 
 Rules:
 
+- Two weights: regular (400) for text, medium (500) for headings, labels and
+  emphasis. Nothing is semibold or bold.
 - Display sizes track tight so the face reads as solid blocks, like the mark.
-  Body text is never tracked.
-- Sentence case everywhere except `label_sm` and `mono_caps`, which you type in
-  capitals yourself: no style changes case.
-- No italics: none of the three faces ships one here. Emphasis is weight.
+  Text under 20 px is never tracked.
+- Sentence case everywhere, labels included. No style is set in capitals.
+- No italics: none of the three faces ships one here. Emphasis is medium
+  weight.
 - Keep `body_md` and `body_lg` lines to about 70 characters, and code blocks to
   about 64 columns: Space Mono is wide.
 - A number someone compares (a size, a time, a count) is set in Space Mono.
@@ -153,8 +155,8 @@ and each one has a meaning. Use a shape for its meaning, never as ornament.
 
 | Shape | Drawn as | Means | Where |
 |-------|----------|-------|-------|
-| Crop marks | Four L marks, 12 by 2 px in ink, just outside a box's corners | Focus: "this is the thing" | Focus on every control, the island |
-| Stem and body | A 10 px stem beside the main block, the same height, 3 px apart, like the b's stem | The stem carries state: ink at rest, orange when pressed or busy | Button, floating button, list rows, snackbar |
+| Crop marks | Four L marks, 12 px long and 2 px thick, in ink, just outside a box's corners | Focus: "this is the thing" | Focus on every control, the island |
+| Stem and body | An 8 px stem beside the main block, the same height, 4 px apart, like the b's stem | The stem carries state: ink at rest, orange when pressed or busy | Button, floating button, list rows, snackbar |
 | Crease | A fold line that a surface opens from | Where a surface comes from | Menus and sheets |
 | Dog-ear | The top right corner folded over | Changed and not saved | Text field, documents |
 | Dimension tag (cota) | A tag with pointed ends and a mono label | A measured value: a time, a size, a name | Tooltips, durations, the active nav tab, timers |
@@ -171,10 +173,11 @@ How each is built in byld:
 - **Square boxes and the D** are radius values. A frame is `radius_0`, a control
   or keycap `radius_1` (2), and a D is a quad: `radius: (9999, 0, 0, 9999)` is
   round on the left, flat on the right.
-- **Stem and body** are two boxes in a row with a 3 px gap. Their outer corners
+- **Stem and body** are two boxes in a row with a 4 px gap. Their outer corners
   are round and the corners that face each other are `radius_1`, so together
-  they read as one form split in two: the stem `(6, 2, 2, 6)`, the body
-  `(2, 12, 12, 2)`.
+  they read as one form split in two: the stem `(4, 2, 2, 4)`, the body
+  `(2, 12, 12, 2)`. The theme names them `shape_stem` and `shape_body`, and
+  the two halves of a D `shape_d_start` and `shape_d_end`.
 - **The dimension tag, set square, dog-ear, registration mark and crease** are
   `Canvas` paths (RFC-0031), drawn from the box's real width and height so a
   tag's points stay about 40% of its height at any length. Never stretch a
@@ -212,9 +215,7 @@ The radius scale stays as it is in the theme:
 
 The first vocabulary (the signal corner and the `shape_ticket`, `shape_card`,
 `shape_leaf`, `shape_tab`, `shape_arch`, `shape_drop` and `shape_notch` quads)
-is retired for new work. The tokens stay in the sample theme until the sample
-is redrawn, because the four-corner `ShapeToken` they exercise is still how a D
-or a stem is written.
+is retired. The sample theme now carries only the stem, body and D quads.
 
 ## Borders and shadows
 
@@ -227,9 +228,8 @@ or a stem is written.
 | `shadow-hard-sm` | `(x: 2, y: 2, blur: 0, color: ink-100)` | Small controls with `border-heavy` |
 | `shadow-hard-md` | `(x: 4, y: 4, blur: 0, color: ink-100)` | The primary button and card at rest |
 | `shadow-hard-lg` | `(x: 8, y: 8, blur: 0, color: ink-100)` | Dialogs, and an interactive card on hover |
-| `shadow-signal` | `(x: 6, y: 6, blur: 0, color: signal-500)` | One element per screen: the hero card or the main action |
 
-- Shadows have no blur, ever. A blurred shadow is Material's elevation, not
+- Shadows have no blur and no colour but ink, ever. A blurred shadow is Material's elevation, not
   Byard's print. The `"sm"` to `"2xl"` presets are off identity.
 - Focus is shown with crop marks in ink, on `focus_visible` only, not a ring.
   A ring in `cobalt-500`, offset 4 px, is the fallback where crop marks do not
@@ -249,11 +249,10 @@ change you can count is a change you can follow.
 | `durationBase` | 260 ms | A shape morph (5 steps) and the scheme change |
 | `durationSlow` | 420 ms | A menu unfolding, the floating button opening |
 | `durationAmbient` | 900 ms | A tone strip's pulse while work runs |
-| (none yet) | 1.6 s, ease in | Fresh ink drying from orange to ink |
+| `durationDry` | 1600 ms, ease in | Fresh ink drying from orange to ink |
 
-`springMorph` (stiffness 520, damping ratio 0.5) overshoots, so it is off
-identity surfaces now. It stays in the sample theme until the sample is
-redrawn.
+No spring overshoots. A spring with a damping ratio under 0.85 bounces, so it
+is off identity; the sample theme has none.
 
 The motion ideas, each with its job:
 
@@ -287,8 +286,8 @@ What each state does to an interactive element:
 |-------|-------|------------------|
 | Rest | Its shape | Ink, or ink outline |
 | Hover | Unchanged | `paper-200` behind quiet controls; tooltips appear as dimension tags |
-| Pressed | Moves onto its hard shadow | The stem turns `signal-500` |
-| Focus visible | Unchanged | Crop marks close in from 10 px to 5 px outside it |
+| Pressed | Sinks 2 px, or onto its hard shadow | The stem turns `signal-500` |
+| Focus visible | Unchanged | Crop marks close in from 8 px to 4 px outside it |
 | Busy | Unchanged | The stem stays orange, the plotter or tone strip runs |
 | Selected | Set-square handles, or solid ink in a tone strip | Fresh ink on the change |
 | Changed, not saved | Dog-ear | |
@@ -323,7 +322,7 @@ tiles that share an edge.
 
 The identity has a voice as well as a look: short, concrete, plain sentences.
 Say what the thing does (`Build the app`, not `Get started`). No em dashes.
-Capitals only where a style asks for them.
+Sentence case for every label; no style sets capitals.
 
 ## Reviewing a change against this page
 
@@ -348,7 +347,7 @@ Before a pull request that changes how anything looks:
 | The mark and icons (`assets/brand/`) | In the identity |
 | The home page (`site/`) | In the identity, in CSS |
 | The guide (`docs/guide/byard.css`) | In the identity, with a smaller set of tokens |
-| `crates/byard-cli/examples/identity` | Colours and type in the identity; its shapes and springs are the first vocabulary and need redrawing |
+| `crates/byard-cli/examples/identity` | In the identity: stem and body buttons, square cards, fresh ink on press |
 | The components in [components.md](components.md) | Chosen and shown on the demo page; not built in byld yet |
 | `byard-base`, the engine's default theme | Neutral and close to Material 3, on purpose for now |
 | `byard new`'s template | Blue on dark grey: not yet |

@@ -3,7 +3,7 @@ name = "identity"
 entry = "src/main.byd"
 
 # Byard's own visual identity as a theme: paper, ink and one orange signal,
-# Space Grotesk, Manrope and Space Mono, and shapes that keep one sharp corner.
+# Space Grotesk, Manrope and Space Mono, and shapes from print and drafting.
 # The rules behind every value are in docs/design/identity.md. Copy this file's
 # [theme] and [assets.fonts] into an app to dress it the same way.
 
@@ -11,7 +11,6 @@ entry = "src/main.byd"
 display = "../assets/fonts/SpaceGrotesk-Variable.ttf"
 ui = "../assets/fonts/Manrope-Variable.ttf"
 mono = "../assets/fonts/SpaceMono-Regular.ttf"
-mono_bold = "../assets/fonts/SpaceMono-Bold.ttf"
 
 [theme]
 name = "byard-identity"
@@ -102,52 +101,45 @@ surface_container_highest = "#1B1C21"
 outline = "#94928B"
 outline_variant = "#33353C"
 
-# Tracking is in pixels: the display sizes close up (about -0.04em at 96px)
-# so the face reads as solid blocks, like the mark. Body text is never tracked.
+# Two weights only: regular and medium. Tracking is in pixels: the display
+# sizes close up (about -0.04em at 96px) so the face reads as solid blocks, like
+# the mark. Small text is never tracked, and no style is set in capitals.
 [theme.typography]
-display_xl = { size = 96, line_height = 88, family = "display", weight = "bold", tracking = -3.8 }
-display_lg = { size = 64, line_height = 60, family = "display", weight = "bold", tracking = -1.9 }
-display_md = { size = 48, line_height = 48, family = "display", weight = "bold", tracking = -1 }
-headline_lg = { size = 32, line_height = 36, family = "display", weight = "bold", tracking = -0.3 }
-headline_md = { size = 24, line_height = 30, family = "display", weight = "semibold" }
-headline_sm = { size = 20, line_height = 26, family = "display", weight = "semibold" }
+display_xl = { size = 96, line_height = 88, family = "display", weight = "medium", tracking = -3.8 }
+display_lg = { size = 64, line_height = 60, family = "display", weight = "medium", tracking = -1.9 }
+display_md = { size = 48, line_height = 48, family = "display", weight = "medium", tracking = -1 }
+headline_lg = { size = 32, line_height = 36, family = "display", weight = "medium", tracking = -0.3 }
+headline_md = { size = 24, line_height = 30, family = "display", weight = "medium" }
+headline_sm = { size = 20, line_height = 26, family = "display", weight = "medium" }
 body_lg = { size = 18, line_height = 28, family = "ui" }
 body_md = { size = 15, line_height = 24, family = "ui" }
 body_sm = { size = 13, line_height = 20, family = "ui" }
-label_lg = { size = 15, line_height = 20, family = "ui", weight = "bold" }
-label_md = { size = 13, line_height = 16, family = "ui", weight = "semibold", tracking = 0.1 }
-label_sm = { size = 11, line_height = 14, family = "ui", weight = "bold", tracking = 0.9 }
+label_lg = { size = 15, line_height = 20, family = "ui", weight = "medium" }
+label_md = { size = 13, line_height = 16, family = "ui", weight = "medium" }
+label_sm = { size = 11, line_height = 14, family = "ui", weight = "medium" }
 mono_md = { size = 14, line_height = 22, family = "mono" }
 mono_sm = { size = 12, line_height = 18, family = "mono" }
-mono_caps = { size = 11, line_height = 14, family = "mono_bold", tracking = 0.7 }
-mono_numeral = { size = 32, line_height = 36, family = "mono_bold", tracking = -0.6 }
+mono_label = { size = 11, line_height = 14, family = "mono" }
+mono_numeral = { size = 32, line_height = 36, family = "mono", tracking = -0.6 }
 
-# Two poles and nothing timid in between: cut (0) and generous rounds. A list
-# is the four corners, top left first and clockwise; the sharp one is the
-# signal corner, bottom right, where the mark's orange square sits.
+# Square by default, round on purpose. A list is the four corners, top left
+# first and clockwise. A stem and body is two boxes whose outer corners are
+# round; a D is flat on one side and round on the other.
 [theme.shape]
 radius_0 = 0
 radius_1 = 2
 radius_2 = 8
 radius_3 = 16
-radius_4 = 28
-radius_5 = 48
 radius_full = 9999
-shape_ticket_sm = [8, 8, 0, 8]
-shape_ticket = [16, 16, 0, 16]
-shape_card = [28, 28, 0, 28]
-shape_leaf = [28, 0, 28, 0]
-shape_leaf_alt = [0, 28, 0, 28]
-shape_tab = [16, 16, 0, 0]
-shape_arch = [9999, 9999, 0, 0]
-shape_drop = [9999, 9999, 0, 9999]
-shape_notch = [0, 9999, 9999, 9999]
+shape_stem = [4, 2, 2, 4]
+shape_body = [2, 12, 12, 2]
+shape_d_start = [9999, 0, 0, 9999]
+shape_d_end = [0, 9999, 9999, 0]
 
-# Corners morph, shadows land, sharp corners snap. `morph` overshoots so a
-# corner pops past its target and settles; `press` is critically damped and
-# fast, for a press; `settle` is for things that enter and leave.
+# Motion is a mechanism: no spring overshoots. `press` is critically damped and
+# fast, for a press; `settle` is for things that enter and leave. Stepped moves
+# are keyframes with held stops; `dry` is how long fresh ink takes to dry.
 [theme.motion]
-morph = { stiffness = 520, damping_ratio = 0.5 }
 press = { stiffness = 1800, damping_ratio = 1.0 }
 settle = { stiffness = 300, damping_ratio = 0.85 }
 snap = 90
@@ -155,3 +147,4 @@ quick = 160
 base = 260
 slow = 420
 ambient = 900
+dry = 1600

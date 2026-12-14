@@ -1,32 +1,30 @@
 // Byard's own identity, built from the theme in byard.toml: paper, ink and one
-// orange signal, three typefaces, and shapes that keep one sharp corner. The
-// rules are in docs/design/identity.md.
+// orange signal, three typefaces, and shapes from print and drafting. The rules
+// are in docs/design/identity.md and docs/design/components.md.
 //
 // Run it (from the repo root):
 //   cargo run -p byard-cli -- dev crates/byard-cli/examples/identity
 //
 // What to look for:
-//   1. Every rounded container keeps its bottom-right corner sharp: the signal
-//      corner, where the mark's orange square sits. The shapes are theme tokens
-//      with four corners (`[theme.shape] shape_ticket = [16, 16, 0, 16]`).
-//   2. Hover the orange button: its sharp corner rounds, it lifts by 2 px and
-//      its hard shadow grows, on the overshooting `morph` spring.
-//   3. Press it: every corner snaps square and it lands on its shadow, on the
-//      critically damped `press` spring. Release and it springs back.
-//   4. The two feature cards are leaves that mirror each other; hover one and
-//      it flips to its mirror.
+//   1. The buttons are a stem and a body: two boxes, 4 px apart, whose outer
+//      corners are round (`[theme.shape] shape_stem = [4, 2, 2, 4]`).
+//   2. Press one: its stem turns orange at once and the button sinks 2 px on
+//      the critically damped `press` spring. Let go and the orange dries back
+//      to ink over 1.6 s, like fresh ink.
+//   3. The count sits in a square ink tag in Space Mono, because it is a figure.
+//   4. The cards are square. Nothing lifts, bounces or loops.
 //   5. The toggle flips the scheme; every colour cross-fades in 260 ms.
 //
 // Or render it without a window, at rest and with the pointer held on the button:
-//   cargo run -p byard-cli -- shot crates/byard-cli/examples/identity -o rest.png
-//   cargo run -p byard-cli -- shot crates/byard-cli/examples/identity --hold 120,300 --at 60 -o press.png
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/identity --size 760x560 -o rest.png
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/identity --size 760x560 --hold 108,251 --at 100 -o press.png
 View Main() {
     inject Theme as t
     var builds = 0
 
     Column #[bg: t.paper100, p: 40, gap: 32, grow: 1] {
         Column #[gap: 12, max_width: 640] {
-            Text("V0.2.0 · PRE-ALPHA") #[typo: t.monoCaps, color: t.ink200]
+            Text("Version 0.2.0, pre-alpha") #[typo: t.monoLabel, color: t.ink200]
             Text("Byard") #[typo: t.displayLg, color: t.ink100]
             Text("Native apps in Rust, drawn straight to the GPU. Views in byld, everything else in Rust.")
                 #[typo: t.bodyLg, color: t.ink200]
@@ -35,7 +33,7 @@ View Main() {
         Row #[gap: 16, align: center] {
             Action(label: "Build the app", primary: true, on_tap: { builds += 1 })
             Action(label: "Read the guide")
-            Chip(label: "{builds} builds")
+            Count(value: builds)
         }
 
         Row #[gap: 24] {
@@ -46,76 +44,80 @@ View Main() {
             Feature(
                 title: "One frame",
                 body: "Unchanged parts of a frame are not laid out or drawn again.",
-                mirrored: true,
             )
         }
 
         Row #[gap: 16, align: center] {
-            Toggle #[bind: t.dark, bg: t.signal500, width: 52, height: 30]
+            Toggle #[bind: t.dark, bg: t.signal500, width: 52, height: 32]
             Text("Scheme: {t.mode}") #[typo: t.bodyMd, color: t.ink200]
-            Box #[bg: t.paper200, radius: t.radius1, p: (2, 6)] {
+            Box #[bg: t.paper200, radius: t.radius1, p: (4, 8)] {
                 Text("byard.toml") #[typo: t.monoSm, color: t.ink100]
             }
         }
     }
 }
 
-// A button in the identity. The primary one is the one signal fill on screen:
-// orange, a heavy ink border and a hard shadow. The others are outlined.
+// A button in the identity: a stem and a body. The primary one is solid ink;
+// the other is outlined. The stem carries the state: it turns orange while the
+// button is pressed and dries back to ink when it is let go.
 View Action(label: Str, primary: Bool = false, on_tap: Fn() = {}) {
     inject Theme as t
 
-    Box #[
-        bg: primary ? t.signal500 : t.paper100,
-        border: primary ? t.ink100 : t.line200,
-        border_width: primary ? 3 : 1.5,
-        radius: t.shapeTicket with t.springMorph,
-        shadow: (x: primary ? 4 : 0, y: primary ? 4 : 0, blur: 0, color: t.ink100)
-            with t.springMorph,
-        p: (12, 24),
-        align: center,
-        justify: center,
+    Row #[
+        gap: 4,
+        height: 44,
         a11y_role: button,
         tap => on_tap(),
-    ] {
-        on hover {
-            radius: t.radiusFull with t.springMorph
-            translate: (-2, -2) with t.springMorph
-            shadow: (x: 6, y: 6, blur: 0, color: t.ink100) with t.springMorph
-            bg: primary ? t.signal500 : t.signal100
-        }
+    ] as button {
         on pressed {
-            radius: t.radius0 with t.springPress
-            translate: (4, 4) with t.springPress
-            shadow: (x: 0, y: 0, blur: 0, color: t.ink100) with t.springPress
+            translate: (0, 2) with t.springPress
         }
-        on focus_visible { outline: t.cobalt500, outline_width: 2.5, outline_offset: 4 }
-        Text(label) #[typo: t.labelLg, color: primary ? t.onSignal : t.ink100]
+        on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 4 }
+        Box #[
+            width: 8,
+            height: 44,
+            radius: t.shapeStem,
+            bg: (primary ? t.ink100 : t.paper100) with anim.easeIn(t.durationDry),
+            border: t.ink100,
+            border_width: primary ? 0 : 1.5,
+        ] {
+            on button.pressed { bg: t.signal500 with anim.linear(t.durationSnap) }
+        }
+        Box #[
+            height: 44,
+            radius: t.shapeBody,
+            bg: primary ? t.ink100 : t.paper100,
+            border: t.ink100,
+            border_width: primary ? 0 : 1.5,
+            p: (0, 16),
+            align: center,
+            justify: center,
+        ] {
+            Text(label) #[typo: t.labelLg, color: primary ? t.paper100 : t.ink100]
+        }
     }
 }
 
-// A chip: a pill with its signal corner cut.
-View Chip(label: Str) {
+// A figure people compare: Space Mono in a square ink tag.
+View Count(value: Int) {
     inject Theme as t
-    Box #[bg: t.signal100, radius: t.shapeDrop, p: (6, 14)] {
-        Text(label) #[typo: t.labelMd, color: t.ink100]
+    Box #[bg: t.ink100, radius: t.radius1, p: (4, 12)] {
+        Text("Builds: {value}") #[typo: t.monoSm, color: t.paper100]
     }
 }
 
-// A feature card: a leaf, mirrored for every other card so neighbours face
-// each other. Hover flips it to its mirror.
-View Feature(title: Str, body: Str, mirrored: Bool = false) {
+// A feature card: square paper with a hairline edge.
+View Feature(title: Str, body: Str) {
     inject Theme as t
     Column #[
         bg: t.paper000,
         border: t.line100,
         border_width: 1,
-        radius: (mirrored ? t.shapeLeafAlt : t.shapeLeaf) with t.springMorph,
+        radius: t.radius0,
         p: 24,
         gap: 8,
         width: 280,
     ] {
-        on hover { radius: (mirrored ? t.shapeLeaf : t.shapeLeafAlt) with t.springMorph }
         Text(title) #[typo: t.headlineSm, color: t.ink100]
         Text(body) #[typo: t.bodySm, color: t.ink200]
     }

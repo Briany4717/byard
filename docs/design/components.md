@@ -10,12 +10,12 @@ Colours, type and spacing follow [identity.md](identity.md). "Ink" is
 
 ## Button
 
-A stem and body. The stem is 10 px wide, the body holds the label, both 44 px
-tall, 3 px apart.
+A stem and body. The stem is 8 px wide, the body holds the label, both 44 px
+tall, 4 px apart.
 
 - **Primary:** stem and body in ink, label in paper.
 - **Secondary:** both outlined in ink, 1.5 px.
-- **Quiet:** no fill, the label underlined 5 px below its baseline.
+- **Quiet:** no fill, the label underlined 4 px below its baseline.
 - **Pressed and busy:** the stem turns orange. When the work ends the stem dries
   back to ink.
 - **Focus:** crop marks.
@@ -121,8 +121,10 @@ Uses: stem and body, dimension tag, double rule.
 ## Stem button (floating action)
 
 Byard's floating action. Closed, it is a stem and body like a button, the stem
-the same height as the body. Opened, the stem grows by steps into a panel of
-actions and the body shrinks to a 44 px disc that closes it.
+the same height as the body. Opened, a panel of actions unfolds from the stem's crease
+in steps, uncovered by a clip that moves, never by animating the panel's height.
+The body gives way to a 44 px disc that closes it: the disc scales in from the
+body's centre while the body fades, so no box changes size.
 
 Uses: stem and body, morphing by steps.
 

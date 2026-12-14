@@ -189,12 +189,12 @@ A shape token is one radius, or four. A list gives each corner its own, in the o
 
 ```toml
 [theme.shape]
-ticket = [16, 16, 0, 16]
-leaf = [28, 0, 28, 0]
-leaf_alt = [0, 28, 0, 28]
+stem = [4, 2, 2, 4]
+body = [2, 12, 12, 2]
+d_start = [9999, 0, 0, 9999]
 ```
 
-`radius: t.ticket` is then the same as writing `radius: (16, 16, 0, 16)`, and the shape
+`radius: t.body` is then the same as writing `radius: (2, 12, 12, 2)`, and the shape
 lives in the theme with the colours: a design system whose shapes mix round and sharp
 corners names each one once, and a screen says which shape a thing has, not its four
 numbers. A `with` moves each corner on its own, so one shape token morphs into another:
@@ -203,9 +203,8 @@ numbers. A `with` moves each corner on its own, so one shape token morphs into a
 // Uses the shape tokens declared in byard.toml above.
 View Main() {
     inject Theme as t
-    Box #[bg: t.primary, width: 160, height: 48, radius: t.ticket with t.springSpatialFast] {
-        on hover { radius: t.cornerFull with t.springSpatialFast }
-        on pressed { radius: t.cornerNone with t.springEffectsFast }
+    Box #[bg: t.primary, width: 160, height: 48, radius: t.body with anim.easeOut(160ms)] {
+        on pressed { radius: t.dStart with anim.easeOut(90ms) }
     }
 }
 ```
@@ -213,7 +212,7 @@ View Main() {
 A list of anything but four lengths, or a negative radius, is an error in `byard.toml`
 that shows both forms. A four-corner token is a radius and nothing else: where a single
 length is wanted, as in `p:`, it is a type error. The sample `examples/identity` builds
-Byard's own identity this way.
+Byard's own identity this way, with a stem and a body for its buttons.
 
 ## One colour is enough: seeds
 

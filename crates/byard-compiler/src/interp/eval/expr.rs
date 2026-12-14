@@ -1627,13 +1627,25 @@ impl Interpreter {
             }));
         }
 
-        // Shape (corner-radius) tokens.
-        if let Some(radius) = self.theme.shape(f) {
+        // Shape (corner-radius) tokens. A uniform one reads as its radius; one
+        // with a radius per corner reads as the positional quad a `radius:`
+        // takes, so `radius: t.ticket` is the same as writing the four out.
+        if let Some(shape) = self.theme.shape(f) {
             #[allow(clippy::cast_possible_truncation)]
-            let radius = radius.round() as i64;
+            let value = match shape {
+                crate::interp::theme::ShapeToken::Uniform(radius) => {
+                    Value::Int(radius.round() as i64)
+                }
+                crate::interp::theme::ShapeToken::Corners(corners) => Value::Tuple(
+                    corners
+                        .iter()
+                        .map(|r| (None, Value::Int(r.round() as i64)))
+                        .collect(),
+                ),
+            };
             return Some(Box::new(move |ctx| {
                 let _ = ctx.read_signal(sig);
-                Value::Int(radius)
+                value.clone()
             }));
         }
 

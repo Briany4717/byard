@@ -356,6 +356,27 @@ fn popup_starts_hidden(kind: byard_core::SurfaceKind, on_x11: bool) -> bool {
     on_x11 && kind == byard_core::SurfaceKind::Popup
 }
 
+/// The monitor, among `monitors` as `(x, y, width, height)`, whose rectangle
+/// contains `pos`, if any.
+///
+/// On X11 `Window::current_monitor` is the monitor cached when the window was
+/// created, which need not be the one the window is on now: with several
+/// outputs it can be the first one while the window sits on the second, and
+/// clamping a popup against that rectangle slides it to the far side of the
+/// wrong monitor. The popup's flip/slide constraint therefore comes from the
+/// monitor that actually contains its parent.
+fn monitor_containing(
+    monitors: &[(i32, i32, u32, u32)],
+    pos: (i32, i32),
+) -> Option<(i32, i32, u32, u32)> {
+    monitors.iter().copied().find(|&(x, y, w, h)| {
+        i64::from(pos.0) >= i64::from(x)
+            && i64::from(pos.0) < i64::from(x) + i64::from(w)
+            && i64::from(pos.1) >= i64::from(y)
+            && i64::from(pos.1) < i64::from(y) + i64::from(h)
+    })
+}
+
 /// Resolves a popup's screen position in physical pixels, relative to its
 /// open parent window in `slots` if the parent's position is known. Physical
 /// throughout: an X11 window is positioned with a `PhysicalPosition`, and
@@ -372,20 +393,23 @@ fn parent_popup_pos(
     let parent = slots.get(popup.parent)?;
     let inner = parent.window.inner_position().ok()?;
     let parent_pos = (f64::from(inner.x), f64::from(inner.y));
-    let monitor = parent
+    let monitors: Vec<(i32, i32, u32, u32)> = parent
         .window
-        .current_monitor()
-        .or_else(|| parent.window.primary_monitor())
-        .map_or((0.0, 0.0, 1920.0, 1080.0), |m| {
+        .available_monitors()
+        .map(|m| {
             let p = m.position();
             let s = m.size();
-            (
-                f64::from(p.x),
-                f64::from(p.y),
-                f64::from(s.width),
-                f64::from(s.height),
-            )
-        });
+            (p.x, p.y, s.width, s.height)
+        })
+        .collect();
+    let monitor = monitor_containing(&monitors, (inner.x, inner.y)).map_or(
+        // No reported monitor holds the parent (X11 can place a window past
+        // the edge of every reported monitor): place at the anchor without
+        // clamping rather than sliding the popup across a monitor the
+        // parent is not on.
+        (parent_pos.0 - 1.0e6, parent_pos.1 - 1.0e6, 2.0e6, 2.0e6),
+        |(x, y, w, h)| (f64::from(x), f64::from(y), f64::from(w), f64::from(h)),
+    );
     let (x, y) = popup_screen_position(parent_pos, monitor, popup, spec.size);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     Some((x.round() as i32, y.round() as i32))
@@ -1566,6 +1590,33 @@ mod tests {
         assert!(!popup_starts_hidden(byard_core::SurfaceKind::Popup, false));
         assert!(!popup_starts_hidden(byard_core::SurfaceKind::Window, true));
         assert!(!popup_starts_hidden(byard_core::SurfaceKind::Panel, true));
+    }
+
+    #[test]
+    fn a_popup_is_clamped_against_the_monitor_its_parent_is_on() {
+        // Two side-by-side 1920x1080 monitors, as XWayland reports them: a
+        // window on the second one (past the first's right edge) must use
+        // the second monitor, not the cached first one, or the popup slides
+        // to the far side of the wrong monitor.
+        let monitors = [(0, 0, 1920, 1080), (1920, 0, 1920, 1080)];
+        assert_eq!(
+            monitor_containing(&monitors, (1932, 12)),
+            Some((1920, 0, 1920, 1080))
+        );
+        assert_eq!(
+            monitor_containing(&monitors, (100, 100)),
+            Some((0, 0, 1920, 1080))
+        );
+        assert_eq!(monitor_containing(&monitors, (5000, 12)), None);
+        assert_eq!(monitor_containing(&[], (100, 100)), None);
+        // The edge belongs to the monitor it opens into: a point exactly on
+        // the boundary is in the right-hand one, and one past the bottom of
+        // both is in neither.
+        assert_eq!(
+            monitor_containing(&monitors, (1920, 0)),
+            Some((1920, 0, 1920, 1080))
+        );
+        assert_eq!(monitor_containing(&monitors, (100, 1080)), None);
     }
 
     #[test]

@@ -47,18 +47,17 @@ impl Interpreter {
         }
     }
 
-    /// Makes the entry for a platform view element and asks the main thread
-    /// for its OS view (RFC-0069 §2).
+    /// Makes the entry for a platform view element. The OS view itself is asked
+    /// for on the first frame the element is drawn, in
+    /// [`create_platform_view`](Self::create_platform_view), because only there
+    /// is the surface it belongs to known.
     #[inline(never)]
     pub(super) fn mount_platform_view(
         &mut self,
         name: &str,
         span: crate::diagnostics::Span,
     ) -> usize {
-        let surface = self.current_surface;
-        let wake_hub = std::sync::Arc::clone(&self.wake_hub);
-        let unknown = byard_core::render::platform::info(name).is_none();
-        if unknown {
+        if byard_core::render::platform::info(name).is_none() {
             self.errors
                 .push(crate::diagnostics::CompileError::UnknownView {
                     span,
@@ -70,22 +69,14 @@ impl Interpreter {
         let slot = p.views.len();
         let id = PlatformViewId::new(p.next_id);
         p.next_id = p.next_id.wrapping_add(1);
-        let wake_slot = std::sync::Arc::new(WakeSlot::new());
-        let create = if unknown {
-            None
-        } else {
-            p.input.as_ref().map(|input| PlatformViewChange::Create {
-                view: id,
-                name: name.to_string(),
-                surface,
-                wake: wake_hub.wake_for(&wake_slot),
-                emitter: PlatformEmitter::new(id, surface, input.clone()),
-            })
-        };
         p.views.push(Some(PlatformEntry {
             id,
-            surface,
-            wake_slot,
+            // Replaced by the surface the element is first drawn in. Lowering
+            // happens before any window has been reached, so no surface id here
+            // would be the right one.
+            surface: byard_core::SurfaceId::MAIN,
+            created: false,
+            wake_slot: std::sync::Arc::new(WakeSlot::new()),
             sent: Vec::new(),
             handlers: Vec::new(),
             shown: None,
@@ -94,15 +85,55 @@ impl Interpreter {
             elem: None,
             focused: false,
         }));
-        if let Some(change) = create {
-            self.send_platform_change(change);
-        }
         slot
+    }
+
+    /// Asks the main thread for this element's OS view, the first time the
+    /// element is drawn (RFC-0069 §2), on the surface it is actually drawn in.
+    ///
+    /// A view in a hidden `when` branch, or on a panel the compositor has not
+    /// configured yet, has no OS view until it is first drawn, which is also
+    /// the first moment `Create` can name the right surface.
+    fn create_platform_view(&mut self, name: &str, slot: usize) {
+        if byard_core::render::platform::info(name).is_none() {
+            return;
+        }
+        let surface = self.current_surface;
+        let wake_hub = std::sync::Arc::clone(&self.wake_hub);
+        let Some(p) = self.platform.as_mut() else {
+            return;
+        };
+        let Some(entry) = p.views.get_mut(slot).and_then(Option::as_mut) else {
+            return;
+        };
+        // Every frame, not only the first: the placement and the hide that
+        // follows it must name the surface the element is drawn in now.
+        entry.surface = surface;
+        if entry.created {
+            return;
+        }
+        let Some(input) = p.input.clone() else {
+            return;
+        };
+        let view = entry.id;
+        let wake = wake_hub.wake_for(&entry.wake_slot);
+        entry.created = true;
+        let change = PlatformViewChange::Create {
+            view,
+            name: name.to_string(),
+            surface,
+            wake,
+            emitter: PlatformEmitter::new(view, surface, input),
+        };
+        if let Some(tx) = p.tx.as_ref() {
+            tx.send(change);
+        }
     }
 
     /// Evaluates this element's declared props and sends the ones that changed
     /// to the main thread (RFC-0069 §2).
     pub(super) fn apply_platform_props(&mut self, name: &str, slot: usize, attrs: &[Attr]) {
+        self.create_platform_view(name, slot);
         let Some(info) = byard_core::render::platform::info(name) else {
             return;
         };

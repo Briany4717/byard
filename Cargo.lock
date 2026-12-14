@@ -709,6 +709,7 @@ dependencies = [
  "wgpu",
  "windows",
  "winit",
+ "x11-dl",
  "x11rb",
  "xkbcommon-dl",
 ]
@@ -3192,6 +3193,21 @@ name = "plain"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
+
+[[package]]
+name = "platform-view-probe"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard",
+ "byard-compiler",
+ "byard-core",
+ "byard-project",
+ "crossbeam-channel",
+ "rustix 1.1.4",
+ "wayland-backend",
+ "wayland-client",
+ "x11-dl",
+]
 
 [[package]]
 name = "png"

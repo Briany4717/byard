@@ -113,6 +113,7 @@ mod unknown_method;
 mod url_encoded;
 
 mod panels;
+mod platform_views;
 mod popups;
 mod scroll_reach;
 mod unknown_name;

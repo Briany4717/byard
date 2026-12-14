@@ -1,14 +1,13 @@
 //! The platform-view host on platforms that do not have one yet.
 //!
-//! Linux gets a `wl_subsurface` host in #598 and Windows a `DirectComposition`
-//! one in its own issue (RFC-0069 §3, §9). Until then a platform view creates
-//! nothing here: the Rust half is never called, and the byld element still
-//! lays out and draws its placeholder, so a program using one runs rather than
-//! stopping on a host that cannot embed it.
+//! Windows gets a `DirectComposition` host in its own issue (RFC-0069 §3). Until
+//! then a platform view creates nothing here: the Rust half is never called,
+//! and the byld element still lays out and draws its placeholder, so a program
+//! using one runs rather than stopping on a host that cannot embed it.
 //!
-//! The same is true of a promoted overlay (RFC-0069 §6): without a host above
-//! the platform views there is nowhere to composite its child surface, so it
-//! draws only in the window's surface, where the OS view covers it.
+//! The same is true of a promoted overlay (RFC-0069 §6) here: without a host
+//! above the platform views there is nowhere to composite its child surface, so
+//! it draws only in the window's surface, where the OS view covers it.
 
 #![allow(clippy::unused_self)]
 
@@ -26,6 +25,10 @@ pub(super) struct HostView;
 impl HostView {
     pub(super) fn place(&self, _placement: &Placement, _scale: f64) {}
 
+    /// Nothing was placed in a platform transaction, so nothing is left to
+    /// apply after the present.
+    pub(super) fn after_present(&self) {}
+
     pub(super) fn parent(&self) -> HostParent {
         HostParent::new(std::ptr::NonNull::dangling(), HostKind::Layer)
     }
@@ -36,7 +39,7 @@ impl HostView {
 impl Backend {
     pub(super) fn attach(&mut self, _window: &byard_core::WindowContext<'_>) {}
 
-    pub(super) fn detach(&mut self) {}
+    pub(super) fn detach(&mut self, _window: &byard_core::WindowContext<'_>) {}
 
     pub(super) fn scale(&self, _surface: byard_core::SurfaceId) -> f64 {
         1.0
@@ -61,11 +64,14 @@ impl Backend {
     ) {
     }
 
-    pub(super) fn retain_overlays(&mut self, _seen: &[OverlayId]) {}
+    pub(super) fn retain_overlays(&mut self, _surface: byard_core::SurfaceId, _seen: &[OverlayId]) {
+    }
 
     pub(super) fn focus(&self, _surface: byard_core::SurfaceId, _host: Option<&HostView>) {}
 
     pub(super) fn begin(&self) {}
 
     pub(super) fn commit(&self) {}
+
+    pub(super) fn commit_surface(&self, _surface: byard_core::SurfaceId) {}
 }

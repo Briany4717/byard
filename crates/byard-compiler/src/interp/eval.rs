@@ -1346,8 +1346,11 @@ pub(super) struct PlatformState {
 pub(super) struct PlatformEntry {
     /// The id the main thread knows its OS view by.
     pub(super) id: PlatformViewId,
-    /// The surface it is placed in.
+    /// The surface it is placed in: the one it was last drawn in, which is the
+    /// one its `Create` named.
     pub(super) surface: byard_core::SurfaceId,
+    /// Whether the main thread has been asked for its OS view.
+    pub(super) created: bool,
     /// The wake slot behind the [`Wake`](byard_core::Wake) its OS half holds.
     pub(super) wake_slot: std::sync::Arc<byard_core::relay::WakeSlot>,
     /// The prop values already sent, so only changes are queued.

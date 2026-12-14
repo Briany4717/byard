@@ -81,7 +81,8 @@ fn wired_input(
     let changes = byard_core::relay::PlatformChangeSender::new();
     let (input, input_rx) = crossbeam_channel::unbounded();
     let sender = byard_core::relay::InputSender::new(input);
-    // Before lowering: mounting a platform view is what asks for its OS view.
+    // Lowering makes the entry; the first frame the element is drawn on asks
+    // for its OS view, since only then is its surface known.
     interp.set_platform_channels(changes.clone(), sender.clone());
     let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
     let view = parsed

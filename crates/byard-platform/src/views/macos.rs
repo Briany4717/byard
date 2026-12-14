@@ -108,6 +108,8 @@ pub(super) struct Backend {
 /// overlay is composited through, above the platform views (RFC-0069 §6).
 struct OverlayView {
     id: byard_core::render::OverlayId,
+    /// The window it is drawn above, so detaching that window removes it.
+    surface: byard_core::SurfaceId,
     view: Retained<NSView>,
 }
 
@@ -156,6 +158,14 @@ impl HostView {
             set_clip(&layer, radii);
         }
     }
+
+    /// The `CATransaction` applies the placement with the present, so there is
+    /// nothing left to do after it.
+    #[allow(
+        clippy::unused_self,
+        reason = "the shared host code calls after_present on every host view"
+    )]
+    pub(super) fn after_present(&self) {}
 
     pub(super) fn parent(&self) -> HostParent {
         HostParent::new(
@@ -206,11 +216,16 @@ impl Backend {
         }
     }
 
-    pub(super) fn detach(&mut self) {
-        for overlay in self.overlays.drain(..) {
-            overlay.view.removeFromSuperview();
-        }
-        self.windows.clear();
+    pub(super) fn detach(&mut self, window: &byard_core::WindowContext<'_>) {
+        let surface = window.surface();
+        self.overlays.retain(|overlay| {
+            let keep = overlay.surface != surface;
+            if !keep {
+                overlay.view.removeFromSuperview();
+            }
+            keep
+        });
+        self.windows.retain(|w| w.surface != surface);
     }
 
     /// Places a promoted overlay's child view above every platform view, and
@@ -270,6 +285,7 @@ impl Backend {
             content.addSubview(&view);
             self.overlays.push(OverlayView {
                 id: overlay.id,
+                surface,
                 view: view.clone(),
             });
             (view, true)
@@ -285,10 +301,10 @@ impl Backend {
 
     /// Removes the child views of overlays that closed this frame; the engine
     /// drops their surfaces and the memory with them (RFC-0069 §6).
-    pub(super) fn retain_overlays(&mut self, seen: &[OverlayId]) {
+    pub(super) fn retain_overlays(&mut self, surface: byard_core::SurfaceId, seen: &[OverlayId]) {
         let mut at = 0;
         while at < self.overlays.len() {
-            if seen.contains(&self.overlays[at].id) {
+            if self.overlays[at].surface != surface || seen.contains(&self.overlays[at].id) {
                 at += 1;
                 continue;
             }
@@ -399,6 +415,12 @@ impl Backend {
     pub(super) fn commit(&self) {
         CATransaction::commit();
     }
+
+    #[allow(
+        clippy::unused_self,
+        reason = "the shared host code calls commit_surface on every backend"
+    )]
+    pub(super) fn commit_surface(&self, _surface: byard_core::SurfaceId) {}
 }
 
 /// The main-thread marker: the real one in a run, and in the unit tests one
@@ -943,7 +965,7 @@ mod tests {
         assert!(!is_new);
 
         // Closing it removes it; the platform view stays.
-        b.retain_overlays(&[]);
+        b.retain_overlays(byard_core::SurfaceId::MAIN, &[]);
         assert!(b.overlays.is_empty());
         assert!(
             content.subviews().iter().all(|v| !same_view(&v, &view)),

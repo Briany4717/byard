@@ -1,0 +1,148 @@
+// RFC-0069 §3, §9: platform views on Linux, as a picture.
+//
+// Run it from the repository root:
+//   cargo run -p platform-view-probe
+//
+// A `Probe` is the app's own platform view (src/probe). Each time its element
+// is resized it fills its whole OS surface with `color`, draws a one physical
+// pixel border in `border`, and nothing else. The pink ring around it is drawn
+// by Byard (`Framed` below), one pixel outside the element's rectangle, so the
+// two can be compared: the OS view should sit exactly inside the pink frame.
+//
+// The four window probes cover the cases RFC-0069 §3 names: a plain element, a
+// view scrolled and clipped by a `ScrollView`, a view on a `NavStack` screen
+// that another screen slides over, and a view beside a button whose width
+// animates every frame of a spring. The bar at the bottom is a layer-shell
+// `Panel`, and its probe is shown and hidden by a button in the panel.
+View Main() {
+    var scrollY: Float = 0.0
+    var path = "/"
+    var wide = false
+    var panelProbe = true
+
+    Window #[title: "Platform view probe", width: 1100, height: 780] {
+        Column #[bg: 0x0E0F14, p: 28, gap: 22, grow: 1] {
+            Column #[gap: 6] {
+                Text("Platform views on Linux") #[color: 0xF2F3F8, size: 24, weight: bold]
+                Text("Each blue rectangle is an OS surface Host paints; the pink ring is Byard's frame, one pixel outside its rect.")
+                    #[color: 0x9AA0AE, size: 14]
+            }
+
+            Row #[gap: 24, align: start] {
+                Column #[gap: 8] {
+                    Text("Plain") #[color: 0xD8DBE6, size: 14]
+                    Framed(fill: 0x2F6BFF, edge: 0xFFD166, frame: 0xFF4D6D, w: 300.0, h: 160.0)
+                    Text("follows layout") #[color: 0x7B8191, size: 12]
+                }
+
+                Column #[gap: 8] {
+                    Text("Inside a ScrollView") #[color: 0xD8DBE6, size: 14]
+                    ScrollView #[width: 320, height: 232, offset: (0, scrollY), bg: 0x171922] {
+                        Column #[p: 12, gap: 16] {
+                            Framed(
+                                fill: 0x2F6BFF,
+                                edge: 0xFFD166,
+                                frame: 0xFF4D6D,
+                                w: 276.0,
+                                h: 140.0,
+                            )
+                            Box #[width: 276, height: 90, bg: 0x232633, radius: 10] {}
+                            Box #[width: 276, height: 90, bg: 0x232633, radius: 10] {}
+                            Box #[width: 276, height: 90, bg: 0x232633, radius: 10] {}
+                        }
+                    }
+                    Text("wheel over it: the OS view moves and clips") #[color: 0x7B8191, size: 12]
+                }
+
+                Column #[gap: 8] {
+                    Text("On a NavStack screen") #[color: 0xD8DBE6, size: 14]
+                    NavStack(path: path) #[width: 320, height: 262, transition: slide] {
+                        route "/" {
+                            Column #[p: 12, gap: 12] {
+                                Framed(
+                                    fill: 0x2F6BFF,
+                                    edge: 0xFFD166,
+                                    frame: 0xFF4D6D,
+                                    w: 276.0,
+                                    h: 150.0,
+                                )
+                                Button("Push detail") #[
+                                    height: 40,
+                                    radius: 10,
+                                    bg: 0x2A2E3C,
+                                    color: 0xE6E8F0,
+                                ]
+                                    => path = "/detail"
+                            }
+                        }
+                        route "/detail" {
+                            Column #[p: 12, gap: 12] {
+                                Framed(
+                                    fill: 0x2F6BFF,
+                                    edge: 0xFFD166,
+                                    frame: 0xFF4D6D,
+                                    w: 276.0,
+                                    h: 150.0,
+                                )
+                                Button("Back") #[
+                                    height: 40,
+                                    radius: 10,
+                                    bg: 0x2A2E3C,
+                                    color: 0xE6E8F0,
+                                ]
+                                    => back(path)
+                            }
+                        }
+                    }
+                    Text("the covered screen's OS view is hidden, not destroyed") #[
+                        color: 0x7B8191,
+                        size: 12,
+                    ]
+                }
+            }
+
+            Column #[gap: 8] {
+                Text("Beside a button that animates its width") #[color: 0xD8DBE6, size: 14]
+                Row #[gap: 16, align: center] {
+                    Button("Widen") #[
+                        width: wide ? 300.0 : 120.0 with anim.spring(),
+                        height: 52,
+                        radius: 12,
+                        bg: 0x2A2E3C,
+                        color: 0xE6E8F0,
+                    ] => wide = !wide
+                    Framed(fill: 0x2F6BFF, edge: 0xFFD166, frame: 0xFF4D6D, w: 280.0, h: 130.0)
+                    Text("the probe follows every frame of the spring") #[color: 0x7B8191, size: 12]
+                }
+            }
+        }
+    }
+
+    Panel #[edge: bottom, height: 96, namespace: "probe-panel"] {
+        Row #[bg: 0xE0161821, p: (12, 18), gap: 18, align: center, mx: 16, my: 8] {
+            Column #[gap: 4] {
+                Text("Panel (layer-shell)") #[color: 0xF2F3F8, size: 14, weight: bold]
+                Button("Toggle panel probe") #[
+                    height: 32,
+                    radius: 9,
+                    bg: 0x2A2E3C,
+                    color: 0xE6E8F0,
+                ] => panelProbe = !panelProbe
+            }
+            when panelProbe {
+                Framed(fill: 0x2F6BFF, edge: 0xFFD166, frame: 0xFF4D6D, w: 380.0, h: 54.0)
+            }
+            Spacer
+            Text("a platform view inside a layer surface") #[color: 0x7B8191, size: 12]
+        }
+    }
+}
+
+// A platform view ringed by a Byard frame. The `Box` is two pixels larger than
+// the probe and pads it by one, so its one pixel border, drawn inside the box,
+// is the ring immediately around the OS view's rectangle.
+View Framed(fill: Color, edge: Color, frame: Color, w: Float, h: Float) {
+    Box #[width: w + 2, height: h + 2, p: 1, border: frame, border_width: 1] {
+        Probe #[color: fill, border: edge, width: w, height: h]
+    }
+}

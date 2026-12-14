@@ -145,6 +145,9 @@ raw-window-handle = "0.6"
 xkbcommon-dl = "0.4"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+# RFC-0069 §9: the X11 child-window host. winit already loads Xlib on X11, so
+# this is the same library, named here because this crate now calls it.
+x11-dl = "2.21"
 # RFC-0073 §2: on X11, winit drops the coordinates of its `XdndPosition`
 # messages, and a drag source's pointer grab means the target window gets no
 # motion events either, so a file event would route at a stale pointer. This

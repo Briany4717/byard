@@ -10,8 +10,10 @@
 //!
 //! The presenter wraps the whole of a changed frame in the platform's
 //! transaction ([`present`](PlatformViewsShared::present)): on macOS a
-//! `CATransaction` whose commit also presents the Byard frame, so the OS views
-//! and the content around them land together and never one frame apart.
+//! `CATransaction` whose commit also presents the Byard frame, on Wayland a
+//! synchronised subsurface commit that the parent's present applies, so the OS
+//! views and the content around them land together and never one frame apart.
+//! X11 has no such transaction, and says so.
 //!
 //! # Cost when unused
 //!
@@ -148,15 +150,24 @@ impl Hosts {
         self.backend.attach(window);
     }
 
-    fn detach(&mut self, _window: &WindowContext<'_>) {
-        for mut entry in self.live.drain(..) {
+    /// Lets go of one window: its OS views and overlays go with it, and the
+    /// views of the program's other windows stay.
+    fn detach(&mut self, window: &WindowContext<'_>) {
+        let surface = window.surface();
+        let mut at = 0;
+        while at < self.live.len() {
+            if self.live[at].surface != surface {
+                at += 1;
+                continue;
+            }
+            let mut entry = self.live.remove(at);
             if let Some(mut cx) = host_for(&self.backend, &entry) {
                 entry.view.destroy(&mut cx);
             }
             entry.host.remove();
         }
-        self.occluded.clear();
-        self.backend.detach();
+        self.occluded.retain(|&s| s != surface);
+        self.backend.detach(window);
     }
 
     fn occluded(&mut self, surface: byard_core::SurfaceId, occluded: bool) {
@@ -192,6 +203,12 @@ impl Hosts {
                 if let Some(mut cx) = host_for(&self.backend, entry) {
                     entry.view.visibility(true, &mut cx);
                 }
+            }
+        }
+        self.backend.commit_surface(surface);
+        for entry in &self.live {
+            if entry.surface == surface {
+                entry.host.after_present();
             }
         }
         self.backend.commit();
@@ -233,7 +250,7 @@ impl Hosts {
                 self.backend.show_overlay(surface, overlay, host);
             }
         }
-        self.backend.retain_overlays(&seen);
+        self.backend.retain_overlays(surface, &seen);
         #[cfg(test)]
         if !overlays.is_empty() {
             self.trace.push("overlays");
@@ -241,6 +258,14 @@ impl Hosts {
         present();
         #[cfg(test)]
         self.trace.push("present");
+        // A host whose placement was applied in synchronised mode lets its
+        // embedded engine present on its own again, now that the parent
+        // commit that carried the move is done (RFC-0069 §3).
+        for placement in placements {
+            if let Some(entry) = self.live.iter().find(|l| l.id == placement.view) {
+                entry.host.after_present();
+            }
+        }
         self.backend.commit();
         #[cfg(test)]
         self.trace.push("commit");

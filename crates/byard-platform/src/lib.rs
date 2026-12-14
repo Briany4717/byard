@@ -1672,6 +1672,13 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                     let insets = slot.chrome.insets(&slot.window);
                     self.host.on_safe_insets(surface, insets);
                 }
+                // The platform-view hosts keep the scale they were attached
+                // with, so a move to another monitor tells them again
+                // (RFC-0069 §1, §9). Attaching is idempotent.
+                if !self.views.is_empty() {
+                    let context = WindowContext::new(&*window, surface, scale_factor);
+                    self.views.attached(&context);
+                }
                 window.request_redraw();
             }
 

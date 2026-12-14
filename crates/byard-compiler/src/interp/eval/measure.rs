@@ -311,8 +311,20 @@ pub(super) fn children(expr: &Expr) -> Vec<&Expr> {
                 AttrKind::Event { action, .. } => action,
             })
             .collect(),
-        Expr::ControllerCall { call, ok, err, .. } => std::iter::once(call.as_ref())
-            .chain([ok, err].into_iter().flatten().map(|a| a.action.as_ref()))
+        Expr::ControllerCall {
+            call,
+            each,
+            done,
+            ok,
+            err,
+            ..
+        } => std::iter::once(call.as_ref())
+            .chain(
+                [each, done, ok, err]
+                    .into_iter()
+                    .flatten()
+                    .map(|a| a.action.as_ref()),
+            )
             .collect(),
     }
 }

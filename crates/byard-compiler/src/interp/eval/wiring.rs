@@ -158,6 +158,7 @@ impl Interpreter {
                     continue;
                 };
                 let layout = Layout::new([r.x, r.y, r.w, r.h]);
+                let mut cx = byard_core::render::EventCtx::new();
                 let handled = entry.view.on_event(
                     &ViewEvent {
                         kind: ev.kind,
@@ -166,7 +167,13 @@ impl Interpreter {
                         payload: ev.payload.clone(),
                     },
                     layout,
+                    &mut cx,
                 );
+                if let Some(icon) = cx.cursor()
+                    && let Some(slot_cursor) = self.native_cursors.get_mut(target.slot)
+                {
+                    *slot_cursor = Some(icon);
+                }
                 if handled == Handled::Yes {
                     consumed[i] = true;
                     break;
@@ -213,6 +220,7 @@ impl Interpreter {
                 wake_slot,
             }));
         }
+        self.native_cursors.push(None);
         slot
     }
 
@@ -383,6 +391,10 @@ impl Interpreter {
                     "drag_start" => super::events::EventKind::DragStart,
                     "drag" => super::events::EventKind::Drag,
                     "drag_end" => super::events::EventKind::DragEnd,
+                    // RFC-0073 §2: dropping onto an element.
+                    "drag_over" => super::events::EventKind::DragOver,
+                    "drag_leave" => super::events::EventKind::DragLeave,
+                    "drop" => super::events::EventKind::Drop,
                     // RFC-0012 S2: `focus =>`/`blur =>` sugar over `focused_sig`'s
                     // edges, registered as ordinary handlers here; `steal_focus`
                     // fires them directly (see `interp::events::EventKind::Focus`).
@@ -406,6 +418,64 @@ impl Interpreter {
         }
     }
 
+    /// Registers what an element takes from drops and offers to drag out
+    /// (RFC-0073 §2): `drop_accept` makes it a target, `drag_out` says what a
+    /// drag that leaves the window carries.
+    pub(super) fn register_drag_extras(
+        &mut self,
+        attrs: &[Attr],
+        elem: u32,
+        rect: crate::interp::intrinsics::Rect,
+    ) {
+        use super::events::{DragOut, DragOutKind, DropAccept};
+        for attr in attrs {
+            let AttrKind::Prop { value } = &attr.kind else {
+                continue;
+            };
+            match attr.name.as_str() {
+                "drop_accept" => {
+                    let mut kinds = DropAccept::default();
+                    // `[.files, .urls]`: each item is the keyword of a kind,
+                    // written with its dot, bare, or as text.
+                    if let Expr::Array(items, _) = value {
+                        for item in items {
+                            if let Some(word) = Self::keyword_token(item) {
+                                if let Some(kind) = byard_core::DropKind::from_keyword(word) {
+                                    kinds.insert(kind);
+                                }
+                            }
+                        }
+                    }
+                    self.router.drop_target(elem, rect, kinds);
+                }
+                "drag_out" => {
+                    // `{ kind: .file, value: path }`: the kind is a keyword,
+                    // the value an expression, so a tab's path follows state.
+                    let Expr::Record { fields, .. } = value else {
+                        continue;
+                    };
+                    let kind = fields
+                        .iter()
+                        .find(|(name, _)| name.as_str() == "kind")
+                        .and_then(|(_, value)| Self::keyword_token(value))
+                        .and_then(DragOutKind::from_keyword)
+                        .unwrap_or(DragOutKind::File);
+                    let value = fields
+                        .iter()
+                        .find(|(name, _)| name.as_str() == "value")
+                        .map(|(_, value)| self.eval_pure(value));
+                    if let Some(Value::Str(value)) = value {
+                        if !value.is_empty() {
+                            self.router.set_drag_out(elem, DragOut { kind, value });
+                            self.router.track_region(elem, rect);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Wraps `inner` so that it is called with a `PointerEvent` (or, for a
     /// drag event, a `DragEvent`) record (RFC-0063 §2): the pointer relative
     /// to `bounds`, the ancestors' transform undone. Other kinds are returned
@@ -417,6 +487,48 @@ impl Interpreter {
         bounds: crate::interp::intrinsics::Rect,
     ) -> super::events::Action {
         use super::events::EventKind as K;
+        let frame = self.router.current_frame();
+        // RFC-0073 §2: a drop handler is given what was dropped, with `at`
+        // relative to the element like a pointer event's `x`/`y`.
+        if matches!(kind, K::DragOver | K::Drop) {
+            let names = ["x", "y"].map(crate::symbol::Symbol::intern);
+            return Box::new(move |ctx, payload| {
+                let record = match payload {
+                    Some(Value::Record(fields)) => {
+                        let mut fields = fields.clone();
+                        if let Some(slot) = fields.iter_mut().find(|(n, _)| n.as_str() == "at") {
+                            if let Value::Record(at) = &mut slot.1 {
+                                let x = at
+                                    .iter()
+                                    .find(|(n, _)| n.as_str() == "x")
+                                    .and_then(|(_, v)| match v {
+                                        Value::Float(f) => Some(*f),
+                                        _ => None,
+                                    })
+                                    .unwrap_or(0.0);
+                                let y = at
+                                    .iter()
+                                    .find(|(n, _)| n.as_str() == "y")
+                                    .and_then(|(_, v)| match v {
+                                        Value::Float(f) => Some(*f),
+                                        _ => None,
+                                    })
+                                    .unwrap_or(0.0);
+                                let (px, py) =
+                                    super::events::local_point(frame, (x as f32, y as f32));
+                                at.clear();
+                                at.push((names[0].clone(), Value::Float(f64::from(px - bounds.x))));
+                                at.push((names[1].clone(), Value::Float(f64::from(py - bounds.y))));
+                            }
+                        }
+                        Value::Record(fields)
+                    }
+                    Some(other) => other.clone(),
+                    None => Value::Unit,
+                };
+                inner(ctx, Some(&record));
+            });
+        }
         let drag = match kind {
             K::DragStart | K::Drag | K::DragEnd => true,
             K::PointerDown
@@ -427,7 +539,6 @@ impl Interpreter {
             | K::Hover => false,
             _ => return inner,
         };
-        let frame = self.router.current_frame();
         let names = ["x", "y", "width", "height", "dx", "dy"].map(crate::symbol::Symbol::intern);
         Box::new(move |ctx, _| {
             let pos = super::events::CURRENT_EVENT_POS.with(std::cell::Cell::get);
@@ -443,6 +554,29 @@ impl Interpreter {
                 let (sx, sy) = super::events::local_point(frame, start);
                 fields.push((names[4].clone(), Value::Float(f64::from(px - sx))));
                 fields.push((names[5].clone(), Value::Float(f64::from(py - sy))));
+                // RFC-0073 §2: whether the drag ended outside the window, and
+                // where that is on the screen.
+                if kind == K::DragEnd {
+                    let outside = super::events::CURRENT_DRAG_OUTSIDE.with(std::cell::Cell::get);
+                    let (sx, sy) = super::events::CURRENT_SCREEN_POS.with(std::cell::Cell::get);
+                    fields.push((
+                        crate::symbol::Symbol::intern("outside"),
+                        Value::Bool(outside),
+                    ));
+                    fields.push((
+                        crate::symbol::Symbol::intern("screen"),
+                        Value::Record(vec![
+                            (
+                                crate::symbol::Symbol::intern("x"),
+                                Value::Float(f64::from(sx)),
+                            ),
+                            (
+                                crate::symbol::Symbol::intern("y"),
+                                Value::Float(f64::from(sy)),
+                            ),
+                        ]),
+                    ));
+                }
             }
             inner(ctx, Some(&Value::Record(fields)));
         })
@@ -539,6 +673,88 @@ impl Interpreter {
         }
     }
 
+    /// The cursor icon an element's `cursor:` names, if it has one (RFC-0073 §4).
+    ///
+    /// A keyword, bare or quoted, is read from the syntax and evaluates nothing.
+    /// A `?:` evaluates its condition and reads the chosen branch; any other
+    /// expression is evaluated to text and parsed as a cursor keyword.
+    pub(super) fn declared_cursor(&mut self, attrs: &[Attr]) -> Option<byard_core::CursorIcon> {
+        let value = attrs.iter().find_map(|a| match &a.kind {
+            AttrKind::Prop { value } if a.name.as_str() == "cursor" => Some(value),
+            _ => None,
+        })?;
+        self.cursor_of(value)
+    }
+
+    fn cursor_of(&mut self, value: &Expr) -> Option<byard_core::CursorIcon> {
+        if let Some(word) = Self::enum_token(value)
+            && let Some(icon) = byard_core::CursorIcon::from_keyword(word)
+        {
+            return Some(icon);
+        }
+        match value {
+            Expr::Ternary {
+                cond, then, els, ..
+            } => {
+                let chosen = if self.eval_pure(cond).as_bool() == Some(true) {
+                    then
+                } else {
+                    els
+                };
+                self.cursor_of(chosen)
+            }
+            Expr::Ident(sym, _) if self.env.lookup(sym).is_none() => None,
+            Expr::StrLit(parts, _) if matches!(parts.as_slice(), [StrPart::Text(_)]) => None,
+            other => {
+                let Value::Str(text) = self.eval_pure(other) else {
+                    return None;
+                };
+                let icon = byard_core::CursorIcon::from_keyword(&text);
+                if icon.is_none() {
+                    self.report_not_in_enum(other.span(), &text, &byard_core::CursorIcon::KEYWORDS);
+                }
+                icon
+            }
+        }
+    }
+
+    /// Registers an element's cursor hit region if it sets `cursor:`, is a
+    /// `TextField`, is `disabled`, or has a native view cursor override
+    /// (RFC-0073 §4). Elements that do none of these pay nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn register_element_cursor(
+        &mut self,
+        element_name: &str,
+        attrs: &[Attr],
+        elem_idx: Option<u32>,
+        rect: crate::interp::intrinsics::Rect,
+        scroll_shift: (f32, f32),
+        cull_clip: Option<byard_core::frame::Rect>,
+        native_override: Option<byard_core::CursorIcon>,
+    ) {
+        if self.router.passes_pointer() {
+            return;
+        }
+        let icon = if let Some(icon) = native_override {
+            Some(icon)
+        } else if attrs.iter().any(|a| a.name.as_str() == "cursor") {
+            self.declared_cursor(attrs)
+        } else if attrs.iter().any(|a| a.name.as_str() == "disabled")
+            && self.eval_bool_prop(attrs, "disabled") == Some(true)
+        {
+            Some(byard_core::CursorIcon::Default)
+        } else if element_name == "TextField" {
+            Some(byard_core::CursorIcon::Text)
+        } else {
+            None
+        };
+        let Some(icon) = icon else {
+            return;
+        };
+        let clipped = super::scroll::scrolled_hit_rect(rect, scroll_shift, cull_clip);
+        self.router.register_cursor(elem_idx, clipped, icon);
+    }
+
     /// The role an element's `a11y_role:` names, if it has one.
     ///
     /// A keyword, bare or quoted, is read from the syntax and evaluates nothing,
@@ -581,17 +797,17 @@ impl Interpreter {
                 };
                 let role = AccessRole::from_keyword(&text);
                 if role.is_none() {
-                    self.report_not_a_role(other.span(), &text);
+                    self.report_not_in_enum(other.span(), &text, &AccessRole::KEYWORDS);
                 }
                 role
             }
         }
     }
 
-    /// A role that came to text which is no role: reported once per place, as
-    /// the checker reports a keyword outside the set, with the closest word.
-    fn report_not_a_role(&mut self, span: crate::diagnostics::Span, text: &str) {
-        let known = AccessRole::KEYWORDS;
+    /// An enum attribute that came to text outside its keyword set: reported
+    /// once per place, as the checker reports a literal keyword, with the
+    /// closest word.
+    fn report_not_in_enum(&mut self, span: crate::diagnostics::Span, text: &str, known: &[&str]) {
         let hint = crate::util::closest_match(text, known.iter().copied())
             .map(|h| format!(" (did you mean `{h}`?)"))
             .unwrap_or_default();
@@ -686,6 +902,19 @@ impl Interpreter {
             return;
         }
         self.dispatch_events_bound(events);
+        if let Some((kind, value)) = self.router.take_pending_drag_out() {
+            self.pending_drag_out = Some(byard_core::DragOutRequest {
+                surface: byard_core::SurfaceId::MAIN,
+                kind,
+                value,
+            });
+        }
+    }
+
+    /// Takes a pending OS drag-out request produced when a drag on a `drag_out`
+    /// element left its window (RFC-0073 §2).
+    pub fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.pending_drag_out.take()
     }
 
     /// [`dispatch_events`](Self::dispatch_events) for the surface that is
@@ -704,11 +933,23 @@ impl Interpreter {
             byard_core::telemetry::ScopeKind::Interpreter
         );
 
+        // RFC-0073 §2: whether a drag ends outside the window is measured
+        // against what is drawn this frame.
+        self.router.set_surface_size(self.viewport);
+
         // RFC-0039: offer each event to the native views under the pointer,
         // innermost first, before anything else looks at it. A view that
         // handles one stops it there, which is the rule an intrinsic's handler
         // follows; a view that declines is invisible to the rest of routing,
         // which is the rule an element with no listener follows (RFC-0003).
+        // RFC-0073 §4: track the pointer position even when a native view
+        // consumes the event, so cursor hit-testing always knows where the
+        // pointer is.
+        for ev in events {
+            if ev.kind.is_positional() {
+                self.router.set_pointer_pos(ev.pos);
+            }
+        }
         let mut consumed = self.dispatch_to_native_views(events);
         // RFC-0040: composition is engine state, applied here rather than
         // routed to an app handler, and never offered to anything else.
@@ -724,6 +965,11 @@ impl Interpreter {
                     consumed[i] = true;
                     if let Some(InputPayload::Bool(focused)) = ev.payload.as_ref() {
                         self.caret.window_blurred = !*focused;
+                        if !*focused {
+                            // No key up comes for a key held when the window
+                            // lost the keyboard.
+                            self.clear_shortcut_held();
+                        }
                     }
                 }
                 CoreKind::SystemScheme => {
@@ -772,6 +1018,25 @@ impl Interpreter {
                         }
                     }
                 }
+                CoreKind::SurfaceVisibility => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Bool(visible)) = ev.payload.as_ref() {
+                        let hidden = !*visible;
+                        if self.main_hidden != hidden {
+                            self.main_hidden = hidden;
+                            if hidden {
+                                self.stop_blink();
+                            } else {
+                                self.retained.invalidated = true;
+                                self.paint.reset();
+                                self.surface_revealing = true;
+                            }
+                            for entry in self.native_views.iter_mut().flatten() {
+                                entry.view.on_visibility(*visible);
+                            }
+                        }
+                    }
+                }
                 // A surface's close request is the program's, not an
                 // element's (RFC-0068 §2).
                 CoreKind::CloseRequest
@@ -785,6 +1050,12 @@ impl Interpreter {
                 CoreKind::PlatformEvent => {
                     consumed[i] = true;
                     self.dispatch_platform_event(ev);
+                }
+                // RFC-0073 §2: where the window is, for a drag that ends
+                // outside and reports a screen point.
+                CoreKind::WindowPosition => {
+                    consumed[i] = true;
+                    self.router.set_window_origin(ev.pos);
                 }
                 _ => {}
             }
@@ -812,6 +1083,10 @@ impl Interpreter {
                     CoreKind::LongPress => CompKind::LongPress,
                     CoreKind::DoubleTap => CompKind::DoubleTap,
                     CoreKind::Secondary => CompKind::Secondary,
+                    // RFC-0073 §2: dropping onto an element.
+                    CoreKind::DragOver => CompKind::DragOver,
+                    CoreKind::DragLeave => CompKind::DragLeave,
+                    CoreKind::Drop => CompKind::Drop,
                     // Consumed by `apply_composition` above, never routed.
                     CoreKind::Composition
                     | CoreKind::CompositionCommit
@@ -825,7 +1100,9 @@ impl Interpreter {
                     | CoreKind::SurfaceResized
                     | CoreKind::Screens
                     | CoreKind::PopupDone
-                    | CoreKind::PlatformEvent => {
+                    | CoreKind::PlatformEvent
+                    | CoreKind::SurfaceVisibility
+                    | CoreKind::WindowPosition => {
                         unreachable!(
                             "composition, window focus, scheme and accessibility events are consumed before routing"
                         )
@@ -847,6 +1124,9 @@ impl Interpreter {
                     InputPayload::Screens(_) | InputPayload::Platform { .. } => {
                         Value::Str(String::new())
                     }
+                    // RFC-0073 §2: what a drop delivered, as the record a
+                    // `drop`/`drag_over` handler reads.
+                    InputPayload::Drop(data) => drop_record(data),
                 });
                 CompEvent {
                     kind,
@@ -1060,9 +1340,26 @@ impl Interpreter {
         // RFC-0026: a navigation that settled during this frame's render.
         self.fire_route_changes();
 
+        // A key up makes its chord fresh again for the next press, before the
+        // router sees it (the shortcut table outlives the press).
+        for ev in &comp_events {
+            if ev.kind == CompKind::KeyUp {
+                if let Some(Value::Str(key)) = &ev.value {
+                    self.shortcut_key_up(key);
+                }
+            }
+        }
         let focused = self.router.focused();
-        self.router
+        // Whatever no focused element claimed goes on to the program-wide
+        // shortcut table (RFC-0071 §2): one hash lookup, wherever focus is.
+        let unhandled = self
+            .router
             .dispatch_tick(&mut self.ctx, Some(&self.atlas), comp_events);
+        for ev in unhandled {
+            if let Some(Value::Str(key)) = &ev.value {
+                let _ = self.fire_shortcut(ev.mods, key);
+            }
+        }
         self.router.forget_address();
         self.reveal_focus(focused);
         // RFC-0040 §6: routing may have moved focus away from a composition.
@@ -1071,4 +1368,29 @@ impl Interpreter {
         // may have started the blink over.
         self.settle_blink();
     }
+}
+
+/// A platform drop as the record a `drop`/`drag_over` handler reads
+/// (RFC-0073 §2): `{ files, urls, text, image, at }`, with a missing text or
+/// image as nothing and each file or URL a `Str`.
+fn drop_record(data: &byard_core::DropData) -> Value {
+    use crate::symbol::Symbol;
+    let list = |items: &[String]| Value::List(items.iter().cloned().map(Value::Str).collect());
+    let text = data.text.clone().map_or(Value::Unit, Value::Str);
+    let image = data.image.as_ref().map_or(Value::Unit, |bytes| {
+        Value::List(bytes.iter().map(|b| Value::Int(i64::from(*b))).collect())
+    });
+    Value::Record(vec![
+        (Symbol::intern("files"), list(&data.files)),
+        (Symbol::intern("urls"), list(&data.urls)),
+        (Symbol::intern("text"), text),
+        (Symbol::intern("image"), image),
+        (
+            Symbol::intern("at"),
+            Value::Record(vec![
+                (Symbol::intern("x"), Value::Float(f64::from(data.at.0))),
+                (Symbol::intern("y"), Value::Float(f64::from(data.at.1))),
+            ]),
+        ),
+    ])
 }

@@ -46,8 +46,14 @@ first_frame_ms = 3000
 # menus and Wayland shell branch: the two growths add up, and the stripped
 # binary is 25_718_840 bytes locally. The new ceiling is that size plus 1%,
 # rounded up.
+# Lowered from 25_980_000: on Linux winit now builds without its Wayland
+# backend (`rwh_06` and `x11` only, dropping `sctk-adwaita`, `ab_glyph` and
+# winit's Wayland stack), so Wayland is linked once through Byard's shell
+# backend. The stripped binary drops from 25_718_840 to 24_488_192 bytes
+# locally (398_968 bytes below main's 24_887_160). The new ceiling is that
+# measured size plus 1%, rounded up.
 # Read by the `budgets` job in .github/workflows/ci.yml.
-aura_weather_stripped_bytes = 25_980_000
+aura_weather_stripped_bytes = 24_740_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of

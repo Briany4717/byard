@@ -1,12 +1,12 @@
 // The cut under the tagline: the layers under an app.
 //
 // Other stacks put a browser engine, a JavaScript runtime, a virtual machine, a
-// garbage collector or a bridge between the interface and the GPU. The
-// firefly from the mark lands on your views and dives through them. Each one
-// it touches goes dashed (not here) and falls away. The views come down onto
-// Rust, the firefly runs through Rust into the GPU, and carries the light back
-// up, where it draws the interface and settles on it. It flies like a beetle:
-// the wing cases lift and the hind wings under them beat.
+// garbage collector or a bridge between the interface and the GPU. Each layer
+// is a plate. The firefly from the mark lands on your views and dives through
+// the plates; each one it touches is struck out and falls away. The views come
+// down onto Rust, the firefly runs through Rust into the GPU, and carries the
+// light back up, where it draws the interface and settles on it. It flies like
+// a beetle: the wing cases lift and the hind wings under them beat.
 //
 // It reads its colours from the canvas's CSS, so it follows the theme. The
 // layers move in steps, like a plotter, and the firefly flies. It holds still
@@ -151,45 +151,51 @@
 
     let t = 0, heading = 0, open = 1;
 
+    // The layers are plates, seen a little from above: a front with the name on
+    // it, a top and a right side. sh is a plate's thickness, oy and ox how far
+    // its top reaches back, and pitch the step from one plate to the next.
     const layout = ({ w, h }) => {
-      const narrow = w < 520;
-      const sh = Math.max(22, Math.min(40, h * 0.072)), gap = Math.max(6, h * 0.018);
-      const sw = narrow ? w * 0.6 : Math.min(w * 0.6, 460);
-      const x0 = narrow ? 10 : Math.max(16, (w - sw) / 2 - w * 0.05);
-      const y0 = (h - (LAYERS.length * sh + (LAYERS.length - 1) * gap)) / 2 + sh * 0.6;
-      const f0 = (h - (3 * sh + 2 * gap)) / 2 + sh * 0.4;
-      const size = Math.max(26, Math.min(46, sh * 1.15));
-      return { sh, gap, sw, x0, y0, f0, w, h, size };
+      const narrow = w < 560;
+      const sh = Math.max(18, Math.min(30, h * 0.056)), oy = sh * 0.55, ox = oy * 1.6;
+      const pitch = sh + oy + 8, n = LAYERS.length;
+      const sw = narrow ? (w - ox) * 0.72 : Math.min(w * 0.48, 400);
+      const big = narrow ? Math.max(26, Math.min(36, w * 0.085)) : Math.max(28, Math.min(46, w * 0.052));
+      const room = narrow ? 0 : 44 + big * 4.4;
+      const x0 = Math.max(10, (w - (sw + ox + room)) / 2 - (narrow ? 10 : 0));
+      const y0 = (h - (n * pitch - 8 - oy)) / 2 + oy * 0.8;
+      const f0 = (h - (3 * pitch - 8 - oy)) / 2 + oy - (narrow ? big * 0.9 : 0);
+      const size = Math.max(28, Math.min(52, sh * 1.7));
+      return { sh, oy, ox, pitch, sw, x0, y0, f0, w, h, size, big, narrow };
     };
-    // A layer's top at time T: the three that stay come together after the others leave.
+    // A plate's front top at time T: the three that stay come together after the others leave.
     const top = (i, g, T) => {
-      const from = g.y0 + i * (g.sh + g.gap), k = LAYERS[i].keep;
+      const from = g.y0 + i * g.pitch, k = LAYERS[i].keep;
       if (k === undefined) return from;
-      return from + (g.f0 + k * (g.sh + g.gap) - from) * plot((T - COLLAPSE) / 1.1, 9);
+      return from + (g.f0 + k * g.pitch - from) * plot((T - COLLAPSE) / 1.1, 9);
     };
     const mid = (i, g, T) => top(i, g, T) + g.sh / 2;
 
     // The flight: where the firefly is at each key, and whether it stops there.
-    // "sit" keys are on the views, wings open like the mark.
+    // "sit" keys are on top of the views, wings closed like the mark.
     const keys = (g, T) => {
-      const perch = [g.x0 + g.sw - g.size * 0.75, top(0, g, T) - FEET * g.size / 256 + 1];
-      const lane = g.x0 + g.sw * 0.62;
+      const perch = [g.x0 + g.sw * 0.8 + g.ox * 0.5, top(0, g, T) - g.oy * 0.5 - FEET * g.size / 256 + 1];
+      const lane = g.x0 + g.sw * 0.6;
       const k = [
         [2.3, [g.w + 30, -40]],
-        [3.0, [g.x0 + g.sw * 0.9, top(0, g, T) - g.h * 0.16]],
+        [3.0, [g.x0 + g.sw * 0.95, top(0, g, T) - g.h * 0.14]],
         [3.6, perch, "sit"],
         [4.3, perch, "sit"],
-        [4.45, [perch[0], perch[1] - g.sh * 0.6]],
+        [4.45, [perch[0], perch[1] - g.sh * 0.8]],
       ];
-      LAYERS.forEach((l, i) => l.hit && k.push([l.hit, [g.x0 + g.sw * (i % 2 ? 0.3 : 0.72), mid(i, g, T)], "stop"]));
+      LAYERS.forEach((l, i) => l.hit && k.push([l.hit, [g.x0 + g.sw * (i % 2 ? 0.28 : 0.7), mid(i, g, T)], "stop"]));
       k.push(
-        [6.95, [g.x0 + g.size * 0.7, mid(6, g, T)], "stop"],
-        [RUN[0], [g.x0 + g.size * 0.7, mid(6, g, T)], "stop"],
-        [RUN[1], [g.x0 + g.sw - g.size * 0.7, mid(6, g, T)], "stop"],
+        [6.95, [g.x0 + g.size * 0.6, mid(6, g, T)], "stop"],
+        [RUN[0], [g.x0 + g.size * 0.6, mid(6, g, T)], "stop"],
+        [RUN[1], [g.x0 + g.sw - g.size * 0.6, mid(6, g, T)], "stop"],
         [GPU, [lane, mid(7, g, T)], "stop"],
         [RISE[0], [lane, mid(7, g, T)], "stop"],
-        [RISE[1], [lane, top(0, g, T) - g.size * 0.5], "stop"],
-        [REST - 0.5, [lane + g.sw * 0.08, top(0, g, T) - g.size * 0.9]],
+        [RISE[1], [lane, top(0, g, T) - g.oy - g.size * 0.4], "stop"],
+        [REST - 0.5, [lane + g.sw * 0.1, top(0, g, T) - g.oy - g.size * 0.8]],
         [REST, perch, "sit"],
         [LOOP + 1, perch, "sit"],
       );
@@ -318,105 +324,131 @@
         open += ((sitting ? 0 : 1) - open) * Math.min(1, dt * 7);
       },
       draw(ctx, box) {
-        const c = box.c, { ink, signal, muted, ground } = c, g = layout(box);
+        const c = box.c, { ink, signal, ground } = c, g = layout(box);
         ctx.clearRect(0, 0, g.w, g.h);
         ctx.globalAlpha = 1 - clamp((t - (LOOP - 0.7)) / 0.6);
         const fade = ctx.globalAlpha;
-        const size = Math.max(11, Math.min(14, g.sh * 0.38));
-        ctx.font = `400 ${size}px "Space Mono", monospace`;
+        const size = Math.max(12, Math.min(16, g.sh * 0.56));
+        ctx.font = `500 ${size}px "Space Grotesk", sans-serif`;
         ctx.textBaseline = "middle";
-        ctx.lineWidth = 1.5;
+        const dark = "rgb(16,17,20)";
 
-        LAYERS.forEach((layer, i) => {
-          const start = 0.2 + i * DRAW, p = steps((t - start) / DRAW, 10);
-          if (p <= 0) return;
-          const kept = layer.keep !== undefined;
-          const touched = !kept && t > layer.hit, gone = !kept && t > layer.hit + 0.15;
+        // Each plate's colours: front, top, side and its name. Light falls from
+        // above, so a top is lighter than its front and a side darker.
+        const white = "rgb(255,255,255)", shade = "rgb(0,0,0)", paper = "rgb(243,241,236)";
+        const rust = mix(signal, dark, 0.48);
+        const plate = (front, word) => [front, mix(front, white, 0.28), mix(front, shade, 0.22), word];
+        const tone = (i) => {
+          const k = LAYERS[i].keep;
+          if (k === 0) return plate(signal, dark);
+          if (k === 1) return plate(rust, paper);
+          if (k === 2) return plate(ink, ground);
+          return plate(mix(ground, ink, 0.1), ink);
+        };
+
+        // Bottom plate first, so each one's top sits over the one under it.
+        for (let i = LAYERS.length - 1; i >= 0; i--) {
+          const layer = LAYERS[i], start = 0.2 + (LAYERS.length - 1 - i) * DRAW, p = steps((t - start) / DRAW, 10);
+          if (p <= 0) continue;
+          const kept = layer.keep !== undefined, touched = !kept && t > layer.hit;
           let x = g.x0, y = top(i, g, t), a = 1;
           if (!kept) {
             const out = plot((t - layer.hit - 0.45) / 0.8, 8);
             x += (i % 2 ? -1 : 1) * out * g.w * 0.45;
             y += out * g.h * 0.2;
             a = 1 - out;
-            if (a <= 0) return;
+            if (a <= 0) continue;
           }
-          const dry = clamp((t - start - DRAW) / 0.8);
-          ctx.globalAlpha = a * fade;
+          let [front, face, side, word] = tone(i);
           if (touched) {
-            const lit = 1 - clamp((t - layer.hit) / 0.5);
-            ctx.fillStyle = alpha(signal, 0.35 * lit);
-            ctx.fillRect(x, y, g.sw, g.sh);
+            const lit = 1 - clamp((t - layer.hit) / 0.6);
+            front = mix(front, signal, 0.85 * lit);
+            face = mix(face, signal, 0.6 * lit);
           }
-          if (p >= 1 && layer.keep === 2) {
+          if (layer.keep === 2) {
             const lit = clamp((t - GPU) / 0.1) * (1 - clamp((t - GPU - 0.2) / 1.2));
-            ctx.fillStyle = mix(ink, signal, lit);
-            ctx.fillRect(x, y, g.sw, g.sh);
-          } else if (p >= 1 && layer.keep === 0) {
-            const lit = clamp((t - RISE[1] + 0.15) / 0.15) * (1 - clamp((t - RISE[1]) / 1.4));
-            ctx.fillStyle = alpha(signal, 0.12 + 0.25 * lit);
-            ctx.fillRect(x, y, g.sw, g.sh);
-          } else if (p >= 1 && layer.keep === 1) {
-            ctx.fillStyle = alpha(ink, 0.06);
-            ctx.fillRect(x, y, g.sw, g.sh);
-            // The firefly's run lights Rust from end to end, and the light dries.
-            const run = t < RUN[0] ? 0 : t < RUN[1] ? clamp((where(g, t)[0] - x) / g.sw) : 1;
-            if (run > 0) {
-              ctx.fillStyle = alpha(mix(signal, ink, clamp((t - RUN[1]) / 1.4)), 0.24 - 0.14 * clamp((t - RUN[1]) / 1.4));
-              ctx.fillRect(x, y, g.sw * run, g.sh);
-            }
+            front = mix(front, signal, lit);
+            face = mix(face, signal, lit * 0.8);
           }
-          ctx.setLineDash(gone ? [5, 5] : []);
-          ctx.strokeStyle = gone ? muted : touched ? signal : mix(signal, ink, dry);
-          outline(ctx, x + 0.75, y + 0.75, g.sw - 1.5, g.sh - 1.5, p);
-          ctx.setLineDash([]);
+          if (layer.keep === 0) {
+            const lit = clamp((t - RISE[1] + 0.15) / 0.15) * (1 - clamp((t - RISE[1]) / 1.4));
+            face = mix(face, "rgb(255,222,186)", lit);
+          }
+          ctx.globalAlpha = a * fade;
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(x - 2, y - g.oy - 2, (g.sw + g.ox + 4) * p, g.sh + g.oy + 4);
+          ctx.clip();
+          ctx.fillStyle = face;
+          ctx.beginPath();
+          ctx.moveTo(x, y); ctx.lineTo(x + g.sw, y); ctx.lineTo(x + g.sw + g.ox, y - g.oy); ctx.lineTo(x + g.ox, y - g.oy);
+          ctx.fill();
+          ctx.fillStyle = side;
+          ctx.beginPath();
+          ctx.moveTo(x + g.sw, y); ctx.lineTo(x + g.sw + g.ox, y - g.oy); ctx.lineTo(x + g.sw + g.ox, y - g.oy + g.sh); ctx.lineTo(x + g.sw, y + g.sh);
+          ctx.fill();
+          ctx.fillStyle = front;
+          ctx.fillRect(x, y, g.sw, g.sh);
+          // The firefly's run lights Rust from end to end, and the light dries.
+          if (layer.keep === 1 && t > RUN[0]) {
+            const run = t < RUN[1] ? clamp((where(g, t)[0] - x) / g.sw) : 1;
+            ctx.fillStyle = alpha(mix(signal, "rgb(255,222,186)", 0.3), 0.75 * (1 - clamp((t - RUN[1]) / 1.4)));
+            ctx.fillRect(x, y, g.sw * run, g.sh);
+          }
+          ctx.restore();
           if (p >= 1) {
             const shown = Math.floor(clamp((t - start - DRAW) / 0.5) * layer.name.length);
-            ctx.fillStyle = layer.keep === 2 ? ground : gone ? muted : layer.keep === 0 ? signal : ink;
-            ctx.fillText(layer.name.slice(0, shown), x + 14, y + g.sh / 2 + 1);
-            if (gone && g.sw > 330) {
-              ctx.textAlign = "right";
-              ctx.fillText("not here", x + g.sw - 14, y + g.sh / 2 + 1);
-              ctx.textAlign = "left";
+            ctx.fillStyle = word;
+            ctx.fillText(layer.name.slice(0, shown), x + 12, y + g.sh / 2 + 1);
+            // Struck out where the firefly touched it.
+            if (touched) {
+              const lw = ctx.measureText(layer.name).width * steps((t - layer.hit) / 0.2, 5);
+              ctx.strokeStyle = signal;
+              ctx.lineWidth = 2;
+              ctx.beginPath();
+              ctx.moveTo(x + 10, y + g.sh / 2 + 1);
+              ctx.lineTo(x + 14 + lw, y + g.sh / 2 + 1);
+              ctx.stroke();
             }
-          }
-          // Sparks where the firefly touched it.
-          if (touched && t < layer.hit + 0.35) {
-            const [hx, hy] = where(g, layer.hit), q = clamp((t - layer.hit) / 0.35);
-            ctx.strokeStyle = alpha(signal, 1 - q);
-            ctx.beginPath();
-            for (let s = 0; s < 6; s++) {
-              const a2 = s * TAU / 6 + 0.4, r1 = 6 + q * 10, r2 = r1 + 6;
-              ctx.moveTo(hx + Math.cos(a2) * r1, hy + Math.sin(a2) * r1);
-              ctx.lineTo(hx + Math.cos(a2) * r2, hy + Math.sin(a2) * r2);
-            }
-            ctx.stroke();
           }
           ctx.globalAlpha = fade;
-        });
+        }
 
-        // A dimension line beside the stack: between the views and the GPU, only Rust.
+        // Between the views and the GPU, only Rust: a bracket and the words, large.
         const cota = clamp((t - 8.7) / 0.5);
         if (cota > 0) {
-          const from = top(0, g, t) + g.sh, to = top(7, g, t), x = g.x0 + g.sw + 22;
-          ctx.strokeStyle = mix(signal, ink, clamp((t - 9.2) / 0.8));
+          const from = top(0, g, t) + g.sh, to = top(7, g, t) - g.oy, x = g.x0 + g.sw + g.ox + (g.narrow ? 10 : 16);
+          ctx.strokeStyle = ink;
+          ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.moveTo(x - 6, from); ctx.lineTo(x + 6, from);
           ctx.moveTo(x, from); ctx.lineTo(x, from + (to - from) * steps(cota, 6));
           if (cota >= 1) { ctx.moveTo(x - 6, to); ctx.lineTo(x + 6, to); }
           ctx.stroke();
-          if (cota >= 1) {
-            const label = "only Rust", lw = ctx.measureText(label).width;
-            ctx.fillStyle = ink;
-            ctx.fillText(label, Math.min(x + 12, g.w - lw - 6), (from + to) / 2);
+          const words = [["only ", ink], ["Rust", signal]];
+          const shown = Math.floor(clamp((t - 9.0) / 0.5) * 9);
+          ctx.font = `500 ${g.big}px "Space Grotesk", sans-serif`;
+          const full = ctx.measureText("only Rust").width;
+          let wx = g.narrow ? g.x0 + (g.sw + g.ox - full) / 2 : x + 22;
+          const wy = g.narrow ? top(7, g, t) + g.sh + g.big * 0.95 : (from + to) / 2;
+          let left = shown;
+          for (const [word, colour] of words) {
+            const part = word.slice(0, Math.max(0, left));
+            left -= word.length;
+            ctx.fillStyle = colour;
+            ctx.fillText(part, wx, wy);
+            wx += ctx.measureText(word).width;
           }
+          ctx.font = `500 ${size}px "Space Grotesk", sans-serif`;
         }
 
-        // The frame on its way up: a line from the GPU to the views, plotted, that dries and goes.
+        // The frame on its way up: a line from the GPU to the views, drawn in steps, that goes.
         const up = steps((t - RISE[0]) / (RISE[1] - RISE[0]), 8);
         if (up > 0 && t < 12.6) {
-          const x = g.x0 + g.sw * 0.62, from = top(7, g, t), to = top(0, g, t) + g.sh;
+          const x = g.x0 + g.sw * 0.6, from = top(7, g, t), to = top(0, g, t) + g.sh;
           ctx.globalAlpha = fade * (1 - clamp((t - 11.8) / 0.8));
-          ctx.strokeStyle = mix(signal, ink, clamp((t - RISE[1]) / 1));
+          ctx.strokeStyle = signal;
+          ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.moveTo(x, from);
           ctx.lineTo(x, from + (to - from) * up);
@@ -424,17 +456,17 @@
           ctx.globalAlpha = fade;
         }
 
-        // What it draws on the views: a line of text and a button, in fresh ink that dries.
+        // What it draws on the views: a line of text and a button.
         const ui = clamp((t - UI) / 0.8);
         if (ui > 0) {
           const y = top(0, g, t), h = g.sh, label = "3 taps", lw = ctx.measureText(label).width;
-          const bw = Math.round(h * 0.9), bh = Math.round(h * 0.56), right = g.x0 + g.sw - g.size * 1.5;
-          const bx = right - bw, tx = bx - 14 - lw, nameEnd = g.x0 + 14 + ctx.measureText(LAYERS[0].name).width;
+          const bw = Math.round(h * 1.1), bh = Math.round(h * 0.6), right = g.x0 + g.sw - 12;
+          const bx = right - bw, tx = bx - 12 - lw, nameEnd = g.x0 + 12 + ctx.measureText(LAYERS[0].name).width;
           if (tx > nameEnd + 16) {
-            const ink2 = mix(signal, ink, clamp((t - UI - 0.8) / 1.2));
-            ctx.fillStyle = ink2;
+            ctx.fillStyle = dark;
             ctx.fillText(label.slice(0, Math.floor(clamp(ui / 0.5) * label.length)), tx, y + h / 2 + 1);
-            ctx.strokeStyle = ink2;
+            ctx.strokeStyle = dark;
+            ctx.lineWidth = 1.5;
             button(ctx, bx, y + (h - bh) / 2, bw, bh, steps((ui - 0.4) / 0.6, 6));
           }
         }

@@ -112,6 +112,7 @@ impl NativeViewMeta for Chart {
             },
         ],
         events: &["point_hover"],
+        commands: &[],
     };
 
     fn create() -> Box<dyn NativeView> {

@@ -193,7 +193,7 @@ fn an_element_with_a_tap_handler_is_a_button_whatever_it_is_called() {
 #[test]
 fn a_native_view_is_a_group_unless_it_declares_otherwise() {
     use byard_core::render::registry::{DeclaredProp, declare};
-    assert!(declare("A11yProbeView", &[] as &[DeclaredProp]));
+    assert!(declare("A11yProbeView", &[] as &[DeclaredProp], &[]));
     let run = Run::start(
         r#"View Main() { Column { A11yProbeView #[a11y_label: "Chart", width: 50, height: 40] } }"#,
     );

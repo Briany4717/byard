@@ -696,6 +696,7 @@ impl NativeViewMeta for VisibilityProbe {
             layout: false,
         }],
         events: &[],
+        commands: &[],
     };
 
     fn create() -> Box<dyn NativeView> {

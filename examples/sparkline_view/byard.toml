@@ -13,6 +13,10 @@ bar = "color"
 highlight = "color"
 gap = { type = "float", layout = true }
 
+# The methods the view exposes to byld, `chart.peakValue()`.
+[native_views.Sparkline.commands]
+peakValue = { returns = "float" }
+
 [native_views.MeanLine]
 of = "floats"
 stroke = "color"

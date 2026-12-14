@@ -47,7 +47,85 @@ use byard_compiler::interp::eval::Interpreter;
 use byard_compiler::interp::theme::Theme;
 use byard_compiler::parser::ast::root_view;
 use byard_compiler::resolve::{PackageProvider, ResolvedProgram, SourceFile, resolve_program_in};
+use byard_core::bridge::HostValue;
 use byard_core::frame::RenderFrame;
+use byard_core::render::{
+    Layout, NativeCommand, NativePropType, NativeProps, NativeView, NativeViewInfo, NativeViewMeta,
+    RenderCtx,
+};
+
+/// The native view the command cases name, `ConformanceProbe`.
+///
+/// A conformance program is a bare `.byd` file, so the view it calls has to
+/// come from the harness. It answers two commands: `double(n)`, and `fail()`
+/// with an error record.
+#[derive(Default)]
+struct Probe;
+
+impl NativeProps for Probe {}
+
+impl NativeView for Probe {
+    fn render(&mut self, _layout: Layout, _cx: &mut RenderCtx<'_>) {}
+
+    fn commands() -> &'static [NativeCommand]
+    where
+        Self: Sized,
+    {
+        &[
+            NativeCommand {
+                name: "double",
+                args: &[NativePropType::Int],
+                returns: Some(NativePropType::Int),
+            },
+            NativeCommand {
+                name: "fail",
+                args: &[],
+                returns: None,
+            },
+        ]
+    }
+
+    fn invoke_command(&mut self, name: &str, args: Vec<HostValue>) -> Result<HostValue, HostValue> {
+        match name {
+            "double" => match args.first() {
+                Some(HostValue::Int(n)) => Ok(HostValue::Int(n * 2)),
+                _ => Ok(HostValue::Int(0)),
+            },
+            "fail" => Err(HostValue::Record(vec![
+                ("kind".to_string(), HostValue::Str("boom".to_string())),
+                (
+                    "message".to_string(),
+                    HostValue::Str("the probe failed".to_string()),
+                ),
+            ])),
+            other => Err(HostValue::Record(vec![(
+                "message".to_string(),
+                HostValue::Str(format!("no command {other}")),
+            )])),
+        }
+    }
+}
+
+impl NativeViewMeta for Probe {
+    const INFO: NativeViewInfo = NativeViewInfo {
+        name: "ConformanceProbe",
+        props: &[],
+        events: &[],
+        commands: &[],
+    };
+
+    fn create() -> Box<dyn NativeView> {
+        Box::new(Self)
+    }
+}
+
+/// Makes the probe a known element for every case, once.
+fn register_probe() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        byard_core::render::registry::register::<Probe>();
+    });
+}
 
 fn cases_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/conformance")
@@ -331,6 +409,7 @@ fn run(
     wait: u32,
     edition: byard_compiler::edition::Edition,
 ) -> Outcome {
+    register_probe();
     let program = resolve(source, packages, edition);
     let found = byard_project::check::check_program(&program, Theme::byard_base());
     let mut outcome = Outcome::default();

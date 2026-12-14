@@ -15,6 +15,12 @@
 //! [`NativeView::on_result`] on the logic thread, so no graphics state ever
 //! goes near another thread.
 //!
+//! Commands (RFC-0070 §4) are the other direction of the same boundary: a
+//! method the language calls on the element by name, run between frames on
+//! the logic thread where the view is idle and owned. A command that needs
+//! another thread uses the view's own async path, a controller call or a
+//! [`Wake`], and returns.
+//!
 //! # Where a view's state lives
 //!
 //! In the view. The engine owns the boxed view for exactly as long as the
@@ -315,6 +321,41 @@ pub trait NativeView: NativeProps + 'static {
     /// can pause or trim while unseen. The default does nothing.
     fn on_visibility(&mut self, visible: bool) {
         let _ = visible;
+    }
+
+    /// The commands this view exposes to `byld` (RFC-0070 §4), empty for a
+    /// view that has none.
+    ///
+    /// `#[byard::commands]` on the `impl NativeView` block writes this from
+    /// the methods marked `#[command]`, and the catalog the compiler checks a
+    /// call against is read from here when the view is registered.
+    #[must_use]
+    fn commands() -> &'static [super::registry::NativeCommand]
+    where
+        Self: Sized,
+    {
+        &[]
+    }
+
+    /// Runs one command on this view, returning its answer or the error the
+    /// call's `err` arm reads.
+    ///
+    /// Called on the logic thread between frames, never inside
+    /// [`render`](NativeView::render), so `&mut self` is the only borrow and
+    /// no lock is needed. The default refuses every name; a view with commands
+    /// gets the dispatch from `#[byard::commands]`.
+    fn invoke_command(&mut self, name: &str, args: Vec<HostValue>) -> Result<HostValue, HostValue> {
+        let _ = args;
+        Err(HostValue::Record(vec![
+            (
+                "kind".to_string(),
+                HostValue::Str("unknown_command".to_string()),
+            ),
+            (
+                "message".to_string(),
+                HostValue::Str(format!("`{name}` is not a command of this view")),
+            ),
+        ]))
     }
 }
 

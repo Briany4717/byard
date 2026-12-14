@@ -83,6 +83,16 @@ pub(super) struct WrittenArms<'a> {
     pub err: Option<&'a ResultArm>,
 }
 
+/// The names a result arm may read after its call returns (RFC-0028 §4): the
+/// enclosing function's parameters, whose value the call captured as a memo,
+/// and the stack values it was written under.
+pub(super) struct ArmCapture {
+    /// Parameters in scope at the call site, by memo.
+    pub in_scope: Vec<(Symbol, ScopeId)>,
+    /// Stack values in scope at the call site, by name.
+    pub held: Vec<Symbol>,
+}
+
 /// A controller call raised by a running action and not yet scheduled.
 pub(super) struct PendingCall {
     /// Which registered controller to dispatch on.
@@ -235,6 +245,42 @@ pub(super) struct EffectSlot {
     pub last: Vec<Value>,
 }
 
+/// The values an arm's capture names, as they are when the call's answer
+/// arrives: from the running arm's stack when a name is there, else from the
+/// memo the parameter was bound to.
+pub(super) fn capture_arm_values(
+    ctx: &mut crate::interp::reactive::ReactiveCtx,
+    capture: &ArmCapture,
+) -> Vec<(Symbol, Value)> {
+    // A call placed from inside another call's arm is already running on
+    // captured values, and those win over the argument.
+    let on_stack = |name: &Symbol| {
+        super::LAMBDA_ARGS.with(|args| {
+            args.borrow()
+                .iter()
+                .rev()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.clone())
+        })
+    };
+    capture
+        .in_scope
+        .iter()
+        .map(|(name, memo)| {
+            (
+                name.clone(),
+                on_stack(name).unwrap_or_else(|| ctx.read_memo(*memo)),
+            )
+        })
+        .chain(
+            capture
+                .held
+                .iter()
+                .filter_map(|name| on_stack(name).map(|v| (name.clone(), v))),
+        )
+        .collect()
+}
+
 /// Everything the interpreter needs to reach the async world, kept in one
 /// struct so `Interpreter` grows one field rather than six.
 #[derive(Default)]
@@ -292,7 +338,7 @@ pub(super) struct Bridge {
 /// Where a call or timer was placed, so unmount and `latest` know which
 /// continuations belong to it.
 #[derive(Clone, Copy)]
-struct CallOrigin {
+pub(super) struct CallOrigin {
     owner: Option<usize>,
     inst: u32,
     for_slot: u32,
@@ -300,6 +346,15 @@ struct CallOrigin {
 }
 
 impl CallOrigin {
+    /// A call placed on a native view's command (RFC-0070 §4): it belongs to
+    /// the effect that placed it, and to no row or instance.
+    pub(super) fn command(owner: Option<usize>, span: Span) -> Self {
+        Self {
+            span,
+            ..Self::detached(owner)
+        }
+    }
+
     fn detached(owner: Option<usize>) -> Self {
         Self {
             owner,
@@ -334,7 +389,7 @@ impl Bridge {
     /// Registers `arms` under a fresh continuation id. `repeating` is `true`
     /// only for an `every` timer, whose ticks resume into the same action
     /// forever; everything else is one-shot.
-    fn open(
+    pub(super) fn open(
         &mut self,
         arms: Rc<RefCell<CallArms>>,
         origin: CallOrigin,
@@ -498,6 +553,73 @@ impl Interpreter {
         }
     }
 
+    /// Lowers a call's `ok`/`err` arms and remembers what they may read.
+    ///
+    /// The arms are lowered **here**, once, in the environment the call was
+    /// written in. Lowering them when the reply lands would be lowering them
+    /// somewhere else: the row, the branch, the instance the call belongs to
+    /// may all be out of scope by then, and the arm would resolve `t` against
+    /// an environment that no longer has one.
+    ///
+    /// A parameter of the function the call is written in is the one name an
+    /// arm must not resolve there: a parameter reads its argument each time it
+    /// is read, and by the time the answer arrives the argument may have moved
+    /// on (`search(query)` while the user keeps typing). The capture holds
+    /// those values from when the call was placed.
+    pub(super) fn lower_result_arms(
+        &mut self,
+        written: WrittenArms<'_>,
+    ) -> (Option<Rc<RefCell<CallArms>>>, ArmCapture) {
+        let wanted = written.each.is_some()
+            || written.done.is_some()
+            || written.ok.is_some()
+            || written.err.is_some();
+        let in_scope = if wanted {
+            self.inlined_params.clone()
+        } else {
+            Vec::new()
+        };
+        // Names held on the stack where the call is written, a block's `let`
+        // or an enclosing arm's captures, are gone by the time the reply
+        // lands, so the call holds on to their values too.
+        let held: Vec<Symbol> = if wanted {
+            self.lambda_params
+                .iter()
+                .filter(|n| !in_scope.iter().any(|(p, _)| p == *n))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let shadowed = self.lambda_params.len();
+        self.lambda_params
+            .extend(in_scope.iter().map(|(name, _)| name.clone()));
+        let arms = if wanted {
+            let lower = |interp: &mut Self, arm: &ResultArm| {
+                interp
+                    .lower_action(&arm.action, Some(arm.binding.clone()))
+                    .ok()
+            };
+            let each = written.each.and_then(|arm| lower(self, arm));
+            // `done` has no payload: no binding to install.
+            let done = written
+                .done
+                .and_then(|arm| self.lower_action(&arm.action, None).ok());
+            let ok = written.ok.and_then(|arm| lower(self, arm));
+            let err = written.err.and_then(|arm| lower(self, arm));
+            Some(Rc::new(RefCell::new(CallArms {
+                each,
+                done,
+                ok,
+                err,
+            })))
+        } else {
+            None
+        };
+        self.lambda_params.truncate(shadowed);
+        (arms, ArmCapture { in_scope, held })
+    }
+
     /// Lowers `receiver.method(args)` when `receiver` is a controller handle,
     /// with optional result arms (RFC-0028 §4). Returns `None` when the
     /// receiver is not a controller, so the caller falls through to the
@@ -561,63 +683,7 @@ impl Interpreter {
             .map(|a| self.lower_expr(&a.value, None))
             .collect();
 
-        // The arms are lowered **here**, once, in the environment the call was
-        // written in. Lowering them when the reply lands would be lowering
-        // them somewhere else: the row, the branch, the instance the call
-        // belongs to may all be out of scope by then, and the arm would
-        // resolve `t` against an environment that no longer has one.
-        //
-        // A parameter of the function the call is written in is the one name
-        // an arm must not resolve there: a parameter reads its argument each
-        // time it is read, and by the time the answer arrives the argument
-        // may have moved on (`search(query)` while the user keeps typing). So
-        // the arms read those names from what the call captured when it was
-        // placed.
-        let has_arms =
-            arms.each.is_some() || arms.done.is_some() || arms.ok.is_some() || arms.err.is_some();
-        let in_scope = if has_arms {
-            self.inlined_params.clone()
-        } else {
-            Vec::new()
-        };
-        // Names held on the stack where the call is written, a block's `let`
-        // or an enclosing arm's captures, are gone by the time the reply
-        // lands, so the call holds on to their values too.
-        let held: Vec<Symbol> = if has_arms {
-            self.lambda_params
-                .iter()
-                .filter(|n| !in_scope.iter().any(|(p, _)| p == *n))
-                .cloned()
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let shadowed = self.lambda_params.len();
-        self.lambda_params
-            .extend(in_scope.iter().map(|(name, _)| name.clone()));
-        let arms = if has_arms {
-            let lower = |interp: &mut Self, arm: &ResultArm| {
-                interp
-                    .lower_action(&arm.action, Some(arm.binding.clone()))
-                    .ok()
-            };
-            let each_action = arms.each.and_then(|arm| lower(self, arm));
-            let done_action = arms.done.and_then(|arm| {
-                // `done` has no payload: no binding to install.
-                self.lower_action(&arm.action, None).ok()
-            });
-            let ok_action = arms.ok.and_then(|arm| lower(self, arm));
-            let err_action = arms.err.and_then(|arm| lower(self, arm));
-            Some(Rc::new(RefCell::new(CallArms {
-                each: each_action,
-                done: done_action,
-                ok: ok_action,
-                err: err_action,
-            })))
-        } else {
-            None
-        };
-        self.lambda_params.truncate(shadowed);
+        let (arms, capture) = self.lower_result_arms(arms);
 
         let queue = Rc::clone(&self.bridge.queue);
         let diagnostics = Rc::clone(&self.bridge.diagnostics);
@@ -643,30 +709,7 @@ impl Interpreter {
                 };
                 host_args.push(host);
             }
-            // A call placed from inside another call's arm is already
-            // running on captured values, and those win over the argument.
-            let on_stack = |name: &Symbol| {
-                super::LAMBDA_ARGS.with(|args| {
-                    args.borrow()
-                        .iter()
-                        .rev()
-                        .find(|(n, _)| n == name)
-                        .map(|(_, v)| v.clone())
-                })
-            };
-            let captured = in_scope
-                .iter()
-                .map(|(name, memo)| {
-                    (
-                        name.clone(),
-                        on_stack(name).unwrap_or_else(|| ctx.read_memo(*memo)),
-                    )
-                })
-                .chain(
-                    held.iter()
-                        .filter_map(|name| on_stack(name).map(|v| (name.clone(), v))),
-                )
-                .collect();
+            let captured = capture_arm_values(ctx, &capture);
             queue.borrow_mut().push(PendingCall {
                 controller,
                 method: method.clone(),
@@ -943,7 +986,10 @@ impl Interpreter {
                 applied |= self.fire_timer(tick.continuation_id);
             }
         }
-        // A result arm may itself have called a controller.
+        // A result arm may itself have called a controller, or raised a
+        // command; both are drained here, commands first so a controller call
+        // one of their arms makes reaches the pool in this same pass.
+        self.drain_commands();
         self.drain_calls();
         applied
     }
@@ -1063,7 +1109,11 @@ impl Interpreter {
     }
 
     /// Runs the arm `continuation_id` names, binding `result`'s payload.
-    fn resume(&mut self, continuation_id: u64, result: Result<HostValue, HostValue>) -> bool {
+    pub(super) fn resume(
+        &mut self,
+        continuation_id: u64,
+        result: Result<HostValue, HostValue>,
+    ) -> bool {
         // Fire-and-forget: the reply is expected and there is nothing to run.
         if continuation_id == 0 {
             return false;

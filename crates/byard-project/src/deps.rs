@@ -1365,7 +1365,7 @@ pub fn project_source_files(manifest: &Manifest) -> Result<Vec<SourceFile>, Proj
 /// alone, so a second call is harmless.
 pub fn declare_native_views(manifest: &Manifest) {
     for view in &manifest.native_views {
-        byard_core::render::registry::declare(&view.name, &view.props);
+        byard_core::render::registry::declare(&view.name, &view.props, &view.commands);
     }
 }
 

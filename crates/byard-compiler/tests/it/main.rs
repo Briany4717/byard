@@ -63,6 +63,7 @@ mod list_reductions;
 mod menus;
 mod modal_overlay;
 mod native_view_async;
+mod native_view_commands;
 mod native_view_element;
 mod native_view_keyboard;
 mod native_view_wake;

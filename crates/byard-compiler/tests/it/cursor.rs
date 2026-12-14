@@ -444,6 +444,7 @@ impl NativeViewMeta for CursorProbeView {
         name: "CursorProbeView",
         props: &[],
         events: &[],
+        commands: &[],
     };
 
     fn create() -> Box<dyn NativeView> {

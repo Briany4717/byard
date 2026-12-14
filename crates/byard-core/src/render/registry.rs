@@ -64,6 +64,22 @@ pub struct NativeProp {
     pub layout: bool,
 }
 
+/// One command a native view exposes to `byld` (RFC-0070 §4).
+///
+/// A command is the third direction across the boundary, beside a prop (state
+/// in) and an event (state out): a method the language calls on the element by
+/// name, `page.goBack()`, which may take arguments and return an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeCommand {
+    /// The name it is written under in `byld`: camelCase, as a controller
+    /// method is (`goBack` for `go_back`).
+    pub name: &'static str,
+    /// The value type of each argument, in order.
+    pub args: &'static [NativePropType],
+    /// The value it returns, or `None` for a command that returns nothing.
+    pub returns: Option<NativePropType>,
+}
+
 /// Everything the compiler needs to treat a native view as an element.
 #[derive(Clone, Copy, Debug)]
 pub struct NativeViewInfo {
@@ -74,6 +90,8 @@ pub struct NativeViewInfo {
     /// The events it can raise, on top of the pointer events every element
     /// already has.
     pub events: &'static [&'static str],
+    /// The commands it exposes, empty for a view that has none.
+    pub commands: &'static [NativeCommand],
 }
 
 /// A native view that can be registered: it knows its own catalog entry and
@@ -119,8 +137,13 @@ pub fn register<V: NativeViewMeta>() -> bool {
     if registry.iter().any(|e| e.info.name == V::INFO.name) {
         return false;
     }
+    let mut info = V::INFO;
+    // The commands are the Rust type's, read off the view itself: the catalog
+    // entry is written by `#[native_view]`, which knows the struct and not
+    // the `impl NativeView` block `#[byard::commands]` rewrites.
+    info.commands = <V as NativeView>::commands();
     registry.push(Entry {
-        info: V::INFO,
+        info,
         factory: V::create,
         access_role: V::ACCESS_ROLE,
     });
@@ -136,6 +159,18 @@ pub struct DeclaredProp {
     pub ty: NativePropType,
     /// Whether changing it can move geometry.
     pub layout: bool,
+}
+
+/// One command of a view declared by name rather than by type, from
+/// `[native_views.Name.commands]` in `byard.toml` (RFC-0070 §4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredCommand {
+    /// The name it is written under in `byld`.
+    pub name: String,
+    /// The value type of each argument, in order.
+    pub args: Vec<NativePropType>,
+    /// The value it returns, or `None` for a command that returns nothing.
+    pub returns: Option<NativePropType>,
 }
 
 /// A view that stands in for one whose Rust is not linked into this program.
@@ -166,14 +201,15 @@ impl NativeView for StandIn {
     }
 }
 
-/// Declares a view by name and properties, for a program that names it and
-/// cannot link the Rust that draws it (RFC-0039): `byard check`, `byard dev`
-/// and the editor, reading `[native_views]` from a project's manifest.
+/// Declares a view by name, properties and commands, for a program that names
+/// it and cannot link the Rust that draws it (RFC-0039, RFC-0070 §4):
+/// `byard check`, `byard dev` and the editor, reading `[native_views]` from a
+/// project's manifest.
 ///
 /// A name already registered is left alone and this returns `false`: the
 /// app's own view is the real one. Otherwise the name is registered with a
 /// stand-in that takes the declared properties and draws a faint panel.
-pub fn declare(name: &str, props: &[DeclaredProp]) -> bool {
+pub fn declare(name: &str, props: &[DeclaredProp], commands: &[DeclaredCommand]) -> bool {
     let Ok(mut registry) = REGISTRY.write() else {
         return false;
     };
@@ -190,11 +226,20 @@ pub fn declare(name: &str, props: &[DeclaredProp]) -> bool {
             layout: p.layout,
         })
         .collect();
+    let commands: Vec<NativeCommand> = commands
+        .iter()
+        .map(|c| NativeCommand {
+            name: Box::leak(c.name.clone().into_boxed_str()),
+            args: Box::leak(c.args.clone().into_boxed_slice()),
+            returns: c.returns,
+        })
+        .collect();
     registry.push(Entry {
         info: NativeViewInfo {
             name: Box::leak(name.to_string().into_boxed_str()),
             props: Box::leak(props.into_boxed_slice()),
             events: &[],
+            commands: Box::leak(commands.into_boxed_slice()),
         },
         factory: || Box::new(StandIn),
         access_role: crate::access::AccessRole::Group,
@@ -257,6 +302,17 @@ mod tests {
 
     impl NativeView for Probe {
         fn render(&mut self, _layout: Layout, _cx: &mut RenderCtx<'_>) {}
+
+        fn commands() -> &'static [NativeCommand]
+        where
+            Self: Sized,
+        {
+            &[NativeCommand {
+                name: "reload",
+                args: &[NativePropType::Int],
+                returns: Some(NativePropType::Bool),
+            }]
+        }
     }
 
     impl NativeViewMeta for Probe {
@@ -268,6 +324,7 @@ mod tests {
                 layout: false,
             }],
             events: &["hover_point"],
+            commands: &[],
         };
         fn create() -> Box<dyn NativeView> {
             Box::new(Self)
@@ -287,6 +344,7 @@ mod tests {
             name: "RegistryProbe",
             props: &[],
             events: &[],
+            commands: &[],
         };
         fn create() -> Box<dyn NativeView> {
             Box::new(Self)
@@ -306,6 +364,7 @@ mod tests {
             name: "RegistryGauge",
             props: &[],
             events: &[],
+            commands: &[],
         };
         const ACCESS_ROLE: crate::access::AccessRole = crate::access::AccessRole::Slider;
         fn create() -> Box<dyn NativeView> {
@@ -334,6 +393,9 @@ mod tests {
         let info = info("RegistryProbe").expect("registered");
         assert_eq!(info.props[0].name, "data");
         assert_eq!(info.events, &["hover_point"]);
+        assert_eq!(info.commands[0].name, "reload");
+        assert_eq!(info.commands[0].args, &[NativePropType::Int]);
+        assert_eq!(info.commands[0].returns, Some(NativePropType::Bool));
         assert!(create("RegistryProbe").is_some());
         assert!(
             create("NoSuchView").is_none(),

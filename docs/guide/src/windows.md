@@ -173,14 +173,11 @@ the first frame after reveal is the current state, drawn whole. Native views in 
 window hear it through `on_visibility`.
 
 How the host knows differs by platform. macOS, Windows and X11 report occlusion and
-minimising directly. Wayland compositors report a hidden workspace window with the
-`xdg_toplevel` `suspended` state, but winit does not surface that bit (nor occlusion at
-all), so a winit window is paced on its `wl_surface.frame` callbacks instead: the host
-notifies winit before each present, winit withholds the next redraw until the callback
-returns, and a callback that does not return within the two second grace marks the
-window hidden (a fully covered window sends no `suspended` at all, but its callbacks
-stop just the same). The panel host owns its Wayland queue and reads `suspended`
-directly as well as watching its callbacks.
+minimising directly. On Wayland, programs run on Byard's own Wayland shell backend, which
+owns its Wayland queue and reads the `xdg_toplevel` `suspended` state directly (reported
+for a window on another workspace) as well as pacing redraws on `wl_surface.frame`
+callbacks: a fully covered window sends no `suspended` at all, and a callback that does not
+return within the two second grace marks the window hidden.
 
 ## Drawing and testing without a window
 

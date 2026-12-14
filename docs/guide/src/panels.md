@@ -204,7 +204,8 @@ and in a built app (`byard::App::run`) the same way. The backend is chosen when 
 starts, from whether the session is a Wayland one and whether the program has a `Panel`
 anywhere: an edit under `byard dev` that adds the first panel (or takes the last away) says it
 needs a restart and keeps the program that is running. A program without panels runs on the
-same shell backend in a Wayland session, and on winit elsewhere, as it always did.
+same shell backend in a Wayland session, and on winit elsewhere (X11 on Linux, macOS and
+Windows), falling back to X11 when `WAYLAND_DISPLAY` cannot connect and `DISPLAY` is set.
 
 **Which builds include the backend.** Every Linux build includes it, whether from this
 repository (`byard dev`, `byard shot`, `byard test`) or from an app of your own: the shell

@@ -12,10 +12,10 @@
 use std::time::Duration;
 
 use byard_core::{SafeInsets, SurfaceSpec, Titlebar};
-use objc2_app_kit::{
+use objc2_app_kit_winit::{
     NSEvent, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSUserDefaults, ns_string};
+use objc2_foundation_winit::{NSUserDefaults, ns_string};
 use winit::platform::macos::WindowAttributesExtMacOS;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes};
@@ -185,7 +185,7 @@ pub(crate) fn perform_double_click_action(window: &Window) {
     let action = double_click_action(
         setting
             .as_deref()
-            .map(objc2_foundation::NSString::to_string)
+            .map(objc2_foundation_winit::NSString::to_string)
             .as_deref(),
     );
     let _ = with_ns_window(window, |ns| match action {

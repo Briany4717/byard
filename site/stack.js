@@ -2,11 +2,11 @@
 //
 // Other stacks put a browser engine, a JavaScript runtime, a virtual machine, a
 // garbage collector or a bridge between the interface and the GPU. Each layer
-// is a plate. The firefly from the mark lands on your views and dives through
-// the plates; each one it touches is struck out and falls away. The views come
-// down onto Rust, the firefly runs through Rust into the GPU, and carries the
-// light back up, where it draws the interface and settles on it. It flies like
-// a beetle: the wing cases lift and the hind wings under them beat.
+// is a bar. The firefly from the mark lands on your views and dives through
+// them; each one it touches is struck out and falls away. The views come down
+// onto Rust, the firefly runs through Rust into the GPU, and carries the light
+// back up, where it draws the interface and settles on it. It flies like a
+// beetle: the wing cases open and the hind wings under them beat.
 //
 // It reads its colours from the canvas's CSS, so it follows the theme. The
 // layers move in steps, like a plotter, and the firefly flies. It holds still
@@ -114,6 +114,8 @@
       visible = e.isIntersecting;
       visible ? run() : stop();
     }).observe(canvas);
+    // A still drawn before the fonts arrive is drawn again once they do.
+    if (document.fonts) document.fonts.ready.then(() => still.matches && paint());
     document.addEventListener("visibilitychange", () => (document.hidden ? stop() : run()));
     still.addEventListener("change", restart);
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", recolour);
@@ -151,23 +153,23 @@
 
     let t = 0, heading = 0, open = 1;
 
-    // The layers are plates, seen a little from above: a front with the name on
-    // it, a top and a right side. sh is a plate's thickness, oy and ox how far
-    // its top reaches back, and pitch the step from one plate to the next.
+    // The layers are flat bars, one under the other. sh is a bar's height and
+    // pitch the step from one bar to the next.
     const layout = ({ w, h }) => {
-      const narrow = w < 560;
-      const sh = Math.max(18, Math.min(30, h * 0.056)), oy = sh * 0.55, ox = oy * 1.6;
-      const pitch = sh + oy + 8, n = LAYERS.length;
-      const sw = narrow ? (w - ox) * 0.72 : Math.min(w * 0.48, 400);
-      const big = narrow ? Math.max(26, Math.min(36, w * 0.085)) : Math.max(28, Math.min(46, w * 0.052));
-      const room = narrow ? 0 : 44 + big * 4.4;
-      const x0 = Math.max(10, (w - (sw + ox + room)) / 2 - (narrow ? 10 : 0));
-      const y0 = (h - (n * pitch - 8 - oy)) / 2 + oy * 0.8;
-      const f0 = (h - (3 * pitch - 8 - oy)) / 2 + oy - (narrow ? big * 0.9 : 0);
-      const size = Math.max(28, Math.min(52, sh * 1.7));
-      return { sh, oy, ox, pitch, sw, x0, y0, f0, w, h, size, big, narrow };
+      const narrow = w < 560, n = LAYERS.length;
+      const sh = Math.max(22, Math.min(32, h * 0.062)), gap = Math.max(5, Math.round(sh * 0.22));
+      const pitch = sh + gap;
+      const sw = narrow ? w * 0.8 : Math.min(w * 0.5, 420);
+      const big = narrow ? Math.max(28, Math.min(38, w * 0.09)) : Math.max(30, Math.min(52, w * 0.056));
+      const room = narrow ? 0 : 40 + big * 4.3;
+      const x0 = Math.max(10, (w - (sw + room)) / 2);
+      const y0 = (h - (n * pitch - gap)) / 2;
+      const f0 = (h - (3 * pitch - gap)) / 2 - (narrow ? big * 0.8 : 0);
+      const size = Math.max(28, Math.min(52, sh * 1.6));
+      const label = Math.max(12, Math.min(15, sh * 0.46));
+      return { sh, gap, pitch, sw, x0, y0, f0, w, h, size, big, label, narrow };
     };
-    // A plate's front top at time T: the three that stay come together after the others leave.
+    // A bar's top at time T: the three that stay come together after the others leave.
     const top = (i, g, T) => {
       const from = g.y0 + i * g.pitch, k = LAYERS[i].keep;
       if (k === undefined) return from;
@@ -176,9 +178,9 @@
     const mid = (i, g, T) => top(i, g, T) + g.sh / 2;
 
     // The flight: where the firefly is at each key, and whether it stops there.
-    // "sit" keys are on top of the views, wings closed like the mark.
+    // "sit" keys are on top of the views, wings closed.
     const keys = (g, T) => {
-      const perch = [g.x0 + g.sw * 0.8 + g.ox * 0.5, top(0, g, T) - g.oy * 0.5 - FEET * g.size / 256 + 1];
+      const perch = [g.x0 + g.sw * 0.82, top(0, g, T) - FEET * g.size / 256 + 1];
       const lane = g.x0 + g.sw * 0.6;
       const k = [
         [2.3, [g.w + 30, -40]],
@@ -194,8 +196,8 @@
         [RUN[1], [g.x0 + g.sw - g.size * 0.6, mid(6, g, T)], "stop"],
         [GPU, [lane, mid(7, g, T)], "stop"],
         [RISE[0], [lane, mid(7, g, T)], "stop"],
-        [RISE[1], [lane, top(0, g, T) - g.oy - g.size * 0.4], "stop"],
-        [REST - 0.5, [lane + g.sw * 0.1, top(0, g, T) - g.oy - g.size * 0.8]],
+        [RISE[1], [lane, top(0, g, T) - g.size * 0.4], "stop"],
+        [REST - 0.5, [lane + g.sw * 0.1, top(0, g, T) - g.size * 0.8]],
         [REST, perch, "sit"],
         [LOOP + 1, perch, "sit"],
       );
@@ -236,16 +238,18 @@
       return b;
     }
 
-    // The hind wings, which the mark does not show: thin, clear, folded under
-    // the wing cases when it sits. One points left from its hinge; the other is
-    // its mirror.
+    // The hind wings, which the mark does not show: thin and clear, kept under
+    // the wing cases until it flies. One points left from its hinge; the other
+    // is its mirror.
     const HIND = typeof Path2D === "function" && {
       wing: new Path2D("M0 0C-30 -18 -88 -26 -116 -8C-126 0 -118 14 -102 18C-70 24 -30 16 0 6Z"),
       vein: new Path2D("M0 2L-108 2"),
     };
 
-    // A firefly flies like a beetle: the wing cases (the mark's wings) lift and
-    // spread, and the hind wings under them beat. open is 0 sitting, 1 flying.
+    // A firefly flies like a beetle. Sitting, its wing cases (the mark's wings)
+    // are shut over its back with the light showing at the tip. Flying, they
+    // stand open in the mark's pose and the hind wings beat out to the sides
+    // and back. open is 0 sitting, 1 flying.
     function firefly(ctx, x, y, angle, size, open, b, c) {
       const s = size / 256, beat = Math.sin(t * 34);
       ctx.save();
@@ -262,15 +266,16 @@
         return;
       }
       if (open > 0.05 && HIND) {
-        ctx.fillStyle = alpha(c.ink, 0.22 * open);
-        ctx.strokeStyle = alpha(c.ink, 0.75 * open);
+        ctx.fillStyle = alpha(c.ink, 0.2 * open);
+        ctx.strokeStyle = alpha(c.ink, 0.7 * open);
         ctx.lineWidth = 1 / s;
         for (const side of [1, -1]) {
           ctx.save();
-          ctx.translate(CX - side * 4, 112);
-          ctx.scale(side, 1);
-          // From a little behind the side to well forward of it, and back.
-          ctx.rotate(open * (0.25 + 0.6 * beat));
+          ctx.translate(CX - side * 6, 108);
+          ctx.scale(side * 1.15, 1.15);
+          // A turn the other way sends the tip back, toward the tail: the
+          // stroke runs from straight out to well behind.
+          ctx.rotate(-open * (0.35 + 0.4 * beat));
           ctx.fill(HIND.wing);
           ctx.stroke(HIND.wing);
           ctx.stroke(HIND.vein);
@@ -280,10 +285,12 @@
       ctx.fillStyle = mix(c.signal, "rgb(255,222,186)", 0.55 * b);
       ctx.fill(MARK.light);
       ctx.fillStyle = c.ink;
+      // Shut, each case turns in toward the middle; open, it sits as in the mark.
+      const shut = -0.4 * (1 - open);
       for (const [path, root, side] of [[MARK.left, 121, 1], [MARK.right, 135, -1]]) {
         ctx.save();
         ctx.translate(root, 95);
-        ctx.rotate(side * open * (0.5 + 0.05 * beat));
+        ctx.rotate(side * (shut + open * 0.03 * beat));
         ctx.translate(-root, -95);
         ctx.fill(path);
         ctx.restore();
@@ -320,7 +327,7 @@
         d = Math.atan2(Math.sin(d), Math.cos(d));
         heading += d * Math.min(1, dt * 9);
         heading = Math.atan2(Math.sin(heading), Math.cos(heading));
-        // The wing cases open as it takes off and close as it lands.
+        // The wing cases open as it takes off and shut as it lands.
         open += ((sitting ? 0 : 1) - open) * Math.min(1, dt * 7);
       },
       draw(ctx, box) {
@@ -328,27 +335,22 @@
         ctx.clearRect(0, 0, g.w, g.h);
         ctx.globalAlpha = 1 - clamp((t - (LOOP - 0.7)) / 0.6);
         const fade = ctx.globalAlpha;
-        const size = Math.max(12, Math.min(16, g.sh * 0.56));
-        ctx.font = `500 ${size}px "Space Grotesk", sans-serif`;
+        const font = `500 ${g.label}px Manrope, sans-serif`;
+        ctx.font = font;
         ctx.textBaseline = "middle";
         const dark = "rgb(16,17,20)";
 
-        // Each plate's colours: front, top, side and its name. Light falls from
-        // above, so a top is lighter than its front and a side darker.
-        const white = "rgb(255,255,255)", shade = "rgb(0,0,0)", paper = "rgb(243,241,236)";
-        const rust = mix(signal, dark, 0.48);
-        const plate = (front, word) => [front, mix(front, white, 0.28), mix(front, shade, 0.22), word];
+        // Paper, ink and one orange. What stays is ink, what Byard does not
+        // have is a pale bar, and Rust turns orange where the firefly runs.
+        const pale = mix(ground, ink, 0.07), faint = mix(ink, ground, 0.45);
         const tone = (i) => {
           const k = LAYERS[i].keep;
-          if (k === 0) return plate(signal, dark);
-          if (k === 1) return plate(rust, paper);
-          if (k === 2) return plate(ink, ground);
-          return plate(mix(ground, ink, 0.1), ink);
+          if (k === 0 || k === 2) return [ink, ground];
+          return [pale, k === 1 ? ink : faint];
         };
 
-        // Bottom plate first, so each one's top sits over the one under it.
-        for (let i = LAYERS.length - 1; i >= 0; i--) {
-          const layer = LAYERS[i], start = 0.2 + (LAYERS.length - 1 - i) * DRAW, p = steps((t - start) / DRAW, 10);
+        for (let i = 0; i < LAYERS.length; i++) {
+          const layer = LAYERS[i], start = 0.2 + i * DRAW, p = steps((t - start) / DRAW, 10);
           if (p <= 0) continue;
           const kept = layer.keep !== undefined, touched = !kept && t > layer.hit;
           let x = g.x0, y = top(i, g, t), a = 1;
@@ -359,43 +361,17 @@
             a = 1 - out;
             if (a <= 0) continue;
           }
-          let [front, face, side, word] = tone(i);
-          if (touched) {
-            const lit = 1 - clamp((t - layer.hit) / 0.6);
-            front = mix(front, signal, 0.85 * lit);
-            face = mix(face, signal, 0.6 * lit);
-          }
-          if (layer.keep === 2) {
-            const lit = clamp((t - GPU) / 0.1) * (1 - clamp((t - GPU - 0.2) / 1.2));
-            front = mix(front, signal, lit);
-            face = mix(face, signal, lit * 0.8);
-          }
-          if (layer.keep === 0) {
-            const lit = clamp((t - RISE[1] + 0.15) / 0.15) * (1 - clamp((t - RISE[1]) / 1.4));
-            face = mix(face, "rgb(255,222,186)", lit);
-          }
+          let [fill, word] = tone(i);
           ctx.globalAlpha = a * fade;
-          ctx.save();
-          ctx.beginPath();
-          ctx.rect(x - 2, y - g.oy - 2, (g.sw + g.ox + 4) * p, g.sh + g.oy + 4);
-          ctx.clip();
-          ctx.fillStyle = face;
-          ctx.beginPath();
-          ctx.moveTo(x, y); ctx.lineTo(x + g.sw, y); ctx.lineTo(x + g.sw + g.ox, y - g.oy); ctx.lineTo(x + g.ox, y - g.oy);
-          ctx.fill();
-          ctx.fillStyle = side;
-          ctx.beginPath();
-          ctx.moveTo(x + g.sw, y); ctx.lineTo(x + g.sw + g.ox, y - g.oy); ctx.lineTo(x + g.sw + g.ox, y - g.oy + g.sh); ctx.lineTo(x + g.sw, y + g.sh);
-          ctx.fill();
-          ctx.fillStyle = front;
-          ctx.fillRect(x, y, g.sw, g.sh);
-          // The firefly's run lights Rust from end to end, and the light dries.
+          ctx.fillStyle = fill;
+          ctx.fillRect(x, y, g.sw * p, g.sh);
+          // The firefly's run turns Rust orange from end to end, and it stays.
           if (layer.keep === 1 && t > RUN[0]) {
             const run = t < RUN[1] ? clamp((where(g, t)[0] - x) / g.sw) : 1;
-            ctx.fillStyle = alpha(mix(signal, "rgb(255,222,186)", 0.3), 0.75 * (1 - clamp((t - RUN[1]) / 1.4)));
+            ctx.fillStyle = signal;
             ctx.fillRect(x, y, g.sw * run, g.sh);
+            word = run > 0.5 ? dark : ink;
           }
-          ctx.restore();
           if (p >= 1) {
             const shown = Math.floor(clamp((t - start - DRAW) / 0.5) * layer.name.length);
             ctx.fillStyle = word;
@@ -403,8 +379,8 @@
             // Struck out where the firefly touched it.
             if (touched) {
               const lw = ctx.measureText(layer.name).width * steps((t - layer.hit) / 0.2, 5);
-              ctx.strokeStyle = signal;
-              ctx.lineWidth = 2;
+              ctx.strokeStyle = ink;
+              ctx.lineWidth = 1.5;
               ctx.beginPath();
               ctx.moveTo(x + 10, y + g.sh / 2 + 1);
               ctx.lineTo(x + 14 + lw, y + g.sh / 2 + 1);
@@ -417,7 +393,7 @@
         // Between the views and the GPU, only Rust: a bracket and the words, large.
         const cota = clamp((t - 8.7) / 0.5);
         if (cota > 0) {
-          const from = top(0, g, t) + g.sh, to = top(7, g, t) - g.oy, x = g.x0 + g.sw + g.ox + (g.narrow ? 10 : 16);
+          const from = top(0, g, t) + g.sh, to = top(7, g, t), x = g.x0 + g.sw + (g.narrow ? 10 : 16);
           ctx.strokeStyle = ink;
           ctx.lineWidth = 2;
           ctx.beginPath();
@@ -429,7 +405,7 @@
           const shown = Math.floor(clamp((t - 9.0) / 0.5) * 9);
           ctx.font = `500 ${g.big}px "Space Grotesk", sans-serif`;
           const full = ctx.measureText("only Rust").width;
-          let wx = g.narrow ? g.x0 + (g.sw + g.ox - full) / 2 : x + 22;
+          let wx = g.narrow ? g.x0 + (g.sw - full) / 2 : x + 22;
           const wy = g.narrow ? top(7, g, t) + g.sh + g.big * 0.95 : (from + to) / 2;
           let left = shown;
           for (const [word, colour] of words) {
@@ -439,7 +415,7 @@
             ctx.fillText(part, wx, wy);
             wx += ctx.measureText(word).width;
           }
-          ctx.font = `500 ${size}px "Space Grotesk", sans-serif`;
+          ctx.font = font;
         }
 
         // The frame on its way up: a line from the GPU to the views, drawn in steps, that goes.
@@ -463,9 +439,9 @@
           const bw = Math.round(h * 1.1), bh = Math.round(h * 0.6), right = g.x0 + g.sw - 12;
           const bx = right - bw, tx = bx - 12 - lw, nameEnd = g.x0 + 12 + ctx.measureText(LAYERS[0].name).width;
           if (tx > nameEnd + 16) {
-            ctx.fillStyle = dark;
+            ctx.fillStyle = ground;
             ctx.fillText(label.slice(0, Math.floor(clamp(ui / 0.5) * label.length)), tx, y + h / 2 + 1);
-            ctx.strokeStyle = dark;
+            ctx.strokeStyle = ground;
             ctx.lineWidth = 1.5;
             button(ctx, bx, y + (h - bh) / 2, bw, bh, steps((ui - 0.4) / 0.6, 6));
           }

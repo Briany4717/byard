@@ -21,6 +21,18 @@ pub(crate) fn no_wayland(detail: &str) -> String {
     )
 }
 
+/// There is no Wayland session to connect to, for a program with no `Panel`.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "only the Wayland backend connects")
+)]
+pub(crate) fn no_wayland_for_windows(detail: &str) -> String {
+    format!(
+        "no Wayland shell to connect to ({detail}), and DISPLAY is not set for X11; \
+         run from a Wayland compositor or set DISPLAY"
+    )
+}
+
 /// The compositor does not offer layer shell.
 #[cfg_attr(
     not(target_os = "linux"),
@@ -54,6 +66,10 @@ mod tests {
         let none = no_wayland("WAYLAND_DISPLAY is not set");
         assert!(none.starts_with("PanelsUnsupported:"), "{none}");
         assert!(none.contains("WAYLAND_DISPLAY is not set"), "{none}");
+        let win_none = no_wayland_for_windows("NoCompositor");
+        assert!(!win_none.starts_with("PanelsUnsupported:"), "{win_none}");
+        assert!(win_none.contains("NoCompositor"), "{win_none}");
+        assert!(win_none.contains("DISPLAY"), "{win_none}");
         let shell = no_layer_shell();
         assert!(shell.starts_with("PanelsUnsupported:"), "{shell}");
         assert!(shell.contains("zwlr_layer_shell_v1"), "{shell}");

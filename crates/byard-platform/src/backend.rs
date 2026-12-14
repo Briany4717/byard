@@ -2,11 +2,15 @@
 //! RFC-0071 §3/§4): on Linux with a Wayland session every program runs on
 //! Byard's own Wayland backend, so a `Window`'s menus can be `xdg_popup`s of
 //! that window; without a Wayland session (X11) it runs on winit, as on macOS
-//! and Windows. One backend per display server, no setting to choose between
-//! them.
+//! and Windows. If `WAYLAND_DISPLAY` is set on Linux but the Wayland shell
+//! cannot connect and `DISPLAY` is set, a window-only program falls back to
+//! winit on X11 (`XWayland`), while a program with a `Panel` still stops with
+//! `PanelsUnsupported`. One backend per display server, no setting to choose
+//! between them.
 //!
-//! The decision is a pure function of whether there is a Wayland session and
-//! the program's shape, so it is unit-tested without a display.
+//! The decision is a pure function of whether there is a Wayland session,
+//! whether the shell can connect, whether X11 (`DISPLAY`) is set, and the
+//! program's shape, so it is unit-tested without a display.
 
 /// The backend a program runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,7 +24,7 @@ pub enum Backend {
         /// Whether the program writes no `Panel`.
         windows_only: bool,
     },
-    /// winit: X11 on Linux, and every program on macOS and Windows.
+    /// winit: X11 only on Linux, and every program on macOS and Windows.
     Winit,
     /// A program with a `Panel` where there is no Wayland session to connect
     /// to: it cannot run, and stops at startup with `PanelsUnsupported`.
@@ -41,7 +45,22 @@ pub fn wayland_session() -> bool {
     }
 }
 
-/// Whether the `WAYLAND_DISPLAY` value names a session: set and non-empty.
+/// Whether there is an X11 display to fall back to on Linux: `DISPLAY` set
+/// and non-empty.
+#[cfg(target_os = "linux")]
+fn x11_session() -> bool {
+    session_from_display(std::env::var_os("DISPLAY").as_deref())
+}
+
+/// Whether the Wayland shell backend can connect to the compositor named by
+/// the environment.
+#[cfg(target_os = "linux")]
+fn wayland_shell_connects() -> bool {
+    smithay_client_toolkit::reexports::client::Connection::connect_to_env().is_ok()
+}
+
+/// Whether an environment display value (`WAYLAND_DISPLAY` or `DISPLAY`) names
+/// a session: set and non-empty.
 #[cfg_attr(
     not(target_os = "linux"),
     allow(
@@ -53,27 +72,65 @@ fn session_from_display(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|v| !v.is_empty())
 }
 
-/// The backend for a program of this shape on this machine: the shell when
-/// there is a Wayland session, whatever the program writes (and a `Panel`
-/// makes it keep running past its last window, a program without one end with
-/// it), winit otherwise, and a `Panel` with no Wayland session cannot run at
-/// all.
-#[must_use]
-pub fn choose_backend(has_panel: bool) -> Backend {
-    choose_backend_on(cfg!(target_os = "linux") && wayland_session(), has_panel)
+/// Whether a Wayland session is present and reachable.
+#[derive(Clone, Copy)]
+enum WaylandSession {
+    /// `WAYLAND_DISPLAY` is unset or empty.
+    Absent,
+    /// `WAYLAND_DISPLAY` is set and the shell backend can connect (or we have
+    /// not needed to probe because no X11 fallback is possible).
+    Reachable,
+    /// `WAYLAND_DISPLAY` is set, but connecting to the Wayland compositor failed.
+    Unreachable,
 }
 
-/// [`choose_backend`], with the Wayland question answered by the caller, so
+/// The backend for a program of this shape on this machine: the shell when
+/// there is a working Wayland session, whatever the program writes (and a
+/// `Panel` makes it keep running past its last window, a program without one
+/// ends with it); winit on X11 when there is no Wayland session or when
+/// `WAYLAND_DISPLAY` cannot connect and `DISPLAY` is set for a window-only
+/// program; and a `Panel` with no usable Wayland session cannot run at all.
+#[must_use]
+pub fn choose_backend(has_panel: bool) -> Backend {
+    #[cfg(target_os = "linux")]
+    {
+        let x11 = x11_session();
+        let wayland = if !wayland_session() {
+            WaylandSession::Absent
+        } else if !has_panel && x11 && !wayland_shell_connects() {
+            // Probe the Wayland socket only when an X11 fallback is possible
+            // (`!has_panel && x11`): otherwise `ShellHost::run` connects once
+            // and reports any connection error in full.
+            WaylandSession::Unreachable
+        } else {
+            WaylandSession::Reachable
+        };
+        choose_backend_on(wayland, x11, has_panel)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        choose_backend_on(WaylandSession::Absent, false, has_panel)
+    }
+}
+
+/// [`choose_backend`], with the display questions answered by the caller, so
 /// the decision itself is testable without a display.
-fn choose_backend_on(wayland: bool, has_panel: bool) -> Backend {
-    if wayland {
-        Backend::Shell {
+fn choose_backend_on(wayland: WaylandSession, x11: bool, has_panel: bool) -> Backend {
+    match wayland {
+        WaylandSession::Reachable => Backend::Shell {
             windows_only: !has_panel,
+        },
+        WaylandSession::Unreachable if has_panel => Backend::PanelWithoutWayland,
+        WaylandSession::Unreachable if !x11 => {
+            // `WAYLAND_DISPLAY` is set with no `DISPLAY` to fall back to: keep
+            // the shell path so startup fails with the Wayland connection
+            // error rather than trying X11 without a display.
+            Backend::Shell { windows_only: true }
         }
-    } else if has_panel {
-        Backend::PanelWithoutWayland
-    } else {
-        Backend::Winit
+        WaylandSession::Unreachable | WaylandSession::Absent if has_panel => {
+            Backend::PanelWithoutWayland
+        }
+        WaylandSession::Unreachable | WaylandSession::Absent => Backend::Winit,
     }
 }
 
@@ -87,13 +144,17 @@ mod tests {
         // included: the shell, ending with its last window, one path per
         // platform.
         assert_eq!(
-            choose_backend_on(true, false),
+            choose_backend_on(WaylandSession::Reachable, false, false),
+            Backend::Shell { windows_only: true }
+        );
+        assert_eq!(
+            choose_backend_on(WaylandSession::Reachable, true, false),
             Backend::Shell { windows_only: true }
         );
         // A program with a `Panel` on Wayland: the shell, running until it is
         // stopped, since a shell has no last window (RFC-0068 §2, Q11).
         assert_eq!(
-            choose_backend_on(true, true),
+            choose_backend_on(WaylandSession::Reachable, true, true),
             Backend::Shell {
                 windows_only: false
             }
@@ -101,15 +162,47 @@ mod tests {
     }
 
     #[test]
+    fn unreachable_wayland_falls_back_to_x11_when_display_is_set() {
+        // `WAYLAND_DISPLAY` is set, the shell cannot connect, and `DISPLAY`
+        // is set: a window-only program falls back to winit on X11 (XWayland).
+        assert_eq!(
+            choose_backend_on(WaylandSession::Unreachable, true, false),
+            Backend::Winit
+        );
+        // Without `DISPLAY`, a window-only program still goes to the shell so
+        // it fails with the Wayland connection error rather than trying X11.
+        assert_eq!(
+            choose_backend_on(WaylandSession::Unreachable, false, false),
+            Backend::Shell { windows_only: true }
+        );
+        // A `Panel` never falls back to X11/winit even when `DISPLAY` is set.
+        assert_eq!(
+            choose_backend_on(WaylandSession::Unreachable, true, true),
+            Backend::PanelWithoutWayland
+        );
+    }
+
+    #[test]
     fn without_wayland_windows_run_on_winit_and_a_panel_cannot_run() {
-        assert_eq!(choose_backend_on(false, false), Backend::Winit);
-        assert_eq!(choose_backend_on(false, true), Backend::PanelWithoutWayland);
+        assert_eq!(
+            choose_backend_on(WaylandSession::Absent, true, false),
+            Backend::Winit
+        );
+        assert_eq!(
+            choose_backend_on(WaylandSession::Absent, false, false),
+            Backend::Winit
+        );
+        assert_eq!(
+            choose_backend_on(WaylandSession::Absent, true, true),
+            Backend::PanelWithoutWayland
+        );
     }
 
     #[test]
     fn wayland_display_set_and_non_empty_is_a_session_and_nothing_else_is() {
         use std::ffi::OsStr;
         assert!(session_from_display(Some(OsStr::new("wayland-1"))));
+        assert!(session_from_display(Some(OsStr::new(":0"))));
         assert!(!session_from_display(Some(OsStr::new(""))));
         assert!(!session_from_display(None));
     }

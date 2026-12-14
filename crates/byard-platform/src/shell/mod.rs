@@ -314,13 +314,16 @@ fn advertised(globals: &GlobalList, interface: &str) -> Option<u32> {
 
 #[allow(clippy::too_many_lines, reason = "the whole start of the backend")]
 fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
-    let conn = Connection::connect_to_env()
-        .map_err(|e| platform_error(unsupported::no_wayland(&e.to_string())))?;
-    let (globals, mut queue) = registry_queue_init::<Shell>(&conn).map_err(|e| {
-        platform_error(unsupported::no_wayland(&format!(
-            "the registry could not be read: {e}"
-        )))
-    })?;
+    let wayland_err = |detail: &str| {
+        if cfg.windows_only {
+            platform_error(unsupported::no_wayland_for_windows(detail))
+        } else {
+            platform_error(unsupported::no_wayland(detail))
+        }
+    };
+    let conn = Connection::connect_to_env().map_err(|e| wayland_err(&e.to_string()))?;
+    let (globals, mut queue) = registry_queue_init::<Shell>(&conn)
+        .map_err(|e| wayland_err(&format!("the registry could not be read: {e}")))?;
     let qh = queue.handle();
 
     let layers = LayerShell::bind(&globals, &qh).ok();

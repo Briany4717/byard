@@ -81,6 +81,9 @@ pub(super) struct NativeRequest {
 pub(super) struct NativeTarget {
     /// Which live view, by slot.
     pub(super) slot: usize,
+    /// The element index the view was lowered as, when it has one, so a
+    /// keyboard event addressed to focus can find it (RFC-0069 §10c).
+    pub(super) elem: Option<u32>,
     /// Its on-screen rect in logical pixels.
     pub(super) rect: crate::interp::intrinsics::Rect,
     /// How many event handlers had been registered when the view was drawn.
@@ -151,8 +154,65 @@ impl Interpreter {
             return consumed;
         }
         let targets = self.native_targets.clone();
+        // RFC-0069 §10c: the event a native view sees carries what the engine
+        // knows about the gesture, not just where it was. All of it is `Copy`,
+        // so adding it allocates nothing per event.
+        let view_event = |ev: &byard_core::InputEvent, local: (f32, f32)| {
+            let (phase, precise) = ev.gesture();
+            ViewEvent {
+                kind: ev.kind,
+                local,
+                delta: ev.delta,
+                payload: ev.payload.clone(),
+                modifiers: ev.mods,
+                button: ev.button,
+                pointer: ev.pointer,
+                clicks: ev.clicks,
+                phase,
+                precise,
+                physical: ev.physical,
+                repeat: ev.repeat,
+            }
+        };
         for (i, ev) in events.iter().enumerate() {
             if !ev.kind.is_positional() {
+                // Keys, text and composition have no position: they go to the
+                // focused element, and to a native view only when that element
+                // is the view (RFC-0069 §10c).
+                if !matches!(
+                    ev.kind,
+                    byard_core::EventKind::KeyDown
+                        | byard_core::EventKind::KeyUp
+                        | byard_core::EventKind::TextInput
+                        | byard_core::EventKind::Composition
+                        | byard_core::EventKind::CompositionCommit
+                        | byard_core::EventKind::CompositionEnd
+                ) {
+                    continue;
+                }
+                let Some(focused) = self.router.focused() else {
+                    continue;
+                };
+                let Some(target) = targets.iter().find(|t| t.elem == Some(focused)) else {
+                    continue;
+                };
+                let r = target.rect;
+                let Some(entry) = self
+                    .native_views
+                    .get_mut(target.slot)
+                    .and_then(Option::as_mut)
+                else {
+                    continue;
+                };
+                let mut cx = byard_core::render::EventCtx::new();
+                if entry.view.on_event(
+                    &view_event(ev, (0.0, 0.0)),
+                    Layout::new([r.x, r.y, r.w, r.h]),
+                    &mut cx,
+                ) == Handled::Yes
+                {
+                    consumed[i] = true;
+                }
                 continue;
             }
             let (px, py) = ev.pos;
@@ -175,16 +235,10 @@ impl Interpreter {
                 };
                 let layout = Layout::new([r.x, r.y, r.w, r.h]);
                 let mut cx = byard_core::render::EventCtx::new();
-                let handled = entry.view.on_event(
-                    &ViewEvent {
-                        kind: ev.kind,
-                        local: layout.local((px, py)),
-                        delta: ev.delta,
-                        payload: ev.payload.clone(),
-                    },
-                    layout,
-                    &mut cx,
-                );
+                let handled =
+                    entry
+                        .view
+                        .on_event(&view_event(ev, layout.local((px, py))), layout, &mut cx);
                 if let Some(icon) = cx.cursor()
                     && let Some(slot_cursor) = self.native_cursors.get_mut(target.slot)
                 {
@@ -972,6 +1026,15 @@ impl Interpreter {
             }
         }
         let mut consumed = self.dispatch_to_native_views(events);
+        // RFC-0069 §10c: a press a native view took is still a click on an
+        // element in the Tab order, so it focuses the view under it. The view
+        // handled the press itself; this only moves focus.
+        for (i, ev) in events.iter().enumerate() {
+            if consumed[i] && ev.kind == CoreKind::PointerDown {
+                self.router
+                    .focus_at(&mut self.ctx, Some(&self.atlas), ev.pos);
+            }
+        }
         // RFC-0040: composition is engine state, applied here rather than
         // routed to an app handler, and never offered to anything else.
         self.apply_composition(events, &mut consumed);

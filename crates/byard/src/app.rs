@@ -597,6 +597,7 @@ impl App {
             },
             on_memory_pressure: self.on_memory_pressure,
             mods: byard_core::KeyModifiers::default(),
+            clicks: byard_core::ClickCount::default(),
             multi: shape.is_multi(),
             title: self.title.clone(),
             app_id: window_id.clone(),
@@ -938,6 +939,9 @@ struct Host {
     /// The modifier keys held now, stamped onto the events this host creates
     /// (RFC-0041 §2).
     mods: byard_core::KeyModifiers,
+    /// Consecutive presses, so every pointer event carries its click count
+    /// (RFC-0069 §10c).
+    clicks: byard_core::ClickCount,
     /// Whether the program writes `Window` (RFC-0068): it opens its windows as
     /// the program asks, each a surface of the engine.
     multi: bool,
@@ -1199,6 +1203,7 @@ impl PlatformHost for Host {
         state: PointerState,
         x: f32,
         y: f32,
+        pointer: byard_core::PointerId,
     ) {
         let kind = match state {
             PointerState::Pressed => byard_core::EventKind::PointerDown,
@@ -1206,7 +1211,24 @@ impl PlatformHost for Host {
         };
         let payload =
             (button == PointerButton::Right).then_some(byard_core::InputPayload::Bool(true));
-        self.push_on(surface, kind, (x, y), (0.0, 0.0), payload);
+        let time = now_ms();
+        let clicks = match state {
+            PointerState::Pressed => self.clicks.press(time, (x, y)),
+            PointerState::Released => self.clicks.count(),
+        };
+        let mut event = byard_core::InputEvent::new(
+            surface,
+            kind,
+            (x, y),
+            (0.0, 0.0),
+            payload,
+            time,
+            self.mods,
+        );
+        event.button = Some(button);
+        event.pointer = pointer;
+        event.clicks = clicks;
+        self.push_event(event);
     }
 
     fn on_open(&mut self, item: byard_core::OpenItem) {
@@ -1269,14 +1291,32 @@ impl PlatformHost for Host {
         );
     }
 
-    fn on_key(&mut self, surface: byard_core::SurfaceId, key: &str, pressed: bool) {
+    fn on_key(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        key: &str,
+        pressed: bool,
+        physical: byard_core::PhysicalKey,
+        repeat: bool,
+    ) {
         let kind = if pressed {
             byard_core::EventKind::KeyDown
         } else {
             byard_core::EventKind::KeyUp
         };
         let payload = Some(byard_core::InputPayload::Key(key.to_string()));
-        self.push_on(surface, kind, (0.0, 0.0), (0.0, 0.0), payload);
+        let mut event = byard_core::InputEvent::new(
+            surface,
+            kind,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            payload,
+            now_ms(),
+            self.mods,
+        );
+        event.physical = physical;
+        event.repeat = repeat;
+        self.push_event(event);
     }
 
     fn on_text(&mut self, surface: byard_core::SurfaceId, text: &str) {
@@ -1663,7 +1703,15 @@ impl Host {
                 payload,
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..byard_core::InputEvent::default()
             });
+        }
+    }
+
+    /// Forwards one already-built event to the logic thread's queue.
+    fn push_event(&self, event: byard_core::InputEvent) {
+        if let Some(engine) = self.engine.as_ref() {
+            engine.push_input(event);
         }
     }
 }

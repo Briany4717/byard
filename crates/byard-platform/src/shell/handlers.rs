@@ -185,7 +185,9 @@ impl SeatHandler for Shell {
         Shell::remove_capability(self, &seat, capability);
     }
 
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
+        Shell::remove_seat(self, &seat);
+    }
 }
 
 impl PointerHandler for Shell {

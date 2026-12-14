@@ -57,9 +57,10 @@ pub use menu::{
     MenuId, MenuItemDesc, MenuItemId, MenuRole,
 };
 pub use platform::{
-    CursorIcon, DragOutKind, DragOutRequest, DropData, DropKind, EventKind, GesturePhase, ImeEvent,
-    InputEvent, InputPayload, KeyChord, KeyModifiers, MemoryPressure, OpenItem, PlatformHost,
-    PointerButton, PointerState, SwipeDirection, WindowSize,
+    ClickCount, CursorIcon, DragOutKind, DragOutRequest, DropData, DropKind, EventKind,
+    GesturePhase, ImeEvent, InputEvent, InputPayload, KeyChord, KeyModifiers, MemoryPressure,
+    OpenItem, PhysicalKey, PlatformHost, PointerButton, PointerId, PointerState, SwipeDirection,
+    WindowSize,
 };
 pub use relay::Wake;
 pub use surface::{

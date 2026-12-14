@@ -93,6 +93,7 @@ fn a_click_event_from_the_platform_reaches_the_handler() {
         )),
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     app.step();
     assert_eq!(app.texts(), ["last build-42 clicks 1"]);
@@ -148,6 +149,7 @@ View Main() {
         payload: None,
         time_ms: t,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     let t = u64::from(app.now);
     app.interp.dispatch_events(&[

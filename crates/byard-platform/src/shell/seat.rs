@@ -277,6 +277,16 @@ impl Devices {
 impl Shell {
     // ── capabilities ────────────────────────────────────────────────────
 
+    /// A seat went away: its devices go as if each capability had been
+    /// removed first (the compositor need not say so), which also stops a
+    /// held key's repeat timer and destroys the keyboard's text input.
+    pub(crate) fn remove_seat(&mut self, seat: &WlSeat) {
+        for capability in [Capability::Pointer, Capability::Keyboard, Capability::Touch] {
+            self.remove_capability(seat, capability);
+        }
+        self.seat.seats.retain(|s| &s.proxy != seat);
+    }
+
     /// A seat gained a device.
     pub(crate) fn add_capability(&mut self, seat: &WlSeat, capability: Capability) {
         match capability {
@@ -416,8 +426,14 @@ impl Shell {
                     {
                         continue;
                     }
-                    self.host
-                        .on_pointer_input(id, ptr_button, PointerState::Pressed, x, y);
+                    self.host.on_pointer_input(
+                        id,
+                        ptr_button,
+                        PointerState::Pressed,
+                        x,
+                        y,
+                        byard_core::PointerId::MOUSE,
+                    );
                 }
                 PointerEventKind::Release { button, .. } => {
                     self.host.on_pointer_input(
@@ -426,6 +442,7 @@ impl Shell {
                         PointerState::Released,
                         x,
                         y,
+                        byard_core::PointerId::MOUSE,
                     );
                 }
                 PointerEventKind::Axis {
@@ -652,6 +669,7 @@ impl Shell {
             PointerState::Pressed,
             at.0,
             at.1,
+            byard_core::PointerId(u64::try_from(finger).unwrap_or_default() + 1),
         );
     }
 
@@ -687,6 +705,7 @@ impl Shell {
             PointerState::Released,
             at.0,
             at.1,
+            byard_core::PointerId(u64::try_from(f).unwrap_or_default() + 1),
         );
         self.host.on_cursor_moved(id, OFF_SURFACE, OFF_SURFACE);
     }
@@ -811,7 +830,7 @@ impl Shell {
         if let Some((_, token)) = replaced {
             self.loop_handle.remove(token);
         }
-        self.deliver_key(focus, &info, true);
+        self.deliver_key(focus, &info, true, code, false);
         if let Some(first) = first {
             let kb = proxy.clone();
             let timer = Timer::from_duration(first);
@@ -843,7 +862,7 @@ impl Shell {
                 self.loop_handle.remove(token);
             }
         }
-        self.deliver_key(focus, &info, false);
+        self.deliver_key(focus, &info, false, code, false);
     }
 
     /// The timer of a held key fired: type it again, and say when next.
@@ -854,26 +873,39 @@ impl Shell {
         let Some(k) = self.seat.keyboard_mut(proxy) else {
             return TimeoutAction::Drop;
         };
-        let (Some((code, _)), Some(interval)) = (k.held.as_ref(), k.repeat.interval()) else {
+        let (Some(&(code, _)), Some(interval)) = (k.held.as_ref(), k.repeat.interval()) else {
             return TimeoutAction::Drop;
         };
-        let Some(info) = k.keymap.as_ref().map(|m| m.key(*code)) else {
+        let Some(info) = k.keymap.as_ref().map(|m| m.key(code)) else {
             return TimeoutAction::Drop;
         };
-        self.deliver_key(focus, &info, true);
+        self.deliver_key(focus, &info, true, code, true);
         TimeoutAction::ToDuration(Duration::max(interval, Duration::from_millis(1)))
     }
 
     /// Hands a key to the host as the winit host does: the chord first, which
     /// a dev runner may claim; then the key; then the text it types.
-    fn deliver_key(&mut self, surface: SurfaceId, info: &xkb::KeyInfo, pressed: bool) {
+    fn deliver_key(
+        &mut self,
+        surface: SurfaceId,
+        info: &xkb::KeyInfo,
+        pressed: bool,
+        code: u32,
+        repeat: bool,
+    ) {
         let name = keys::key_name(info.keysym, &info.character);
         let mods = self.seat.modifiers;
         if !name.is_empty() && self.host.on_chord(surface, &name, pressed, mods) {
             return;
         }
         if !name.is_empty() {
-            self.host.on_key(surface, &name, pressed);
+            self.host.on_key(
+                surface,
+                &name,
+                pressed,
+                byard_core::PhysicalKey::Code(code),
+                repeat,
+            );
         }
         if pressed {
             if let Some(text) = keys::typed_text(&info.text) {

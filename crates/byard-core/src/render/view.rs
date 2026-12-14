@@ -147,6 +147,25 @@ pub struct Event {
     pub delta: (f32, f32),
     /// The event's payload, for keys and text.
     pub payload: Option<crate::platform::InputPayload>,
+    /// The modifier keys held when the event happened (RFC-0069 §10c).
+    pub modifiers: crate::platform::KeyModifiers,
+    /// The pointer button a press or release is about, or the one held during
+    /// a move.
+    pub button: Option<crate::platform::PointerButton>,
+    /// Which pointer the event came from.
+    pub pointer: crate::platform::PointerId,
+    /// Consecutive presses of the same gesture: 1 for a press, 2 for a double
+    /// click, and so on.
+    pub clicks: u8,
+    /// Where a wheel or gesture is in its life (RFC-0073 §3), from
+    /// [`InputEvent::gesture`](crate::platform::InputEvent::gesture).
+    pub phase: crate::platform::GesturePhase,
+    /// Whether a wheel's delta is in pixels rather than wheel lines.
+    pub precise: bool,
+    /// The physical key, for a key event.
+    pub physical: crate::platform::PhysicalKey,
+    /// Whether a key event is the platform repeating a held key.
+    pub repeat: bool,
 }
 
 /// Whether a view consumed an event, or whether it should keep routing
@@ -230,6 +249,19 @@ pub trait NativeProps {
     fn set_prop(&mut self, name: &str, value: &HostValue) {
         let _ = (name, value);
     }
+
+    /// Whether this view can take keyboard focus (RFC-0069 §10c).
+    ///
+    /// The interpreter registers a focusable native view in the surface's Tab
+    /// order and on a press, exactly as it does a built-in control, and the
+    /// view then receives `KeyDown`, `KeyUp`, `TextInput` and the
+    /// `Composition*` events through [`NativeView::on_event`]. Defaults to
+    /// `false`; `#[byard::native_view]` generates it from a `bool` prop named
+    /// `focusable` when the view declares one, and a view with no such prop
+    /// overrides this in its `impl NativeProps`.
+    fn focusable(&self) -> bool {
+        false
+    }
 }
 
 /// The context handed to [`NativeView::attach`] once after mount on the
@@ -281,6 +313,10 @@ pub trait NativeView: NativeProps + 'static {
     /// The default declines everything, so a purely visual view is not
     /// obliged to say so. Declining routes the event on to whatever is behind
     /// the view, exactly as an intrinsic without a listener does.
+    ///
+    /// Pointer events arrive by position. Key, text and input-method events
+    /// arrive only while the view has focus, which is what
+    /// [`NativeProps::focusable`] makes possible (RFC-0069 §10c).
     fn on_event(&mut self, event: &Event, layout: Layout, cx: &mut EventCtx) -> Handled {
         let _ = (event, layout, cx);
         Handled::No
@@ -474,6 +510,14 @@ mod tests {
             local: (25.0, 25.0),
             delta: (0.0, 0.0),
             payload: None,
+            modifiers: crate::platform::KeyModifiers::default(),
+            button: None,
+            pointer: crate::platform::PointerId::MOUSE,
+            clicks: 0,
+            phase: crate::platform::GesturePhase::Changed,
+            precise: false,
+            physical: crate::platform::PhysicalKey::Unidentified,
+            repeat: false,
         };
         let mut cx = EventCtx::new();
         assert_eq!(view.on_event(&hit, layout, &mut cx), Handled::Yes);
@@ -489,6 +533,44 @@ mod tests {
             "a miss must route on, or everything behind a view becomes dead"
         );
         assert_eq!(view.taps, 1);
+    }
+
+    #[test]
+    fn an_event_carries_the_gesture_fields_and_none_of_them_allocates() {
+        fn assert_copy<T: Copy>() {}
+        assert_copy::<crate::platform::KeyModifiers>();
+        assert_copy::<Option<crate::platform::PointerButton>>();
+        assert_copy::<crate::platform::PointerId>();
+        assert_copy::<u8>();
+        assert_copy::<crate::platform::GesturePhase>();
+        assert_copy::<bool>();
+        assert_copy::<crate::platform::PhysicalKey>();
+
+        let event = Event {
+            kind: EventKind::Wheel,
+            local: (1.0, 2.0),
+            delta: (3.0, 4.0),
+            payload: None,
+            modifiers: crate::platform::KeyModifiers {
+                shift: true,
+                ..Default::default()
+            },
+            button: Some(crate::platform::PointerButton::Middle),
+            pointer: crate::platform::PointerId(7),
+            clicks: 2,
+            phase: crate::platform::GesturePhase::Momentum,
+            precise: true,
+            physical: crate::platform::PhysicalKey::Named("KeyA"),
+            repeat: true,
+        };
+        assert!(event.modifiers.shift);
+        assert_eq!(event.button, Some(crate::platform::PointerButton::Middle));
+        assert_eq!(event.pointer, crate::platform::PointerId(7));
+        assert_eq!(event.clicks, 2);
+        assert_eq!(event.phase, crate::platform::GesturePhase::Momentum);
+        assert!(event.precise);
+        assert_eq!(event.physical, crate::platform::PhysicalKey::Named("KeyA"));
+        assert!(event.repeat);
     }
 
     #[test]
@@ -518,6 +600,14 @@ mod tests {
                     local: (1.0, 1.0),
                     delta: (0.0, 0.0),
                     payload: None,
+                    modifiers: crate::platform::KeyModifiers::default(),
+                    button: None,
+                    pointer: crate::platform::PointerId::MOUSE,
+                    clicks: 0,
+                    phase: crate::platform::GesturePhase::Changed,
+                    precise: false,
+                    physical: crate::platform::PhysicalKey::Unidentified,
+                    repeat: false,
                 },
                 layout,
                 &mut cx

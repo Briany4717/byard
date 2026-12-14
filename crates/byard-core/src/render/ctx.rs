@@ -209,6 +209,9 @@ pub struct RenderCtx<'frame> {
     /// core primitives instead of landing on top of them.
     depth: f32,
     repaint: bool,
+    /// Where the view asked the input method's candidate window to go, in its
+    /// own logical pixels (RFC-0069 §10c).
+    ime_area: Option<[f32; 4]>,
     /// A raw pointer field is the plain way to say "this type is not `Send`",
     /// and being explicit here is better than depending on which of the
     /// borrowed fields happens to be `!Send` today.
@@ -234,6 +237,7 @@ impl<'frame> RenderCtx<'frame> {
             clip: None,
             depth,
             repaint: false,
+            ime_area: None,
             _not_send: PhantomData,
         }
     }
@@ -409,6 +413,24 @@ impl<'frame> RenderCtx<'frame> {
         self.repaint
     }
 
+    /// Places the input method's candidate window at `rect` (RFC-0069 §10c).
+    ///
+    /// `rect` is in the view's own logical pixels, the space
+    /// [`Event::local`](super::Event::local) is in: the engine adds the box
+    /// layout gave this view and hands the result to the platform's
+    /// `set_ime_cursor_area`, so the candidate window sits beside the caret
+    /// the view drew. The last call in a frame wins, and a view that does not
+    /// call it leaves the IME where it was.
+    pub const fn set_ime_area(&mut self, rect: [f32; 4]) {
+        self.ime_area = Some(rect);
+    }
+
+    /// Where this view asked the input method to go, if it asked.
+    #[must_use]
+    pub const fn ime_area(&self) -> Option<[f32; 4]> {
+        self.ime_area
+    }
+
     /// The draw-order depth this view's emissions carry.
     #[must_use]
     pub const fn depth(&self) -> f32 {
@@ -517,6 +539,21 @@ mod tests {
         let second = cx.upload_texture(&TextureSource::Path("tile.png"));
         assert_eq!(second.id(), 1);
         assert_eq!(textures.len(), 2);
+    }
+
+    #[test]
+    fn an_ime_area_is_recorded_for_the_frame() {
+        let mut pool = NativeBatches::new();
+        let mut textures = Vec::new();
+        let mut calls = Vec::new();
+        let mut cx = RenderCtx::new(&mut pool, &mut textures, &mut calls, 0.0);
+        assert_eq!(
+            cx.ime_area(),
+            None,
+            "a view that says nothing moves nothing"
+        );
+        cx.set_ime_area([1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(cx.ime_area(), Some([1.0, 2.0, 3.0, 4.0]));
     }
 
     #[test]

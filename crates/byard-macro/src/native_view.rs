@@ -55,13 +55,7 @@ fn expand_impl(attr: TokenStream, item: TokenStream, platform: bool) -> TokenStr
     };
     // RFC-0042 §2: what a screen reader calls the view. Unwritten, the trait's
     // own default (a group) stands.
-    let role_const = role.map(|variant| {
-        quote! {
-            const ACCESS_ROLE: ::byard::access::AccessRole =
-                ::byard::access::AccessRole::#variant;
-        }
-    });
-
+    let role_const = role_const(role);
     let mut props = Vec::new();
     let mut events: Vec<String> = Vec::new();
     let mut stripped = input.clone();
@@ -108,7 +102,6 @@ fn expand_impl(attr: TokenStream, item: TokenStream, platform: bool) -> TokenStr
                 .retain(|a| !(a.path().is_ident("prop") || a.path().is_ident("event")));
         }
     }
-
     let ident = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
@@ -119,6 +112,7 @@ fn expand_impl(attr: TokenStream, item: TokenStream, platform: bool) -> TokenStr
         .collect();
     let prop_layout: Vec<bool> = props.iter().map(|p| p.layout).collect();
     let prop_idents: Vec<&syn::Ident> = props.iter().map(|p| &p.ident).collect();
+    let focusable_fn = focusable_impl(&props);
 
     let meta = if platform {
         quote! {
@@ -185,9 +179,34 @@ fn expand_impl(attr: TokenStream, item: TokenStream, platform: bool) -> TokenStr
                     _ => {}
                 }
             }
+
+            #focusable_fn
         }
     };
     TokenStream::from(expanded)
+}
+
+/// The `ACCESS_ROLE` constant a `role = "…"` names (RFC-0042 §2), or nothing.
+fn role_const(role: Option<syn::Ident>) -> Option<proc_macro2::TokenStream> {
+    let variant = role?;
+    Some(quote! {
+        const ACCESS_ROLE: ::byard::access::AccessRole =
+            ::byard::access::AccessRole::#variant;
+    })
+}
+
+/// The `focusable` method a `focusable` bool prop generates (RFC-0069 §10c),
+/// or nothing when the view declares no such prop.
+fn focusable_impl(props: &[Prop]) -> Option<proc_macro2::TokenStream> {
+    let prop = props
+        .iter()
+        .find(|p| p.ident == "focusable" && p.ty == "Bool")?;
+    let field = &prop.ident;
+    Some(quote! {
+        fn focusable(&self) -> bool {
+            self.#field
+        }
+    })
 }
 
 /// The roles `role = "…"` accepts, as the accessibility role each names

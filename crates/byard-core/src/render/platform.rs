@@ -521,15 +521,13 @@ impl PlatformEmitter {
         self.input.send(crate::platform::InputEvent {
             surface: self.surface,
             kind: crate::platform::EventKind::PlatformEvent,
-            pos: (0.0, 0.0),
-            delta: (0.0, 0.0),
             payload: Some(crate::platform::InputPayload::Platform {
                 view: self.view,
                 event: event.to_string(),
                 value,
             }),
             time_ms: 0,
-            mods: crate::platform::KeyModifiers::default(),
+            ..crate::platform::InputEvent::default()
         });
     }
 }

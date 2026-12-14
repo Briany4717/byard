@@ -44,7 +44,7 @@ use crate::atlas::{LayoutAtlas, LeafSize};
 use crate::encoder::{EncoderSubsystem, TargetKey};
 use crate::evaluator::{EvaluatorTick, Signal, ViewArena};
 use crate::frame::{BoxInstance, TargetId, TargetKind, TextLine, Viewport};
-use crate::platform::{EventKind, InputPayload, KeyModifiers};
+use crate::platform::{EventKind, InputPayload};
 use crate::relay::Relay;
 use crate::surface::{HIDDEN_GRACE, SurfaceId, SurfaceVisibility};
 
@@ -1495,8 +1495,7 @@ impl Engine {
                 pos: (0.0, 0.0),
                 delta: (0.0, 0.0),
                 payload: Some(InputPayload::Bool(visibility.is_visible())),
-                time_ms: 0,
-                mods: KeyModifiers::default(),
+                ..InputEvent::default()
             });
             self.relay.wake_logic();
         }
@@ -1587,13 +1586,10 @@ impl Engine {
             crate::telemetry::request_heap_trim();
         }
         self.relay.push_input(InputEvent {
-            surface: SurfaceId::MAIN,
             kind: EventKind::MemoryPressure,
-            pos: (0.0, 0.0),
-            delta: (0.0, 0.0),
             payload: Some(InputPayload::MemoryPressure(level)),
             time_ms: 0,
-            mods: KeyModifiers::default(),
+            ..InputEvent::default()
         });
         self.relay.wake_logic();
     }

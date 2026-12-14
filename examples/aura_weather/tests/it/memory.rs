@@ -413,6 +413,7 @@ fn measure_critical_pressure() -> (u64, u64, u64, u64, u64) {
         )),
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     assert!(
         byard_core::telemetry::wait_for_heap_trim(Duration::from_secs(5)),

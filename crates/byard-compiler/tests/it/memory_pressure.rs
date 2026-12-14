@@ -86,6 +86,7 @@ impl TestApp {
             payload: Some(InputPayload::MemoryPressure(level)),
             time_ms: u64::from(self.now),
             mods: byard_core::KeyModifiers::default(),
+            ..InputEvent::default()
         };
         self.step(&[event]);
     }
@@ -106,6 +107,7 @@ impl TestApp {
             payload: None,
             time_ms: t,
             mods: byard_core::KeyModifiers::default(),
+            ..InputEvent::default()
         };
         let t = u64::from(self.now);
         self.step(&[

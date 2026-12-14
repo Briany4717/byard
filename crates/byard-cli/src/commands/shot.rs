@@ -208,6 +208,7 @@ impl Step {
                     payload: None,
                     time_ms,
                     mods: byard_core::KeyModifiers::default(),
+                    ..byard_core::InputEvent::default()
                 })
                 .collect(),
             // A pointer moves before it presses, and hover is driven by the
@@ -236,6 +237,7 @@ impl Step {
                     payload: Some(byard_core::platform::InputPayload::Key(name.clone())),
                     time_ms,
                     mods: *mods,
+                    ..byard_core::InputEvent::default()
                 })
                 .collect(),
             // One event per character, all in the same frame, as a keyboard
@@ -250,6 +252,7 @@ impl Step {
                     payload: Some(byard_core::platform::InputPayload::Key(c.to_string())),
                     time_ms,
                     mods: byard_core::KeyModifiers::default(),
+                    ..byard_core::InputEvent::default()
                 })
                 .collect(),
             Self::Pinch(_) | Self::Rotate(_) | Self::Swipe(_) | Self::SmartZoom(..) => {
@@ -267,6 +270,7 @@ impl Step {
                     payload: Some(byard_core::platform::InputPayload::Drop(data.clone())),
                     time_ms,
                     mods: byard_core::KeyModifiers::default(),
+                    ..Default::default()
                 })
                 .collect(),
         }
@@ -358,6 +362,7 @@ fn gesture_event(
         payload: Some(payload),
         time_ms,
         mods: byard_core::KeyModifiers::default(),
+        ..InputEvent::default()
     }
 }
 
@@ -465,6 +470,7 @@ fn pointer_event(kind: EventKind, x: f32, y: f32, time_ms: u64) -> InputEvent {
         payload: None,
         time_ms,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }
 }
 
@@ -1046,6 +1052,7 @@ impl Scene {
                     )),
                     time_ms: u64::from(self.now),
                     mods: byard_core::KeyModifiers::default(),
+                    ..InputEvent::default()
                 })
                 .collect();
             if hidden.is_empty() {
@@ -1173,6 +1180,7 @@ impl Scene {
                 payload: None,
                 time_ms: u64::from(self.now),
                 mods: byard_core::KeyModifiers::default(),
+                ..byard_core::InputEvent::default()
             })
             .collect();
         self.frame_with(&events);
@@ -1259,6 +1267,7 @@ impl Scene {
             payload: Some(byard_core::platform::InputPayload::Bool(on)),
             time_ms: u64::from(self.now),
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         vec![focus(previous, false), focus(surface, true)]
     }

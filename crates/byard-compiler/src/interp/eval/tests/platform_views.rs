@@ -496,6 +496,7 @@ fn an_event_from_the_view_reaches_the_elements_handler() {
         }),
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::platform::InputEvent::default()
     };
     interp.dispatch_events(&[event]);
     let count = signal(&mut interp, "count");

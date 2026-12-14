@@ -132,6 +132,7 @@ fn tap(source: &str, at: (f32, f32)) -> (Interpreter, Vec<String>) {
         payload: None,
         time_ms: 1,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp.tick();
     let mut frame = RenderFrame::new();

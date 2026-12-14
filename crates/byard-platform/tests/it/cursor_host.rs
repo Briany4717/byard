@@ -75,6 +75,7 @@ impl PlatformHost for TestHost {
             payload: None,
             time_ms: self.time_ms,
             mods: KeyModifiers::default(),
+            ..InputEvent::default()
         }]);
         self.interp.tick();
     }
@@ -98,6 +99,7 @@ impl PlatformHost for TestHost {
             payload: Some(byard_core::InputPayload::Wheel { phase, precise }),
             time_ms: self.time_ms,
             mods: KeyModifiers::default(),
+            ..InputEvent::default()
         }]);
         self.interp.tick();
     }

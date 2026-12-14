@@ -83,6 +83,7 @@ impl App {
             payload: None,
             time_ms: self.t,
             mods: KeyModifiers::default(),
+            ..InputEvent::default()
         };
         let mut up = down.clone();
         up.kind = EventKind::PointerUp;
@@ -117,6 +118,7 @@ impl App {
             payload: Some(InputPayload::Key(name)),
             time_ms: self.t,
             mods,
+            ..InputEvent::default()
         };
         let mut up = down.clone();
         up.kind = EventKind::KeyUp;
@@ -134,6 +136,7 @@ impl App {
             payload: Some(InputPayload::Bool(true)),
             time_ms: self.t,
             mods: KeyModifiers::default(),
+            ..InputEvent::default()
         };
         let mut up = down.clone();
         up.kind = EventKind::PointerUp;
@@ -151,6 +154,7 @@ impl App {
             payload: Some(InputPayload::Menu(command)),
             time_ms: self.t,
             mods: KeyModifiers::default(),
+            ..InputEvent::default()
         }]);
     }
 
@@ -371,6 +375,7 @@ View Main() {
         payload: Some(InputPayload::Key("!".to_string())),
         time_ms: app.t,
         mods: KeyModifiers::default(),
+        ..InputEvent::default()
     }]);
     assert_eq!(
         app.var("q"),
@@ -844,6 +849,7 @@ View Main() {
             payload: Some(InputPayload::Key(key.to_string())),
             time_ms: app.t,
             mods,
+            ..InputEvent::default()
         };
         let mut up = down.clone();
         up.kind = EventKind::KeyUp;
@@ -919,6 +925,7 @@ View Main() {
             payload: None,
             mods: KeyModifiers::default(),
             time_ms: 1,
+            ..InputEvent::default()
         },
         InputEvent {
             surface: win,
@@ -928,6 +935,7 @@ View Main() {
             payload: Some(InputPayload::Bool(true)),
             mods: KeyModifiers::default(),
             time_ms: 2,
+            ..InputEvent::default()
         },
         InputEvent {
             surface: win,
@@ -937,6 +945,7 @@ View Main() {
             payload: None,
             mods: KeyModifiers::default(),
             time_ms: 3,
+            ..InputEvent::default()
         },
     ]);
     interp.tick();
@@ -968,6 +977,7 @@ View Main() {
         payload: None,
         mods: KeyModifiers::default(),
         time_ms: 4,
+        ..InputEvent::default()
     }]);
     interp.tick();
     out.clear();

@@ -63,6 +63,7 @@ impl App {
             payload: None,
             time_ms: self.t,
             mods: KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         }
     }
 

@@ -386,6 +386,82 @@ impl GesturePhase {
     }
 }
 
+/// Which pointer an event came from (RFC-0069 section 10c).
+///
+/// A mouse is one pointer for the whole window, [`PointerId::MOUSE`]; a touch
+/// screen or a pen reports one id per finger or tool, so a view can keep what
+/// it is doing with each apart. Ids are the host's to assign and only mean
+/// something while that pointer is down.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct PointerId(pub u64);
+
+impl PointerId {
+    /// The mouse, and the pointer of a host that has only one.
+    pub const MOUSE: Self = Self(0);
+}
+
+/// A key's physical identity, independent of the keyboard layout's language
+/// (RFC-0069 section 10c).
+///
+/// A logical key is what was typed (`é`, `ArrowLeft`); the physical key is
+/// where it is on the board (`KeyE`, `ArrowLeft`). A view that forwards input
+/// to foreign content, or binds a shortcut that must not move with the
+/// layout, uses this. A host names the keys it knows and gives the raw code
+/// it was handed otherwise.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum PhysicalKey {
+    /// A key with a cross-platform name, such as `KeyA` or `ShiftLeft`, as
+    /// the windowing layer names it.
+    Named(&'static str),
+    /// The platform's own key code, when it has no cross-platform name.
+    Code(u32),
+    /// The host could not say.
+    #[default]
+    Unidentified,
+}
+
+/// Counts consecutive presses into a click count (RFC-0069 section 10c).
+///
+/// A host feeds it each press with its time and position, and stamps the
+/// count it returns onto the press and release it makes. A press within
+/// [`DOUBLE_CLICK_MS`](Self::DOUBLE_CLICK_MS) and
+/// [`CLICK_SLOP`](Self::CLICK_SLOP) of the last is the next click of the same
+/// gesture; anything else starts again at one.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClickCount {
+    last: Option<(u64, (f32, f32))>,
+    count: u8,
+}
+
+impl ClickCount {
+    /// Milliseconds within which a press is the next click of the last one.
+    pub const DOUBLE_CLICK_MS: u64 = 300;
+    /// Logical pixels a press may move and still be the same gesture.
+    pub const CLICK_SLOP: f32 = 8.0;
+
+    /// Records a press and returns the click count it belongs to.
+    pub fn press(&mut self, time_ms: u64, pos: (f32, f32)) -> u8 {
+        self.count = match self.last {
+            Some((t, p))
+                if time_ms.saturating_sub(t) < Self::DOUBLE_CLICK_MS
+                    && (pos.0 - p.0).abs() <= Self::CLICK_SLOP
+                    && (pos.1 - p.1).abs() <= Self::CLICK_SLOP =>
+            {
+                self.count.saturating_add(1).max(1)
+            }
+            _ => 1,
+        };
+        self.last = Some((time_ms, pos));
+        self.count
+    }
+
+    /// The count of the press in flight, zero before the first one.
+    #[must_use]
+    pub const fn count(&self) -> u8 {
+        self.count
+    }
+}
+
 /// The pointer cursor shape an element or native view asks for (RFC-0073 §4).
 ///
 /// Platform-independent: `byard-platform` maps each variant onto the host
@@ -1104,15 +1180,15 @@ impl ImeEvent {
             Self::Commit(text) => (EventKind::CompositionCommit, Some(InputPayload::Key(text))),
             Self::Disabled => (EventKind::CompositionEnd, None),
         };
-        Some(InputEvent {
-            surface: crate::SurfaceId::MAIN,
+        Some(InputEvent::new(
+            crate::SurfaceId::MAIN,
             kind,
-            pos: (0.0, 0.0),
-            delta: (0.0, 0.0),
+            (0.0, 0.0),
+            (0.0, 0.0),
             payload,
             time_ms,
-            mods: KeyModifiers::default(),
-        })
+            KeyModifiers::default(),
+        ))
     }
 }
 
@@ -1137,6 +1213,83 @@ pub struct InputEvent {
     /// (none held) for events that have no keyboard to ask, such as a
     /// system-scheme change.
     pub mods: KeyModifiers,
+    /// The pointer button a press or release is about, or the one held during
+    /// a move (RFC-0069 §10c).
+    pub button: Option<PointerButton>,
+    /// Which pointer the event came from.
+    pub pointer: PointerId,
+    /// Consecutive presses of the same gesture: 1 for a press, 2 for a double
+    /// click, and so on (RFC-0069 §10c).
+    pub clicks: u8,
+    /// The physical key, for a key event.
+    pub physical: PhysicalKey,
+    /// Whether a key event is the platform repeating a held key.
+    pub repeat: bool,
+}
+
+impl InputEvent {
+    /// An event with everything a plain event carries, and the fields only
+    /// some events use at their neutral values.
+    #[must_use]
+    pub fn new(
+        surface: crate::surface::SurfaceId,
+        kind: EventKind,
+        pos: (f32, f32),
+        delta: (f32, f32),
+        payload: Option<InputPayload>,
+        time_ms: u64,
+        mods: KeyModifiers,
+    ) -> Self {
+        Self {
+            surface,
+            kind,
+            pos,
+            delta,
+            payload,
+            time_ms,
+            mods,
+            button: None,
+            pointer: PointerId::MOUSE,
+            clicks: 0,
+            physical: PhysicalKey::Unidentified,
+            repeat: false,
+        }
+    }
+
+    /// Where a wheel or a gesture is in its life, and whether its delta is in
+    /// pixels rather than wheel lines (RFC-0073 §3).
+    ///
+    /// Read from the payload, which is the one place a host puts them. A
+    /// trackpad's `scroll` is precise by definition. Any other event is a
+    /// lone [`GesturePhase::Changed`] that is not precise.
+    #[must_use]
+    pub fn gesture(&self) -> (GesturePhase, bool) {
+        match &self.payload {
+            Some(InputPayload::Wheel { phase, precise }) => (*phase, *precise),
+            Some(
+                InputPayload::Pinch { phase, .. }
+                | InputPayload::Rotate { phase, .. }
+                | InputPayload::Swipe { phase, .. },
+            ) => (*phase, false),
+            _ => (GesturePhase::Changed, self.kind == EventKind::Scroll),
+        }
+    }
+}
+
+impl Default for InputEvent {
+    /// A neutral pointer move on the main surface, for a literal that sets
+    /// the fields it cares about and takes the rest from here.
+    fn default() -> Self {
+        Self::new(
+            crate::SurfaceId::MAIN,
+            EventKind::PointerMove,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            None,
+            0,
+            KeyModifiers::default(),
+        )
+    }
 }
 
 /// A URL or a file the operating system asked the app to open: a link
@@ -1365,7 +1518,9 @@ pub trait PlatformHost {
     fn on_popup_done(&mut self, _surface: crate::SurfaceId) {}
 
     /// Called when a pointer (mouse) button changes state over `surface` at
-    /// coordinates (x, y).
+    /// coordinates (x, y), from pointer `pointer` (RFC-0069 §10c): the mouse
+    /// is [`PointerId::MOUSE`], a touch screen or pen gives one id per finger
+    /// or tool.
     ///
     /// Defaults to a no-op.
     fn on_pointer_input(
@@ -1375,6 +1530,7 @@ pub trait PlatformHost {
         _state: PointerState,
         _x: f32,
         _y: f32,
+        _pointer: PointerId,
     ) {
     }
 
@@ -1438,9 +1594,19 @@ pub trait PlatformHost {
     ///
     /// `key` is the logical key name (e.g. `"a"`, `"Enter"`, `"Backspace"`,
     /// `"Tab"`). `pressed` is `true` for key-down, `false` for key-up.
+    /// `physical` is where the key is on the board, and `repeat` whether the
+    /// platform is repeating a held key (RFC-0069 §10c).
     ///
     /// Defaults to a no-op.
-    fn on_key(&mut self, _surface: crate::SurfaceId, _key: &str, _pressed: bool) {}
+    fn on_key(
+        &mut self,
+        _surface: crate::SurfaceId,
+        _key: &str,
+        _pressed: bool,
+        _physical: PhysicalKey,
+        _repeat: bool,
+    ) {
+    }
 
     /// Called before [`on_key`](Self::on_key) with the modifier state, so a
     /// host can claim a chord for itself.
@@ -1550,7 +1716,9 @@ pub trait PlatformHost {
 
     /// Called on a trackpad-style scroll gesture at cursor position `(x, y)`
     /// of `surface`, with `(dx, dy)` the scroll delta in logical pixels
-    /// (RFC-0012 §A loose end: `scroll`'s hardware origin).
+    /// (RFC-0012 §A loose end: `scroll`'s hardware origin). The same motion
+    /// also arrives through [`on_wheel`](Self::on_wheel), which carries its
+    /// [`GesturePhase`] and precision.
     ///
     /// Defaults to a no-op.
     fn on_scroll(&mut self, _surface: crate::SurfaceId, _dx: f32, _dy: f32, _x: f32, _y: f32) {}
@@ -1847,16 +2015,21 @@ mod tests {
     /// window is `MAIN`, which is also what a default event says.
     #[test]
     fn an_input_event_names_its_surface_and_defaults_to_the_main_one() {
-        let event = InputEvent {
-            surface: crate::SurfaceId::default(),
-            kind: EventKind::Tap,
-            pos: (1.0, 2.0),
-            delta: (0.0, 0.0),
-            payload: None,
-            time_ms: 0,
-            mods: KeyModifiers::default(),
-        };
+        let event = InputEvent::new(
+            crate::SurfaceId::default(),
+            EventKind::Tap,
+            (1.0, 2.0),
+            (0.0, 0.0),
+            None,
+            0,
+            KeyModifiers::default(),
+        );
         assert_eq!(event.surface, crate::SurfaceId::MAIN);
+        assert_eq!(event.button, None);
+        assert_eq!(event.pointer, PointerId::MOUSE);
+        assert_eq!(event.clicks, 0);
+        assert_eq!(event.physical, PhysicalKey::Unidentified);
+        assert!(!event.repeat);
         let elsewhere = InputEvent {
             surface: crate::SurfaceId::new(4),
             ..event.clone()
@@ -1938,13 +2111,21 @@ mod tests {
         let mut host = DefaultsOnlyHost;
         // Must not panic for any button/state combination.
         let main = crate::SurfaceId::MAIN;
-        host.on_pointer_input(main, PointerButton::Left, PointerState::Pressed, 0.0, 0.0);
+        host.on_pointer_input(
+            main,
+            PointerButton::Left,
+            PointerState::Pressed,
+            0.0,
+            0.0,
+            PointerId::MOUSE,
+        );
         host.on_pointer_input(
             main,
             PointerButton::Other(7),
             PointerState::Released,
             10.0,
             20.0,
+            PointerId(3),
         );
         host.on_cursor_moved(main, 15.0, 25.0);
     }
@@ -2055,6 +2236,54 @@ mod tests {
         };
         assert_eq!(swipe.clone(), swipe);
         let _ = format!("{swipe:?}");
+    }
+
+    /// RFC-0073 §3: an event's phase and precision come from its payload,
+    /// whatever kind of gesture it is.
+    #[test]
+    fn an_events_gesture_phase_and_precision_come_from_its_payload() {
+        let with = |kind, payload| InputEvent {
+            kind,
+            payload,
+            ..InputEvent::default()
+        };
+        let wheel = with(
+            EventKind::Wheel,
+            Some(InputPayload::Wheel {
+                phase: GesturePhase::Momentum,
+                precise: true,
+            }),
+        );
+        assert_eq!(wheel.gesture(), (GesturePhase::Momentum, true));
+        let pinch = with(
+            EventKind::Pinch,
+            Some(InputPayload::Pinch {
+                scale: 1.1,
+                phase: GesturePhase::Began,
+            }),
+        );
+        assert_eq!(pinch.gesture(), (GesturePhase::Began, false));
+        assert_eq!(
+            with(EventKind::Scroll, None).gesture(),
+            (GesturePhase::Changed, true)
+        );
+        assert_eq!(
+            with(EventKind::Tap, None).gesture(),
+            (GesturePhase::Changed, false)
+        );
+    }
+
+    /// A click count follows presses that are one gesture and starts over
+    /// when the press is too late or too far (RFC-0069 §10c).
+    #[test]
+    fn clicks_count_until_the_gesture_breaks() {
+        let mut clicks = ClickCount::default();
+        assert_eq!(clicks.count(), 0, "nothing pressed yet");
+        assert_eq!(clicks.press(1000, (10.0, 10.0)), 1);
+        assert_eq!(clicks.press(1100, (12.0, 11.0)), 2, "a double click");
+        assert_eq!(clicks.press(1200, (10.0, 10.0)), 3, "and a triple");
+        assert_eq!(clicks.press(2000, (10.0, 10.0)), 1, "too late to be one");
+        assert_eq!(clicks.press(2010, (100.0, 10.0)), 1, "too far to be one");
     }
 
     #[test]

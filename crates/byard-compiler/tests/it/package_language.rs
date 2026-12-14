@@ -75,6 +75,7 @@ fn render_after(program: &ResolvedProgram, taps: usize) -> Vec<String> {
             payload: None,
             time_ms: time,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         let time = 100 + t as u64 * 100;
         interp.dispatch_events(&[

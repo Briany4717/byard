@@ -11,7 +11,7 @@
 <body>
 <header class="top">
   <a class="brand" href="./">
-    <img src="brand/byard-icon.svg" alt="" width="36" height="36">
+    <img src="brand/byard-icon.svg" alt="" width="32" height="32">
     <span>Byard</span>
   </a>
   <nav aria-label="Main">
@@ -24,98 +24,104 @@
 <main>
   <section class="hero">
     <div>
-    <span class="overline">PRE-ALPHA &middot; RUST &middot; BYLD</span>
-    <h1>Native apps, drawn straight to the GPU.</h1>
-    <p class="lead">Byard is a UI framework written in Rust. You describe the interface in
-      <strong>byld</strong>, a small typed language for views, styles and state, and write
-      everything else in ordinary Rust. There is no web view, no browser engine and no
-      JavaScript.</p>
-    <p class="actions">
-      <a class="button primary" href="guide/latest/">Read the guide</a>
-      <a class="button" href="#install">Install</a>
-    </p>
+      <h1>Native apps, drawn straight to the GPU</h1>
+      <p class="lead">Byard is a UI framework written in Rust. You describe the interface in
+        byld, a small typed language for views, styles and state, and write everything else in
+        ordinary Rust. There is no web view, no browser engine and no JavaScript.</p>
+      <p class="actions">
+        <a class="button primary" href="guide/latest/"><span>Read the guide</span></a>
+        <a class="button" href="#install"><span>Install</span></a>
+      </p>
     </div>
-    <svg class="art" viewBox="0 0 448 288" aria-hidden="true">
-      <rect class="frame" x="16" y="28" width="416" height="232"/>
-      <rect class="tint" x="32" y="64" width="96" height="192" rx="28"/>
-      <rect class="ink" x="144" y="0" width="192" height="288"/>
-      <rect class="paper" x="216" y="48" width="48" height="48"/>
-      <rect class="paper" x="216" y="112" width="48" height="48" rx="28"/>
-      <rect class="paper" x="216" y="176" width="48" height="48" rx="24"/>
-      <rect class="cobalt" x="360" y="64" width="48" height="48" rx="24"/>
-      <rect class="marker" x="6" y="18" width="20" height="20"/>
-      <rect class="marker" x="422" y="18" width="20" height="20"/>
-      <rect class="marker" x="6" y="250" width="20" height="20"/>
-      <rect class="signal" x="384" y="224" width="64" height="64"/>
-    </svg>
   </section>
 
   <section class="sample" aria-labelledby="sample-title">
-    <span class="overline">MAIN.BYD</span>
     <h2 id="sample-title">A whole app</h2>
-    <pre><code>View Counter() {
+    <div class="sheet">
+      <div class="code">
+        <div class="file">main.byd <button class="copy" type="button" data-copy="counter">Copy</button></div>
+<pre><code id="counter">View Counter() {
     var count = 0
 
-    Column #[gap: 20, p: 32, align: center] {
-        Text("{count} taps") #[size: 24]
+    Column #[gap: 20, p: 32, align: center, bg: 0xF3F1EC] {
+        Text("{count} taps") #[size: 24, color: 0x101114]
         Button("+") #[bg: 0x101114, color: 0xF3F1EC, radius: 2] =&gt; count++
     }
 }</code></pre>
+      </div>
+      <figure class="window">
+        <div class="frame">
+          <img src="shots/counter.png" width="320" height="152" alt="The counter app after three taps: the text 3 taps above a square plus button">
+          <svg viewBox="0 0 320 152" preserveAspectRatio="none" aria-hidden="true"><rect x="0" y="0" width="320" height="152" pathLength="100"/></svg>
+        </div>
+        <figcaption>Drawn by <code>byard shot</code>, after three taps</figcaption>
+      </figure>
+    </div>
     <p>Tap the button and <code>count</code> goes up. The text reads <code>count</code>, so it
       changes with it. There is no listener to attach and no state object to update.</p>
   </section>
 
-  <section class="grid" aria-label="What you get">
-    <article>
-      <h3>Two halves</h3>
-      <p>The interface is byld. Networking beyond HTTP, a database or a chart that needs its own
-        drawing is Rust. They meet through generated bindings, not a bridge.</p>
-    </article>
-    <article>
-      <h3>Live reload</h3>
-      <p><code>byard dev</code> reloads the window on every save and keeps your app's state through most edits.</p>
-    </article>
-    <article>
-      <h3>Cheap when idle</h3>
-      <p>A frame redraws only what changed. When nothing moves, the app draws nothing and waits
-        for an input, a timer or a reply.</p>
-    </article>
-    <article>
-      <h3>Errors that help</h3>
-      <p>Every error names its line and suggests the closest name when there is one. <code>byard fix</code> moves a project
-        to a newer language edition.</p>
-    </article>
-    <article>
-      <h3>Accessible</h3>
-      <p>Keyboard focus, and text input with a caret, selection, clipboard and input methods.
-        Screen readers with the <code>a11y</code> feature.</p>
-    </article>
-    <article>
-      <h3>macOS, Linux, Windows</h3>
-      <p>Metal, Direct3D 12 and Vulkan or OpenGL, through <code>wgpu</code>. Layout is
-        <code>taffy</code>, text is <code>cosmic-text</code>.</p>
-    </article>
+  <section aria-labelledby="get-title">
+    <h2 id="get-title">What you get</h2>
+    <dl class="spec">
+      <div>
+        <dt>Two halves</dt>
+        <dd>The interface is byld. Networking beyond HTTP, a database or a chart that needs its
+          own drawing is Rust. They meet through generated bindings, not a bridge.</dd>
+      </div>
+      <div>
+        <dt>Live reload</dt>
+        <dd><code>byard dev</code> reloads the window on every save and keeps your app's state
+          through most edits.</dd>
+      </div>
+      <div>
+        <dt>Cheap when idle</dt>
+        <dd>A frame redraws only what changed. When nothing moves, the app draws nothing and
+          waits for an input, a timer or a reply.</dd>
+      </div>
+      <div>
+        <dt>Errors that help</dt>
+        <dd>Every error names its line and suggests the closest name when there is one.
+          <code>byard fix</code> moves a project to a newer language edition.</dd>
+      </div>
+      <div>
+        <dt>Accessible</dt>
+        <dd>Keyboard focus, and text input with a caret, selection, clipboard and input methods.
+          Screen readers with the <code>a11y</code> feature.</dd>
+      </div>
+      <div>
+        <dt>macOS, Linux, Windows</dt>
+        <dd>Metal, Direct3D 12 and Vulkan or OpenGL, through <code>wgpu</code>. Layout is
+          <code>taffy</code>, text is <code>cosmic-text</code>.</dd>
+      </div>
+    </dl>
   </section>
 
-  <section id="install" class="install">
-    <h2>Install</h2>
+  <section id="install" class="install" aria-labelledby="install-title">
+    <h2 id="install-title">Install</h2>
     <p>Byard is pre-alpha: the language and the Rust APIs will still change before 1.0.</p>
-    <h3>Without Rust</h3>
-    <p>Download the archive for your computer from the latest
-      <a href="https://github.com/Briany4717/byard/releases">release</a>. It holds the
-      <code>byard</code> command and the language server, and the release also has the editor
-      extension for VS Code.</p>
-    <h3>With Rust</h3>
+    <div class="ways">
+      <div>
+        <h3>Without Rust</h3>
+        <p>Download the archive for your computer from the latest
+          <a href="https://github.com/Briany4717/byard/releases">release</a>. It holds the
+          <code>byard</code> command and the language server, and the release also has the
+          editor extension for VS Code.</p>
+      </div>
+      <div>
+        <h3>With Rust</h3>
 <pre><code>cargo install byard
 byard new hello
 cd hello
 byard dev</code></pre>
+      </div>
+    </div>
   </section>
 
-  <section id="versions" class="versions">
-    <h2>Documentation by version</h2>
-    <p>Each release keeps the guide it shipped with. <em>Development</em> follows the main
-      branch and may describe things no release has yet.</p>
+  <section id="versions" class="versions" aria-labelledby="versions-title">
+    <h2 id="versions-title">Documentation by version</h2>
+    <p>Each release keeps the guide it shipped with. Development follows the main branch and
+      may describe things no release has yet.</p>
     <ul id="version-list" class="version-list">
       <li><a href="guide/latest/">Latest release</a></li>
       <li><a href="guide/dev/">Development</a></li>
@@ -134,6 +140,21 @@ byard dev</code></pre>
     <a href="https://github.com/Briany4717/byard/blob/main/CHANGELOG.md">Changelog</a> ·
     <a href="https://crates.io/crates/byard">crates.io</a></p>
 </footer>
+
+<script>
+{
+  // Copy buttons: copy the block they belong to.
+  for (const b of document.querySelectorAll(".copy")) {
+    b.addEventListener("click", () => {
+      const text = document.getElementById(b.dataset.copy).textContent;
+      navigator.clipboard.writeText(text).then(() => {
+        b.textContent = "Copied";
+        setTimeout(() => { b.textContent = "Copy"; }, 1600);
+      }).catch(() => { b.textContent = "Select and copy"; });
+    });
+  }
+}
+</script>
 <script src="versions.js" defer></script>
 </body>
 </html>

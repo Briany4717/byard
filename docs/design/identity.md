@@ -12,23 +12,27 @@ engine's built-in `byard-base` theme stays a neutral starting point.
 
 ## The idea in one line
 
-A crop mark that moves: warm paper, near-black ink, one orange square, and
-shapes that put round and sharp corners on the same edge. Corners morph when
-you touch them and snap square when you press.
+A drafting table that moves: warm paper, near-black ink, one orange signal, and
+shapes taken from the tools of print and technical drawing. Crop marks frame
+what has focus, a dimension tag carries a measured value, fresh ink is orange
+and dries to black, and things move in visible steps, like a plotter.
 
 ## Five principles
 
 1. **Paper, ink, one signal.** Most of a screen is paper, the text is ink, and
-   orange appears once or twice: the action that matters and the signal corner.
-   Colour is a decision, not decoration.
-2. **Every shape keeps a sharp corner.** A rounded container keeps exactly one
-   corner square, the signal corner, where the mark's orange square sits. That
-   single cut is what makes a shape Byard's and not anyone's.
-3. **Two poles, nothing timid in between.** Corners are either cut (0) or
-   generously round (16 and up). A 6 px radius is a shape with no opinion.
-4. **Motion is shape.** Things do not fade and slide so much as change form:
-   the sharp corner rounds on hover, every corner snaps square on press, a
-   leaf flips to its mirror. Movement says what the pointer is doing.
+   orange appears once or twice: the action that matters, or ink that is still
+   wet. Colour is a decision, not decoration.
+2. **Every shape is a tool with a job.** A shape comes from print or drafting
+   and says something: crop marks mean focus, a dog-ear means unsaved changes, a
+   dimension tag means a measured value, a dashed outline means "not here yet".
+   A shape that only decorates is off identity.
+3. **Square by default, round on purpose.** Containers and controls are square
+   or nearly square. Round appears as a whole form where something turns, is
+   held or is measured: a disc, a washer, the D of a protractor, the outer ends
+   of a stem and body. A 6 px radius on everything is a shape with no opinion.
+4. **Motion is a mechanism.** Things change in a few visible steps, like an
+   odometer or a plotter's pen, and never overshoot. New ink prints in orange
+   and dries. Nothing loops unless work is running.
 5. **Print, not glass.** Shadows are hard offsets with no blur, like ink a
    little off register. Borders come from the mark's line weights. No
    gradients, glass or glow on identity surfaces.
@@ -144,57 +148,73 @@ Rules:
 
 ## Shape
 
-The signature. A shape is a theme token, and most have four corners: top left,
-top right, bottom right, bottom left, as a `radius:` quad takes them.
+The signature. Byard's shapes are borrowed from print and technical drawing,
+and each one has a meaning. Use a shape for its meaning, never as ornament.
 
-| Token | Corners | For |
-|-------|---------|-----|
-| `radius_0` | 0 | Frames, dividers, the pressed state |
-| `radius_1` | 2 | Inline code, keycaps (the mark's stem is `rx 2`) |
-| `radius_2` | 8 | Checkboxes, menu items |
-| `radius_3` | 16 | List rows |
-| `radius_4` | 28 | Large media |
-| `radius_5` | 48 | Hero tiles |
-| `radius_full` | 9999 | Toggles, avatars, badges |
-| `shape_ticket_sm` | 8 8 0 8 | Controls 32 px tall or less |
-| `shape_ticket` | 16 16 0 16 | Buttons and inputs |
-| `shape_card` | 28 28 0 28 | Cards, sheets, dialogs |
-| `shape_leaf` / `shape_leaf_alt` | 28 0 28 0 / 0 28 0 28 | Feature cards, media, quotes, alternating |
-| `shape_tab` | 16 16 0 0 | Tabs and segments: cut where they meet the panel |
-| `shape_arch` | 9999 9999 0 0 | The active nav indicator, media crops |
-| `shape_drop` | 9999 9999 0 9999 | Chips and the floating action |
-| `shape_notch` | 0 9999 9999 9999 | Tooltips and speech bubbles |
+| Shape | Drawn as | Means | Where |
+|-------|----------|-------|-------|
+| Crop marks | Four L marks, 12 by 2 px in ink, just outside a box's corners | Focus: "this is the thing" | Focus on every control, the island |
+| Stem and body | A 10 px stem beside the main block, the same height, 3 px apart, like the b's stem | The stem carries state: ink at rest, orange when pressed or busy | Button, floating button, list rows, snackbar |
+| Crease | A fold line that a surface opens from | Where a surface comes from | Menus and sheets |
+| Dog-ear | The top right corner folded over | Changed and not saved | Text field, documents |
+| Dimension tag (cota) | A tag with pointed ends and a mono label | A measured value: a time, a size, a name | Tooltips, durations, the active nav tab, timers |
+| Protractor D | One flat side and a half circle | Something that turns or points | Nav indicator, dials |
+| Set square (escuadra) | Four L handles on the corners | The active tool, something you can grab | Toolbar, selection |
+| Registration mark (mira) | A circle with a cross through it | Aligned, switched on | Switch (variant B) |
+| Washer (arandela) | A ring | A share of a whole, on or off | Progress ring, switch (variant A) |
+| Dashed outline | A 1.5 px dashed line in `line-200` | Not here yet, or not available | Skeletons, disabled controls |
+| Double rule | Two lines under a figure | A total | Lists and tables that add up |
+| Tone strip | Squares from solid ink to paper | A level, or how near an option is to the chosen one | Progress, button groups |
 
-```byld,ignore
-// Uses the identity theme in crates/byard-cli/examples/identity.
-Box #[bg: t.paper000, border: t.line100, border_width: 1, radius: t.shapeCard, p: 24] {
-    Text("A card") #[typo: t.headlineSm, color: t.ink100]
-}
-```
+How each is built in byld:
+
+- **Square boxes and the D** are radius values. A frame is `radius_0`, a control
+  or keycap `radius_1` (2), and a D is a quad: `radius: (9999, 0, 0, 9999)` is
+  round on the left, flat on the right.
+- **Stem and body** are two boxes in a row with a 3 px gap. Their outer corners
+  are round and the corners that face each other are `radius_1`, so together
+  they read as one form split in two: the stem `(6, 2, 2, 6)`, the body
+  `(2, 12, 12, 2)`.
+- **The dimension tag, set square, dog-ear, registration mark and crease** are
+  `Canvas` paths (RFC-0031), drawn from the box's real width and height so a
+  tag's points stay about 40% of its height at any length. Never stretch a
+  fixed drawing.
+- **The washer** is a disc with a hole: a `radius_full` box with a border, or a
+  path with an even-odd fill.
+- **The dashed outline** is a stroke with `dash`.
 
 Rules:
 
-- **The signal corner.** Every rounded container keeps one corner sharp: the
-  bottom right. A plain uniform radius on a container (`radius: 12`) is off
-  identity; plain radii are for the small parts in the table above.
-- **The signal corner follows reading direction.** In a right-to-left layout it
-  is the bottom left. The engine has no logical corners yet, so mirror the quad
-  yourself (`(16, 16, 16, 0)`) until it does.
-- **Anchored surfaces cut toward their anchor.** A menu, popover or tooltip
-  makes sharp the corner nearest the thing that opened it: a menu that drops
-  below a button's left edge is sharp top left. The cut points at the cause.
-  Everything else, sharp bottom right.
-- **Nested shapes stay concentric.** An inner container's round corners are the
-  outer radius minus the padding between them, never below `radius_1`, and its
-  sharp corner sits in the same corner as its parent's.
-- **Size decides the ticket.** A control 32 px tall or less takes
-  `shape_ticket_sm`; a round corner is never more than half the height, except
-  on a pill.
-- **Leaves alternate.** In a row or grid, neighbours take `shape_leaf` and
-  `shape_leaf_alt` so they face each other.
-- **One organic shape per screen at most**, and only for decoration or a
-  loader. Never invent a radius outside the scale: add it to the theme or use
-  one that is there.
+- **Square is the default.** A container with a plain radius such as
+  `radius: 12` is off identity. Use `radius_0` or `radius_1`, or one of the
+  whole round forms above.
+- **One meaning per shape.** A dimension tag always holds a value, a dog-ear
+  always means unsaved, crop marks always mean focus. Do not borrow a shape for
+  its look.
+- **Anchored surfaces open from their crease.** A menu or popover unfolds from
+  the edge nearest the thing that opened it.
+- **One orange shape per region.** Orange is the action or wet ink, not a
+  shape's colour by default.
+- **Shapes change by steps.** When one shape becomes another (the floating
+  button's stem becoming a panel, a loader cycling through the vocabulary), the
+  outline morphs by resampling (`morph_mode: resample`) in visible steps,
+  described under Motion.
+
+The radius scale stays as it is in the theme:
+
+| Token | Corners | For |
+|-------|---------|-----|
+| `radius_0` | 0 | Frames, fields, dividers, the pressed state |
+| `radius_1` | 2 | Controls, keycaps, the inner corners of a stem and body |
+| `radius_2` | 8 | Small menu items |
+| `radius_3` | 16 | Rarely: large media |
+| `radius_full` | 9999 | Discs, washers, the round end of a D, slider thumbs |
+
+The first vocabulary (the signal corner and the `shape_ticket`, `shape_card`,
+`shape_leaf`, `shape_tab`, `shape_arch`, `shape_drop` and `shape_notch` quads)
+is retired for new work. The tokens stay in the sample theme until the sample
+is redrawn, because the four-corner `ShapeToken` they exercise is still how a D
+or a stem is written.
 
 ## Borders and shadows
 
@@ -211,67 +231,82 @@ Rules:
 
 - Shadows have no blur, ever. A blurred shadow is Material's elevation, not
   Byard's print. The `"sm"` to `"2xl"` presets are off identity.
-- The focus ring is a `border-frame` outline in `cobalt-500`, offset 4 px,
-  shown on `focus_visible` only. It holds 4.7:1 or more on every surface.
+- Focus is shown with crop marks in ink, on `focus_visible` only, not a ring.
+  A ring in `cobalt-500`, offset 4 px, is the fallback where crop marks do not
+  fit, such as a row inside a dense list.
 
 ## Motion
 
-Corners morph, shadows land, sharp corners snap. In byld that is springs, which
-the identity theme names under `[theme.motion]`.
+Things move like a mechanism: in a few visible steps, with no overshoot. A
+change you can count is a change you can follow.
 
 | Token | Value | For |
 |-------|-------|-----|
-| `springMorph` | stiffness 520, damping ratio 0.5 | Shape changes on hover and focus: it overshoots and settles |
 | `springPress` | stiffness 1800, damping ratio 1.0 | The press: fast and with no bounce |
 | `springSettle` | stiffness 300, damping ratio 0.85 | Things that enter and leave |
-| `durationSnap` | 90 ms | A cut that should still read as motion |
-| `durationQuick` | 160 ms | Colour and border changes |
-| `durationBase` | 260 ms | The scheme cross-fade |
-| `durationSlow` | 420 ms | Sheets and menus that enter |
-| `durationAmbient` | 900 ms | Loops of decorative tiles and loaders |
+| `durationSnap` | 90 ms | One step of a toggle or a thumb (2 steps) |
+| `durationQuick` | 160 ms | A nav indicator or a tag moving (3 steps) |
+| `durationBase` | 260 ms | A shape morph (5 steps) and the scheme change |
+| `durationSlow` | 420 ms | A menu unfolding, the floating button opening |
+| `durationAmbient` | 900 ms | A tone strip's pulse while work runs |
+| (none yet) | 1.6 s, ease in | Fresh ink drying from orange to ink |
+
+`springMorph` (stiffness 520, damping ratio 0.5) overshoots, so it is off
+identity surfaces now. It stays in the sample theme until the sample is
+redrawn.
+
+The motion ideas, each with its job:
+
+- **Steps.** Position, size and shape change in 2 to 6 held steps, never a
+  smooth slide. A switch's thumb takes 2, a nav indicator 3, a morph 5.
+- **Fresh ink.** Something new (a row, a chosen option, a printed square of
+  progress, a snackbar's stem) appears in `signal-500` and dries to its ink
+  colour over about 1.6 s. It tells you what just changed without a badge.
+- **Plotter.** A drawing that appears is drawn stroke by stroke, the way a pen
+  plotter would, not faded in.
+- **Odometer.** A number that changes rolls through its digits by steps.
+- **Morphing by steps.** One shape becomes another through resampled outlines,
+  5 steps per change.
+- **Measure visible.** While you drag or resize, a dimension tag shows the
+  value, and it goes away when you let go.
+- **Detent (retén).** A slider or dial clicks into named stops; the thumb jumps
+  to them by steps.
+
+In byld today:
+
+- Steps are keyframes with held stops: `anim.keyframes(0%: a, 49%: a, 50%: b,
+  100%: b, duration: t.durationSnap)`. Keyframes take at most eight stops, so
+  this gives up to four held steps. A `steps(n)` curve is an engine gap.
+- The press keeps `springPress`. Colour moves on a duration, never on a spring.
+- Loops run only while work runs (a busy stem, a tone strip, the plotter), and
+  stop when it ends.
 
 What each state does to an interactive element:
 
-| State | Shape | Position and shadow | Colour |
-|-------|-------|---------------------|--------|
-| Rest | Its token (`shape_ticket`, `shape_card`) | `shadow-hard-md` on the primary, none on the rest | Its fill |
-| Hover | The signal corner rounds (`radius_full`), a leaf flips | Lifts 2 px, the shadow grows one step | `signal-100` behind an outlined control |
-| Pressed | Every corner to `radius_0` | Moves onto its shadow, which drops to none | Unchanged |
-| Focus visible | Unchanged | Unchanged | The cobalt ring |
-| Selected | `shape_tab` or a `border-frame` | Unchanged | `signal-100` ground, `ink-100` text |
-| Disabled | Its token | No shadow, no lift | `ink-300` text, `line-100` border |
+| State | Shape | Colour and marks |
+|-------|-------|------------------|
+| Rest | Its shape | Ink, or ink outline |
+| Hover | Unchanged | `paper-200` behind quiet controls; tooltips appear as dimension tags |
+| Pressed | Moves onto its hard shadow | The stem turns `signal-500` |
+| Focus visible | Unchanged | Crop marks close in from 10 px to 5 px outside it |
+| Busy | Unchanged | The stem stays orange, the plotter or tone strip runs |
+| Selected | Set-square handles, or solid ink in a tone strip | Fresh ink on the change |
+| Changed, not saved | Dog-ear | |
+| Error | Unchanged | A note in the margin in `danger-500`, with a word |
+| Disabled | Dashed outline | `ink-300` text, no shadow |
 
-```byld,ignore
-// The primary action, from crates/byard-cli/examples/identity.
-Box #[bg: t.signal500, border: t.ink100, border_width: 3,
-      radius: t.shapeTicket with t.springMorph,
-      shadow: (x: 4, y: 4, blur: 0, color: t.ink100) with t.springMorph,
-      p: (12, 24), a11y_role: button, tap => build()] {
-    on hover {
-        radius: t.radiusFull with t.springMorph
-        translate: (-2, -2) with t.springMorph
-        shadow: (x: 6, y: 6, blur: 0, color: t.ink100) with t.springMorph
-    }
-    on pressed {
-        radius: t.radius0 with t.springPress
-        translate: (4, 4) with t.springPress
-        shadow: (x: 0, y: 0, blur: 0, color: t.ink100) with t.springPress
-    }
-    on focus_visible { outline: t.cobalt500, outline_width: 2.5, outline_offset: 4 }
-    Text("Build the app") #[typo: t.labelLg, color: t.onSignal]
-}
-```
+- **Reduced motion.** When the system asks for less motion, every stepped move
+  jumps to its end, fresh ink shows its final colour, and loops stop; colour
+  changes stay. The web pages do this with `prefers-reduced-motion`. The engine
+  does not report the setting yet; until it does, an app cannot honour this
+  rule, and that is a gap to close, not a rule to drop.
 
-- Shape, position and shadow move on `springMorph` and `springPress`. Colour
-  moves on a duration, never on an overshooting spring: a colour that
-  overshoots flashes.
-- Motion answers the pointer. Nothing in the identity moves on its own except a
-  loader.
-- **Reduced motion.** When the system asks for less motion, keep colour changes
-  and drop every morph, lift and offset. The web pages do this with
-  `prefers-reduced-motion`. The engine does not report the setting yet; until
-  it does, an app cannot honour this rule, and that is a gap to close, not a
-  rule to drop.
+## Components
+
+[components.md](components.md) applies the shapes and motion above to a UI
+framework's components: button, button group, navigation bar, toolbar, text
+field, switch and slider, snackbar, progress, menu, list, and three of Byard's
+own (the stem button, the sheet island and fine adjust).
 
 ## Spacing
 
@@ -297,9 +332,12 @@ Before a pull request that changes how anything looks:
 - [ ] Every colour is a token. No hex literal in a view outside a sample that is
       about colour.
 - [ ] One `signal-500` fill per region, with `on-signal` text on it.
-- [ ] Every rounded container keeps its signal corner; no stray uniform radius.
+- [ ] Containers are square; round only as a whole form; no stray uniform radius.
+- [ ] Every shape is used for its meaning (crop marks for focus, a dog-ear for
+      unsaved, a dimension tag for a value).
 - [ ] Shadows are hard; no preset elevation.
-- [ ] Hover morphs, press snaps square, focus shows the cobalt ring.
+- [ ] Motion moves in steps with no overshoot; nothing loops unless work runs.
+- [ ] Focus shows crop marks.
 - [ ] Text is in a type token, and numbers people compare are in Space Mono.
 - [ ] Both schemes checked (`byard shot --light` and `--dark`).
 
@@ -310,7 +348,8 @@ Before a pull request that changes how anything looks:
 | The mark and icons (`assets/brand/`) | In the identity |
 | The home page (`site/`) | In the identity, in CSS |
 | The guide (`docs/guide/byard.css`) | In the identity, with a smaller set of tokens |
-| `crates/byard-cli/examples/identity` | In the identity, as a theme any app can copy |
+| `crates/byard-cli/examples/identity` | Colours and type in the identity; its shapes and springs are the first vocabulary and need redrawing |
+| The components in [components.md](components.md) | Chosen and shown on the demo page; not built in byld yet |
 | `byard-base`, the engine's default theme | Neutral and close to Material 3, on purpose for now |
 | `byard new`'s template | Blue on dark grey: not yet |
 | The guide's samples and the feature examples | Mostly blue and purple literals: not yet |

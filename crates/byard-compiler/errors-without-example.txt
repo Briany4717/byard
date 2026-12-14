@@ -12,10 +12,12 @@ ImportShadowsBuiltin
 MorphSubpathMismatch
 NonDataControllerArg
 NonDataViewProp
+NotAStream
 PackageCycle
 PrivateName
 ReservedControllerName
 ShapeMismatch
+StreamNeedsEach
 SvgTooComplexForMssdf
 SvgUnsupportedFeatures
 UnknownControllerMethod

@@ -26,7 +26,7 @@ View Counter() {
 
     Column #[gap: 20, p: 32, align: center] {
         Text("{count} taps") #[size: 24]
-        Button("+") #[bg: 0x3B82F6, color: 0xFFFFFF, radius: 8] => count++
+        Button("+") #[bg: 0x101114, color: 0xF3F1EC, radius: 2] => count++
     }
 }
 ```

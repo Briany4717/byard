@@ -47,10 +47,14 @@ pub use encoder::BoxInstance;
 pub use encoder::text_glyph::TextLine;
 pub use engine::{Census, Engine, Gpu, SurfaceTarget};
 pub use platform::{
-    EventKind, ImeEvent, InputEvent, InputPayload, KeyModifiers, PlatformHost, PointerButton,
-    PointerState, WindowSize,
+    CursorIcon, DragOutKind, DragOutRequest, DropData, DropKind, EventKind, ImeEvent, InputEvent,
+    InputPayload, KeyChord, KeyModifiers, PlatformHost, PointerButton, PointerState, WindowSize,
 };
-pub use surface::{PerSurface, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec};
+pub use relay::Wake;
+pub use surface::{
+    HIDDEN_GRACE, PerSurface, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec,
+    SurfaceVisibility,
+};
 
 /// Trait representing a logic tick execution runner.
 pub trait LogicRuntime {
@@ -91,6 +95,16 @@ pub trait LogicRuntime {
         false
     }
 
+    /// Whether the single surface of a single-surface program is currently
+    /// hidden (RFC-0072 §3). While hidden, the logic loop skips painting and
+    /// publishing frames and wakes nothing until an event, timer or reveal
+    /// arrives.
+    ///
+    /// Defaulted to `false`.
+    fn is_surface_hidden(&self) -> bool {
+        false
+    }
+
     /// Whether the program draws more than one surface (RFC-0068 §1): it has a
     /// `Window`. The relay then drives it through
     /// [`evaluate_surfaces`](Self::evaluate_surfaces) and never calls
@@ -117,6 +131,31 @@ pub trait LogicRuntime {
         _input_events: &[InputEvent],
     ) -> relay::SurfaceTick {
         relay::SurfaceTick::default()
+    }
+
+    /// Takes a pending OS drag-out request produced during the last tick
+    /// (RFC-0073 §2).
+    ///
+    /// Defaulted to `None`.
+    fn take_drag_out(&mut self) -> Option<DragOutRequest> {
+        None
+    }
+
+    /// Whether this runtime tracks [`Wake`] resolution itself through
+    /// [`was_woken`](Self::was_woken) (for instance, ignoring wakes for
+    /// unmounted or hidden native views). Defaults to `false`, meaning any
+    /// wake asks the renderer for a frame.
+    fn handles_wake(&self) -> bool {
+        false
+    }
+
+    /// Notifies the runtime that a [`Wake`] fired before this tick.
+    fn on_wake(&mut self, _frame: bool, _view: bool) {}
+
+    /// Whether the tick that just ran should wake the renderer because of a
+    /// [`Wake`].
+    fn was_woken(&self) -> bool {
+        false
     }
 }
 

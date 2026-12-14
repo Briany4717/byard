@@ -616,6 +616,7 @@ dependencies = [
  "byard-macro",
  "byard-platform",
  "byard-project",
+ "byard-test-gpu",
  "crossbeam-channel",
  "image",
  "pollster",
@@ -675,6 +676,7 @@ dependencies = [
  "bytemuck",
  "crossbeam-channel",
  "directories",
+ "futures-core",
  "glyphon",
  "image",
  "naga",
@@ -714,6 +716,9 @@ dependencies = [
  "byard-core",
  "byard-test-gpu",
  "image",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "pollster",
  "raw-window-handle",
  "smithay-client-toolkit",
@@ -721,6 +726,7 @@ dependencies = [
  "wayland-backend",
  "wgpu",
  "winit",
+ "x11rb",
  "xkbcommon-dl",
 ]
 

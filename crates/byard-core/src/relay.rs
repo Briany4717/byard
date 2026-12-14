@@ -86,9 +86,8 @@
 //! have supplied.
 
 use std::any::Any;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, Weak};
 use std::thread::{self, JoinHandle};
 
 use arc_swap::ArcSwapOption;
@@ -202,7 +201,7 @@ const UNSEEN_PACE: std::time::Duration = std::time::Duration::from_millis(100);
 /// leaves the flag set, so the following park returns at once instead of
 /// sleeping through work that is already queued. Missing that is the classic
 /// lost-wakeup bug, and it is exactly the case a busy tick produces.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct IdleGate {
     /// Set when work has been queued and not yet observed by the logic thread.
     pending: Mutex<bool>,
@@ -253,9 +252,16 @@ pub struct IoSender {
     tx: UnboundedSender<IoResult>,
     idle: Arc<IdleGate>,
     calls: Arc<Calls>,
+    wake_hub: Arc<WakeHub>,
 }
 
 impl IoSender {
+    /// Returns the shared [`WakeHub`] associated with the owning [`Relay`].
+    #[must_use]
+    pub fn wake_hub(&self) -> &Arc<WakeHub> {
+        &self.wake_hub
+    }
+
     /// Counts one more call that the app has to see end before it quits.
     pub(crate) fn hold_exit(&self) -> CallGuard {
         *self
@@ -342,6 +348,8 @@ pub struct Relay {
     /// program.
     surface_tx: Sender<SurfaceChange>,
     surface_rx: Receiver<SurfaceChange>,
+    drag_out_tx: Sender<crate::DragOutRequest>,
+    drag_out_rx: Receiver<crate::DragOutRequest>,
     recycle_tx: Sender<RenderFrame>,
     recycle_rx: Receiver<RenderFrame>,
     shutdown: AtomicBool,
@@ -389,7 +397,163 @@ pub struct Relay {
     /// The gate an idle logic tick parks on, and that a completed I/O result
     /// or timer tick opens (RFC-0029 §2). See [`IdleGate`].
     idle: Arc<IdleGate>,
+    wake_hub: Arc<WakeHub>,
     publish_seq: AtomicU64,
+}
+
+/// Shared wake state owned by a [`Relay`] (or a standalone interpreter in unit
+/// tests), signalled by [`Wake`] from any thread (RFC-0070 §3).
+#[derive(Debug, Default)]
+pub struct WakeHub {
+    frame: AtomicBool,
+    view: AtomicBool,
+    closed: AtomicBool,
+    idle: Arc<IdleGate>,
+}
+
+impl WakeHub {
+    /// Creates a standalone `WakeHub` not tied to a [`Relay`].
+    #[must_use]
+    pub fn standalone() -> Self {
+        Self::default()
+    }
+
+    fn with_idle(idle: Arc<IdleGate>) -> Self {
+        Self {
+            frame: AtomicBool::new(false),
+            view: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            idle,
+        }
+    }
+
+    /// Marks the hub closed so any subsequent [`Wake`] calls become no-ops.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
+    /// Returns whether this hub has been closed.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// Atomically takes `(frame_woken, view_woken)`, clearing both flags.
+    #[must_use]
+    pub fn take(&self) -> (bool, bool) {
+        (
+            self.frame.swap(false, Ordering::AcqRel),
+            self.view.swap(false, Ordering::AcqRel),
+        )
+    }
+
+    /// Returns whether either a frame wake or a view wake is currently pending.
+    #[must_use]
+    pub fn has_pending(&self) -> bool {
+        self.frame.load(Ordering::Acquire) || self.view.load(Ordering::Acquire)
+    }
+
+    /// Builds a [`Wake`] bound to `slot` and this hub.
+    #[must_use]
+    pub fn wake_for(self: &Arc<Self>, slot: &Arc<WakeSlot>) -> Wake {
+        Wake {
+            hub: Arc::downgrade(self),
+            slot: Arc::downgrade(slot),
+        }
+    }
+
+    /// Builds a [`Wake`] bound to this hub with no native-view slot.
+    #[must_use]
+    pub fn frame_wake(self: &Arc<Self>) -> Wake {
+        Wake {
+            hub: Arc::downgrade(self),
+            slot: Weak::new(),
+        }
+    }
+}
+
+/// Per-native-view wake slot owned by the live view entry on the logic thread.
+///
+/// [`Wake`] holds only a [`Weak`] reference to this slot, so once the view
+/// unmounts and drops its slot, [`Wake::view`] sees `None` and becomes a no-op.
+#[derive(Debug, Default)]
+pub struct WakeSlot {
+    dirty: AtomicBool,
+}
+
+impl WakeSlot {
+    /// Creates a clean `WakeSlot`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Atomically reads and clears the view's dirty flag.
+    #[must_use]
+    pub fn take_dirty(&self) -> bool {
+        self.dirty.swap(false, Ordering::AcqRel)
+    }
+
+    /// Returns whether this view's dirty flag is currently set.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Acquire)
+    }
+}
+
+/// A thread-safe handle that asks the app for another frame, or for one
+/// native view to render again (RFC-0070 §3).
+///
+/// Obtained from [`AttachCtx::wake`](crate::render::AttachCtx::wake) inside
+/// [`NativeView::attach`](crate::render::NativeView::attach). `Wake` is
+/// `Send + Sync + Clone`, so a view can move it to a worker thread, a decoder,
+/// or a callback.
+///
+/// Any number of wakes between two frames are coalesced into one frame. After
+/// the view unmounts or the app exits, waking is a no-op.
+#[derive(Clone, Debug)]
+pub struct Wake {
+    hub: Weak<WakeHub>,
+    slot: Weak<WakeSlot>,
+}
+
+impl Wake {
+    /// Asks for one frame for the whole program.
+    ///
+    /// Multiple calls before the next frame are coalesced into one frame. Once
+    /// the app exits, this is a no-op.
+    pub fn frame(&self) {
+        let Some(hub) = self.hub.upgrade() else {
+            return;
+        };
+        if hub.closed.load(Ordering::Acquire) {
+            return;
+        }
+        if !hub.frame.swap(true, Ordering::AcqRel) {
+            hub.idle.signal();
+        }
+    }
+
+    /// Asks for this native view to render again in the next frame (implies a
+    /// frame).
+    ///
+    /// Multiple calls before the next frame are coalesced into one frame. Once
+    /// the view unmounts or the app exits, this is a no-op.
+    pub fn view(&self) {
+        let Some(slot) = self.slot.upgrade() else {
+            return;
+        };
+        let Some(hub) = self.hub.upgrade() else {
+            return;
+        };
+        if hub.closed.load(Ordering::Acquire) {
+            return;
+        }
+        slot.dirty.store(true, Ordering::Release);
+        if !hub.view.swap(true, Ordering::AcqRel) {
+            hub.idle.signal();
+        }
+    }
 }
 
 /// A host-installed callback the logic thread fires after publishing a changed
@@ -437,12 +601,17 @@ impl Relay {
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let (surface_tx, surface_rx) = crossbeam_channel::unbounded();
         let (texture_lost_tx, texture_lost_rx) = crossbeam_channel::unbounded();
+        let (drag_out_tx, drag_out_rx) = crossbeam_channel::unbounded();
+        let idle = Arc::new(IdleGate::default());
+        let wake_hub = Arc::new(WakeHub::with_idle(Arc::clone(&idle)));
 
         Ok(Self {
             main: FrameSlot::default(),
             others: RwLock::new(Vec::new()),
             surface_tx,
             surface_rx,
+            drag_out_tx,
+            drag_out_rx,
             recycle_tx,
             recycle_rx,
             shutdown: AtomicBool::new(false),
@@ -458,7 +627,8 @@ impl Relay {
             texture_lost_tx,
             texture_lost_rx,
             frame_waker: Arc::new(Mutex::new(None)),
-            idle: Arc::new(IdleGate::default()),
+            idle,
+            wake_hub,
             publish_seq: AtomicU64::new(0),
         })
     }
@@ -762,6 +932,19 @@ impl Relay {
         self.surface_rx.try_iter()
     }
 
+    /// Queues an OS drag-out request for the main thread (RFC-0073 §2) and
+    /// wakes it.
+    pub fn push_drag_out(&self, req: crate::DragOutRequest) {
+        let _ = self.drag_out_tx.send(req);
+        self.wake_renderer();
+    }
+
+    /// Takes the next pending OS drag-out request, if any, without blocking.
+    #[must_use]
+    pub fn take_drag_out(&self) -> Option<crate::DragOutRequest> {
+        self.drag_out_rx.try_recv().ok()
+    }
+
     /// Returns a sender that lets a consumer (e.g. the render thread, after
     /// it finishes drawing a frame) voluntarily return a `RenderFrame` to
     /// the recycle pool.
@@ -798,7 +981,33 @@ impl Relay {
             tx: self.io_result_tx.clone(),
             idle: Arc::clone(&self.idle),
             calls: Arc::clone(&self.calls),
+            wake_hub: Arc::clone(&self.wake_hub),
         }
+    }
+
+    /// Returns the shared [`WakeHub`] for this relay.
+    #[must_use]
+    pub fn wake_hub(&self) -> &Arc<WakeHub> {
+        &self.wake_hub
+    }
+
+    /// Returns a [`Wake`] handle for requesting whole-program frames on this
+    /// relay.
+    #[must_use]
+    pub fn wake(&self) -> Wake {
+        self.wake_hub.frame_wake()
+    }
+
+    /// Atomically takes `(frame_woken, view_woken)` from the relay's wake hub.
+    #[must_use]
+    pub fn take_wakes(&self) -> (bool, bool) {
+        self.wake_hub.take()
+    }
+
+    /// Returns whether a [`Wake`] request is currently pending on this relay.
+    #[must_use]
+    pub fn has_pending_wake(&self) -> bool {
+        self.wake_hub.has_pending()
     }
 
     /// Non-blocking poll for the next completed I/O result, if any.
@@ -888,6 +1097,7 @@ impl Relay {
     /// returned by [`Relay::spawn_logic_thread`].
     pub fn request_shutdown(&self) {
         self.shutdown.store(true, Ordering::Relaxed);
+        self.wake_hub.close();
     }
 
     /// Spawns the logic thread: a loop that acquires a recycled frame, lets
@@ -968,9 +1178,19 @@ impl Relay {
                 let mut last_tree: Option<u64> = None;
                 // Decided once: whether the program has windows of its own.
                 let multi = runtime.multi_surface();
+                // Whether the single surface of a single-surface program is
+                // currently hidden (RFC-0072 §3).
+                let mut hidden = false;
+                // Whether the last tick asked for another frame. Seeded
+                // `true`: before the first tick, a host draws as if it did.
+                let mut moving = true;
                 // Reused across ticks: the textures the render thread evicted.
                 let mut texture_lost = Vec::new();
                 while !relay.is_shutdown() {
+                    let (frame_woken, view_woken) = relay.take_wakes();
+                    if frame_woken || view_woken {
+                        runtime.on_wake(frame_woken, view_woken);
+                    }
                     // Persistent textures evicted since the last tick
                     // (RFC-0069 §10a), handed to the views that owned them
                     // before this tick draws again.
@@ -1008,21 +1228,37 @@ impl Relay {
                         // costs nothing and wakes nothing.
                         let tick = runtime.evaluate_surfaces(&relay, &inputs);
                         (tick.access_changed, tick.painted > 0)
+                    } else if hidden && !had_input && !applied {
+                        (false, false)
                     } else {
                         let mut frame = relay.acquire_recycled();
                         runtime.evaluate_tick(&mut frame, &inputs, &[]);
-                        // RFC-0042: a tree that differs from the last one sent
-                        // is news the render thread must hear, even on an idle
-                        // tick with no input, or the platform would learn of it
-                        // only at the next redraw for some other reason. `None`
-                        // (the common case) costs nothing.
-                        let tree_hash = frame.access().map(crate::access::AccessTree::content_hash);
-                        let tree_changed = tree_hash.is_some() && tree_hash != last_tree;
-                        last_tree = tree_hash;
-                        relay.publish(frame);
-                        (tree_changed, true)
+                        hidden = runtime.is_surface_hidden();
+                        if hidden {
+                            (false, false)
+                        } else {
+                            // RFC-0042: a tree that differs from the last one sent
+                            // is news the render thread must hear, even on an idle
+                            // tick with no input, or the platform would learn of it
+                            // only at the next redraw for some other reason. `None`
+                            // (the common case) costs nothing.
+                            let tree_hash =
+                                frame.access().map(crate::access::AccessTree::content_hash);
+                            let tree_changed = tree_hash.is_some() && tree_hash != last_tree;
+                            last_tree = tree_hash;
+                            relay.publish(frame);
+                            (tree_changed, true)
+                        }
                     };
                     let more = runtime.wants_another_frame();
+                    if let Some(req) = runtime.take_drag_out() {
+                        relay.push_drag_out(req);
+                    }
+                    let woken = if runtime.handles_wake() {
+                        runtime.was_woken()
+                    } else {
+                        frame_woken || view_woken
+                    };
 
                     // Idle throttle: a UI with no pending input re-publishes an
                     // identical frame every iteration, so a tight `yield_now`
@@ -1031,15 +1267,24 @@ impl Relay {
                     // speed so bursts drain immediately; only an idle tick parks
                     // briefly, capping idle CPU while keeping first-input latency
                     // under one short park. (RFC-0001 leaves pacing to the caller.)
-                    if tree_changed {
+                    // The frame in which motion stops (the first frame too:
+                    // a host keeps drawing until it hears otherwise) is
+                    // published after the host saw its last "keep going", so
+                    // nothing would ask for it to be drawn. A compositor that
+                    // sends no event of its own, Wayland before the window
+                    // first maps, would then never show it.
+                    let settled = moving && !more;
+                    moving = more;
+                    if tree_changed || settled {
                         relay.wake_renderer();
                     }
-                    if (painted && (had_input || applied)) || more {
-                        // The frame just published reflects this input, or an
-                        // async result that landed with no input at all. Either
-                        // way, wake an event-driven (`Wait`-mode) render thread
-                        // so it presents the update now rather than showing the
-                        // stale frame until the next unrelated OS event.
+                    if (painted && (had_input || applied || woken)) || more {
+                        // The frame just published reflects this input, an async
+                        // result, or an explicit `Wake` from another thread.
+                        // Either way, wake an event-driven (`Wait`-mode) render
+                        // thread so it presents the update now rather than
+                        // showing the stale frame until the next unrelated OS
+                        // event.
                         //
                         // The `applied` half is RFC-0029 §2: without it a
                         // network reply or a timer tick would update state and
@@ -1051,9 +1296,8 @@ impl Relay {
                         // event behind it at all: an animation in flight, or
                         // an `on measure` whose write only the next tick shows.
                         relay.wake_renderer();
-                        if had_input || applied {
-                            // A burst of input or replies drains at full
-                            // speed.
+                        if had_input || applied || woken {
+                            // A burst of input, replies, or wakes drains promptly.
                             thread::yield_now();
                         } else {
                             // Only an animation asked: the next tick waits
@@ -1077,6 +1321,7 @@ impl Relay {
 
 impl Drop for Relay {
     fn drop(&mut self) {
+        self.wake_hub.close();
         self.finish_calls();
     }
 }
@@ -1731,14 +1976,17 @@ mod tests {
         let relay = Arc::new(Relay::new().unwrap());
         let counter = Arc::new(AtomicUsize::new(0));
         let counter_clone = Arc::clone(&counter);
+        let (tick_tx, tick_rx) = bounded(1);
 
         let handle = Relay::spawn_logic_thread(&relay, move |_frame| {
             counter_clone.fetch_add(1, Ordering::SeqCst);
+            let _ = tick_tx.try_send(());
         })
         .expect("thread spawn should succeed in tests");
 
-        // Give the thread a moment to run, then ask it to stop.
-        thread::sleep(Duration::from_millis(20));
+        tick_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("logic thread should run at least one tick");
         relay.request_shutdown();
         handle.join().expect("logic thread must not panic");
 
@@ -2021,6 +2269,57 @@ mod tests {
         );
     }
 
+    /// A still program with no input: its first frame is all it ever draws,
+    /// and nothing but the logic thread knows that frame is there.
+    #[test]
+    fn a_still_first_frame_wakes_the_renderer_once_it_is_published() {
+        let relay = Arc::new(Relay::new().unwrap());
+        let seen_frame = Arc::new(AtomicUsize::new(0));
+        let woken = Arc::new(AtomicUsize::new(0));
+        let (seen, count, reader) = (
+            Arc::clone(&seen_frame),
+            Arc::clone(&woken),
+            Arc::clone(&relay),
+        );
+        relay.set_frame_waker(Arc::new(move || {
+            if reader.current().is_some() {
+                seen.fetch_add(1, Ordering::SeqCst);
+            }
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_factory = Arc::clone(&hits);
+        let handle = Relay::spawn_logic_from_view(&relay, move |arena| {
+            Box::new(CounterRuntime {
+                signal: crate::evaluator::Signal::new_in(arena, 0_i64),
+                hits: hits_factory,
+            })
+        })
+        .expect("thread spawn should succeed in tests");
+
+        let start = Instant::now();
+        while woken.load(Ordering::SeqCst) == 0 && start.elapsed() < Duration::from_secs(2) {
+            thread::yield_now();
+        }
+        // A few more idle ticks: a settled program wakes nobody again.
+        while hits.load(Ordering::SeqCst) < 3 && start.elapsed() < Duration::from_secs(2) {
+            thread::yield_now();
+        }
+        relay.request_shutdown();
+        handle.join().expect("logic thread must not panic");
+
+        assert_eq!(
+            woken.load(Ordering::SeqCst),
+            1,
+            "woken once, for the first frame"
+        );
+        assert_eq!(
+            seen_frame.load(Ordering::SeqCst),
+            1,
+            "the wake comes after the frame is published"
+        );
+    }
+
     // ── RFC-0068 §5: a multi-surface runtime publishes to each surface's slot ──
 
     /// A program of two windows: the first tick opens both and draws both, and
@@ -2132,8 +2431,9 @@ mod tests {
         handle.join().expect("logic thread must not panic");
         assert!(ticks.load(Ordering::SeqCst) >= 20, "the loop kept ticking");
         // The first tick pushed two surface changes, which wake the renderer
-        // once each; the idle ticks after it drew nothing and woke nothing.
-        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+        // once each, and published the first frames, which wakes it once
+        // more; the idle ticks after it drew nothing and woke nothing.
+        assert_eq!(wakes.load(Ordering::SeqCst), 3);
     }
 
     // ── RFC-0028 §7: two channels, one per destination thread ────────────
@@ -2465,8 +2765,14 @@ mod tests {
     fn a_runtime_that_wants_another_frame_wakes_the_renderer_with_no_input() {
         // The frame that shows an `on measure` write has no event behind it;
         // without this it waited for the next mouse move.
-        assert_eq!(wakes_for(3), 2, "one wake per tick that asked for another");
-        assert_eq!(wakes_for(0), 0, "and a runtime that never asks idles");
+        // One wake per tick that asked for another, and one for the frame
+        // in which it stopped asking, which nothing else would draw.
+        assert_eq!(wakes_for(3), 3, "one wake per tick that asked for another");
+        assert_eq!(
+            wakes_for(0),
+            1,
+            "a runtime that never asks is woken for its first frame only"
+        );
     }
 
     #[test]
@@ -2499,9 +2805,10 @@ mod tests {
         relay.wake_logic();
         handle.join().unwrap();
 
+        // The one wake is the first frame's.
         assert_eq!(
             woke.load(Ordering::SeqCst),
-            0,
+            1,
             "a reply that wrote nothing must not wake the renderer"
         );
     }
@@ -2550,5 +2857,43 @@ mod tests {
             woke.load(Ordering::SeqCst) >= 1,
             "an input-bearing tick must fire the frame waker"
         );
+    }
+
+    #[test]
+    fn wake_is_send_sync_clone_and_coalesces_between_frames() {
+        const fn assert_send_sync_clone<T: Send + Sync + Clone>() {}
+        assert_send_sync_clone::<Wake>();
+
+        let relay = Arc::new(Relay::new().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = Arc::clone(&hits);
+        relay.set_frame_waker(Arc::new(move || {
+            hits_cb.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        // 10,000 frame wakes before a single drain collapse to one wake.
+        let wake = relay.wake();
+        let worker = thread::spawn(move || {
+            for _ in 0..10_000 {
+                wake.frame();
+            }
+        });
+        worker.join().unwrap();
+
+        assert!(relay.has_pending_wake());
+        assert_eq!(relay.take_wakes(), (true, false));
+        assert!(!relay.has_pending_wake());
+        assert_eq!(relay.take_wakes(), (false, false));
+
+        // After shutdown, both wake.frame() and wake.view() are no-ops.
+        let slot = Arc::new(WakeSlot::new());
+        let view_wake = relay.wake_hub().wake_for(&slot);
+        let frame_wake = relay.wake();
+        relay.request_shutdown();
+        view_wake.view();
+        frame_wake.frame();
+        assert!(!slot.is_dirty());
+        assert!(!relay.has_pending_wake());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
 }

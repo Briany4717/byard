@@ -32,52 +32,64 @@ View Main() {
         on hover { blur: 16, backdrop_tint: 0x80FFFFFF }
     }
 
-    ZStack #[width: 440, height: 560, bg: 0x101014] {
-        // ── The content behind the glass: a colourful scrolling mosaic ──
-        // `offset` bound to a `var` is what makes the view wheel/drag
-        // scrollable (RFC-0005: input writes the writable axis).
-        ScrollView #[width: 440, height: 560, offset: (0, scroll)] {
-            Column #[p: (76, 20, 20, 20), gap: 14] {
-                Row #[gap: 14] {
-                    Box #[bg: 0xE91E63, radius: 12, width: 120, height: 90] {}
-                    Box #[bg: 0x2196F3, radius: 12, width: 120, height: 90] {}
-                    Box #[bg: 0xFFC107, radius: 12, width: 120, height: 90] {}
-                }
-                Box #[..hover_glass, width: 388] {
-                    Text("Hover me, the glass springs in") #[color: 0xFFFFFF, size: 14]
-                }
-                Row #[gap: 14] {
-                    Box #[bg: 0x4CAF50, radius: 12, width: 187, height: 90] {}
-                    Box #[bg: 0x9C27B0, radius: 12, width: 187, height: 90] {}
-                }
-                // Tint-only: a translucent amber wash, no frost (cheap path).
-                Box #[backdrop_tint: 0x59FFB300, radius: 12, p: 12, width: 388] {
-                    Text("backdrop_tint without blur = plain wash")
-                        #[color: 0xFFE082, size: 13]
-                }
-                Row #[gap: 14] {
-                    Box #[bg: 0x00BCD4, radius: 12, width: 120, height: 90] {}
-                    Box #[bg: 0xFF5722, radius: 12, width: 120, height: 90] {}
-                    Box #[bg: 0x8BC34A, radius: 12, width: 120, height: 90] {}
-                }
-                Row #[gap: 14] {
-                    Box #[blur: 24, blur_quality: low, radius: 12, p: 12, width: 187, height: 200] {
-                        Text("blur_quality: low (0.25x)") #[color: 0xFFFFFF, size: 13]
+    // A phone-sized frame in the middle of the window. Behind the glass is a
+    // mosaic in muted, earthy colours: varied enough to show the blur, without
+    // a rainbow.
+    Column #[bg: 0x0B0B0E, grow: 1, align: center, justify: center] {
+        ZStack #[width: 440, height: 560, bg: 0x101014, radius: 20] {
+            // ── The content behind the glass: a colourful scrolling mosaic ──
+            // `offset` bound to a `var` is what makes the view wheel/drag
+            // scrollable (RFC-0005: input writes the writable axis).
+            ScrollView #[width: 440, height: 560, offset: (0, scroll)] {
+                Column #[p: (76, 20, 20, 20), gap: 14] {
+                    Row #[gap: 14] {
+                        Box #[bg: 0xC8553D, radius: 12, width: 120, height: 90] {}
+                        Box #[bg: 0x3E6E9E, radius: 12, width: 120, height: 90] {}
+                        Box #[bg: 0xE3A33B, radius: 12, width: 120, height: 90] {}
                     }
-                    Box #[blur: 24, blur_quality: high, radius: 12, p: 12, width: 187] {
-                        Text("blur_quality: high (0.75x)") #[color: 0xFFFFFF, size: 13]
+                    Box #[..hover_glass, width: 388] {
+                        Text("Hover me, the glass springs in") #[color: 0xFFFFFF, size: 14]
                     }
+                    Row #[gap: 14] {
+                        Box #[bg: 0x6F8F5B, radius: 12, width: 187, height: 90] {}
+                        Box #[bg: 0x7A4B6E, radius: 12, width: 187, height: 90] {}
+                    }
+                    // Tint-only: a translucent amber wash, no frost (cheap path).
+                    Box #[backdrop_tint: 0x59FFB300, radius: 12, p: 12, width: 388] {
+                        Text("backdrop_tint without blur = plain wash")
+                            #[color: 0xFFE082, size: 13]
+                    }
+                    Row #[gap: 14] {
+                        Box #[bg: 0x3F8C8A, radius: 12, width: 120, height: 90] {}
+                        Box #[bg: 0xD97A4A, radius: 12, width: 120, height: 90] {}
+                        Box #[bg: 0xA6A85A, radius: 12, width: 120, height: 90] {}
+                    }
+                    Row #[gap: 14] {
+                        Box #[
+                            blur: 24,
+                            blur_quality: low,
+                            radius: 12,
+                            p: 12,
+                            width: 187,
+                            height: 200,
+                        ] {
+                            Text("blur_quality: low (0.25x)") #[color: 0xFFFFFF, size: 13]
+                        }
+                        Box #[blur: 24, blur_quality: high, radius: 12, p: 12, width: 187] {
+                            Text("blur_quality: high (0.75x)") #[color: 0xFFFFFF, size: 13]
+                        }
+                    }
+                    Box #[bg: 0x4A5A8C, radius: 12, width: 388, height: 120] {}
                 }
-                Box #[bg: 0x3F51B5, radius: 12, width: 388, height: 120] {}
             }
-        }
 
-        // ── The frosted navigation bar, floating over the content ──
-        Column #[width: 440, height: 560, p: 12] {
-            Row #[..glass, width: 416, height: 44, align: center] {
-                Text("Frosted glass, RFC-0023") #[color: 0x1D1B20, size: 16, weight: medium]
+            // ── The frosted navigation bar, floating over the content ──
+            Column #[width: 440, height: 560, p: 12] {
+                Row #[..glass, width: 416, height: 44, align: center] {
+                    Text("Frosted glass") #[color: 0x1D1B20, size: 16, weight: medium]
+                }
+                Spacer
             }
-            Spacer
         }
     }
 }

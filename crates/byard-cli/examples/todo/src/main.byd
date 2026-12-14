@@ -25,14 +25,29 @@ View Main() {
     let remaining = todos.filter(t => !t.done).len
     let done = todos.filter(t => t.done).len
 
-    Column #[bg: 0x14141C, p: 32, gap: 16, width: 560] {
-        Text("RFC-0027, todo") #[color: 0xFFFFFF, size: 24, weight: bold]
-        Text("{remaining} of {todos.len} left · {done} done")
-            #[color: 0x9AA0AC, size: 14]
+    let field = style {
+        bg: 0x1C1C24, radius: 8, p: (horizontal: 12), height: 40, color: 0xE8E9EC
+        border: 0x2C2C38, border_width: 1
+        on focused { border: 0xB08A4E }
+    }
 
-        Row #[gap: 12] {
-            TextField #[value: draft, placeholder: "New task…", grow: 1]
-            Button("Add") #[bg: 0x477A96, radius: 10, p: (vertical: 10, horizontal: 18)]
+    Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1] {
+        Column #[gap: 4] {
+            Text("Todo") #[color: 0xE8E9EC, size: 22, weight: medium]
+            Text("{remaining} of {todos.len} left · {done} done")
+                #[color: 0x9AA0AC, size: 14]
+        }
+
+        Row #[gap: 8, max_width: 560] {
+            TextField #[..field, value: draft, placeholder: "New task", grow: 1]
+                => draft = it
+            Button("Add") #[
+                bg: 0xB08A4E,
+                color: 0x1A1408,
+                radius: 8,
+                height: 40,
+                p: (horizontal: 16),
+            ]
                 => {
                     todos = todos.push({ id: nextId, text: draft, done: false })
                     nextId = nextId + 1
@@ -40,16 +55,38 @@ View Main() {
                 }
         }
 
-        Column #[gap: 8] {
+        Column #[gap: 4, max_width: 560] {
             for t in todos {
-                Row #[bg: 0x1E1E2A, radius: 12, p: 12, gap: 12, border: 0x3C3C52] {
-                    // Toggle the done flag by mapping the list and flipping the
-                    // one record whose id matches (immutable record update).
-                    Button(t.done ? "☑" : "☐") #[bg: 0x262636, radius: 8, p: 8]
-                        => { todos = todos.map(x => x.id == t.id ? { ..x, done: !x.done } : x) }
-                    Text(t.text) #[color: 0xFFFFFF, size: 16, grow: 1]
-                    // Remove by filtering the record out.
-                    Button("✕") #[bg: 0x964747, radius: 8, p: 8]
+                Row #[bg: 0x1C1C24, radius: 8, p: (8, 12), gap: 12, align: center] {
+                    // A box that is a checkbox: filled when done.
+                    Box #[
+                        a11y_role: checkbox,
+                        a11y_checked: t.done,
+                        a11y_label: t.text,
+                        width: 20,
+                        height: 20,
+                        radius: 6,
+                        align: center,
+                        justify: center,
+                        bg: t.done ? 0xB08A4E : 0x00000000,
+                        border: t.done ? 0xB08A4E : 0x5A5A6A,
+                        border_width: 2,
+                        tap => {
+                            todos = todos.map(x => x.id == t.id ? { ..x, done: !x.done } : x)
+                        },
+                    ] {
+                        when t.done {
+                            Box #[width: 8, height: 8, radius: 2, bg: 0x1A1408]
+                        }
+                    }
+                    Text(t.text) #[color: t.done ? 0x6A7080 : 0xE8E9EC, size: 15, grow: 1]
+                    Button("Delete") #[
+                        bg: 0x00000000,
+                        color: 0x9AA0AC,
+                        radius: 8,
+                        height: 32,
+                        p: (horizontal: 8),
+                    ]
                         => { todos = todos.filter(x => x.id != t.id) }
                 }
             }

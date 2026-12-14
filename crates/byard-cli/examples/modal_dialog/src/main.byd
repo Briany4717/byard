@@ -16,22 +16,50 @@
 View Main() {
     var open = true
     var text = ""
-    Column #[grow: 1, bg: 0xFFFFFF, p: 24, gap: 12] {
-        Text("open={open} text={text}") #[color: 0x000000]
-        Box #[bg: 0xCC3344, height: 60] {}
-        Box #[bg: 0x3366CC, height: 60] {}
+
+    let field = style {
+        bg: 0xF4F4F6, color: 0x1C1D21, radius: 8, p: (horizontal: 12)
+        border: 0xD5D7DC, border_width: 1, indicator: none
+        on focused { border: 0x2F5FD0 }
+    }
+    let order = style {
+        bg: 0xFFFFFF,
+        radius: 12,
+        p: (12, 16),
+        gap: 2,
+        border: 0xE3E4E8,
+        border_width: 1
+    }
+
+    Column #[grow: 1, bg: 0xF4F4F6, p: 24, gap: 12] {
+        Text("open={open} text={text}") #[color: 0x6B6E76, size: 13]
+        Column #[..order] {
+            Text("Order 1042") #[color: 0x1C1D21, size: 15]
+            Text("2 items, packed") #[color: 0x6B6E76, size: 13]
+        }
+        Column #[..order] {
+            Text("Order 1043") #[color: 0x1C1D21, size: 15]
+            Text("1 item, waiting for stock") #[color: 0x6B6E76, size: 13]
+        }
         when open {
             Overlay #[dismiss => { open = false }] {
-                Column #[anchor: center, bg: 0x333344, p: 20, gap: 10, width: 300] {
-                    Text("Ship order") #[color: 0xFFFFFF]
+                Column #[anchor: center, bg: 0xFFFFFF, radius: 16, p: 24, gap: 12, width: 300] {
+                    Text("Ship order") #[color: 0x1C1D21, size: 18, weight: medium]
                     TextField #[
                         bind: text,
-                        width: 200,
+                        width: 252,
                         height: 40,
-                        bg: 0x4A4A5C,
+                        ..field,
                         placeholder: "Order number, delivery, reason",
                     ]
-                    Button("Ok") => open = false
+                    Button("Ship") #[
+                        bg: 0x2F5FD0,
+                        color: 0xFFFFFF,
+                        radius: 8,
+                        height: 36,
+                        p: (horizontal: 16),
+                        align_self: end,
+                    ] => open = false
                 }
             }
         }

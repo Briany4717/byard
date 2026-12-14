@@ -67,10 +67,18 @@ impl Interpreter {
                 RenderNode::For { pool, .. } => self.retire_for_pool(pool),
                 RenderNode::Nav { pool, .. } => self.retire_nav_pool(pool),
                 RenderNode::Effect { index } => self.retired.effects.push(index),
+                RenderNode::Native { slot, .. } => {
+                    if let Some(mut entry) = self.native_views.get_mut(slot).and_then(Option::take)
+                    {
+                        // Its persistent textures go with it, on the next
+                        // frame (RFC-0069 §10a).
+                        self.pending_texture_releases.push(entry.id);
+                        entry.view.on_unmount();
+                    }
+                }
                 RenderNode::Text { .. }
                 | RenderNode::Spacer { .. }
                 | RenderNode::Image { .. }
-                | RenderNode::Native { .. }
                 | RenderNode::Vector { .. }
                 | RenderNode::Canvas { .. } => {}
             }

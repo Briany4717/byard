@@ -40,6 +40,7 @@
 
 #[cfg(feature = "a11y")]
 mod a11y;
+mod dnd;
 mod handle;
 mod handlers;
 mod ime;
@@ -52,7 +53,7 @@ mod seat;
 mod xkb;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use byard_core::relay::FrameWaker;
 use byard_core::surface::InputRegion;
@@ -77,13 +78,14 @@ use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_vie
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use smithay_client_toolkit::registry::RegistryState;
 use smithay_client_toolkit::seat::SeatState;
-use smithay_client_toolkit::seat::pointer::cursor_shape::CursorShapeManager;
+use smithay_client_toolkit::data_device_manager::DataDeviceManagerState;
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{LayerShell, LayerSurface};
 use smithay_client_toolkit::shell::xdg::XdgShell;
 use smithay_client_toolkit::shell::xdg::XdgSurface as _;
 use smithay_client_toolkit::shell::xdg::popup::Popup;
 use smithay_client_toolkit::shell::xdg::window::{Window, WindowDecorations};
+use smithay_client_toolkit::shm::Shm;
 
 use crate::unsupported;
 use crate::windows::{Backend, Windows};
@@ -204,10 +206,13 @@ pub(crate) struct Shell {
     xdg: Option<XdgShell>,
     viewporter: Option<WpViewporter>,
     fractional_manager: Option<WpFractionalScaleManagerV1>,
-    cursor_shape: Option<CursorShapeManager>,
     text_input_manager: Option<ZwpTextInputManagerV3>,
+    shm: Shm,
+    data_device_manager: Option<DataDeviceManagerState>,
+    dnd: dnd::DndState,
     wins: Windows,
     surfs: PerSurface<Surf>,
+    visibility: crate::visibility::VisibilityTracker,
     waiting: Vec<Waiting>,
     /// Surfaces that may be able to draw this round.
     queued: Vec<SurfaceId>,
@@ -262,6 +267,8 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         .map_err(|_| platform_error(unsupported::no_layer_shell()))?;
     let compositor = CompositorState::bind(&globals, &qh)
         .map_err(|e| platform_error(format!("this compositor has no wl_compositor: {e}")))?;
+    let shm = Shm::bind(&globals, &qh)
+        .map_err(|e| platform_error(format!("this compositor has no wl_shm: {e}")))?;
 
     let mut event_loop: EventLoop<'static, Shell> = EventLoop::try_new().map_err(platform_error)?;
     let loop_handle = event_loop.handle();
@@ -288,10 +295,13 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         xdg: XdgShell::bind(&globals, &qh).ok(),
         viewporter: globals.bind(&qh, 1..=1, ()).ok(),
         fractional_manager: globals.bind(&qh, 1..=1, ()).ok(),
-        cursor_shape: CursorShapeManager::bind(&globals, &qh).ok(),
         text_input_manager: globals.bind(&qh, 1..=1, ()).ok(),
+        shm,
+        data_device_manager: DataDeviceManagerState::bind(&globals, &qh).ok(),
+        dnd: dnd::DndState::default(),
         wins: Windows::for_shell(),
         surfs: PerSurface::new(),
+        visibility: crate::visibility::VisibilityTracker::new(),
         waiting: Vec::new(),
         queued: Vec::new(),
         retry: false,
@@ -340,7 +350,23 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
     shell.tell_screens();
 
     while !shell.done && shell.fatal.is_none() {
-        let timeout = shell.retry.then_some(Duration::ZERO);
+        let now = Instant::now();
+        for (id, vis) in shell.visibility.check_wayland_stalls(now) {
+            shell.host.on_surface_visibility(id, vis);
+        }
+        shell.host.release_hidden_surfaces(now);
+        let timeout = if shell.retry {
+            Some(Duration::ZERO)
+        } else {
+            let next = [
+                shell.visibility.next_stall_deadline(),
+                shell.host.next_visibility_deadline(),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            next.map(|at| at.saturating_duration_since(now))
+        };
         shell.retry = false;
         event_loop
             .dispatch(timeout, &mut shell)
@@ -401,6 +427,9 @@ impl Shell {
     /// changed, make the panels that were waiting for a screen, and draw the
     /// surfaces that may.
     fn after_dispatch(&mut self) {
+        while let Some(req) = self.host.take_drag_out() {
+            self.start_drag_out(req);
+        }
         if self.screens_dirty {
             self.tell_screens();
             self.make_waiting();
@@ -594,6 +623,7 @@ impl Shell {
                 scale,
             ),
         );
+        self.visibility.register(id);
         Ok(())
     }
 
@@ -635,6 +665,7 @@ impl Shell {
                 scale,
             ),
         );
+        self.visibility.register(id);
         Ok(())
     }
 
@@ -693,6 +724,7 @@ impl Shell {
                 scale,
             ),
         );
+        self.visibility.register(id);
         Ok(())
     }
 
@@ -801,10 +833,12 @@ impl Shell {
         let Some(surf) = self.surfs.remove(id) else {
             return;
         };
+        self.visibility.unregister(id);
         if surf.drawable {
             self.host.on_surface_destroyed(id);
         }
         self.seat.surface_gone(id);
+        self.dnd.surface_gone(id);
         #[cfg(feature = "a11y")]
         self.a11y.detach(id);
         if let Some(f) = surf.fractional {
@@ -996,10 +1030,10 @@ impl Shell {
         }
         let mut ids = Vec::new();
         for id in std::mem::take(&mut self.queued) {
-            let ready = self
-                .surfs
-                .get(id)
-                .is_some_and(|s| s.drawable && s.configured && s.want_draw && !s.callback_pending);
+            let ready = !self.visibility.is_hidden(id)
+                && self.surfs.get(id).is_some_and(|s| {
+                    s.drawable && s.configured && s.want_draw && !s.callback_pending
+                });
             // A surface with no frame yet keeps waiting: the first one the
             // logic thread publishes wakes the loop.
             if ready && self.host.frame_version(id).is_some() && !ids.contains(&id) {
@@ -1011,6 +1045,7 @@ impl Shell {
         }
         // The frame request goes in before the commit that presenting makes,
         // so its callback is that frame's.
+        let now = Instant::now();
         for &id in &ids {
             if let Some(s) = self.surfs.get_mut(id) {
                 s.want_draw = false;
@@ -1029,6 +1064,7 @@ impl Shell {
             };
             if presented.contains(&id) {
                 s.misses = 0;
+                self.visibility.on_wayland_frame_pending(id, now);
                 continue;
             }
             // Nothing was committed (a swapchain that had to be made again,
@@ -1044,6 +1080,7 @@ impl Shell {
         }
         self.refresh_keyboard_modes(&ids);
         self.sync_ime(&ids);
+        self.sync_cursor();
         #[cfg(feature = "a11y")]
         self.sync_access(&ids);
         let _ = self.conn.flush();
@@ -1070,6 +1107,19 @@ impl Shell {
         }
     }
 
+    /// Applies `xdg_toplevel::State::Suspended` from a Wayland window configure.
+    pub(crate) fn set_suspended(&mut self, id: SurfaceId, suspended: bool) {
+        if let Some(vis) = self.visibility.on_occluded(id, suspended, None) {
+            self.host.on_surface_visibility(id, vis);
+            if vis.is_visible()
+                && let Some(s) = self.surfs.get_mut(id)
+            {
+                s.want_draw = true;
+                self.queue(id);
+            }
+        }
+    }
+
     /// The compositor's frame callback of `wl` fired: it is a good time to
     /// draw again, if there is something to draw.
     pub(crate) fn frame_done(&mut self, wl: &WlSurface) {
@@ -1078,6 +1128,10 @@ impl Shell {
         };
         if let Some(s) = self.surfs.get_mut(id) {
             s.callback_pending = false;
+            if let Some(vis) = self.visibility.on_wayland_frame_done(id) {
+                self.host.on_surface_visibility(id, vis);
+                s.want_draw = true;
+            }
             if s.want_draw {
                 self.queue(id);
             }

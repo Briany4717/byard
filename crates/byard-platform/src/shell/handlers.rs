@@ -33,16 +33,20 @@ use smithay_client_toolkit::shell::wlr_layer::{
     LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
 };
 use smithay_client_toolkit::shell::xdg::popup::{Popup, PopupConfigure, PopupHandler};
+use smithay_client_toolkit::reexports::csd_frame::WindowState;
 use smithay_client_toolkit::shell::xdg::window::{Window, WindowConfigure, WindowHandler};
+use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{
-    delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_touch, delegate_xdg_popup, delegate_xdg_shell, delegate_xdg_window,
-    registry_handlers,
+    delegate_compositor, delegate_data_device, delegate_layer, delegate_output, delegate_pointer,
+    delegate_registry, delegate_seat, delegate_shm, delegate_touch, delegate_xdg_popup,
+    delegate_xdg_shell,
+    delegate_xdg_window, registry_handlers,
 };
 
 use super::{Role, Shell, layer, popup};
 
 delegate_compositor!(Shell);
+delegate_data_device!(Shell);
 delegate_output!(Shell);
 delegate_seat!(Shell);
 delegate_pointer!(Shell);
@@ -51,6 +55,7 @@ delegate_layer!(Shell);
 delegate_xdg_shell!(Shell);
 delegate_xdg_window!(Shell);
 delegate_xdg_popup!(Shell);
+delegate_shm!(Shell);
 delegate_registry!(Shell);
 
 impl Shell {
@@ -151,7 +156,10 @@ impl SeatHandler for Shell {
         &mut self.seats
     }
 
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
+    fn new_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: WlSeat) {
+        if let Some(mgr) = self.data_device_manager.as_ref() {
+            self.dnd.ensure_seat(qh, mgr, &seat);
+        }
         self.add_seat(&seat);
     }
 
@@ -300,6 +308,7 @@ impl WindowHandler for Shell {
             current,
             opening,
         );
+        self.set_suspended(id, configure.state.contains(WindowState::SUSPENDED));
         self.configured(id, size);
     }
 }
@@ -429,5 +438,11 @@ impl Dispatch<ZwpTextInputV3, ()> for Shell {
         _: &QueueHandle<Self>,
     ) {
         state.text_input_event(proxy, event);
+    }
+}
+
+impl ShmHandler for Shell {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
     }
 }

@@ -30,7 +30,9 @@ pub mod placement;
 pub mod popup;
 pub mod positioner;
 
-pub use id::{PerSurface, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec};
+pub use id::{
+    HIDDEN_GRACE, PerSurface, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec, SurfaceVisibility,
+};
 pub use panel::{Exclusive, InputMode, InputRegion, KeyboardMode, LayerSpec, ScreenInfo};
 pub use popup::PopupSpec;
 

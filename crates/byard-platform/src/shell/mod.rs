@@ -52,6 +52,7 @@ mod layer;
 mod outputs;
 mod popup;
 mod region;
+mod scheme;
 mod seat;
 mod xkb;
 
@@ -273,6 +274,10 @@ pub(crate) struct Shell {
     /// The screens the program was last told.
     screens_told: Vec<ScreenInfo>,
     seat: seat::Devices,
+    /// The system's appearance last told to the program (RFC-0071 §5), and
+    /// the `dbus-monitor` child watching for it to change.
+    scheme: Option<bool>,
+    scheme_watch: Option<std::process::Child>,
     /// The screen-reader adapter of each surface (RFC-0042).
     #[cfg(feature = "a11y")]
     a11y: a11y::Bridges,
@@ -359,6 +364,8 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         screens_dirty: true,
         screens_told: Vec::new(),
         seat: seat::Devices::default(),
+        scheme: None,
+        scheme_watch: None,
         #[cfg(feature = "a11y")]
         a11y: a11y::Bridges::default(),
         #[cfg(feature = "a11y")]
@@ -388,6 +395,22 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         .insert_source(ping_source, |(), _unit, shell: &mut Shell| shell.wake())
         .map_err(|e| platform_error(e.error))?;
 
+    // The system's light or dark setting, read from the XDG settings portal
+    // and watched for changes (RFC-0071 §5). winit reads none on Wayland, so
+    // this backend reads what its own CSD would have read.
+    shell.tell_scheme();
+    let (scheme_tx, scheme_rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
+    if let Some(child) = scheme::watch_scheme(scheme_tx) {
+        shell.scheme_watch = Some(child);
+        loop_handle
+            .insert_source(scheme_rx, |event, (), shell: &mut Shell| {
+                if let smithay_client_toolkit::reexports::calloop::channel::Event::Msg(s) = event {
+                    shell.scheme_changed(s);
+                }
+            })
+            .map_err(|e| platform_error(e.error))?;
+    }
+
     #[cfg(feature = "a11y")]
     loop_handle
         .insert_source(a11y_rx, |event, (), shell: &mut Shell| {
@@ -397,12 +420,6 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         })
         .map_err(|e| platform_error(e.error))?;
 
-    // winit reads no system appearance on Wayland either, and the portal that
-    // does needs a D-Bus client the tree does not have: say so, once.
-    eprintln!(
-        "  the Wayland shell backend cannot read the system's light or dark setting yet; \
-         `scheme = \"system\"` uses the theme's own scheme"
-    );
     if shell.host.is_multi_surface() {
         // A program of several surfaces opens no window until the logic
         // thread asks for one.
@@ -440,6 +457,9 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
             .dispatch(timeout, &mut shell)
             .map_err(platform_error)?;
         shell.after_dispatch();
+    }
+    if let Some(mut child) = shell.scheme_watch.take() {
+        let _ = child.kill();
     }
     shell.host.on_exit();
     shell.fatal.take().map_or(Ok(()), Err)

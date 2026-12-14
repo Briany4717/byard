@@ -412,27 +412,9 @@ impl Shell {
                     let ptr_button = keys::pointer_button(button);
                     if ptr_button == byard_core::PointerButton::Left
                         && self.host.window_drag_at(id, x, y)
+                        && self.drag_window(id, (x, y), serial)
                     {
-                        if let Some(surf) = self.surfs.get_mut(id) {
-                            if let super::Role::Window(window) = &surf.role {
-                                if crate::titlebar::record_drag_press(
-                                    &mut surf.last_drag_press,
-                                    std::time::Instant::now(),
-                                    (x, y),
-                                    crate::titlebar::LINUX_DOUBLE_CLICK_INTERVAL,
-                                ) {
-                                    if surf.maximized {
-                                        window.unset_maximized();
-                                    } else {
-                                        window.set_maximized();
-                                    }
-                                } else if let Some((seat_proxy, _)) = self.seat.last_press.as_ref()
-                                {
-                                    window.move_(seat_proxy, serial);
-                                }
-                                continue;
-                            }
-                        }
+                        continue;
                     }
                     self.host
                         .on_pointer_input(id, ptr_button, PointerState::Pressed, x, y);
@@ -484,6 +466,34 @@ impl Shell {
                 }
             }
         }
+    }
+
+    /// A left press on a window's drag region (RFC-0073 §1): a second press
+    /// close to the first toggles maximised, any other moves the window with
+    /// the compositor. `false` when `id` is not a window, so the press goes to
+    /// the program as usual.
+    fn drag_window(&mut self, id: SurfaceId, at: (f32, f32), serial: u32) -> bool {
+        let Some(surf) = self.surfs.get_mut(id) else {
+            return false;
+        };
+        let super::Role::Window(window) = &surf.role else {
+            return false;
+        };
+        if crate::titlebar::record_drag_press(
+            &mut surf.last_drag_press,
+            std::time::Instant::now(),
+            at,
+            crate::titlebar::LINUX_DOUBLE_CLICK_INTERVAL,
+        ) {
+            if surf.maximized {
+                window.unset_maximized();
+            } else {
+                window.set_maximized();
+            }
+        } else if let Some((seat_proxy, _)) = self.seat.last_press.as_ref() {
+            window.move_(seat_proxy, serial);
+        }
+        true
     }
 
     // ── pointer gestures (RFC-0073 §3) ─────────────────────────────────

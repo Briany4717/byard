@@ -826,6 +826,11 @@ pub enum EventKind {
     /// `InputEvent.payload` is `InputPayload::Open`. Not routed to an element;
     /// the interpreter hands it to deep-link routing and `on open` handlers.
     Open,
+    /// A system notification was clicked (RFC-0073 §5): `InputEvent.payload`
+    /// is `InputPayload::NotificationClick` carrying the notification's `id`.
+    /// Not routed to an element; the interpreter runs mounted
+    /// `on notification_click` handlers.
+    NotificationClick,
     /// A surface became hidden or visible again (RFC-0072 §3): `true` in
     /// `InputEvent.payload` as `InputPayload::Bool` means visible, `false`
     /// means hidden or minimised. Not routed to an element; the interpreter
@@ -921,6 +926,7 @@ impl EventKind {
             | Self::PopupDone
             | Self::MenuCommand
             | Self::Open
+            | Self::NotificationClick
             | Self::SurfaceVisibility
             | Self::WindowPosition
             | Self::MemoryPressure => false,
@@ -959,6 +965,8 @@ pub enum InputPayload {
     Screens(Vec<crate::surface::ScreenInfo>),
     /// A URL or file the system opened into the app (RFC-0073 §6).
     Open(OpenItem),
+    /// The `id` of a clicked system notification (RFC-0073 §5).
+    NotificationClick(String),
     /// What a drag and drop carries (RFC-0073 §2).
     Drop(DropData),
     /// Where the platform's window buttons are (RFC-0073 §1), in logical
@@ -1377,13 +1385,22 @@ pub trait PlatformHost {
     /// Defaults to a no-op, so a host that ignores open events still runs.
     fn on_open(&mut self, _item: crate::OpenItem) {}
 
-    /// Gives the host the platform bridge for [`System`](crate::cap::System)
-    /// native panels (RFC-0073 §5), called once before the program starts when
-    /// the window host was built with the `system` feature.
+    /// Gives the host the platform's [`SystemBridge`](crate::cap::system::SystemBridge)
+    /// once the event loop exists, so [`System`](crate::cap::System) can post
+    /// notifications, update dock/taskbar badges and progress, and show native
+    /// panels (RFC-0073 §5), when the window host was built with the `system`
+    /// feature.
     ///
+    /// Called before [`on_resume`](Self::on_resume) or [`on_start`](Self::on_start).
     /// Defaults to a no-op, so a host that does not forward a bridge leaves
     /// `System` with its default behaviour (answering `unsupported`).
     fn on_system_bridge(&mut self, _bridge: std::sync::Arc<dyn crate::cap::system::SystemBridge>) {}
+
+    /// A system notification was clicked, either while the app was running or
+    /// when launching it (RFC-0073 §5).
+    ///
+    /// Defaults to a no-op, so a host that ignores notification clicks still runs.
+    fn on_notification_click(&mut self, _id: String) {}
 
     /// Called when the cursor moves to coordinates (x, y) of `surface`.
     ///

@@ -240,6 +240,11 @@ fn the_system_capabilitys_methods_are_checked() {
          Button(\"file\") => {\n\
              system.openFile({ title: \"Open\", multiple: true })\n\
                  ok paths => { system.reveal(paths[0]) }\n\
+         }\n\
+         Button(\"done\") => {\n\
+             system.notify({ title: \"Done\", body: \"Saved\", id: \"save\" })\n\
+             system.badge(\"3\")\n\
+             system.progress(0.5)\n\
          }",
     );
     let found = unknown_methods(

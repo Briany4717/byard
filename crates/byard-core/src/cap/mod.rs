@@ -17,11 +17,17 @@
 //! | `net` | on | [`Http`] (reqwest + rustls) |
 //! | `storage` | on | [`Store`], durable key/value in the OS data dir |
 //! | `dialogs` | off | the open and save panels of [`System`] (`rfd`) |
+//! | `notifications` | off | the XDG notification portal client behind `System.notify` (Linux) |
 
 #[cfg(feature = "net")]
 pub mod http;
 #[cfg(feature = "json")]
 pub mod json;
+#[cfg(any(
+    all(unix, not(target_os = "macos"), feature = "notifications"),
+    all(test, unix, feature = "notifications")
+))]
+mod linux_portal;
 #[cfg(feature = "storage")]
 pub mod store;
 pub mod system;
@@ -143,7 +149,8 @@ pub fn configure_system(registry: &mut crate::bridge::ControllerRegistry, open_s
 }
 
 /// Points the registry's `System` at `[system] open_schemes` and attaches
-/// `bridge` for native panels (RFC-0073 §5).
+/// `bridge` for notifications, dock/taskbar badges, progress and native panels
+/// (RFC-0073 §5).
 ///
 /// A registry without `System` is left alone.
 pub fn configure_system_with(

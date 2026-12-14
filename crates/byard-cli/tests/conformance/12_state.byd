@@ -492,6 +492,27 @@ var shown = ""
 on open(item) => { shown = item.href }
 Text("{shown}")
 
+//# case: on-notification-click-binds-the-id
+//# fragment
+//# text: none
+var shown = "none"
+on notification_click(id) => { shown = id }
+Text("{shown}")
+
+//# case: on-notification-click-binds-the-id-by-default
+//# fragment
+//# text: 0
+var shown = ""
+on notification_click => { shown = id }
+Text("{shown.len}")
+
+//# case: on-notification-click-id-is-text
+//# fragment
+//# error: UnknownField
+var shown = ""
+on notification_click(id) => { shown = id.url }
+Text("{shown}")
+
 //# case: timers-are-accepted
 //# fragment
 //# text: a

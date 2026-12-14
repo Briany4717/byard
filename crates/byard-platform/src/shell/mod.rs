@@ -116,7 +116,7 @@ pub struct ShellHost {
     #[cfg(feature = "system")]
     single_instance: Option<crate::single_instance::Forwarder>,
     #[cfg(feature = "system")]
-    system_bridge: Option<crate::system::BridgeFactory>,
+    system_bridge: Option<crate::notify::BridgeFactory>,
 }
 
 impl ShellHost {
@@ -187,13 +187,13 @@ impl ShellHost {
         self
     }
 
-    /// Gives the program a `System` bridge for native panels. Without it
-    /// `System` answers `err unsupported` for them, and none of their code is
-    /// reachable from this host. Behind the `system` feature.
+    /// Gives the program a `System` bridge: notifications and the native
+    /// panels. Without it `System` answers `err unsupported` for them, and none
+    /// of their code is reachable from this host. Behind the `system` feature.
     #[cfg(feature = "system")]
     #[must_use]
     pub fn with_system_bridge(mut self) -> Self {
-        self.system_bridge = Some(crate::system::bridge);
+        self.system_bridge = Some(crate::notify::bridge);
         self
     }
 
@@ -535,7 +535,25 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
 
     #[cfg(feature = "system")]
     if let Some(make) = cfg.system_bridge {
-        shell.host.on_system_bridge(make());
+        // Notification clicks arrive on the D-Bus reader task of the System
+        // bridge; this channel brings them onto the loop that owns the program.
+        let (notify_tx, notify_rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
+        loop_handle
+            .insert_source(notify_rx, |event, (), shell: &mut Shell| {
+                if let smithay_client_toolkit::reexports::calloop::channel::Event::Msg(id) = event {
+                    shell.host.on_notification_click(id);
+                }
+            })
+            .map_err(|e| platform_error(e.error))?;
+        let system_bridge = make(
+            &shell.app_id,
+            Arc::new(move |id| {
+                let _ = notify_tx.send(id);
+            }),
+            // No platform here needs work on the Wayland thread to draw a badge.
+            Arc::new(|_| {}),
+        );
+        shell.host.on_system_bridge(system_bridge);
     }
     if shell.host.is_multi_surface() {
         // A program of several surfaces opens no window until the logic

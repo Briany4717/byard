@@ -69,6 +69,7 @@ mod native_view_element;
 mod native_view_keyboard;
 mod native_view_wake;
 mod navigation;
+mod notification_click;
 mod numbers_from_text;
 mod on_change;
 mod open_effect;

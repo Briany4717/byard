@@ -453,6 +453,7 @@ impl App {
             http,
             system,
             opens,
+            click,
             icon,
             bundle_id,
             single_instance,
@@ -517,61 +518,18 @@ impl App {
             #[cfg(feature = "system")]
             open_schemes,
             initial_open: opens,
+            pending_notification_clicks: click.into_iter().collect(),
         };
-        if let byard_platform::Backend::Shell {
-            windows_only,
-            connection,
-        } = byard_platform::choose_backend(shape.has_panel)
-        {
-            // On a Wayland session every surface of the program runs on the
-            // Wayland shell backend (RFC-0068 §8): windows are xdg_toplevels,
-            // and a menu of a window is an xdg_popup of it, which winit cannot
-            // make. Without one (X11) the program runs on winit as before.
-            let mut shell = byard_platform::ShellHost::new(self.title.clone(), window_id)
-                .with_size(width, height);
-            if windows_only {
-                shell = shell.windows_only();
-            }
-            if let Some(conn) = connection {
-                shell = shell.with_connection(conn);
-            }
-            // The same `System` the winit host is given below: on a Wayland
-            // session this is the only host the program runs on.
+        Launch {
+            title: self.title.clone(),
+            window_id,
+            size: (width, height),
+            has_panel: shape.has_panel,
+            icon,
             #[cfg(feature = "system")]
-            {
-                shell = shell.with_system_bridge();
-                if let Some(lock) = single_instance_lock {
-                    shell = shell.with_single_instance(lock);
-                }
-            }
-            return shell.run(host);
+            single_instance_lock,
         }
-        if shape.has_panel {
-            // A `Panel` needs a Wayland session (RFC-0068 §3). On Linux the
-            // shell backend is always built, so running it says what is
-            // missing the way it always has; elsewhere the build has no shell
-            // backend at all.
-            #[cfg(target_os = "linux")]
-            return byard_platform::ShellHost::new(self.title.clone(), window_id).run(host);
-            #[cfg(not(target_os = "linux"))]
-            {
-                drop(host);
-                return Err(ByardError::Platform(byard_platform::panels_not_built()));
-            }
-        }
-        let mut window = byard_platform::WinitHost::new(self.title.clone(), width, height)
-            .with_app_id(window_id);
-        #[cfg(feature = "system")]
-        {
-            window = window.with_system_bridge();
-            if let Some(lock) = single_instance_lock {
-                window = window.with_single_instance(lock);
-            }
-        }
-        if let Some((rgba, w, h)) = icon {
-            window = window.with_icon(rgba, w, h);
-        }
-        window.run(host)
+        .run(host)
     }
 
     /// Starts watching the project, and returns where its re-read program
@@ -605,6 +563,79 @@ pub(crate) fn trace_to(path: &Path) -> Result<TraceWriter, ByardError> {
         path: path.to_path_buf(),
         source,
     })
+}
+
+/// How [`App::run`] starts the window host, once the program is loaded.
+struct Launch {
+    title: String,
+    window_id: String,
+    size: (u32, u32),
+    has_panel: bool,
+    icon: Option<(Vec<u8>, u32, u32)>,
+    #[cfg(feature = "system")]
+    single_instance_lock: Option<byard_platform::single_instance::InstanceLock>,
+}
+
+impl Launch {
+    /// Runs `host` on the backend this session gives the program: the Wayland
+    /// shell backend in a Wayland session, winit otherwise (RFC-0068 §8).
+    fn run(self, host: Host) -> Result<(), ByardError> {
+        let (width, height) = self.size;
+        if let byard_platform::Backend::Shell {
+            windows_only,
+            connection,
+        } = byard_platform::choose_backend(self.has_panel)
+        {
+            // On a Wayland session every surface of the program runs on the
+            // Wayland shell backend (RFC-0068 §8): windows are xdg_toplevels,
+            // and a menu of a window is an xdg_popup of it, which winit cannot
+            // make. Without one (X11) the program runs on winit as before.
+            let mut shell =
+                byard_platform::ShellHost::new(self.title, self.window_id).with_size(width, height);
+            if windows_only {
+                shell = shell.windows_only();
+            }
+            if let Some(conn) = connection {
+                shell = shell.with_connection(conn);
+            }
+            // The same `System` the winit host is given below: on a Wayland
+            // session this is the only host the program runs on.
+            #[cfg(feature = "system")]
+            {
+                shell = shell.with_system_bridge();
+                if let Some(lock) = self.single_instance_lock {
+                    shell = shell.with_single_instance(lock);
+                }
+            }
+            return shell.run(host);
+        }
+        if self.has_panel {
+            // A `Panel` needs a Wayland session (RFC-0068 §3). On Linux the
+            // shell backend is always built, so running it says what is
+            // missing the way it always has; elsewhere the build has no shell
+            // backend at all.
+            #[cfg(target_os = "linux")]
+            return byard_platform::ShellHost::new(self.title, self.window_id).run(host);
+            #[cfg(not(target_os = "linux"))]
+            {
+                drop(host);
+                return Err(ByardError::Platform(byard_platform::panels_not_built()));
+            }
+        }
+        let mut window =
+            byard_platform::WinitHost::new(self.title, width, height).with_app_id(self.window_id);
+        #[cfg(feature = "system")]
+        {
+            window = window.with_system_bridge();
+            if let Some(lock) = self.single_instance_lock {
+                window = window.with_single_instance(lock);
+            }
+        }
+        if let Some((rgba, w, h)) = self.icon {
+            window = window.with_icon(rgba, w, h);
+        }
+        window.run(host)
+    }
 }
 
 /// The id the app's window carries, which a Linux desktop matches to the
@@ -654,6 +685,9 @@ pub(crate) struct Program {
     /// URLs and files the system started the app with (RFC-0073 §6), when the
     /// bundle handles any: the arguments of a launch from a link or a file.
     pub(crate) opens: Vec<byard_core::OpenItem>,
+    /// The id of a notification whose click started the app (RFC-0073 §5),
+    /// from the launch argument Windows gives a toast.
+    pub(crate) click: Option<String>,
     /// `[bundle] id`, the id the app's window carries when it names one.
     pub(crate) bundle_id: Option<String>,
     /// Whether a second launch forwards its arguments to the running instance.
@@ -736,6 +770,7 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
         } else {
             Vec::new()
         },
+        click: notification_click_from_arguments(),
         single_instance: manifest.bundle.is_single_instance(),
         bundle_id: manifest.bundle.id,
         source_map: program.source_map,
@@ -747,6 +782,26 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
 /// or a clicked link on Windows and Linux (RFC-0073 §6). Flags are left alone.
 fn open_items_from_arguments() -> Vec<byard_core::OpenItem> {
     byard_core::OpenItem::from_args(std::env::args().skip(1))
+}
+
+/// The prefix Windows puts before the id in a toast's launch text (RFC-0073
+/// §5), so a click that starts the app is found again in its arguments.
+const NOTIFICATION_CLICK_PREFIX: &str = "byard-notification:";
+
+/// The id of the notification whose click started this app, if one did.
+fn notification_click_from_arguments() -> Option<String> {
+    notification_click_from_args(std::env::args().skip(1))
+}
+
+/// [`notification_click_from_arguments`] over any arguments, so a test can
+/// say them.
+fn notification_click_from_args(args: impl IntoIterator<Item = String>) -> Option<String> {
+    args.into_iter()
+        .filter(|arg| !arg.starts_with('-'))
+        .find_map(|arg| {
+            arg.strip_prefix(NOTIFICATION_CLICK_PREFIX)
+                .map(str::to_string)
+        })
 }
 
 /// A program with nothing to run, as a diagnostic: it is anchored to the start
@@ -803,6 +858,9 @@ struct Host {
     /// was configured reconfigures `System` with both.
     #[cfg(feature = "system")]
     open_schemes: Vec<String>,
+    /// Notification clicks that arrived before the engine was up (a click
+    /// that relaunched the app, RFC-0073 §5), delivered once it is.
+    pending_notification_clicks: Vec<String>,
 }
 
 impl PlatformHost for Host {
@@ -880,9 +938,10 @@ impl PlatformHost for Host {
     }
 
     fn on_redraw_round(&mut self, surfaces: &[byard_core::SurfaceId]) -> Result<(), ByardError> {
-        // The first frame has mounted the tree, so its `on open` handlers can
-        // take what this launch was started with.
-        self.deliver_initial_open();
+        // The first frame has mounted the tree, so its `on open` and
+        // `on notification_click` handlers can take what this launch was
+        // started with.
+        self.deliver_initial_events();
         match self.engine.as_mut() {
             Some(engine) => engine.render_surfaces(surfaces),
             None => Ok(()),
@@ -1020,7 +1079,7 @@ impl PlatformHost for Host {
     }
 
     fn on_redraw(&mut self, surface: byard_core::SurfaceId) -> Result<(), ByardError> {
-        self.deliver_initial_open();
+        self.deliver_initial_events();
         let Some(engine) = self.engine.as_mut() else {
             return Ok(());
         };
@@ -1069,6 +1128,14 @@ impl PlatformHost for Host {
             &self.open_schemes,
             Some(bridge),
         );
+    }
+
+    fn on_notification_click(&mut self, id: String) {
+        if self.engine.is_none() {
+            self.pending_notification_clicks.push(id);
+            return;
+        }
+        self.push_notification_click(&id);
     }
 
     fn on_system_scheme(&mut self, dark: bool) {
@@ -1446,12 +1513,26 @@ impl Host {
     }
 
     /// Forwards one OS event of `surface` to the logic thread's queue.
-    /// Hands the engine the URLs and files this launch was started with, once
-    /// it is up (`on open` handlers are mounted by then).
-    fn deliver_initial_open(&mut self) {
+    /// Hands the engine the URLs, files and notification clicks this launch
+    /// was started with, once it is up (their handlers are mounted by then).
+    fn deliver_initial_events(&mut self) {
         for item in std::mem::take(&mut self.initial_open) {
             self.on_open(item);
         }
+        for id in std::mem::take(&mut self.pending_notification_clicks) {
+            self.push_notification_click(&id);
+        }
+    }
+
+    /// Queues one notification click for the logic thread.
+    fn push_notification_click(&self, id: &str) {
+        self.push_on(
+            byard_core::SurfaceId::MAIN,
+            byard_core::EventKind::NotificationClick,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::NotificationClick(id.to_string())),
+        );
     }
 
     fn push_on(
@@ -2396,10 +2477,21 @@ mod tests {
     #[test]
     fn system_panels_are_unsupported_without_a_bridge_and_bridge_preserves_open_schemes() {
         use byard_core::bridge::BoxFuture;
-        use byard_core::cap::system::{PanelKind, PanelOptions, SystemBridge, SystemError};
+        use byard_core::cap::system::{
+            Notification, PanelKind, PanelOptions, SystemBridge, SystemError,
+        };
 
         struct SpyBridge;
         impl SystemBridge for SpyBridge {
+            fn notify(&self, _: Notification) -> BoxFuture<'static, Result<(), SystemError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn set_badge(&self, _: Option<String>) -> BoxFuture<'static, Result<(), SystemError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn set_progress(&self, _: Option<f64>) -> BoxFuture<'static, Result<(), SystemError>> {
+                Box::pin(async { Ok(()) })
+            }
             fn panel(
                 &self,
                 _: PanelKind,
@@ -2440,6 +2532,26 @@ mod tests {
             Some(&byard_core::bridge::HostValue::Str(
                 "scheme_not_allowed".into()
             ))
+        );
+    }
+
+    #[test]
+    fn a_toast_launch_argument_is_a_notification_click() {
+        assert_eq!(
+            notification_click_from_args([
+                "--flag".to_string(),
+                "byard-notification:dl-1".to_string()
+            ]),
+            Some("dl-1".to_string())
+        );
+        assert_eq!(
+            notification_click_from_args(["myapp://doc/1".to_string()]),
+            None
+        );
+        // A flag is never the launch text, even if it looks like one.
+        assert_eq!(
+            notification_click_from_args(["--byard-notification:x".to_string()]),
+            None
         );
     }
 

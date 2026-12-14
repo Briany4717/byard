@@ -1214,8 +1214,9 @@ struct App {
     title: String,
     /// The namespace of a panel that names none: the project's name.
     namespace: String,
-    /// The platform bridge for native panels, handed over by the window host
-    /// before the program starts (RFC-0073 §5).
+    /// The platform bridge for notifications, badges, progress and native
+    /// panels, handed over by the window host before the program starts
+    /// (RFC-0073 §5).
     system_bridge: Option<Arc<dyn byard_core::cap::system::SystemBridge>>,
 }
 
@@ -2187,6 +2188,20 @@ impl PlatformHost for App {
 
     fn on_system_bridge(&mut self, bridge: Arc<dyn byard_core::cap::system::SystemBridge>) {
         self.system_bridge = Some(bridge);
+    }
+
+    fn on_notification_click(&mut self, id: String) {
+        if let Some(engine) = &self.engine {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface: byard_core::SurfaceId::MAIN,
+                kind: byard_core::platform::EventKind::NotificationClick,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
+                payload: Some(byard_core::platform::InputPayload::NotificationClick(id)),
+                time_ms: now_ms(),
+                mods: byard_core::KeyModifiers::default(),
+            });
+        }
     }
 
     fn on_system_scheme(&mut self, dark: bool) {

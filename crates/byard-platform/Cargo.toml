@@ -87,7 +87,33 @@ raw-window-handle = "0.6"
 # graph. Renamed beside the newer bindings drag and drop uses above.
 objc2-winit = { package = "objc2", version = "0.5.2" }
 objc2-app-kit-winit = { package = "objc2-app-kit", version = "0.2.2", features = ["NSApplication", "NSButton", "NSEvent", "NSResponder", "NSView", "NSWindow"] }
-objc2-foundation-winit = { package = "objc2-foundation", version = "0.2.2", features = ["NSArray", "NSString", "NSURL", "NSUserDefaults"] }
+objc2-foundation-winit = { package = "objc2-foundation", version = "0.2.2", features = [
+    "NSArray",
+    "NSBundle",
+    "NSDictionary",
+    "NSError",
+    "NSGeometry",
+    "NSObject",
+    "NSString",
+    "NSURL",
+    "NSUserDefaults",
+] }
+# The completion handlers of the notification APIs are Objective-C blocks.
+# Opt-in with the rest of the notification backend (`system`).
+block2 = { version = "0.5.1", optional = true }
+# RFC-0073 §5: notifications through UNUserNotificationCenter, on the same
+# AppKit bindings as `on open`.
+objc2-user-notifications = { version = "0.2.2", optional = true, features = [
+    "UNUserNotificationCenter",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationSettings",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "block2",
+] }
 
 # RFC-0071 §3: the Windows menu bar is a Win32 `HMENU` attached to the window.
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -96,6 +122,9 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# Toast notifications and the taskbar overlay add their own bindings with
+# `system`.
+raw-window-handle = { version = "0.6", optional = true }
 
 # RFC-0068 §8: the Wayland shell backend, which runs every program on a
 # Wayland session (windows as xdg_toplevel, menus as xdg_popup). Built on
@@ -126,6 +155,10 @@ accesskit_unix = { version = "0.24", default-features = false, optional = true }
 # same crates and versions winit already links on macOS (0.5.2 / 0.2.2), named
 # here because this crate now uses them directly to add the two methods to
 # that delegate's class.
+# RFC-0073 §5: toast notifications (WinRT), the taskbar overlay badge and
+# progress (ITaskbarList3), and GDI to draw the badge. `windows` is already in
+# the tree through wgpu, so this names features rather than a new crate. Opt-in
+# with the rest of the notification backend (`system`).
 [features]
 default = []
 # RFC-0073 §5, §6: the parts of the `System` capability that carry code or
@@ -134,11 +167,31 @@ default = []
 # always does):
 #
 # - the native open and save panels (`rfd`, through `byard-core/dialogs`);
+# - notifications: the XDG notification portal client on Linux
+#   (`byard-core/notifications`), `UNUserNotificationCenter` and the dock tile
+#   on macOS, toast notifications and the taskbar overlay on Windows;
 # - single-instance forwarding of a second launch's arguments (`on open`).
 #
-# Off, every panel method answers `err unsupported`, and a second launch
-# starts a second window.
-system = ["byard-core/dialogs"]
+# Off, every `System` method that needs one of them answers `err unsupported`,
+# as RFC-0073 says of a platform with no equivalent.
+system = [
+    "byard-core/dialogs",
+    "byard-core/notifications",
+    "dep:block2",
+    "dep:objc2-user-notifications",
+    "objc2-app-kit-winit/NSDockTile",
+    "objc2-app-kit-winit/NSView",
+    "objc2-app-kit-winit/NSImage",
+    "objc2-app-kit-winit/NSColor",
+    "objc2-app-kit-winit/NSBezierPath",
+    "objc2-app-kit-winit/NSGraphics",
+    "windows/Data_Xml_Dom",
+    "windows/Foundation",
+    "windows/UI_Notifications",
+    "windows/Win32_System_Com",
+    "windows/Win32_UI_Shell",
+    "dep:raw-window-handle",
+]
 # Kept for compatibility: the Wayland shell backend is no longer optional, it
 # is always built on Linux and chosen at run time from WAYLAND_DISPLAY, so this
 # feature no longer switches anything on. Removing it would break manifests that

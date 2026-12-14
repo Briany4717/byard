@@ -1167,6 +1167,14 @@ pub trait PlatformHost {
     /// Defaults to a no-op, so a host that ignores open events still runs.
     fn on_open(&mut self, _item: crate::OpenItem) {}
 
+    /// Gives the host the platform bridge for [`System`](crate::cap::System)
+    /// native panels (RFC-0073 §5), called once before the program starts when
+    /// the window host was built with the `system` feature.
+    ///
+    /// Defaults to a no-op, so a host that does not forward a bridge leaves
+    /// `System` with its default behaviour (answering `unsupported`).
+    fn on_system_bridge(&mut self, _bridge: std::sync::Arc<dyn crate::cap::system::SystemBridge>) {}
+
     /// Called when the cursor moves to coordinates (x, y) of `surface`.
     ///
     /// Defaults to a no-op.

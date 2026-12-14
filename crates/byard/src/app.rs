@@ -430,6 +430,9 @@ impl App {
             source_map,
         } = load_program(&self.entry).map_err(announced)?;
         let window_id = window_id(bundle_id.as_deref(), executable_name().as_deref());
+        // Only with `system`: an app that did not ask for it forwards nothing,
+        // and a second launch simply starts a second window.
+        #[cfg(feature = "system")]
         let single_instance_lock = if single_instance {
             let raw_args: Vec<String> = std::env::args().skip(1).collect();
             match byard_platform::single_instance::claim(&window_id, &raw_args) {
@@ -439,6 +442,8 @@ impl App {
         } else {
             None
         };
+        #[cfg(not(feature = "system"))]
+        let _ = single_instance;
         let reloads = if self.hot_reload {
             Some(self.follow_project()?)
         } else {
@@ -447,6 +452,10 @@ impl App {
         let mut registry = self.registry();
         byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
         byard_core::cap::configure_system(&mut registry, &system.open_schemes);
+        #[cfg(feature = "system")]
+        let open_schemes = system.open_schemes.clone();
+        #[cfg(not(feature = "system"))]
+        let _ = &system.open_schemes;
         let trace = self.trace.as_deref().map(trace_to).transpose()?;
 
         let (width, height) = self.size;
@@ -474,6 +483,8 @@ impl App {
             multi: shape.is_multi(),
             title: self.title.clone(),
             app_id: window_id.clone(),
+            #[cfg(feature = "system")]
+            open_schemes,
             initial_open: opens,
         };
         if shape.has_panel {
@@ -485,10 +496,15 @@ impl App {
             // link it for that (RFC-0068 §10).
             #[cfg(feature = "wayland-shell")]
             {
-                let mut shell = byard_platform::ShellHost::new(self.title.clone(), window_id);
-                if let Some(lock) = single_instance_lock {
-                    shell = shell.with_single_instance(lock);
-                }
+                let shell = byard_platform::ShellHost::new(self.title.clone(), window_id);
+                #[cfg(feature = "system")]
+                let shell = {
+                    let shell = shell.with_system_bridge();
+                    match single_instance_lock {
+                        Some(lock) => shell.with_single_instance(lock),
+                        None => shell,
+                    }
+                };
                 return shell.run(host);
             }
             #[cfg(not(feature = "wayland-shell"))]
@@ -499,8 +515,12 @@ impl App {
         }
         let mut window = byard_platform::WinitHost::new(self.title.clone(), width, height)
             .with_app_id(window_id);
-        if let Some(lock) = single_instance_lock {
-            window = window.with_single_instance(lock);
+        #[cfg(feature = "system")]
+        {
+            window = window.with_system_bridge();
+            if let Some(lock) = single_instance_lock {
+                window = window.with_single_instance(lock);
+            }
         }
         if let Some((rgba, w, h)) = icon {
             window = window.with_icon(rgba, w, h);
@@ -730,6 +750,10 @@ struct Host {
     /// URLs and files this launch was started with (RFC-0073 §6), delivered
     /// once the engine is up.
     initial_open: Vec<byard_core::OpenItem>,
+    /// `[system] open_schemes`, kept so a bridge arriving after the registry
+    /// was configured reconfigures `System` with both.
+    #[cfg(feature = "system")]
+    open_schemes: Vec<String>,
 }
 
 impl PlatformHost for Host {
@@ -948,6 +972,15 @@ impl PlatformHost for Host {
             (0.0, 0.0),
             (0.0, 0.0),
             Some(byard_core::InputPayload::Open(item)),
+        );
+    }
+
+    #[cfg(feature = "system")]
+    fn on_system_bridge(&mut self, bridge: Arc<dyn byard_core::cap::system::SystemBridge>) {
+        byard_core::cap::configure_system_with(
+            &mut self.registry,
+            &self.open_schemes,
+            Some(bridge),
         );
     }
 
@@ -2071,6 +2104,56 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn system_panels_are_unsupported_without_a_bridge_and_bridge_preserves_open_schemes() {
+        use byard_core::bridge::BoxFuture;
+        use byard_core::cap::system::{PanelKind, PanelOptions, SystemBridge, SystemError};
+
+        struct SpyBridge;
+        impl SystemBridge for SpyBridge {
+            fn panel(
+                &self,
+                _: PanelKind,
+                _: PanelOptions,
+            ) -> BoxFuture<'static, Result<Vec<String>, SystemError>> {
+                Box::pin(async { Ok(vec!["/tmp/picked.txt".to_string()]) })
+            }
+        }
+
+        let mut registry = App::new("src/main.byd").registry();
+        let schemes = vec!["myapp".to_string()];
+        byard_core::cap::configure_system(&mut registry, &schemes);
+        let id = registry.id_of("System").expect("System");
+        let err = pollster::block_on(registry.get(id).unwrap().invoke("openFile", vec![]))
+            .expect_err("panels need a bridge");
+        assert_eq!(
+            err.field("kind"),
+            Some(&byard_core::bridge::HostValue::Str("unsupported".into()))
+        );
+
+        byard_core::cap::configure_system_with(&mut registry, &schemes, Some(Arc::new(SpyBridge)));
+        let picked = pollster::block_on(registry.get(id).unwrap().invoke("openFile", vec![]))
+            .expect("bridge answered");
+        assert_eq!(
+            picked,
+            byard_core::bridge::HostValue::List(vec![byard_core::bridge::HostValue::Str(
+                "/tmp/picked.txt".into()
+            )])
+        );
+        // Attaching the bridge preserved `[system] open_schemes`.
+        let refused = pollster::block_on(registry.get(id).unwrap().invoke(
+            "openUrl",
+            vec![byard_core::bridge::HostValue::Str("file:///x".into())],
+        ))
+        .expect_err("file: refused");
+        assert_eq!(
+            refused.field("kind"),
+            Some(&byard_core::bridge::HostValue::Str(
+                "scheme_not_allowed".into()
+            ))
+        );
     }
 
     /// A controller the app provides, under a name of its own.

@@ -39,10 +39,11 @@ pub fn registry(
     project: &str,
     http: &byard_project::manifest::HttpConfig,
     system: &byard_project::manifest::SystemConfig,
+    bridge: Option<std::sync::Arc<dyn byard_core::cap::system::SystemBridge>>,
 ) -> ControllerRegistry {
     let mut registry = byard_core::cap::default_registry(project);
     byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
-    byard_core::cap::configure_system(&mut registry, &system.open_schemes);
+    byard_core::cap::configure_system_with(&mut registry, &system.open_schemes, bridge);
     registry
 }
 
@@ -60,6 +61,7 @@ mod tests {
             "demo",
             &byard_project::manifest::HttpConfig::default(),
             &byard_project::manifest::SystemConfig::default(),
+            None,
         )
         .names()
         {
@@ -76,6 +78,7 @@ mod tests {
             "demo",
             &byard_project::manifest::HttpConfig::default(),
             &byard_project::manifest::SystemConfig::default(),
+            None,
         )
         .names()
         .collect();

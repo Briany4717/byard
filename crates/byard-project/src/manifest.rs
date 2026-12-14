@@ -873,33 +873,45 @@ fn parse_scheme(text: &str, where_: &str) -> Result<String, String> {
     Ok(text.to_ascii_lowercase())
 }
 
+/// Reads a deduplicated, validated list of URL schemes from `tbl[key]`.
+fn parse_scheme_list(tbl: &toml::Table, key: &str, section: &str) -> Result<Vec<String>, String> {
+    let Some(schemes) = tbl.get(key) else {
+        return Ok(Vec::new());
+    };
+    let list = schemes
+        .as_array()
+        .ok_or_else(|| format!("byard.toml: {section} `{key}` is a list of names"))?;
+    let where_ = format!("{section} `{key}`");
+    let mut out = Vec::new();
+    for scheme in list {
+        let text = scheme
+            .as_str()
+            .ok_or_else(|| format!("byard.toml: {where_} is a list of names"))?;
+        let scheme = parse_scheme(text, &where_)?;
+        if !out.contains(&scheme) {
+            out.push(scheme);
+        }
+    }
+    Ok(out)
+}
+
 /// `[bundle.url_schemes]`: the schemes the app handles.
 fn parse_url_schemes(value: &toml::Value) -> Result<UrlSchemes, String> {
     let tbl = value
         .as_table()
         .ok_or_else(|| "byard.toml: [bundle.url_schemes] is a table".to_string())?;
     reject_unknown_keys(tbl, "[bundle.url_schemes]", &["schemes", "default_browser"])?;
-    let mut out = UrlSchemes::default();
-    if let Some(schemes) = tbl.get("schemes") {
-        let list = schemes.as_array().ok_or_else(|| {
-            "byard.toml: [bundle.url_schemes] `schemes` is a list of names".to_string()
-        })?;
-        for scheme in list {
-            let text = scheme.as_str().ok_or_else(|| {
-                "byard.toml: [bundle.url_schemes] `schemes` is a list of names".to_string()
-            })?;
-            let scheme = parse_scheme(text, "[bundle.url_schemes] `schemes`")?;
-            if !out.schemes.contains(&scheme) {
-                out.schemes.push(scheme);
-            }
-        }
-    }
-    if let Some(browser) = tbl.get("default_browser") {
-        out.default_browser = browser.as_bool().ok_or_else(|| {
+    let schemes = parse_scheme_list(tbl, "schemes", "[bundle.url_schemes]")?;
+    let default_browser = match tbl.get("default_browser") {
+        None => false,
+        Some(browser) => browser.as_bool().ok_or_else(|| {
             "byard.toml: [bundle.url_schemes] `default_browser` is true or false".to_string()
-        })?;
-    }
-    Ok(out)
+        })?,
+    };
+    Ok(UrlSchemes {
+        schemes,
+        default_browser,
+    })
 }
 
 /// `[bundle.file_types.<name>]`: the kinds of file the app opens.
@@ -990,26 +1002,12 @@ fn parse_file_types(value: &toml::Value) -> Result<Vec<FileType>, String> {
 
 /// `[system]`: the schemes `system.openUrl` may open.
 fn parse_system(table: &toml::Table) -> Result<SystemConfig, String> {
-    let mut out = SystemConfig::default();
     let Some(tbl) = table.get("system").and_then(toml::Value::as_table) else {
-        return Ok(out);
+        return Ok(SystemConfig::default());
     };
     reject_unknown_keys(tbl, "[system]", &["open_schemes"])?;
-    if let Some(schemes) = tbl.get("open_schemes") {
-        let list = schemes
-            .as_array()
-            .ok_or_else(|| "byard.toml: [system] `open_schemes` is a list of names".to_string())?;
-        for scheme in list {
-            let text = scheme.as_str().ok_or_else(|| {
-                "byard.toml: [system] `open_schemes` is a list of names".to_string()
-            })?;
-            let scheme = parse_scheme(text, "[system] `open_schemes`")?;
-            if !out.open_schemes.contains(&scheme) {
-                out.open_schemes.push(scheme);
-            }
-        }
-    }
-    Ok(out)
+    let open_schemes = parse_scheme_list(tbl, "open_schemes", "[system]")?;
+    Ok(SystemConfig { open_schemes })
 }
 
 /// `[project] icon`: a path relative to the project, which has to be there.

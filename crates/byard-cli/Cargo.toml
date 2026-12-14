@@ -20,7 +20,11 @@ doc = false
 
 [dependencies]
 byard-compiler.workspace = true
-byard-platform.workspace = true
+# Always with the `System` capability's native parts (`system`): `byard run` and
+# `byard dev` must work with every app, whether or not that app asked for them.
+# They sit behind the host the runner makes, so an app that depends on `byard`
+# and never turns its `system` feature on is not charged for this.
+byard-platform = { workspace = true, features = ["system"] }
 byard-core.workspace = true
 byard-project.workspace = true
 clap           = { version = "4", features = ["derive"] }

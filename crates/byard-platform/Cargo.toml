@@ -96,6 +96,17 @@ accesskit_unix = { version = "0.24", default-features = false, optional = true }
 # that delegate's class.
 [features]
 default = []
+# RFC-0073 §5, §6: the parts of the `System` capability that carry code or
+# dependencies. Opt-in, so an app that never uses `System` links none of it
+# (the `byard` facade turns it on with its own `system` feature, `byard-cli`
+# always does):
+#
+# - the native open and save panels (`rfd`, through `byard-core/dialogs`);
+# - single-instance forwarding of a second launch's arguments (`on open`).
+#
+# Off, every panel method answers `err unsupported`, and a second launch
+# starts a second window.
+system = ["byard-core/dialogs"]
 # The Wayland shell backend: layer surfaces for `Panel`, and `Window` as an
 # `xdg_toplevel` on the same connection. Opt-in, so a program with no panel
 # does not carry it (RFC-0068 §10); `byard-cli` turns it on. Linux only, and

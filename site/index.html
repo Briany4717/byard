@@ -41,11 +41,8 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
         <img class="on-light" src="brand/byard-logo-light.svg" alt="Byard" width="389" height="112">
         <img class="on-dark" src="brand/byard-logo-dark.svg" alt="Byard" width="389" height="112">
       </h1>
-      <p class="kicker">No browser <span aria-hidden="true">·</span> No virtual machine <span aria-hidden="true">·</span> No garbage collector</p>
+      <p class="kicker">No browser, no virtual machine, no garbage collector</p>
       <p class="tagline">Describe the interface, and <span class="fresh">Rust</span> does the rest.</p>
-      <p class="lead">The interface is byld, a small typed language for views, styles and state.
-        Everything else is ordinary Rust, joined to it by generated bindings, and every frame
-        goes straight to the GPU.</p>
       <p class="actions">
         <a class="button primary" href="guide/latest/"><span>Get started</span></a>
         <a class="button" href="#install"><span>Install</span></a>
@@ -57,7 +54,7 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
       <p class="get-alt">That installs 0.1.0 from crates.io. The 0.2.0 beta is a download on the
         <a href="https://github.com/Briany4717/byard/releases">release page</a>.</p>
       <figure class="cut">
-        <canvas role="img" aria-label="A cut through the layers under an app. Your views in byld sit at the top and the GPU at the bottom. A browser engine, a JavaScript runtime, a virtual machine, a garbage collector and a bridge appear between them, turn dashed and leave. Only Rust is left between the views and the GPU, and a firefly drops through it."></canvas>
+        <canvas role="img" aria-label="A cut through the layers under an app, with your views in byld at the top and the GPU at the bottom. A firefly lands on the views and dives through the browser engine, the JavaScript runtime, the virtual machine, the garbage collector and the bridge. Each one it touches turns dashed and falls away. The views come down onto Rust, the firefly runs through Rust into the GPU, and carries the light back up, where it draws the interface and settles on it."></canvas>
         <figcaption>What other stacks put between your interface and the GPU, and what Byard puts there.</figcaption>
       </figure>
       <nav class="ways-in" aria-label="Start here">
@@ -79,31 +76,28 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
       <a href="guide/latest/introduction.html">Introduction</a>
     </div>
     <div>
-      <i class="icon i-auto" aria-hidden="true"></i>
-      <h2>A view never waits</h2>
-      <p>A call to the network or to your Rust runs on a thread pool, and the window keeps
-        drawing. When nothing moves, nothing is drawn.</p>
-      <a href="guide/latest/data-and-io.html">Data and I/O</a>
-    </div>
-    <div>
-      <i class="icon i-window" aria-hidden="true"></i>
-      <h2>A whole app in byld</h2>
-      <p>HTTP, JSON, timers and storage are part of it. A weather app that reads a public API
-        and keeps its settings on disk needs no Rust. You add Rust when you reach what byld
-        does not do.</p>
+      <i class="icon i-gear" aria-hidden="true"></i>
+      <h2>Rust when you need it</h2>
+      <p>Controllers and native views are plain Rust. Byard generates the bindings between
+        them and your views, so there is no bridge or serializer to write.</p>
       <a href="guide/latest/rust-controllers.html">Controllers</a>
     </div>
-    <figure class="lanes">
-      <canvas role="img" aria-label="On the left, a window with a tap counter and the weather. On the right, three of Byard's threads over time: the logic thread, the thread pool and the render thread. A tap leaves a short block on the logic thread and a single drawn frame. A weather fetch runs long on the thread pool while the render thread keeps drawing the spinner. When nothing happens, the lanes stay empty."></canvas>
-      <figcaption>
-        <span>Three of Byard's threads, as they run. The fetch is pretend and the times are only to show the shape.</span>
-        <span class="acts"><button class="button" type="button" data-lane="tap"><span>Tap +</span></button><button class="button" type="button" data-lane="fetch"><span>Fetch the weather</span></button></span>
-      </figcaption>
-    </figure>
+    <div>
+      <i class="icon i-tag" aria-hidden="true"></i>
+      <h2>Yours to ship</h2>
+      <p>MIT or Apache 2.0, whichever you choose. No royalty, no commercial license and no
+        copyleft on the apps you make.</p>
+      <a href="https://github.com/Briany4717/byard/blob/main/LICENSE-MIT">The licenses</a>
+    </div>
   </section>
 
-  <section class="sample" aria-labelledby="sample-title">
-    <h2 id="sample-title">A whole app</h2>
+  <section id="byld" class="sample" aria-labelledby="byld-title">
+    <div class="head">
+      <h2 id="byld-title">Is Rust too difficult? Use byld.</h2>
+      <p>byld is a small typed language for interfaces, and it comes with Byard. It lets you
+        describe a screen the way SwiftUI or Jetpack Compose do, style it as simply as with
+        CSS, and leave Rust for the parts that need it. This counter is a whole app.</p>
+    </div>
     <div class="sheet">
       <div class="code">
         <div class="file">main.byd <button class="copy" type="button" data-copy="counter"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
@@ -124,8 +118,58 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
         <figcaption>Drawn by <code>byard shot</code>, after three taps</figcaption>
       </figure>
     </div>
-    <p>Tap the button and <code>count</code> goes up. The text reads <code>count</code>, so it
-      changes with it. There is no listener to attach and no state object to update.</p>
+
+    <ul class="traits">
+      <li>
+        <i class="icon i-auto" aria-hidden="true"></i>
+        <h3>State that redraws itself</h3>
+        <p>A <code>var</code> is state. Whatever reads it changes when it does, with no
+          listener to attach and no state object to update.</p>
+      </li>
+      <li>
+        <i class="icon i-sliders" aria-hidden="true"></i>
+        <h3>Styles you already know</h3>
+        <p>Padding, gap, colour and radius, with <code>on hover</code>, <code>on pressed</code>
+          and <code>on width &gt;= 600</code> for states and window sizes.</p>
+      </li>
+      <li>
+        <i class="icon i-check" aria-hidden="true"></i>
+        <h3>Checked before it runs</h3>
+        <p><code>byard check</code> finds type errors in every file before a window opens, and
+          gives CI an exit code.</p>
+      </li>
+      <li>
+        <i class="icon i-download" aria-hidden="true"></i>
+        <h3>Data without glue</h3>
+        <p>HTTP, JSON, timers and storage are part of the language. A weather app that reads a
+          public API and keeps its settings needs no Rust.</p>
+      </li>
+    </ul>
+
+    <div class="runs">
+      <h3>How it runs</h3>
+      <ol>
+        <li><b>You save a <code>.byd</code> file.</b> <code>byard dev</code> reloads the window, and most edits keep your state.</li>
+        <li><b>Byard checks it.</b> Types, views and styles, before anything is drawn.</li>
+        <li><b>Byard's engine runs it</b> on the logic thread of your app. No browser, no virtual machine.</li>
+        <li><b>Rust draws it.</b> Layout, text and every frame go to the GPU through wgpu.</li>
+      </ol>
+    </div>
+
+    <div class="langs">
+      <div>
+        <h3>byld with the language you like<sup>*</sup></h3>
+        <p>When a view needs more than byld, it asks a controller. Today that is Rust. Next
+          come controllers in Python and JavaScript, each on its own thread and talking to your
+          views through messages, and later any runtime that speaks the same protocol. Your
+          byld does not change.</p>
+      </div>
+      <pre><code>inject Weather as weather
+
+Text("{weather.temp}°")
+Button("Refresh") =&gt; weather.fetch(city)</code></pre>
+      <p class="soon">*Still in development. Not available yet.</p>
+    </div>
   </section>
 
   <section id="learn" class="band" aria-labelledby="learn-title">
@@ -423,7 +467,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
     <div class="around">
       <article class="card release">
         <i class="icon i-tag" aria-hidden="true"></i>
-        <p class="when"><time datetime="2026-12-05">5 December 2026</time> · pre-release</p>
+        <p class="when"><time datetime="2026-12-05">5 December 2026</time>, pre-release</p>
         <h3 class="release-name">0.2.0 <span class="v-pre">beta.1</span></h3>
         <p>Editions, values that may be missing, <code>match</code> and enums that carry values,
           <code>Map</code> and <code>Set</code>, <code>store</code> kept between runs, and a

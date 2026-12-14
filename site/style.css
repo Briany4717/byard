@@ -268,7 +268,6 @@ pre {
 @keyframes plot { to { stroke-dashoffset: 0; } }
 @keyframes show { to { opacity: 1; } }
 
-.sample > p { margin-top: var(--space-5); }
 
 @media (max-width: 760px) {
   .sheet { grid-template-columns: 1fr; }
@@ -794,7 +793,6 @@ main > section.hero { padding-block: var(--space-9); }
   letter-spacing: -0.02em;
   max-width: 26ch;
 }
-.hero .lead { max-width: 52ch; margin-inline: auto; }
 .hero .actions { justify-content: center; }
 
 /* Places to go next: one row of links with an icon each, split by hairlines. */
@@ -900,12 +898,11 @@ main > section.hero { padding-block: var(--space-9); }
   font: 400 14px/22px var(--font-mono);
   letter-spacing: 0.02em;
 }
-.kicker span { color: var(--ink-300); padding-inline: var(--space-1); }
 
-/* Two drawings that run (stack.js). Their canvases read the theme from these
+/* The cut under the tagline (stack.js). Its canvas reads the theme from these
    colours: ink, ground, signal, line, muted, and the panel. */
 
-.cut canvas, .lanes canvas {
+.cut canvas {
   display: block;
   width: 100%;
   color: var(--ink-100);
@@ -915,33 +912,84 @@ main > section.hero { padding-block: var(--space-9); }
   caret-color: var(--ink-300);
   column-rule-color: var(--paper-100);
 }
-.cut, .lanes { margin: 0; }
-.cut figcaption, .lanes figcaption { color: var(--ink-300); font-size: 14px; line-height: 22px; }
-
-.cut { width: min(100%, 46rem); margin-top: var(--space-8); }
+.cut { width: min(100%, 46rem); margin: var(--space-8) 0 0; }
+.cut figcaption { color: var(--ink-300); font-size: 14px; line-height: 22px; }
 .cut canvas { aspect-ratio: 16 / 10; background-color: transparent; }
 .cut figcaption { margin-top: var(--space-3); }
 
-.lanes {
-  grid-column: 1 / -1;
-  margin-top: var(--space-6);
-  border: var(--border-line) solid var(--ink-100);
-  background: var(--paper-000);
-}
-.lanes canvas { aspect-ratio: 16 / 6; background-color: var(--paper-000); }
-.lanes figcaption {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3) var(--space-5);
-  padding: var(--space-4);
-  border-top: var(--border-hair) solid var(--line-100);
-}
-.acts { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 
 @media (max-width: 760px) {
   .cut { margin-top: var(--space-7); }
   .cut canvas { aspect-ratio: 4 / 5; }
-  .lanes canvas { aspect-ratio: 4 / 5; }
+}
+
+/* byld: what it gives you, how it runs, and what is coming. */
+
+.traits {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-6);
+  margin: var(--space-7) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.traits li { display: grid; gap: var(--space-3); align-content: start; padding-top: var(--space-4); border-top: var(--border-line) solid var(--ink-100); }
+.traits h3 { font-size: 18px; line-height: 24px; }
+.traits p { margin: 0; color: var(--ink-200); }
+
+.runs { margin-top: var(--space-8); }
+.runs h3, .langs h3 { margin-bottom: var(--space-4); }
+.runs ol {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: run;
+}
+.runs li {
+  position: relative;
+  padding: var(--space-6) var(--space-5) 0 0;
+  border-top: var(--border-line) solid var(--line-200);
+  color: var(--ink-200);
+  counter-increment: run;
+}
+.runs li::before {
+  content: counter(run);
+  position: absolute;
+  top: calc(-1 * var(--space-3) - 1px);
+  left: 0;
+  width: 24px;
+  height: 24px;
+  border: var(--border-line) solid var(--ink-100);
+  background: var(--paper-100);
+  color: var(--ink-100);
+  font: 400 12px/21px var(--font-mono);
+  text-align: center;
+}
+.runs li:last-child { border-top-color: var(--signal-500); }
+.runs li:last-child::before { border-color: var(--signal-500); background: var(--signal-500); color: #101114; }
+.runs b { display: block; margin-bottom: var(--space-1); color: var(--ink-100); font: 500 16px/22px var(--font-display); }
+
+/* Not here yet: a dashed outline, as in the identity. */
+.langs {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: var(--space-5) var(--space-6);
+  align-items: center;
+  margin-top: var(--space-8);
+  padding: var(--space-6);
+  border: var(--border-line) dashed var(--line-200);
+}
+.langs p { margin: 0; color: var(--ink-200); }
+.langs sup { color: var(--signal-500); }
+.langs pre { background: var(--paper-200); font-size: 13px; line-height: 20px; }
+.langs .soon { grid-column: 1 / -1; color: var(--ink-300); font: 400 12px/18px var(--font-mono); }
+
+@media (max-width: 960px) {
+  .traits { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .runs ol { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: var(--space-7); }
+}
+@media (max-width: 600px) {
+  .traits, .runs ol, .langs { grid-template-columns: 1fr; }
 }

@@ -1,17 +1,16 @@
-// Two drawings on the home page.
+// The cut under the tagline: the layers under an app.
 //
-// The cut: the layers under an app. Other stacks put a browser engine, a
-// JavaScript runtime, a virtual machine, a garbage collector or a bridge
-// between the interface and the GPU. They are drawn, go dashed (not here) and
-// leave, and the views come down onto Rust and the GPU.
+// Other stacks put a browser engine, a JavaScript runtime, a virtual machine, a
+// garbage collector or a bridge between the interface and the GPU. The
+// firefly from the mark lands on your views and dives through them. Each one
+// it touches goes dashed (not here) and falls away. The views come down onto
+// Rust, the firefly runs through Rust into the GPU, and carries the light back
+// up, where it draws the interface and settles on it.
 //
-// The lanes: three of Byard's threads over time. A tap is a short block on the
-// logic thread and one frame. A fetch runs on the thread pool while the render
-// thread keeps drawing the spinner. With nothing to do, nothing is drawn.
-//
-// Both read their colours from their canvas's CSS, so they follow the theme.
-// They move in steps, like a plotter, hold still when the system asks for less
-// motion, and stop while off screen or in a hidden tab.
+// It reads its colours from the canvas's CSS, so it follows the theme. The
+// layers move in steps, like a plotter, and the firefly flies. It holds still
+// when the system asks for less motion, and stops while off screen or in a
+// hidden tab.
 
 (() => {
   const still = matchMedia("(prefers-reduced-motion: reduce)");
@@ -45,20 +44,6 @@
       muted: s.caretColor,
       ground: s.columnRuleColor,
     };
-  }
-
-  function glow(ctx, x, y, r, a) {
-    const g = ctx.createRadialGradient(x, y, 0, x, y, r * 5);
-    g.addColorStop(0, `rgba(255,140,70,${0.5 * a})`);
-    g.addColorStop(1, "rgba(255,106,43,0)");
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(x, y, r * 5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = `rgba(255,220,180,${a})`;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
   }
 
   // The first p (0 to 1) of a box's outline, from its top left corner round.
@@ -132,102 +117,240 @@
     still.addEventListener("change", restart);
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", recolour);
     new MutationObserver(recolour).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-
-    return {
-      // After a change from outside: draw it, and when motion is off, let it play out first.
-      nudge(seconds) {
-        if (still.matches) {
-          for (let t = 0; t < seconds; t += 1 / 30) drawing.step(1 / 30, box);
-          paint();
-        }
-      },
-    };
   }
 
   // The cut.
   const cut = document.querySelector(".cut canvas");
   if (cut && cut.getContext) {
+    const TAU = Math.PI * 2;
+    // The layers, top to bottom. The firefly touches the ones Byard does not
+    // have, at the time given, and they leave.
     const LAYERS = [
-      { name: "your views · .byd", keep: 0 },
-      { name: "browser engine" },
-      { name: "JavaScript runtime" },
-      { name: "virtual machine" },
-      { name: "garbage collector" },
-      { name: "bridge · serializer" },
-      { name: "your logic · Rust", keep: 1 },
+      { name: "your views in byld", keep: 0 },
+      { name: "browser engine", hit: 4.7 },
+      { name: "JavaScript runtime", hit: 5.15 },
+      { name: "virtual machine", hit: 5.6 },
+      { name: "garbage collector", hit: 6.05 },
+      { name: "bridge and serializer", hit: 6.5 },
+      { name: "your logic in Rust", keep: 1 },
       { name: "GPU", keep: 2 },
     ];
-    const LOOP = 11.6, DRAW = 0.36;
-    let t = 0, trail = [];
+    const LOOP = 16, DRAW = 0.32;
+    const COLLAPSE = 7.1, RUN = [8.3, 9.2], GPU = 9.6, RISE = [9.75, 10.5], UI = 10.5, REST = 11.9;
+
+    // The mark, in its own 256 unit box: two wings, the head and the light.
+    const MARK = typeof Path2D === "function" && {
+      left: new Path2D("M120.89 97.62Q119.25 136.67 96.88 169.75Q77.05 199.05 45.27 218.09Q41.93 220.09 39.17 217.34Q27.01 205.22 21.25 187.25Q14.27 165.49 19.99 144.03Q24.38 127.96 35.36 115.38Q45.75 103.47 60.38 96.50Q74.78 89.63 90.45 88.88Q104.68 88.19 117.55 92.69Q121.05 93.91 120.89 97.62Z"),
+      right: new Path2D("M210.73 218.09Q178.95 199.05 159.12 169.75Q136.75 136.67 135.11 97.62Q134.95 93.91 138.45 92.69Q151.32 88.19 165.55 88.88Q181.22 89.63 195.62 96.50Q210.25 103.47 220.64 115.38Q231.62 127.96 236.00 144.00Q241.73 165.49 234.75 187.25Q228.99 205.22 216.83 217.34Q214.07 220.09 210.73 218.09Z"),
+      head: new Path2D("M170.91 78.44Q152.80 74.10 129.73 85.15Q128.00 85.98 126.27 85.15Q103.20 74.10 85.09 78.44Q81.20 79.37 80.27 75.48Q80.13 74.91 80.16 74.32Q81.49 51.92 93.50 38.50Q106.47 24.00 128.00 24.00Q149.53 24.00 162.50 38.50Q174.51 51.92 175.84 74.32Q175.95 76.31 175.01 77.37Q174.08 78.43 172.08 78.55Q171.49 78.58 170.91 78.44Z"),
+      light: new Path2D("M129.82 132.06Q133.95 141.02 141.28 154.84Q150.90 172.98 154.35 181.96Q160.00 196.69 160.00 210.00Q160.00 223.26 150.63 232.63Q141.26 242.00 128.00 242.00Q114.74 242.00 105.37 232.63Q96.00 223.26 96.00 210.00Q96.00 196.69 101.65 181.96Q105.10 172.98 114.72 154.84Q122.05 141.02 126.18 132.06Q126.60 131.15 127.27 130.91Q127.93 130.66 128.84 131.08Q129.51 131.39 129.82 132.06Z"),
+    };
+    // Where the mark turns, and where its light is, below that.
+    const CX = 128, CY = 133, LIGHT = 77, FEET = 109;
+
+    let t = 0, heading = 0, trail = [];
 
     const layout = ({ w, h }) => {
       const narrow = w < 520;
       const sh = Math.max(22, Math.min(40, h * 0.072)), gap = Math.max(6, h * 0.018);
-      const sw = narrow ? w * 0.56 : Math.min(w * 0.6, 460);
-      const x0 = narrow ? 8 : Math.max(16, (w - sw) / 2 - w * 0.06);
-      const y0 = (h - (LAYERS.length * sh + (LAYERS.length - 1) * gap)) / 2;
-      const f0 = (h - (3 * sh + 2 * gap)) / 2;
-      return { sh, gap, sw, x0, y0, f0, w, h };
+      const sw = narrow ? w * 0.6 : Math.min(w * 0.6, 460);
+      const x0 = narrow ? 10 : Math.max(16, (w - sw) / 2 - w * 0.05);
+      const y0 = (h - (LAYERS.length * sh + (LAYERS.length - 1) * gap)) / 2 + sh * 0.6;
+      const f0 = (h - (3 * sh + 2 * gap)) / 2 + sh * 0.4;
+      const size = Math.max(26, Math.min(46, sh * 1.15));
+      return { sh, gap, sw, x0, y0, f0, w, h, size };
     };
-    const top = (i, g) => {
+    // A layer's top at time T: the three that stay come together after the others leave.
+    const top = (i, g, T) => {
       const from = g.y0 + i * (g.sh + g.gap), k = LAYERS[i].keep;
       if (k === undefined) return from;
-      return from + (g.f0 + k * (g.sh + g.gap) - from) * plot((t - 6.5) / 1.2, 9);
+      return from + (g.f0 + k * (g.sh + g.gap) - from) * plot((T - COLLAPSE) / 1.1, 9);
     };
-    // The firefly comes in from the top left, lands on the views and drops through Rust to the GPU.
-    const fly = (g) => {
-      const s = (t - 8.1) / 1.9;
-      if (s < 0 || s > 1) return null;
-      const x = g.x0 + g.sw * 0.72, from = g.f0 - 2, to = g.f0 + 2 * (g.sh + g.gap) + g.sh / 2;
-      if (s < 0.45) {
-        const k = ease(s / 0.45), sx = g.x0 - 30, sy = g.f0 - g.h * 0.2;
-        return [sx + (x - sx) * k, sy + (from - sy) * k - Math.sin(k * Math.PI) * 24];
+    const mid = (i, g, T) => top(i, g, T) + g.sh / 2;
+
+    // The flight: where the firefly is at each key, and whether it stops there.
+    // "sit" keys are on the views, wings open like the mark.
+    const keys = (g, T) => {
+      const perch = [g.x0 + g.sw - g.size * 0.75, top(0, g, T) - FEET * g.size / 256 + 1];
+      const lane = g.x0 + g.sw * 0.62;
+      const k = [
+        [2.3, [g.w + 30, -40]],
+        [3.0, [g.x0 + g.sw * 0.9, top(0, g, T) - g.h * 0.16]],
+        [3.6, perch, "sit"],
+        [4.3, perch, "sit"],
+        [4.45, [perch[0], perch[1] - g.sh * 0.6]],
+      ];
+      LAYERS.forEach((l, i) => l.hit && k.push([l.hit, [g.x0 + g.sw * (i % 2 ? 0.3 : 0.72), mid(i, g, T)], "stop"]));
+      k.push(
+        [6.95, [g.x0 + g.size * 0.7, mid(6, g, T)], "stop"],
+        [RUN[0], [g.x0 + g.size * 0.7, mid(6, g, T)], "stop"],
+        [RUN[1], [g.x0 + g.sw - g.size * 0.7, mid(6, g, T)], "stop"],
+        [GPU, [lane, mid(7, g, T)], "stop"],
+        [RISE[0], [lane, mid(7, g, T)], "stop"],
+        [RISE[1], [lane, top(0, g, T) - g.size * 0.5], "stop"],
+        [REST - 0.5, [lane + g.sw * 0.08, top(0, g, T) - g.size * 0.9]],
+        [REST, perch, "sit"],
+        [LOOP + 1, perch, "sit"],
+      );
+      return k;
+    };
+    const at = (k, i) => k[Math.max(0, Math.min(k.length - 1, i))][1];
+    // The firefly at time T: [x, y, sitting].
+    function where(g, T) {
+      const k = keys(g, T);
+      if (T <= k[0][0]) return [k[0][1][0], k[0][1][1], false];
+      let i = 0;
+      while (i < k.length - 2 && T > k[i + 1][0]) i++;
+      const a = k[i], b = k[i + 1];
+      const sit = a[2] === "sit" && b[2] === "sit";
+      if (sit) return [a[1][0], a[1][1], true];
+      let u = clamp((T - a[0]) / (b[0] - a[0]));
+      const sa = !!a[2], sb = !!b[2];
+      u = sa && sb ? ease(u) : sa ? u * u : sb ? 1 - (1 - u) * (1 - u) : u;
+      // A Catmull-Rom curve through the keys, so it turns instead of zigzagging.
+      const p0 = sa ? a[1] : at(k, i - 1), p1 = a[1], p2 = b[1], p3 = sb ? b[1] : at(k, i + 2);
+      const c = (j) => {
+        const A = p0[j], B = p1[j], C = p2[j], D = p3[j];
+        return 0.5 * (2 * B + (C - A) * u + (2 * A - 5 * B + 4 * C - D) * u * u + (3 * B - A - 3 * C + D) * u * u * u);
+      };
+      // And it never flies quite straight.
+      return [c(0) + Math.sin(T * 6.1) * 2.2 + Math.sin(T * 11.3), c(1) + Math.cos(T * 7.7) * 1.8, false];
+    }
+
+    // How bright its light is.
+    function light(T, sitting) {
+      if (sitting) {
+        const p = ((T - 3.6) % 2.2 + 2.2) % 2.2;
+        return 0.3 + 0.7 * Math.max(0, Math.sin((p / 0.9) * Math.PI)) * (p < 0.9);
       }
-      const k = ease((s - 0.45) / 0.55);
-      return [x + Math.sin(k * 6) * 3, from + (to - from) * k];
-    };
+      let b = 0.6 + 0.15 * Math.sin(T * 9);
+      for (const l of LAYERS) if (l.hit && T > l.hit && T < l.hit + 0.3) b = 1;
+      if (T > GPU - 0.05 && T < RISE[1] + 0.4) b = 1;
+      return b;
+    }
+
+    function firefly(ctx, x, y, angle, size, flap, b, c) {
+      const s = size / 256;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle);
+      ctx.scale(s, s);
+      ctx.translate(-CX, -CY);
+      const r = 170, glowY = CY + LIGHT;
+      const halo = ctx.createRadialGradient(CX, glowY, 0, CX, glowY, r);
+      halo.addColorStop(0, alpha(c.signal, 0.6 * b));
+      halo.addColorStop(0.3, alpha(c.signal, 0.2 * b));
+      halo.addColorStop(1, alpha(c.signal, 0));
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(CX, glowY, r, 0, TAU);
+      ctx.fill();
+      if (MARK) {
+        ctx.fillStyle = c.ink;
+        for (const [path, root] of [[MARK.left, 121], [MARK.right, 135]]) {
+          ctx.save();
+          ctx.translate(root, 95);
+          ctx.scale(flap, 1);
+          ctx.translate(-root, -95);
+          ctx.fill(path);
+          ctx.restore();
+        }
+        ctx.fill(MARK.head);
+        ctx.fillStyle = mix(c.signal, "rgb(255,222,186)", 0.55 * b);
+        ctx.fill(MARK.light);
+      } else {
+        ctx.fillStyle = c.signal;
+        ctx.beginPath();
+        ctx.arc(CX, glowY, 30, 0, TAU);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // A button in Byard's shape: a box with a stem at each end.
+    function button(ctx, x, y, w, h, p) {
+      outline(ctx, x, y, w, h, p);
+      if (p < 1) return;
+      ctx.beginPath();
+      ctx.moveTo(x - 4, y + h / 2); ctx.lineTo(x, y + h / 2);
+      ctx.moveTo(x + w, y + h / 2); ctx.lineTo(x + w + 4, y + h / 2);
+      ctx.moveTo(x + w / 2 - 4, y + h / 2); ctx.lineTo(x + w / 2 + 4, y + h / 2);
+      ctx.moveTo(x + w / 2, y + h / 2 - 4); ctx.lineTo(x + w / 2, y + h / 2 + 4);
+      ctx.stroke();
+    }
 
     mount(cut, {
-      still: 11.2,
-      reset() { t = 0; trail = []; },
+      still: 13,
+      reset() { t = 0; heading = 0; trail = []; },
       step(dt, box) {
         t += dt;
-        if (t > LOOP) { t = 0; trail = []; }
-        const p = fly(layout(box));
-        if (p) trail.push({ x: p[0], y: p[1], t });
-        while (trail.length && t - trail[0].t > 1.6) trail.shift();
+        if (t > LOOP) { t = 0; heading = 0; trail = []; }
+        const g = layout(box), [x, y, sitting] = where(g, t), [px, py] = where(g, t - 0.05);
+        // It faces where it goes, and sits upright.
+        let want = heading;
+        if (sitting) want = 0;
+        else if (Math.hypot(x - px, y - py) > 1) want = Math.atan2(x - px, py - y);
+        else want = heading * 0.9;
+        let d = want - heading;
+        d = Math.atan2(Math.sin(d), Math.cos(d));
+        heading += d * Math.min(1, dt * 9);
+        heading = Math.atan2(Math.sin(heading), Math.cos(heading));
+        if (!sitting && t > 2.3) {
+          const s = g.size / 256;
+          trail.push({ x: x - Math.sin(heading) * LIGHT * s, y: y + Math.cos(heading) * LIGHT * s, t });
+        }
+        while (trail.length && t - trail[0].t > 0.9) trail.shift();
       },
       draw(ctx, box) {
-        const { ink, signal, muted, ground } = box.c, g = layout(box);
+        const c = box.c, { ink, signal, muted, ground } = c, g = layout(box);
         ctx.clearRect(0, 0, g.w, g.h);
+        ctx.globalAlpha = 1 - clamp((t - (LOOP - 0.7)) / 0.6);
+        const fade = ctx.globalAlpha;
         const size = Math.max(11, Math.min(14, g.sh * 0.38));
         ctx.font = `400 ${size}px "Space Mono", monospace`;
         ctx.textBaseline = "middle";
+        ctx.lineWidth = 1.5;
 
         LAYERS.forEach((layer, i) => {
-          const start = 0.3 + i * DRAW, p = steps((t - start) / DRAW, 10);
+          const start = 0.2 + i * DRAW, p = steps((t - start) / DRAW, 10);
           if (p <= 0) return;
-          const kept = layer.keep !== undefined, gone = !kept && t > 3.6 + (i - 1) * 0.22;
-          let x = g.x0, a = 1;
+          const kept = layer.keep !== undefined;
+          const touched = !kept && t > layer.hit, gone = !kept && t > layer.hit + 0.15;
+          let x = g.x0, y = top(i, g, t), a = 1;
           if (!kept) {
-            const out = plot((t - 5 - (i - 1) * 0.12) / 0.9, 8);
-            x += (i % 2 ? -1 : 1) * out * g.w * 0.7;
+            const out = plot((t - layer.hit - 0.45) / 0.8, 8);
+            x += (i % 2 ? -1 : 1) * out * g.w * 0.45;
+            y += out * g.h * 0.2;
             a = 1 - out;
             if (a <= 0) return;
           }
-          const y = top(i, g), dry = clamp((t - start - DRAW) / 0.8);
-          ctx.globalAlpha = a;
-          if (p >= 1 && layer.keep === 2) {
-            const lit = clamp((t - 9.9) / 0.15) * (1 - clamp((t - 10.1) / 0.9));
-            ctx.fillStyle = mix(ink, signal, lit);
-            ctx.fillRect(x, y, g.sw, g.sh);
-          } else if (p >= 1 && kept) {
-            ctx.fillStyle = layer.keep === 0 ? alpha(signal, 0.14) : alpha(ink, 0.06);
+          const dry = clamp((t - start - DRAW) / 0.8);
+          ctx.globalAlpha = a * fade;
+          if (touched) {
+            const lit = 1 - clamp((t - layer.hit) / 0.5);
+            ctx.fillStyle = alpha(signal, 0.35 * lit);
             ctx.fillRect(x, y, g.sw, g.sh);
           }
-          ctx.lineWidth = 1.5;
+          if (p >= 1 && layer.keep === 2) {
+            const lit = clamp((t - GPU) / 0.1) * (1 - clamp((t - GPU - 0.2) / 1.2));
+            ctx.fillStyle = mix(ink, signal, lit);
+            ctx.fillRect(x, y, g.sw, g.sh);
+          } else if (p >= 1 && layer.keep === 0) {
+            const lit = clamp((t - RISE[1] + 0.15) / 0.15) * (1 - clamp((t - RISE[1]) / 1.4));
+            ctx.fillStyle = alpha(signal, 0.12 + 0.25 * lit);
+            ctx.fillRect(x, y, g.sw, g.sh);
+          } else if (p >= 1 && layer.keep === 1) {
+            ctx.fillStyle = alpha(ink, 0.06);
+            ctx.fillRect(x, y, g.sw, g.sh);
+            // The firefly's run lights Rust from end to end, and the light dries.
+            const run = t < RUN[0] ? 0 : t < RUN[1] ? clamp((where(g, t)[0] - x) / g.sw) : 1;
+            if (run > 0) {
+              ctx.fillStyle = alpha(mix(signal, ink, clamp((t - RUN[1]) / 1.4)), 0.24 - 0.14 * clamp((t - RUN[1]) / 1.4));
+              ctx.fillRect(x, y, g.sw * run, g.sh);
+            }
+          }
           ctx.setLineDash(gone ? [5, 5] : []);
-          ctx.strokeStyle = gone ? muted : mix(signal, ink, dry);
+          ctx.strokeStyle = gone ? muted : touched ? signal : mix(signal, ink, dry);
           outline(ctx, x + 0.75, y + 0.75, g.sw - 1.5, g.sh - 1.5, p);
           ctx.setLineDash([]);
           if (p >= 1) {
@@ -240,24 +363,63 @@
               ctx.textAlign = "left";
             }
           }
-          ctx.globalAlpha = 1;
+          // Sparks where the firefly touched it.
+          if (touched && t < layer.hit + 0.35) {
+            const [hx, hy] = where(g, layer.hit), q = clamp((t - layer.hit) / 0.35);
+            ctx.strokeStyle = alpha(signal, 1 - q);
+            ctx.beginPath();
+            for (let s = 0; s < 6; s++) {
+              const a2 = s * TAU / 6 + 0.4, r1 = 6 + q * 10, r2 = r1 + 6;
+              ctx.moveTo(hx + Math.cos(a2) * r1, hy + Math.sin(a2) * r1);
+              ctx.lineTo(hx + Math.cos(a2) * r2, hy + Math.sin(a2) * r2);
+            }
+            ctx.stroke();
+          }
+          ctx.globalAlpha = fade;
         });
 
         // A dimension line beside the stack: between the views and the GPU, only Rust.
-        const c = clamp((t - 7.7) / 0.5);
-        if (c > 0) {
-          const from = g.f0 + g.sh, to = g.f0 + 2 * (g.sh + g.gap), x = g.x0 + g.sw + 22;
-          ctx.strokeStyle = mix(signal, ink, clamp((t - 8.2) / 0.8));
-          ctx.lineWidth = 1.5;
+        const cota = clamp((t - 8.7) / 0.5);
+        if (cota > 0) {
+          const from = top(0, g, t) + g.sh, to = top(7, g, t), x = g.x0 + g.sw + 22;
+          ctx.strokeStyle = mix(signal, ink, clamp((t - 9.2) / 0.8));
           ctx.beginPath();
           ctx.moveTo(x - 6, from); ctx.lineTo(x + 6, from);
-          ctx.moveTo(x, from); ctx.lineTo(x, from + (to - from) * steps(c, 6));
-          if (c >= 1) { ctx.moveTo(x - 6, to); ctx.lineTo(x + 6, to); }
+          ctx.moveTo(x, from); ctx.lineTo(x, from + (to - from) * steps(cota, 6));
+          if (cota >= 1) { ctx.moveTo(x - 6, to); ctx.lineTo(x + 6, to); }
           ctx.stroke();
-          if (c >= 1) {
+          if (cota >= 1) {
             const label = "only Rust", lw = ctx.measureText(label).width;
             ctx.fillStyle = ink;
             ctx.fillText(label, Math.min(x + 12, g.w - lw - 6), (from + to) / 2);
+          }
+        }
+
+        // The frame on its way up: a line from the GPU to the views, plotted, that dries and goes.
+        const up = steps((t - RISE[0]) / (RISE[1] - RISE[0]), 8);
+        if (up > 0 && t < 12.6) {
+          const x = g.x0 + g.sw * 0.62, from = top(7, g, t), to = top(0, g, t) + g.sh;
+          ctx.globalAlpha = fade * (1 - clamp((t - 11.8) / 0.8));
+          ctx.strokeStyle = mix(signal, ink, clamp((t - RISE[1]) / 1));
+          ctx.beginPath();
+          ctx.moveTo(x, from);
+          ctx.lineTo(x, from + (to - from) * up);
+          ctx.stroke();
+          ctx.globalAlpha = fade;
+        }
+
+        // What it draws on the views: a line of text and a button, in fresh ink that dries.
+        const ui = clamp((t - UI) / 0.8);
+        if (ui > 0) {
+          const y = top(0, g, t), h = g.sh, label = "3 taps", lw = ctx.measureText(label).width;
+          const bw = Math.round(h * 0.9), bh = Math.round(h * 0.56), right = g.x0 + g.sw - g.size * 1.5;
+          const bx = right - bw, tx = bx - 14 - lw, nameEnd = g.x0 + 14 + ctx.measureText(LAYERS[0].name).width;
+          if (tx > nameEnd + 16) {
+            const ink2 = mix(signal, ink, clamp((t - UI - 0.8) / 1.2));
+            ctx.fillStyle = ink2;
+            ctx.fillText(label.slice(0, Math.floor(clamp(ui / 0.5) * label.length)), tx, y + h / 2 + 1);
+            ctx.strokeStyle = ink2;
+            button(ctx, bx, y + (h - bh) / 2, bw, bh, steps((ui - 0.4) / 0.6, 6));
           }
         }
 
@@ -265,161 +427,20 @@
         ctx.lineWidth = 2;
         for (let i = 1; i < trail.length; i++) {
           const a = trail[i - 1], b = trail[i], age = t - b.t;
-          if (age < 0 || age > 1.4) continue;
-          ctx.strokeStyle = alpha(signal, 0.55 * (1 - age / 1.4));
+          if (age < 0 || age > 0.9) continue;
+          ctx.strokeStyle = alpha(signal, 0.5 * (1 - age / 0.9));
           ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
         }
-        const f = fly(g);
-        if (f) glow(ctx, f[0], f[1], 2.6, 0.7 + 0.3 * Math.sin(t * 14));
+        ctx.lineCap = "butt";
+        ctx.lineWidth = 1.5;
+
+        if (t > 2.3) {
+          const [x, y, sitting] = where(g, t);
+          const flap = sitting ? 1 : 0.3 + 0.7 * Math.abs(Math.cos(t * 13));
+          firefly(ctx, x, y, heading, g.size, flap, light(t, sitting), c);
+        }
+        ctx.globalAlpha = 1;
       },
     });
-  }
-
-  // The lanes.
-  const lanes = document.querySelector(".lanes canvas");
-  if (lanes && lanes.getContext) {
-    const SPAN = 6, FETCH = 1.7;
-    const PLAN = [[0.7, "tap"], [1.4, "tap"], [2.4, "fetch"], [5.2, "tap"], [8.6, null]];
-    let now, count, fetching, weather, blocks, frames, later, auto, autoAt, next, owed;
-
-    const frame = () => frames.push(now);
-    function act(kind) {
-      if (kind === "tap") {
-        count++;
-        blocks.push({ lane: 0, a: now, b: now + 0.07, label: "count++" });
-        later.push([now + 0.04, frame]);
-      } else if (kind === "fetch" && !fetching) {
-        fetching = true;
-        weather = "";
-        const end = now + FETCH;
-        blocks.push({ lane: 0, a: now, b: now + 0.05, label: "call" });
-        blocks.push({ lane: 1, a: now + 0.04, b: end, label: "HTTP" });
-        later.push([end, () => {
-          fetching = false;
-          weather = "Lisbon 18°";
-          blocks.push({ lane: 0, a: now, b: now + 0.07, label: "ok" });
-          frame();
-        }]);
-      }
-    }
-
-    const mounted = mount(lanes, {
-      still: 4.9,
-      reset() {
-        now = 0; count = 0; fetching = false; weather = ""; blocks = []; frames = []; later = [];
-        auto = true; autoAt = 0; next = 0; owed = 0;
-      },
-      step(dt) {
-        now += dt;
-        if (auto) {
-          autoAt += dt;
-          while (next < PLAN.length && autoAt >= PLAN[next][0]) {
-            if (PLAN[next][1]) act(PLAN[next][1]);
-            next++;
-          }
-          if (next >= PLAN.length) { next = 0; autoAt = 0; }
-        }
-        later = later.filter(([at, run]) => (now >= at ? (run(), false) : true));
-        // While the spinner turns, the render thread draws every frame.
-        if (fetching) {
-          owed += dt;
-          while (owed >= 1 / 60) { owed -= 1 / 60; frame(); }
-        }
-        const gone = now - SPAN - 1;
-        blocks = blocks.filter((b) => b.b > gone);
-        frames = frames.filter((f) => f > gone);
-      },
-      draw(ctx, { w, h, c }) {
-        const { ink, panel, signal, line, muted, ground } = c;
-        ctx.fillStyle = panel;
-        ctx.fillRect(0, 0, w, h);
-        ctx.textBaseline = "middle";
-        const narrow = w < 560;
-
-        // The window.
-        const ww = narrow ? w - 32 : Math.min(w * 0.28, 240), wh = narrow ? Math.min(h * 0.3, 132) : Math.min(h * 0.72, 220);
-        const wx = 16, wy = narrow ? 16 : (h - wh) / 2;
-        ctx.fillStyle = ground;
-        ctx.fillRect(wx, wy, ww, wh);
-        ctx.strokeStyle = ink;
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(wx + 0.75, wy + 0.75, ww - 1.5, wh - 1.5);
-        ctx.beginPath(); ctx.moveTo(wx, wy + 22); ctx.lineTo(wx + ww, wy + 22); ctx.stroke();
-        ctx.fillStyle = muted;
-        ctx.font = '400 12px "Space Mono", monospace';
-        ctx.fillText("main.byd", wx + 10, wy + 11);
-        ctx.fillStyle = ink;
-        ctx.font = `500 ${narrow ? 20 : 24}px "Space Grotesk", sans-serif`;
-        ctx.fillText(`${count} taps`, wx + 14, wy + (narrow ? 50 : wh * 0.38));
-        const sy = wy + (narrow ? wh - 26 : wh * 0.7);
-        ctx.font = '400 12px "Space Mono", monospace';
-        if (fetching) {
-          const a = now * 6;
-          ctx.strokeStyle = signal;
-          ctx.lineWidth = 2;
-          ctx.beginPath(); ctx.arc(wx + 22, sy, 8, a, a + 4.2); ctx.stroke();
-          ctx.fillStyle = muted;
-          ctx.fillText("fetching", wx + 38, sy);
-        } else {
-          ctx.fillStyle = weather ? ink : muted;
-          ctx.fillText(weather || "no weather yet", wx + 14, sy);
-        }
-
-        // The lanes, with now at the right edge.
-        const lx = narrow ? 16 : wx + ww + 32, lw = w - lx - 16;
-        const ly = narrow ? wy + wh + 24 : 24, lh = (h - ly - 36) / 3;
-        const x = (at) => lx + lw - ((now - at) / SPAN) * lw;
-        ["logic thread", "thread pool", "render thread"].forEach((name, i) => {
-          const y = ly + i * lh;
-          ctx.strokeStyle = line;
-          ctx.lineWidth = 1;
-          ctx.beginPath(); ctx.moveTo(lx, y + lh - 0.5); ctx.lineTo(lx + lw, y + lh - 0.5); ctx.stroke();
-          ctx.fillStyle = muted;
-          ctx.font = '400 12px "Space Mono", monospace';
-          ctx.fillText(name, lx, y + 12);
-        });
-        ctx.save();
-        ctx.beginPath(); ctx.rect(lx, ly, lw, lh * 3); ctx.clip();
-        for (const b of blocks) {
-          const y = ly + b.lane * lh + lh * 0.42, bh = lh * 0.4;
-          const x0 = x(b.a), x1 = Math.max(x(Math.min(b.b, now)), x0 + 3);
-          ctx.fillStyle = now < b.b ? signal : ink;
-          ctx.fillRect(x0, y, x1 - x0, bh);
-          ctx.font = '400 11px "Space Mono", monospace';
-          if (x1 - x0 > 44) {
-            ctx.fillStyle = ground;
-            ctx.fillText(b.label, x0 + 6, y + bh / 2);
-          } else {
-            ctx.fillStyle = muted;
-            ctx.fillText(b.label, x0, y - 8);
-          }
-        }
-        const fy = ly + 2 * lh + lh * 0.42, fh = lh * 0.4;
-        for (const f of frames) {
-          ctx.fillStyle = now - f < 0.25 ? signal : ink;
-          ctx.fillRect(x(f), fy, 1.5, fh);
-        }
-        ctx.restore();
-        ctx.strokeStyle = ink;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.moveTo(lx + lw - 0.75, ly); ctx.lineTo(lx + lw - 0.75, ly + lh * 3); ctx.stroke();
-        ctx.fillStyle = muted;
-        ctx.font = '400 12px "Space Mono", monospace';
-        const by = ly + lh * 3 + 14;
-        ctx.textAlign = "right";
-        ctx.fillText("now", lx + lw, by);
-        ctx.textAlign = "left";
-        const last = frames.length ? frames[frames.length - 1] : -Infinity;
-        if (!fetching && now - last > 1.2) ctx.fillText("nothing moves, nothing is drawn", lx, by);
-      },
-    });
-
-    for (const b of document.querySelectorAll("[data-lane]")) {
-      b.addEventListener("click", () => {
-        auto = false;
-        act(b.dataset.lane);
-        mounted.nudge(FETCH + 0.6);
-      });
-    }
   }
 })();

@@ -25,11 +25,11 @@ use super::{ClickSink, MainScheduler, MainTask};
 use block2::{Block, RcBlock};
 use byard_core::bridge::BoxFuture;
 use byard_core::cap::system::{Notification, SystemBridge, SystemError};
-use objc2::rc::{Allocated, Retained};
-use objc2::runtime::{AnyObject, Bool, ClassBuilder, NSObject, Sel};
-use objc2::{ClassType, msg_send_id, sel};
-use objc2_app_kit::{NSApplication, NSBezierPath, NSColor, NSView};
-use objc2_foundation::{CGPoint, CGRect, CGSize, MainThreadMarker, NSBundle, NSError, NSString};
+use objc2_winit::rc::{Allocated, Retained};
+use objc2_winit::runtime::{AnyObject, Bool, ClassBuilder, NSObject, Sel};
+use objc2_winit::{ClassType, msg_send_id, sel};
+use objc2_app_kit_winit::{NSApplication, NSBezierPath, NSColor, NSView};
+use objc2_foundation_winit::{CGPoint, CGRect, CGSize, MainThreadMarker, NSBundle, NSError, NSString};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
     UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
@@ -372,14 +372,14 @@ fn set_progress(fraction: Option<f64>) -> Result<(), SystemError> {
 }
 
 /// The dock tile's progress view, made once.
-fn progress_class() -> Option<&'static objc2::runtime::AnyClass> {
+fn progress_class() -> Option<&'static objc2_winit::runtime::AnyClass> {
     const NAME: &str = "ByardDockProgressView";
-    if let Some(class) = objc2::runtime::AnyClass::get(NAME) {
+    if let Some(class) = objc2_winit::runtime::AnyClass::get(NAME) {
         return Some(class);
     }
     // `None` here means another thread registered the class since the lookup.
     let Some(mut builder) = ClassBuilder::new(NAME, NSView::class()) else {
-        return objc2::runtime::AnyClass::get(NAME);
+        return objc2_winit::runtime::AnyClass::get(NAME);
     };
     unsafe {
         builder.add_method(
@@ -432,20 +432,20 @@ fn install_delegate() {
     // The typed setter wants a `ProtocolObject`, which a class built by hand at
     // run time cannot be at the type level; the object does implement the two
     // methods the protocol asks for, so it is handed over as itself.
-    let _: () = unsafe { objc2::msg_send![&center, setDelegate: &*delegate] };
+    let _: () = unsafe { objc2_winit::msg_send![&center, setDelegate: &*delegate] };
     // The center keeps its delegate weakly, so this thread keeps it strongly.
     DELEGATE.with(|slot| *slot.borrow_mut() = Some(delegate));
 }
 
 /// The delegate class, made once.
-fn delegate_class() -> Option<&'static objc2::runtime::AnyClass> {
+fn delegate_class() -> Option<&'static objc2_winit::runtime::AnyClass> {
     const NAME: &str = "ByardNotificationDelegate";
-    if let Some(class) = objc2::runtime::AnyClass::get(NAME) {
+    if let Some(class) = objc2_winit::runtime::AnyClass::get(NAME) {
         return Some(class);
     }
     // `None` here means another thread registered the class since the lookup.
     let Some(mut builder) = ClassBuilder::new(NAME, NSObject::class()) else {
-        return objc2::runtime::AnyClass::get(NAME);
+        return objc2_winit::runtime::AnyClass::get(NAME);
     };
     unsafe {
         builder.add_method(

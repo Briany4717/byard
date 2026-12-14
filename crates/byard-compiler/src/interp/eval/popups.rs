@@ -339,7 +339,7 @@ impl Interpreter {
             p.slot = slot;
             (l.spec.popup.is_some_and(|p| p.grab), p.announced)
         };
-        let want_size = !was_announced || l.needs_drawing(&self.ctx, force);
+        let want_size = !was_announced || l.needs_drawing(&self.ctx, force, &self.native_views);
 
         let before = l.spec.size;
         let measured = if want_size {
@@ -464,6 +464,8 @@ impl Interpreter {
             input: false,
             structure_moved: false,
             a11y_hidden: false,
+            hidden: false,
+            revealed: false,
             caret_seen: false,
             access_hash: None,
             paints: 0,
@@ -477,6 +479,7 @@ impl Interpreter {
                 dismiss,
             }),
             anchors: HostAnchors::default(),
+            native_slots: Vec::new(),
         });
         Some(surfaces.live.len() - 1)
     }

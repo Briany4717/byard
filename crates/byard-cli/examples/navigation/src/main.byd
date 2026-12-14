@@ -55,16 +55,16 @@ View Main() {
     // Ordinary app state living *on* a screen, to prove preservation.
     var likes = 0
 
-    let screen = style { bg: 0x14141C, p: 24, gap: 14, grow: 1 }
+    let screen = style { bg: 0x14141C, p: 24, gap: 12, grow: 1 }
     let title = style { color: 0xE6E1E5, size: 22 }
     let body = style { color: 0x938F99, size: 13, wrap: true }
-    let row = style { bg: 0x1D1B24, radius: 12, p: (14, 16), gap: 12 }
-    let chip = style { bg: 0x381E72, color: 0xD0BCFF, radius: 20, p: (8, 16) }
+    let row = style { bg: 0x1D1B24, radius: 12, p: (12, 16), gap: 12 }
+    let chip = style { bg: 0x381E72, color: 0xD0BCFF, radius: 20, height: 36, p: (0, 16) }
 
     // A tab button: `selected:` drives the engine-owned `selected` state
     // (RFC-0024), so the active tab styles itself.
     let tabButton = style {
-        radius: 20, p: (10, 20), bg: 0x1D1B24, color: 0x938F99
+        radius: 20, height: 40, p: (0, 20), bg: 0x1D1B24, color: 0x938F99
         on selected { bg: 0x381E72, color: 0xD0BCFF }
     }
 
@@ -89,21 +89,21 @@ View Main() {
                             Row #[..row, tap => libraryPath = "/detail/1"] {
                                 Text("Great Expectations") #[color: 0xE6E1E5, size: 15]
                                 Spacer
-                                Text("→") #[color: 0x938F99, size: 15]
+                                Text("›") #[color: 0x938F99, size: 18]
                             }
                             Row #[..row, tap => libraryPath = "/detail/2"] {
                                 Text("The Left Hand of Darkness") #[color: 0xE6E1E5, size: 15]
                                 Spacer
-                                Text("→") #[color: 0x938F99, size: 15]
+                                Text("›") #[color: 0x938F99, size: 18]
                             }
                             Row #[..row, tap => libraryPath = "/detail/3"] {
                                 Text("Piranesi") #[color: 0xE6E1E5, size: 15]
                                 Spacer
-                                Text("→") #[color: 0x938F99, size: 15]
+                                Text("›") #[color: 0x938F99, size: 18]
                             }
 
                             Row #[gap: 12, align: center] {
-                                Button("♥ {likes}") #[..chip] => likes++
+                                Button("Likes {likes}") #[..chip] => likes++
                                 Text("this counter survives a push and pop") #[..body]
                             }
                         }
@@ -118,7 +118,7 @@ View Main() {
                                 #[..body]
                             Spacer
                             Row #[gap: 12] {
-                                Button("‹ Back") #[..chip] => back(libraryPath)
+                                Button("Back") #[..chip] => back(libraryPath)
                                 Button("Deeper") #[..chip] => libraryPath = "/detail/{params.id}/notes"
                             }
                         }
@@ -131,7 +131,7 @@ View Main() {
                                 #[..body]
                             Spacer
                             Row #[gap: 12] {
-                                Button("‹ Back") #[..chip] => back(libraryPath)
+                                Button("Back") #[..chip] => back(libraryPath)
                                 Button("Home") #[..chip] => libraryPath = "/"
                             }
                         }
@@ -165,18 +165,18 @@ View Main() {
                                 #[..body]
                             Spacer
                             Row #[gap: 12] {
-                                Button("‹ Back") #[..chip] => back(profilePath)
+                                Button("Back") #[..chip] => back(profilePath)
                                 Button("Save") #[..chip] => replace(profilePath, "/saved")
                             }
                         }
                     }
                     route "/saved" {
                         Column #[..screen, bg: 0x14231C] {
-                            Text("Saved ✓") #[..title]
+                            Text("Saved") #[..title]
                             Text("One Back from here returns to the profile root, the edit screen is gone, not buried.")
                                 #[..body]
                             Spacer
-                            Button("‹ Back") #[..chip] => back(profilePath)
+                            Button("Back") #[..chip] => back(profilePath)
                         }
                     }
                 }
@@ -206,7 +206,7 @@ View Main() {
         }
 
         // ── the tab bar: ordinary buttons writing an ordinary `var` ─────────
-        Row #[bg: 0x1D1B24, p: 10, gap: 10, justify: center] {
+        Row #[bg: 0x1D1B24, p: 8, gap: 8, justify: center] {
             Button("Library") #[..tabButton, selected: tab == "library"]
                 => tab = "library"
             Button("Profile") #[..tabButton, selected: tab == "profile"]

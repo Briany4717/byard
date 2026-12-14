@@ -36,6 +36,7 @@ pub mod ctx;
 pub mod registry;
 pub mod view;
 
+pub use crate::Wake;
 pub use crate::encoder::package_shader::{
     Lane, Layers, Shader, ShaderPipeline, register as register_shader,
 };
@@ -48,7 +49,9 @@ pub use ctx::{
     TextureSource,
 };
 pub use registry::{NativeProp, NativePropType, NativeViewInfo, NativeViewMeta};
-pub use view::{Event, Handled, Layout, Measure, NativeProps, NativeView, RequestKey};
+pub use view::{
+    AttachCtx, Event, EventCtx, Handled, Layout, Measure, NativeProps, NativeView, RequestKey,
+};
 
 // ── What a package needs to draw with, in one import ──────────────────────
 //
@@ -75,5 +78,5 @@ pub use crate::encoder::decorated_box::DecoratedBoxPipeline;
 pub use crate::encoder::pipeline::{BatchDraw, PipelineCtx, RenderPipeline, SegmentDraw};
 /// The instance records the core pipelines draw.
 pub use crate::frame::{BoxInstance, CanvasShape, DecoratedBox, Transform};
-/// The event vocabulary [`Event`] carries.
-pub use crate::platform::{EventKind, InputPayload};
+/// The event vocabulary [`Event`] carries and the cursor shapes [`EventCtx`] takes.
+pub use crate::platform::{CursorIcon, EventKind, InputPayload};

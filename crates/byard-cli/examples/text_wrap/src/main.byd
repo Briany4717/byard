@@ -14,18 +14,20 @@
 //      (opt-out).
 //   4. Resize the window: the top paragraph re-wraps to the new width.
 View Main() {
-    Column #[bg: 0x14141C, p: 32, gap: 16, width: 360] {
-        Text("Default text wrap") #[color: 0xE6E1E5, size: 20]
+    Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1] {
+        Column #[gap: 16, max_width: 296] {
+            Text("Default text wrap") #[color: 0xE6E1E5, size: 20, weight: medium]
 
-        Text("This paragraph has no width and no wrap flag, yet it wraps to fill the column: text reflows to the width its parent offers. Resize the window and it re-wraps to match.")
-            #[color: 0xCAC4D0, size: 15]
+            Text("This paragraph has no width and no wrap flag, yet it wraps to fill the column: text reflows to the width its parent offers. Resize the window and it re-wraps to match.")
+                #[color: 0xCAC4D0, size: 15]
 
-        Column #[bg: 0x1E1E2A, radius: 12, p: 16, width: 220] {
-            Text("Inside a 220px card, the same kind of text wraps sooner because its parent is narrower.")
-                #[color: 0x938F99, size: 13]
+            Column #[bg: 0x1E1E2A, radius: 12, p: 16, width: 220] {
+                Text("Inside a 220px card, the same kind of text wraps sooner because its parent is narrower.")
+                    #[color: 0x938F99, size: 13]
+            }
+
+            Text("This line opts out with wrap: false and overflows on purpose.")
+                #[color: 0x6A6A78, size: 13, wrap: false]
         }
-
-        Text("This line opts out with wrap: false and overflows on purpose.")
-            #[color: 0x6A6A78, size: 13, wrap: false]
     }
 }

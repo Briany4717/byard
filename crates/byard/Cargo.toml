@@ -66,5 +66,9 @@ wayland-shell = ["byard-platform/wayland-shell", "byard-cli?/wayland-shell"]
 # lets `App::run` reach it.
 system = ["byard-platform/system"]
 
+[dev-dependencies]
+# One GPU device for the whole test process, used by one test at a time.
+byard-test-gpu = { path = "../byard-test-gpu" }
+
 [lints]
 workspace = true

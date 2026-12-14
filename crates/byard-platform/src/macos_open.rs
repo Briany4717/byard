@@ -16,11 +16,11 @@
 use std::sync::{Mutex, PoisonError};
 
 use byard_core::OpenItem;
-use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ClassBuilder, Sel};
-use objc2::sel;
-use objc2_app_kit::NSApplication;
-use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
+use objc2_app_kit_winit::NSApplication;
+use objc2_foundation_winit::{MainThreadMarker, NSArray, NSString, NSURL};
+use objc2_winit::rc::Retained;
+use objc2_winit::runtime::{AnyObject, ClassBuilder, Sel};
+use objc2_winit::sel;
 use winit::event_loop::EventLoopProxy;
 
 use crate::UserEvent;

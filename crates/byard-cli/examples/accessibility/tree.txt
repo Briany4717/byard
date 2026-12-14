@@ -1,12 +1,12 @@
-Label "Accessibility, RFC-0042" @ 24,24 352x24
-Button "Save" [focusable] @ 24,124 90x36
-Button "Close" [focusable] @ 124,124 36x36
-Button (unnamed) [focusable] @ 170,124 36x36
-Switch "Wi-Fi" = on [focusable] @ 24,174 52x30
-CheckBox "Remember me" [focusable] @ 24,218 24x24
-RadioGroup @ 24,256 24x62
-  RadioButton "Free" [focusable] @ 24,256 24x24
-  RadioButton "Pro" [focusable checked] @ 24,294 24x24
-Slider "Volume" = 0.5 in 0..1 step 0.25 [focusable] @ 24,332 352x28
-TextInput "Search" = "" [focusable] @ 24,374 352x36
-Label "0 saved" @ 24,424 352x17
+Label "What a screen reader hears" @ 24,24 352x24
+Button "Save" [focusable] @ 24,128 90x36
+Button "Close" [focusable] @ 122,128 36x36
+Button (unnamed) [focusable] @ 166,128 36x36
+Switch "Wi-Fi" = on [focusable] @ 24,180 52x30
+CheckBox "Remember me" [focusable] @ 24,226 24x24
+RadioGroup @ 24,266 24x64
+  RadioButton "Free" [focusable] @ 24,266 24x24
+  RadioButton "Pro" [focusable checked] @ 24,306 24x24
+Slider "Volume" = 0.5 in 0..1 step 0.25 [focusable] @ 24,346 352x28
+TextInput "Search" = "" [focusable] @ 24,390 352x36
+Label "0 saved" @ 24,442 352x17

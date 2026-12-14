@@ -295,6 +295,13 @@ pub trait Controller: Send + Sync {
     /// [`HostValue`]. Returns a boxed future; it never blocks the caller (the
     /// blocking/async work runs on the Tokio pool). An unknown method
     /// resolves to an `Err` reply, never a panic.
+    ///
+    /// The [`Dispatcher`] calls this on the logic thread, in the order the
+    /// program made the calls, and only the returned future goes to the pool.
+    /// The part before the future is therefore where a controller can note
+    /// that order (as [`Store`](crate::cap::Store) does, so the last `set` of
+    /// a key is the one on disk), and it must stay cheap: parsing, I/O and
+    /// anything else that takes time belongs inside the future.
     fn invoke(
         &self,
         method: &str,
@@ -534,7 +541,7 @@ impl Dispatcher {
     pub fn spawn_call(
         &self,
         id: ControllerId,
-        method: String,
+        method: &str,
         args: Vec<HostValue>,
         continuation_id: u64,
     ) {
@@ -559,9 +566,13 @@ impl Dispatcher {
         let tx = self.tx.clone();
         // Counted here, not in the task: a task the pool has not started yet
         // is asked for all the same.
-        let held = (!controller.abandoned_on_exit(&method)).then(|| tx.hold_exit());
+        let held = (!controller.abandoned_on_exit(method)).then(|| tx.hold_exit());
+        // Called here, on the logic thread, and not inside the task: tasks
+        // start in whatever order the pool picks them up, so two calls made one
+        // after the other could reach the controller the other way round.
+        let call = controller.invoke(method, args);
         self.handle.spawn(async move {
-            let result = controller.invoke(&method, args).await;
+            let result = call.await;
             drop(held);
             // The relay may already be gone on shutdown; a dropped send is
             // correct then, there is no logic thread left to apply it.
@@ -612,8 +623,8 @@ mod tests {
         let slow = registry.insert(Arc::new(Slow(Arc::clone(&ended))));
         let relay = crate::relay::Relay::new().expect("relay");
         let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
-        dispatcher.spawn_call(slow, "read".to_string(), Vec::new(), 1);
-        dispatcher.spawn_call(slow, "write".to_string(), Vec::new(), 2);
+        dispatcher.spawn_call(slow, "read", Vec::new(), 1);
+        dispatcher.spawn_call(slow, "write", Vec::new(), 2);
         let asked = std::time::Instant::now();
         drop(relay);
         assert_eq!(ended.load(std::sync::atomic::Ordering::SeqCst), 1);

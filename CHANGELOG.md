@@ -12,6 +12,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A persisted store kept a stale value.** Setting a key twice in a row, or changing several fields of a `store … persist` in one action, could leave the file with an earlier value: the writes ran as tasks the pool could start in either order. Controller calls now begin in the order the program made them, and `Store` keeps the last value set for each key.
 - **Popups from a panel on Wayland.** An anchored `Overlay` in a `Panel` opened a popup the Wayland backend could not make, and the program stopped. It is an `xdg_popup` now, placed by the compositor; one with the grab closes on a click outside it.
 
 ## [0.2.0-beta.1] - 2026-12-05

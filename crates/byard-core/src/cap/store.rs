@@ -43,8 +43,10 @@
 //! with default settings, not fail to start.
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::Mutex;
 
@@ -74,6 +76,18 @@ struct Inner {
     /// well-defined order instead of letting two writers race for the rename.
     /// A `std::sync::Mutex` held across an await would block a pool worker.
     state: Mutex<Option<BTreeMap<String, HostValue>>>,
+    /// The number the next `set` or `remove` takes, in the order the program
+    /// made the calls (see [`Store::invoke`](Controller::invoke)).
+    next_write: AtomicU64,
+    /// For each key, the number of the newest write applied to it. Read and
+    /// written only while `state` is locked.
+    ///
+    /// The lock alone serialises writes but does not order them: the calls
+    /// run as tasks on the pool, and a `set` made after another can take the
+    /// lock first. Each one replaces the key's whole value, so a write older
+    /// than the one already applied is dropped, and the file ends with the
+    /// last value the program set rather than whichever task finished last.
+    applied: std::sync::Mutex<HashMap<String, u64>>,
 }
 
 impl std::fmt::Debug for Store {
@@ -132,6 +146,8 @@ impl Store {
             inner: Arc::new(Inner {
                 path: path.into(),
                 state: Mutex::new(None),
+                next_write: AtomicU64::new(0),
+                applied: std::sync::Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -254,10 +270,14 @@ impl Store {
     /// with `ENOENT`, losing a write and reporting a storage error for a
     /// perfectly ordinary pair of calls. That is what an async `Mutex` is for
     /// here; a `std` one could not be held across the `spawn_blocking`.
-    async fn mutate<T>(
+    ///
+    /// `write` is the key and the number [`Controller::invoke`] gave the call;
+    /// a call older than the last one applied to that key changes nothing.
+    async fn mutate(
         &self,
-        f: impl FnOnce(&mut BTreeMap<String, HostValue>) -> T,
-    ) -> Result<T, HostValue> {
+        write: (&str, u64),
+        f: impl FnOnce(&mut BTreeMap<String, HostValue>),
+    ) -> Result<(), HostValue> {
         let mut guard = self.inner.state.lock().await;
         if guard.is_none() {
             let path = self.inner.path.clone();
@@ -271,15 +291,27 @@ impl Store {
                 return Err(json::error("storage", &note));
             }
         }
+        let (key, number) = write;
+        {
+            let mut applied = self
+                .inner
+                .applied
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if applied.get(key).is_some_and(|&newest| newest > number) {
+                return Ok(());
+            }
+            applied.insert(key.to_string(), number);
+        }
         let map = guard.as_mut().unwrap_or_else(|| unreachable!());
-        let out = f(map);
+        f(map);
         let snapshot = map.clone();
         let path = self.inner.path.clone();
         tokio::task::spawn_blocking(move || store_atomically(&path, &snapshot))
             .await
             .map_err(|_| json::error("storage", "the store write task failed"))?
             .map_err(|e| json::error("storage", &format!("could not write the store: {e}")))?;
-        Ok(out)
+        Ok(())
     }
 }
 
@@ -294,6 +326,11 @@ impl Controller for Store {
         args: Vec<HostValue>,
     ) -> BoxFuture<'static, Result<HostValue, HostValue>> {
         let this = self.clone();
+        // Numbered here, before the future: the dispatcher calls `invoke` on
+        // the logic thread in program order, which the task does not keep.
+        let write = matches!(method, "set" | "remove")
+            .then(|| self.inner.next_write.fetch_add(1, Ordering::Relaxed))
+            .unwrap_or_default();
         let method = method.to_string();
         let mut args = args.into_iter();
         Box::pin(async move {
@@ -329,9 +366,11 @@ impl Controller for Store {
                         ));
                     };
                     let value = args.next().unwrap_or(HostValue::Unit);
-                    this.mutate(|map| map.insert(key, value))
-                        .await
-                        .map(|_| HostValue::Unit)
+                    this.mutate((&key.clone(), write), |map| {
+                        map.insert(key, value);
+                    })
+                    .await
+                    .map(|()| HostValue::Unit)
                 }
                 "remove" => {
                     let Some(HostValue::Str(key)) = args.next() else {
@@ -340,9 +379,11 @@ impl Controller for Store {
                             "`store.remove` takes a key string",
                         ));
                     };
-                    this.mutate(|map| map.remove(&key))
-                        .await
-                        .map(|_| HostValue::Unit)
+                    this.mutate((&key, write), |map| {
+                        map.remove(&key);
+                    })
+                    .await
+                    .map(|()| HostValue::Unit)
                 }
                 "keys" => {
                     let (keys, warning) = this
@@ -425,6 +466,32 @@ mod tests {
             .build()
             .expect("runtime");
         runtime.block_on(store.invoke(method, args))
+    }
+
+    #[test]
+    fn the_last_set_of_a_key_is_the_one_kept_whatever_order_the_writes_run_in() {
+        // A program that sets a key twice in a row issues both calls before
+        // either runs, and the pool may run the second first. Awaiting them
+        // backwards here is that schedule, made certain: the file and the
+        // next run must still hold the second value.
+        let temp = TempStore::new("order");
+        let set = |value: &str| {
+            temp.store.invoke(
+                "set",
+                vec![HostValue::Str("theme".into()), HostValue::Str(value.into())],
+            )
+        };
+        let first = set("light");
+        let second = set("dark");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(second).expect("second set");
+        runtime.block_on(first).expect("first set");
+
+        let value = call(&temp.reopen(), "get", vec![HostValue::Str("theme".into())]).expect("get");
+        assert_eq!(value, HostValue::Str("dark".into()));
     }
 
     #[test]

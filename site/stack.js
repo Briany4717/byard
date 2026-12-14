@@ -41,6 +41,7 @@
       ink: s.color,
       panel: s.backgroundColor,
       signal: s.borderTopColor,
+      say: s.textDecorationColor,
       line: s.outlineColor,
       muted: s.caretColor,
       ground: s.columnRuleColor,
@@ -282,7 +283,7 @@
           ctx.restore();
         }
       }
-      ctx.fillStyle = mix(c.signal, "rgb(255,222,186)", 0.55 * b);
+      ctx.fillStyle = mix(c.signal, "rgb(255,238,190)", 0.55 * b);
       ctx.fill(MARK.light);
       ctx.fillStyle = c.ink;
       // Shut, each case turns in toward the middle; open, it sits as in the mark.
@@ -340,8 +341,8 @@
         ctx.textBaseline = "middle";
         const dark = "rgb(16,17,20)";
 
-        // Paper, ink and one orange. What stays is ink, what Byard does not
-        // have is a pale bar, and Rust turns orange where the firefly runs.
+        // Paper, ink and one amber. What stays is ink, what Byard does not
+        // have is a pale bar, and Rust turns amber where the firefly runs.
         const pale = mix(ground, ink, 0.07), faint = mix(ink, ground, 0.45);
         const tone = (i) => {
           const k = LAYERS[i].keep;
@@ -365,7 +366,7 @@
           ctx.globalAlpha = a * fade;
           ctx.fillStyle = fill;
           ctx.fillRect(x, y, g.sw * p, g.sh);
-          // The firefly's run turns Rust orange from end to end, and it stays.
+          // The firefly's run turns Rust amber from end to end, and it stays.
           if (layer.keep === 1 && t > RUN[0]) {
             const run = t < RUN[1] ? clamp((where(g, t)[0] - x) / g.sw) : 1;
             ctx.fillStyle = signal;
@@ -401,7 +402,7 @@
           ctx.moveTo(x, from); ctx.lineTo(x, from + (to - from) * steps(cota, 6));
           if (cota >= 1) { ctx.moveTo(x - 6, to); ctx.lineTo(x + 6, to); }
           ctx.stroke();
-          const words = [["only ", ink], ["Rust", signal]];
+          const words = [["only ", ink], ["Rust", c.say]];
           const shown = Math.floor(clamp((t - 9.0) / 0.5) * 9);
           ctx.font = `500 ${g.big}px Gantari, sans-serif`;
           const full = ctx.measureText("only Rust").width;

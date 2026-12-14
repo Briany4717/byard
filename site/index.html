@@ -341,17 +341,19 @@ View Tag(label: Str, tint: Int = 0x101114) {
 
 View Tag(label: Str, tint: Int = 0x101114) {
 <mark>    Box #[bg: tint with anim.easeIn(1600ms), radius: 2, p: (4, 10)] {</mark>
-<mark>        on enter { bg: 0xE0531A }</mark>
-        Text(label) #[color: 0xF3F1EC, size: 13]
+<mark>        on enter { bg: 0xE8A300 }</mark>
+<mark>        Text(label) #[color: 0xF3F1EC with anim.easeIn(1600ms), size: 13] {</mark>
+<mark>            on enter { color: 0x101114 }</mark>
+<mark>        }</mark>
     }
 }</code></pre>
       </div>
       <div class="says">
-        <p><strong>Put <code>with</code> and an animation after a value,</strong> and the property moves to it instead of jumping. <code>on enter</code> gives a tag the colour it starts at, so each one arrives orange and dries to ink.</p>
+        <p><strong>Put <code>with</code> and an animation after a value,</strong> and the property moves to it instead of jumping. <code>on enter</code> gives a tag the colours it starts at, so each one arrives amber with ink lettering and dries to ink.</p>
         <div class="shots">
           <figure class="shot plot">
             <div class="frame">
-              <img src="shots/learn-4-fresh.png" width="320" height="140" alt="The two tags in orange, a quarter of a second after the app opens">
+              <img src="shots/learn-4-fresh.png" width="320" height="140" alt="The two tags in amber with ink lettering, a quarter of a second after the app opens">
               <svg viewBox="0 0 320 140" preserveAspectRatio="none" aria-hidden="true"><rect width="320" height="140" pathLength="100"/></svg>
             </div>
             <figcaption>At 0.25 s</figcaption>
@@ -381,7 +383,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
           <img src="shots/gal-identity.png" width="520" height="400" alt="Byard's own identity as an app: a large Byard heading, two stem buttons and two cards on paper">
           <svg viewBox="0 0 520 400" preserveAspectRatio="none" aria-hidden="true"><rect width="520" height="400" pathLength="100"/></svg>
         </a>
-        <figcaption><b>identity</b><span>Paper, ink and one orange signal, built from the theme in <code>byard.toml</code>.</span></figcaption>
+        <figcaption><b>identity</b><span>Paper, ink and one amber signal, built from the theme in <code>byard.toml</code>.</span></figcaption>
       </figure>
       <figure class="g2">
         <a class="pic plot" href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples/navigation">

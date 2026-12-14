@@ -1,5 +1,5 @@
 /* The home page, in Byard's identity (docs/design/identity.md): paper, ink and
-   one orange signal, square boxes, two weights, and motion in visible steps. */
+   one amber signal, square boxes, two weights, and motion in visible steps. */
 
 @font-face {
   font-family: "Gantari";
@@ -31,8 +31,8 @@
   --ink-300: light-dark(#64666c, #94928b);
   --line-100: light-dark(#cfcabd, #33353c);
   --line-200: light-dark(#64666c, #94928b);
-  --signal-500: light-dark(#e0531a, #ff6a2b);
-  --signal-600: light-dark(#b23f0c, #ff8f5c);
+  --signal-500: light-dark(#e8a300, #ffc03a);
+  --signal-600: light-dark(#8a5a00, #ffd27a);
   --cobalt-500: light-dark(#2a56e0, #86a2ff);
 
   --space-1: 4px;
@@ -139,7 +139,7 @@ main > section { padding-block: var(--space-9); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-6); }
 
 /* Buttons are a body between two stems, one on each side, so the button reads
-   the same from either end. The stems print orange while pressed and dry back
+   the same from either end. The stems print amber while pressed and dry back
    to ink when let go. Focus closes four crop marks in on the button. */
 
 .button {
@@ -208,7 +208,7 @@ button.button { padding: 0; border: 0; background: none; cursor: pointer; }
 /* The box: a button grown into a container. A plate sits between two stems,
    as in the buttons, and each stem carries a registration mark at both ends,
    so the pair reads as brackets around what the box holds. On hover the
-   brackets close in by steps and print orange, then dry back. */
+   brackets close in by steps and print amber, then dry back. */
 
 @property --bracket {
   syntax: "<color>";
@@ -400,7 +400,7 @@ footer {
 
 .fresh { animation: dry var(--duration-dry) ease-in 400ms both; }
 @keyframes dry {
-  from { color: var(--signal-500); }
+  from { color: var(--signal-600); }
   to { color: var(--ink-100); }
 }
 
@@ -688,7 +688,7 @@ footer {
   color: inherit;
 }
 
-/* The release: the one card in orange. */
+/* The release: the one card in amber. */
 
 .card.release { --plate: var(--signal-500); grid-column: span 12; }
 .card.release, .card.release h3, .card.release p, .card.release a { color: #101114; }
@@ -855,7 +855,7 @@ main > section.hero { padding-block: var(--space-9); }
 }
 .ways-in a:hover { color: var(--ink-100); }
 .ways-in a:hover span { text-decoration: underline; text-underline-offset: 4px; }
-.ways-in a:hover .i-arrow-right { color: var(--signal-500); transform: translateX(4px); }
+.ways-in a:hover .i-arrow-right { color: var(--signal-600); transform: translateX(4px); }
 
 /* Icons in the sections: in the line of the heading, small and quiet. */
 
@@ -928,13 +928,14 @@ main > section.hero { padding-block: var(--space-9); }
 
 .kicker {
   margin: 0 0 var(--space-3);
-  color: var(--signal-500);
+  color: var(--signal-600);
   font: 400 14px/22px var(--font-mono);
   letter-spacing: 0.02em;
 }
 
 /* The cut under the tagline (stack.js). Its canvas reads the theme from these
-   colours: ink, ground, signal, line, muted, and the panel. */
+   colours: ink, ground, signal (as a fill and as text), line, muted, and
+   the panel. */
 
 .cut canvas {
   display: block;
@@ -942,6 +943,7 @@ main > section.hero { padding-block: var(--space-9); }
   color: var(--ink-100);
   background-color: var(--paper-100);
   border-top-color: var(--signal-500);
+  text-decoration-color: var(--signal-600);
   outline-color: var(--line-100);
   caret-color: var(--ink-300);
   column-rule-color: var(--paper-100);
@@ -1016,7 +1018,7 @@ main > section.hero { padding-block: var(--space-9); }
   border: var(--border-line) dashed var(--line-200);
 }
 .langs p { margin: 0; color: var(--ink-200); }
-.langs sup { color: var(--signal-500); }
+.langs sup { color: var(--signal-600); }
 .langs pre { background: var(--paper-200); font-size: 13px; line-height: 20px; }
 .langs .soon { grid-column: 1 / -1; color: var(--ink-300); font: 400 12px/18px var(--font-mono); }
 

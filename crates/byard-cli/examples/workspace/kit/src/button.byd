@@ -2,7 +2,12 @@
 // case is an error where it is written, not a button that quietly draws the
 // default.
 View Button(label: Str, variant: Variant = Variant.filled) {
-    Box #[bg: fill(variant), border: 0x6B6B85, radius: 20, p: (horizontal: pad, vertical: gap)] {
+    Box #[
+        bg: fill(variant),
+        border: variant == Variant.outlined ? 0x4A4A5E : fill(variant),
+        radius: 20,
+        p: (horizontal: pad, vertical: gap),
+    ] {
         Text(label) #[color: variant == Variant.filled ? 0xFFFFFF : 0xE6E1E5, size: 14]
     }
 }

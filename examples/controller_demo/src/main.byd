@@ -28,29 +28,30 @@ View Main() {
     // input needed, which is exactly what a data-backed screen wants.
     on mount => { status = "ready" }
 
-    Column #[bg: 0x14141C, p: 32, gap: 20, width: 640] {
-        Text("RFC-0028, a view calling Rust") #[color: 0xFFFFFF, size: 24, weight: bold]
-        Text("status: {status}") #[color: 0x9AA0AC, size: 14]
+    // One graphite ramp and one blue: the answer card is the only thing on
+    // the screen that is not chrome.
+    let field = style {
+        bg: 0x1D1E24, color: 0xE8E9EC, radius: 8, height: 40, p: (horizontal: 12)
+        border: 0x2C2E36, border_width: 1
+        on focused { border: 0x5B8CF0 }
+    }
+    let button = style {
+        radius: 8, height: 40, p: (horizontal: 16)
+        on hover { overlay: 0x14FFFFFF }
+        on pressed { overlay: 0x24FFFFFF }
+    }
 
-        Row #[gap: 12] {
-            TextField #[
-                bind: name,
-                placeholder: "who to greet…",
-                grow: 1,
-                bg: 0x1E1E2A,
-                radius: 8,
-                p: (horizontal: 12),
-                height: 40,
-                color: 0xFFFFFF,
-            ]
-            Button("Greet") #[
-                bg: 0x477A96,
-                radius: 10,
-                color: 0xFFFFFF,
-                p: (vertical: 10, horizontal: 18),
-            ]
+    Column #[bg: 0x131418, p: 32, gap: 16, grow: 1] {
+        Column #[gap: 4] {
+            Text("A view calling Rust") #[color: 0xE8E9EC, size: 22, weight: medium]
+            Text("status: {status}") #[color: 0x8B8E98, size: 13]
+        }
+
+        Row #[gap: 8, max_width: 560] {
+            TextField #[..field, bind: name, placeholder: "Name to greet", grow: 1]
+            Button("Greet") #[..button, bg: 0x3D6FE0, color: 0xFFFFFF]
                 => {
-                    status = "waiting…"
+                    status = "waiting"
                     answer = ""
                     detail = ""
                     greeter.greet(name)
@@ -69,12 +70,7 @@ View Main() {
 
         // `save_note` in Rust is `saveNote` here. The file lands beside the
         // app's Store, in the directory `byard::data_dir` names.
-        Button("Save the answer") #[
-            bg: 0x2A2A38,
-            radius: 10,
-            color: 0xFFFFFF,
-            p: (vertical: 10, horizontal: 18),
-        ]
+        Button("Save the answer") #[..button, bg: 0x24262D, color: 0xE8E9EC, align_self: start]
             => notes.saveNote(answer)
             ok path => { detail = "saved to {path}" }
             err e => { detail = "could not save: {e}" }
@@ -82,9 +78,9 @@ View Main() {
         // Clear the field and press Greet: the controller answers with an
         // error, and the `err` arm is what runs.
         when answer != "" {
-            Column #[bg: 0x1E1E2A, radius: 12, p: 20, gap: 8] {
-                Text("{answer}") #[color: 0xFFFFFF, size: 20]
-                Text("{detail}") #[color: 0x9AA0AC, size: 13]
+            Column #[bg: 0x1D1E24, radius: 12, p: 20, gap: 4, max_width: 560] {
+                Text("{answer}") #[color: 0xE8E9EC, size: 20]
+                Text("{detail}") #[color: 0x8B8E98, size: 13]
             }
         }
     }

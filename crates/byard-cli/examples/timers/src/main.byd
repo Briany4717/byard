@@ -36,21 +36,25 @@ View Main() {
     every 1s => { seconds = seconds + 1 time = now() }
     after 3s => { revealed = true }
 
-    Column #[bg: 0x14141C, p: 32, gap: 20, width: 620] {
-        Text("RFC-0029, timers") #[color: 0xFFFFFF, size: 26, weight: bold]
+    let action = style {
+        bg: 0x2A3442, radius: 8, color: 0xE8E9EC, height: 36, p: (horizontal: 16)
+        on hover { bg: 0x33405A }
+    }
 
-        Column #[bg: 0x1E1E2A, radius: 14, p: 24, gap: 6] {
-            Text("this view has been open for") #[color: 0x9AA0AC, size: 13]
-            Text("{seconds}s") #[color: 0xFFFFFF, size: 40, weight: bold]
+    Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1] {
+        Text("Timers") #[color: 0xE8E9EC, size: 24, weight: medium]
+
+        Column #[bg: 0x1E1E2A, radius: 12, p: 20, gap: 4, max_width: 560] {
+            Text("Open for") #[color: 0x9AA0AC, size: 13]
+            Text("{seconds}s") #[color: 0xE8E9EC, size: 40, weight: medium]
         }
 
-        Column #[bg: 0x1E1E2A, radius: 14, p: 24, gap: 6] {
-            Text("the clock, read by `now()`") #[color: 0x9AA0AC, size: 13]
+        Column #[bg: 0x1E1E2A, radius: 12, p: 20, gap: 4, max_width: 560] {
+            Text("The clock, read by `now()`") #[color: 0x9AA0AC, size: 13]
             Text("{time.formatDate("ddd D MMM, HH:mm:ss")}")
-                #[color: 0xFFFFFF, size: 26, weight: bold]
-            Row #[gap: 12] {
-                Button("stamp it")
-                    #[bg: 0x477A96, radius: 10, color: 0xFFFFFF, p: (vertical: 10, horizontal: 18)]
+                #[color: 0xE8E9EC, size: 24, weight: medium]
+            Row #[gap: 12, align: center, mt: 8] {
+                Button("Stamp it") #[..action]
                     => stamped = now()
                 Text("{stamped == "" ? "not stamped" : stamped}")
                     #[color: 0x9AA0AC, size: 14]
@@ -60,31 +64,30 @@ View Main() {
         // Appears three seconds in, once. Leave it running: it never
         // reappears, because `after` is one-shot.
         when revealed {
-            Row #[bg: 0x1E2A1E, radius: 12, p: 16, gap: 10, border: 0x477A56] {
-                Text("✓") #[color: 0x8FD19E, size: 18]
+            Row #[gap: 8, align: center] {
+                Text("✓") #[color: 0x8FD19E, size: 16]
                 Text("`after 3s` fired, and will not fire again")
-                    #[color: 0xC8E6C9, size: 14]
+                    #[color: 0x9AA0AC, size: 14]
             }
         }
 
-        Row #[gap: 12] {
-            Button(live ? "stop the scoped timer" : "start it again")
-                #[bg: 0x477A96, radius: 10, color: 0xFFFFFF, p: (vertical: 10, horizontal: 18)]
+        Row #[gap: 12, align: center] {
+            Button(live ? "Stop the scoped timer" : "Start it again") #[..action]
                 => { live = !live }
-            Text("beats: {beats}") #[color: 0x9AA0AC, size: 14]
+            Text("Beats: {beats}") #[color: 0x9AA0AC, size: 14]
         }
 
         // The scoped timer lives inside the `when`, so collapsing the panel
         // cancels it (nothing survives the scope that started it) and
         // re-opening arms a fresh one. Watch `beats` freeze and resume.
         when live {
-            Column #[bg: 0x1E1E2A, radius: 14, p: 20, gap: 8] {
+            Column #[bg: 0x1E1E2A, radius: 12, p: 20, gap: 4, max_width: 560] {
                 every 500ms => { beats = beats + 1 }
-                Text("scoped timer running") #[color: 0x9AA0AC, size: 13]
-                Text("{beats}") #[color: 0xFFFFFF, size: 28, weight: bold]
+                Text("Scoped timer running") #[color: 0x9AA0AC, size: 13]
+                Text("{beats}") #[color: 0xE8E9EC, size: 28, weight: medium]
             }
         } else {
-            Text("scoped timer cancelled, `beats` is frozen")
+            Text("Scoped timer cancelled, so `beats` is frozen")
                 #[color: 0x9AA0AC, size: 13]
         }
     }

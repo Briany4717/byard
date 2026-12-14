@@ -1506,4 +1506,41 @@ mod tests {
         assert_eq!(popup_parent(RoleKind::Popup), PopupParent::Xdg);
         assert_eq!(popup_parent(RoleKind::Layer), PopupParent::Layer);
     }
+
+    #[test]
+    fn a_handed_connection_is_reused_without_connecting_again() {
+        let (client, _server) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        let expected = Connection::from_socket(client).expect("connection from socket");
+        let host =
+            ShellHost::new("test", "dev.byard.Test").with_connection(crate::WaylandConnection {
+                inner: expected.clone(),
+            });
+        let got = resolve_connection::<std::convert::Infallible>(host.connection, || {
+            panic!("ShellHost must not connect again when handed a connection")
+        })
+        .expect("handed connection");
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn without_a_handed_connection_it_connects_and_keeps_the_full_error() {
+        use smithay_client_toolkit::reexports::client::ConnectError;
+
+        let err = resolve_connection(None, || Err(ConnectError::NoCompositor))
+            .expect_err("no handed connection falls back to connect");
+        let detail = err.to_string();
+
+        let ByardError::Platform(win_msg) = wayland_err(true, &detail) else {
+            panic!("expected platform error");
+        };
+        assert!(!win_msg.starts_with("PanelsUnsupported:"), "{win_msg}");
+        assert!(win_msg.contains(&detail), "{win_msg}");
+        assert!(win_msg.contains("DISPLAY"), "{win_msg}");
+
+        let ByardError::Platform(panel_msg) = wayland_err(false, &detail) else {
+            panic!("expected platform error");
+        };
+        assert!(panel_msg.starts_with("PanelsUnsupported:"), "{panel_msg}");
+        assert!(panel_msg.contains(&detail), "{panel_msg}");
+    }
 }

@@ -243,4 +243,21 @@ mod tests {
         assert!(!session_from_display(Some(OsStr::new(""))));
         assert!(!session_from_display(None));
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_probed_wayland_connection_is_carried_into_the_shell_backend() {
+        use smithay_client_toolkit::reexports::client::Connection;
+        let (client, _server) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        let conn = WaylandConnection {
+            inner: Connection::from_socket(client).expect("connection from socket"),
+        };
+        assert_eq!(
+            choose_backend_on(WaylandSession::Reachable(Some(conn.clone())), true, false),
+            Backend::Shell {
+                windows_only: true,
+                connection: Some(conn),
+            }
+        );
+    }
 }

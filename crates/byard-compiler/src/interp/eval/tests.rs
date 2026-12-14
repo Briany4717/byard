@@ -11,6 +11,7 @@ mod layout;
 mod lowering;
 mod overlay;
 mod paint;
+mod platform_views;
 mod props;
 mod retire;
 mod scroll;

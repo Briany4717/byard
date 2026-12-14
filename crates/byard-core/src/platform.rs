@@ -831,6 +831,11 @@ pub enum EventKind {
     /// Not routed to an element; the interpreter runs mounted
     /// `on notification_click` handlers.
     NotificationClick,
+    /// A platform view raised one of its declared events (RFC-0069 §2): the
+    /// view, the event's name and its value are in `InputEvent.payload` as
+    /// `InputPayload::Platform`. Routed to the element that owns the view, in
+    /// the same tick order as a tap.
+    PlatformEvent,
     /// A surface became hidden or visible again (RFC-0072 §3): `true` in
     /// `InputEvent.payload` as `InputPayload::Bool` means visible, `false`
     /// means hidden or minimised. Not routed to an element; the interpreter
@@ -927,6 +932,7 @@ impl EventKind {
             | Self::MenuCommand
             | Self::Open
             | Self::NotificationClick
+            | Self::PlatformEvent
             | Self::SurfaceVisibility
             | Self::WindowPosition
             | Self::MemoryPressure => false,
@@ -1020,6 +1026,16 @@ pub enum InputPayload {
     SmartZoom {
         /// Where it happened, in logical pixels.
         at: (f32, f32),
+    },
+    /// An event a platform view raised (RFC-0069 §2), from its OS half on the
+    /// main thread to the element in the logic thread's tree.
+    Platform {
+        /// Which mounted view raised it.
+        view: crate::render::PlatformViewId,
+        /// The declared event's name, as `byld` writes it.
+        event: String,
+        /// Its value, in the boundary's data vocabulary.
+        value: crate::bridge::HostValue,
     },
 }
 

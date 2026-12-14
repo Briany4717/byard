@@ -309,6 +309,9 @@ pub trait WindowView {
     /// The view's window is about to go: detach whatever holds its native
     /// handle, before the handle stops being valid.
     fn window_destroyed(&mut self, _window: &WindowContext<'_>) {}
+
+    /// The view's surface was occluded or revealed by the windowing system.
+    fn window_occluded(&mut self, _surface: SurfaceId, _occluded: bool) {}
 }
 
 /// The views a host tells about its windows (RFC-0069 §1).
@@ -349,6 +352,13 @@ impl WindowViews {
     pub fn destroyed(&mut self, window: &WindowContext<'_>) {
         for view in &mut self.views {
             view.window_destroyed(window);
+        }
+    }
+
+    /// Tells every view that `surface` was occluded or revealed.
+    pub fn occluded(&mut self, surface: SurfaceId, occluded: bool) {
+        for view in &mut self.views {
+            view.window_occluded(surface, occluded);
         }
     }
 }

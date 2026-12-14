@@ -118,6 +118,10 @@ pub struct App {
     pub(crate) on_memory_pressure: Option<MemoryPressureHook>,
     /// The views this app tells about its windows (RFC-0069 §1).
     views: WindowViews,
+    /// The platform-view presenter, once the app registers a platform view
+    /// (RFC-0069 §2). `None` is every app that uses none, and costs nothing:
+    /// `byard_platform::views` is only instantiated inside `platform_view`.
+    platform: Option<Box<dyn byard_core::render::PlatformPresenter>>,
 }
 
 /// The program a running app reloads into, and the watcher that sends it.
@@ -163,6 +167,7 @@ impl App {
             on_fault: None,
             on_memory_pressure: None,
             views: WindowViews::new(),
+            platform: None,
         }
     }
 
@@ -346,6 +351,45 @@ impl App {
     pub fn native_view<V: byard_core::render::NativeViewMeta>(mut self) -> Self {
         if !byard_core::render::registry::register::<V>() {
             self.duplicate_views.push(V::INFO.name);
+        }
+        self
+    }
+
+    /// Registers a platform view so `byld` can name it as an element
+    /// (RFC-0069 §2): the Rust half of an OS view Byard places but never
+    /// draws.
+    ///
+    /// Declared in `byard.toml` under `[platform_views]`, with the same keys
+    /// `[native_views]` takes, so `byard check` and the editor know it without
+    /// linking the Rust. Registering two views under one name is refused and
+    /// [`run`](Self::run) says so, as for native views.
+    ///
+    /// ```no_run
+    /// # use byard::render::{Host, PlatformView, PlatformViewError};
+    /// # #[byard::platform_view(name = "WebView")]
+    /// # #[derive(Default)]
+    /// # struct WebView {}
+    /// # impl PlatformView for WebView {
+    /// #     fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
+    /// #         Ok(())
+    /// #     }
+    /// # }
+    /// # fn main() -> Result<(), byard::ByardError> {
+    /// byard::App::new("src/main.byd")
+    ///     .platform_view::<WebView>()
+    ///     .run()
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn platform_view<V: byard_core::render::PlatformViewMeta>(mut self) -> Self {
+        if !byard_core::render::platform::register::<V>() {
+            self.duplicate_views.push(V::INFO.name);
+        }
+        if self.platform.is_none() {
+            let shared = byard_platform::PlatformViewsShared::new();
+            self.views
+                .add(byard_platform::PlatformViews::new(shared.clone()));
+            self.platform = Some(Box::new(shared));
         }
         self
     }
@@ -560,6 +604,7 @@ impl App {
             open_schemes,
             initial_open: opens,
             pending_notification_clicks: click.into_iter().collect(),
+            platform: self.platform,
         };
         Launch {
             title: self.title.clone(),
@@ -787,7 +832,8 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
         return Err(ByardError::compile(declares_no_view(program.source_map)));
     }
     let manifest_path = manifest.project_root.join("byard.toml");
-    check_declared_views(&manifest.native_views, &manifest_path)?;
+    check_declared_views(&manifest.native_views, &manifest_path, false)?;
+    check_declared_views(&manifest.platform_views, &manifest_path, true)?;
     let icon = match &manifest.icon {
         Some(path) => {
             let image = image::open(path)
@@ -910,6 +956,9 @@ struct Host {
     /// Notification clicks that arrived before the engine was up (a click
     /// that relaunched the app, RFC-0073 §5), delivered once it is.
     pending_notification_clicks: Vec<String>,
+    /// The platform-view presenter, when the app registered a platform view
+    /// (RFC-0069 §2).
+    platform: Option<Box<dyn byard_core::render::PlatformPresenter>>,
 }
 
 impl PlatformHost for Host {
@@ -1458,6 +1507,13 @@ impl Host {
         logical: (f32, f32),
     ) -> Result<(), ByardError> {
         engine.set_frame_waker(waker);
+        // RFC-0069 §3: the OS views are moved inside the transaction that
+        // presents the frame. Without a platform view there is no presenter
+        // and the engine presents exactly as before.
+        let has_platform = self.platform.is_some();
+        if let Some(presenter) = self.platform.take() {
+            engine.set_platform_presenter(presenter);
+        }
         self.width_bits
             .store(logical.0.to_bits(), Ordering::Relaxed);
         self.height_bits
@@ -1478,11 +1534,17 @@ impl Host {
         let faults = std::mem::take(&mut self.faults);
         let on_memory_pressure = self.on_memory_pressure.take();
 
+        let platform_channels =
+            has_platform.then(|| (engine.platform_change_sender(), engine.input_sender()));
+
         engine.start_logic_from_view(move |_arena| {
             let mut interp = Interpreter::new();
             // macOS has a real menu bar; elsewhere Byard draws it in the
             // window (RFC-0071 §3).
             interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
+            if let Some((changes, input)) = platform_channels {
+                interp.set_platform_channels(changes, input);
+            }
             if let Some(hook) = on_memory_pressure {
                 interp.set_memory_pressure_hook(hook);
             }
@@ -1781,24 +1843,40 @@ impl LogicRuntime for AppRuntime {
     }
 }
 
-/// Refuses a manifest whose `[native_views]` describes an element differently
-/// from the view the app registered under that name.
+/// Refuses a manifest whose `[native_views]` or `[platform_views]` describes
+/// an element differently from the view the app registered under that name.
 ///
 /// The declaration is what `byard check` and the editor go by, and the
 /// registered view is what runs. If the two disagree, a program that checks
 /// clean can fail in the app, or the other way round, so the app says which
-/// property is off instead of starting.
+/// property is off instead of starting. `platform` picks which registry, and
+/// which table the message names.
 fn check_declared_views(
     declared: &[byard_project::manifest::NativeViewDecl],
     manifest: &Path,
+    platform: bool,
 ) -> Result<(), ByardError> {
     use byard_core::render::registry;
+    let table = if platform {
+        "platform_views"
+    } else {
+        "native_views"
+    };
     for view in declared {
-        let Some(info) = registry::info(&view.name) else {
+        // A platform view has props and events only; commands are a native
+        // view's (RFC-0070 §4).
+        let found: Option<(
+            &[byard_core::render::NativeProp],
+            &[registry::NativeCommand],
+        )> = if platform {
+            byard_core::render::platform::info(&view.name).map(|i| (i.props, &[][..]))
+        } else {
+            registry::info(&view.name).map(|i| (i.props, i.commands))
+        };
+        let Some((props, commands)) = found else {
             continue;
         };
-        let registered: Vec<registry::DeclaredProp> = info
-            .props
+        let registered: Vec<registry::DeclaredProp> = props
             .iter()
             .map(|p| registry::DeclaredProp {
                 name: p.name.to_string(),
@@ -1828,7 +1906,7 @@ fn check_declared_views(
                 line: None,
                 message: format!(
                     "byard.toml declares `{}` with the properties [{}], and the view registered \
-                     under that name has [{}]. `[native_views.{}]` is what `byard check` and the \
+                     under that name has [{}]. `[{table}.{}]` is what `byard check` and the \
                      editor go by, so it has to say what the view takes.",
                     view.name,
                     written.join(", "),
@@ -1839,52 +1917,64 @@ fn check_declared_views(
         }
         // The commands, checked the same way: a declaration is what the
         // checker resolves a call against, and the Rust type is what runs it.
-        let registered_commands: Vec<registry::DeclaredCommand> = info
-            .commands
+        check_declared_commands(view, commands, manifest, table)?;
+    }
+    Ok(())
+}
+
+/// Checks that the `commands` table byard.toml declares for `view` says what
+/// the registered view's commands are (RFC-0070 §4).
+fn check_declared_commands(
+    view: &byard_project::manifest::NativeViewDecl,
+    commands: &[byard_core::render::registry::NativeCommand],
+    manifest: &Path,
+    table: &str,
+) -> Result<(), ByardError> {
+    use byard_core::render::registry;
+    let registered_commands: Vec<registry::DeclaredCommand> = commands
+        .iter()
+        .map(|c| registry::DeclaredCommand {
+            name: c.name.to_string(),
+            args: c.args.to_vec(),
+            returns: c.returns,
+        })
+        .collect();
+    let describe_commands = |commands: &[registry::DeclaredCommand]| {
+        let mut all: Vec<String> = commands
             .iter()
-            .map(|c| registry::DeclaredCommand {
-                name: c.name.to_string(),
-                args: c.args.to_vec(),
-                returns: c.returns,
+            .map(|c| {
+                let args: Vec<String> = c.args.iter().map(|a| format!("{a:?}")).collect();
+                format!(
+                    "{}({}) -> {}",
+                    c.name,
+                    args.join(", "),
+                    c.returns
+                        .map_or_else(|| "unit".to_string(), |r| format!("{r:?}"))
+                )
             })
             .collect();
-        let describe_commands = |commands: &[registry::DeclaredCommand]| {
-            let mut all: Vec<String> = commands
-                .iter()
-                .map(|c| {
-                    let args: Vec<String> = c.args.iter().map(|a| format!("{a:?}")).collect();
-                    format!(
-                        "{}({}) -> {}",
-                        c.name,
-                        args.join(", "),
-                        c.returns
-                            .map_or_else(|| "unit".to_string(), |r| format!("{r:?}"))
-                    )
-                })
-                .collect();
-            all.sort();
-            all
-        };
-        let (written, real) = (
-            describe_commands(&view.commands),
-            describe_commands(&registered_commands),
-        );
-        if written != real {
-            return Err(ByardError::project(ProjectError::Manifest {
-                path: manifest.to_path_buf(),
-                line: None,
-                message: format!(
-                    "byard.toml declares `{}` with the commands [{}], and the view registered \
-                     under that name has [{}]. `[native_views.{}.commands]` is what \
-                     `byard check` and the editor go by, so it has to say what the view \
-                     exposes.",
-                    view.name,
-                    written.join(", "),
-                    real.join(", "),
-                    view.name
-                ),
-            }));
-        }
+        all.sort();
+        all
+    };
+    let (written, real) = (
+        describe_commands(&view.commands),
+        describe_commands(&registered_commands),
+    );
+    if written != real {
+        return Err(ByardError::project(ProjectError::Manifest {
+            path: manifest.to_path_buf(),
+            line: None,
+            message: format!(
+                "byard.toml declares `{}` with the commands [{}], and the view registered \
+                 under that name has [{}]. `[{table}.{}.commands]` is what \
+                 `byard check` and the editor go by, so it has to say what the view \
+                 exposes.",
+                view.name,
+                written.join(", "),
+                real.join(", "),
+                view.name
+            ),
+        }));
     }
     Ok(())
 }
@@ -2223,13 +2313,15 @@ mod tests {
         assert!(
             check_declared_views(
                 &declared(vec![prop("value", NativePropType::Float)]),
-                manifest
+                manifest,
+                false
             )
             .is_ok()
         );
         let renamed = check_declared_views(
             &declared(vec![prop("level", NativePropType::Float)]),
             manifest,
+            false,
         )
         .unwrap_err();
         assert!(
@@ -2246,6 +2338,7 @@ mod tests {
         let retyped = check_declared_views(
             &declared(vec![prop("value", NativePropType::Color)]),
             manifest,
+            false,
         );
         assert!(retyped.is_err(), "a different type is a different property");
         // A name nothing registered is not this check's business.
@@ -2254,7 +2347,7 @@ mod tests {
             props: Vec::new(),
             commands: Vec::new(),
         }];
-        assert!(check_declared_views(&other, manifest).is_ok());
+        assert!(check_declared_views(&other, manifest, false).is_ok());
     }
 
     /// A command declaration that has drifted from the view registered under
@@ -2291,13 +2384,15 @@ mod tests {
         assert!(
             check_declared_views(
                 &declared(vec![command("reset", Some(NativePropType::Int))]),
-                manifest
+                manifest,
+                false,
             )
             .is_ok()
         );
         let unknown = check_declared_views(
             &declared(vec![command("reload", Some(NativePropType::Int))]),
             manifest,
+            false,
         )
         .unwrap_err()
         .to_string();
@@ -2310,6 +2405,7 @@ mod tests {
         let retyped = check_declared_views(
             &declared(vec![command("reset", Some(NativePropType::Str))]),
             manifest,
+            false,
         );
         assert!(retyped.is_err(), "a different type is a different command");
     }

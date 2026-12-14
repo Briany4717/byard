@@ -106,6 +106,10 @@ pub use byard_macro::native_view;
 /// Exposes `#[command]` methods on a native view's `impl NativeView` block to
 /// byld as `name.method(args)` (RFC-0070 §4).
 pub use byard_macro::commands;
+/// Marks a Rust struct as a platform view (RFC-0069 §2): the Rust half of an OS
+/// view Byard places but never draws. Generates the same catalog entry as
+/// `#[native_view]`, so `byld` treats both alike.
+pub use byard_macro::platform_view;
 
 /// A `Send + Sync + Clone` handle for waking the app from another thread
 /// (RFC-0070 §3).

@@ -73,6 +73,7 @@ impl Interpreter {
                         entry.view.on_unmount();
                     }
                 }
+                RenderNode::Platform { slot, .. } => self.retire_platform_view(slot),
                 RenderNode::Text { .. }
                 | RenderNode::Spacer { .. }
                 | RenderNode::Image { .. }

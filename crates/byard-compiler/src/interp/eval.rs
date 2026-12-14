@@ -54,6 +54,7 @@ mod menus;
 mod navigation;
 mod overlay;
 mod paint;
+mod platform_views;
 mod popups;
 mod props;
 mod radio_tree;
@@ -86,6 +87,9 @@ use super::{bridge, dates, edit, env, events, intrinsics, shape, theme};
 use crate::diagnostics::{CompileError, Span};
 use crate::parser::ast::{Attr, ElementNode, Expr, Member, Param, StateBlock, Type, ViewDecl};
 use crate::symbol::Symbol;
+use byard_core::bridge::HostValue;
+use byard_core::relay::InputSender;
+use byard_core::render::{Placement, PlatformViewId};
 
 /// The source range a list of members covers, as one span, the union of their
 /// own spans. Used to name a `when` branch's extent so its animation state can
@@ -341,6 +345,25 @@ pub enum RenderNode {
         /// what lets two calls of one view keep their own animations.
         inst: u32,
     },
+    /// A platform view (RFC-0069 §2): an element whose OS view lives on the
+    /// main thread and which Byard places but never draws.
+    ///
+    /// A leaf like a native view: layout gives it a box, and the paint pass
+    /// records that box as a [`Placement`] instead of emitting instances.
+    Platform {
+        /// The registered name, which is also what `byld` calls it.
+        name: Symbol,
+        /// Styling attributes, including the view's own declared props.
+        attrs: Vec<Attr>,
+        /// `on <state> { … }` blocks (RFC-0016) overlaid at render time.
+        state_blocks: Vec<StateBlock>,
+        /// The instance environment captured at lower time (RFC-0019 §2).
+        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        /// The platform-view table slot this element owns.
+        slot: usize,
+        /// The view instance this node was lowered inside, as on `Native`.
+        inst: u32,
+    },
     /// An MSDF vector glyph, the `VectorIcon` intrinsic (RFC-0009 §1)
     /// routed to the `VectorMSDF` pipeline.
     Vector {
@@ -472,6 +495,7 @@ impl RenderNode {
             | Self::Spacer { inst, .. }
             | Self::Image { inst, .. }
             | Self::Native { inst, .. }
+            | Self::Platform { inst, .. }
             | Self::Vector { inst, .. }
             | Self::Canvas { inst, .. }
             | Self::Overlay { inst, .. } => *inst,
@@ -1052,6 +1076,13 @@ pub struct Interpreter {
     wake_state: WakeState,
     /// Native-view slots painted during the current surface's render walk.
     rendered_native_slots: Vec<usize>,
+    /// Live platform-view state (RFC-0069 §2), allocated only when a program
+    /// actually mounts a platform view or receives platform channels.
+    platform: Option<Box<PlatformState>>,
+    /// Attributes of the elements being lowered that an OS view cannot follow
+    /// exactly (RFC-0069 §4), innermost last. A platform view lowered inside
+    /// them is warned about once, at check time.
+    platform_approx: Vec<&'static str>,
     /// Per-slot cursor set by a native view's `on_event` via `cx.set_cursor`
     /// (RFC-0073 §4). Kept in sync with [`native_views`](Self::native_views).
     native_cursors: Vec<Option<byard_core::CursorIcon>>,
@@ -1233,7 +1264,9 @@ pub struct Interpreter {
     /// Whether the host draws menus itself (macOS, Windows); `false` draws
     /// them in the window, as Linux and every shot do.
     native_menus: bool,
-    /// The surface being drawn, which a menu change is about.
+    /// The surface being drawn, or whose events are being dispatched: what a
+    /// menu change is about, and the window a platform view made then belongs
+    /// to. `MAIN` for the one-window program.
     current_surface: byard_core::SurfaceId,
     /// RFC-0042: the accessibility tree being built by the paint walk, when
     /// the frame asked for one. Empty, and unallocated, otherwise.
@@ -1286,6 +1319,38 @@ pub struct Interpreter {
 pub(super) struct NativeEntry {
     pub(super) view: Box<dyn byard_core::render::NativeView>,
     pub(super) wake_slot: std::sync::Arc<byard_core::relay::WakeSlot>,
+}
+
+/// Platform-view runtime state on [`Interpreter`], boxed so programs without
+/// platform views pay only a `None` pointer.
+#[derive(Default)]
+pub(super) struct PlatformState {
+    pub(super) views: Vec<Option<PlatformEntry>>,
+    pub(super) next_id: u32,
+    pub(super) tx: Option<byard_core::relay::PlatformChangeSender>,
+    pub(super) input: Option<InputSender>,
+    pub(super) rendered_slots: Vec<usize>,
+}
+
+/// What the logic side keeps about one platform-view element (RFC-0069 §2).
+pub(super) struct PlatformEntry {
+    /// The id the main thread knows its OS view by.
+    pub(super) id: PlatformViewId,
+    /// The surface it is placed in.
+    pub(super) surface: byard_core::SurfaceId,
+    /// The wake slot behind the [`Wake`](byard_core::Wake) its OS half holds.
+    pub(super) wake_slot: std::sync::Arc<byard_core::relay::WakeSlot>,
+    /// The prop values already sent, so only changes are queued.
+    pub(super) sent: Vec<(Symbol, HostValue)>,
+    /// This frame's lowered handlers, by declared event name.
+    pub(super) handlers: Vec<(String, super::events::Action)>,
+    /// The placement last sent, or `None` before the first paint.
+    pub(super) shown: Option<Placement>,
+    /// The rect last sent, kept to hide with when the element stops drawing.
+    pub(super) rect: Option<byard_core::frame::Rect>,
+    /// The approximated attributes already warned about, so one warning per
+    /// view per attribute, not per frame.
+    pub(super) warned: std::collections::HashSet<String>,
 }
 
 /// Per-tick wake state tracked by [`Interpreter`].
@@ -1389,6 +1454,18 @@ pub enum PerfWarning {
     MeasureFeedback {
         /// Source offset of the `on measure` declaration.
         span: Span,
+    },
+    /// A platform view is inside something the OS view cannot follow exactly
+    /// (RFC-0069 §4): a rotation, a scale or a path clip. Said once per view
+    /// and attribute, naming the attribute and the platform, so nothing
+    /// degrades silently.
+    PlatformViewApproximated {
+        /// The element name.
+        view: String,
+        /// The attribute that cannot be followed.
+        attribute: String,
+        /// The platform it is approximated on.
+        platform: String,
     },
 }
 
@@ -2293,6 +2370,7 @@ impl Interpreter {
         // that returns before layout.
         self.measure_fired = false;
         self.elem_uids.clear();
+        self.clear_rendered_platform_slots();
 
         // RFC-0034: the registered families ride every frame, not just the one
         // after registration. The relay keeps only the latest frame, so a pool
@@ -2722,6 +2800,10 @@ impl Interpreter {
         // widget that asked for a tile on the frame it mounted has its request
         // in flight rather than waiting a frame for nothing.
         self.dispatch_native_calls(frame);
+        // RFC-0069 §4: a platform view that was not drawn this frame (a
+        // `NavStack` screen underneath, a branch a `when` stopped taking) is
+        // hidden, not destroyed, so it keeps its state.
+        self.finish_platform_frame(frame);
         self.access_end(frame);
         // RFC-0066: what drew this frame is what "was drawn" means for the
         // next one, so an `on enter` plays when an element comes back.
@@ -2909,6 +2991,10 @@ impl Interpreter {
         for mut entry in self.native_views.drain(..).flatten() {
             entry.view.on_unmount();
         }
+        // RFC-0069 §2: the platform views of the previous tree are told their
+        // OS views go, in mount order, and the main thread destroys them.
+        self.retire_platform_views();
+        self.clear_rendered_platform_slots();
         self.native_cursors.clear();
         self.native_call_owners.clear();
         // The names and queued commands of the old tree go with it: a command
@@ -3002,6 +3088,7 @@ impl Drop for Interpreter {
         for mut entry in self.native_views.drain(..).flatten() {
             entry.view.on_unmount();
         }
+        self.retire_platform_views();
     }
 }
 

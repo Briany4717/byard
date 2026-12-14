@@ -1094,6 +1094,12 @@ impl Interpreter {
                 | CoreKind::PopupDone => {
                     consumed[i] = true;
                 }
+                // A platform view's event belongs to the element that owns
+                // the view, not to the pointer router (RFC-0069 §2).
+                CoreKind::PlatformEvent => {
+                    consumed[i] = true;
+                    self.dispatch_platform_event(ev);
+                }
                 // RFC-0073 §2: where the window is, for a drag that ends
                 // outside and reports a screen point.
                 CoreKind::WindowPosition => {
@@ -1157,6 +1163,7 @@ impl Interpreter {
                     | CoreKind::MenuCommand
                     | CoreKind::Open
                     | CoreKind::NotificationClick
+                    | CoreKind::PlatformEvent
                     | CoreKind::SurfaceVisibility
                     | CoreKind::WindowPosition
                     | CoreKind::MemoryPressure => {
@@ -1176,14 +1183,15 @@ impl Interpreter {
                     InputPayload::Key(k) => Value::Str(k.clone()),
                     // Only a `Composition` carries one, and those are consumed.
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
-                    // Only `Screens`, `Open`, `MenuCommand`, `SafeInsets` and a
-                    // notification click carry one, and each is consumed
-                    // before routing.
+                    // Only `Screens`, `Open`, `MenuCommand`, `SafeInsets`, a
+                    // notification click and `PlatformEvent` carry one, and
+                    // each is consumed before routing.
                     InputPayload::Screens(_)
                     | InputPayload::Open(_)
                     | InputPayload::Menu(_)
                     | InputPayload::Insets(_)
-                    | InputPayload::NotificationClick(_) => {
+                    | InputPayload::NotificationClick(_)
+                    | InputPayload::Platform { .. } => {
                         Value::Str(String::new())
                     }
                     // RFC-0073 §3: the gesture records a handler reads as

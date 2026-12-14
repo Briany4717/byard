@@ -32,6 +32,7 @@ pub mod pressure;
 pub mod single_instance;
 mod titlebar;
 mod unsupported;
+mod views;
 pub mod visibility;
 #[cfg_attr(
     not(target_os = "linux"),
@@ -100,6 +101,9 @@ pub use clipboard::SystemClipboard;
 pub use cursor::{CursorSink, CursorTracker};
 pub use main_thread::{MainReply, MainThreadClosed, on_main};
 pub use pressure::PressureMonitor;
+// RFC-0069 §2: the platform-view hosts, and the handle an app shares with
+// the engine's presenter.
+pub use views::{PlatformViews, PlatformViewsShared};
 pub use visibility::VisibilityTracker;
 
 /// What a program with a `Panel` is told where no Wayland shell backend can
@@ -1626,6 +1630,9 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             }
 
             WindowEvent::Occluded(occluded) => {
+                // OS views pause with their window (RFC-0069 §2), beside the
+                // visibility the program sees (RFC-0072 §3).
+                self.views.occluded(surface, occluded);
                 if let Some(vis) =
                     self.visibility
                         .on_occluded(surface, occluded, window.is_minimized())

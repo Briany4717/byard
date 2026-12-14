@@ -468,6 +468,25 @@ pub enum Member {
         /// Source span.
         span: Span,
     },
+    /// `shortcut "mod+t" #[enabled: …] => action`, an app-level key binding
+    /// (RFC-0071 §2).
+    ///
+    /// Active while its enclosing scope is mounted, in every window of the
+    /// program, wherever focus is. A press first goes to a focused text field's
+    /// editing keys and to the focused element's `key_down`, and only an
+    /// unhandled one reaches the shortcut table.
+    Shortcut {
+        /// The chord as written, `mod+shift+]`.
+        chord: String,
+        /// Source span of the chord literal alone.
+        chord_span: Span,
+        /// The attributes written on it: `enabled:` and `repeat:`.
+        attrs: Vec<Attr>,
+        /// The action a press runs.
+        action: Expr,
+        /// Source span.
+        span: Span,
+    },
     /// `on measure => action`, an element's own laid-out rect delivered back to
     /// it as a reactive value (RFC-0038).
     ///
@@ -755,6 +774,8 @@ pub enum StyleStateKind {
     /// The element is leaving, kept drawn until its motion ends: the values it
     /// goes to (RFC-0066 §3).
     Leave,
+    /// An accepted drop is hovering the element (RFC-0073 §2).
+    DropTarget,
 }
 
 impl StyleStateKind {
@@ -778,6 +799,7 @@ impl StyleStateKind {
             "focus_within" => Some(Self::FocusWithin),
             "enter" => Some(Self::Enter),
             "leave" => Some(Self::Leave),
+            "drop_target" => Some(Self::DropTarget),
             _ => None,
         }
     }
@@ -799,11 +821,12 @@ impl StyleStateKind {
             Self::FocusWithin => "focus_within",
             Self::Enter => "enter",
             Self::Leave => "leave",
+            Self::DropTarget => "drop_target",
         }
     }
 
     /// Every state name, for `closest_match` suggestions.
-    pub const NAMES: [&'static str; 13] = [
+    pub const NAMES: [&'static str; 14] = [
         "hover",
         "pressed",
         "focused",
@@ -817,6 +840,7 @@ impl StyleStateKind {
         "focus_within",
         "enter",
         "leave",
+        "drop_target",
     ];
 }
 
@@ -1109,11 +1133,19 @@ pub enum Expr {
         /// The call itself (`api.forecast("Tokyo")`), an [`Expr::Call`] whose
         /// callee is a [`Expr::Member`] on the injected handle.
         call: Box<Expr>,
+        /// `each name => action`: one run per stream item, the item bound to
+        /// `name` (RFC-0070 §1).
+        each: Option<ResultArm>,
+        /// `done => action`: once when the stream ends.
+        done: Option<ResultArm>,
         /// `ok name => action`: the success arm and the name its payload binds
         /// to.
         ok: Option<ResultArm>,
         /// `err name => action`: the failure arm.
         err: Option<ResultArm>,
+        /// `latest <call>` (RFC-0070 §2): cancel any earlier in-flight call
+        /// from the same call site in this instance before starting this one.
+        latest: bool,
         /// Source span.
         span: Span,
     },

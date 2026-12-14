@@ -34,10 +34,10 @@ View Main() {
         on focus_visible { border: 0xD0BCFF, border_width: 3 }
     }
 
-    Column #[bg: 0x14141C, p: 24, gap: 18, width: 360, grow: 1] {
+    Column #[bg: 0x14141C, p: 24, gap: 18, grow: 1] {
         Text("Tab, Space and Enter on a Box") #[font: body, color: 0xE6E1E5, size: 18, width: 312]
 
-        Row #[gap: 14, align: center] {
+        Row #[gap: 12, align: center] {
             Box #[
                 ..ring,
                 a11y_role: switch,
@@ -57,7 +57,7 @@ View Main() {
             Text("Wi-Fi") #[font: body, color: 0xCAC4D0, size: 16, width: 200]
         }
 
-        Row #[gap: 14, align: center] {
+        Row #[gap: 12, align: center] {
             Box #[
                 ..ring,
                 a11y_role: checkbox,

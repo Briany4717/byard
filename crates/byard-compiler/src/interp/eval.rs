@@ -59,6 +59,7 @@ mod radio_tree;
 mod reach;
 mod retire;
 mod scroll;
+mod shortcuts;
 mod states;
 mod surfaces;
 mod text_field;
@@ -106,6 +107,7 @@ fn members_span(members: &[Member]) -> Span {
             | Member::Route { span, .. }
             | Member::Lifecycle { span, .. }
             | Member::Timer { span, .. }
+            | Member::Shortcut { span, .. }
             | Member::Measure { span, .. }
             | Member::Change { span, .. }
             | Member::Style { span, .. } => *span,
@@ -609,6 +611,10 @@ thread_local! {
 
 /// The Dev-mode interpreter for one `View` instance: a reactive context plus
 /// the View's binding environment.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent runtime flags on the interpreter"
+)]
 #[derive(Default)]
 pub struct Interpreter {
     ctx: ReactiveCtx,
@@ -702,6 +708,9 @@ pub struct Interpreter {
     /// inside itself again, so a runaway recursion is cut once, however many
     /// times its body calls itself.
     cut_views: std::collections::HashSet<Symbol>,
+    /// Pending OS drag-out request queued when a drag on a `drag_out` element
+    /// left its window (RFC-0073 §2).
+    pending_drag_out: Option<byard_core::DragOutRequest>,
     /// How many views the current pass has expanded, against its limits.
     expansion: instance::Expansion,
     /// Current `for`-body lowering depth. Like `instance_depth`, a non-zero
@@ -1020,6 +1029,14 @@ pub struct Interpreter {
     /// frames for good but is a function of the clock alone: a shot that runs
     /// to a time need not draw the frames in between.
     endless_seq: u64,
+    /// Whether the single window of a single-surface program is currently
+    /// hidden (RFC-0072 §3). While true, `render` skips painting and
+    /// `needs_another_frame` is false.
+    main_hidden: bool,
+    /// True during the first paint of a surface right after it becomes visible
+    /// again, so `loop_elapsed` evaluates looping animations at the current
+    /// clock time instead of treating the hidden gap as offscreen pause.
+    surface_revealing: bool,
     /// First-class style values (RFC-0016): `let name = style { … }` registers
     /// its base attributes and `on <state>` blocks here, and a `..name` spread
     /// on an element splices them in at lower time. Static and view-scoped, no
@@ -1066,6 +1083,9 @@ pub struct Interpreter {
     /// exactly (RFC-0069 §4), innermost last. A platform view lowered inside
     /// them is warned about once, at check time.
     platform_approx: Vec<&'static str>,
+    /// Per-slot cursor set by a native view's `on_event` via `cx.set_cursor`
+    /// (RFC-0073 §4). Kept in sync with [`native_views`](Self::native_views).
+    native_cursors: Vec<Option<byard_core::CursorIcon>>,
     /// Tessellated path meshes, keyed by a fingerprint of the commands that
     /// produced them (RFC-0037).
     ///
@@ -1225,6 +1245,10 @@ pub struct Interpreter {
     /// continuation table and the structural effects. One field rather than
     /// six, see [`controller::Bridge`].
     bridge: controller::Bridge,
+    /// The program-wide shortcut table (RFC-0071 §2), `None` until the first
+    /// shortcut mounts: a program that declares none pays one `Option` test
+    /// per key press and nothing else.
+    shortcuts: Option<shortcuts::ShortcutTable>,
     /// RFC-0042: the accessibility tree being built by the paint walk, when
     /// the frame asked for one. Empty, and unallocated, otherwise.
     access: access::AccessScratch,
@@ -1739,13 +1763,39 @@ impl Interpreter {
         self.vector_jit.set_cache_dir(dir);
     }
 
+    /// Whether the single window of a single-surface program is currently
+    /// hidden (RFC-0072 §3).
+    #[must_use]
+    pub const fn is_main_hidden(&self) -> bool {
+        self.main_hidden
+    }
+
+    /// Whether `surface` is currently hidden (RFC-0072 §3).
+    #[must_use]
+    pub fn is_surface_hidden(&self, surface: byard_core::SurfaceId) -> bool {
+        if let Some(s) = self.surfaces.as_ref() {
+            s.live
+                .iter()
+                .find(|l| l.id == surface)
+                .is_some_and(|l| l.hidden)
+        } else {
+            self.main_hidden
+        }
+    }
+
     /// Whether any `with` animation was still in flight as of the last
     /// [`render`](Self::render). The runner keeps requesting frames while this
     /// is true and lets the app idle (0 frames) once every animation settles.
     #[must_use]
     pub fn has_active_animations(&self) -> bool {
         if self.surfaces.is_some() {
+            if self.all_surfaces_hidden() {
+                return false;
+            }
             return self.surfaces_want_frame() || self.theme_transitioning();
+        }
+        if self.main_hidden {
+            return false;
         }
         self.any_active || self.endless_seq == self.frame_seq || self.theme_transitioning()
     }
@@ -1758,7 +1808,13 @@ impl Interpreter {
     #[must_use]
     pub fn needs_another_frame_besides_loops(&self) -> bool {
         if self.surfaces.is_some() {
+            if self.all_surfaces_hidden() {
+                return false;
+            }
             return self.surfaces_want_frame() || self.theme_transitioning();
+        }
+        if self.main_hidden {
+            return false;
         }
         self.any_active || self.theme_transitioning() || self.measure_fired
     }
@@ -1771,7 +1827,13 @@ impl Interpreter {
     #[must_use]
     pub fn needs_another_frame(&self) -> bool {
         if self.surfaces.is_some() {
+            if self.all_surfaces_hidden() {
+                return false;
+            }
             return self.surfaces_want_frame() || self.theme_transitioning();
+        }
+        if self.main_hidden {
+            return false;
         }
         self.has_active_animations() || self.measure_fired
     }
@@ -2159,6 +2221,9 @@ impl Interpreter {
         self.wake_state.pending_frame |= fw;
         self.wake_state.pending_view |= vw;
         self.wake_state.last_tick_woken = false;
+        if self.main_hidden {
+            return;
+        }
         // Painting lowers the handlers of every interactive element again each
         // frame (they close over the frame's layout), and lowering a call to a
         // `fn` opens a scope for each argument. Those scopes live exactly as
@@ -2166,6 +2231,7 @@ impl Interpreter {
         // are recorded here and given back then (see `release_frame_scopes`).
         self.ctx.push_scope_tracker();
         self.render_frame(tree, frame, width, height, None);
+        self.surface_revealing = false;
         self.frame_scopes = self.ctx.pop_scope_tracker();
         // What a value raised while it was being read (a `value as Type` that
         // did not fit) is told with this frame, not the next tick's.
@@ -2626,6 +2692,10 @@ impl Interpreter {
         // end to enter from.
         self.sync_platform_focus();
 
+        // RFC-0073 §4: resolve the pointer cursor for this frame after all
+        // elements and overlays have registered their cursor regions.
+        frame.set_pointer_cursor(self.router.resolve_cursor());
+
         // RFC-0032 §R3 step 6, and the last thing this frame does before its
         // primitives leave the interpreter: replace the blanket `dirty: true`
         // every emission site writes with what actually changed, by comparing
@@ -2844,6 +2914,7 @@ impl Interpreter {
         // OS views go, in mount order, and the main thread destroys them.
         self.retire_platform_views();
         self.clear_rendered_platform_slots();
+        self.native_cursors.clear();
         self.native_call_owners.clear();
         self.native_generation = self.native_generation.wrapping_add(1);
         // Lowered standalone (by `check`, or as an app's root) nothing calls

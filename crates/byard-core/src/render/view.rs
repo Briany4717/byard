@@ -179,6 +179,33 @@ impl Handled {
     }
 }
 
+/// Context passed to [`NativeView::on_event`] so a native view can request
+/// host-level state changes while handling an event (RFC-0073 §4).
+#[derive(Debug, Default)]
+pub struct EventCtx {
+    cursor: Option<crate::platform::CursorIcon>,
+}
+
+impl EventCtx {
+    /// Creates an empty event context.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { cursor: None }
+    }
+
+    /// Requests the pointer cursor shape while the pointer is over this view
+    /// (RFC-0073 §4).
+    pub fn set_cursor(&mut self, icon: crate::platform::CursorIcon) {
+        self.cursor = Some(icon);
+    }
+
+    /// Returns the cursor requested during `on_event`, if any.
+    #[must_use]
+    pub const fn cursor(&self) -> Option<crate::platform::CursorIcon> {
+        self.cursor
+    }
+}
+
 /// The identity of one outstanding controller request a view made.
 ///
 /// A view chooses the key, so it can key by tile coordinate, by row, by
@@ -283,8 +310,8 @@ pub trait NativeView: NativeProps + 'static {
     /// Pointer events arrive by position. Key, text and input-method events
     /// arrive only while the view has focus, which is what
     /// [`NativeProps::focusable`] makes possible (RFC-0069 §10c).
-    fn on_event(&mut self, event: &Event, layout: Layout) -> Handled {
-        let _ = (event, layout);
+    fn on_event(&mut self, event: &Event, layout: Layout, cx: &mut EventCtx) -> Handled {
+        let _ = (event, layout, cx);
         Handled::No
     }
 
@@ -314,6 +341,15 @@ pub trait NativeView: NativeProps + 'static {
     /// result whose owner is gone rather than looking for somewhere to put it.
     fn on_result(&mut self, key: RequestKey, value: &HostValue) {
         let _ = (key, value);
+    }
+
+    /// Called when the surface holding this view becomes hidden (`false`) or
+    /// visible again (`true`) (RFC-0072 §3).
+    ///
+    /// A view that drives a background producer or holds a rebuildable cache
+    /// can pause or trim while unseen. The default does nothing.
+    fn on_visibility(&mut self, visible: bool) {
+        let _ = visible;
     }
 }
 
@@ -350,7 +386,7 @@ mod tests {
             );
         }
 
-        fn on_event(&mut self, event: &Event, layout: Layout) -> Handled {
+        fn on_event(&mut self, event: &Event, layout: Layout, _cx: &mut EventCtx) -> Handled {
             if event.kind == EventKind::Tap
                 && layout.contains((
                     layout.rect[0] + event.local.0,
@@ -431,7 +467,8 @@ mod tests {
             physical: crate::platform::PhysicalKey::Unidentified,
             repeat: false,
         };
-        assert_eq!(view.on_event(&hit, layout), Handled::Yes);
+        let mut cx = EventCtx::new();
+        assert_eq!(view.on_event(&hit, layout, &mut cx), Handled::Yes);
         assert_eq!(view.taps, 1);
 
         let miss = Event {
@@ -439,7 +476,7 @@ mod tests {
             ..hit
         };
         assert_eq!(
-            view.on_event(&miss, layout),
+            view.on_event(&miss, layout, &mut cx),
             Handled::No,
             "a miss must route on, or everything behind a view becomes dead"
         );
@@ -503,6 +540,7 @@ mod tests {
         }
         let mut view = JustDraws;
         let layout = Layout::new([0.0, 0.0, 10.0, 10.0]);
+        let mut cx = EventCtx::new();
         assert_eq!(
             view.on_event(
                 &Event {
@@ -519,10 +557,12 @@ mod tests {
                     physical: crate::platform::PhysicalKey::Unidentified,
                     repeat: false,
                 },
-                layout
+                layout,
+                &mut cx
             ),
             Handled::No
         );
+        assert_eq!(cx.cursor(), None);
         assert_eq!(
             view.measure(Measure::exact(4.0, 4.0)),
             Measure::exact(4.0, 4.0)

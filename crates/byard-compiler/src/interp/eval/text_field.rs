@@ -810,6 +810,9 @@ impl Interpreter {
         let on_edit = self.field_actions(attrs, bounds, &["input", "change"]);
         let on_typed = self.field_actions(attrs, bounds, &["text_input"]);
         let on_key = self.field_actions(attrs, bounds, &["key_down"]);
+        // With no `key_down` of its own, the field claims only its editing
+        // keys, so every other chord still reaches a shortcut (RFC-0071 §2).
+        let only_editing = on_key.is_empty();
         let on_submit = self.field_actions(attrs, bounds, &["submit"]);
 
         // Handlers: typing and the keys edit the value at the caret, the
@@ -857,7 +860,11 @@ impl Interpreter {
                 ),
             ];
             for (kind, action) in events {
-                self.router.on(idx, hit_rect, kind, action);
+                if kind == Kind::KeyDown && only_editing {
+                    self.router.on_text_key(idx, hit_rect, action);
+                } else {
+                    self.router.on(idx, hit_rect, kind, action);
+                }
             }
             // RFC-0064: a multiline field scrolls with the wheel and a
             // trackpad, ahead of what is around it; `dispatch_events` asks it.

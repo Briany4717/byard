@@ -290,6 +290,12 @@ fn a_continuation_is_one_shot() {
     let mut harness = Harness::new(SAY_VIEW);
     harness.tap(50.0, 40.0);
     assert_eq!(harness.interp.outstanding_continuations(), 1);
+    while harness.calls.load(Ordering::SeqCst) == 0 {
+        std::thread::yield_now();
+    }
+    // Let the pool task send its reply before the reload cancels it, so
+    // `pump` observes a reply that actually arrived for the old program.
+    std::thread::sleep(std::time::Duration::from_millis(10));
     harness.pump();
     assert_eq!(harness.interp.outstanding_continuations(), 0);
 
@@ -306,6 +312,12 @@ fn a_reply_for_a_reloaded_program_is_discarded_not_applied() {
     let mut harness = Harness::new(SAY_VIEW);
     harness.tap(50.0, 40.0);
     assert_eq!(harness.interp.outstanding_continuations(), 1);
+    while harness.calls.load(Ordering::SeqCst) == 0 {
+        std::thread::yield_now();
+    }
+    // Let the pool task send its reply before the reload cancels it, so
+    // `pump` observes a reply that actually arrived for the old program.
+    std::thread::sleep(std::time::Duration::from_millis(10));
 
     let replacement = parse(SAY_VIEW);
     harness.interp.reload(
@@ -717,6 +729,10 @@ struct Greeter {
 impl Controller for Greeter {
     fn type_name(&self) -> &'static str {
         "Greeter"
+    }
+
+    fn stream_methods(&self) -> &'static [&'static str] {
+        &["countdown"]
     }
 
     fn invoke(

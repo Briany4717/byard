@@ -34,7 +34,12 @@ impl NativeView for InputProbe {
         cx.set_ime_area([4.0, 6.0, 2.0, 18.0]);
     }
 
-    fn on_event(&mut self, event: &Event, _layout: Layout) -> Handled {
+    fn on_event(
+        &mut self,
+        event: &Event,
+        _layout: Layout,
+        _cx: &mut byard_core::render::EventCtx,
+    ) -> Handled {
         EVENTS
             .lock()
             .expect("the probe's event log")

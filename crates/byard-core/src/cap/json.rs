@@ -127,7 +127,17 @@ impl Controller for Json {
         method: &str,
         args: Vec<HostValue>,
     ) -> BoxFuture<'static, Result<HostValue, HostValue>> {
-        let out = match method {
+        // The work happens inside the future, on the pool: the part of
+        // `invoke` before it runs on the logic thread, and a large document
+        // must not stall a frame there.
+        let method = method.to_string();
+        Box::pin(async move { Self::run(&method, &args) })
+    }
+}
+
+impl Json {
+    fn run(method: &str, args: &[HostValue]) -> Result<HostValue, HostValue> {
+        match method {
             "parse" => match args.first() {
                 Some(HostValue::Str(text)) => parse(text).ok_or_else(|| {
                     // Malformed input is an ordinary failure of a parse, not a
@@ -148,8 +158,7 @@ impl Controller for Json {
                 "unknown_method",
                 &format!("`Json` has no method `{other}`"),
             )),
-        };
-        Box::pin(async move { out })
+        }
     }
 }
 

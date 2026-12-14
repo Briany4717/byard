@@ -64,7 +64,9 @@ pub use platform::{
     PlatformViewId, PlatformViewInfo, PlatformViewMeta,
 };
 pub use registry::{NativeProp, NativePropType, NativeViewInfo, NativeViewMeta};
-pub use view::{AttachCtx, Event, Handled, Layout, Measure, NativeProps, NativeView, RequestKey};
+pub use view::{
+    AttachCtx, Event, EventCtx, Handled, Layout, Measure, NativeProps, NativeView, RequestKey,
+};
 
 /// How a texture is fitted into the rectangle it is drawn in, for
 /// [`RenderCtx::draw_texture`].
@@ -95,5 +97,5 @@ pub use crate::encoder::decorated_box::DecoratedBoxPipeline;
 pub use crate::encoder::pipeline::{BatchDraw, PipelineCtx, RenderPipeline, SegmentDraw};
 /// The instance records the core pipelines draw.
 pub use crate::frame::{BoxInstance, CanvasShape, DecoratedBox, Transform};
-/// The event vocabulary [`Event`] carries.
-pub use crate::platform::{EventKind, InputPayload};
+/// The event vocabulary [`Event`] carries and the cursor shapes [`EventCtx`] takes.
+pub use crate::platform::{CursorIcon, EventKind, InputPayload};

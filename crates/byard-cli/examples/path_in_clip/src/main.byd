@@ -3,7 +3,7 @@
 //
 //   byard shot crates/byard-cli/examples/path_in_clip --size 300x120 -o clip.png
 View Main() {
-    Column #[bg: 0x1C1B1F, p: 16, gap: 12] {
+    Column #[bg: 0x1C1B1F, p: 16, gap: 12, grow: 1] {
         Clip #[width: 120, height: 24] {
             Canvas #[width: 400, height: 24] {
                 path(stroke: 0xD0BCFF, stroke_width: 4, cap: round, join: round) {

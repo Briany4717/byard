@@ -538,8 +538,16 @@ impl LogicRuntime for ByldRuntime {
         self.interp.needs_another_frame()
     }
 
+    fn is_surface_hidden(&self) -> bool {
+        self.interp.is_main_hidden()
+    }
+
     fn multi_surface(&self) -> bool {
         self.multi
+    }
+
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.interp.take_drag_out()
     }
 
     fn evaluate_surfaces(
@@ -1616,6 +1624,27 @@ impl App {
         }
     }
 
+    /// Passes a drop on to the program (RFC-0073 §2), as a hover or a release.
+    fn push_drop(
+        &self,
+        surface: byard_core::SurfaceId,
+        kind: byard_core::platform::EventKind,
+        data: byard_core::DropData,
+    ) {
+        if let Some(engine) = &self.engine {
+            let at = data.at;
+            engine.push_input(byard_core::platform::InputEvent {
+                surface,
+                kind,
+                pos: at,
+                delta: (0.0, 0.0),
+                payload: Some(byard_core::platform::InputPayload::Drop(data)),
+                time_ms: now_ms(),
+                mods: self.mods,
+            });
+        }
+    }
+
     /// What follows every presented frame: the telemetry, the statusline, the
     /// trace and the HUD's reading.
     fn after_render(&mut self) {
@@ -1781,6 +1810,26 @@ impl PlatformHost for App {
             .as_ref()
             .map(|e| e.drain_surface_changes().collect())
             .unwrap_or_default()
+    }
+
+    fn on_surface_visibility(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        visibility: byard_core::SurfaceVisibility,
+    ) {
+        if let Some(e) = self.engine.as_mut() {
+            e.set_surface_visibility(surface, visibility);
+        }
+    }
+
+    fn next_visibility_deadline(&self) -> Option<std::time::Instant> {
+        self.engine.as_ref()?.next_visibility_deadline()
+    }
+
+    fn release_hidden_surfaces(&mut self, now: std::time::Instant) {
+        if let Some(e) = self.engine.as_mut() {
+            e.release_hidden_surfaces(now);
+        }
     }
 
     fn on_surface_created(
@@ -2067,6 +2116,19 @@ impl PlatformHost for App {
         }
     }
 
+    fn cursor(&self, surface: byard_core::SurfaceId) -> byard_core::CursorIcon {
+        let Some(engine) = self.engine.as_ref() else {
+            return byard_core::CursorIcon::Default;
+        };
+        if self.multi {
+            engine
+                .latest_frame_for(surface)
+                .map_or(byard_core::CursorIcon::Default, |f| f.pointer_cursor())
+        } else {
+            engine.cursor()
+        }
+    }
+
     fn on_access_active(&mut self, active: bool) {
         if let Some(engine) = &self.engine {
             engine.set_access_active(active);
@@ -2116,6 +2178,48 @@ impl PlatformHost for App {
                 mods: self.mods,
             });
         }
+    }
+
+    fn on_drag_entered(&mut self, surface: byard_core::SurfaceId, data: byard_core::DropData) {
+        self.push_drop(surface, byard_core::platform::EventKind::DragOver, data);
+    }
+
+    fn on_drag_left(&mut self, surface: byard_core::SurfaceId) {
+        if let Some(engine) = &self.engine {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface,
+                kind: byard_core::platform::EventKind::DragLeave,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
+                payload: None,
+                time_ms: now_ms(),
+                mods: self.mods,
+            });
+        }
+    }
+
+    fn on_drop(&mut self, surface: byard_core::SurfaceId, data: byard_core::DropData) {
+        self.push_drop(surface, byard_core::platform::EventKind::Drop, data);
+    }
+
+    fn on_window_moved(&mut self, surface: byard_core::SurfaceId, x: f64, y: f64) {
+        if let Some(engine) = &self.engine {
+            #[allow(clippy::cast_possible_truncation)]
+            let at = (x as f32, y as f32);
+            engine.push_input(byard_core::platform::InputEvent {
+                surface,
+                kind: byard_core::platform::EventKind::WindowPosition,
+                pos: at,
+                delta: (0.0, 0.0),
+                payload: None,
+                time_ms: now_ms(),
+                mods: self.mods,
+            });
+        }
+    }
+
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.engine.as_ref().and_then(Engine::take_drag_out)
     }
 }
 

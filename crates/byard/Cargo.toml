@@ -59,5 +59,9 @@ wayland-shell = ["byard-platform/wayland-shell", "byard-cli?/wayland-shell"]
 # DXGI shared handle). Opt-in; nothing of it is compiled when off.
 external-textures = ["byard-core/external-textures"]
 
+[dev-dependencies]
+# One GPU device for the whole test process, used by one test at a time.
+byard-test-gpu = { path = "../byard-test-gpu" }
+
 [lints]
 workspace = true

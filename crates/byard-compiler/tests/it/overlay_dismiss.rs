@@ -48,6 +48,7 @@ fn ev(kind: EventKind, pos: (f32, f32), t: u64) -> InputEvent {
         payload: None,
         time_ms: t,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }
 }
 
@@ -106,6 +107,7 @@ impl App {
             payload: Some(InputPayload::Str("Escape".into())),
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         }]);
         self.render();
     }

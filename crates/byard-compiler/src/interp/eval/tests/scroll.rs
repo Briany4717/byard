@@ -47,6 +47,7 @@ fn wheel_over_a_scrollview_scrolls_and_clamps_the_offset() {
             payload: None,
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         }]);
         interp.tick();
         let mut f = byard_core::frame::RenderFrame::new();
@@ -161,6 +162,7 @@ fn drag_on_scrollview_content_scrolls_and_clamps() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
 
     // Press on inert content, then drag up 50px → content scrolls down 50.
@@ -230,6 +232,7 @@ fn page_snap_settles_to_nearest_page_on_release() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
 
     interp.dispatch_events(&[ev(K::PointerDown, 50.0, 50.0)]);
@@ -277,6 +280,7 @@ fn on_end_reached_fires_once_past_threshold() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     assert_eq!(
         interp.peek(loaded),
@@ -363,6 +367,7 @@ fn page_reflects_on_wheel_scroll_without_a_release() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     assert_eq!(
         interp.peek(pg),
@@ -402,6 +407,7 @@ fn wheel_scroll_snaps_to_a_page_after_settling() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     // Render successive idle frames with the offset held still; the settle
     // counts stable frames and snaps once it reaches its threshold.
@@ -450,6 +456,7 @@ fn wheel_scroll_does_not_snap_while_still_moving() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     // Several small scrolls, each followed by a render (offset keeps moving),
     // so the settle count resets every frame and never snaps mid-motion.
@@ -504,6 +511,7 @@ fn snap_page_keyword_is_not_shadowed_by_a_same_named_var() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     for _ in 0..8 {
         interp.render(&tree, &mut frame, 400.0, 300.0);
@@ -560,6 +568,7 @@ fn page_snap_glides_smoothly_when_a_clock_is_advancing() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     let mut saw_intermediate = false;
     for step in 1..=60 {
@@ -609,6 +618,7 @@ fn momentum_scroll_does_not_snap_until_it_goes_quiet() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     // Five momentum frames (input every frame) accumulate to offset 75 without
     // ever snapping, each event restarts the quiet countdown.
@@ -672,6 +682,7 @@ fn item_snap_settles_to_the_nearest_child_boundary() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     for _ in 0..8 {
         interp.render(&tree, &mut frame, 400.0, 300.0);
@@ -717,6 +728,7 @@ fn fast_fling_projects_one_page_forward() {
         payload: None,
         time_ms: t,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     // Two quick flicks 20px apart in 40ms → ~500 px/s, well past 150 dp/s, but
     // the offset only reaches 40, short of the page-0→1 midpoint (50).
@@ -998,6 +1010,7 @@ fn item_snap_align_center_centres_the_item() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     for _ in 0..8 {
         interp.render(&tree, &mut frame, 400.0, 300.0);
@@ -1043,6 +1056,7 @@ fn snap_spring_override_checks_and_snaps() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     for _ in 0..8 {
         interp.render(&tree, &mut frame, 400.0, 300.0);
@@ -1115,6 +1129,7 @@ fn pull_past_threshold_fires_refresh_and_retracts_when_cleared() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     // Press at the top, drag down 130px (past the elastic threshold), release.
     interp.dispatch_events(&[ev(K::PointerDown, 12.0)]);
@@ -1158,6 +1173,7 @@ fn short_pull_retracts_without_refreshing() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     // Only a 20px pull, well under the threshold.
     interp.dispatch_events(&[ev(K::PointerDown, 12.0)]);
@@ -1202,6 +1218,7 @@ fn drag_defers_to_interactive_children() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
 
     // Press on the Button (top 60px), then drag: the button owns the press,
@@ -1269,6 +1286,7 @@ fn horizontal_scrollview_scrolls_offset_x_by_wheel() {
             payload: None,
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         }]);
         interp.tick();
     };
@@ -1333,6 +1351,7 @@ fn both_axis_scrollview_pans_in_two_dimensions_by_drag() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
 
     // Press mid-viewport, drag up-left 60px each → pan right 60, down 60.
@@ -1436,6 +1455,7 @@ fn windowed_scrollview_preserves_scroll_extent() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     let clamped = match interp.peek(y) {
         Value::Float(f) => f as f32,

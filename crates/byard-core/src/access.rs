@@ -28,7 +28,7 @@ use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 
 use crate::frame::Rect;
-use crate::platform::{EventKind, InputEvent, InputPayload};
+use crate::platform::{EventKind, InputEvent, InputPayload, KeyModifiers};
 
 /// A node's identity: the element's index in the lowered tree, the same index
 /// the event router uses to address an element (RFC-0042 §4).
@@ -836,6 +836,26 @@ pub struct AccessRequest {
     pub action: AccessAction,
 }
 
+/// One input event an accessibility request stands for: at `pos`, on
+/// `surface`, with no keyboard modifiers (an assistive technology has none).
+fn access_event(
+    surface: crate::SurfaceId,
+    kind: EventKind,
+    pos: (f32, f32),
+    payload: Option<InputPayload>,
+    time_ms: u64,
+) -> InputEvent {
+    InputEvent::new(
+        surface,
+        kind,
+        pos,
+        (0.0, 0.0),
+        payload,
+        time_ms,
+        KeyModifiers::default(),
+    )
+}
+
 impl AccessRequest {
     /// The input events this request stands for, read against the `tree` the
     /// assistive technology was looking at (RFC-0042 §5).
@@ -860,16 +880,7 @@ impl AccessRequest {
         let Some(node) = tree.node(self.target) else {
             return Vec::new();
         };
-        let event = |kind, pos, payload| InputEvent {
-            surface,
-            kind,
-            pos,
-            delta: (0.0, 0.0),
-            payload,
-            time_ms,
-            // An assistive technology's request comes with no keyboard.
-            mods: crate::platform::KeyModifiers::default(),
-        };
+        let event = |kind, pos, payload| access_event(surface, kind, pos, payload, time_ms);
         let allowed = |a: AccessActions| node.actions.contains(a);
         let b = node.bounds;
         // What acts at a point is aimed at an element a scroll view may have out

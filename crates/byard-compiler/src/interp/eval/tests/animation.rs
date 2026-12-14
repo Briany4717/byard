@@ -1341,6 +1341,7 @@ fn a_hovered_call_transitions_and_its_siblings_stay_put() {
             payload: None,
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         }]);
     radii(&mut p, 20);
     let mid = radii(&mut p, 520);
@@ -1373,6 +1374,7 @@ fn a_pressed_call_transitions_alone() {
             payload: None,
             time_ms: 20,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         }]);
     scales(&mut p, 20);
     let mid = scales(&mut p, 520);

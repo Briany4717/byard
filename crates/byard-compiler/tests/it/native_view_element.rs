@@ -296,6 +296,7 @@ fn a_prop_bound_to_a_var_is_re_evaluated_every_tick() {
         payload: None,
         time_ms: 1,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp.tick();
     let mut frame = RenderFrame::new();
@@ -336,6 +337,7 @@ fn a_pointer_event_over_the_view_reaches_it_in_its_own_coordinates() {
         payload: None,
         time_ms: 1,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp.tick();
     let mut frame = RenderFrame::new();
@@ -351,6 +353,7 @@ fn a_pointer_event_over_the_view_reaches_it_in_its_own_coordinates() {
         payload: None,
         time_ms: 2,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp.tick();
     let mut frame = RenderFrame::new();
@@ -400,6 +403,7 @@ fn tap_through(source: &str, pos: (f32, f32)) -> (String, u32) {
         payload: None,
         time_ms: 1,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp.tick();
     let mut frame = RenderFrame::new();

@@ -1003,6 +1003,12 @@ impl Interpreter {
                         }
                     }
                 }
+                CoreKind::Open => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Open(item)) = ev.payload.as_ref() {
+                        self.apply_open(item.url.as_deref(), item.path.as_deref());
+                    }
+                }
                 CoreKind::AccessFocus => {
                     consumed[i] = true;
                     if let Some(InputPayload::Element(elem)) = ev.payload {
@@ -1143,6 +1149,7 @@ impl Interpreter {
                     | CoreKind::Screens
                     | CoreKind::PopupDone
                     | CoreKind::MenuCommand
+                    | CoreKind::Open
                     | CoreKind::SurfaceVisibility
                     | CoreKind::WindowPosition
                     | CoreKind::MemoryPressure => {
@@ -1162,9 +1169,12 @@ impl Interpreter {
                     InputPayload::Key(k) => Value::Str(k.clone()),
                     // Only a `Composition` carries one, and those are consumed.
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
-                    // Only `Screens`, `MenuCommand` and `SafeInsets` carry
-                    // one, and each is consumed before routing.
-                    InputPayload::Screens(_) | InputPayload::Menu(_) | InputPayload::Insets(_) => {
+                    // Only `Screens`, `Open`, `MenuCommand` and `SafeInsets`
+                    // carry one, and each is consumed before routing.
+                    InputPayload::Screens(_)
+                    | InputPayload::Open(_)
+                    | InputPayload::Menu(_)
+                    | InputPayload::Insets(_) => {
                         Value::Str(String::new())
                     }
                     // RFC-0073 §3: the gesture records a handler reads as

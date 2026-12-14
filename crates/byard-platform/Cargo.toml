@@ -81,11 +81,13 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSURL",
 ] }
 raw-window-handle = "0.6"
-# RFC-0073 §1: the traffic lights are repositioned and measured through the
-# AppKit bindings winit itself builds against, so these add no crate to the
+# RFC-0073 §1, §6: the traffic lights are repositioned and measured, and `on
+# open` installs its handlers on the application delegate winit made, through
+# the AppKit bindings winit itself builds against, so these add no crate to the
 # graph. Renamed beside the newer bindings drag and drop uses above.
-objc2-app-kit-winit = { package = "objc2-app-kit", version = "0.2.2", features = ["NSButton", "NSEvent", "NSView", "NSWindow"] }
-objc2-foundation-winit = { package = "objc2-foundation", version = "0.2.2", features = ["NSUserDefaults"] }
+objc2-winit = { package = "objc2", version = "0.5.2" }
+objc2-app-kit-winit = { package = "objc2-app-kit", version = "0.2.2", features = ["NSApplication", "NSButton", "NSEvent", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation-winit = { package = "objc2-foundation", version = "0.2.2", features = ["NSArray", "NSString", "NSURL", "NSUserDefaults"] }
 
 # RFC-0071 §3: the Windows menu bar is a Win32 `HMENU` attached to the window.
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -119,8 +121,24 @@ x11rb = { version = "0.13", default-features = false }
 # crate `accesskit_winit` uses underneath.
 accesskit_unix = { version = "0.24", default-features = false, optional = true }
 
+# RFC-0073 §6: macOS delivers an opened URL or file to the application
+# delegate, and winit 0.30's delegate does not forward them. These are the
+# same crates and versions winit already links on macOS (0.5.2 / 0.2.2), named
+# here because this crate now uses them directly to add the two methods to
+# that delegate's class.
 [features]
 default = []
+# RFC-0073 §5, §6: the parts of the `System` capability that carry code or
+# dependencies. Opt-in, so an app that never uses `System` links none of it
+# (the `byard` facade turns it on with its own `system` feature, `byard-cli`
+# always does):
+#
+# - the native open and save panels (`rfd`, through `byard-core/dialogs`);
+# - single-instance forwarding of a second launch's arguments (`on open`).
+#
+# Off, every panel method answers `err unsupported`, and a second launch
+# starts a second window.
+system = ["byard-core/dialogs"]
 # Kept for compatibility: the Wayland shell backend is no longer optional, it
 # is always built on Linux and chosen at run time from WAYLAND_DISPLAY, so this
 # feature no longer switches anything on. Removing it would break manifests that

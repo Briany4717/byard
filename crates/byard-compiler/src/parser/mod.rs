@@ -1065,7 +1065,7 @@ impl<'a> Parser<'a> {
         let word = word.as_str();
         if matches!(
             word,
-            "mount" | "unmount" | "measure" | "change" | "memory_pressure"
+            "mount" | "unmount" | "measure" | "change" | "memory_pressure" | "open"
         ) {
             return false;
         }
@@ -1132,7 +1132,7 @@ impl<'a> Parser<'a> {
             Some(Token::Ident(name))
                 if name.as_str() == "on"
                     && matches!(self.peek2(), Some(Token::Ident(ref s))
-                        if s.as_str() == "mount" || s.as_str() == "unmount") =>
+                        if matches!(s.as_str(), "mount" | "unmount" | "open")) =>
             {
                 Some(self.parse_lifecycle())
             }
@@ -1293,16 +1293,34 @@ impl<'a> Parser<'a> {
         names
     }
 
-    /// `lifecycle := "on" ("mount" | "unmount") "=>" action` (RFC-0028 §4b).
+    /// `lifecycle := "on" ("mount" | "unmount" | "open" ["(" ident ")"]) "=>"
+    /// action` (RFC-0028 §4b, RFC-0073 §6).
     fn parse_lifecycle(&mut self) -> Member {
         let start = self.cur_span();
         self.advance(); // on
-        let on_mount = matches!(self.cur(), Some(Token::Ident(s)) if s.as_str() == "mount");
-        self.advance(); // mount | unmount
+        let word = match self.cur() {
+            Some(Token::Ident(word)) => word.as_str().to_string(),
+            _ => String::new(),
+        };
+        self.advance(); // mount | unmount | open
+        let (on_mount, open, binding) = if word == "open" {
+            let binding = if self.eat(&Token::LParen) {
+                let name = self.expect_ident("the name the opened item binds to");
+                self.expect(&Token::RParen, "')'");
+                name
+            } else {
+                Some(Symbol::intern("item"))
+            };
+            (false, true, binding)
+        } else {
+            (word == "mount", false, None)
+        };
         self.expect(&Token::Arrow, "'=>'");
         let action = self.parse_expr(0);
         Member::Lifecycle {
             on_mount,
+            open,
+            binding,
             action,
             span: self.span_from(start),
         }

@@ -42,6 +42,20 @@ impl ShellHost {
         self
     }
 
+    /// Listens for arguments forwarded from a second launch of this app.
+    #[cfg(feature = "system")]
+    #[must_use]
+    pub fn with_single_instance(self, _lock: crate::single_instance::InstanceLock) -> Self {
+        self
+    }
+
+    /// Gives the program a `System` bridge: nothing here can run it.
+    #[cfg(feature = "system")]
+    #[must_use]
+    pub fn with_system_bridge(self) -> Self {
+        self
+    }
+
     /// Always fails: this build has no Wayland shell backend.
     ///
     /// # Errors

@@ -130,7 +130,9 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     // the logic thread, so it crosses as an atomic.
     let hud_visible = Arc::new(AtomicBool::new(manifest.dev.hud));
 
-    let mut host = WinitHost::new(&title, 1280, 720).with_poll();
+    let mut host = WinitHost::new(&title, 1280, 720)
+        .with_poll()
+        .with_system_bridge();
     // The project's icon, if it names one: `byard dev` is the app's window too.
     if let Some(icon) = manifest.icon.as_ref().and_then(|p| image::open(p).ok()) {
         let icon = icon.to_rgba8();
@@ -141,6 +143,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         engine: None,
         project: manifest.name.clone(),
         http: manifest.http.clone(),
+        system: manifest.system.clone(),
         header: Some(header),
         dev: manifest.dev.clone(),
         want_profile: profile,
@@ -172,6 +175,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         panels,
         title: title.clone(),
         namespace: manifest.name.clone(),
+        system_bridge: None,
     };
     run_app(app, &title, panels, host)
 }
@@ -186,8 +190,9 @@ fn run_app(app: App, title: &str, panels: bool, host: WinitHost) -> Result<(), S
             windows_only,
             connection,
         } => {
-            let mut shell =
-                byard_platform::ShellHost::new(title, "dev.byard.Byard").with_size(1280, 720);
+            let mut shell = byard_platform::ShellHost::new(title, "dev.byard.Byard")
+                .with_size(1280, 720)
+                .with_system_bridge();
             if windows_only {
                 shell = shell.windows_only();
             }
@@ -202,6 +207,7 @@ fn run_app(app: App, title: &str, panels: bool, host: WinitHost) -> Result<(), S
             // missing the way it always has; elsewhere there is no backend.
             #[cfg(target_os = "linux")]
             return byard_platform::ShellHost::new(title, "dev.byard.Byard")
+                .with_system_bridge()
                 .run(app)
                 .map_err(|e| e.to_string());
             #[cfg(not(target_os = "linux"))]
@@ -670,9 +676,10 @@ impl LogicRuntime for ByldRuntime {
             }
             // RFC-0026 deep linking: the host's whole job is to hand the URL
             // over, from here it is an ordinary navigation, with the same
-            // push, transition and `route_change` as a tap.
+            // push, transition and `route_change` as a tap. `on open(item)`
+            // hears the same item (RFC-0073 §6).
             if let Some(url) = self.pending_deep_link.take() {
-                if self.interp.apply_deep_link(&url) {
+                if self.interp.apply_open(Some(&url), None) {
                     self.interp.tick();
                     self.wake_render_loop();
                 } else {
@@ -762,7 +769,7 @@ impl ByldRuntime {
                 }
             }
             if let Some(url) = self.pending_deep_link.take() {
-                if self.interp.apply_deep_link(&url) {
+                if self.interp.apply_open(Some(&url), None) {
                     self.interp.tick();
                     self.wake_render_loop();
                 } else {
@@ -1110,6 +1117,8 @@ struct App {
     project: String,
     /// The manifest's `[http]` table (RFC-0029).
     http: byard_project::manifest::HttpConfig,
+    /// The manifest's `[system]` table (RFC-0073 §5).
+    system: byard_project::manifest::SystemConfig,
     width_bits: Option<Arc<AtomicU32>>,
     height_bits: Option<Arc<AtomicU32>>,
     /// Mirror of the logic thread's active-animation set (RFC-0010), read by the
@@ -1203,13 +1212,21 @@ struct App {
     title: String,
     /// The namespace of a panel that names none: the project's name.
     namespace: String,
+    /// The platform bridge for native panels, handed over by the window host
+    /// before the program starts (RFC-0073 §5).
+    system_bridge: Option<Arc<dyn byard_core::cap::system::SystemBridge>>,
 }
 
 impl App {
     /// The capabilities a `.byd` file may `inject`, with the project's
     /// `[http]` origins applied.
     fn capabilities(&self) -> byard_core::bridge::ControllerRegistry {
-        crate::capabilities::registry(&self.project, &self.http)
+        crate::capabilities::registry(
+            &self.project,
+            &self.http,
+            &self.system,
+            self.system_bridge.clone(),
+        )
     }
 
     /// Starts the file watcher and returns the two channels the logic thread
@@ -2150,6 +2167,24 @@ impl PlatformHost for App {
                 mods: self.mods,
             });
         }
+    }
+
+    fn on_open(&mut self, item: byard_core::OpenItem) {
+        if let Some(engine) = &self.engine {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface: byard_core::SurfaceId::MAIN,
+                kind: byard_core::platform::EventKind::Open,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
+                payload: Some(byard_core::platform::InputPayload::Open(item)),
+                time_ms: now_ms(),
+                mods: byard_core::KeyModifiers::default(),
+            });
+        }
+    }
+
+    fn on_system_bridge(&mut self, bridge: Arc<dyn byard_core::cap::system::SystemBridge>) {
+        self.system_bridge = Some(bridge);
     }
 
     fn on_system_scheme(&mut self, dark: bool) {

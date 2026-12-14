@@ -10,11 +10,15 @@
 //! macOS (--layout app)                 elsewhere (--layout dir)
 //! Name.app/Contents/                   name/
 //!   Info.plist                           exe
-//!   MacOS/exe                            project/
-//!   Resources/icon.icns                    byard.toml, src/, fonts/, ...
-//!   Resources/project/
+//!   MacOS/exe                            register.reg (URL schemes and file types)
+//!   Resources/icon.icns                  project/
+//!   Resources/project/                     byard.toml, src/, fonts/, ...
 //!     byard.toml, src/, fonts/, ...
 //! ```
+//!
+//! `Info.plist` also carries the URL schemes and file types `[bundle]`
+//! declares, and the Linux `.desktop` entry names them in `MimeType`
+//! (RFC-0073 §6).
 //!
 //! `--layout linux` writes a freedesktop.org prefix instead (RFC-0045), which
 //! `cp -r exe/* ~/.local/` installs for one user and a distribution package
@@ -319,12 +323,19 @@ fn write_bundle(
             }
             None => None,
         };
-        let plist = info_plist(naming, &exe.to_string_lossy(), icon_file);
+        let plist = info_plist(naming, &exe.to_string_lossy(), icon_file, &manifest.bundle);
         let path = root.join("Contents/Info.plist");
         std::fs::write(&path, plist).map_err(|e| io(&path, &e))?;
     }
     if layout == Layout::Linux {
         write_linux_entries(manifest, naming, &exe.to_string_lossy(), &root)?;
+    }
+    if layout == Layout::Dir && manifest.bundle.handles_anything() {
+        let path = root.join("register.reg");
+        write_file(
+            &path,
+            windows_registry(naming, &manifest.bundle, &exe.to_string_lossy()),
+        )?;
     }
     Ok(Written {
         root,
@@ -493,6 +504,10 @@ fn exec_argument(arg: &str) -> String {
 /// The launcher entry. `Exec` is the bare executable name, found through
 /// `PATH`, so the prefix can be anywhere on it; `StartupWMClass` is the id
 /// the app's window announces, which is how a shell pairs the two.
+///
+/// An app that handles URLs or files takes `%u` and lists what it handles in
+/// `MimeType`, which is what makes a desktop offer it for a link or a
+/// double-clicked file (RFC-0073 §6).
 fn desktop_entry(naming: &Naming, bundle: &BundleConfig, exe: &str, icon: bool) -> String {
     let categories = if bundle.categories.is_empty() {
         "Utility;".to_string()
@@ -507,14 +522,183 @@ fn desktop_entry(naming: &Naming, bundle: &BundleConfig, exe: &str, icon: bool) 
     if let Some(summary) = &bundle.summary {
         let _ = writeln!(out, "Comment={}", desktop_escape(summary));
     }
-    let _ = writeln!(out, "Exec={}", exec_argument(exe));
+    let exec = exec_argument(exe);
+    if bundle.handles_anything() {
+        let _ = writeln!(out, "Exec={exec} %u");
+    } else {
+        let _ = writeln!(out, "Exec={exec}");
+    }
     if icon {
         let _ = writeln!(out, "Icon={}", naming.id);
     }
     let _ = writeln!(out, "Terminal=false");
     let _ = writeln!(out, "Categories={categories}");
     let _ = writeln!(out, "StartupWMClass={}", naming.id);
+    let mime = desktop_mime_types(bundle);
+    if !mime.is_empty() {
+        let _ = writeln!(out, "MimeType={mime}");
+    }
     out
+}
+
+/// The `MimeType` entries of the launcher: one per URL scheme, and one per
+/// file type that names a MIME type.
+fn desktop_mime_types(bundle: &BundleConfig) -> String {
+    let mut types: Vec<String> = bundle
+        .url_schemes
+        .schemes
+        .iter()
+        .map(|scheme| format!("x-scheme-handler/{scheme}"))
+        .collect();
+    if bundle.url_schemes.default_browser {
+        types.push("x-scheme-handler/http".to_string());
+        types.push("x-scheme-handler/https".to_string());
+    }
+    types.extend(
+        bundle
+            .file_types
+            .iter()
+            .filter_map(|file_type| file_type.mime.clone()),
+    );
+    types.into_iter().fold(String::new(), |mut out, ty| {
+        let _ = write!(out, "{ty};");
+        out
+    })
+}
+
+/// The Windows registry entries an installer runs, written beside the
+/// executable in the directory layout (RFC-0073 §6).
+///
+/// `HKEY_CURRENT_USER` needs no administrator, which is why the entries are
+/// there: a user installs an app for themselves, and the system asks them
+/// which app opens a link or a file. `StartMenuInternet` capabilities make a
+/// browser eligible to be chosen, exactly as `LSHandlerRank` does on macOS,
+/// and the user still chooses.
+#[allow(clippy::too_many_lines)]
+fn windows_registry(naming: &Naming, bundle: &BundleConfig, exe: &str) -> String {
+    let command = reg_string(&format!("{exe} \"%1\""));
+    let mut out = String::from("Windows Registry Editor Version 5.00\n\n");
+    let section = |out: &mut String, path: &str, entries: &[(&str, String)]| {
+        let _ = writeln!(out, "[{path}]");
+        for (key, value) in entries {
+            if key.is_empty() {
+                let _ = writeln!(out, "@={value}");
+            } else {
+                let _ = writeln!(out, "{}= {value}", reg_string(key));
+            }
+        }
+        out.push('\n');
+    };
+    for scheme in &bundle.url_schemes.schemes {
+        let path = format!("HKEY_CURRENT_USER\\Software\\Classes\\{scheme}");
+        section(
+            &mut out,
+            &path,
+            &[
+                ("", reg_string(&format!("URL:{}", naming.name))),
+                ("URL Protocol", reg_string("")),
+            ],
+        );
+        section(
+            &mut out,
+            &format!("{path}\\shell\\open\\command"),
+            &[("", command.clone())],
+        );
+    }
+    if bundle.url_schemes.default_browser {
+        for scheme in ["http", "https"] {
+            let path = format!(
+                "HKEY_CURRENT_USER\\Software\\Classes\\{}.{scheme}",
+                naming.id
+            );
+            section(
+                &mut out,
+                &path,
+                &[
+                    ("", reg_string(&format!("URL:{scheme}"))),
+                    ("URL Protocol", reg_string("")),
+                ],
+            );
+            section(
+                &mut out,
+                &format!("{path}\\shell\\open\\command"),
+                &[("", command.clone())],
+            );
+        }
+        let capabilities = format!("HKEY_CURRENT_USER\\Software\\{}\\Capabilities", naming.id);
+        section(
+            &mut out,
+            &capabilities,
+            &[
+                ("ApplicationName", reg_string(&naming.name)),
+                (
+                    "ApplicationDescription",
+                    reg_string(bundle.summary.as_deref().unwrap_or(&naming.name)),
+                ),
+            ],
+        );
+        section(
+            &mut out,
+            &format!("{capabilities}\\URLAssociations"),
+            &[
+                ("http", reg_string(&format!("{}.http", naming.id))),
+                ("https", reg_string(&format!("{}.https", naming.id))),
+            ],
+        );
+        let files: Vec<(&str, String)> = bundle
+            .file_types
+            .iter()
+            .flat_map(|file_type| {
+                file_type.extensions.iter().map(move |extension| {
+                    (
+                        extension.as_str(),
+                        reg_string(&format!("{}.{}", naming.id, file_type.name)),
+                    )
+                })
+            })
+            .collect();
+        if !files.is_empty() {
+            section(
+                &mut out,
+                &format!("{capabilities}\\FileAssociations"),
+                &files,
+            );
+        }
+        section(
+            &mut out,
+            "HKEY_CURRENT_USER\\Software\\RegisteredApplications",
+            &[(
+                naming.name.as_str(),
+                reg_string(&format!("Software\\{}\\Capabilities", naming.id)),
+            )],
+        );
+    }
+    for file_type in &bundle.file_types {
+        let prog_id = format!("{}.{}", naming.id, file_type.name);
+        for extension in &file_type.extensions {
+            section(
+                &mut out,
+                &format!("HKEY_CURRENT_USER\\Software\\Classes\\.{extension}"),
+                &[("", reg_string(&prog_id))],
+            );
+        }
+        section(
+            &mut out,
+            &format!("HKEY_CURRENT_USER\\Software\\Classes\\{prog_id}"),
+            &[("", reg_string(&file_type.name))],
+        );
+        section(
+            &mut out,
+            &format!("HKEY_CURRENT_USER\\Software\\Classes\\{prog_id}\\shell\\open\\command"),
+            &[("", command.clone())],
+        );
+    }
+    out
+}
+
+/// A value of a `.reg` file: backslashes and quotes escaped, in quotes.
+fn reg_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 fn io(what: &Path, e: &std::io::Error) -> String {
@@ -688,7 +872,7 @@ fn xml_escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn info_plist(naming: &Naming, exe: &str, icon: Option<&str>) -> String {
+fn info_plist(naming: &Naming, exe: &str, icon: Option<&str>, bundle: &BundleConfig) -> String {
     let escape = xml_escape;
     let mut keys = vec![
         ("CFBundleName", escape(&naming.name)),
@@ -712,8 +896,88 @@ fn info_plist(naming: &Naming, exe: &str, icon: Option<&str>) -> String {
     for (key, value) in keys {
         let _ = write!(out, "    <key>{key}</key>\n    <string>{value}</string>\n");
     }
+    if !bundle.url_schemes.schemes.is_empty() || bundle.url_schemes.default_browser {
+        out.push_str("    <key>CFBundleURLTypes</key>\n    <array>\n");
+        for scheme in &bundle.url_schemes.schemes {
+            plist_url_type(&mut out, naming, &[scheme.as_str()], "Owner");
+        }
+        if bundle.url_schemes.default_browser {
+            plist_url_type(&mut out, naming, &["http", "https"], "Default");
+        }
+        out.push_str("    </array>\n");
+    }
+    if !bundle.file_types.is_empty() {
+        out.push_str("    <key>CFBundleDocumentTypes</key>\n    <array>\n");
+        for file_type in &bundle.file_types {
+            out.push_str("        <dict>\n");
+            let _ = write!(
+                out,
+                "            <key>CFBundleTypeName</key>\n            <string>{}</string>\n",
+                xml_escape(&file_type.name)
+            );
+            out.push_str("            <key>CFBundleTypeExtensions</key>\n            <array>\n");
+            for extension in &file_type.extensions {
+                let _ = writeln!(
+                    out,
+                    "                <string>{}</string>",
+                    xml_escape(extension)
+                );
+            }
+            out.push_str("            </array>\n");
+            let _ = write!(
+                out,
+                "            <key>CFBundleTypeRole</key>\n            \
+                 <string>{}</string>\n",
+                file_type.role.macos()
+            );
+            let rank = match file_type.role {
+                byard_project::manifest::FileTypeRole::Editor => "Owner",
+                byard_project::manifest::FileTypeRole::Viewer => "Alternate",
+            };
+            let _ = write!(
+                out,
+                "            <key>LSHandlerRank</key>\n            <string>{rank}</string>\n"
+            );
+            if let Some(mime) = &file_type.mime {
+                out.push_str("            <key>CFBundleTypeMIMETypes</key>\n            <array>\n");
+                let _ = writeln!(out, "                <string>{}</string>", xml_escape(mime));
+                out.push_str("            </array>\n");
+            }
+            out.push_str("        </dict>\n");
+        }
+        out.push_str("    </array>\n");
+    }
     out.push_str("    <key>NSHighResolutionCapable</key>\n    <true/>\n</dict>\n</plist>\n");
     out
+}
+
+/// One `CFBundleURLTypes` entry: the schemes it claims and how strongly.
+///
+/// `Owner` is for a scheme the app defines; `Default` is what makes a browser
+/// eligible to be chosen for `http` and `https`.
+fn plist_url_type(out: &mut String, naming: &Naming, schemes: &[&str], rank: &str) {
+    let name = format!("{}.{}", naming.id, schemes[0]);
+    out.push_str("        <dict>\n");
+    let _ = write!(
+        out,
+        "            <key>CFBundleURLName</key>\n            \
+         <string>{}</string>\n",
+        xml_escape(&name)
+    );
+    out.push_str("            <key>CFBundleURLSchemes</key>\n            <array>\n");
+    for scheme in schemes {
+        let _ = writeln!(
+            out,
+            "                <string>{}</string>",
+            xml_escape(scheme)
+        );
+    }
+    out.push_str("            </array>\n");
+    let _ = write!(
+        out,
+        "            <key>LSHandlerRank</key>\n            <string>{rank}</string>\n"
+    );
+    out.push_str("        </dict>\n");
 }
 
 /// Cuts every icon font in the bundle (RFC-0054) down to the glyphs the
@@ -918,7 +1182,7 @@ mod tests {
             id: "com.example.tj".to_string(),
             version: "2.0.1".to_string(),
         };
-        let plist = info_plist(&naming, "tj", Some("icon.icns"));
+        let plist = info_plist(&naming, "tj", Some("icon.icns"), &BundleConfig::default());
         assert!(
             plist.contains("<string>Tom &amp; Jerry</string>"),
             "{plist}"
@@ -928,7 +1192,59 @@ mod tests {
         );
         assert!(plist.contains("<key>CFBundleExecutable</key>\n    <string>tj</string>"));
         assert!(plist.contains("<key>CFBundleIconFile</key>"));
-        assert!(!info_plist(&naming, "tj", None).contains("CFBundleIconFile"));
+        assert!(
+            !info_plist(&naming, "tj", None, &BundleConfig::default()).contains("CFBundleIconFile")
+        );
+    }
+
+    fn handling_bundle() -> BundleConfig {
+        BundleConfig {
+            url_schemes: crate::manifest::UrlSchemes {
+                schemes: vec!["myapp".to_string()],
+                default_browser: true,
+            },
+            file_types: vec![
+                crate::manifest::FileType {
+                    name: "html".to_string(),
+                    extensions: vec!["html".to_string(), "htm".to_string()],
+                    mime: Some("text/html".to_string()),
+                    role: crate::manifest::FileTypeRole::Viewer,
+                },
+                crate::manifest::FileType {
+                    name: "note".to_string(),
+                    extensions: vec!["note".to_string()],
+                    mime: None,
+                    role: crate::manifest::FileTypeRole::Editor,
+                },
+            ],
+            ..BundleConfig::default()
+        }
+    }
+
+    #[test]
+    fn the_plist_declares_the_schemes_file_types_and_browser_rank() {
+        let naming = naming_of("com.example.tj");
+        let plist = info_plist(&naming, "tj", None, &handling_bundle());
+        for expected in [
+            "<key>CFBundleURLTypes</key>",
+            "<string>myapp</string>",
+            "<string>http</string>",
+            "<string>https</string>",
+            "<key>LSHandlerRank</key>",
+            "<string>Default</string>",
+            "<key>CFBundleDocumentTypes</key>",
+            "<string>html</string>",
+            "<string>htm</string>",
+            "<string>text/html</string>",
+            "<string>Viewer</string>",
+            "<string>Editor</string>",
+            "<string>Alternate</string>",
+        ] {
+            assert!(plist.contains(expected), "{expected} missing:\n{plist}");
+        }
+        assert!(
+            !info_plist(&naming, "tj", None, &BundleConfig::default()).contains("CFBundleURLTypes")
+        );
     }
 
     fn naming_of(id: &str) -> Naming {
@@ -962,6 +1278,54 @@ mod tests {
         assert!(!bare.contains("Icon="), "{bare}");
         assert!(!bare.contains("Comment="), "{bare}");
         assert!(bare.contains("Categories=Utility;\n"), "{bare}");
+    }
+
+    #[test]
+    fn a_desktop_entry_that_handles_links_and_files_takes_urls_and_names_them() {
+        let entry = desktop_entry(
+            &naming_of("com.example.tj"),
+            &handling_bundle(),
+            "tj",
+            false,
+        );
+        for line in [
+            "Exec=tj %u",
+            "MimeType=x-scheme-handler/myapp;x-scheme-handler/http;x-scheme-handler/https;text/html;",
+        ] {
+            assert!(entry.lines().any(|l| l == line), "{line}: {entry}");
+        }
+        let plain = desktop_entry(
+            &naming_of("com.example.tj"),
+            &BundleConfig::default(),
+            "tj",
+            false,
+        );
+        assert!(plain.lines().any(|l| l == "Exec=tj"), "{plain}");
+        assert!(!plain.contains("MimeType"), "{plain}");
+    }
+
+    #[test]
+    fn the_windows_registry_registers_schemes_files_and_browser_capabilities() {
+        let reg = windows_registry(&naming_of("com.example.tj"), &handling_bundle(), "tj");
+        for expected in [
+            "Windows Registry Editor Version 5.00",
+            "[HKEY_CURRENT_USER\\Software\\Classes\\myapp]",
+            "\"URL Protocol\"= \"\"",
+            "[HKEY_CURRENT_USER\\Software\\Classes\\myapp\\shell\\open\\command]",
+            "@=\"tj \\\"%1\\\"\"",
+            "[HKEY_CURRENT_USER\\Software\\Classes\\.html]",
+            "@=\"com.example.tj.html\"",
+            "[HKEY_CURRENT_USER\\Software\\Classes\\com.example.tj.html\\shell\\open\\command]",
+            "[HKEY_CURRENT_USER\\Software\\com.example.tj\\Capabilities\\URLAssociations]",
+            "\"http\"= \"com.example.tj.http\"",
+            "\"https\"= \"com.example.tj.https\"",
+            "[HKEY_CURRENT_USER\\Software\\com.example.tj\\Capabilities\\FileAssociations]",
+            "\"htm\"= \"com.example.tj.html\"",
+            "[HKEY_CURRENT_USER\\Software\\RegisteredApplications]",
+            "\"Tom & Jerry\"= \"Software\\\\com.example.tj\\\\Capabilities\"",
+        ] {
+            assert!(reg.contains(expected), "{expected} missing:\n{reg}");
+        }
     }
 
     #[test]

@@ -408,15 +408,19 @@ impl SpanEq for Member {
             (
                 Self::Lifecycle {
                     on_mount,
+                    open,
+                    binding,
                     action,
                     span: _,
                 },
                 Self::Lifecycle {
                     on_mount: m2,
+                    open: o2,
+                    binding: b2,
                     action: a2,
                     span: _,
                 },
-            ) => on_mount == m2 && action.span_eq(a2),
+            ) => on_mount == m2 && open == o2 && binding == b2 && action.span_eq(a2),
             (
                 Self::Timer {
                     every,

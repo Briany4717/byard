@@ -335,6 +335,7 @@ View Loader(place: Str) {
 |-------|------|
 | `on mount => …` | Once, when the view appears |
 | `on unmount => …` | Once, when it goes |
+| `on open(item) => …` | When the system opens a URL or file into the app |
 | `on change(a, b) => …` | When `a` or `b` changes. Not on mount |
 | `on measure => …` | When the element it is in changes size |
 | `on memory_pressure(level) => …` | When the system signals `MemoryPressure.moderate` or `MemoryPressure.critical` |

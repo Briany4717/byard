@@ -113,6 +113,10 @@ pub struct ShellHost {
     /// An already-open Wayland connection from backend probing, if one was
     /// taken, so [`run`](Self::run) does not connect a second time.
     connection: Option<crate::WaylandConnection>,
+    #[cfg(feature = "system")]
+    single_instance: Option<crate::single_instance::Forwarder>,
+    #[cfg(feature = "system")]
+    system_bridge: Option<crate::system::BridgeFactory>,
 }
 
 impl ShellHost {
@@ -135,6 +139,10 @@ impl ShellHost {
             windows_only: false,
             size,
             connection: None,
+            #[cfg(feature = "system")]
+            single_instance: None,
+            #[cfg(feature = "system")]
+            system_bridge: None,
         }
     }
 
@@ -166,6 +174,26 @@ impl ShellHost {
     #[must_use]
     pub fn windows_only(mut self) -> Self {
         self.windows_only = true;
+        self
+    }
+
+    /// Listens for arguments forwarded from a second launch of this app and
+    /// delivers them to [`PlatformHost::on_open`] (RFC-0073 §6). Behind the
+    /// `system` feature.
+    #[cfg(feature = "system")]
+    #[must_use]
+    pub fn with_single_instance(mut self, lock: crate::single_instance::InstanceLock) -> Self {
+        self.single_instance = Some(lock.into_forwarder());
+        self
+    }
+
+    /// Gives the program a `System` bridge for native panels. Without it
+    /// `System` answers `err unsupported` for them, and none of their code is
+    /// reachable from this host. Behind the `system` feature.
+    #[cfg(feature = "system")]
+    #[must_use]
+    pub fn with_system_bridge(mut self) -> Self {
+        self.system_bridge = Some(crate::system::bridge);
         self
     }
 
@@ -486,6 +514,27 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         let _ = pressure_tx.send(level);
     });
 
+    #[cfg(feature = "system")]
+    if let Some(start) = cfg.single_instance {
+        let (open_tx, open_rx) =
+            smithay_client_toolkit::reexports::calloop::channel::channel::<byard_core::OpenItem>();
+        loop_handle
+            .insert_source(open_rx, |event, (), shell: &mut Shell| {
+                if let smithay_client_toolkit::reexports::calloop::channel::Event::Msg(item) = event
+                {
+                    shell.host.on_open(item);
+                }
+            })
+            .map_err(|e| platform_error(e.error))?;
+        start(Box::new(move |item| {
+            let _ = open_tx.send(item);
+        }));
+    }
+
+    #[cfg(feature = "system")]
+    if let Some(make) = cfg.system_bridge {
+        shell.host.on_system_bridge(make());
+    }
     if shell.host.is_multi_surface() {
         // A program of several surfaces opens no window until the logic
         // thread asks for one.

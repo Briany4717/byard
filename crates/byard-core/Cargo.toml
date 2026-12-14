@@ -53,6 +53,13 @@ reqwest = { workspace = true, features = ["rustls-tls-webpki-roots", "gzip", "ch
 # by the canonical crate rather than by hand.
 directories = { version = "6", optional = true }
 
+# RFC-0073 §5: the `System` capability's open and save panels. On Linux its
+# default `xdg-portal` backend talks to the desktop portal instead of linking
+# GTK, so a Flatpak app's panels work and nothing pulls in a widget toolkit.
+# Behind `dialogs`, which is off by default: an app that does not use the
+# panels does not carry it.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"], optional = true }
+
 [dev-dependencies]
 # Test-only, and only to *parse* what `telemetry/trace.rs` writes.
 # Hand-rolling a JSON reader to validate a JSON writer would share every
@@ -90,6 +97,12 @@ net = ["dep:reqwest", "runtime-io", "json"]
 # the blocking pool) and `json` (values are JSON on disk, so a persisted todo
 # list is a file a developer can open).
 storage = ["dep:directories", "runtime-io", "json"]
+# RFC-0073 §5: the native open and save panels of the `System` capability
+# (`rfd`). Opt-in, so an app that never shows a panel links none of it; off,
+# `openFile`, `saveFile` and `pickFolder` answer `err unsupported` and `rfd` is
+# not compiled at all. The `byard` facade turns it on with its `system`
+# feature, and `byard-cli` always does.
+dialogs = ["dep:rfd", "runtime-io"]
 
 [lints]
 workspace = true

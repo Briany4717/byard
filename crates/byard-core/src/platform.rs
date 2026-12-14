@@ -822,6 +822,10 @@ pub enum EventKind {
     /// A smart zoom (a two-finger double tap on macOS): where it happened, in
     /// `InputEvent.payload` as [`InputPayload::SmartZoom`].
     SmartZoom,
+    /// The system opened a URL or a file into the app (RFC-0073 §6):
+    /// `InputEvent.payload` is `InputPayload::Open`. Not routed to an element;
+    /// the interpreter hands it to deep-link routing and `on open` handlers.
+    Open,
     /// A surface became hidden or visible again (RFC-0072 §3): `true` in
     /// `InputEvent.payload` as `InputPayload::Bool` means visible, `false`
     /// means hidden or minimised. Not routed to an element; the interpreter
@@ -916,6 +920,7 @@ impl EventKind {
             | Self::Screens
             | Self::PopupDone
             | Self::MenuCommand
+            | Self::Open
             | Self::SurfaceVisibility
             | Self::WindowPosition
             | Self::MemoryPressure => false,
@@ -952,6 +957,8 @@ pub enum InputPayload {
     Key(String),
     /// The connected screens, as the host lists them (RFC-0068 §4).
     Screens(Vec<crate::surface::ScreenInfo>),
+    /// A URL or file the system opened into the app (RFC-0073 §6).
+    Open(OpenItem),
     /// What a drag and drop carries (RFC-0073 §2).
     Drop(DropData),
     /// Where the platform's window buttons are (RFC-0073 §1), in logical
@@ -1106,6 +1113,63 @@ pub struct InputEvent {
     /// (none held) for events that have no keyboard to ask, such as a
     /// system-scheme change.
     pub mods: KeyModifiers,
+}
+
+/// A URL or a file the operating system asked the app to open: a link
+/// clicked in another app, a file double-clicked, `open -a` (RFC-0073 §6).
+///
+/// Exactly one of the two is normally set, but neither is guaranteed: a
+/// handler reads the one it understands and says what it does with the other
+/// missing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenItem {
+    /// The URL, when a link was opened.
+    pub url: Option<String>,
+    /// The file's path, when a file was opened.
+    pub path: Option<String>,
+}
+
+impl OpenItem {
+    /// A link.
+    #[must_use]
+    pub fn url(url: impl Into<String>) -> Self {
+        Self {
+            url: Some(url.into()),
+            path: None,
+        }
+    }
+
+    /// A file.
+    #[must_use]
+    pub fn path(path: impl Into<String>) -> Self {
+        Self {
+            url: None,
+            path: Some(path.into()),
+        }
+    }
+
+    /// Whether it names nothing at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.url.is_none() && self.path.is_none()
+    }
+
+    /// The URLs and files in a process's command-line arguments: a link with a
+    /// scheme, or an existing path, which is how a system starts an app for a
+    /// double-clicked file or a clicked link on Windows and Linux
+    /// (RFC-0073 §6). Flags (leading `-`) are ignored.
+    #[must_use]
+    pub fn from_args(args: impl IntoIterator<Item = String>) -> Vec<Self> {
+        args.into_iter()
+            .filter(|arg| !arg.starts_with('-'))
+            .filter_map(|arg| {
+                if std::path::Path::new(&arg).exists() {
+                    return Some(Self::path(arg));
+                }
+                crate::cap::system::url_scheme(&arg).map(|_| Self::url(arg))
+            })
+            .collect()
+    }
 }
 
 /// Application hooks driven by a concrete platform host.
@@ -1306,6 +1370,20 @@ pub trait PlatformHost {
     /// Defaults to a no-op, so a host that does not compute insets leaves
     /// `window.safe_insets` at zero.
     fn on_safe_insets(&mut self, _surface: crate::SurfaceId, _insets: crate::SafeInsets) {}
+
+    /// A URL or file was opened into the app: a link clicked in another app, a
+    /// file double-clicked, `open -a` (RFC-0073 §6).
+    ///
+    /// Defaults to a no-op, so a host that ignores open events still runs.
+    fn on_open(&mut self, _item: crate::OpenItem) {}
+
+    /// Gives the host the platform bridge for [`System`](crate::cap::System)
+    /// native panels (RFC-0073 §5), called once before the program starts when
+    /// the window host was built with the `system` feature.
+    ///
+    /// Defaults to a no-op, so a host that does not forward a bridge leaves
+    /// `System` with its default behaviour (answering `unsupported`).
+    fn on_system_bridge(&mut self, _bridge: std::sync::Arc<dyn crate::cap::system::SystemBridge>) {}
 
     /// Called when the cursor moves to coordinates (x, y) of `surface`.
     ///

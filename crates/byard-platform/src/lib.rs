@@ -21,8 +21,14 @@ mod clipboard;
 pub mod cursor;
 #[cfg(target_os = "macos")]
 mod macos_dnd;
+#[cfg(target_os = "macos")]
+mod macos_open;
 mod menus;
 pub mod pressure;
+#[cfg(feature = "system")]
+pub mod single_instance;
+#[cfg(feature = "system")]
+mod system;
 mod titlebar;
 mod unsupported;
 pub mod visibility;
@@ -257,6 +263,9 @@ enum UserEvent {
     /// connected or left, or asked a node to act.
     #[cfg(feature = "a11y")]
     Access(accesskit_winit::Event),
+    /// The system opened a URL or a file into the app (RFC-0073 §6).
+    #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "system")))]
+    Opened(byard_core::OpenItem),
     /// Platform drag-and-drop hover entered or moved over `surface` (RFC-0073 §2).
     #[cfg(target_os = "macos")]
     DragEntered(SurfaceId, DropData),
@@ -295,6 +304,13 @@ pub struct WinitHost {
     icon: Option<(Vec<u8>, u32, u32)>,
     /// The id the desktop knows the window by: see [`WinitHost::with_app_id`].
     app_id: String,
+    /// Single-instance listener for forwarded launches (RFC-0073 §6).
+    #[cfg(feature = "system")]
+    single_instance: Option<single_instance::Forwarder>,
+    /// How to make the `System` bridge, when the app asked for one (see
+    /// [`WinitHost::with_system_bridge`]).
+    #[cfg(feature = "system")]
+    system_bridge: Option<system::BridgeFactory>,
 }
 
 impl WinitHost {
@@ -308,6 +324,10 @@ impl WinitHost {
             poll: false,
             icon: None,
             app_id: DEFAULT_APP_ID.to_string(),
+            #[cfg(feature = "system")]
+            single_instance: None,
+            #[cfg(feature = "system")]
+            system_bridge: None,
         }
     }
 
@@ -344,6 +364,26 @@ impl WinitHost {
         self
     }
 
+    /// Listens for arguments forwarded from a second launch of this app and
+    /// delivers them to [`PlatformHost::on_open`] (RFC-0073 §6). Behind the
+    /// `system` feature.
+    #[cfg(feature = "system")]
+    #[must_use]
+    pub fn with_single_instance(mut self, lock: single_instance::InstanceLock) -> Self {
+        self.single_instance = Some(lock.into_forwarder());
+        self
+    }
+
+    /// Gives the program a `System` bridge for native open and save panels.
+    /// Without it `System` answers `err unsupported` for those, and none of
+    /// their code is reachable from this host. Behind the `system` feature.
+    #[cfg(feature = "system")]
+    #[must_use]
+    pub fn with_system_bridge(mut self) -> Self {
+        self.system_bridge = Some(system::bridge);
+        self
+    }
+
     /// Runs the `winit` event loop until the window closes, dispatching
     /// every relevant OS event to `host`.
     ///
@@ -374,6 +414,22 @@ impl WinitHost {
         let event_loop = builder
             .build()
             .map_err(|e| ByardError::Platform(e.to_string()))?;
+        #[cfg(feature = "system")]
+        let system_bridge = self.system_bridge.map(|make| make());
+        // The delegate winit just installed does not forward opened URLs or
+        // files; this adds the two methods to it (RFC-0073 §6).
+        #[cfg(target_os = "macos")]
+        macos_open::install(event_loop.create_proxy());
+        #[cfg(feature = "system")]
+        if let Some(start) = self.single_instance {
+            let open_proxy = event_loop.create_proxy();
+            start(Box::new(move |item| {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                let _ = open_proxy.send_event(UserEvent::Opened(item));
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                let _ = (&open_proxy, item);
+            }));
+        }
         // Poll mode for live-reload dev tools; Wait mode for shipped applications
         // (waits for OS events, no busy-loop, saves battery on static scenes).
         if self.poll {
@@ -436,6 +492,13 @@ impl WinitHost {
             #[cfg(target_os = "linux")]
             drag_hover: None,
         };
+
+        // Before the program starts, as `on_system_bridge` promises: the
+        // registry `inject System` resolves against is built after this.
+        #[cfg(feature = "system")]
+        if let Some(bridge) = system_bridge {
+            app.host.on_system_bridge(bridge);
+        }
 
         event_loop
             .run_app(&mut app)
@@ -1751,6 +1814,10 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             UserEvent::MemoryPressure(level) => {
                 self.host.on_memory_pressure(level);
                 return;
+            }
+            #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "system")))]
+            UserEvent::Opened(item) => {
+                self.host.on_open(item);
             }
             #[cfg(feature = "a11y")]
             UserEvent::Access(event) => {

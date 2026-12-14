@@ -48,6 +48,9 @@ enum Act {
     Swipe(byard_core::SwipeDirection),
     /// A smart zoom at a point.
     SmartZoom(f32, f32),
+    /// What the next `System` panel answers with (RFC-0073 §5): the paths it
+    /// picks, or none for a cancel.
+    AnswerDialog(Vec<String>),
 }
 
 /// What the tree must and must not hold.
@@ -126,6 +129,7 @@ const ACT_KEYS: &[&str] = &[
     "rotate",
     "swipe",
     "smart_zoom",
+    "answer_dialog",
 ];
 const CHECK_KEYS: &[&str] = &["expect", "exact", "not", "not_exact"];
 
@@ -351,7 +355,7 @@ fn step_of(t: &Table) -> Result<TestStep, String> {
         ([], false) => Err("an empty step".into()),
         ([_], true) | ([_, _, ..], _) => Err(
             "a step does one thing: one of tap, hold, release, hover, drag, key, type, wait, \
-             pinch, rotate, swipe, smart_zoom, or checks (expect, exact, not, not_exact)"
+             pinch, rotate, swipe, smart_zoom, answer_dialog, or checks (expect, exact, not, not_exact)"
                 .into(),
         ),
         ([act], false) => {
@@ -382,6 +386,7 @@ fn step_of(t: &Table) -> Result<TestStep, String> {
                         return Err("`smart_zoom` takes [x, y], a point".into());
                     }
                 },
+                "answer_dialog" => Act::AnswerDialog(strings_of(v, act)?),
                 _ => Act::Wait(ms_of(v, act)?),
             }))
         }
@@ -612,6 +617,7 @@ fn describe(act: &Act) -> String {
         Act::Rotate(degrees) => format!("rotate {degrees}"),
         Act::Swipe(direction) => format!("swipe {}", direction.as_str()),
         Act::SmartZoom(x, y) => format!("smart zoom at {x},{y}"),
+        Act::AnswerDialog(paths) => format!("answer_dialog {paths:?}"),
     }
 }
 
@@ -703,6 +709,11 @@ fn shot_step(
         Act::Rotate(degrees) => (None, Step::Rotate(*degrees)),
         Act::Swipe(direction) => (None, Step::Swipe(*direction)),
         Act::SmartZoom(x, y) => (None, Step::SmartZoom(*x, *y)),
+        Act::AnswerDialog(_) => {
+            return Err(vec![
+                "`answer_dialog` is not an input: it answers the next panel".to_string(),
+            ]);
+        }
     })
 }
 
@@ -724,6 +735,11 @@ fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) 
             wall_clock: test.now.as_deref(),
             access: true,
             screens: test.screens.clone(),
+            dialog_answers: test
+                .steps
+                .iter()
+                .any(|s| matches!(s, TestStep::Act(Act::AnswerDialog(_))))
+                .then(byard_core::cap::system::DialogAnswers::new),
         },
     ) {
         Ok(scene) => scene,
@@ -748,13 +764,18 @@ fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) 
         let failed = match step {
             TestStep::Act(act) => {
                 let desc = describe(act);
-                let failed = match shot_step(&scene, act) {
-                    Ok((surface, s)) => {
-                        scene.apply_on(surface, &s);
-                        None
-                    }
-                    Err(reasons) => {
-                        Some((format!("step {} ({desc}) could not run", i + 1), reasons))
+                let failed = if let Act::AnswerDialog(paths) = act {
+                    scene.answer_dialog(paths.clone());
+                    None
+                } else {
+                    match shot_step(&scene, act) {
+                        Ok((surface, s)) => {
+                            scene.apply_on(surface, &s);
+                            None
+                        }
+                        Err(reasons) => {
+                            Some((format!("step {} ({desc}) could not run", i + 1), reasons))
+                        }
                     }
                 };
                 prev = Some(desc);

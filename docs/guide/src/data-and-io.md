@@ -470,6 +470,17 @@ the name of the entry file. See [the Rust half](rust-app.md).
 `System` is the window's way out: open a link, show a file where the file manager is,
 and ask for a file or a folder with the platform's own panel.
 
+`System` is opt-in, so an app that never uses its panels carries none of their code. Add
+the feature to the app's `Cargo.toml`:
+
+```toml
+byard = { version = "0.1", features = ["system"] }
+```
+
+Without it, `openUrl` and `reveal` still work, and every method that needs the platform's
+panels or single-instance forwarding answers `err` with kind `unsupported`. The `byard`
+command always has the feature, so `byard run` and `byard dev` work with every app.
+
 ```byld
 View Main() {
     inject System as system
@@ -513,7 +524,7 @@ View Main() {
 
 `opts` is a record: `title`, `directory`, `name`, `types` (extensions) and `multiple`.
 The panels are the native ones, and they never block the view: the answer arrives in the
-`ok` arm like any other capability reply. An app built without the `dialogs` feature
+`ok` arm like any other capability reply. An app built without the `system` feature
 answers `err` with kind `unsupported`.
 
 In `byard test`, a panel is answered by a script instead of a person:

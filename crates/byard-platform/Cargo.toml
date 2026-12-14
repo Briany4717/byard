@@ -26,17 +26,26 @@ arboard = { version = "3.7.0", default-features = false, features = ["wayland-da
 byard-core.workspace = true
 wgpu.workspace = true
 # winit is a regular (non-dev) dependency of this crate by design: it is the
-# entire reason byard-platform exists (RFC-0001 §6). It never appears in
-# WinitHost's public API surface (PlatformHost::run takes/returns no winit
-# types), so downstream crates can depend on byard-platform without ever
-# importing winit themselves.
-winit = "0.30"
+# X11 (Linux), macOS and Windows window host (RFC-0001 §6). Default features
+# are off so Linux links only its X11 backend (`rwh_06` + `x11`, no winit
+# Wayland stack or `sctk-adwaita`); on Linux Wayland runs on `ShellHost`
+# instead, so Wayland crates are linked once. It never appears in WinitHost's
+# public API surface (PlatformHost::run takes/returns no winit types), so
+# downstream crates can depend on byard-platform without ever importing winit
+# themselves.
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11"] }
 # RFC-0042: the accessibility tree, mapped onto AccessKit and handed to the
 # platform's screen-reader API (AT-SPI on Linux, UI Automation on Windows,
 # NSAccessibility on macOS). Opt-in, behind the `a11y` feature: an app that
 # does not ask for it carries none of AccessKit's crates or code (RFC-0042 Q4).
+# Default features of `accesskit_winit` are listed explicitly without
+# `winit/wayland`, so enabling `a11y` does not re-enable winit's Wayland stack.
 accesskit = { version = "0.25", optional = true }
-accesskit_winit = { version = "0.34", optional = true }
+accesskit_winit = { version = "0.34", default-features = false, features = [
+    "accesskit_unix",
+    "async-io",
+    "rwh_06",
+], optional = true }
 
 # RFC-0071 §3: the macOS menu bar is an `NSMenu`, built on the main thread.
 # The same objc2 crates winit and AccessKit already link, at the same versions,
@@ -82,14 +91,13 @@ windows = { version = "0.62", features = [
 ] }
 
 # RFC-0068 §8: the Wayland shell backend, which runs every program on a
-# Wayland session (windows as xdg_toplevel, menus as xdg_popup). Everything it
-# needs is already linked by winit's own Wayland support (smithay-client-toolkit
-# with calloop, the wlr protocols, libxkbcommon loaded at run time), so these
-# are the same crates at the same versions, named here because this crate now
-# uses them directly. Linux only, and always built there: the backend is chosen
-# at run time (WAYLAND_DISPLAY), not at compile time, so an X11 program needs
-# no feature to keep running on winit and a Wayland program needs none to run
-# on the shell.
+# Wayland session (windows as xdg_toplevel, menus as xdg_popup). Built on
+# `smithay-client-toolkit` with `calloop`, `wayland-backend` and `xkbcommon-dl`;
+# winit builds without its Wayland backend on Linux, so these Wayland crates are
+# linked once. Linux only, and always built there: the backend is chosen at run
+# time (`WAYLAND_DISPLAY`), not at compile time, so an X11 program needs no
+# feature to keep running on winit and a Wayland program needs none to run on
+# the shell.
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }

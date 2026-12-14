@@ -65,6 +65,24 @@ Rust. Head and wings are ink (paper on a dark ground) and the light is
 - Swap the light and dark marks with `prefers-color-scheme` (a `<picture>` on
   the web) wherever the theme can change.
 
+## Icons
+
+Byard's icons are in `assets/icons`, one SVG each, drawn by
+`assets/icons/draw.py` from the centre lines of their strokes.
+
+- A 24 px grid, with 3 px kept clear at the edges.
+- Strokes 1.5 px, the line weight of a control's border, with square ends and
+  mitred corners. An arrow has a solid head, like a dimension line.
+- Filled paths only, painted with `currentColor`, so `VectorIcon` reads them
+  and the icon takes the colour of the text beside it: ink, or paper on ink.
+- Separate strokes never overlap. Where two meet, one stops flat on the other's
+  edge, because overlapping outlines leave marks in the engine's atlas.
+- An icon carries the same meaning as the shape it is drawn from: the tag is a
+  dimension tag and holds a value, the crop marks mean focus. There is no
+  dog-ear on the document icon, because a dog-ear means unsaved.
+- Add an icon to `ICONS` in `draw.py` and run it; do not edit the SVG files by
+  hand.
+
 ## Colour
 
 Every value below is in `crates/byard-cli/examples/identity/byard.toml`, light
@@ -163,7 +181,7 @@ and each one has a meaning. Use a shape for its meaning, never as ornament.
 | Shape | Drawn as | Means | Where |
 |-------|----------|-------|-------|
 | Crop marks | Four L marks, 12 px long and 2 px thick, in ink, just outside a box's corners | Focus: "this is the thing" | Focus on every control, the island |
-| Stem and body | An 8 px stem beside the main block, the same height, 4 px apart | The stem carries state: ink at rest, orange when pressed or busy | Button, floating button, list rows, snackbar |
+| Stem and body | An 8 px stem beside the main block, the same height, 4 px apart. A button has one at each end | The stem carries state: ink at rest, orange when pressed or busy | Button, floating button, list rows, snackbar |
 | Crease | A fold line that a surface opens from | Where a surface comes from | Menus and sheets |
 | Dog-ear | The top right corner folded over | Changed and not saved | Text field, documents |
 | Dimension tag (cota) | A tag with pointed ends and a mono label | A measured value: a time, a size, a name | Tooltips, durations, the active nav tab, timers |
@@ -184,7 +202,9 @@ How each is built in byld:
   are round and the corners that face each other are `radius_1`, so together
   they read as one form split in two: the stem `(4, 2, 2, 4)`, the body
   `(2, 12, 12, 2)`. The theme names them `shape_stem` and `shape_body`, and
-  the two halves of a D `shape_d_start` and `shape_d_end`.
+  the two halves of a D `shape_d_start` and `shape_d_end`. A button has a stem
+  at each end, so its body is `radius_1` all round and the second stem is the
+  first one turned round, `(2, 4, 4, 2)`.
 - **The dimension tag, set square, dog-ear, registration mark and crease** are
   `Canvas` paths (RFC-0031), drawn from the box's real width and height so a
   tag's points stay about 40% of its height at any length. Never stretch a
@@ -351,10 +371,10 @@ Before a pull request that changes how anything looks:
 
 | Place | State |
 |-------|-------|
-| The mark and icons (`assets/brand/`) | In the identity |
+| The mark (`assets/brand/`) and the icons (`assets/icons/`) | In the identity |
 | The home page (`site/`) | In the identity, in CSS |
 | The guide (`docs/guide/byard.css`) | In the identity, with a smaller set of tokens |
-| `crates/byard-cli/examples/identity` | In the identity: stem and body buttons, square cards, fresh ink on press |
+| `crates/byard-cli/examples/identity` | In the identity, but its buttons still have one stem: square cards, fresh ink on press |
 | The components in [components.md](components.md) | Chosen and shown on the demo page; not built in byld yet |
 | `byard-base`, the engine's default theme | Neutral and close to Material 3, on purpose for now |
 | `byard new`'s template | Blue on dark grey: not yet |

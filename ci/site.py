@@ -116,6 +116,7 @@ def main():
         sys.exit(f"{out} exists already; give a folder that does not")
     shutil.copytree(ROOT / "site", out)
     shutil.copytree(ROOT / "assets" / "brand", out / "brand")
+    shutil.copytree(ROOT / "assets" / "icons", out / "icons", ignore=shutil.ignore_patterns("*.py"))
     for icon in ("favicon.svg", "favicon.png"):
         shutil.copy(ROOT / "docs" / "guide" / "theme" / icon, out / icon)
     (out / ".nojekyll").write_text("")

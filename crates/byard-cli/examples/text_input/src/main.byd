@@ -39,13 +39,18 @@ View Main() {
     var sent = ""
     var code = ""
 
-    Column #[bg: 0x14161C, p: 32, gap: 16, width: 560] {
-        Text("Text input, with an input method") #[color: 0xF2F3F5, size: 20]
+    let field = style {
+        color: 0xF2F3F5, radius: 8, p: (horizontal: 12), border: 0x2E323D, border_width: 1
+    }
+
+    Column #[bg: 0x14161C, p: 32, gap: 16, grow: 1] {
+        Text("Text input, with an input method") #[color: 0xF2F3F5, size: 20, weight: medium]
 
         TextField #[
             bind: name,
             placeholder: "Type a name, in any script",
             bg: 0x1F222B,
+            ..field,
             width: 420,
             height: 44,
             size: 18,
@@ -55,14 +60,15 @@ View Main() {
         Text("name = \"{name}\"") #[color: 0x8A90A0, size: 14]
         Text("{edits} edits, sent \"{sent}\" (press Enter)") #[color: 0x8A90A0, size: 14]
 
-        Text("the second field is inside a ScrollView") #[color: 0x8A90A0, size: 13]
-        ScrollView #[width: 440, height: 120, offset: (0, scroll), bg: 0x1C1F27] {
+        Text("The second field is inside a ScrollView") #[color: 0x8A90A0, size: 13]
+        ScrollView #[width: 440, height: 120, offset: (0, scroll), bg: 0x1C1F27, radius: 12] {
             Column #[gap: 12, p: 10] {
                 Box #[height: 40] {}
                 TextField #[
                     bind: note,
                     placeholder: "A note",
                     bg: 0x1F222B,
+                    ..field,
                     width: 400,
                     height: 44,
                     size: 18,
@@ -72,13 +78,14 @@ View Main() {
         }
         Text("note = \"{note}\"") #[color: 0x8A90A0, size: 14]
 
-        Text("a message appears above the third field as you type") #[color: 0x8A90A0, size: 13]
+        Text("A message appears above the third field as you type") #[color: 0x8A90A0, size: 13]
         Column #[gap: 6] {
-            when code.len > 0 { Text("{code.len} typed") #[color: 0xE0B050, size: 13] }
+            when code.len > 0 { Text("{code.len} typed") #[color: 0x9DB4E8, size: 13] }
             TextField #[
                 bind: code,
                 placeholder: "Type here",
                 bg: 0x1F222B,
+                ..field,
                 width: 420,
                 height: 44,
                 size: 18,

@@ -72,7 +72,7 @@ pub struct WindowSize {
 // modifier keys and they are independent. A bitflags type would satisfy the
 // lint and make every call site less readable than `mods.shift`.
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct KeyModifiers {
     /// Shift.
     pub shift: bool,
@@ -192,6 +192,115 @@ impl KeyModifiers {
     }
 }
 
+/// A key chord: the modifiers held plus the logical key, the unit a
+/// `shortcut` is declared and looked up by (RFC-0071 §1).
+///
+/// Equality is exact: every modifier must match, so `mod+t` does not fire on
+/// `mod+shift+t`. Two chords compare and hash by the whole set, which is what
+/// lets the shortcut table be a hash map instead of a walk of the view tree.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct KeyChord {
+    /// The modifiers held.
+    pub mods: KeyModifiers,
+    /// The logical key, named as the platform reports it (`"a"`,
+    /// `"ArrowLeft"`, `" "`).
+    pub key: String,
+}
+
+impl KeyChord {
+    /// Parses a chord written as a person writes it, `mod+shift+]` or
+    /// `ctrl+ArrowLeft`, with the same grammar as
+    /// [`KeyModifiers::parse_chord`].
+    ///
+    /// # Errors
+    ///
+    /// An unknown modifier or key, in words a person can act on.
+    pub fn parse(chord: &str) -> Result<Self, String> {
+        let (mods, key) = KeyModifiers::parse_chord(chord)?;
+        Ok(Self { mods, key })
+    }
+
+    /// Whether a press with `mods` on `key` is this chord.
+    #[must_use]
+    pub fn matches(&self, mods: KeyModifiers, key: &str) -> bool {
+        self.mods == mods && self.key == key
+    }
+
+    /// The chord as a menu shows it: the platform's names for the modifiers,
+    /// in the order menus write them (`Ctrl+Option+Shift+Cmd` on macOS), then
+    /// the key.
+    #[must_use]
+    pub fn label(&self) -> String {
+        let mut parts = Vec::new();
+        if self.mods.ctrl {
+            parts.push("Ctrl".to_string());
+        }
+        if self.mods.alt {
+            parts.push(
+                if cfg!(target_os = "macos") {
+                    "Option"
+                } else {
+                    "Alt"
+                }
+                .to_string(),
+            );
+        }
+        if self.mods.shift {
+            parts.push("Shift".to_string());
+        }
+        if self.mods.meta {
+            parts.push(
+                if cfg!(target_os = "macos") {
+                    "Cmd"
+                } else {
+                    "Super"
+                }
+                .to_string(),
+            );
+        }
+        parts.push(display_key(&self.key));
+        parts.join("+")
+    }
+}
+
+impl std::fmt::Display for KeyChord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label())
+    }
+}
+
+/// A key as a menu writes it: the one-character keys upper-cased (a menu says
+/// `Cmd+T`, not `Cmd+t`), the named ones as they are.
+fn display_key(key: &str) -> String {
+    if key == " " {
+        "Space".to_string()
+    } else if key.chars().count() == 1 {
+        key.to_uppercase()
+    } else {
+        key.to_string()
+    }
+}
+
+/// The named keys a chord accepts besides a single character, as the parser
+/// spells them. Also what a "did you mean" suggestion is chosen from.
+pub const NAMED_KEYS: &[&str] = &[
+    "Left",
+    "Right",
+    "Up",
+    "Down",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    "Insert",
+    "Backspace",
+    "Delete",
+    "Enter",
+    "Tab",
+    "Escape",
+    "Space",
+];
+
 /// The key names a command line accepts, as an error lists them.
 const KEY_NAMES: &str = "Left, Right, Up, Down, Home, End, PageUp, PageDown, Insert, Backspace, \
      Delete, Enter, Tab, Escape or Space (an arrow also as ArrowLeft and so on)";
@@ -222,6 +331,303 @@ pub enum PointerState {
     Pressed,
     /// The button was just released.
     Released,
+}
+
+/// The pointer cursor shape an element or native view asks for (RFC-0073 §4).
+///
+/// Platform-independent: `byard-platform` maps each variant onto the host
+/// windowing library's cursor icon (or hides the cursor for [`CursorIcon::None`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CursorIcon {
+    /// The platform's standard arrow cursor.
+    #[default]
+    Default,
+    /// Pointing hand (links, clickable controls).
+    Pointer,
+    /// Horizontal I-beam for selectable or editable text (`TextField` default).
+    Text,
+    /// Vertical I-beam for vertical text.
+    VerticalText,
+    /// Crosshair for precision selection.
+    Crosshair,
+    /// Four-way move cursor.
+    Move,
+    /// Open hand indicating draggable content.
+    Grab,
+    /// Closed hand while dragging.
+    Grabbing,
+    /// Action not allowed / forbidden.
+    NotAllowed,
+    /// Busy / waiting (hourglass or spinner).
+    Wait,
+    /// Background activity while still interactive.
+    Progress,
+    /// Help / question mark.
+    Help,
+    /// Copy drag-and-drop indicator.
+    Copy,
+    /// Alias / shortcut link indicator.
+    Alias,
+    /// Zoom in (magnifying glass with plus).
+    ZoomIn,
+    /// Zoom out (magnifying glass with minus).
+    ZoomOut,
+    /// North edge resize.
+    ResizeN,
+    /// South edge resize.
+    ResizeS,
+    /// East edge resize.
+    ResizeE,
+    /// West edge resize.
+    ResizeW,
+    /// North-east corner resize.
+    ResizeNe,
+    /// North-west corner resize.
+    ResizeNw,
+    /// South-east corner resize.
+    ResizeSe,
+    /// South-west corner resize.
+    ResizeSw,
+    /// East-west horizontal resize.
+    ResizeEw,
+    /// North-south vertical resize.
+    ResizeNs,
+    /// North-east / south-west diagonal resize.
+    ResizeNesw,
+    /// North-west / south-east diagonal resize.
+    ResizeNwse,
+    /// Column splitter resize.
+    ResizeCol,
+    /// Row splitter resize.
+    ResizeRow,
+    /// Hide the pointer cursor.
+    None,
+}
+
+impl CursorIcon {
+    /// Every keyword `cursor:` accepts in `byld` (RFC-0073 §4).
+    pub const KEYWORDS: [&'static str; 31] = [
+        "default",
+        "pointer",
+        "text",
+        "vertical_text",
+        "crosshair",
+        "move",
+        "grab",
+        "grabbing",
+        "not_allowed",
+        "wait",
+        "progress",
+        "help",
+        "copy",
+        "alias",
+        "zoom_in",
+        "zoom_out",
+        "resize_n",
+        "resize_s",
+        "resize_e",
+        "resize_w",
+        "resize_ne",
+        "resize_nw",
+        "resize_se",
+        "resize_sw",
+        "resize_ew",
+        "resize_ns",
+        "resize_nesw",
+        "resize_nwse",
+        "resize_col",
+        "resize_row",
+        "none",
+    ];
+
+    /// Parses a `byld` `cursor:` keyword into its [`CursorIcon`] variant.
+    #[must_use]
+    pub fn from_keyword(word: &str) -> Option<Self> {
+        match word {
+            "default" => Some(Self::Default),
+            "pointer" => Some(Self::Pointer),
+            "text" => Some(Self::Text),
+            "vertical_text" => Some(Self::VerticalText),
+            "crosshair" => Some(Self::Crosshair),
+            "move" => Some(Self::Move),
+            "grab" => Some(Self::Grab),
+            "grabbing" => Some(Self::Grabbing),
+            "not_allowed" => Some(Self::NotAllowed),
+            "wait" => Some(Self::Wait),
+            "progress" => Some(Self::Progress),
+            "help" => Some(Self::Help),
+            "copy" => Some(Self::Copy),
+            "alias" => Some(Self::Alias),
+            "zoom_in" => Some(Self::ZoomIn),
+            "zoom_out" => Some(Self::ZoomOut),
+            "resize_n" => Some(Self::ResizeN),
+            "resize_s" => Some(Self::ResizeS),
+            "resize_e" => Some(Self::ResizeE),
+            "resize_w" => Some(Self::ResizeW),
+            "resize_ne" => Some(Self::ResizeNe),
+            "resize_nw" => Some(Self::ResizeNw),
+            "resize_se" => Some(Self::ResizeSe),
+            "resize_sw" => Some(Self::ResizeSw),
+            "resize_ew" => Some(Self::ResizeEw),
+            "resize_ns" => Some(Self::ResizeNs),
+            "resize_nesw" => Some(Self::ResizeNesw),
+            "resize_nwse" => Some(Self::ResizeNwse),
+            "resize_col" => Some(Self::ResizeCol),
+            "resize_row" => Some(Self::ResizeRow),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    /// The `byld` keyword for this cursor icon.
+    #[must_use]
+    pub const fn as_keyword(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Pointer => "pointer",
+            Self::Text => "text",
+            Self::VerticalText => "vertical_text",
+            Self::Crosshair => "crosshair",
+            Self::Move => "move",
+            Self::Grab => "grab",
+            Self::Grabbing => "grabbing",
+            Self::NotAllowed => "not_allowed",
+            Self::Wait => "wait",
+            Self::Progress => "progress",
+            Self::Help => "help",
+            Self::Copy => "copy",
+            Self::Alias => "alias",
+            Self::ZoomIn => "zoom_in",
+            Self::ZoomOut => "zoom_out",
+            Self::ResizeN => "resize_n",
+            Self::ResizeS => "resize_s",
+            Self::ResizeE => "resize_e",
+            Self::ResizeW => "resize_w",
+            Self::ResizeNe => "resize_ne",
+            Self::ResizeNw => "resize_nw",
+            Self::ResizeSe => "resize_se",
+            Self::ResizeSw => "resize_sw",
+            Self::ResizeEw => "resize_ew",
+            Self::ResizeNs => "resize_ns",
+            Self::ResizeNesw => "resize_nesw",
+            Self::ResizeNwse => "resize_nwse",
+            Self::ResizeCol => "resize_col",
+            Self::ResizeRow => "resize_row",
+            Self::None => "none",
+        }
+    }
+}
+
+/// One kind of content a drag and drop can carry (RFC-0073 §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropKind {
+    /// File paths.
+    Files,
+    /// Web or file URLs.
+    Urls,
+    /// Plain text.
+    Text,
+    /// Image bytes.
+    Image,
+}
+
+impl DropKind {
+    /// The name the `byld` `drop_accept` list uses.
+    #[must_use]
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Urls => "urls",
+            Self::Text => "text",
+            Self::Image => "image",
+        }
+    }
+
+    /// The kind a `drop_accept` keyword names, if it names one.
+    #[must_use]
+    pub fn from_keyword(word: &str) -> Option<Self> {
+        match word.trim_start_matches('.') {
+            "files" | "file" => Some(Self::Files),
+            "urls" | "url" => Some(Self::Urls),
+            "text" => Some(Self::Text),
+            "image" => Some(Self::Image),
+            _ => None,
+        }
+    }
+}
+
+/// What a drag and drop delivered to a window (RFC-0073 §2).
+///
+/// One payload for every platform: a file drop fills `files`, a URL drop
+/// `urls`, a text drop `text` and an image drop `image`. `at` is the pointer
+/// in the surface's logical pixels when the platform knows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DropData {
+    /// The dropped file paths, as the platform gives them.
+    pub files: Vec<String>,
+    /// The dropped URLs.
+    pub urls: Vec<String>,
+    /// The dropped text, when there was any.
+    pub text: Option<String>,
+    /// The dropped image bytes, when there were any.
+    pub image: Option<Vec<u8>>,
+    /// The pointer position in the surface's logical pixels.
+    pub at: (f32, f32),
+}
+
+impl DropData {
+    /// Whether this drop carries `kind`.
+    #[must_use]
+    pub fn has(&self, kind: DropKind) -> bool {
+        match kind {
+            DropKind::Files => !self.files.is_empty(),
+            DropKind::Urls => !self.urls.is_empty(),
+            DropKind::Text => self.text.is_some(),
+            DropKind::Image => self.image.is_some(),
+        }
+    }
+
+    /// Whether this drop carries nothing at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.urls.is_empty() && self.text.is_none() && self.image.is_none()
+    }
+}
+
+/// The kinds of item `drag_out` can offer to another app (RFC-0073 §2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragOutKind {
+    /// A file path.
+    File,
+    /// A URL.
+    Url,
+    /// Plain text.
+    Text,
+}
+
+impl DragOutKind {
+    /// The kind a `drag_out` `kind:` keyword names.
+    #[must_use]
+    pub fn from_keyword(word: &str) -> Option<Self> {
+        match word.trim_start_matches('.') {
+            "file" => Some(Self::File),
+            "url" => Some(Self::Url),
+            "text" => Some(Self::Text),
+            _ => None,
+        }
+    }
+}
+
+/// A request from the logic thread to start an OS drag session (RFC-0073 §2)
+/// when a drag gesture on a `drag_out` element leaves the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DragOutRequest {
+    /// The surface the drag started on.
+    pub surface: crate::SurfaceId,
+    /// What is dragged: a file, a URL or text.
+    pub kind: DragOutKind,
+    /// The path, URL or text.
+    pub value: String,
 }
 
 /// The event kinds the Phase-2 router models.
@@ -328,13 +734,37 @@ pub enum EventKind {
     /// `InputPayload::FocusLeft`. Not routed to an element: keyboard focus
     /// moves to the next or previous stop.
     PlatformFocusLeft,
+    /// A surface became hidden or visible again (RFC-0072 §3): `true` in
+    /// `InputEvent.payload` as `InputPayload::Bool` means visible, `false`
+    /// means hidden or minimised. Not routed to an element; the interpreter
+    /// pauses paint and motion for hidden surfaces and notifies native views.
+    SurfaceVisibility,
+    /// A drop is hovering the window (RFC-0073 §2): what it carries is in
+    /// `InputEvent.payload` as `InputPayload::Drop`, and where it is in
+    /// `InputEvent.pos`. Routed to the element under the pointer that accepts
+    /// one of its kinds.
+    DragOver,
+    /// The drop that was hovering the window left it (RFC-0073 §2). Routed to
+    /// the element that last accepted the drop.
+    DragLeave,
+    /// The drop was released over the window (RFC-0073 §2): what it carries is
+    /// in `InputEvent.payload` as `InputPayload::Drop`. Routed to the element
+    /// under the pointer that accepts one of its kinds.
+    Drop,
+    /// The window moved on the desktop (RFC-0073 §2): its new top-left corner
+    /// in screen coordinates is in `InputEvent.pos`. Not routed to an element;
+    /// the program keeps it to turn a pointer position into a screen point.
+    WindowPosition,
 }
 
 impl EventKind {
     /// Whether this is a continuous (coalescible) event.
     #[must_use]
     pub fn is_continuous(self) -> bool {
-        matches!(self, Self::PointerMove | Self::Scroll | Self::Wheel)
+        matches!(
+            self,
+            Self::PointerMove | Self::Scroll | Self::Wheel | Self::DragOver
+        )
     }
 
     /// Whether this event happens at a place, so `InputEvent.pos` is where
@@ -357,7 +787,10 @@ impl EventKind {
             | Self::Hover
             | Self::LongPress
             | Self::DoubleTap
-            | Self::Secondary => true,
+            | Self::Secondary
+            | Self::DragOver
+            | Self::DragLeave
+            | Self::Drop => true,
             Self::Change
             | Self::KeyDown
             | Self::KeyUp
@@ -376,7 +809,9 @@ impl EventKind {
             | Self::PopupDone
             | Self::PlatformEvent
             | Self::AccessAction
-            | Self::PlatformFocusLeft => false,
+            | Self::PlatformFocusLeft
+            | Self::SurfaceVisibility
+            | Self::WindowPosition => false,
         }
     }
 }
@@ -410,6 +845,8 @@ pub enum InputPayload {
     Key(String),
     /// The connected screens, as the host lists them (RFC-0068 §4).
     Screens(Vec<crate::surface::ScreenInfo>),
+    /// What a drag and drop carries (RFC-0073 §2).
+    Drop(DropData),
     /// An IME preedit and its cursor, a byte range inside it (RFC-0040).
     Preedit {
         /// The text being composed.
@@ -778,6 +1215,15 @@ pub trait PlatformHost {
         None
     }
 
+    /// The pointer cursor this frame resolved for `surface` (RFC-0073 §4).
+    /// The platform thread reads it after each redraw and tells the OS window
+    /// only when it differs from the cursor last applied to that surface.
+    ///
+    /// Defaults to [`CursorIcon::Default`].
+    fn cursor(&self, _surface: crate::SurfaceId) -> CursorIcon {
+        CursorIcon::Default
+    }
+
     /// Called with `true` when an assistive technology connects to the window
     /// and `false` when the last one goes (RFC-0042 §5). A host passes it on
     /// to its engine ([`Engine::set_access_active`](crate::engine::Engine::set_access_active)),
@@ -826,6 +1272,44 @@ pub trait PlatformHost {
     ///
     /// Defaults to a no-op.
     fn on_wheel(&mut self, _surface: crate::SurfaceId, _dx: f32, _dy: f32, _x: f32, _y: f32) {}
+
+    // ── Drag and drop (RFC-0073 §2) ─────────────────────────────────────
+
+    /// A drop started hovering `surface` (RFC-0073 §2): what it carries, and
+    /// where the pointer is. A host usually forwards it as an
+    /// [`EventKind::DragOver`] input event with an [`InputPayload::Drop`].
+    ///
+    /// Defaults to a no-op.
+    fn on_drag_entered(&mut self, _surface: crate::SurfaceId, _data: DropData) {}
+
+    /// The drop that was hovering `surface` left it without being released.
+    /// A host usually forwards it as an [`EventKind::DragLeave`] input event.
+    ///
+    /// Defaults to a no-op.
+    fn on_drag_left(&mut self, _surface: crate::SurfaceId) {}
+
+    /// A drop was released over `surface` (RFC-0073 §2): what it carries, and
+    /// where the pointer is. A host usually forwards it as an
+    /// [`EventKind::Drop`] input event with an [`InputPayload::Drop`].
+    ///
+    /// Defaults to a no-op.
+    fn on_drop(&mut self, _surface: crate::SurfaceId, _data: DropData) {}
+
+    /// `surface`'s window moved on the desktop (RFC-0073 §2): its new
+    /// top-left corner in screen coordinates. A host usually forwards it as an
+    /// [`EventKind::WindowPosition`] input event, so a drag that ends outside
+    /// can report the screen point.
+    ///
+    /// Defaults to a no-op.
+    fn on_window_moved(&mut self, _surface: crate::SurfaceId, _x: f64, _y: f64) {}
+
+    /// Takes a pending OS drag-out request queued when a drag on a `drag_out`
+    /// element left the window (RFC-0073 §2).
+    ///
+    /// Defaults to `None`.
+    fn take_drag_out(&mut self) -> Option<DragOutRequest> {
+        None
+    }
 
     // ── Several surfaces (RFC-0068 §5) ──────────────────────────────────
 
@@ -890,6 +1374,39 @@ pub trait PlatformHost {
     fn frame_version(&self, _surface: crate::SurfaceId) -> Option<u64> {
         None
     }
+
+    // ── Hidden surfaces (RFC-0072 §3) ───────────────────────────────────
+
+    /// Called when `surface` changes visibility: occluded, minimised,
+    /// app-hidden, Wayland frame-callback stalled, or visible again.
+    ///
+    /// A host forwards this to
+    /// [`Engine::set_surface_visibility`](crate::engine::Engine::set_surface_visibility).
+    /// Defaults to a no-op.
+    fn on_surface_visibility(
+        &mut self,
+        _surface: crate::SurfaceId,
+        _visibility: crate::SurfaceVisibility,
+    ) {
+    }
+
+    /// The earliest instant at which a hidden surface's grace period elapses
+    /// and its GPU targets should be released, or `None` when nothing is
+    /// waiting on a grace period (RFC-0072 §3).
+    ///
+    /// A `Wait`-mode event loop uses this to schedule a single wake-up
+    /// (`WaitUntil`) instead of polling. Defaults to `None`.
+    fn next_visibility_deadline(&self) -> Option<std::time::Instant> {
+        None
+    }
+
+    /// Releases GPU targets of any surface whose hidden grace period has
+    /// elapsed by `now` (RFC-0072 §3).
+    ///
+    /// A host forwards this to
+    /// [`Engine::release_hidden_surfaces`](crate::engine::Engine::release_hidden_surfaces).
+    /// Defaults to a no-op.
+    fn release_hidden_surfaces(&mut self, _now: std::time::Instant) {}
 }
 
 #[cfg(test)]
@@ -907,6 +1424,18 @@ mod tests {
     }
 
     use super::*;
+
+    /// RFC-0073 §4: every keyword the language lists parses back to the same
+    /// keyword, so the attribute's vocabulary and the platform type cannot
+    /// drift apart.
+    #[test]
+    fn every_cursor_keyword_round_trips_through_the_enum() {
+        for keyword in CursorIcon::KEYWORDS {
+            let icon = CursorIcon::from_keyword(keyword).expect("listed keyword parses");
+            assert_eq!(icon.as_keyword(), keyword);
+        }
+        assert_eq!(CursorIcon::from_keyword("flibber"), None);
+    }
 
     /// Minimal `PlatformHost` that exercises only the trait's default
     /// methods, so the default `on_close_requested` body is covered without
@@ -1123,6 +1652,27 @@ mod tests {
     }
 
     #[test]
+    fn a_key_chord_parses_matches_and_labels_for_a_menu() {
+        let chord = KeyChord::parse("mod+shift+t").expect("a chord");
+        assert!(chord.matches(chord.mods, "t"));
+        assert!(!chord.matches(chord.mods, "y"));
+        assert!(!chord.matches(KeyModifiers::default(), "t"));
+        let label = chord.label();
+        assert!(label.contains("Shift") && label.ends_with('T'), "{label}");
+        assert_eq!(
+            KeyChord::parse("Escape").expect("a chord").label(),
+            "Escape"
+        );
+        assert_eq!(KeyChord::parse("space").expect("a chord").label(), "Space");
+        // The key is named as the platform reports it, so `Left` is `ArrowLeft`.
+        assert_eq!(
+            KeyChord::parse("ctrl+Left").expect("a chord").label(),
+            "Ctrl+ArrowLeft"
+        );
+        assert!(KeyChord::parse("Flibber").is_err());
+    }
+
+    #[test]
     fn window_size_is_copy_clone_eq_and_debug() {
         let a = WindowSize {
             width: 800,
@@ -1138,5 +1688,57 @@ mod tests {
 
         // Debug must not panic.
         let _ = format!("{a:?}");
+    }
+
+    /// RFC-0073 §2: one payload says what a drop carried, by kind.
+    #[test]
+    fn a_drop_says_what_it_carries() {
+        let mut data = DropData::default();
+        assert!(data.is_empty());
+        for kind in [
+            DropKind::Files,
+            DropKind::Urls,
+            DropKind::Text,
+            DropKind::Image,
+        ] {
+            assert!(!data.has(kind));
+        }
+        data.files.push("a.txt".into());
+        assert!(data.has(DropKind::Files) && !data.is_empty());
+        data.urls.push("https://byard.dev".into());
+        data.text = Some("hi".into());
+        data.image = Some(vec![1, 2, 3]);
+        for kind in [
+            DropKind::Files,
+            DropKind::Urls,
+            DropKind::Text,
+            DropKind::Image,
+        ] {
+            assert!(data.has(kind), "{kind:?}");
+        }
+        // The keywords the language writes are the ones the kinds answer to.
+        for kind in [
+            DropKind::Files,
+            DropKind::Urls,
+            DropKind::Text,
+            DropKind::Image,
+        ] {
+            assert_eq!(DropKind::from_keyword(kind.keyword()), Some(kind));
+            assert_eq!(
+                DropKind::from_keyword(&format!(".{}", kind.keyword())),
+                Some(kind)
+            );
+        }
+        assert_eq!(DropKind::from_keyword("nonsense"), None);
+    }
+
+    /// RFC-0073 §2: a drop happens at a place, a window move does not, and a
+    /// hovering drop is continuous.
+    #[test]
+    fn drag_and_drop_events_say_where_they_happen() {
+        assert!(EventKind::DragOver.is_positional() && EventKind::DragOver.is_continuous());
+        assert!(EventKind::Drop.is_positional() && !EventKind::Drop.is_continuous());
+        assert!(EventKind::DragLeave.is_positional());
+        assert!(!EventKind::WindowPosition.is_positional());
     }
 }

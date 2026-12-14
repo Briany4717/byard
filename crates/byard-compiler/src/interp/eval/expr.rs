@@ -954,8 +954,11 @@ impl Interpreter {
             // it lowers here it is known to be in effect position.
             Expr::ControllerCall {
                 call,
+                each,
+                done,
                 ok,
                 err,
+                latest,
                 span,
             } => {
                 let Expr::Call {
@@ -967,27 +970,38 @@ impl Interpreter {
                     return Box::new(|_| Value::Unit);
                 };
                 let _ = call_span;
-                self.lower_controller_call(callee, args, ok.as_ref(), err.as_ref(), *span)
-                    .unwrap_or_else(|| {
-                        // Arms were written on a receiver that resolves to
-                        // something other than a controller. Reported rather
-                        // than lowered as a plain call: the arms would never
-                        // run, and a result handler that silently never fires
-                        // is the worst shape this mistake could take.
-                        //
-                        // A receiver that resolves to *nothing* is already
-                        // covered by the `inject` diagnostic at its
-                        // declaration, and saying it twice would point the
-                        // developer at the call instead of the cause.
-                        if self.receiver_is_bound(callee) {
-                            self.errors.push(CompileError::UnknownControllerMethod {
-                                span: *span,
-                                controller: "this receiver".to_string(),
-                                name: "an `ok`/`err` arm needs an injected controller".to_string(),
-                            });
-                        }
-                        Box::new(|_| Value::Unit)
-                    })
+                self.lower_controller_call(
+                    callee,
+                    args,
+                    super::controller::WrittenArms {
+                        each: each.as_ref(),
+                        done: done.as_ref(),
+                        ok: ok.as_ref(),
+                        err: err.as_ref(),
+                    },
+                    *latest,
+                    *span,
+                )
+                .unwrap_or_else(|| {
+                    // Arms were written on a receiver that resolves to
+                    // something other than a controller. Reported rather
+                    // than lowered as a plain call: the arms would never
+                    // run, and a result handler that silently never fires
+                    // is the worst shape this mistake could take.
+                    //
+                    // A receiver that resolves to *nothing* is already
+                    // covered by the `inject` diagnostic at its
+                    // declaration, and saying it twice would point the
+                    // developer at the call instead of the cause.
+                    if self.receiver_is_bound(callee) {
+                        self.errors.push(CompileError::UnknownControllerMethod {
+                            span: *span,
+                            controller: "this receiver".to_string(),
+                            name: "an arm needs an injected controller".to_string(),
+                        });
+                    }
+                    Box::new(|_| Value::Unit)
+                })
             }
             Expr::ClassRef(class, _) => {
                 let s = format!(".{class}");
@@ -1613,13 +1627,25 @@ impl Interpreter {
             }));
         }
 
-        // Shape (corner-radius) tokens.
-        if let Some(radius) = self.theme.shape(f) {
+        // Shape (corner-radius) tokens. A uniform one reads as its radius; one
+        // with a radius per corner reads as the positional quad a `radius:`
+        // takes, so `radius: t.ticket` is the same as writing the four out.
+        if let Some(shape) = self.theme.shape(f) {
             #[allow(clippy::cast_possible_truncation)]
-            let radius = radius.round() as i64;
+            let value = match shape {
+                crate::interp::theme::ShapeToken::Uniform(radius) => {
+                    Value::Int(radius.round() as i64)
+                }
+                crate::interp::theme::ShapeToken::Corners(corners) => Value::Tuple(
+                    corners
+                        .iter()
+                        .map(|r| (None, Value::Int(r.round() as i64)))
+                        .collect(),
+                ),
+            };
             return Some(Box::new(move |ctx| {
                 let _ = ctx.read_signal(sig);
-                Value::Int(radius)
+                value.clone()
             }));
         }
 
@@ -1936,7 +1962,13 @@ impl Interpreter {
         // A call on an injected controller handle with no arms: fire-and-forget
         // (RFC-0028 §4). It takes the *same* lowering as the arm-bearing form,
         // so whether anyone reads the answer cannot change what the call does.
-        if let Some(lowered) = self.lower_controller_call(callee, args, None, None, callee.span()) {
+        if let Some(lowered) = self.lower_controller_call(
+            callee,
+            args,
+            super::controller::WrittenArms::default(),
+            false,
+            callee.span(),
+        ) {
             return lowered;
         }
         // `page.goBack()` on a platform view's `as` name (RFC-0070 §4).

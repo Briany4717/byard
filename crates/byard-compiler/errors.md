@@ -616,6 +616,23 @@ View Main() { Text("x") }
 error[DuplicateRecordType]: the type `P` is declared twice in this program
 ```
 
+## DuplicateShortcut
+
+*A warning*: the program still runs, the innermost mounted shortcut wins.
+
+Two `shortcut` members in one view use the same chord. At most one of them can ever run, and which is not something the source shows.
+
+```byld,fails
+View Main() {
+    shortcut "mod+t" => {}
+    shortcut "mod+t" => {}
+}
+```
+
+```diagnostic
+warning[DuplicateShortcut]: another `shortcut` in this view is already `mod+t`; only one of them can ever run
+```
+
 ## DuplicateStateBlock
 
 Two `on enter` (or two `on leave`) blocks on one element: an element has one way of arriving and one of going.
@@ -1339,6 +1356,10 @@ View Main() {
 error[NoneNotHandled]: what `.get()` gives may be none. Give it a value for when it is: `… ?? fallback`, or name it and test the name: `let x = …`, then `when x != none { … }`
 ```
 
+## NotAStream
+
+`each` or `done` was written on a one-shot controller method that does not return a stream. Use `ok`/`err` for one-shot calls.
+
 ## NotAStyle
 
 A `..` spread's operand did not resolve to a `style { … }` value, e.g. `..x` where `x` is not a `let`-bound style.
@@ -1567,6 +1588,18 @@ error[RecursiveView]: recursive view cycle without a `when`/`for` guard: A → B
 
 An app registered a controller under a name the framework reserves for one of its own capabilities.
 
+## ReservedShortcut
+
+A `shortcut` uses a chord the platform keeps for itself (the window switcher, the window manager, the system), so the app would never see the key.
+
+```byld,fails
+View Main() { shortcut "cmd+tab" => {} }
+```
+
+```diagnostic
+error[ReservedShortcut]: `cmd+tab` is reserved by the window switcher; the app would never see it, so it cannot be a shortcut
+```
+
 ## ShapeMismatch
 
 A value written into a `var` of a record type does not have that type's shape: a reply the server sent without a field the type requires. Raised at runtime, where the value arrives, once per assignment.
@@ -1581,6 +1614,23 @@ View V() { arc(cx: 24, cy: 24, r: 20) }
 
 ```diagnostic
 error[ShapeOutsideCanvas]: shape command `arc` is only valid inside a `Canvas` body
+```
+
+## ShortcutShadowedByTextEditing
+
+*A warning*: the program still runs, the shortcut just never fires while a text field has focus.
+
+A `shortcut` uses a chord a focused `TextField` keeps for editing (`mod+a`, `mod+c`, the arrows, and the rest of its key table), so the field takes the key first.
+
+```byld,fails
+View Main() {
+    shortcut "mod+a" => {}
+    TextField
+}
+```
+
+```diagnostic
+warning[ShortcutShadowedByTextEditing]: `mod+a` is what a focused `TextField` does for select all; the shortcut does not fire while the field has focus
 ```
 
 ## SizeOnStretchedAxis
@@ -1625,6 +1675,10 @@ View Main() {
 ```diagnostic
 error[StoreProvided]: `Settings` is a `store`: the program has one of it, which a view reads and writes with `inject Settings as …`, so there is nothing to provide: delete the `provide`
 ```
+
+## StreamNeedsEach
+
+`ok` was written on a stream controller method. A stream produces many items over time and has no single answer; use `each`/`done`/`err`.
 
 ## StringNestingTooDeep
 
@@ -2045,6 +2099,18 @@ View Main() {
 
 ```diagnostic
 error[UnknownShapeParam]: `circle` does not recognize parameter `radius`
+```
+
+## UnknownShortcutKey
+
+A `shortcut` chord names a key or modifier the chord grammar does not know. The message suggests the nearest one it does.
+
+```byld,fails
+View Main() { shortcut "mod+Escap" => {} }
+```
+
+```diagnostic
+error[UnknownShortcutKey]: `Escap` is not part of the chord `mod+Escap` (did you mean `Escape`?)
 ```
 
 ## UnknownStateTarget

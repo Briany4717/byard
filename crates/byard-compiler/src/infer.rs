@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::{BindTarget, BindingProblem, CompileError, Span};
 use crate::edition::{Edition, EditionMap};
+use crate::interp::edit::Keymap;
 use crate::interp::style::check_static;
 use crate::parser::ast::{
     AssignOp, AttrKind, BinOp, CHANGE_ITEM, ConstDecl, EnumDecl, Expr, FnDecl, Member, PUT_ITEM,
@@ -318,6 +319,8 @@ fn event_value(event: &str) -> EventValue {
         "pointer_down" | "pointer_up" | "pointer_move" | "pointer_enter" | "pointer_exit"
         | "hover" => EventValue::Record("PointerEvent"),
         "drag_start" | "drag" | "drag_end" => EventValue::Record("DragEvent"),
+        // RFC-0073 §2: what a drop carries.
+        "drag_over" | "drop" => EventValue::Record("DropEvent"),
         // `tap` can come from a key, so it has no position.
         "tap" | "click" | "double_tap" | "long_press" | "secondary" => {
             EventValue::None(Some("pointer_down(e)"))
@@ -332,7 +335,11 @@ fn event_value(event: &str) -> EventValue {
 fn event_record_fields(record: &str) -> Option<&'static [&'static str]> {
     match record {
         "PointerEvent" => Some(&["x", "y", "width", "height"]),
-        "DragEvent" => Some(&["x", "y", "width", "height", "dx", "dy"]),
+        "DragEvent" => Some(&["x", "y", "width", "height", "dx", "dy", "outside", "screen"]),
+        // RFC-0073 §2: what a drop delivered.
+        "DropEvent" => Some(&["files", "urls", "text", "image", "at"]),
+        // A point, for `screen` and `at`.
+        "Point" => Some(&["x", "y"]),
         // RFC-0067: the built-in `window`.
         "Window" => Some(&["width", "height"]),
         // RFC-0068 §4: a screen of `screens`. `name` and `description` are
@@ -1322,6 +1329,12 @@ impl Checker<'_> {
             }
         }
         self.check_members(&view.body, true);
+        // RFC-0071 §2: two shortcuts with one chord in one view are told
+        // (a warning: the run time still picks the innermost). Across views
+        // they are not, that is the rule that makes a dialog's Escape override
+        // the window's.
+        let mut seen = Vec::new();
+        collect_shortcuts(&view.body, &mut seen, self.errors);
         // Run style check for all style blocks
         for member in &view.body {
             if let Member::Style { rules, .. } = member {
@@ -2479,6 +2492,19 @@ impl Checker<'_> {
                 {
                     Ty::Unknown
                 }
+                // RFC-0073 §2: `drop_accept: [.files, .urls]` is a list of
+                // kind keywords, not enum cases, so each `.kind` is read as a
+                // word rather than as the short form of an enum case.
+                AttrKind::Prop { value } if attr.name.as_str() == "drop_accept" => {
+                    self.check_drop_accept(value);
+                    Ty::Unknown
+                }
+                // RFC-0073 §2: `drag_out: { kind: .file, value: path }`, where
+                // `kind` is a keyword and `value` an ordinary expression.
+                AttrKind::Prop { value } if attr.name.as_str() == "drag_out" => {
+                    self.check_drag_out(value);
+                    Ty::Unknown
+                }
                 AttrKind::Prop { value } => {
                     if element.is_some_and(|e| self.views.contains(&Symbol::intern(e))) {
                         // Words stay words (`align_self: center`).
@@ -2531,6 +2557,64 @@ impl Checker<'_> {
             });
         }
         tys
+    }
+
+    /// Checks a `drop_accept` list (RFC-0073 §2): each `.kind` item is a
+    /// keyword of the drop kinds, and anything else is an ordinary value.
+    fn check_drop_accept(&mut self, value: &Expr) {
+        const KINDS: &[&str] = &["files", "urls", "text", "image"];
+        let Expr::Array(items, _) = value else {
+            self.value(value);
+            return;
+        };
+        for item in items {
+            match item {
+                Expr::ClassRef(kind, span) => {
+                    if !KINDS.contains(&kind.as_str()) {
+                        let hint = crate::util::closest_match(kind.as_str(), KINDS.iter().copied())
+                            .map(|h| format!(" (did you mean `{h}`?)"))
+                            .unwrap_or_default();
+                        self.errors.push(CompileError::AttributeTypeMismatch {
+                            span: *span,
+                            expected: format!("one of {KINDS:?}{hint}"),
+                        });
+                    }
+                }
+                other => {
+                    self.value(other);
+                }
+            }
+        }
+    }
+
+    /// Checks a `drag_out` record (RFC-0073 §2): `kind` is a keyword of the
+    /// drag kinds, `value` and anything else an ordinary value.
+    fn check_drag_out(&mut self, value: &Expr) {
+        const KINDS: &[&str] = &["file", "url", "text"];
+        let Expr::Record { fields, spread, .. } = value else {
+            self.value(value);
+            return;
+        };
+        if let Some(spread) = spread {
+            self.value(spread);
+        }
+        for (name, field) in fields {
+            if name.as_str() == "kind" {
+                if let Expr::ClassRef(kind, span) = field {
+                    if !KINDS.contains(&kind.as_str()) {
+                        let hint = crate::util::closest_match(kind.as_str(), KINDS.iter().copied())
+                            .map(|h| format!(" (did you mean `{h}`?)"))
+                            .unwrap_or_default();
+                        self.errors.push(CompileError::AttributeTypeMismatch {
+                            span: *span,
+                            expected: format!("one of {KINDS:?}{hint}"),
+                        });
+                    }
+                    continue;
+                }
+            }
+            self.value(field);
+        }
     }
 
     /// Checks the arguments of a call to a view of the program against the
@@ -3167,6 +3251,75 @@ impl Checker<'_> {
             Member::Timer { dur, action, .. } => {
                 self.check_expr(dur);
                 self.value(action);
+            }
+            // RFC-0071 §2: the chord is checked here, the attributes are its
+            // own small set, and the action is an action like any other.
+            Member::Shortcut {
+                chord,
+                chord_span,
+                attrs,
+                action,
+                ..
+            } => {
+                for attr in attrs {
+                    match &attr.kind {
+                        AttrKind::Prop { value }
+                            if matches!(attr.name.as_str(), "enabled" | "repeat") =>
+                        {
+                            let found = self.value(value);
+                            let found = self.read_as_it_is(value, found);
+                            self.must_be_bool(&found, value.span());
+                        }
+                        AttrKind::Prop { .. } | AttrKind::Spread { .. } => {
+                            let hint = crate::util::closest_match(
+                                attr.name.as_str(),
+                                ["enabled", "repeat"],
+                            )
+                            .map(str::to_string);
+                            self.errors.push(CompileError::UnknownAttribute {
+                                span: attr.span,
+                                name: attr.name.as_str().to_string(),
+                                hint,
+                            });
+                        }
+                        AttrKind::Event { .. } => {
+                            self.errors.push(CompileError::WrongAttributeSeparator {
+                                span: attr.span,
+                                name: attr.name.as_str().to_string(),
+                                expected_property: true,
+                                written: "=>".to_string(),
+                            });
+                        }
+                    }
+                }
+                self.value(action);
+                match byard_core::KeyChord::parse(chord) {
+                    Ok(parsed) => {
+                        if let Some(owner) = reserved_shortcut(&parsed) {
+                            self.errors.push(CompileError::ReservedShortcut {
+                                span: *chord_span,
+                                chord: chord.clone(),
+                                owner: owner.to_string(),
+                            });
+                        }
+                        if let Some(what) = Keymap::HERE.editing_key(&parsed.key, parsed.mods) {
+                            self.errors
+                                .push(CompileError::ShortcutShadowedByTextEditing {
+                                    span: *chord_span,
+                                    chord: chord.clone(),
+                                    what: what.to_string(),
+                                });
+                        }
+                    }
+                    Err(_) => {
+                        self.errors.push(CompileError::UnknownShortcutKey {
+                            span: *chord_span,
+                            chord: chord.clone(),
+                            word: crate::util::unknown_chord_part(chord),
+                            hint: crate::util::chord_hint(chord),
+                        });
+                    }
+                }
             }
             Member::Change {
                 watched, action, ..
@@ -3996,9 +4149,16 @@ impl Checker<'_> {
                 }
                 Ty::Unknown
             }
-            Expr::ControllerCall { call, ok, err, .. } => {
+            Expr::ControllerCall {
+                call,
+                each,
+                done,
+                ok,
+                err,
+                ..
+            } => {
                 self.value(call);
-                for arm in [ok, err].into_iter().flatten() {
+                for arm in [each, done, ok, err].into_iter().flatten() {
                     self.check_shadowed(&arm.action, &[&arm.binding]);
                 }
                 Ty::Unknown
@@ -4504,12 +4664,19 @@ impl Checker<'_> {
         if !self.records.contains_key(record) {
             if let Some(fields) = event_record_fields(record.as_str()) {
                 if fields.contains(&field.as_str()) {
-                    return if record.as_str() == "Screen"
-                        && matches!(field.as_str(), "name" | "description")
-                    {
-                        Ty::Str
-                    } else {
-                        Ty::Float
+                    return match (record.as_str(), field.as_str()) {
+                        ("Screen", "name" | "description") => Ty::Str,
+                        // RFC-0073 §2: the record a drop handler reads.
+                        ("DragEvent", "outside") => Ty::Bool,
+                        ("DragEvent", "screen") | ("DropEvent", "at") => {
+                            Ty::Named(Symbol::intern("Point"))
+                        }
+                        ("DropEvent", "files" | "urls") => Ty::List(Box::new(Ty::Str)),
+                        ("DropEvent", "text") => Ty::Optional(Box::new(Ty::Str)),
+                        ("DropEvent", "image") => {
+                            Ty::Optional(Box::new(Ty::List(Box::new(Ty::Int))))
+                        }
+                        _ => Ty::Float,
                     };
                 }
                 let hint = crate::util::closest_match(field.as_str(), fields.iter().copied())
@@ -6256,6 +6423,68 @@ fn effect_span(expr: &Expr) -> Option<Span> {
     }
 }
 
+/// The chords the platform keeps for itself, with what keeps them
+/// (RFC-0071 §1): an app never sees these, so a shortcut on one is dead.
+fn reserved_shortcut(chord: &byard_core::KeyChord) -> Option<&'static str> {
+    const RESERVED: &[(&str, &str)] = &[
+        ("cmd+tab", "the window switcher"),
+        ("alt+f4", "the window manager"),
+        ("ctrl+alt+delete", "the system"),
+    ];
+    RESERVED.iter().find_map(|(written, owner)| {
+        byard_core::KeyChord::parse(written)
+            .ok()
+            .filter(|reserved| reserved == chord)
+            .map(|_| *owner)
+    })
+}
+
+/// Collects the shortcuts of one view, warning on a repeated chord: at most
+/// one of them can run, and which is not something the source shows.
+fn collect_shortcuts(
+    members: &[Member],
+    seen: &mut Vec<(byard_core::KeyChord, Span)>,
+    errors: &mut Vec<CompileError>,
+) {
+    for member in members {
+        match member {
+            Member::Shortcut {
+                chord, chord_span, ..
+            } => {
+                let Ok(parsed) = byard_core::KeyChord::parse(chord) else {
+                    // The unknown chord was already told by `check_member`.
+                    continue;
+                };
+                if let Some((_, first)) = seen.iter().find(|(other, _)| *other == parsed) {
+                    errors.push(CompileError::DuplicateShortcut {
+                        span: *chord_span,
+                        chord: chord.clone(),
+                        first: *first,
+                    });
+                } else {
+                    seen.push((parsed, *chord_span));
+                }
+            }
+            Member::For { body, .. } | Member::Route { body, .. } => {
+                collect_shortcuts(body, seen, errors);
+            }
+            Member::Match { arms, .. } => {
+                for arm in arms {
+                    collect_shortcuts(&arm.body, seen, errors);
+                }
+            }
+            Member::When { then, els, .. } => {
+                collect_shortcuts(then, seen, errors);
+                if let Some(els) = els {
+                    collect_shortcuts(els, seen, errors);
+                }
+            }
+            Member::Element(el) => collect_shortcuts(&el.children, seen, errors),
+            _ => {}
+        }
+    }
+}
+
 /// The span of a member (used for member-level diagnostics).
 fn member_span(member: &Member) -> Span {
     match member {
@@ -6270,6 +6499,7 @@ fn member_span(member: &Member) -> Span {
         | Member::Route { span, .. }
         | Member::Lifecycle { span, .. }
         | Member::Timer { span, .. }
+        | Member::Shortcut { span, .. }
         | Member::Measure { span, .. }
         | Member::Change { span, .. }
         | Member::Style { span, .. } => *span,

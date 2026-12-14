@@ -168,6 +168,24 @@ when focus leaves a field (RFC-0040).
 A standard edit command (copy, cut, paste, undo, redo, select all) goes to the focus
 owner: the `TextField` that has focus, or the OS view's own responder chain.
 
+## Screen readers
+
+A platform view is one `Group` node in Byard's accessibility tree, at its place in reading
+order, between the Byard content before and after it. `a11y_label` names it; without one
+it is named for its element type. Its own OS accessibility tree stays the OS view's: the
+web page is read by the web engine, and Byard's node is the place it sits.
+
+A reader that moves accessibility focus onto the platform view moves keyboard focus into
+the OS view too, and `focus` is called on the Rust half with the end focus came from. When
+the OS view lets Tab go past its end, it reports that and Byard moves focus to the next (or
+previous) stop, out of the view again. A click back on Byard content takes focus back.
+
+`byard shot --a11y` writes the node, so a test can `expect` it:
+
+```text
+platform view Group "page" @ 20,100 640x400
+```
+
 ## Where it runs
 
 The host is an `NSView` above Byard's `CAMetalLayer` on macOS, and the placement is

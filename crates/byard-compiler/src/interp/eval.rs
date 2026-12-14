@@ -1365,8 +1365,8 @@ pub(super) struct PlatformEntry {
     /// view per attribute, not per frame.
     pub(super) warned: std::collections::HashSet<String>,
     /// The element's index in the frame it was last drawn in, once it has
-    /// one: its place in the Tab order and the identity Byard's focus uses
-    /// (RFC-0069 §7).
+    /// one: its place in the Tab order, the identity Byard's focus uses, and
+    /// its node in the accessibility tree (RFC-0069 §7, §8).
     pub(super) elem: Option<u32>,
     /// Whether the OS view was last told it has focus, so entering and
     /// leaving is sent once (RFC-0069 §7).

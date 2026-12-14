@@ -8,6 +8,7 @@
 //! event comes back as an [`InputEvent`](byard_core::InputEvent) of kind
 //! [`PlatformEvent`](byard_core::EventKind::PlatformEvent).
 
+use byard_core::access::{AccessAction, AccessForeign};
 use byard_core::relay::{InputSender, PlatformChangeSender, WakeSlot};
 use byard_core::render::{
     Placement, PlatformClip, PlatformEmitter, PlatformViewChange, PlatformViewId,
@@ -183,12 +184,14 @@ impl Interpreter {
         }
     }
 
-    /// Lowers the handlers of a platform view's declared events, and records
-    /// where the view was drawn (RFC-0069 §2, §3).
+    /// Lowers the handlers of a platform view's declared events, records
+    /// where the view was drawn, and puts it in the focus order and the
+    /// accessibility tree (RFC-0069 §2, §3, §7, §8).
     ///
     /// `rect` is the element's laid-out box in the surface's logical space,
-    /// `transform` the inherited paint transform (scroll and layout motion
-    /// included) and `opacity` the inherited opacity.
+    /// `hit_rect` where the pointer reaches it, `transform` the inherited paint
+    /// transform (scroll and layout motion included) and `opacity` the
+    /// inherited opacity.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn paint_platform_view(
         &mut self,
@@ -197,6 +200,8 @@ impl Interpreter {
         name: &str,
         attrs: &[Attr],
         rect: crate::interp::intrinsics::Rect,
+        hit_rect: crate::interp::intrinsics::Rect,
+        elem: Option<u32>,
         opacity: f32,
         transform: byard_core::frame::Transform,
     ) {
@@ -213,6 +218,18 @@ impl Interpreter {
         let view_id = entry.id;
         if entry.wake_slot.take_dirty() {
             self.wake_state.last_tick_woken = true;
+        }
+        // RFC-0069 §7: a platform view is one stop in the surface's focus
+        // order, at its place in the tree. Registered before the tree is
+        // built, so its node says it can be focused.
+        if let Some(elem) = elem {
+            let sig = self.focus_signal(attrs);
+            self.router.focusable(elem, hit_rect, sig);
+            if let Some(p) = &mut self.platform
+                && let Some(entry) = p.views.get_mut(slot).and_then(Option::as_mut)
+            {
+                entry.elem = Some(elem);
+            }
         }
         // The rectangle the OS view follows: the element's box through the
         // ancestors' transform, its corners mapped and bounded, so a rotation
@@ -338,6 +355,9 @@ impl Interpreter {
         {
             entry.handlers = handlers;
         }
+        if self.access.on {
+            self.access_platform(frame, name, attrs, elem, rect, &transform, view_id);
+        }
     }
 
     /// Tells the OS views of this surface that were not drawn this frame to
@@ -356,6 +376,8 @@ impl Interpreter {
             if entry.surface != self.current_surface || drawn {
                 continue;
             }
+            // Not in the tree this frame, so focus does not reach it.
+            entry.elem = None;
             let Some(shown) = entry.shown.clone() else {
                 continue;
             };
@@ -574,5 +596,46 @@ impl Interpreter {
                 .flatten()
                 .any(|e| e.surface == surface && e.wake_slot.is_dirty())
         })
+    }
+
+    /// Runs an accessibility action aimed at a node a view described
+    /// (RFC-0069 §8): a focus also moves Byard's keyboard focus there, and a
+    /// native view hears the action whole.
+    pub(super) fn run_access_action(&mut self, element: u32, action: AccessAction) {
+        let owner = self
+            .access
+            .foreign
+            .iter()
+            .find(|(id, _)| id.0 == element)
+            .map(|(_, owner)| *owner);
+        match owner {
+            Some(AccessForeign::Native(slot)) => {
+                if action == AccessAction::Focus {
+                    // A child of the view focuses the element the view is in:
+                    // the router knows elements, not the view's own nodes.
+                    let root = self
+                        .access
+                        .foreign
+                        .iter()
+                        .find(|(id, owner)| {
+                            *owner == AccessForeign::Native(slot)
+                                && id.0 & super::access::FOREIGN_NODE == 0
+                        })
+                        .map(|(id, _)| id.0);
+                    if let Some(root) = root {
+                        self.router.focus_element(&mut self.ctx, root);
+                    }
+                }
+                let slot = usize::try_from(slot).unwrap_or(usize::MAX);
+                if let Some(entry) = self.native_views.get_mut(slot).and_then(Option::as_mut) {
+                    entry.view.on_access_action(action);
+                }
+            }
+            Some(AccessForeign::Platform(_)) | None => {
+                if action == AccessAction::Focus {
+                    self.router.focus_element(&mut self.ctx, element);
+                }
+            }
+        }
     }
 }

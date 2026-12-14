@@ -1122,6 +1122,14 @@ impl Interpreter {
                         self.apply_menu_command(command);
                     }
                 }
+                // RFC-0069 §8: an action on a node a view described goes to
+                // the view, whole, rather than becoming the tap it resembles.
+                CoreKind::AccessAction => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Access { element, action }) = ev.payload.clone() {
+                        self.run_access_action(element, action);
+                    }
+                }
                 CoreKind::SurfaceVisibility => {
                     consumed[i] = true;
                     if let Some(InputPayload::Bool(visible)) = ev.payload.as_ref() {
@@ -1237,6 +1245,7 @@ impl Interpreter {
                     | CoreKind::NotificationClick
                     | CoreKind::PlatformFocus
                     | CoreKind::PlatformEvent
+                    | CoreKind::AccessAction
                     | CoreKind::SurfaceVisibility
                     | CoreKind::WindowPosition
                     | CoreKind::MemoryPressure => {
@@ -1257,15 +1266,16 @@ impl Interpreter {
                     // Only a `Composition` carries one, and those are consumed.
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
                     // Only `Screens`, `Open`, `MenuCommand`, `SafeInsets`, a
-                    // notification click, `PlatformEvent` and `PlatformFocus`
-                    // carry one, and each is consumed before routing.
+                    // notification click, `PlatformEvent`, `PlatformFocus` and
+                    // `Access` carry one, and each is consumed before routing.
                     InputPayload::Screens(_)
                     | InputPayload::Open(_)
                     | InputPayload::Menu(_)
                     | InputPayload::Insets(_)
                     | InputPayload::NotificationClick(_)
                     | InputPayload::Platform { .. }
-                    | InputPayload::PlatformFocus { .. } => {
+                    | InputPayload::PlatformFocus { .. }
+                    | InputPayload::Access { .. } => {
                         Value::Str(String::new())
                     }
                     // RFC-0073 §3: the gesture records a handler reads as

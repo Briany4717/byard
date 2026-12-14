@@ -154,6 +154,51 @@ While focused, a view places the input method's candidate window with
 space as `Event::local`. The engine adds the view's origin and hands the result to the
 window. A view that does not call it leaves the IME where it was.
 
+## What a screen reader reads
+
+A native view is in the accessibility tree like any element: `a11y_label` names it and
+`a11y_role` says what it is. A view that has more to say describes itself with
+`accessibility`, and hears what a reader asks of it with `on_access_action`:
+
+```rust,ignore,excerpt
+fn accessibility(&self, layout: Layout) -> Option<byard::access::NativeAccessible> {
+    use byard::access::{AccessRole, NativeAccessible};
+    let mut chart = NativeAccessible::new(AccessRole::Image)
+        .with_label(format!("Sparkline of {} bars", self.data.len()));
+    if self.data.is_empty() {
+        return Some(chart.with_description("no data"));
+    }
+    let peak = self.peak();
+    for (i, value) in self.data.iter().enumerate() {
+        let [x, y, w, h] = self.bar_rect(layout, i, peak);
+        chart = chart.with_child(
+            byard::access::Rect::new(x, y, w, h),
+            NativeAccessible::new(AccessRole::Image)
+                .with_label(format!("bar {}: {value}", i + 1)),
+        );
+    }
+    Some(chart)
+}
+```
+
+`NativeAccessible` is a small builder: a role, a label, a description, a value (a text, a
+number with its range, a toggle, a scroll position), state flags, the actions a reader may
+take, and children, each with the rectangle it is drawn at. `Layout` is the box the view was
+laid out in, so a child's rectangle is the one the view computes for what it draws, in the
+same logical pixels.
+
+`a11y_label` on the element still wins over the view's own label: it is the author's name
+for this use, where the view's is its default. The engine merges what the view returns with
+what the element declared, and `a11y_role`, `a11y_value` and the rest of the `a11y_`
+attributes apply on top.
+
+`on_access_action` receives the reader's whole request for a node the view described:
+`Press`, `Focus`, `SetText`, `SetNumber`, `Increment`, `Decrement`, `ScrollIntoView` or
+`SetSelection`. It runs on the logic thread, in the same tick order as a tap.
+
+The tree is only built while an assistive technology is connected, so a program with no
+screen reader never calls either method: the cost is one flag per frame.
+
 ## Asking for data
 
 A native view never waits or touches a thread. When it needs something, it calls a

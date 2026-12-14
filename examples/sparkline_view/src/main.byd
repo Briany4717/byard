@@ -50,6 +50,7 @@ View Main() {
                     gap: 6.0,
                     width: 656,
                     height: 220,
+                    a11y_label: "Weekly activity",
                 ] as chart
                 MeanLine #[of: series, stroke: 0xFFD479, width: 656, height: 220]
             }

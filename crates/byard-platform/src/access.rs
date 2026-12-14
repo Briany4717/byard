@@ -526,6 +526,7 @@ mod tests {
             actions: AccessActions::empty(),
             live: AccessLive::Off,
             described_by: None,
+            foreign: None,
         }
     }
 

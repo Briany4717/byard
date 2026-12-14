@@ -27,6 +27,7 @@ use std::ptr::NonNull;
 use std::sync::RwLock;
 
 use crate::Wake;
+use crate::access::{AccessAction, NativeAccessible};
 use crate::bridge::HostValue;
 use crate::window::WindowContext;
 
@@ -821,6 +822,20 @@ pub trait PlatformView: NativeProps + 'static {
         let _ = (name, args, host);
     }
 
+    /// What this view says about its OS accessibility tree, or `None` for
+    /// nothing of its own (RFC-0069 §8). The OS view keeps its own tree; this
+    /// only adds a role or a name Byard can place.
+    fn accessibility(&self, host: &Host<'_>) -> Option<NativeAccessible> {
+        let _ = host;
+        None
+    }
+
+    /// An assistive technology asked this view's OS accessibility tree to act
+    /// (RFC-0069 §8). Most views leave it to the OS view and say nothing.
+    fn on_access_action(&mut self, action: AccessAction, host: &mut Host<'_>) {
+        let _ = (action, host);
+    }
+
     /// The element unmounted: release the OS view.
     fn destroy(&mut self, host: &mut Host<'_>) {
         let _ = host;
@@ -1339,16 +1354,16 @@ mod tests {
         let id = PlatformViewId::new(9);
         let changes = [
             PlatformViewChange::Destroy { view: id },
-            PlatformViewChange::Props {
-                view: id,
-                name: "url".into(),
-                value: HostValue::Str("x".into()),
-            },
             PlatformViewChange::Focus {
                 view: id,
                 from: FocusFrom::Start,
             },
             PlatformViewChange::Blur { view: id },
+            PlatformViewChange::Props {
+                view: id,
+                name: "url".into(),
+                value: HostValue::Str("x".into()),
+            },
         ];
         for change in &changes {
             assert_eq!(change.view(), id);

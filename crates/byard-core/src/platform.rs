@@ -917,6 +917,11 @@ pub enum EventKind {
     /// `InputPayload::Platform`. Routed to the element that owns the view, in
     /// the same tick order as a tap.
     PlatformEvent,
+    /// An assistive technology asked a node a native or platform view
+    /// described to act (RFC-0069 §8): the node and the action are in
+    /// `InputEvent.payload` as `InputPayload::Access`. Routed to the view that
+    /// owns the node, not to a byld handler.
+    AccessAction,
     /// A surface became hidden or visible again (RFC-0072 §3): `true` in
     /// `InputEvent.payload` as `InputPayload::Bool` means visible, `false`
     /// means hidden or minimised. Not routed to an element; the interpreter
@@ -1015,6 +1020,7 @@ impl EventKind {
             | Self::NotificationClick
             | Self::PlatformFocus
             | Self::PlatformEvent
+            | Self::AccessAction
             | Self::SurfaceVisibility
             | Self::WindowPosition
             | Self::MemoryPressure => false,
@@ -1118,6 +1124,14 @@ pub enum InputPayload {
         event: String,
         /// Its value, in the boundary's data vocabulary.
         value: crate::bridge::HostValue,
+    },
+    /// An action an assistive technology asked of a node a view described
+    /// (RFC-0069 §8).
+    Access {
+        /// The node, by its index in the accessibility tree.
+        element: u32,
+        /// What was asked.
+        action: crate::access::AccessAction,
     },
     /// What happened to a platform view's OS focus (RFC-0069 §7).
     PlatformFocus {

@@ -12,6 +12,17 @@
 //! whether the shell can connect, whether X11 (`DISPLAY`) is set, and the
 //! program's shape, so it is unit-tested without a display.
 
+/// An open connection to a Wayland compositor, carried from [`choose_backend`]
+/// into [`ShellHost`](crate::ShellHost) so startup connects at most once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaylandConnection {
+    #[cfg(target_os = "linux")]
+    pub(crate) inner: smithay_client_toolkit::reexports::client::Connection,
+    #[cfg(not(target_os = "linux"))]
+    #[allow(dead_code, reason = "only Linux opens a Wayland connection")]
+    inner: (),
+}
+
 /// The backend a program runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {

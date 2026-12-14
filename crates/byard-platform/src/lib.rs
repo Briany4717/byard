@@ -61,7 +61,7 @@ mod shell_absent;
 pub use shell_absent::ShellHost;
 
 mod backend;
-pub use backend::{Backend, choose_backend, wayland_session};
+pub use backend::{Backend, WaylandConnection, choose_backend, wayland_session};
 
 use std::sync::Arc;
 #[cfg(target_os = "linux")]

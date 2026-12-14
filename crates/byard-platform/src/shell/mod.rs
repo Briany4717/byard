@@ -109,6 +109,9 @@ pub struct ShellHost {
     /// The size the main window of a single-window program opens at, in
     /// logical pixels. See [`with_size`](Self::with_size).
     size: (u32, u32),
+    /// An already-open Wayland connection from backend probing, if one was
+    /// taken, so [`run`](Self::run) does not connect a second time.
+    connection: Option<crate::WaylandConnection>,
 }
 
 impl ShellHost {
@@ -130,7 +133,16 @@ impl ShellHost {
             app_id: app_id.into(),
             windows_only: false,
             size,
+            connection: None,
         }
+    }
+
+    /// Uses an already-open Wayland connection instead of connecting again
+    /// when [`run`](Self::run) starts.
+    #[must_use]
+    pub fn with_connection(mut self, connection: crate::WaylandConnection) -> Self {
+        self.connection = Some(connection);
+        self
     }
 
     /// The size the one window of a single-window program opens at, in logical
@@ -312,18 +324,37 @@ fn advertised(globals: &GlobalList, interface: &str) -> Option<u32> {
     })
 }
 
+fn wayland_err(windows_only: bool, detail: &str) -> ByardError {
+    if windows_only {
+        platform_error(unsupported::no_wayland_for_windows(detail))
+    } else {
+        platform_error(unsupported::no_wayland(detail))
+    }
+}
+
+/// Returns the Wayland connection handed to [`ShellHost`] if one was already
+/// opened during backend selection, or opens a fresh one with `connect` when
+/// none was handed.
+fn resolve_connection<E>(
+    handed: Option<crate::WaylandConnection>,
+    connect: impl FnOnce() -> Result<Connection, E>,
+) -> Result<Connection, E> {
+    match handed {
+        Some(conn) => Ok(conn.inner),
+        None => connect(),
+    }
+}
+
 #[allow(clippy::too_many_lines, reason = "the whole start of the backend")]
 fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
-    let wayland_err = |detail: &str| {
-        if cfg.windows_only {
-            platform_error(unsupported::no_wayland_for_windows(detail))
-        } else {
-            platform_error(unsupported::no_wayland(detail))
-        }
-    };
-    let conn = Connection::connect_to_env().map_err(|e| wayland_err(&e.to_string()))?;
-    let (globals, mut queue) = registry_queue_init::<Shell>(&conn)
-        .map_err(|e| wayland_err(&format!("the registry could not be read: {e}")))?;
+    let conn = resolve_connection(cfg.connection, Connection::connect_to_env)
+        .map_err(|e| wayland_err(cfg.windows_only, &e.to_string()))?;
+    let (globals, mut queue) = registry_queue_init::<Shell>(&conn).map_err(|e| {
+        wayland_err(
+            cfg.windows_only,
+            &format!("the registry could not be read: {e}"),
+        )
+    })?;
     let qh = queue.handle();
 
     let layers = LayerShell::bind(&globals, &qh).ok();

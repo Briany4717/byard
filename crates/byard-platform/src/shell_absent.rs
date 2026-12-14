@@ -32,6 +32,16 @@ impl ShellHost {
         self
     }
 
+    /// Uses an already-open Wayland connection, as on Linux; nothing here.
+    #[must_use]
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "matches the Linux ShellHost builder"
+    )]
+    pub fn with_connection(self, _connection: crate::WaylandConnection) -> Self {
+        self
+    }
+
     /// Always fails: this build has no Wayland shell backend.
     ///
     /// # Errors

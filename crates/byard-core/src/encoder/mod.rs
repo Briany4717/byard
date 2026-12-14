@@ -102,7 +102,6 @@ pub const GPU_UI_PASS_SCOPE: &str = "gpu.ui_pass";
 use std::sync::Arc;
 
 use bytemuck;
-use wgpu::util::DeviceExt;
 
 use crate::ByardError;
 use crate::frame::{
@@ -267,21 +266,26 @@ pub struct TargetKey(u64);
 /// Dropped after a hidden surface's grace period (RFC-0072 §3) and recreated
 /// full-size on the first frame after reveal, which forces a full redraw.
 struct PersistentTarget {
-    /// Retained colour target that `LoadOp::Load` + scissor draws land on.
-    color: wgpu::Texture,
+    /// Retained colour target that `LoadOp::Load` + scissor draws land on,
+    /// counted under [`crate::gpu::Kind::RedrawTarget`] while it lives.
+    color: crate::gpu::Tracked<wgpu::Texture>,
     /// Cached view of `color`.
     view: wgpu::TextureView,
-    /// Frame-local draw-order depth buffer (RFC-0011), sized to match `color`.
+    /// Frame-local draw-order depth buffer (RFC-0011), sized to match `color`
+    /// and counted with it. Kept for its accounting; the view is what draws.
+    _depth: crate::gpu::Tracked<wgpu::Texture>,
+    /// View of the depth buffer.
     depth_view: wgpu::TextureView,
 }
 
 impl PersistentTarget {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat, phys_w: u32, phys_h: u32) -> Self {
         let (color, view) = create_persistent_target(device, format, phys_w, phys_h);
-        let depth_view = create_depth_target(device, phys_w, phys_h);
+        let (depth, depth_view) = create_depth_target(device, phys_w, phys_h);
         Self {
             color,
             view,
+            _depth: depth,
             depth_view,
         }
     }
@@ -454,8 +458,8 @@ pub struct EncoderSubsystem {
     /// unconditionally **replaces** the destination regardless of its
     /// alpha, making it possible to genuinely wipe a rect.
     clear_pipeline: wgpu::RenderPipeline,
-    quad_buffer: wgpu::Buffer,
-    viewport_buffer: wgpu::Buffer,
+    quad_buffer: crate::gpu::Tracked<wgpu::Buffer>,
+    viewport_buffer: crate::gpu::Tracked<wgpu::Buffer>,
     /// The frame's clip table, as the fragment shaders read it (RFC-0037 clip
     /// masks). One 256-byte-aligned entry per clip, selected by the dynamic
     /// offset the clip-run walker sets; entry 0 is the "no clip" sentinel, so
@@ -463,7 +467,7 @@ pub struct EncoderSubsystem {
     /// already pay.
     ///
     /// Grow-only, like every other per-frame buffer here.
-    clip_buffer: wgpu::Buffer,
+    clip_buffer: crate::gpu::Tracked<wgpu::Buffer>,
     /// How many aligned entries [`clip_buffer`](Self::clip_buffer) can hold.
     clip_capacity: u32,
     /// The coverage strip for `clip(path)` (RFC-0037), bound beside the clip
@@ -607,18 +611,26 @@ impl EncoderSubsystem {
         height: u32,
     ) -> Result<Self, ByardError> {
         // Static geometry shared by every SolidBox instance.
-        let quad_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("ByardCore - Static Quad Buffer"),
-            contents: bytemuck::cast_slice(QUAD_VERTICES),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
+        let quad_buffer = crate::gpu::Tracked::buffer_init(
+            &device,
+            crate::gpu::Kind::Staging,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("ByardCore - Static Quad Buffer"),
+                contents: bytemuck::cast_slice(QUAD_VERTICES),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        );
 
-        let viewport_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ByardCore - Viewport Uniform Buffer"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let viewport_buffer = crate::gpu::Tracked::buffer(
+            &device,
+            crate::gpu::Kind::Staging,
+            &wgpu::BufferDescriptor {
+                label: Some("ByardCore - Viewport Uniform Buffer"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ByardCore - Viewport Bind Group Layout"),
@@ -675,12 +687,16 @@ impl EncoderSubsystem {
         // Room for the sentinel plus a first handful of clips; grown, never
         // shrunk, like the instance arena.
         let clip_capacity: u32 = 16;
-        let clip_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ByardCore - Clip Table"),
-            size: CLIP_STRIDE * u64::from(clip_capacity),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let clip_buffer = crate::gpu::Tracked::buffer(
+            &device,
+            crate::gpu::Kind::Staging,
+            &wgpu::BufferDescriptor {
+                label: Some("ByardCore - Clip Table"),
+                size: CLIP_STRIDE * u64::from(clip_capacity),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
         let clip_masks = clip_mask::ClipMaskAtlas::new(&device, &queue).await?;
         let groups =
             group::GroupCompositor::new(&device, surface_format, quad_vertex_layout()).await?;
@@ -1316,12 +1332,16 @@ impl EncoderSubsystem {
         let needed = u32::try_from(table.len() + 1).unwrap_or(u32::MAX);
         if needed > self.clip_capacity {
             let capacity = needed.next_power_of_two();
-            self.clip_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("ByardCore - Clip Table"),
-                size: CLIP_STRIDE * u64::from(capacity),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            self.clip_buffer = crate::gpu::Tracked::buffer(
+                &self.device,
+                crate::gpu::Kind::Staging,
+                &wgpu::BufferDescriptor {
+                    label: Some("ByardCore - Clip Table"),
+                    size: CLIP_STRIDE * u64::from(capacity),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            );
             self.clip_capacity = capacity;
             self.viewport_bind_group = build_viewport_bind_group(
                 &self.device,
@@ -3400,25 +3420,29 @@ fn create_persistent_target(
     format: wgpu::TextureFormat,
     width: u32,
     height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
+) -> (crate::gpu::Tracked<wgpu::Texture>, wgpu::TextureView) {
     // wgpu textures must be at least 1×1; a window can in principle report
     // a momentary zero-sized client area mid-resize.
     let width = width.max(1);
     let height = height.max(1);
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("ByardCore - Persistent UI Colour Target"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
+    let texture = crate::gpu::Tracked::texture(
+        device,
+        crate::gpu::Kind::RedrawTarget,
+        &wgpu::TextureDescriptor {
+            label: Some("ByardCore - Persistent UI Colour Target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
         },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
+    );
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     (texture, view)
 }
@@ -3426,24 +3450,33 @@ fn create_persistent_target(
 /// Creates the frame-local draw-order depth target's view (RFC-0011). Sized to
 /// match [`create_persistent_target`]; `RENDER_ATTACHMENT` only (never copied to
 /// the swapchain, depth is scratch, discarded at the end of each pass).
-fn create_depth_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
+fn create_depth_target(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+) -> (crate::gpu::Tracked<wgpu::Texture>, wgpu::TextureView) {
     let width = width.max(1);
     let height = height.max(1);
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("ByardCore - Draw-Order Depth Target"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
+    let texture = crate::gpu::Tracked::texture(
+        device,
+        crate::gpu::Kind::RedrawTarget,
+        &wgpu::TextureDescriptor {
+            label: Some("ByardCore - Draw-Order Depth Target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
         },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: DEPTH_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (texture, view)
 }
 
 /// Deliberately generous (over-estimating) bounding box for a [`TextLine`],

@@ -463,9 +463,12 @@ dependencies = [
  "byard-compiler",
  "byard-core",
  "byard-project",
+ "byard-test-gpu",
  "image",
+ "pollster",
  "reqwest",
  "toml",
+ "wgpu",
 ]
 
 [[package]]
@@ -690,6 +693,7 @@ dependencies = [
  "pollster",
  "raw-window-handle",
  "smithay-client-toolkit",
+ "toml",
  "wayland-backend",
  "wgpu",
  "windows",

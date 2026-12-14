@@ -129,7 +129,7 @@ pub struct ShaderPipeline<S: Shader> {
 /// The array texture of a layered shader and the binding that samples it.
 struct LayerStore {
     spec: Layers,
-    texture: wgpu::Texture,
+    texture: crate::gpu::Tracked<wgpu::Texture>,
     bind_group: wgpu::BindGroup,
 }
 
@@ -591,23 +591,27 @@ impl LayerStore {
         spec: Layers,
         name: &str,
     ) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(name),
-            size: wgpu::Extent3d {
-                width: spec.width,
-                height: spec.height,
-                // A one-layer array is still an array to the shader, and some
-                // backends only agree when it has at least two (the MSDF atlas
-                // found this first).
-                depth_or_array_layers: spec.count.max(2),
+        let texture = crate::gpu::Tracked::texture(
+            device,
+            crate::gpu::Kind::Package,
+            &wgpu::TextureDescriptor {
+                label: Some(name),
+                size: wgpu::Extent3d {
+                    width: spec.width,
+                    height: spec.height,
+                    // A one-layer array is still an array to the shader, and some
+                    // backends only agree when it has at least two (the MSDF atlas
+                    // found this first).
+                    depth_or_array_layers: spec.count.max(2),
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        );
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..wgpu::TextureViewDescriptor::default()

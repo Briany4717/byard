@@ -505,7 +505,7 @@ pub struct TextGlyphPipeline {
     /// glyphon swash cache, rasterises shaped glyphs on demand.
     swash_cache: SwashCache,
     /// glyphon glyph atlas, GPU texture containing rasterised glyphs.
-    atlas: TextAtlas,
+    atlas: crate::gpu::Tracked<TextAtlas>,
     /// What a new atlas is made from, for [`flush_glyphs`](Self::flush_glyphs).
     glyph_cache: Cache,
     format: wgpu::TextureFormat,
@@ -582,8 +582,11 @@ impl TextGlyphPipeline {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
         let glyph_cache = Cache::new(device);
-        let mut atlas =
-            TextAtlas::with_color_mode(device, queue, &glyph_cache, format, ColorMode::Web);
+        let mut atlas = crate::gpu::Tracked::new(
+            crate::gpu::Kind::GlyphAtlas,
+            TextAtlas::with_color_mode(device, queue, &glyph_cache, format, ColorMode::Web),
+            initial_glyph_atlas_bytes(device),
+        );
         let viewport = Viewport::new(device, &glyph_cache);
         // Enable the same draw-order depth state as the box/texture pipelines so
         // glyphon's text participates in cross-pass paint ordering (RFC-0011)
@@ -998,12 +1001,16 @@ impl TextGlyphPipeline {
             return;
         }
         self.variation_glyphs.clear();
-        self.atlas = TextAtlas::with_color_mode(
-            device,
-            queue,
-            &self.glyph_cache,
-            self.format,
-            ColorMode::Web,
+        self.atlas = crate::gpu::Tracked::new(
+            crate::gpu::Kind::GlyphAtlas,
+            TextAtlas::with_color_mode(
+                device,
+                queue,
+                &self.glyph_cache,
+                self.format,
+                ColorMode::Web,
+            ),
+            initial_glyph_atlas_bytes(device),
         );
         // The renderers were made from the old atlas; `prepare` makes more.
         self.renderers.clear();
@@ -1190,6 +1197,13 @@ impl TextGlyphPipeline {
             .render(&self.atlas, &self.viewport, render_pass)
             .map_err(|e| ByardError::TextRender(e.to_string()))
     }
+}
+
+/// Initial byte size allocated by `glyphon::TextAtlas`: a 256×256 RGBA8 colour
+/// atlas plus a 256×256 R8 mask atlas, clamped to `max_texture_dimension_2d`.
+fn initial_glyph_atlas_bytes(device: &wgpu::Device) -> u64 {
+    let dim = u64::from(device.limits().max_texture_dimension_2d.min(256));
+    dim * dim * 5
 }
 
 /// Pass 2 of [`TextGlyphPipeline::prepare`]: builds one z-layer's

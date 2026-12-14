@@ -899,7 +899,10 @@ macro_rules! profile_scope {
     };
 }
 
+pub mod resident;
 pub mod trace;
+
+pub use resident::resident_bytes;
 
 #[cfg(test)]
 mod tests;

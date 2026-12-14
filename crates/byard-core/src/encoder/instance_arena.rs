@@ -80,7 +80,7 @@ const INITIAL_CAPACITY: usize = 64 * 1024;
 
 /// A persistent, grow-only GPU buffer shared by every instanced pipeline.
 pub struct InstanceArena {
-    gpu: wgpu::Buffer,
+    gpu: crate::gpu::Tracked<wgpu::Buffer>,
     /// Reused between frames; cleared, never reallocated in steady state.
     staging: Vec<u8>,
     /// Size of `gpu` in bytes, the session high-water mark.
@@ -116,17 +116,21 @@ impl InstanceArena {
         }
     }
 
-    fn create_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ByardCore - Instance Arena"),
-            size,
-            usage: wgpu::BufferUsages::VERTEX
-                | wgpu::BufferUsages::INDEX
-                | wgpu::BufferUsages::UNIFORM
-                | wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        })
+    fn create_buffer(device: &wgpu::Device, size: u64) -> crate::gpu::Tracked<wgpu::Buffer> {
+        crate::gpu::Tracked::buffer(
+            device,
+            crate::gpu::Kind::InstanceArena,
+            &wgpu::BufferDescriptor {
+                label: Some("ByardCore - Instance Arena"),
+                size,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::INDEX
+                    | wgpu::BufferUsages::UNIFORM
+                    | wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        )
     }
 
     /// Starts a frame: discards last frame's staged bytes, keeping capacity.
@@ -336,7 +340,7 @@ impl InstanceArena {
     /// itself (a uniform binding) rather than a vertex slice.
     #[must_use]
     pub const fn buffer(&self) -> &wgpu::Buffer {
-        &self.gpu
+        self.gpu.get()
     }
 
     /// Bytes staged so far this frame.

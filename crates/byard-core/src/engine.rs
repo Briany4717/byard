@@ -293,6 +293,8 @@ pub struct SurfaceTarget {
     swapchain_shrunk: bool,
     /// Physical size to restore when a shrunk swapchain becomes visible again.
     saved_size: (u32, u32),
+    /// Estimated swapchain allocation tracked under [`crate::gpu::Kind::Swapchain`].
+    swapchain: crate::gpu::Tracked<()>,
 }
 
 impl SurfaceTarget {
@@ -304,6 +306,10 @@ impl SurfaceTarget {
         key: TargetKey,
     ) -> Self {
         let saved_size = (config.width, config.height);
+        let swapchain = crate::gpu::Tracked::estimate(
+            crate::gpu::Kind::Swapchain,
+            crate::gpu::swapchain_bytes(&config),
+        );
         Self {
             id,
             surface,
@@ -315,7 +321,17 @@ impl SurfaceTarget {
             redraw_released: false,
             swapchain_shrunk: false,
             saved_size,
+            swapchain,
         }
+    }
+
+    /// Configures the surface with its current `config`, and counts the
+    /// swapchain at that size (RFC-0071): a minimised window's 1x1 swapchain
+    /// is counted as what it is.
+    fn reconfigure(&mut self, device: &wgpu::Device) {
+        self.surface.configure(device, &self.config);
+        self.swapchain
+            .resize(crate::gpu::swapchain_bytes(&self.config));
     }
 
     /// The surface this is the target of.
@@ -1100,9 +1116,7 @@ impl Engine {
         if !target.swapchain_shrunk {
             target.config.width = width;
             target.config.height = height;
-            target
-                .surface
-                .configure(gpu.encoder.device(), &target.config);
+            target.reconfigure(gpu.encoder.device());
         }
         gpu.resize_target(target.key, width, height, scale_factor)
     }
@@ -1158,9 +1172,7 @@ impl Engine {
                     let (w, h) = target.saved_size;
                     target.config.width = w.max(1);
                     target.config.height = h.max(1);
-                    target
-                        .surface
-                        .configure(gpu.encoder.device(), &target.config);
+                    target.reconfigure(gpu.encoder.device());
                     target.swapchain_shrunk = false;
                 }
             }
@@ -1174,9 +1186,7 @@ impl Engine {
                     let (w, h) = target.saved_size;
                     target.config.width = w.max(1);
                     target.config.height = h.max(1);
-                    target
-                        .surface
-                        .configure(gpu.encoder.device(), &target.config);
+                    target.reconfigure(gpu.encoder.device());
                     target.swapchain_shrunk = false;
                 }
             }
@@ -1188,9 +1198,7 @@ impl Engine {
                     // Grace period already elapsed while occluded: shrink now.
                     target.config.width = 1;
                     target.config.height = 1;
-                    target
-                        .surface
-                        .configure(gpu.encoder.device(), &target.config);
+                    target.reconfigure(gpu.encoder.device());
                     target.swapchain_shrunk = true;
                 }
             }
@@ -1254,9 +1262,7 @@ impl Engine {
             if target.visibility.is_minimised() && !target.swapchain_shrunk {
                 target.config.width = 1;
                 target.config.height = 1;
-                target
-                    .surface
-                    .configure(gpu.encoder.device(), &target.config);
+                target.reconfigure(gpu.encoder.device());
                 target.swapchain_shrunk = true;
                 did_release = true;
             }
@@ -1640,9 +1646,7 @@ impl Engine {
                 wgpu::CurrentSurfaceTexture::Success(f)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
                 wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                    target
-                        .surface
-                        .configure(gpu.encoder.device(), &target.config);
+                    target.reconfigure(gpu.encoder.device());
                     return Ok(());
                 }
                 wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {

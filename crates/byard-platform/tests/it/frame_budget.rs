@@ -420,6 +420,52 @@ fn a_steady_state_frame_creates_no_gpu_buffers() {
 }
 
 #[test]
+fn idle_gpu_memory_stays_within_budget() {
+    let _w = skip_without_gpu!(warm_up());
+    let snap = byard_core::gpu::snapshot();
+    let total = snap.total();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/budgets.toml");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let budgets: toml::Table = text
+        .parse()
+        .unwrap_or_else(|e| panic!("{} is not valid TOML: {e}", path.display()));
+    let ceiling = budgets
+        .get("memory")
+        .and_then(|s| s.get("gpu_idle_bytes"))
+        .and_then(toml::Value::as_integer)
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or_else(|| {
+            panic!(
+                "{} has no non-negative integer `gpu_idle_bytes` under [memory]",
+                path.display()
+            )
+        });
+
+    eprintln!(
+        "idle GPU memory (frame_budget): {total} bytes \
+         (redraw_target={}, instance_arena={}, glyph_atlas={}, vector_atlas={}, \
+         image_cache={}, layers={}, textures={}, staging={}, package={}), \
+         ceiling {ceiling} bytes",
+        snap.redraw_target,
+        snap.instance_arena,
+        snap.glyph_atlas,
+        snap.vector_atlas,
+        snap.image_cache,
+        snap.layers,
+        snap.textures,
+        snap.staging,
+        snap.package,
+    );
+    assert!(
+        total <= ceiling,
+        "tracked GPU memory for the idle reference scene is {total} bytes, over the ceiling of \
+         {ceiling} bytes in ci/budgets.toml [memory] gpu_idle_bytes. Raise the ceiling only on \
+         purpose (see RELEASING.md), stating the old value, the new one, and why."
+    );
+}
+
+#[test]
 fn a_steady_state_frame_never_rebuilds_the_layout_tree() {
     let mut w = skip_without_gpu!(warm_up());
 

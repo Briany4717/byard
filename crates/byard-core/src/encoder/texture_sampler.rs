@@ -119,6 +119,8 @@ pub struct TextureEntry {
     pub width: u32,
     /// Source pixel height.
     pub height: u32,
+    /// Tracked GPU texture backing `bind_group`.
+    _texture: crate::gpu::Tracked<wgpu::Texture>,
 }
 
 /// Lifecycle of a single cached texture.
@@ -539,16 +541,20 @@ fn upload_rgba(
         height,
         depth_or_array_layers: 1,
     };
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("ByardCore - Sampled Image Texture"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
+    let texture = crate::gpu::Tracked::texture(
+        device,
+        crate::gpu::Kind::ImageCache,
+        &wgpu::TextureDescriptor {
+            label: Some("ByardCore - Sampled Image Texture"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+    );
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture: &texture,
@@ -583,6 +589,7 @@ fn upload_rgba(
         bind_group,
         width,
         height,
+        _texture: texture,
     }
 }
 

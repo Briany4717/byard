@@ -1082,6 +1082,14 @@ pub struct Interpreter {
     /// How many `Overlay`s are being painted. Their content is what is allowed
     /// above a platform view, so `DrawnUnderPlatformView` does not fire inside them.
     overlay_paint_depth: u32,
+    /// Snapshots a platform view returned while it was drawn headless, keyed
+    /// by the texture source the frame names them with. `App::shot` uploads
+    /// each before it draws the frame (RFC-0069 §11).
+    pending_snapshots: std::collections::BTreeMap<String, byard_core::render::Image>,
+    /// Platform-view commands raised by actions and not yet dispatched, shared
+    /// with the lowered closures that raise them.
+    pending_platform_commands:
+        std::rc::Rc<std::cell::RefCell<Vec<platform_views::PendingPlatformCommand>>>,
     /// Attributes of the elements being lowered that an OS view cannot follow
     /// exactly (RFC-0069 §4), innermost last. A platform view lowered inside
     /// them is warned about once, at check time.
@@ -1346,6 +1354,10 @@ pub(super) struct PlatformState {
 pub(super) struct PlatformEntry {
     /// The id the main thread knows its OS view by.
     pub(super) id: PlatformViewId,
+    /// The registered element name, as `byld` writes it.
+    pub(super) type_name: String,
+    /// The element's `as` name, which a command or a test step addresses it by.
+    pub(super) anchor: Option<Symbol>,
     /// The surface it is placed in: the one it was last drawn in, which is the
     /// one its `Create` named.
     pub(super) surface: byard_core::SurfaceId,
@@ -1371,6 +1383,9 @@ pub(super) struct PlatformEntry {
     /// Whether the OS view was last told it has focus, so entering and
     /// leaving is sent once (RFC-0069 §7).
     pub(super) focused: bool,
+    /// The commands the program sent this view, formatted as `name(args)`, in
+    /// the order they were sent. What `byard test` asserts.
+    pub(super) commands: Vec<String>,
 }
 
 /// Per-tick wake state tracked by [`Interpreter`].

@@ -282,6 +282,7 @@ fn a_native_views_value_property_reads_a_bare_name_as_one() {
             },
         ],
         &[],
+        &[],
     );
     assert_eq!(
         unknown("NameCheckGauge #[level: cuont, width: 10, height: 10]"),

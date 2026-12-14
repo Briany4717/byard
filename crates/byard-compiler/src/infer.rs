@@ -1624,7 +1624,6 @@ impl Checker<'_> {
     fn knows(&self, name: &Symbol) -> bool {
         self.env.contains_key(name)
             || self.declared.contains(name)
-            || self.anchors.contains(name)
             || self.fns.contains_key(name)
             || self.consts.contains_key(name)
             || BUILT_IN_NAMES.contains(&name.as_str())
@@ -5119,6 +5118,14 @@ impl Checker<'_> {
             return Ty::Unknown;
         }
         if let Expr::Member { base, field, span } = callee {
+            // `page.goBack()`: an element's `as` name receives commands; it
+            // is not a value, so it is not looked up as one.
+            if matches!(base.as_ref(), Expr::Ident(name, _) if self.anchors.contains(name)) {
+                for arg in args {
+                    self.check_expr(&arg.value);
+                }
+                return Ty::Unknown;
+            }
             let recv = self.value(base);
             let recv = self.read_as_it_is(base, recv);
             // What a method of a value is called with is a value. An

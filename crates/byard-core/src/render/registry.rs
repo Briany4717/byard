@@ -201,15 +201,20 @@ impl NativeView for StandIn {
     }
 }
 
-/// Declares a view by name, properties and commands, for a program that names
-/// it and cannot link the Rust that draws it (RFC-0039, RFC-0070 §4):
-/// `byard check`, `byard dev` and the editor, reading `[native_views]` from a
-/// project's manifest.
+/// Declares a view by name, properties, events and commands, for a program
+/// that names it and cannot link the Rust that draws it (RFC-0039, RFC-0070
+/// §4): `byard check`, `byard dev` and the editor, reading `[native_views]`
+/// from a project's manifest.
 ///
 /// A name already registered is left alone and this returns `false`: the
 /// app's own view is the real one. Otherwise the name is registered with a
 /// stand-in that takes the declared properties and draws a faint panel.
-pub fn declare(name: &str, props: &[DeclaredProp], commands: &[DeclaredCommand]) -> bool {
+pub fn declare(
+    name: &str,
+    props: &[DeclaredProp],
+    events: &[String],
+    commands: &[DeclaredCommand],
+) -> bool {
     let Ok(mut registry) = REGISTRY.write() else {
         return false;
     };
@@ -226,6 +231,10 @@ pub fn declare(name: &str, props: &[DeclaredProp], commands: &[DeclaredCommand])
             layout: p.layout,
         })
         .collect();
+    let events: Vec<&'static str> = events
+        .iter()
+        .map(|event| &*Box::leak(event.clone().into_boxed_str()))
+        .collect();
     let commands: Vec<NativeCommand> = commands
         .iter()
         .map(|c| NativeCommand {
@@ -238,7 +247,7 @@ pub fn declare(name: &str, props: &[DeclaredProp], commands: &[DeclaredCommand])
         info: NativeViewInfo {
             name: Box::leak(name.to_string().into_boxed_str()),
             props: Box::leak(props.into_boxed_slice()),
-            events: &[],
+            events: Box::leak(events.into_boxed_slice()),
             commands: Box::leak(commands.into_boxed_slice()),
         },
         factory: || Box::new(StandIn),

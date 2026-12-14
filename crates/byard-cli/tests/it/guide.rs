@@ -518,7 +518,12 @@ fn declare_native_views(body: &str) -> Result<(), String> {
         return Err("a `native_views` block declares no `[native_views.Name]`".to_string());
     }
     for view in views {
-        byard_core::render::registry::declare(&view.name, &view.props, &view.commands);
+        byard_core::render::registry::declare(
+            &view.name,
+            &view.props,
+            &view.events,
+            &view.commands,
+        );
     }
     Ok(())
 }
@@ -537,6 +542,7 @@ fn every_byld_sample_in_the_guide_checks() {
             ty: byard_core::render::registry::NativePropType::Str,
             layout: false,
         }],
+        &["title".to_string()],
     );
     let blocks = all_blocks();
     let tally = match check_samples(&blocks) {

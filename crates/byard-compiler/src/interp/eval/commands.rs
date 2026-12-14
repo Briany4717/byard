@@ -123,6 +123,15 @@ impl Interpreter {
             return Some(Box::new(|_| Value::Unit));
         }
 
+        // A platform view's OS half lives on the main thread, so its commands
+        // are queued there and answer nothing back (RFC-0069 §2). A name a
+        // native view registered stays the native view's.
+        if byard_core::render::registry::info(target.view.as_str()).is_none()
+            && byard_core::render::platform::info(target.view.as_str()).is_some()
+        {
+            return self.lower_platform_command(callee, args, span);
+        }
+
         let view = target.view.as_str().to_string();
         let method = field.as_str().to_string();
         let Some(info) = byard_core::render::registry::info(&view) else {

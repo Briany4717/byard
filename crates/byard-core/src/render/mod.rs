@@ -50,10 +50,10 @@ pub use ctx::{
     TextureSource,
 };
 pub use platform::{
-    FocusDirection, FocusFrom, Host, HostKind, HostParent, OverlayHost, OverlayId, OverlayMemory,
-    OverlayShow, PhysicalRect, PhysicalSize, Placement, PlatformClip, PlatformEmitter,
-    PlatformPresenter, PlatformView, PlatformViewChange, PlatformViewError, PlatformViewId,
-    PlatformViewInfo, PlatformViewMeta, PromotedOverlay,
+    FocusDirection, FocusFrom, Host, HostKind, HostParent, Image, OverlayHost, OverlayId,
+    OverlayMemory, OverlayShow, PhysicalRect, PhysicalSize, Placement, PlatformClip,
+    PlatformEmitter, PlatformPresenter, PlatformView, PlatformViewChange, PlatformViewError,
+    PlatformViewId, PlatformViewInfo, PlatformViewMeta, PromotedOverlay,
 };
 pub use registry::{
     DeclaredCommand, DeclaredProp, NativeCommand, NativeProp, NativePropType, NativeViewInfo,

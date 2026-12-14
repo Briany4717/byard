@@ -193,7 +193,7 @@ fn an_element_with_a_tap_handler_is_a_button_whatever_it_is_called() {
 #[test]
 fn a_native_view_is_a_group_unless_it_declares_otherwise() {
     use byard_core::render::registry::{DeclaredProp, declare};
-    assert!(declare("A11yProbeView", &[] as &[DeclaredProp], &[]));
+    assert!(declare("A11yProbeView", &[] as &[DeclaredProp], &[], &[]));
     let run = Run::start(
         r#"View Main() { Column { A11yProbeView #[a11y_label: "Chart", width: 50, height: 40] } }"#,
     );
@@ -1143,7 +1143,7 @@ fn a_platform_view_is_a_group_in_the_tree_and_focus_moves_into_and_out_of_it() {
     use byard_core::render::PlatformViewChange;
     use byard_core::render::platform::declare;
 
-    declare("A11yPlatformProbe", &[]);
+    declare("A11yPlatformProbe", &[], &[]);
     let mut run = Run::lowered(
         r#"View Main() {
             Column {

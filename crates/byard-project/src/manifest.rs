@@ -316,14 +316,17 @@ pub struct SystemConfig {
     pub open_schemes: Vec<String>,
 }
 
-/// One element of `[native_views]`: a name, the properties it takes, and the
-/// commands it exposes (RFC-0070 §4).
+/// One element of `[native_views]`: a name, the properties it takes, the
+/// events it raises and the commands it exposes (RFC-0070 §4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeViewDecl {
     /// The element's name, as `byld` writes it.
     pub name: String,
     /// Its properties, in the order written.
     pub props: Vec<byard_core::render::registry::DeclaredProp>,
+    /// The events it can raise, written as `events = ["title", …]` (RFC-0069
+    /// §Q8): what a handler in `byld` may name on the element.
+    pub events: Vec<String>,
     /// Its commands, in the order written.
     pub commands: Vec<byard_core::render::registry::DeclaredCommand>,
 }
@@ -1038,13 +1041,14 @@ fn parse_icon(project: Option<&toml::Value>, root: &Path) -> Result<Option<PathB
     Ok(Some(path))
 }
 
-/// Parses `[native_views]`: one table per element, a property per key and an
-/// optional `commands` table (RFC-0070 §4).
+/// Parses `[native_views]`: one table per element, a property per key, an
+/// optional `events` list and an optional `commands` table (RFC-0070 §4).
 ///
 /// ```toml
 /// [native_views.Map]
 /// lat = "float"
 /// zoom = { type = "float", layout = true }
+/// events = ["moved"]
 ///
 /// [native_views.Map.commands]
 /// flyTo = { args = ["float", "float"], returns = "bool" }
@@ -1052,11 +1056,14 @@ fn parse_icon(project: Option<&toml::Value>, root: &Path) -> Result<Option<PathB
 ///
 /// A property's type is one of `int`, `float`, `bool`, `str`, `color`, `vec2`
 /// or `floats`. `layout = true` says a change to it can change the element's
-/// size, which is what the Rust side's `#[prop(layout)]` says. A command's
-/// `args` are those types, and its `returns` is one of them or `unit`.
+/// size, which is what the Rust side's `#[prop(layout)]` says. `events` lists
+/// the events the element raises, which a handler in `byld` may name. A
+/// command's `args` are those types, and its `returns` is one of them or
+/// `unit`.
 pub fn parse_native_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String> {
     parse_declared_views(table, "native_views")
 }
+
 /// Parses `[platform_views]`: the same shape as `[native_views]`, for the OS
 /// views a platform view hosts (RFC-0069 §2).
 fn parse_platform_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String> {
@@ -1092,8 +1099,23 @@ fn parse_declared_views(table: &toml::Table, key: &str) -> Result<Vec<NativeView
             .as_table()
             .ok_or_else(|| err(format!("`{name}` must be a table of properties")))?;
         let mut props = Vec::new();
+        let mut events = Vec::new();
         let mut commands = Vec::new();
         for (key, spec) in body {
+            if key == "events" {
+                let list = spec.as_array().ok_or_else(|| {
+                    err(format!(
+                        "`{name}.events` must be a list of event names, like [\"title\"]"
+                    ))
+                })?;
+                for event in list {
+                    let event = event
+                        .as_str()
+                        .ok_or_else(|| err(format!("`{name}.events` must hold event names")))?;
+                    events.push(event.to_string());
+                }
+                continue;
+            }
             if key == "commands" {
                 commands = parse_commands(name, spec, &err)?;
                 continue;
@@ -1134,6 +1156,7 @@ fn parse_declared_views(table: &toml::Table, key: &str) -> Result<Vec<NativeView
         out.push(NativeViewDecl {
             name: name.clone(),
             props,
+            events,
             commands,
         });
     }

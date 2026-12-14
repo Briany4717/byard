@@ -497,47 +497,6 @@ impl Interpreter {
         }
     }
 
-    /// Records a platform view (RFC-0069 §3, §8): a group where the OS view
-    /// sits, so a reader meets it in Byard's order between what is before and
-    /// after it. Its own accessibility tree stays the OS view's.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn access_platform(
-        &mut self,
-        frame: &mut RenderFrame,
-        name: &str,
-        attrs: &[Attr],
-        elem: Option<u32>,
-        rect: Rect,
-        transform: &Transform,
-        view: byard_core::render::PlatformViewId,
-    ) {
-        if !self.access.on || self.access.hidden > 0 {
-            return;
-        }
-        let Some(elem) = elem else { return };
-        if self.eval_bool_prop(attrs, "a11y_hidden") == Some(true) {
-            return;
-        }
-        let label = self.access_label(attrs).or_else(|| Some(name.to_string()));
-        let mut node = self.leaf(AccessRole::Group, elem, label, bounds(rect, transform));
-        node.foreign = Some(AccessForeign::Platform(view));
-        if self.router.is_focus_target(elem) {
-            node.flags.insert(AccessFlags::FOCUSABLE);
-            if !self.router.is_disabled(elem) {
-                node.actions.insert(AccessActions::FOCUS);
-            }
-        }
-        if self.router.is_focused(elem) {
-            node.flags.insert(AccessFlags::FOCUSED);
-        }
-        self.apply_declared(&mut node, attrs, false);
-        let id = node.id;
-        self.push_leaf(frame, node);
-        self.access
-            .foreign
-            .push((id, AccessForeign::Platform(view)));
-    }
-
     /// Appends the children of a native view's description under `parent`,
     /// each with an id of its own in the reserved range (RFC-0069 §8).
     fn push_native_children(
@@ -574,6 +533,56 @@ impl Interpreter {
             self.access.foreign.push((id, AccessForeign::Native(slot)));
             self.push_native_children(frame, id, &child.node, slot, transform);
         }
+    }
+
+    /// Records a platform view (RFC-0069 §3, §8, §11): a node where the OS
+    /// view sits, so a reader meets it in Byard's order between what is
+    /// before and after it. Its own accessibility tree stays the OS view's.
+    ///
+    /// The role is what its attributes declare, a group unless they say
+    /// otherwise. Unlabelled, its name is where it is: the placeholder's
+    /// `platform view Name "anchor"`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn access_platform(
+        &mut self,
+        frame: &mut RenderFrame,
+        name: &str,
+        attrs: &[Attr],
+        anchor: Option<Symbol>,
+        elem: Option<u32>,
+        rect: Rect,
+        transform: &Transform,
+        view: byard_core::render::PlatformViewId,
+    ) {
+        if !self.access.on || self.access.hidden > 0 {
+            return;
+        }
+        let Some(elem) = elem else { return };
+        if self.eval_bool_prop(attrs, "a11y_hidden") == Some(true) {
+            return;
+        }
+        let role = self.declared_role(attrs).unwrap_or(AccessRole::Group);
+        let label = self.access_label(attrs).unwrap_or_else(|| match anchor {
+            Some(anchor) => format!("platform view {name} \"{}\"", anchor.as_str()),
+            None => format!("platform view {name}"),
+        });
+        let mut node = self.leaf(role, elem, Some(label), bounds(rect, transform));
+        node.foreign = Some(AccessForeign::Platform(view));
+        if self.router.is_focus_target(elem) {
+            node.flags.insert(AccessFlags::FOCUSABLE);
+            if !self.router.is_disabled(elem) {
+                node.actions.insert(AccessActions::FOCUS);
+            }
+        }
+        if self.router.is_focused(elem) {
+            node.flags.insert(AccessFlags::FOCUSED);
+        }
+        self.apply_declared(&mut node, attrs, false);
+        let id = node.id;
+        self.push_leaf(frame, node);
+        self.access
+            .foreign
+            .push((id, AccessForeign::Platform(view)));
     }
 
     /// Enters a navigation container. A `NavHost` is a tab list whose tabs are

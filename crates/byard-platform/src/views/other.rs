@@ -9,6 +9,8 @@
 //! above the platform views there is nowhere to composite its child surface, so
 //! it draws only in the window's surface, where the OS view covers it.
 
+// The stubs keep the signatures of the real backend, so the host code above
+// compiles unchanged everywhere; some take `self` only for that.
 #![allow(clippy::unused_self)]
 
 use byard_core::render::{

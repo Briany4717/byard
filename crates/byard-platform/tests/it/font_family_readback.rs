@@ -252,6 +252,9 @@ fn an_unregistered_family_does_not_paint_as_the_registered_one() {
         &frame_in_text(&fonts, Some(&family), TEXT),
     );
     let mut b = encoder(&device, &queue);
+    // A family no system can have: asking for the real one with no table
+    // would still find it if it happened to be installed, and the control
+    // would pass for the wrong reason.
     let without = render(
         &mut b,
         &device,

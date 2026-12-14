@@ -935,6 +935,7 @@ impl Interpreter {
                 continuation.call = Some(handle);
             }
         }
+        self.drain_platform_commands();
     }
 
     /// Delivers a URL or a file the system opened to the app (RFC-0073 §6).

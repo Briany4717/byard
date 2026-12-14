@@ -1925,6 +1925,8 @@ pub struct RenderFrame {
     /// platform can place its IME candidate window (RFC-0040 §4). `None` when
     /// no text field has focus, which is also what turns the IME off.
     text_input: Option<TextInputState>,
+    /// The pointer cursor resolved for this frame by hit-testing (RFC-0073 §4).
+    pointer_cursor: crate::platform::CursorIcon,
 
     /// Whether an assistive technology is listening, so the producer should
     /// fill [`access`](Self::access) (RFC-0042). Stamped by the relay when it
@@ -2252,6 +2254,17 @@ impl RenderFrame {
         self.text_input
     }
 
+    /// Records the pointer cursor resolved for this frame (RFC-0073 §4).
+    pub fn set_pointer_cursor(&mut self, cursor: crate::platform::CursorIcon) {
+        self.pointer_cursor = cursor;
+    }
+
+    /// The pointer cursor resolved for this frame (RFC-0073 §4).
+    #[must_use]
+    pub const fn pointer_cursor(&self) -> crate::platform::CursorIcon {
+        self.pointer_cursor
+    }
+
     /// Records whether an assistive technology is listening (RFC-0042), which
     /// is the producer's cue to build an accessibility tree for this frame.
     /// The relay calls it when it hands a frame out; a headless run sets it to
@@ -2360,6 +2373,7 @@ impl RenderFrame {
         self.atlas_uploads.clear();
         self.clip_masks.clear();
         self.text_input = None;
+        self.pointer_cursor = crate::platform::CursorIcon::Default;
         self.access_wanted = false;
         self.drag_regions.clear();
         self.press_regions.clear();

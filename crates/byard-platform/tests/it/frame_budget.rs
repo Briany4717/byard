@@ -786,3 +786,100 @@ fn a_scene_with_no_text_field_keeps_no_editing_state_and_arms_nothing() {
         "and the platform is told there is no text input"
     );
 }
+
+// ── A stream that says nothing (RFC-0070 §1, RFC-0046) ─────────────────────
+//
+// A subscription is not work while its stream is quiet: the pool task parks on
+// the stream and the logic thread is not woken. This is the budget case for
+// streams, beside the caret's, and like it needs no GPU: a wake is a result
+// arriving on the relay, and what a frame costs once it is drawn is bounded by
+// the ceilings above.
+
+/// A stream that never yields anything.
+struct Never;
+
+impl byard_core::bridge::Stream for Never {
+    type Item = Result<byard_core::bridge::HostValue, byard_core::bridge::HostValue>;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::task::Poll::Pending
+    }
+}
+
+/// A controller with a silent stream.
+struct Quiet;
+
+impl byard_core::bridge::Controller for Quiet {
+    fn type_name(&self) -> &'static str {
+        "Quiet"
+    }
+
+    fn invoke(
+        &self,
+        _method: &str,
+        _args: Vec<byard_core::bridge::HostValue>,
+    ) -> byard_core::bridge::BoxFuture<
+        'static,
+        Result<byard_core::bridge::HostValue, byard_core::bridge::HostValue>,
+    > {
+        Box::pin(async { Ok(byard_core::bridge::HostValue::Unit) })
+    }
+
+    fn stream_methods(&self) -> &'static [&'static str] {
+        &["events"]
+    }
+
+    fn invoke_stream(
+        &self,
+        method: &str,
+        _args: Vec<byard_core::bridge::HostValue>,
+    ) -> Option<byard_core::bridge::BoxStream> {
+        (method == "events").then(|| Box::pin(Never) as byard_core::bridge::BoxStream)
+    }
+}
+
+#[test]
+fn a_silent_stream_subscription_wakes_the_logic_thread_zero_times() {
+    let parsed = parse(
+        r#"
+View Main() {
+    inject Quiet as quiet
+    on mount => { quiet.events() each v => {} }
+    Text("x")
+}
+"#,
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let relay = byard_core::relay::Relay::new().expect("relay");
+    let mut registry = byard_core::bridge::ControllerRegistry::new();
+    registry.insert(Arc::new(Quiet));
+    let dispatcher =
+        byard_core::bridge::Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+    let mut interp = Interpreter::new();
+    interp.set_dispatcher(dispatcher);
+    interp.load_views(&parsed.views);
+    let tree = interp.lower_view(&parsed.views[0], &["Main"]);
+    interp.tick();
+    let mut frame = RenderFrame::new();
+    interp.render(&tree, &mut frame, W, H);
+    assert_eq!(
+        interp.outstanding_continuations(),
+        1,
+        "the subscription must be live for the test to mean anything"
+    );
+    let start = std::time::Instant::now();
+    let mut wakes = 0;
+    while start.elapsed() < std::time::Duration::from_millis(300) {
+        while relay.try_recv_io_result().is_some() {
+            wakes += 1;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(
+        wakes, 0,
+        "a stream with nothing to say woke the logic thread {wakes} times"
+    );
+}

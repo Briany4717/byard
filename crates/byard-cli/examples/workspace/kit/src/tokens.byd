@@ -11,7 +11,7 @@ enum Variant {
 }
 
 private fn fill(v: Variant) -> Int => v == Variant.filled
-    ? 0x6750A4
+    ? 0x3D63C9
     : v == Variant.tonal
-    ? 0x3A3150
+    ? 0x26304A
     : 0x14141C

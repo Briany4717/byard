@@ -19,6 +19,21 @@ use crate::parser::ast::{Attr, AttrKind};
 /// readable. Authors who need a specific granularity set `step:` instead.
 const SLIDER_DEFAULT_DECIMALS: i32 = 3;
 
+/// The key names a focused checkbox flips on, every spelling of Space.
+const SPACE_KEYS: &[&str] = &[" ", "Space", "Spacebar"];
+
+/// The key names a focused radio button or slider steps on.
+const ARROW_KEYS: &[&str] = &["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"];
+
+/// Whether the element wrote a `key_down` of its own. It then claims every key
+/// it is sent, as any handler does; without one the built-in control claims
+/// only the keys it handles, so other chords reach a shortcut (RFC-0071 §2).
+fn has_key_down(attrs: &[Attr]) -> bool {
+    attrs
+        .iter()
+        .any(|a| a.name.as_str() == "key_down" && matches!(a.kind, AttrKind::Event { .. }))
+}
+
 /// Decimal places implied by `step`, via its shortest round-trip form
 /// (`0.1 → 1`, `0.25 → 2`, `1.0 → 0`). Used so a stepped slider never emits a
 /// value with more decimal places than the step itself, e.g. `step: 0.1`
@@ -383,8 +398,13 @@ impl Interpreter {
                 rect,
                 key_flip,
             );
-            self.router
-                .on(idx, hit_rect, super::events::EventKind::KeyDown, key_flip);
+            if has_key_down(attrs) {
+                self.router
+                    .on(idx, hit_rect, super::events::EventKind::KeyDown, key_flip);
+            } else {
+                self.router
+                    .on_named_key(idx, hit_rect, SPACE_KEYS, key_flip);
+            }
 
             // Change write-back from the platform (RFC-0003 E1).
             let change = self.composed(
@@ -549,8 +569,12 @@ impl Interpreter {
                 rect,
                 arrows,
             );
-            self.router
-                .on(idx, hit_rect, super::events::EventKind::KeyDown, arrows);
+            if has_key_down(attrs) {
+                self.router
+                    .on(idx, hit_rect, super::events::EventKind::KeyDown, arrows);
+            } else {
+                self.router.on_named_key(idx, hit_rect, ARROW_KEYS, arrows);
+            }
 
             // Change write-back from the platform (RFC-0003 E1).
             let change = self.composed(
@@ -750,8 +774,12 @@ impl Interpreter {
                 rect,
                 arrows,
             );
-            self.router
-                .on(idx, hit_rect, super::events::EventKind::KeyDown, arrows);
+            if has_key_down(attrs) {
+                self.router
+                    .on(idx, hit_rect, super::events::EventKind::KeyDown, arrows);
+            } else {
+                self.router.on_named_key(idx, hit_rect, ARROW_KEYS, arrows);
+            }
 
             // Focus target, so Tab and a click reach it.
             let fsig = self.focus_signal(attrs);

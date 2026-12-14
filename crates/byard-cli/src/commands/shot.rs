@@ -174,6 +174,9 @@ pub enum Step {
     Type(String),
     /// Let this many milliseconds of app time pass with no input (RFC-0058).
     Wait(u32),
+    /// Drop what `data` carries at its point (RFC-0073 §2): the drop hovers
+    /// first, then is released, as a platform sends it.
+    Drop(byard_core::DropData),
 }
 
 impl Step {
@@ -236,6 +239,20 @@ impl Step {
                     mods: byard_core::KeyModifiers::default(),
                 })
                 .collect(),
+            // RFC-0073 §2: the drop hovers first, then is released, which is
+            // the order a platform delivers them in.
+            Self::Drop(data) => [EventKind::DragOver, EventKind::Drop]
+                .into_iter()
+                .map(|kind| InputEvent {
+                    surface: byard_core::SurfaceId::MAIN,
+                    kind,
+                    pos: data.at,
+                    delta: (0.0, 0.0),
+                    payload: Some(byard_core::platform::InputPayload::Drop(data.clone())),
+                    time_ms,
+                    mods: byard_core::KeyModifiers::default(),
+                })
+                .collect(),
         }
     }
 }
@@ -248,6 +265,7 @@ impl Step {
                 Some((*x, *y))
             }
             Self::Drag(from, _) => Some(*from),
+            Self::Drop(data) => Some(data.at),
             Self::Key(_) | Self::Type(_) | Self::Wait(_) => None,
         }
     }
@@ -275,6 +293,12 @@ impl Step {
                 Self::Hover(x, y)
             }
             Self::Drag(a, b) => Self::Drag(at(*a), at(*b)),
+            Self::Drop(data) => {
+                let mut data = data.clone();
+                let (x, y) = at(data.at);
+                data.at = (x, y);
+                Self::Drop(data)
+            }
             other => other.clone(),
         }
     }

@@ -215,6 +215,26 @@ hover is a window's own. Keyboard focus is one for the whole program, wherever t
 platform put it. Tab and Shift+Tab move within the window that has it, and never
 cross to another, the way two apps' windows behave.
 
+## A window nobody can see
+
+A window that is covered, minimised, on another workspace or space, or in a hidden app
+stops drawing: its animations do not advance and, after two seconds, it lets go of the
+redraw target it can recreate, and a minimised window shrinks its swapchain to 1x1 (an
+occluded one keeps its swapchain, for the window switcher). Timers keep their wall-clock
+meaning while hidden, so a seconds counter reads true when the window comes back, and
+the first frame after reveal is the current state, drawn whole. Native views in the
+window hear it through `on_visibility`.
+
+How the host knows differs by platform. macOS, Windows and X11 report occlusion and
+minimising directly. Wayland compositors report a hidden workspace window with the
+`xdg_toplevel` `suspended` state, but winit does not surface that bit (nor occlusion at
+all), so a winit window is paced on its `wl_surface.frame` callbacks instead: the host
+notifies winit before each present, winit withholds the next redraw until the callback
+returns, and a callback that does not return within the two second grace marks the
+window hidden (a fully covered window sends no `suspended` at all, but its callbacks
+stop just the same). The panel host owns its Wayland queue and reads `suspended`
+directly as well as watching its callbacks.
+
 ## Drawing and testing without a window
 
 A window is drawn only when something in it changed, or it was resized. A program that is

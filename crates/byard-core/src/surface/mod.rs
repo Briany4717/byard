@@ -31,7 +31,8 @@ pub mod popup;
 pub mod positioner;
 
 pub use id::{
-    PerSurface, SafeInsets, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec, Titlebar,
+    HIDDEN_GRACE, PerSurface, SafeInsets, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec,
+    SurfaceVisibility, Titlebar,
 };
 pub use panel::{Exclusive, InputMode, InputRegion, KeyboardMode, LayerSpec, ScreenInfo};
 pub use popup::PopupSpec;

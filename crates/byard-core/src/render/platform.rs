@@ -41,6 +41,148 @@ use super::view::NativeProps;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PlatformViewId(u32);
 
+/// The identity of one `Overlay` promoted above platform views (RFC-0069 §6).
+///
+/// It is the overlay element's own identity, kept across frames, so the child
+/// surface the overlay draws into is found again while the overlay stays open
+/// and released when it closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct OverlayId(u32);
+
+impl OverlayId {
+    /// The id `index` names.
+    #[must_use]
+    pub const fn new(index: u32) -> Self {
+        Self(index)
+    }
+
+    /// The number as it is written in a trace.
+    #[must_use]
+    pub const fn index(self) -> u32 {
+        self.0
+    }
+}
+
+/// An `Overlay` whose content is drawn into its own child surface above the
+/// platform views it intersects (RFC-0069 §6).
+///
+/// The frame's own primitives of the overlay stay in the window's surface
+/// (for accessibility, input and the part that does not overlap); this carries
+/// the second copy the OS composites above the platform view, already moved
+/// into the child surface's own coordinates by
+/// [`RenderFrame::translate`](crate::frame::RenderFrame::translate).
+#[derive(Debug)]
+pub struct PromotedOverlay {
+    /// Which overlay it is, stable while it stays open.
+    pub id: OverlayId,
+    /// Where the child surface sits in the window, in logical pixels.
+    pub rect: crate::frame::Rect,
+    /// Whether it is a modal overlay, whose scrim is part of what it draws (so
+    /// the platform view under it is dimmed too).
+    pub modal: bool,
+    /// What the overlay draws, painted at the window's coordinates and then
+    /// translated so the child surface's top-left is `(0, 0)`. Boxed because a
+    /// frame holds frames.
+    pub frame: Box<crate::frame::RenderFrame>,
+}
+
+/// The GPU state a [`PlatformPresenter`] needs to make a child surface for a
+/// promoted overlay (RFC-0069 §6).
+///
+/// The presenter owns the OS views; this lends it the engine's graphics state
+/// for the one call that creates a surface, and takes back the surface it made
+/// so the engine can render and present the overlay into it.
+pub struct OverlayHost<'a> {
+    instance: &'a wgpu::Instance,
+    adapter: &'a wgpu::Adapter,
+    device: &'a wgpu::Device,
+    format: wgpu::TextureFormat,
+    render: &'a mut dyn FnMut(OverlayShow),
+}
+
+/// One promoted overlay the presenter wants drawn this frame.
+pub struct OverlayShow {
+    /// Which overlay.
+    pub id: OverlayId,
+    /// Where its child surface is, in the window's logical pixels.
+    pub rect: crate::frame::Rect,
+    /// The window's scale factor, so the engine sizes the surface in physical
+    /// pixels.
+    pub scale: f64,
+    /// The child surface, on the frame the presenter first shows this overlay;
+    /// `None` on the frames after, when the engine already holds it.
+    pub surface: Option<wgpu::Surface<'static>>,
+}
+
+impl<'a> OverlayHost<'a> {
+    /// A host lending `instance`, `adapter`, `device` and `format`, and
+    /// handing each shown overlay to `render`.
+    #[must_use]
+    pub fn new(
+        instance: &'a wgpu::Instance,
+        adapter: &'a wgpu::Adapter,
+        device: &'a wgpu::Device,
+        format: wgpu::TextureFormat,
+        render: &'a mut dyn FnMut(OverlayShow),
+    ) -> Self {
+        Self {
+            instance,
+            adapter,
+            device,
+            format,
+            render,
+        }
+    }
+
+    /// The instance the window's surfaces were made on, to make the child's.
+    #[must_use]
+    pub const fn instance(&self) -> &'a wgpu::Instance {
+        self.instance
+    }
+
+    /// The adapter, to read the child surface's capabilities.
+    #[must_use]
+    pub const fn adapter(&self) -> &'a wgpu::Adapter {
+        self.adapter
+    }
+
+    /// The device every surface of the program shares, to configure the child.
+    #[must_use]
+    pub const fn device(&self) -> &'a wgpu::Device {
+        self.device
+    }
+
+    /// The format the program's pipelines draw in.
+    #[must_use]
+    pub const fn format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
+
+    /// Shows `id` at `rect` this frame, with a new `surface` the first time.
+    pub fn show(
+        &mut self,
+        id: OverlayId,
+        rect: crate::frame::Rect,
+        scale: f64,
+        surface: Option<wgpu::Surface<'static>>,
+    ) {
+        (self.render)(OverlayShow {
+            id,
+            rect,
+            scale,
+            surface,
+        });
+    }
+}
+
+impl std::fmt::Debug for OverlayHost<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OverlayHost")
+            .field("format", &self.format)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PlatformViewId {
     /// The id `index` names.
     #[must_use]
@@ -484,8 +626,9 @@ impl<'a> Host<'a> {
 /// Wayland. A host with no platform view leaves it unset and presents exactly
 /// as before.
 pub trait PlatformPresenter {
-    /// Applies `changes` and `placements` for `surface`, calls `present`, then
-    /// commits the transaction.
+    /// Applies `changes` and `placements` for `surface`, shows each of
+    /// `overlays` through `host` (which renders and presents it), calls
+    /// `present`, then commits the transaction.
     ///
     /// Runs on the main thread, where the platform's window objects live.
     fn present(
@@ -493,8 +636,68 @@ pub trait PlatformPresenter {
         surface: crate::SurfaceId,
         changes: &[PlatformViewChange],
         placements: &[Placement],
+        overlays: &[PromotedOverlay],
+        host: Option<&mut OverlayHost<'_>>,
         present: &mut dyn FnMut(),
     );
+}
+
+/// The GPU bytes the promoted-overlay child surfaces hold (RFC-0072 §1).
+///
+/// A promoted overlay costs one swapchain and one persistent target for as
+/// long as it is open above a platform view, and nothing after it closes. The
+/// engine keeps one of these so the cost is a number a test can read rather
+/// than a claim: every surface is added when its target is made and removed
+/// when it is dropped.
+#[derive(Debug, Default)]
+pub struct OverlayMemory {
+    live: std::collections::BTreeMap<OverlayId, u64>,
+}
+
+impl OverlayMemory {
+    /// An empty ledger.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The bytes a swapchain of `size` costs, estimated from the surface
+    /// configuration the way RFC-0072 §1 estimates every swapchain: width
+    /// times height times four bytes, for the frames in flight.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn swapchain_bytes(size: PhysicalSize) -> u64 {
+        const FRAMES_IN_FLIGHT: u64 = 2;
+        u64::from(size.width) * u64::from(size.height) * 4 * FRAMES_IN_FLIGHT
+    }
+
+    /// Records that `id` holds `bytes`.
+    pub fn add(&mut self, id: OverlayId, bytes: u64) {
+        self.live.insert(id, bytes);
+    }
+
+    /// Releases `id`, returning what it held.
+    pub fn remove(&mut self, id: OverlayId) -> u64 {
+        self.live.remove(&id).unwrap_or(0)
+    }
+
+    /// The bytes held now, across every open promoted overlay.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.live.values().sum()
+    }
+
+    /// How many promoted overlays hold a surface.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.live.len()
+    }
+
+    /// Whether no promoted overlay holds a surface.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.live.is_empty()
+    }
 }
 
 /// The Rust half of an OS view Byard places (RFC-0069 §2).
@@ -1003,6 +1206,28 @@ mod tests {
         for change in &changes {
             assert_eq!(change.view(), id);
         }
+    }
+
+    #[test]
+    fn a_child_surface_is_counted_while_open_and_released_when_it_closes() {
+        // RFC-0072 §1: the swapchain estimate is the only GPU memory a promoted
+        // overlay costs, and closing it returns the ledger to zero.
+        let size = PhysicalSize::new(320, 200);
+        let bytes = OverlayMemory::swapchain_bytes(size);
+        assert_eq!(bytes, 320 * 200 * 4 * 2);
+        let mut memory = OverlayMemory::new();
+        assert!(memory.is_empty());
+        assert_eq!(memory.bytes(), 0);
+        memory.add(OverlayId::new(1), bytes);
+        memory.add(OverlayId::new(2), bytes);
+        assert_eq!(memory.len(), 2);
+        assert_eq!(memory.bytes(), bytes * 2);
+        assert_eq!(memory.remove(OverlayId::new(1)), bytes);
+        assert_eq!(memory.remove(OverlayId::new(1)), 0, "released once");
+        assert_eq!(memory.bytes(), bytes);
+        memory.remove(OverlayId::new(2));
+        assert!(memory.is_empty());
+        assert_eq!(memory.bytes(), 0, "nothing is held after the last closes");
     }
 
     #[test]

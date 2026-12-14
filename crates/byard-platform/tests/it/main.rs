@@ -30,6 +30,7 @@ mod memory_pressure;
 mod nav_transition_readback;
 mod paint_details_readback;
 mod pipeline_registry;
+mod promoted_overlay_readback;
 mod render_readback;
 mod retained_layout_parity;
 mod ripple_readback;

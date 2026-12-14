@@ -1079,6 +1079,9 @@ pub struct Interpreter {
     /// Live platform-view state (RFC-0069 §2), allocated only when a program
     /// actually mounts a platform view or receives platform channels.
     platform: Option<Box<PlatformState>>,
+    /// How many `Overlay`s are being painted. Their content is what is allowed
+    /// above a platform view, so `DrawnUnderPlatformView` does not fire inside them.
+    overlay_paint_depth: u32,
     /// Attributes of the elements being lowered that an OS view cannot follow
     /// exactly (RFC-0069 §4), innermost last. A platform view lowered inside
     /// them is warned about once, at check time.
@@ -1330,6 +1333,13 @@ pub(super) struct PlatformState {
     pub(super) tx: Option<byard_core::relay::PlatformChangeSender>,
     pub(super) input: Option<InputSender>,
     pub(super) rendered_slots: Vec<usize>,
+    /// Platform views painted so far this frame, by element name and on-screen
+    /// rect, so an element drawn after one can be told it is under it
+    /// (RFC-0069 §6, `DrawnUnderPlatformView`).
+    pub(super) painted: Vec<(String, crate::interp::intrinsics::Rect)>,
+    /// Elements already warned about, by name and layout index: once at run
+    /// time, not once a frame.
+    pub(super) drawn_under_warned: std::collections::HashSet<(String, u32)>,
 }
 
 /// What the logic side keeps about one platform-view element (RFC-0069 §2).
@@ -1466,6 +1476,18 @@ pub enum PerfWarning {
         attribute: String,
         /// The platform it is approximated on.
         platform: String,
+    },
+    /// An element that is not an `Overlay` is drawn where a platform view
+    /// already is, so the OS view covers it (RFC-0069 §6).
+    ///
+    /// Only an `Overlay` may draw above a platform view, into a promoted child
+    /// surface; anything else that overlaps one is invisible, and this says so
+    /// instead of leaving the silent gap.
+    DrawnUnderPlatformView {
+        /// The element that is drawn.
+        element: String,
+        /// The platform view above it.
+        view: String,
     },
 }
 
@@ -2371,6 +2393,10 @@ impl Interpreter {
         self.measure_fired = false;
         self.elem_uids.clear();
         self.clear_rendered_platform_slots();
+        if let Some(p) = &mut self.platform {
+            p.painted.clear();
+        }
+        self.overlay_paint_depth = 0;
 
         // RFC-0034: the registered families ride every frame, not just the one
         // after registration. The relay keeps only the latest frame, so a pool

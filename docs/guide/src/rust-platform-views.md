@@ -118,6 +118,26 @@ It names the attribute and the platform. The approximated attributes are a rotat
 scale, a `clip(path)`, and on a platform that cannot set them, a rounded clip and a
 partial opacity.
 
+## Overlays above a platform view
+
+An OS view sits above the surface Byard draws into, so anything Byard draws where it
+overlaps is hidden. The exception is an `Overlay`: when an overlay's bounds intersect a
+visible platform view, Byard draws it a second time into its own child surface above the
+OS view (an `NSView` with a `CAMetalLayer` on macOS, a synchronised `wl_subsurface` on
+Wayland, or a child `Window` on X11), sized to the overlay and presented in the same
+transaction as the window. Menus, popovers, dialogs and toasts therefore work over
+over embedded content, and a modal overlay's scrim dims the platform view too, because
+the scrim is part of the promoted surface.
+
+The child surface exists only while the overlay intersects a platform view: it is made
+when the overlay opens over one, and its GPU memory is released when it closes or moves
+away.
+
+Anything else drawn over a platform view (through a negative margin, a `ZStack` or a
+transform) is still under it. Byard warns `DrawnUnderPlatformView` once when that
+happens, naming the element and the platform view, because the element is invisible
+where they overlap.
+
 ## Where it runs
 
 The host is an `NSView` above Byard's `CAMetalLayer` on macOS, and the placement is

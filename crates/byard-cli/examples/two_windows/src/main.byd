@@ -20,8 +20,8 @@ View Main() {
 
     Window #[title: "Counter", width: 360, height: 240] as counter {
         Column #[p: 24, gap: 16, grow: 1, bg: 0xFFFBFE] {
-            Text("Counter") #[size: 20, weight: 600, color: 0x49454F]
-            Text("{count}") #[size: 56, weight: 700, color: 0x1D1B20]
+            Text("Counter") #[size: 20, weight: 500, color: 0x49454F]
+            Text("{count}") #[size: 56, weight: 500, color: 0x1D1B20]
             Row #[gap: 8] {
                 Button("Add one") #[
                     bg: 0x6750A4,
@@ -38,7 +38,13 @@ View Main() {
                     radius: 20,
                 ] => count = 0
             }
-            Button(inspecting ? "Hide the inspector" : "Show the inspector") #[color: 0x6750A4] => inspecting = !inspecting
+            Button(inspecting ? "Hide the inspector" : "Show the inspector") #[
+                bg: 0x00000000,
+                color: 0x6750A4,
+                height: 32,
+                p: (horizontal: 0),
+                align_self: start,
+            ] => inspecting = !inspecting
         }
     }
 
@@ -50,7 +56,7 @@ View Main() {
             close => inspecting = false,
         ] as inspector {
             Column #[p: 24, gap: 12, grow: 1, bg: 0xECE6F0] {
-                Text("Inspector") #[size: 20, weight: 600, color: 0x49454F]
+                Text("Inspector") #[size: 20, weight: 500, color: 0x49454F]
                 Text("The counter reads {count}") #[color: 0x1D1B20]
                 Text(count % 2 == 0 ? "That is even." : "That is odd.") #[color: 0x1D1B20]
                 Text(window.width) #[color: 0x625B71]

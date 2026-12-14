@@ -38,7 +38,7 @@ View ProductList(
     }
     let arrow = (col: Str) => sortCol == col ? (sortDesc ? " v" : " ^") : ""
 
-    Column #[p: (vertical: 24, horizontal: 28), gap: 14, grow: 1] {
+    Column #[p: (vertical: 24, horizontal: 28), gap: 16, grow: 1] {
         Heading(title: "Products") {
             Text("{rows.len} of {products.len}") #[
                 typo: t.caption,

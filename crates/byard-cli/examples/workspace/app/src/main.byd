@@ -2,10 +2,10 @@
 use kit as k
 
 View Main() {
-    Column #[bg: 0x14141C, p: 24, gap: 12, width: 420] {
-        Text("app + package") #[color: 0xFFFFFF, size: 20, weight: bold]
+    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1, align: start] {
+        Text("An app and a package") #[color: 0xE6E1E5, size: 20, weight: medium]
         // A view from the `kit` package, namespaced by the `k` alias.
-        k.Card("hello from the kit package")
+        k.Card("Hello from the kit package")
         // The package's constant, and its enum: `.tonal` is `k.Variant.tonal`
         // where the parameter says which enum it is.
         Row #[gap: k.gap] {

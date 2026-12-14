@@ -17,7 +17,7 @@ View MovementLog(products: List<Product>, movements: List<Movement>) {
         m => (kind == "" || m.kind == kind) && (q == "" || named.contains(m.productId)),
     )
 
-    Column #[p: (vertical: 24, horizontal: 28), gap: 14, grow: 1] {
+    Column #[p: (vertical: 24, horizontal: 28), gap: 16, grow: 1] {
         Heading(title: "Movements") {
             Text("{shown.len} of {movements.len}") #[typo: t.caption, color: t.onSurfaceVariant]
         }

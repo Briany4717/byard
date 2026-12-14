@@ -130,7 +130,12 @@ impl NativeView for Sparkline {
     /// claim on the event, and consuming it would stop anything behind the
     /// chart from seeing the pointer at all. A widget that *acts* on a click
     /// says `Yes` and the event stops there.
-    fn on_event(&mut self, event: &byard::render::Event, layout: Layout) -> Handled {
+    fn on_event(
+        &mut self,
+        event: &byard::render::Event,
+        layout: Layout,
+        _cx: &mut byard::render::EventCtx,
+    ) -> Handled {
         use byard::render::EventKind;
         let was = self.hovered;
         self.hovered = match event.kind {

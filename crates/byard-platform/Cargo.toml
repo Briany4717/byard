@@ -41,20 +41,43 @@ raw-window-handle = { version = "0.6", features = ["std"] }
 accesskit = { version = "0.25", optional = true }
 accesskit_winit = { version = "0.34", optional = true }
 
+# Drag and drop (RFC-0073 §2) and the OS view hosts (RFC-0069 §2, §3) message
+# AppKit directly through the same crates winit already links; the `unsafe`
+# stays in this crate's host modules.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.4"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+    "NSApplication",
+    "NSDragging",
+    "NSDraggingItem",
+    "NSDraggingSession",
+    "NSEvent",
+    "NSPasteboard",
+    "NSPasteboardItem",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSData",
+    "NSGeometry",
+    "NSObject",
+    "NSString",
+    "NSURL",
+] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "CATransaction"] }
+raw-window-handle = "0.6"
+
 # RFC-0068 §8: the Wayland shell backend, which runs a program with a `Panel`.
 # Everything it needs is already linked by winit's own Wayland support
 # (smithay-client-toolkit with calloop, the wlr protocols, libxkbcommon loaded
 # at run time), so these are the same crates at the same versions, named here
 # because this crate now uses them directly. Linux only.
-# RFC-0069 §2, §3: the OS view hosts on macOS. The same crates winit already
-# links, named here because this crate now messages AppKit directly; the
-# `unsafe` stays in this crate's one host module.
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6.4"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSView", "NSWindow", "NSResponder", "objc2-quartz-core", "objc2-core-foundation"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSGeometry"] }
-objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "CATransaction"] }
-
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"], optional = true }
 wayland-backend = { version = "0.3", features = ["client_system"] }
@@ -64,6 +87,13 @@ xkbcommon-dl = { version = "0.4", optional = true }
 # RFC-0069 §9: the X11 child-window host. winit already loads Xlib on X11, so
 # this is the same library, named here because this crate now calls it.
 x11-dl = "2.21"
+# RFC-0073 §2: on X11, winit drops the coordinates of its `XdndPosition`
+# messages, and a drag source's pointer grab means the target window gets no
+# motion events either, so a file event would route at a stale pointer. This
+# crate (the one winit itself uses, already linked) instead asks the X server
+# where the pointer is (QueryPointer) while a file hovers and when it drops,
+# and the event routes there. Core protocol only, no extensions.
+x11rb = { version = "0.13", default-features = false }
 # The AT-SPI adapter of a surface on the shell backend (RFC-0068 §8). The same
 # crate `accesskit_winit` uses underneath.
 accesskit_unix = { version = "0.24", default-features = false, optional = true }

@@ -613,6 +613,7 @@ dependencies = [
  "byard-macro",
  "byard-platform",
  "byard-project",
+ "byard-test-gpu",
  "crossbeam-channel",
  "image",
  "pollster",
@@ -672,6 +673,7 @@ dependencies = [
  "bytemuck",
  "crossbeam-channel",
  "directories",
+ "futures-core",
  "glyphon",
  "image",
  "naga",
@@ -726,6 +728,7 @@ dependencies = [
  "wgpu",
  "winit",
  "x11-dl",
+ "x11rb",
  "xkbcommon-dl",
 ]
 

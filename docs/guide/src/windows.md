@@ -187,10 +187,13 @@ steps = [{ tap = 'Button "Add one"' }]
 expect = ['Window "Inspector"', 'Label "The counter reads 1"']
 ```
 
-`byard dev` and a built app open each window on the desktop. They run on winit, one native
-window each, from one event loop: a press in one window changes what another shows, closing a
-window with a `close =>` runs it, and a window whose `when` goes false closes. While `byard dev`
-runs, an edit keeps the windows that are still written open, where they were; the error
-overlay, the HUD and the reload flash appear over the window that has the keyboard (the first
-one, when none does). An edit that adds the program's first `Window`, or removes the last,
-needs `byard dev` to be started again. A program with a `Panel` does not start yet.
+`byard dev` and a built app open each window on the desktop. In a Wayland session they run on
+Byard's own Wayland shell backend, one `xdg_toplevel` each over a single connection; elsewhere
+they run on winit, one native window each, from one event loop: a press in one window changes
+what another shows, closing a window with a `close =>` runs it, and a window whose `when` goes
+false closes. While `byard dev` runs, an edit keeps the windows that are still written open,
+where they were; the error overlay, the HUD and the reload flash appear over the window that has
+the keyboard (the first one, when none does). An edit that adds the program's first `Window`,
+or removes the last, needs `byard dev` to be started again. A program with a `Panel` runs on the
+same shell backend in a Wayland session and stops at startup with `PanelsUnsupported` on any
+other platform or session.

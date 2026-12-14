@@ -16,9 +16,13 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Menus.** `MenuBar` with `Menu`, `MenuItem` and `Separator`, and a `ContextMenu` written inside any element: a secondary press opens it at the pointer. An item takes `shortcut` (the same binding a `shortcut` member is, and the chord the menu shows), `enabled`, `checked`, `role` and `icon`, all reactive while the menu is open, and `=> action`. macOS draws them natively, with the standard App, Edit (routed to the focused text field or platform view) and Window menus even when the program writes no `MenuBar`; everywhere else Byard draws the bar at the top of the window and the menus as popups, with `menu_bar`, `menu` and `menu_item` roles for a screen reader. `byard check` refuses a misplaced or duplicate `MenuBar`, a `Menu` outside a bar and a `MenuItem` outside a menu. A `popup: true` anchored `Overlay` is a surface of its own, so it can leave the window. RFC-0071.
 
+- **Linux programs run on Byard's own Wayland shell backend.** In a Wayland session every program (`byard dev`, `byard shot`, `byard test` and a built app, windows and panels alike) opens its surfaces on one Wayland connection instead of through winit: a `Window` is an `xdg_toplevel`, a popup of it an `xdg_popup`. The backend is compiled on every Linux build, and the `wayland-shell` feature remains only as an empty compatibility switch. A text field gets an input method through `zwp_text_input_v3`, with the candidate window following the caret, and `scheme = "system"` follows the desktop's light or dark setting, read from the freedesktop portal and watched over D-Bus. Outside a Wayland session nothing changes: windows run on winit, and a `Panel` still stops with `PanelsUnsupported`. RFC-0068, RFC-0071.
+
 ### Fixed
 
 - **Popups from a panel on Wayland.** An anchored `Overlay` in a `Panel` opened a popup the Wayland backend could not make, and the program stopped. It is an `xdg_popup` now, placed by the compositor; one with the grab closes on a click outside it.
+
+- **An X11 popup no longer opens black.** An override-redirect popup window was mapped before its first frame, so it showed an undefined (black) rectangle until the frame landed; it is created hidden and shown when that frame is presented. Its screen position is computed in physical pixels now as well, so it lands at its anchor on scaled and second monitors instead of drifting. RFC-0071.
 
 ## [0.2.0-beta.1] - 2026-12-05
 

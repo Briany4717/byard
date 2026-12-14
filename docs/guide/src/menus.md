@@ -119,6 +119,10 @@ View Main() {
 
 `popup: true` makes the overlay a surface of its own when the program has
 surfaces to make it of (a `Window` or a `Panel`), placed against the anchor:
-an `xdg_popup` on Wayland, an owned popup window on Windows and macOS. In the
-one implicit window of a single-window program it is drawn inside, as before.
-Without `popup: true` an overlay is always drawn inside its window.
+an `xdg_popup` of the window on Wayland (every program runs on Byard's shell
+backend in a Wayland session, so a menu can extend outside the window), an
+override-redirect window on X11 (created hidden and shown when its first
+frame is drawn, so it never opens black), and an owned popup window on Windows
+and macOS. In the one implicit window of a single-window program it is drawn
+inside, as before. Without `popup: true` an overlay is always drawn inside its
+window.

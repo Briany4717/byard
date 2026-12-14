@@ -297,6 +297,10 @@ The motion ideas, each with its job:
   value, and it goes away when you let go.
 - **Detent (retén).** A slider or dial clicks into named stops; the thumb jumps
   to them by steps.
+- **Fireflies.** Behind the home page's hero a few points of light drift with
+  a breeze and blink. It is the one motion that is smooth and keeps going,
+  because it belongs to the mark and not to the interface. It holds still when
+  the system asks for less motion and stops while the hero is off screen.
 
 In byld today:
 

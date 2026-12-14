@@ -31,6 +31,7 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
 
 <main>
   <section class="hero band cover">
+    <canvas class="fireflies" aria-hidden="true"></canvas>
     <div class="claim">
       <p class="stage">
         <a class="version large" href="#versions" title="The latest release, 0.2.0-beta.1"><span class="v-num">0.2.0</span><span class="v-pre">beta.1</span></a>
@@ -753,6 +754,7 @@ byard dev</code></pre>
   });
 }
 </script>
+<script src="fireflies.js" defer></script>
 <script src="versions.js" defer></script>
 </body>
 </html>

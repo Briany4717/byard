@@ -754,21 +754,21 @@ footer .cols a:hover { color: var(--signal-600); }
 :root[data-theme=dark] .band .on-light { display: block; }
 :root[data-theme=dark] .band .on-dark { display: none; }
 
-/* The cover: the bar and the hero in one band. The hero is centred on a field
-   of registration crosses: the release, the name, one line, the ways to begin,
-   and a row of places to go next. */
+/* The cover: the bar and the hero in one band. The hero is centred over a few
+   fireflies drifting in the dark (fireflies.js): the release, the name, one
+   line, the ways to begin, and a row of places to go next. */
 
 .top.band { padding-block: var(--space-5); }
 .hero { position: relative; isolation: isolate; }
 main > section.hero { padding-block: var(--space-9); }
-.hero::before {
-  content: "";
+.fireflies {
   position: absolute;
-  inset: 0 calc(50% - 50vw);
+  inset: 0 auto auto calc(50% - 50vw);
   z-index: -1;
-  background: var(--line-100);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Cpath d='M24 19v10M19 24h10' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E") center top / 48px 48px;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Cpath d='M24 19v10M19 24h10' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E") center top / 48px 48px;
+  width: 100vw;
+  height: 100%;
+  color: var(--signal-500);
+  pointer-events: none;
 }
 
 .claim {

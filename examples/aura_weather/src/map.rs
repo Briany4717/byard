@@ -394,7 +394,12 @@ impl NativeView for Map {
     }
 
     /// Dragging pans the map.
-    fn on_event(&mut self, event: &Event, _layout: Layout) -> Handled {
+    fn on_event(
+        &mut self,
+        event: &Event,
+        _layout: Layout,
+        _cx: &mut byard::render::EventCtx,
+    ) -> Handled {
         match event.kind {
             EventKind::PointerDown => {
                 self.drag = Some(event.local);

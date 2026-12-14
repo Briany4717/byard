@@ -289,8 +289,6 @@ pub struct SurfaceTarget {
     scale_factor: f64,
     /// The persistent target and incremental-redraw state in the [`Gpu`].
     key: TargetKey,
-    /// Estimated swapchain allocation tracked under [`crate::gpu::Kind::Swapchain`].
-    swapchain: crate::gpu::Tracked<()>,
     /// Whether the surface is visible, occluded/hidden or minimised (RFC-0072 §3).
     visibility: SurfaceVisibility,
     /// When the surface most recently became non-visible, for the grace timer.
@@ -301,6 +299,8 @@ pub struct SurfaceTarget {
     swapchain_shrunk: bool,
     /// Physical size to restore when a shrunk swapchain becomes visible again.
     saved_size: (u32, u32),
+    /// Estimated swapchain allocation tracked under [`crate::gpu::Kind::Swapchain`].
+    swapchain: crate::gpu::Tracked<()>,
 }
 
 impl SurfaceTarget {
@@ -329,6 +329,15 @@ impl SurfaceTarget {
             swapchain_shrunk: false,
             saved_size,
         }
+    }
+
+    /// Configures the surface with its current `config`, and counts the
+    /// swapchain at that size (RFC-0071): a minimised window's 1x1 swapchain
+    /// is counted as what it is.
+    fn reconfigure(&mut self, device: &wgpu::Device) {
+        self.surface.configure(device, &self.config);
+        self.swapchain
+            .resize(crate::gpu::swapchain_bytes(&self.config));
     }
 
     /// The surface this is the target of.
@@ -1113,12 +1122,7 @@ impl Engine {
         if !target.swapchain_shrunk {
             target.config.width = width;
             target.config.height = height;
-            target
-                .surface
-                .configure(gpu.encoder.device(), &target.config);
-            target
-                .swapchain
-                .resize(crate::gpu::swapchain_bytes(&target.config));
+            target.reconfigure(gpu.encoder.device());
         }
         gpu.resize_target(target.key, width, height, scale_factor)
     }
@@ -1174,12 +1178,7 @@ impl Engine {
                     let (w, h) = target.saved_size;
                     target.config.width = w.max(1);
                     target.config.height = h.max(1);
-                    target
-                        .surface
-                        .configure(gpu.encoder.device(), &target.config);
-                    target
-                        .swapchain
-                        .resize(crate::gpu::swapchain_bytes(&target.config));
+                    target.reconfigure(gpu.encoder.device());
                     target.swapchain_shrunk = false;
                 }
             }
@@ -1193,12 +1192,7 @@ impl Engine {
                     let (w, h) = target.saved_size;
                     target.config.width = w.max(1);
                     target.config.height = h.max(1);
-                    target
-                        .surface
-                        .configure(gpu.encoder.device(), &target.config);
-                    target
-                        .swapchain
-                        .resize(crate::gpu::swapchain_bytes(&target.config));
+                    target.reconfigure(gpu.encoder.device());
                     target.swapchain_shrunk = false;
                 }
             }
@@ -1210,12 +1204,7 @@ impl Engine {
                     // Grace period already elapsed while occluded: shrink now.
                     target.config.width = 1;
                     target.config.height = 1;
-                    target
-                        .surface
-                        .configure(gpu.encoder.device(), &target.config);
-                    target
-                        .swapchain
-                        .resize(crate::gpu::swapchain_bytes(&target.config));
+                    target.reconfigure(gpu.encoder.device());
                     target.swapchain_shrunk = true;
                 }
             }
@@ -1290,12 +1279,7 @@ impl Engine {
             if target.visibility.is_minimised() && !target.swapchain_shrunk {
                 target.config.width = 1;
                 target.config.height = 1;
-                target
-                    .surface
-                    .configure(gpu.encoder.device(), &target.config);
-                target
-                    .swapchain
-                    .resize(crate::gpu::swapchain_bytes(&target.config));
+                target.reconfigure(gpu.encoder.device());
                 target.swapchain_shrunk = true;
                 did_release = true;
             }
@@ -1534,6 +1518,13 @@ impl Engine {
         self.relay.drain_surface_changes()
     }
 
+    /// Takes the next pending OS drag-out request queued by the logic thread
+    /// (RFC-0073 §2), if any.
+    #[must_use]
+    pub fn take_drag_out(&self) -> Option<crate::DragOutRequest> {
+        self.relay.take_drag_out()
+    }
+
     /// Turns what an assistive technology asked into the input events a
     /// pointer or a keyboard would have sent, read against the tree of the
     /// latest frame, and queues them for the logic thread (RFC-0042 §5).
@@ -1570,6 +1561,15 @@ impl Engine {
     #[must_use]
     pub fn text_input(&self) -> Option<crate::frame::TextInputState> {
         self.primary_frame().and_then(|f| f.text_input())
+    }
+
+    /// The pointer cursor resolved by the latest published frame (RFC-0073 §4).
+    /// The platform reads it after each redraw and applies it only when it
+    /// changes.
+    #[must_use]
+    pub fn cursor(&self) -> crate::platform::CursorIcon {
+        self.primary_frame()
+            .map_or(crate::platform::CursorIcon::Default, |f| f.pointer_cursor())
     }
 
     /// Renders the latest [`RenderFrame`](crate::frame::RenderFrame) published
@@ -1691,9 +1691,7 @@ impl Engine {
                 wgpu::CurrentSurfaceTexture::Success(f)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
                 wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                    target
-                        .surface
-                        .configure(gpu.encoder.device(), &target.config);
+                    target.reconfigure(gpu.encoder.device());
                     return Ok(());
                 }
                 wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {

@@ -25,6 +25,7 @@
 //! should own, not a gap in this trait.
 
 use super::ctx::RenderCtx;
+use crate::Wake;
 use crate::bridge::HostValue;
 
 /// What layout knows about a view's box, and what the view answers with.
@@ -160,6 +161,33 @@ impl Handled {
     }
 }
 
+/// Context passed to [`NativeView::on_event`] so a native view can request
+/// host-level state changes while handling an event (RFC-0073 §4).
+#[derive(Debug, Default)]
+pub struct EventCtx {
+    cursor: Option<crate::platform::CursorIcon>,
+}
+
+impl EventCtx {
+    /// Creates an empty event context.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { cursor: None }
+    }
+
+    /// Requests the pointer cursor shape while the pointer is over this view
+    /// (RFC-0073 §4).
+    pub fn set_cursor(&mut self, icon: crate::platform::CursorIcon) {
+        self.cursor = Some(icon);
+    }
+
+    /// Returns the cursor requested during `on_event`, if any.
+    #[must_use]
+    pub const fn cursor(&self) -> Option<crate::platform::CursorIcon> {
+        self.cursor
+    }
+}
+
 /// The identity of one outstanding controller request a view made.
 ///
 /// A view chooses the key, so it can key by tile coordinate, by row, by
@@ -198,6 +226,27 @@ pub trait NativeProps {
     }
 }
 
+/// The context handed to [`NativeView::attach`] once after mount on the
+/// logic thread (RFC-0070 §3).
+pub struct AttachCtx<'a> {
+    wake: &'a Wake,
+}
+
+impl<'a> AttachCtx<'a> {
+    /// Creates an attach context carrying `wake`.
+    #[must_use]
+    pub const fn new(wake: &'a Wake) -> Self {
+        Self { wake }
+    }
+
+    /// Returns a [`Wake`] handle that asks for a frame, or for this native
+    /// view to render again, from any thread.
+    #[must_use]
+    pub fn wake(&self) -> Wake {
+        self.wake.clone()
+    }
+}
+
 /// A package-authored widget that lays out, draws, and handles events like an
 /// intrinsic (RFC-0039).
 ///
@@ -226,13 +275,19 @@ pub trait NativeView: NativeProps + 'static {
     /// The default declines everything, so a purely visual view is not
     /// obliged to say so. Declining routes the event on to whatever is behind
     /// the view, exactly as an intrinsic without a listener does.
-    fn on_event(&mut self, event: &Event, layout: Layout) -> Handled {
-        let _ = (event, layout);
+    fn on_event(&mut self, event: &Event, layout: Layout, cx: &mut EventCtx) -> Handled {
+        let _ = (event, layout, cx);
         Handled::No
     }
 
     /// Called once when the element that declares this view is mounted.
     fn on_mount(&mut self) {}
+
+    /// Called once after mount on the logic thread, giving the view a
+    /// [`Wake`] handle to ask for frames from another thread (RFC-0070 §3).
+    fn attach(&mut self, cx: &AttachCtx<'_>) {
+        let _ = cx;
+    }
 
     /// Called once when that element is unmounted, before the view is
     /// dropped.
@@ -306,7 +361,7 @@ mod tests {
             );
         }
 
-        fn on_event(&mut self, event: &Event, layout: Layout) -> Handled {
+        fn on_event(&mut self, event: &Event, layout: Layout, _cx: &mut EventCtx) -> Handled {
             if event.kind == EventKind::Tap
                 && layout.contains((
                     layout.rect[0] + event.local.0,
@@ -379,7 +434,8 @@ mod tests {
             delta: (0.0, 0.0),
             payload: None,
         };
-        assert_eq!(view.on_event(&hit, layout), Handled::Yes);
+        let mut cx = EventCtx::new();
+        assert_eq!(view.on_event(&hit, layout, &mut cx), Handled::Yes);
         assert_eq!(view.taps, 1);
 
         let miss = Event {
@@ -387,7 +443,7 @@ mod tests {
             ..hit
         };
         assert_eq!(
-            view.on_event(&miss, layout),
+            view.on_event(&miss, layout, &mut cx),
             Handled::No,
             "a miss must route on, or everything behind a view becomes dead"
         );
@@ -413,6 +469,7 @@ mod tests {
         }
         let mut view = JustDraws;
         let layout = Layout::new([0.0, 0.0, 10.0, 10.0]);
+        let mut cx = EventCtx::new();
         assert_eq!(
             view.on_event(
                 &Event {
@@ -421,10 +478,12 @@ mod tests {
                     delta: (0.0, 0.0),
                     payload: None,
                 },
-                layout
+                layout,
+                &mut cx
             ),
             Handled::No
         );
+        assert_eq!(cx.cursor(), None);
         assert_eq!(
             view.measure(Measure::exact(4.0, 4.0)),
             Measure::exact(4.0, 4.0)

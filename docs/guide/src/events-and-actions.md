@@ -173,6 +173,62 @@ so is naming a value on an event that has none: `tap` can come from a key, so `t
 error that points to `pointer_down(e)`. A `pointer_down`, `key_down` or `change` written on a
 built-in `Slider` runs before the slider's own handling.
 
+A drag that is released outside the window says so: `drag_end(e)` has `e.outside`, and
+`e.screen`, the pointer in screen coordinates (`e.screen.x`, `e.screen.y`), so an app can
+open a new window where something was dropped.
+
+### Drag and drop
+
+An element takes a drop when it lists the kinds it accepts: files, URLs, text or an image.
+`drop(d)` runs when the drop is released on it, `drag_over(d)` while it hovers, and
+`drag_leave` when it goes. `d` is `{ files, urls, text, image, at }`: the file paths and
+URLs as lists of text, the text or image if there was one, and the pointer relative to the
+element. The style state `drop_target` is on while an accepted drop hovers, so
+`on drop_target { … }` can highlight it.
+
+```byld
+View Main() {
+    var status = "Nothing dropped"
+
+    Column #[p: 16, gap: 12] {
+        Box #[
+            width: 240, height: 120, radius: 12, bg: 0xE8DEF8,
+            drop_accept: [.files, .urls, .text],
+            drag_over(d) => status = "Over {d.at.x}, {d.at.y}",
+            drag_leave => status = "Nothing dropped",
+            drop(d) => status = d.files[0] ?? d.urls[0] ?? d.text ?? "Something else",
+        ] {
+            Text(status)
+        }
+    }
+}
+```
+
+What arrives depends on the platform. On X11 a drop is always files: an image file dragged
+in is one of `d.files`, not `d.image`, so an element that accepts only `.image` never lights
+up for it. The drop lands under the pointer the X server reports, which is exact for an X11
+source. Under XWayland a drag from a Wayland app moves a pointer the X server never sees,
+so the drop lands where the pointer was before the drag began.
+
+An element with `drag_out: { kind: .file, value: path }` (or `.url` or `.text`) offers that
+item to another app when a drag on it leaves the window; inside the window it is an
+ordinary drag, so a tab strip can still reorder. When a drag ends outside every window,
+`drag_end(e)` reports `e.outside` and `e.screen`, which a `Window #[position: (e.screen.x, e.screen.y)]`
+can open at (Wayland ignores `position`, since the compositor places windows).
+
+```byld
+View Main() {
+    Box #[width: 160, height: 40, bg: 0x6750A4,
+          drag_out: { kind: .text, value: "a tab" }] {
+        Text("Drag me out") #[color: 0xFFFFFF]
+    }
+}
+```
+
+For a window per tear-off, keep the drops in a list and make the windows with a keyed `for`
+([windows](windows.md)): each `drag_end` that is `outside` appends a record, so tearing off
+again opens another window instead of moving the first. The `tab_tearoff` example in `crates/byard-cli/examples` does this.
+
 ### Handlers that take a value
 
 A handler can name what it is told. On a `TextField`, `input` and `change` run after
@@ -312,3 +368,77 @@ View Main() {
     }
 }
 ```
+
+## Shortcuts
+
+A `shortcut` is a key chord for the whole app, not for one element. It works
+wherever focus is, in every window, as long as the view that declares it is up.
+
+```byld
+View Main() {
+    var count = 0
+
+    shortcut "mod+t" => count++
+    shortcut "mod+shift+t" => count = 0
+
+    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
+        Text("count {count}") #[color: 0xFFFFFF]
+    }
+}
+```
+
+`mod` is Cmd on macOS and Ctrl elsewhere; `ctrl` and `cmd` (also `meta`,
+`super` and `win`) name one modifier on every platform. A chord is modifiers
+joined by `+`, then one key: a character, or a named key such as `Left`,
+`Escape` or `Tab`. `byard check` refuses a chord it cannot read, and says
+what the nearest key is.
+
+A key press goes to the focused element first. A focused text field keeps its
+editing keys (`mod+a`, `mod+c`, the arrows, and the rest of its table); any
+other element with a `key_down` handler keeps every key it is sent. Only a key
+nothing took reaches the shortcut table, where the innermost mounted shortcut
+for the chord runs, if it is enabled.
+
+Two attributes tune one:
+
+```byld,fragment
+var zoom = 0
+var busy = false
+shortcut "mod+=" #[enabled: !busy] => zoom++
+shortcut "mod+-" #[repeat: true] => zoom--
+Text("{zoom}")
+```
+
+`enabled:` is read on every press, so it follows a `var`. `repeat:` is false by
+default: holding the chord fires once. It is true for zoom and navigation,
+where holding the key should keep going.
+
+## Pointer cursor
+
+Every element takes `cursor:` to choose the pointer shape while hovering it:
+
+```byld
+View Main() {
+    var busy = false
+
+    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
+        Text("byard.dev") #[cursor: pointer, color: 0x3B82F6, tap => busy = !busy]
+        Box #[width: 160, height: 40, bg: 0x262634, cursor: busy ? wait : grab] {
+            on pressed { cursor: grabbing }
+            Text(busy ? "Working..." : "Drag me") #[color: 0xFFFFFF]
+        }
+        TextField #[width: 220, placeholder: "Shows text cursor by default"]
+    }
+}
+```
+
+`cursor:` accepts `default`, `pointer`, `text`, `vertical_text`, `crosshair`, `move`,
+`grab`, `grabbing`, `not_allowed`, `wait`, `progress`, `help`, `copy`, `alias`, `zoom_in`,
+`zoom_out`, the resize cursors (`resize_n`, `resize_s`, `resize_e`, `resize_w`, `resize_ne`,
+`resize_nw`, `resize_se`, `resize_sw`, `resize_ew`, `resize_ns`, `resize_nesw`,
+`resize_nwse`, `resize_col`, `resize_row`) and `none`.
+
+`TextField` defaults to `text`, and everything else defaults to `default`. A `disabled`
+element shows its own `cursor:` if it sets one and `default` otherwise. An element that sets
+no `cursor:` inherits from its nearest ancestor that does, and a pressed element keeps its
+cursor until release.

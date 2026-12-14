@@ -39,6 +39,7 @@
 
 #[cfg(feature = "a11y")]
 mod a11y;
+mod dnd;
 mod handle;
 mod handlers;
 mod keys;
@@ -74,13 +75,14 @@ use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_vie
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use smithay_client_toolkit::registry::RegistryState;
 use smithay_client_toolkit::seat::SeatState;
-use smithay_client_toolkit::seat::pointer::cursor_shape::CursorShapeManager;
+use smithay_client_toolkit::data_device_manager::DataDeviceManagerState;
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{LayerShell, LayerSurface};
 use smithay_client_toolkit::shell::xdg::XdgShell;
 use smithay_client_toolkit::shell::xdg::XdgSurface as _;
 use smithay_client_toolkit::shell::xdg::popup::Popup;
 use smithay_client_toolkit::shell::xdg::window::{Window, WindowDecorations};
+use smithay_client_toolkit::shm::Shm;
 
 use crate::unsupported;
 use crate::windows::{Backend, Windows};
@@ -201,7 +203,9 @@ pub(crate) struct Shell {
     xdg: Option<XdgShell>,
     viewporter: Option<WpViewporter>,
     fractional_manager: Option<WpFractionalScaleManagerV1>,
-    cursor_shape: Option<CursorShapeManager>,
+    shm: Shm,
+    data_device_manager: Option<DataDeviceManagerState>,
+    dnd: dnd::DndState,
     wins: Windows,
     surfs: PerSurface<Surf>,
     visibility: crate::visibility::VisibilityTracker,
@@ -259,6 +263,8 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         .map_err(|_| platform_error(unsupported::no_layer_shell()))?;
     let compositor = CompositorState::bind(&globals, &qh)
         .map_err(|e| platform_error(format!("this compositor has no wl_compositor: {e}")))?;
+    let shm = Shm::bind(&globals, &qh)
+        .map_err(|e| platform_error(format!("this compositor has no wl_shm: {e}")))?;
 
     let mut event_loop: EventLoop<'static, Shell> = EventLoop::try_new().map_err(platform_error)?;
     let loop_handle = event_loop.handle();
@@ -285,7 +291,9 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         xdg: XdgShell::bind(&globals, &qh).ok(),
         viewporter: globals.bind(&qh, 1..=1, ()).ok(),
         fractional_manager: globals.bind(&qh, 1..=1, ()).ok(),
-        cursor_shape: CursorShapeManager::bind(&globals, &qh).ok(),
+        shm,
+        data_device_manager: DataDeviceManagerState::bind(&globals, &qh).ok(),
+        dnd: dnd::DndState::default(),
         wins: Windows::for_shell(),
         surfs: PerSurface::new(),
         visibility: crate::visibility::VisibilityTracker::new(),
@@ -426,6 +434,9 @@ impl Shell {
     /// changed, make the panels that were waiting for a screen, and draw the
     /// surfaces that may.
     fn after_dispatch(&mut self) {
+        while let Some(req) = self.host.take_drag_out() {
+            self.start_drag_out(req);
+        }
         if self.screens_dirty {
             self.tell_screens();
             self.make_waiting();
@@ -834,6 +845,7 @@ impl Shell {
             self.host.on_surface_destroyed(id);
         }
         self.seat.surface_gone(id);
+        self.dnd.surface_gone(id);
         #[cfg(feature = "a11y")]
         self.a11y.detach(id);
         if let Some(f) = surf.fractional {
@@ -1074,6 +1086,7 @@ impl Shell {
             }
         }
         self.refresh_keyboard_modes(&ids);
+        self.sync_cursor();
         #[cfg(feature = "a11y")]
         self.sync_access(&ids);
         let _ = self.conn.flush();

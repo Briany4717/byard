@@ -58,6 +58,7 @@ mod radio_tree;
 mod reach;
 mod retire;
 mod scroll;
+mod shortcuts;
 mod states;
 mod surfaces;
 mod text_field;
@@ -103,6 +104,7 @@ fn members_span(members: &[Member]) -> Span {
             | Member::Lifecycle { span, .. }
             | Member::MemoryPressure { span, .. }
             | Member::Timer { span, .. }
+            | Member::Shortcut { span, .. }
             | Member::Measure { span, .. }
             | Member::Change { span, .. }
             | Member::Style { span, .. } => *span,
@@ -683,6 +685,9 @@ pub struct Interpreter {
     /// inside itself again, so a runaway recursion is cut once, however many
     /// times its body calls itself.
     cut_views: std::collections::HashSet<Symbol>,
+    /// Pending OS drag-out request queued when a drag on a `drag_out` element
+    /// left its window (RFC-0073 §2).
+    pending_drag_out: Option<byard_core::DragOutRequest>,
     /// How many views the current pass has expanded, against its limits.
     expansion: instance::Expansion,
     /// Current `for`-body lowering depth. Like `instance_depth`, a non-zero
@@ -1036,12 +1041,18 @@ pub struct Interpreter {
     /// them (RFC-0064): a wheel over one scrolls its text first.
     wheel_fields: Vec<(crate::interp::intrinsics::Rect, editing::FieldHandle)>,
     /// Live native-view instances (RFC-0039), indexed by a lowered element's
-    /// `slot`.
-    ///
-    /// Dropped and rebuilt whenever the tree is lowered, which is what makes
-    /// mount and unmount the element's own lifetime rather than a second thing
-    /// for a package author to get right.
-    native_views: Vec<Box<dyn byard_core::render::NativeView>>,
+    /// `slot`. `None` once retired so slots stay stable without shifting.
+    native_views: Vec<Option<NativeEntry>>,
+    /// Shared wake state for [`Wake`](byard_core::Wake) handles handed to
+    /// native views in `attach`.
+    wake_hub: std::sync::Arc<byard_core::relay::WakeHub>,
+    /// Per-tick wake flags for the interpreter.
+    wake_state: WakeState,
+    /// Native-view slots painted during the current surface's render walk.
+    rendered_native_slots: Vec<usize>,
+    /// Per-slot cursor set by a native view's `on_event` via `cx.set_cursor`
+    /// (RFC-0073 §4). Kept in sync with [`native_views`](Self::native_views).
+    native_cursors: Vec<Option<byard_core::CursorIcon>>,
     /// Tessellated path meshes, keyed by a fingerprint of the commands that
     /// produced them (RFC-0037).
     ///
@@ -1201,6 +1212,10 @@ pub struct Interpreter {
     /// continuation table and the structural effects. One field rather than
     /// six, see [`controller::Bridge`].
     bridge: controller::Bridge,
+    /// The program-wide shortcut table (RFC-0071 §2), `None` until the first
+    /// shortcut mounts: a program that declares none pays one `Option` test
+    /// per key press and nothing else.
+    shortcuts: Option<shortcuts::ShortcutTable>,
     /// RFC-0042: the accessibility tree being built by the paint walk, when
     /// the frame asked for one. Empty, and unallocated, otherwise.
     access: access::AccessScratch,
@@ -1234,6 +1249,21 @@ pub struct Interpreter {
     /// Application-level memory pressure hook installed by `App::on_memory_pressure`
     /// (RFC-0072 §4).
     memory_pressure_hook: Option<Box<dyn FnMut(byard_core::MemoryPressure)>>,
+}
+
+/// One mounted native view and the wake slot its [`Wake`](byard_core::Wake)
+/// points to with a `Weak`.
+pub(super) struct NativeEntry {
+    pub(super) view: Box<dyn byard_core::render::NativeView>,
+    pub(super) wake_slot: std::sync::Arc<byard_core::relay::WakeSlot>,
+}
+
+/// Per-tick wake state tracked by [`Interpreter`].
+#[derive(Default)]
+struct WakeState {
+    pending_frame: bool,
+    pending_view: bool,
+    last_tick_woken: bool,
 }
 
 /// What an `on measure` was last told, as raw bits: width, height, x, y
@@ -1419,8 +1449,8 @@ impl Interpreter {
             hook(level);
             self.memory_pressure_hook = Some(hook);
         }
-        for view in &mut self.native_views {
-            view.on_memory_pressure(level);
+        for entry in self.native_views.iter_mut().flatten() {
+            entry.view.on_memory_pressure(level);
         }
         self.drain_calls();
         if level == byard_core::MemoryPressure::Critical {
@@ -2149,6 +2179,10 @@ impl Interpreter {
         width: f32,
         height: f32,
     ) {
+        let (fw, vw) = self.wake_hub.take();
+        self.wake_state.pending_frame |= fw;
+        self.wake_state.pending_view |= vw;
+        self.wake_state.last_tick_woken = false;
         if self.main_hidden {
             return;
         }
@@ -2164,6 +2198,20 @@ impl Interpreter {
         // What a value raised while it was being read (a `value as Type` that
         // did not fit) is told with this frame, not the next tick's.
         self.drain_closure_diagnostics();
+        self.wake_state.last_tick_woken |= std::mem::take(&mut self.wake_state.pending_frame);
+        self.wake_state.pending_view = false;
+    }
+
+    /// Records wake flags drained from the relay before this tick.
+    pub fn on_wake(&mut self, frame: bool, view: bool) {
+        self.wake_state.pending_frame |= frame;
+        self.wake_state.pending_view |= view;
+    }
+
+    /// Whether the last rendered tick satisfied a [`Wake`](byard_core::Wake).
+    #[must_use]
+    pub fn was_woken(&self) -> bool {
+        self.wake_state.last_tick_woken
     }
 
     /// Hands back the scopes the previous frame's painting opened. Called once
@@ -2601,6 +2649,10 @@ impl Interpreter {
         // ones that closed, and where a bound `focused:` asks.
         self.settle_focus();
 
+        // RFC-0073 §4: resolve the pointer cursor for this frame after all
+        // elements and overlays have registered their cursor regions.
+        frame.set_pointer_cursor(self.router.resolve_cursor());
+
         // RFC-0032 §R3 step 6, and the last thing this frame does before its
         // primitives leave the interpreter: replace the blanket `dirty: true`
         // every emission site writes with what actually changed, by comparing
@@ -2808,10 +2860,10 @@ impl Interpreter {
         // their unmount. Each is told, in mount order, and the generation
         // moves so a reply still in flight for one of them finds the door
         // closed rather than the next widget to take its slot.
-        for view in &mut self.native_views {
-            view.on_unmount();
+        for mut entry in self.native_views.drain(..).flatten() {
+            entry.view.on_unmount();
         }
-        self.native_views.clear();
+        self.native_cursors.clear();
         self.native_call_owners.clear();
         self.native_generation = self.native_generation.wrapping_add(1);
         // Lowered standalone (by `check`, or as an app's root) nothing calls
@@ -2892,6 +2944,14 @@ fn floor_char_boundary(s: &str, i: usize) -> usize {
         i -= 1;
     }
     i
+}
+
+impl Drop for Interpreter {
+    fn drop(&mut self) {
+        for mut entry in self.native_views.drain(..).flatten() {
+            entry.view.on_unmount();
+        }
+    }
 }
 
 #[cfg(test)]

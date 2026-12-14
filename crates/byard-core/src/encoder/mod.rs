@@ -266,13 +266,15 @@ pub struct TargetKey(u64);
 /// Dropped after a hidden surface's grace period (RFC-0072 §3) and recreated
 /// full-size on the first frame after reveal, which forces a full redraw.
 struct PersistentTarget {
-    /// Retained colour target that `LoadOp::Load` + scissor draws land on.
+    /// Retained colour target that `LoadOp::Load` + scissor draws land on,
+    /// counted under [`crate::gpu::Kind::RedrawTarget`] while it lives.
     color: crate::gpu::Tracked<wgpu::Texture>,
     /// Cached view of `color`.
     view: wgpu::TextureView,
-    /// Frame-local draw-order depth buffer (RFC-0011), sized to match `color`.
+    /// Frame-local draw-order depth buffer (RFC-0011), sized to match `color`
+    /// and counted with it. Kept for its accounting; the view is what draws.
     _depth: crate::gpu::Tracked<wgpu::Texture>,
-    /// Cached view of `_depth`.
+    /// View of the depth buffer.
     depth_view: wgpu::TextureView,
 }
 

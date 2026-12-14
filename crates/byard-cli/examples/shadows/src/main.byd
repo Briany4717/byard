@@ -8,9 +8,11 @@
 // array of tuples for CSS-style layered shadows. `spread` grows/shrinks the
 // shadow shape before the blur.
 View Main() {
-    Column #[bg: 0xF2F3F5, p: 40, gap: 32, width: 520] {
+    Column #[bg: 0xF2F3F5, p: 40, gap: 32, grow: 1] {
         // Preset token (unchanged sugar).
-        Box #[bg: 0xFFFFFF, radius: 12, width: 440, height: 72, shadow: "md"] {}
+        Box #[bg: 0xFFFFFF, radius: 12, width: 440, height: 72, p: 20, shadow: "md"] {
+            Text("A preset token") #[color: 0x4A4D55, size: 14]
+        }
 
         // Named custom shadow, self-describing, any field order.
         Box #[
@@ -18,11 +20,23 @@ View Main() {
             radius: 12,
             width: 440,
             height: 72,
+            p: 20,
             shadow: (y: 10, blur: 24, spread: -2, color: 0x33000000),
-        ] {}
+        ] {
+            Text("A named tuple") #[color: 0x4A4D55, size: 14]
+        }
 
         // Positional (x, y, blur, spread, color), terse.
-        Box #[bg: 0xFFFFFF, radius: 12, width: 440, height: 72, shadow: (0, 4, 8, 0, 0x40000000)] {}
+        Box #[
+            bg: 0xFFFFFF,
+            radius: 12,
+            width: 440,
+            height: 72,
+            p: 20,
+            shadow: (0, 4, 8, 0, 0x40000000),
+        ] {
+            Text("A positional tuple: x, y, blur, spread, colour") #[color: 0x4A4D55, size: 14]
+        }
 
         // Layered: a tight contact shadow plus a soft ambient one (Material-like
         // elevation). First-listed paints on top.
@@ -33,6 +47,9 @@ View Main() {
             height: 72,
             shadow: [(y: 1, blur: 2, color: 0x30000000),
                 (y: 12, blur: 28, spread: -4, color: 0x28000000)],
-        ] {}
+            p: 20,
+        ] {
+            Text("Two layers, one tight and one wide") #[color: 0x4A4D55, size: 14]
+        }
     }
 }

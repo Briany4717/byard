@@ -993,6 +993,19 @@ impl PlatformHost for Host {
         }
     }
 
+    fn cursor(&self, surface: byard_core::SurfaceId) -> byard_core::CursorIcon {
+        let Some(engine) = self.engine.as_ref() else {
+            return byard_core::CursorIcon::Default;
+        };
+        if self.multi {
+            engine
+                .latest_frame_for(surface)
+                .map_or(byard_core::CursorIcon::Default, |f| f.pointer_cursor())
+        } else {
+            engine.cursor()
+        }
+    }
+
     fn on_access_active(&mut self, active: bool) {
         if let Some(engine) = self.engine.as_ref() {
             engine.set_access_active(active);
@@ -1034,6 +1047,54 @@ impl PlatformHost for Host {
             (dx, dy),
             None,
         );
+    }
+
+    fn on_drag_entered(&mut self, surface: byard_core::SurfaceId, data: byard_core::DropData) {
+        let at = data.at;
+        self.push_on(
+            surface,
+            byard_core::EventKind::DragOver,
+            at,
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Drop(data)),
+        );
+    }
+
+    fn on_drag_left(&mut self, surface: byard_core::SurfaceId) {
+        self.push_on(
+            surface,
+            byard_core::EventKind::DragLeave,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            None,
+        );
+    }
+
+    fn on_drop(&mut self, surface: byard_core::SurfaceId, data: byard_core::DropData) {
+        let at = data.at;
+        self.push_on(
+            surface,
+            byard_core::EventKind::Drop,
+            at,
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Drop(data)),
+        );
+    }
+
+    fn on_window_moved(&mut self, surface: byard_core::SurfaceId, x: f64, y: f64) {
+        #[allow(clippy::cast_possible_truncation)]
+        let at = (x as f32, y as f32);
+        self.push_on(
+            surface,
+            byard_core::EventKind::WindowPosition,
+            at,
+            (0.0, 0.0),
+            None,
+        );
+    }
+
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.engine.as_ref().and_then(Engine::take_drag_out)
     }
 
     fn on_memory_pressure(&mut self, level: MemoryPressure) {
@@ -1316,6 +1377,10 @@ impl LogicRuntime for AppRuntime {
         self.interp.has_surfaces()
     }
 
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.interp.take_drag_out()
+    }
+
     fn evaluate_surfaces(
         &mut self,
         relay: &byard_core::relay::Relay,
@@ -1329,6 +1394,18 @@ impl LogicRuntime for AppRuntime {
         let tick = self.interp.render_surfaces_to(&self.tree, relay);
         self.tell_new_errors();
         tick
+    }
+
+    fn handles_wake(&self) -> bool {
+        true
+    }
+
+    fn on_wake(&mut self, frame: bool, view: bool) {
+        self.interp.on_wake(frame, view);
+    }
+
+    fn was_woken(&self) -> bool {
+        self.interp.was_woken()
     }
 }
 

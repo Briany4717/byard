@@ -76,7 +76,8 @@ A keyword where a name is wanted is `KeywordAsName`.
 
 Other words mean something only in one place, and are ordinary names everywhere else:
 `type`, `enum`, `context`, `private`, `provide`, `bind`, `key`, `on`, `mount`, `unmount`,
-`change`, `measure`, `every`, `after`, `route`, `tab`, `if`, `ok`, `err` and `none`.
+`change`, `measure`, `every`, `after`, `route`, `tab`, `if`, `ok`, `err`, `each`, `done`
+and `none`.
 
 ```byld,fragment
 let on = 1
@@ -1297,6 +1298,35 @@ timer     := ("every" | "after") expr "=>" action
   timer inside a `when` lives while that `when` holds. A duration written as `0ms` is
   `InvalidAnimation`: it would never fire.
 
+### Shortcuts
+
+```text
+shortcut := "shortcut" STRING ("#[" attrs "]")? "=>" action
+```
+
+- A `shortcut` is a member of a view, like `every`. It is
+  active while its scope is mounted, in every window of the program, wherever
+  focus is. A program with none builds no table at all.
+- The chord is modifiers joined by `+`, then one key: `mod+t`, `ctrl+shift+]`,
+  `alt+Left`. `mod` is Cmd on macOS and Ctrl elsewhere; `ctrl`, `alt` (or
+  `option`), `shift` and `cmd` (or `meta`, `super`, `win`) name exactly that
+  modifier everywhere. A key is one character or a named key (`Left`,
+  `Right`, `Up`, `Down`, `Home`, `End`, `PageUp`, `PageDown`, `Insert`,
+  `Backspace`, `Delete`, `Enter`, `Tab`, `Escape`, `Space`).
+- An unreadable chord is `UnknownShortcutKey`, with the nearest key as a
+  suggestion. A chord the platform keeps is `ReservedShortcut`.
+- A key press first goes to a focused `TextField`'s editing keys (its fixed
+  table: `mod+a`, `mod+c`, `mod+x`, `mod+v`, `mod+z`, the arrows, Home, End,
+  PageUp, PageDown, Backspace, Delete, Enter), then to the focused element's
+  `key_down` handlers, then to the shortcut table. A handler that runs stops
+  the key.
+- The innermost mounted, enabled shortcut for the chord runs. Two in one view
+  are `DuplicateShortcut` (a warning); across views the innermost wins, which
+  is how a dialog's `Escape` overrides the window's.
+- `enabled: Bool` is reactive, read on every press. `repeat: Bool` (default
+  false) lets a held chord fire again; without it a held chord fires once.
+- `byard shot --key` and `byard test`'s `{ key = … }` press the same chord.
+
 ### `provide` and `inject`
 
 ```text
@@ -1360,7 +1390,7 @@ statement := target ("=" | "+=" | "-=") expr
            | "for" NAME ("," NAME)? "in" expr "{" statement* "}"
            | "return"
            | match
-           | call (("ok" NAME "=>" action)? ("err" NAME "=>" action)?)
+           | "latest"? call (("each" NAME "=>" action)? ("done" "=>" action)? ("ok" NAME "=>" action)? ("err" NAME "=>" action)?)
 ```
 
 Statements run in order, and each sees what the ones before it wrote. A `let` holds for the
@@ -1369,6 +1399,15 @@ statements after it, in its block. `if` needs braces.
 A call to a capability or a controller returns at once. Its `ok` arm runs later with the
 answer, its `err` arm with the error, a record with a `kind` and a `message`; both arms are
 optional.
+
+A method that returns a stream produces many values instead of one answer. `each name =>
+action` runs once per value, in the order they were sent, with the value bound to `name`;
+`done => action` runs once when the stream ends, and `err name => action` if it fails.
+`each` and `done` belong to a stream and `ok` to a one-shot call: the other pairing is an
+error. The subscription belongs to the block it is written in, like a timer: it ends, and
+the Rust side is cancelled, when that block unmounts. Writing `latest` before a call cancels
+any earlier in-flight call or stream from the same place in that view instance before starting
+the new one.
 
 Only an action may change anything or read the clock. An assignment, `now()` or a call with
 arms anywhere else, in a `let`, an attribute, a text or a `fn`, is an error

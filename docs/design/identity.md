@@ -182,6 +182,7 @@ and each one has a meaning. Use a shape for its meaning, never as ornament.
 |-------|----------|-------|-------|
 | Crop marks | Four L marks, 12 px long and 2 px thick, in ink, just outside a box's corners | Focus: "this is the thing" | Focus on every control, the island |
 | Stem and body | An 8 px stem beside the main block, the same height, 4 px apart. A button has one at each end | The stem carries state: ink at rest, orange when pressed or busy | Button, floating button, list rows, snackbar |
+| Brackets | A plate between two 4 px stems, 4 px apart, each stem with a 12 px by 2 px arm at both ends that reaches over the plate's edge | A container: "these belong together". On hover the brackets close in 3 px in two steps and print orange, then dry | Cards and feature boxes on the site |
 | Crease | A fold line that a surface opens from | Where a surface comes from | Menus and sheets |
 | Dog-ear | The top right corner folded over | Changed and not saved | Text field, documents |
 | Dimension tag (cota) | A tag with pointed ends and a mono label | A measured value: a time, a size, a name | Tooltips, durations, the active nav tab, timers |

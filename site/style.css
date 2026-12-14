@@ -205,6 +205,53 @@ button.button { padding: 0; border: 0; background: none; cursor: pointer; }
   to { inset: calc(-1 * var(--space-1)); }
 }
 
+/* The box: a button grown into a container. A plate sits between two stems,
+   as in the buttons, and each stem carries a registration mark at both ends,
+   so the pair reads as brackets around what the box holds. On hover the
+   brackets close in by steps and print orange, then dry back. */
+
+@property --bracket {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #101114;
+}
+.bracket {
+  --bracket: var(--ink-100);
+  --plate: var(--paper-000);
+  position: relative;
+  padding: var(--space-5) calc(var(--space-2) + var(--space-5));
+  background: linear-gradient(var(--plate), var(--plate)) center / calc(100% - 2 * var(--space-2)) 100% no-repeat;
+  transition: --bracket var(--duration-dry) ease-in;
+}
+.bracket::before, .bracket::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset-block: 0;
+  width: var(--space-3);
+  pointer-events: none;
+  background-repeat: no-repeat;
+  transition: transform var(--duration-snap) steps(2, jump-none);
+}
+.bracket::before {
+  left: 0;
+  background-image: linear-gradient(var(--bracket), var(--bracket)), linear-gradient(var(--bracket), var(--bracket)), linear-gradient(var(--bracket), var(--bracket));
+  background-position: left, top left, bottom left;
+  background-size: var(--space-1) 100%, var(--space-3) 2px, var(--space-3) 2px;
+}
+.bracket::after {
+  right: 0;
+  background-image: linear-gradient(var(--bracket), var(--bracket)), linear-gradient(var(--bracket), var(--bracket)), linear-gradient(var(--bracket), var(--bracket));
+  background-position: right, top right, bottom right;
+  background-size: var(--space-1) 100%, var(--space-3) 2px, var(--space-3) 2px;
+}
+.bracket:is(:hover, :focus-within) { --bracket: var(--signal-500); transition: none; }
+.bracket:is(:hover, :focus-within)::before { transform: translateX(3px); }
+.bracket:is(:hover, :focus-within)::after { transform: translateX(-3px); }
+@media (prefers-reduced-motion: reduce) {
+  .bracket, .bracket::before, .bracket::after { transition: none; }
+}
+
 /* The sample: the code and the window it draws, on one sheet. */
 
 .sheet {
@@ -475,9 +522,6 @@ footer {
   display: grid;
   align-content: start;
   gap: var(--space-3);
-  padding: var(--space-5);
-  background: var(--paper-000);
-  border: var(--border-line) solid var(--ink-100);
 }
 .card h3 { margin: 0; }
 .card p { margin: 0; color: var(--ink-200); }
@@ -486,17 +530,6 @@ footer {
 .card.c2 { grid-column: span 5; }
 .card.c3 { grid-column: span 5; }
 .card.c4 { grid-column: span 7; }
-/* The dog-ear: the one card that is about a page, the guide. */
-.card.ear { clip-path: polygon(0 0, calc(100% - 24px) 0, 100% 24px, 100% 100%, 0 100%); }
-.card.ear::after {
-  content: "";
-  position: absolute;
-  top: -1.5px;
-  right: -1.5px;
-  width: 24px;
-  height: 24px;
-  background: linear-gradient(to bottom left, transparent 50%, var(--ink-100) 50%, var(--ink-100) calc(50% + 1.5px), var(--paper-200) calc(50% + 1.5px));
-}
 .tags { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
 .tags li { padding: 0 var(--space-2); border: var(--border-hair) solid var(--line-200); border-radius: var(--radius-1); font: 400 12px/22px var(--font-mono); color: var(--ink-200); }
 
@@ -547,8 +580,8 @@ footer {
 }
 .diagram-actions { display: flex; align-items: center; gap: var(--space-4); margin-bottom: var(--space-6); color: var(--ink-200); font-size: 14px; }
 
-.parts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-5); border-top: var(--border-line) solid var(--ink-100); padding-top: var(--space-5); }
-.parts div { display: grid; gap: var(--space-2); align-content: start; }
+.parts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-5); }
+.parts div { display: grid; gap: var(--space-2); align-content: start; padding-inline: calc(var(--space-2) + var(--space-4)); }
 .parts b { font: 500 20px/26px var(--font-display); }
 .parts code { color: var(--ink-300); font-size: 12px; }
 .parts p { margin: 0; color: var(--ink-200); font-size: 14px; line-height: 22px; }
@@ -643,7 +676,7 @@ footer {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-6);
 }
-.whys > div { display: grid; gap: var(--space-3); align-content: start; padding-top: var(--space-4); border-top: var(--border-line) solid var(--ink-100); }
+.whys > div { display: grid; gap: var(--space-3); align-content: start; }
 .whys h2 { margin: 0; font-size: 22px; line-height: 28px; }
 .whys p { margin: 0; color: var(--ink-200); }
 .whys a { font-weight: 500; }
@@ -657,7 +690,7 @@ footer {
 
 /* The release: the one card in orange. */
 
-.card.release { grid-column: span 12; background: var(--signal-500); border-color: #101114; }
+.card.release { --plate: var(--signal-500); grid-column: span 12; }
 .card.release, .card.release h3, .card.release p, .card.release a { color: #101114; }
 .card.release h3 { font-size: 32px; line-height: 36px; letter-spacing: -0.02em; }
 .card.release .release-name { display: flex; align-items: center; gap: var(--space-3); }
@@ -669,7 +702,7 @@ footer {
 /* Get involved. */
 
 .involved { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-6); }
-.involved div { display: grid; gap: var(--space-3); align-content: start; padding-top: var(--space-4); border-top: var(--border-line) solid var(--ink-100); }
+.involved div { display: grid; gap: var(--space-3); align-content: start; }
 .involved p { margin: 0; color: var(--ink-200); }
 .involved a { font-weight: 500; }
 
@@ -824,10 +857,11 @@ main > section.hero { padding-block: var(--space-9); }
 .ways-in a:hover span { text-decoration: underline; text-underline-offset: 4px; }
 .ways-in a:hover .i-arrow-right { color: var(--signal-500); transform: translateX(4px); }
 
-/* Icons in the sections: above a heading, or beside it. */
+/* Icons in the sections: in the line of the heading, small and quiet. */
 
-.whys .icon, .card > .icon, .involved .icon { margin-bottom: var(--space-1); }
-.ways .icon { margin-bottom: var(--space-3); }
+.bracket :is(h2, h3) { display: flex; align-items: center; gap: var(--space-3); }
+.bracket :is(h2, h3) > .icon { width: 20px; height: 20px; color: var(--ink-300); }
+.card.release h3 > .icon { color: inherit; }
 .cli h3 { display: flex; align-items: center; gap: var(--space-2); }
 .cli h3 .icon { width: 20px; height: 20px; }
 .theme .icon { width: 16px; height: 16px; }
@@ -927,13 +961,13 @@ main > section.hero { padding-block: var(--space-9); }
 
 .traits {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-6);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-5);
   margin: var(--space-7) 0 0;
   padding: 0;
   list-style: none;
 }
-.traits li { display: grid; gap: var(--space-3); align-content: start; padding-top: var(--space-4); border-top: var(--border-line) solid var(--ink-100); }
+.traits li { display: grid; gap: var(--space-3); align-content: start; }
 .traits h3 { font-size: 18px; line-height: 24px; }
 .traits p { margin: 0; color: var(--ink-200); }
 
@@ -987,7 +1021,6 @@ main > section.hero { padding-block: var(--space-9); }
 .langs .soon { grid-column: 1 / -1; color: var(--ink-300); font: 400 12px/18px var(--font-mono); }
 
 @media (max-width: 960px) {
-  .traits { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .runs ol { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: var(--space-7); }
 }
 @media (max-width: 600px) {

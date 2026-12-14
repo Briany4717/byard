@@ -57,6 +57,7 @@ mod shell_absent;
 pub use shell_absent::ShellHost;
 
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 use byard_core::relay::FrameWaker;
@@ -110,6 +111,7 @@ fn drag_event_point(stale: (f32, f32), refreshed: Option<(f32, f32)>) -> (f32, f
 /// How often the pointer is polled while a file drag hovers an X11 window
 /// (RFC-0073 §2): about one frame, so the hover highlight follows the
 /// pointer instead of staying where the drag entered.
+#[cfg(target_os = "linux")]
 const HOVER_POLL_INTERVAL: Duration = Duration::from_millis(16);
 
 /// The control flow for the next loop iteration given whether a file drag
@@ -118,6 +120,7 @@ const HOVER_POLL_INTERVAL: Duration = Duration::from_millis(16);
 /// server where the pointer is; once the hover ends nothing polls, and the
 /// base flow stands (`Wait` for a settled app, `Poll` for one with frame
 /// work, which already wakes every iteration and needs no timer).
+#[cfg(target_os = "linux")]
 fn hover_control_flow(hovering: bool, base: ControlFlow, now: Instant) -> ControlFlow {
     if hovering && matches!(base, ControlFlow::Wait) {
         ControlFlow::WaitUntil(now + HOVER_POLL_INTERVAL)
@@ -129,6 +132,7 @@ fn hover_control_flow(hovering: bool, base: ControlFlow, now: Instant) -> Contro
 /// The position a hover poll re-reports, when the pointer moved since the
 /// last one: `None` while it stands still, or where there is no position to
 /// ask (off X11), which keeps the hover where it is.
+#[cfg(target_os = "linux")]
 fn moved_hover(last: (f32, f32), asked: Option<(f32, f32)>) -> Option<(f32, f32)> {
     let now = asked?;
     (now != last).then_some(now)
@@ -313,8 +317,6 @@ impl WinitHost {
             use winit::platform::x11::EventLoopExtX11;
             event_loop.is_x11()
         };
-        #[cfg(not(target_os = "linux"))]
-        let x11_backend = false;
 
         let mut app = WinitApp {
             multi: host.is_multi_surface(),
@@ -335,6 +337,7 @@ impl WinitHost {
             modifiers: KeyModifiers::default(),
             access_proxy,
             access: access::Bridges::new(),
+            #[cfg(target_os = "linux")]
             x11_backend,
             #[cfg(target_os = "linux")]
             drag_hover: None,
@@ -361,23 +364,24 @@ struct Slot {
     ime_caret: Option<byard_core::frame::Rect>,
     /// The window's id on the X server (RFC-0073 §2), `0` off X11: what a
     /// file event's pointer position is queried against (`x11_dnd`).
+    #[cfg(target_os = "linux")]
     x11_id: u32,
 }
 
 impl Slot {
     fn new(window: Arc<Window>) -> Self {
-        let x11_id = xlib_window_id(&window);
         Self {
+            #[cfg(target_os = "linux")]
+            x11_id: xlib_window_id(&window),
             window,
             cursor_pos: (0.0, 0.0),
             ime_caret: None,
-            x11_id,
         }
     }
 }
 
 /// The window's id on the X server, for the drag-position watch, or `0`
-/// where the window has none (Wayland, and every non-Linux platform).
+/// where the window has none (Wayland).
 #[cfg(target_os = "linux")]
 fn xlib_window_id(window: &Window) -> u32 {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -389,11 +393,6 @@ fn xlib_window_id(window: &Window) -> u32 {
         Ok(RawWindowHandle::Xcb(handle)) => handle.window.get(),
         _ => 0,
     }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn xlib_window_id(_window: &Window) -> u32 {
-    0
 }
 
 /// The smallest or largest size a window may be resized to, from a bound per
@@ -495,6 +494,7 @@ struct WinitApp<H: PlatformHost> {
     /// Whether the event loop runs on X11, asked of winit once at startup:
     /// only there does a file event arrive without its position (RFC-0073
     /// §2, see `x11_dnd`).
+    #[cfg(target_os = "linux")]
     x11_backend: bool,
     /// The file drag currently hovering an X11 window, if any (RFC-0073
     /// §2), from `HoveredFile` until `DroppedFile` or `HoveredFileCancelled`.
@@ -739,6 +739,7 @@ impl<H: PlatformHost> WinitApp<H> {
 
     /// Off Linux there is no X11 hover to follow.
     #[cfg(not(target_os = "linux"))]
+    #[allow(clippy::unused_self, reason = "the Linux version follows the hover")]
     fn poll_drag_hover(&mut self) {}
 
     /// The control flow for the end of this iteration: `base`, with the
@@ -1631,6 +1632,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_moved_hover_reports_the_new_position_and_a_still_one_does_not() {
         // The pointer moved since the last report: the hover is re-reported
         // at the new point, so `drag_over` follows it.
@@ -1645,6 +1647,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_loop_wakes_on_a_timer_only_while_a_hover_is_on() {
         let now = Instant::now();
         // While a file drag hovers an X11 window and the loop would block,

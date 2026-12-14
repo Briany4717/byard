@@ -163,6 +163,12 @@ jobs:
       - name: test (a11y)
         run: cargo test --locked -p byard-platform --features a11y
 
+      - name: clippy (external-textures)
+        run: cargo clippy --locked -p byard-core -p byard --all-targets --features byard-core/external-textures,byard/external-textures
+
+      - name: test (external-textures)
+        run: cargo test --locked -p byard-core -p byard --features byard-core/external-textures,byard/external-textures
+
       # Documentation is code: an intra-doc link that points at nothing, or at
       # a private item, renders as plain text in the docs and nobody notices.
       # One platform is enough, as the links do not change with the target.
@@ -178,6 +184,12 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --locked --no-deps -p byard-platform -p byard -p byard-cli --features byard-platform/a11y,byard/a11y,byard-cli/a11y
+
+      - name: doc (external-textures)
+        if: runner.os == 'Linux'
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --locked --no-deps -p byard-core -p byard --features byard-core/external-textures,byard/external-textures
 
       # The crates stay publishable: a path dependency without a version, a
       # missing description or a file outside the package fails here, not on

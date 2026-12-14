@@ -882,10 +882,13 @@ impl super::pipeline::RenderPipeline for TextureSamplerPipeline {
         // the unit of work here is one image, not a run of instances. A batch
         // says nothing about which image it wants.
         //
-        // A view that draws images registers its own pipeline with its own
-        // binding, which is what the extension ABI is for, and it is a better
-        // answer than a texture id smuggled through an instance field would
-        // be. Said out loud rather than silently drawn as nothing.
+        // A persistent texture is drawn through `texture_quad`
+        // (`RenderCtx::draw_texture`), which the ABI knows about and which
+        // binds it per batch; anything else a view samples registers its own
+        // pipeline with its own binding, which is what the extension ABI is
+        // for, and it is a better answer than a texture id smuggled through
+        // an instance field would be. Said out loud rather than silently
+        // drawn as nothing.
         if cx.count > 0 {
             log_unbatchable();
         }
@@ -902,7 +905,8 @@ fn log_unbatchable() {
     SAID.call_once(|| {
         eprintln!(
             "  a native view emitted into `texture_sampler`, which draws one \
-             image at a time and cannot take a batch. Register a pipeline that \
+             image at a time and cannot take a batch. Draw a persistent texture \
+             through `RenderCtx::draw_texture`, or register a pipeline that \
              binds the texture the view wants (RFC-0039)."
         );
     });

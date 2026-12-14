@@ -527,6 +527,13 @@ impl LogicRuntime for ByldRuntime {
         self.interp.apply_io_results(results)
     }
 
+    fn on_texture_lost(&mut self, lost: &[byard_core::render::TextureLost]) {
+        // The encoder evicted a view's persistent texture: the same hand-off
+        // the app runtime does, so `byard dev` behaves like the app
+        // (RFC-0069 §10a).
+        self.interp.on_texture_lost(lost);
+    }
+
     fn wants_another_frame(&self) -> bool {
         self.interp.needs_another_frame()
     }

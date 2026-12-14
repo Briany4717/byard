@@ -424,7 +424,7 @@ fn lanes_size<S: Shader>() -> u64 {
     S::lanes().iter().map(|lane| lane.size()).sum()
 }
 
-fn depth_layout() -> wgpu::VertexBufferLayout<'static> {
+pub(crate) fn depth_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRS: &[wgpu::VertexAttribute] = &[wgpu::VertexAttribute {
         offset: 0,
         shader_location: DEPTH_LOCATION,
@@ -437,7 +437,7 @@ fn depth_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-fn quad_layout() -> wgpu::VertexBufferLayout<'static> {
+pub(crate) fn quad_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRS: &[wgpu::VertexAttribute] = &[wgpu::VertexAttribute {
         offset: 0,
         shader_location: 0,

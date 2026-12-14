@@ -249,7 +249,8 @@ impl App {
         let (w, h) = (width as f32, height as f32);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
-        let mut target = Target::new(pw, ph, scale, (w, h))?;
+        let mut target = Target::new(pw, ph, scale, (w, h), &relay)?;
+        let mut lost = Vec::new();
 
         if let Some(dark) = plan.system_dark {
             announce_scheme(&mut interp, dark);
@@ -263,6 +264,11 @@ impl App {
         let mut still = 0_u32;
         let mut gestures = plan.gestures.iter();
         loop {
+            lost.clear();
+            relay.drain_texture_lost(&mut lost);
+            if !lost.is_empty() {
+                interp.on_texture_lost(&lost);
+            }
             let (fw, vw) = relay.take_wakes();
             if fw || vw {
                 interp.on_wake(fw, vw);
@@ -296,7 +302,7 @@ impl App {
                 }
             }
             interp.tick();
-            let mut frame = RenderFrame::new();
+            let mut frame = relay.acquire_recycled();
             frame.request_full_redraw();
             frame.set_access_wanted(plan.access.is_some());
             interp.render(&tree, &mut frame, w, h);
@@ -429,15 +435,22 @@ struct Target {
     _turn: byard_test_gpu::Turn,
 }
 
+/// What the shot device's adapter says it can import (RFC-0069 §10b),
+/// probed while the adapter is at hand; nothing without external textures.
+#[cfg(all(not(test), feature = "external-textures"))]
+type Probe = byard_core::render::ExternalSupport;
+#[cfg(all(not(test), not(feature = "external-textures")))]
+type Probe = ();
+
 /// A device of the shot's own, dropped with it.
 #[cfg(not(test))]
-fn shot_device() -> Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>), ByardError> {
+fn shot_device() -> Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>, Probe), ByardError> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .map_err(|e| gpu("no GPU adapter", e))?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let desc = wgpu::DeviceDescriptor {
         label: Some("byard shot"),
         // Asked for where the GPU has it, so a traced shot times its
         // passes; nothing else depends on it.
@@ -445,15 +458,30 @@ fn shot_device() -> Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>), ByardError> {
         required_limits: byard_core::engine::device_limits(&adapter),
         memory_hints: wgpu::MemoryHints::Performance,
         ..Default::default()
-    }))
+    };
+    let (device, queue) = pollster::block_on(
+        byard_core::engine::request_device_with_external_textures(&adapter, &desc),
+    )
     .map_err(|e| gpu("no GPU device", e))?;
-    Ok((Arc::new(device), Arc::new(queue)))
+    #[cfg(feature = "external-textures")]
+    let probe = byard_core::render::ExternalSupport::from_adapter_and_device(&adapter, &device);
+    #[cfg(not(feature = "external-textures"))]
+    let probe = ();
+    Ok((Arc::new(device), Arc::new(queue), probe))
 }
 
 impl Target {
-    fn new(pw: u32, ph: u32, scale: f32, logical: (f32, f32)) -> Result<Self, ByardError> {
+    fn new(
+        pw: u32,
+        ph: u32,
+        scale: f32,
+        logical: (f32, f32),
+        relay: &Relay,
+    ) -> Result<Self, ByardError> {
         #[cfg(not(test))]
-        let (device, queue) = shot_device()?;
+        let (device, queue, probe) = shot_device()?;
+        #[cfg(all(not(test), not(feature = "external-textures")))]
+        let () = probe;
         // Tests share one device and take turns on it: a device made and
         // destroyed by each test, while others submit on theirs, deadlocks
         // in some Vulkan drivers.
@@ -469,6 +497,18 @@ impl Target {
             pw,
             ph,
         ))?;
+        encoder.set_texture_lost_sender(relay.texture_lost_sender());
+        #[cfg(feature = "external-textures")]
+        {
+            // The shared test device has no adapter at hand; what it can
+            // import is read from the device alone.
+            #[cfg(not(test))]
+            let support = probe;
+            #[cfg(test)]
+            let support = byard_core::render::ExternalSupport::from_device(&device);
+            encoder.set_external_support(support.clone());
+            relay.set_external_support(support);
+        }
         encoder.update_viewport(
             Viewport {
                 width: logical.0,

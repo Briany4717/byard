@@ -53,6 +53,27 @@ impl Greeter {
             ),
         ]))
     }
+
+    /// Counts down from `from` to zero, one value every 150 ms, as a stream.
+    ///
+    /// A stream is a method that produces values over time instead of one
+    /// answer. The view writes `each n => …` for each value and `done => …`
+    /// for the end; when the view goes away, this future is dropped and the
+    /// `send` below fails.
+    #[allow(
+        clippy::unused_self,
+        reason = "a controller method takes `&self` so that a view can call it"
+    )]
+    fn countdown(&self, from: i64) -> impl byard::Stream<Item = i64> {
+        byard::feed(move |tx| async move {
+            for n in (0..=from).rev() {
+                if tx.send(n).await.is_err() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+        })
+    }
 }
 
 /// Where this app's saved data lives (RFC-0029 O5). One constant, read by

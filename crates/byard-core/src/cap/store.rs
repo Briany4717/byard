@@ -225,7 +225,7 @@ fn store_atomically(path: &Path, map: &BTreeMap<String, HostValue>) -> std::io::
     let temp = path.with_file_name(format!("{name}.{}.{seq}.tmp", std::process::id()));
 
     std::fs::write(&temp, text)?;
-    match std::fs::rename(&temp, path) {
+    match rename_replacing(&temp, path) {
         Ok(()) => Ok(()),
         Err(e) => {
             // The rename is the only step that can fail after the bytes are
@@ -235,6 +235,22 @@ fn store_atomically(path: &Path, map: &BTreeMap<String, HostValue>) -> std::io::
             Err(e)
         }
     }
+}
+
+/// Renames `temp` over `path`, retrying brief Windows sharing denials.
+fn rename_replacing(temp: &Path, path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        for attempt in 0..5 {
+            match std::fs::rename(temp, path) {
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 4 => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                other => return other,
+            }
+        }
+    }
+    std::fs::rename(temp, path)
 }
 
 impl Store {
@@ -318,6 +334,10 @@ impl Store {
 impl Controller for Store {
     fn type_name(&self) -> &'static str {
         "Store"
+    }
+
+    fn completes_on_unmount(&self, method: &str) -> bool {
+        matches!(method, "set" | "remove")
     }
 
     fn invoke(

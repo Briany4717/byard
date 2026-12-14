@@ -86,6 +86,7 @@ mod scroll_offset;
 mod shortcuts;
 mod store_persist;
 mod store_persistence;
+mod streams;
 mod system_scheme;
 mod text_editing;
 mod text_field_events;

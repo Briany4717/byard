@@ -47,7 +47,7 @@ pub use encoder::text_glyph::TextLine;
 pub use engine::{Census, Engine, Gpu, SurfaceTarget};
 pub use platform::{
     CursorIcon, DragOutKind, DragOutRequest, DropData, DropKind, EventKind, ImeEvent, InputEvent,
-    InputPayload, KeyModifiers, PlatformHost, PointerButton, PointerState, WindowSize,
+    InputPayload, KeyChord, KeyModifiers, PlatformHost, PointerButton, PointerState, WindowSize,
 };
 pub use surface::{
     HIDDEN_GRACE, PerSurface, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec,

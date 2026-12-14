@@ -594,6 +594,58 @@ impl Interpreter {
                     out.push(RenderNode::Effect { index });
                 }
             }
+            // RFC-0071 §2: a shortcut is a structural effect too. Mounting it
+            // puts its chord in the program-wide table, unmounting takes it
+            // out, and a press runs the action.
+            Member::Shortcut {
+                chord,
+                chord_span,
+                attrs,
+                action,
+                ..
+            } => {
+                let lowered = self.lower_action(action, None);
+                let parsed = byard_core::KeyChord::parse(chord);
+                match (lowered, parsed) {
+                    (Ok(lowered), Ok(chord)) => {
+                        // `enabled:` is reactive: a memo, read when the chord
+                        // is pressed, so a change is seen on the next press.
+                        let enabled =
+                            attrs
+                                .iter()
+                                .find_map(|attr| match (&attr.kind, attr.name.as_str()) {
+                                    (crate::parser::ast::AttrKind::Prop { value }, "enabled") => {
+                                        Some(value)
+                                    }
+                                    _ => None,
+                                });
+                        let enabled = enabled.map(|value| {
+                            let compute = self.lower_expr(value, None);
+                            self.ctx.open_memo(compute)
+                        });
+                        let repeat = self.eval_bool_prop(attrs, "repeat").unwrap_or(false);
+                        let index = self.register_effect(
+                            controller::EffectKind::Shortcut {
+                                chord,
+                                enabled,
+                                repeat,
+                            },
+                            lowered,
+                        );
+                        out.push(RenderNode::Effect { index });
+                    }
+                    (_, Err(_)) => {
+                        self.errors.push(CompileError::UnknownShortcutKey {
+                            span: *chord_span,
+                            chord: chord.clone(),
+                            word: crate::util::unknown_chord_part(chord),
+                            hint: crate::util::chord_hint(chord),
+                        });
+                    }
+                    // The action's own errors were pushed by `lower_action`.
+                    (Err(_), _) => {}
+                }
+            }
             // `on change(a, b) => …`: one memo per watched value, read when
             // the effects settle.
             Member::Change {

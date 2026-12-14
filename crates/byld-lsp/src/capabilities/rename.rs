@@ -201,6 +201,12 @@ fn collect_name_spans_in_members(members: &[Member], target_name: &str, out: &mu
                 }
                 collect_name_spans_in_expr(action, target_name, out);
             }
+            Member::Shortcut { attrs, action, .. } => {
+                for attr in attrs {
+                    collect_name_spans_in_attr(attr, target_name, out);
+                }
+                collect_name_spans_in_expr(action, target_name, out);
+            }
             Member::Provide { .. } | Member::Style { .. } => {}
         }
     }

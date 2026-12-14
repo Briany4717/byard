@@ -167,6 +167,49 @@ pub enum CompileError {
         /// `key_down` or `key_up`.
         name: String,
     },
+    /// A `shortcut` chord names a key or modifier the chord grammar does not
+    /// know (RFC-0071 §1); `hint` carries a "did you mean …?".
+    UnknownShortcutKey {
+        /// Source range of the chord literal.
+        span: Span,
+        /// The chord as written.
+        chord: String,
+        /// The word that was not understood.
+        word: String,
+        /// The closest known key or modifier, if any.
+        hint: Option<String>,
+    },
+    /// A `shortcut` chord is one the platform keeps for itself (RFC-0071 §1),
+    /// so the app would never see the key.
+    ReservedShortcut {
+        /// Source range of the chord literal.
+        span: Span,
+        /// The chord as written.
+        chord: String,
+        /// What keeps it, for the message: `the window switcher`.
+        owner: String,
+    },
+    /// Two `shortcut`s with the same chord in one view (RFC-0071 §2): at most
+    /// one of them can run, and which is not something a reader can tell from
+    /// the source.
+    DuplicateShortcut {
+        /// Source range of the second chord.
+        span: Span,
+        /// The chord they share.
+        chord: String,
+        /// Where the first one is.
+        first: Span,
+    },
+    /// A `shortcut` on a chord a focused `TextField` keeps for editing
+    /// (RFC-0071 §Q1), so it never fires while the field has focus.
+    ShortcutShadowedByTextEditing {
+        /// Source range of the chord literal.
+        span: Span,
+        /// The chord as written.
+        chord: String,
+        /// What editing does with it, `select all`.
+        what: String,
+    },
     /// `autofocus` on an element nothing can focus (RFC-0066 §1): focus would
     /// never go there, so the attribute would do nothing.
     AutofocusNeedsFocus {
@@ -1773,6 +1816,7 @@ impl CompileError {
     pub fn span(&self) -> Span {
         match self {
             Self::UnexpectedChar { span }
+            | Self::DuplicateShortcut { span, .. }
             | Self::UnexpectedToken { span, .. }
             | Self::StringNestingTooDeep { span }
             | Self::NestingTooDeep { span }
@@ -1796,6 +1840,9 @@ impl CompileError {
             | Self::UnknownThemeToken { span, .. }
             | Self::UnknownView { span, .. }
             | Self::UnknownAttribute { span, .. }
+            | Self::UnknownShortcutKey { span, .. }
+            | Self::ReservedShortcut { span, .. }
+            | Self::ShortcutShadowedByTextEditing { span, .. }
             | Self::KeyNeedsFocus { span, .. }
             | Self::A11yNeedsRole { span, .. }
             | Self::AutofocusNeedsFocus { span, .. }
@@ -1946,6 +1993,12 @@ impl CompileError {
     #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
     pub fn shift_span(&mut self, delta: i64) {
         match self {
+            Self::DuplicateShortcut { span, first, .. } => {
+                for s in [span, first] {
+                    s.start = (i64::from(s.start) + delta).max(0) as u32;
+                    s.end = (i64::from(s.end) + delta).max(0) as u32;
+                }
+            }
             Self::UnexpectedChar { span }
             | Self::UnexpectedToken { span, .. }
             | Self::StringNestingTooDeep { span }
@@ -1970,6 +2023,9 @@ impl CompileError {
             | Self::UnknownThemeToken { span, .. }
             | Self::UnknownView { span, .. }
             | Self::UnknownAttribute { span, .. }
+            | Self::UnknownShortcutKey { span, .. }
+            | Self::ReservedShortcut { span, .. }
+            | Self::ShortcutShadowedByTextEditing { span, .. }
             | Self::KeyNeedsFocus { span, .. }
             | Self::A11yNeedsRole { span, .. }
             | Self::AutofocusNeedsFocus { span, .. }
@@ -2152,6 +2208,10 @@ impl CompileError {
             Self::UnknownThemeToken { .. } => "UnknownThemeToken",
             Self::UnknownView { .. } => "UnknownView",
             Self::UnknownAttribute { .. } => "UnknownAttribute",
+            Self::UnknownShortcutKey { .. } => "UnknownShortcutKey",
+            Self::ReservedShortcut { .. } => "ReservedShortcut",
+            Self::DuplicateShortcut { .. } => "DuplicateShortcut",
+            Self::ShortcutShadowedByTextEditing { .. } => "ShortcutShadowedByTextEditing",
             Self::KeyNeedsFocus { .. } => "KeyNeedsFocus",
             Self::A11yNeedsRole { .. } => "A11yNeedsRole",
             Self::AutofocusNeedsFocus { .. } => "AutofocusNeedsFocus",
@@ -2321,6 +2381,8 @@ impl CompileError {
                 | Self::PanelTakesNoKeys { .. }
                 | Self::SizeOnStretchedAxis { .. }
                 | Self::RecreatesSurface { .. }
+                | Self::DuplicateShortcut { .. }
+                | Self::ShortcutShadowedByTextEditing { .. }
                 | Self::NonExhaustive { chain: true, .. }
                 | Self::DivisionByZero { .. }
                 | Self::IndexOutOfRange { .. }
@@ -2433,6 +2495,24 @@ impl CompileError {
             Self::UnknownAttribute { name, hint, .. } => {
                 with_hint(format!("unknown attribute `{name}`"), hint.as_deref())
             }
+            Self::UnknownShortcutKey {
+                word, hint, chord, ..
+            } => with_hint(
+                format!("`{word}` is not part of the chord `{chord}`"),
+                hint.as_deref(),
+            ),
+            Self::ReservedShortcut { chord, owner, .. } => format!(
+                "`{chord}` is reserved by {owner}; the app would never see it, \
+                 so it cannot be a shortcut"
+            ),
+            Self::DuplicateShortcut { chord, .. } => format!(
+                "another `shortcut` in this view is already `{chord}`; \
+                 only one of them can ever run"
+            ),
+            Self::ShortcutShadowedByTextEditing { chord, what, .. } => format!(
+                "`{chord}` is what a focused `TextField` does for {what}; \
+                 the shortcut does not fire while the field has focus"
+            ),
             Self::KeyNeedsFocus { element, name, .. } => format!(
                 "`{name}` needs an element the keyboard can reach, and a `{element}` written \
                  like this is not one; give it a `focus => …` handler, or an `a11y_role` that \

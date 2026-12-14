@@ -135,6 +135,18 @@ pub(crate) enum EffectKind {
         /// The memo of each watched value.
         watched: Vec<ScopeId>,
     },
+    /// `shortcut "mod+t" => …` (RFC-0071 §2): while the scope is mounted its
+    /// chord is in the program-wide table, and a press runs the action. It has
+    /// no mount action of its own, mounting *is* registering it.
+    Shortcut {
+        /// The chord it answers to.
+        chord: byard_core::KeyChord,
+        /// The memo of `enabled:`, read when the chord is pressed so a change
+        /// takes effect on the next press.
+        enabled: Option<ScopeId>,
+        /// Whether a held chord fires again (`repeat: true`).
+        repeat: bool,
+    },
 }
 
 /// One structural effect and the mount state it is tracking (RFC-0028 §4b).
@@ -820,12 +832,16 @@ impl Interpreter {
     /// Left alone if it is still mounted, which only happens when the walk
     /// reached it after all; its unmount edge has to run first.
     pub(super) fn release_effect(&mut self, index: usize) {
+        let Some(mounted) = self.bridge.effects.get(index).map(|s| s.mounted) else {
+            return;
+        };
+        if mounted {
+            return;
+        }
+        self.shortcut_unmounted(index);
         let Some(slot) = self.bridge.effects.get_mut(index) else {
             return;
         };
-        if slot.mounted {
-            return;
-        }
         slot.kind = EffectKind::Mount;
         slot.action = Rc::new(RefCell::new(CallArms {
             ok: None,
@@ -873,6 +889,7 @@ impl Interpreter {
                 .continuations
                 .retain(|_, c| c.owner != Some(index));
             self.disarm_timer(index);
+            self.shortcut_unmounted(index);
             if let Some(slot) = self.bridge.effects.get_mut(index) {
                 slot.last.clear();
             }
@@ -881,6 +898,7 @@ impl Interpreter {
         let fired = !mounted.is_empty();
         for index in mounted {
             self.arm_timer(index);
+            self.shortcut_mounted(index);
             self.run_effect(index, &EffectKind::Mount);
         }
         let fired_change = self.settle_changes();
@@ -1132,6 +1150,8 @@ impl Interpreter {
     pub(super) fn reset_bridge_state(&mut self) {
         self.remember_discarded(|_| true);
         self.bridge.effects.clear();
+        // Every shortcut entry names an effect that is about to be gone.
+        self.shortcuts = None;
         self.bridge.queue.borrow_mut().clear();
         // The caret's blink is a continuation too, and the one just dropped:
         // the next frame that draws a focused field starts it again.

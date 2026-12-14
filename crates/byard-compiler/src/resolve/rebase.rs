@@ -266,6 +266,20 @@ fn shift_member(member: &mut Member, delta: Move) {
             shift(span, delta);
             shift_expr(action, delta);
         }
+        Member::Shortcut {
+            chord_span,
+            attrs,
+            action,
+            span,
+            ..
+        } => {
+            shift(span, delta);
+            shift(chord_span, delta);
+            for attr in attrs {
+                shift_attr(attr, delta);
+            }
+            shift_expr(action, delta);
+        }
         Member::Change {
             watched,
             action,

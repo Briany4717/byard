@@ -353,6 +353,20 @@ fn collect_member_tokens(members: &[Member], out: &mut Vec<RawToken>) {
                 collect_expr_tokens(dur, out);
                 collect_expr_tokens(action, out);
             }
+            Member::Shortcut {
+                attrs,
+                action,
+                span,
+                ..
+            } => {
+                out.push(RawToken {
+                    span: Span::new(span.start, span.start + 8), // "shortcut"
+                    token_type: 0,                               // KEYWORD
+                    modifiers: 0,
+                });
+                collect_attr_tokens(attrs, out);
+                collect_expr_tokens(action, out);
+            }
             Member::Measure { action, span } => {
                 out.push(RawToken {
                     span: Span::new(span.start, span.start + 2), // "on"

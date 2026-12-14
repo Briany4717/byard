@@ -36,14 +36,16 @@ View Main() {
     var note = "the selection has a colour of its own"
     var edits = 0
 
-    Column #[bg: 0x14161C, p: 32, gap: 16, width: 440, grow: 1] {
-        Text("Text editing") #[color: 0xF2F3F5, size: 20]
-        Text("click in the field, then type and edit") #[color: 0x8A90A0, size: 14]
+    Column #[bg: 0x14161C, p: 32, gap: 16, grow: 1] {
+        Text("Text editing") #[color: 0xF2F3F5, size: 20, weight: medium]
+        Text("Click in the field, then type and edit") #[color: 0x8A90A0, size: 14]
 
         TextField #[
             bind: query,
             placeholder: "Search",
             bg: 0x1F222B,
+            color: 0xF2F3F5,
+            p: (horizontal: 12),
             width: 360,
             height: 44,
             size: 18,
@@ -52,18 +54,21 @@ View Main() {
         Text("query = \"{query}\"") #[color: 0x8A90A0, size: 14]
         Text("{edits} edits") #[color: 0x8A90A0, size: 14]
 
-        Button("write it from outside") #[
+        Button("Write it from outside") #[
             bg: 0x2B3142,
             color: 0xF2F3F5,
-            p: (vertical: 8, horizontal: 14),
+            p: (vertical: 8, horizontal: 16),
+            align_self: start,
             radius: 8,
         ]
             => query = "written from an action"
 
         TextField #[
             bind: narrow,
-            placeholder: "a narrow field",
+            placeholder: "Narrow",
             bg: 0x1F222B,
+            color: 0xF2F3F5,
+            p: (horizontal: 12),
             width: 160,
             height: 44,
             size: 18,
@@ -71,6 +76,8 @@ View Main() {
         TextField #[
             bind: note,
             bg: 0x1F222B,
+            color: 0xF2F3F5,
+            p: (horizontal: 12),
             width: 360,
             height: 44,
             size: 18,

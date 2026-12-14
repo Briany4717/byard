@@ -38,6 +38,36 @@ winit = "0.30"
 accesskit = { version = "0.25", optional = true }
 accesskit_winit = { version = "0.34", optional = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSApplication",
+    "NSDragging",
+    "NSDraggingItem",
+    "NSDraggingSession",
+    "NSEvent",
+    "NSPasteboard",
+    "NSPasteboardItem",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "NSArray",
+    "NSData",
+    "NSGeometry",
+    "NSObject",
+    "NSString",
+    "NSURL",
+] }
+raw-window-handle = "0.6"
+# RFC-0073 §6: `on open` installs its handlers on the application delegate
+# winit made, through the AppKit bindings winit itself builds against, so these
+# add no crate to the graph. Renamed beside the newer bindings drag and drop uses.
+objc2-winit = { package = "objc2", version = "0.5.2" }
+objc2-app-kit-winit = { package = "objc2-app-kit", version = "0.2.2", features = ["NSApplication", "NSResponder"] }
+objc2-foundation-winit = { package = "objc2-foundation", version = "0.2.2", features = ["NSArray", "NSString", "NSURL"] }
+
 # RFC-0068 §8: the Wayland shell backend, which runs a program with a `Panel`.
 # Everything it needs is already linked by winit's own Wayland support
 # (smithay-client-toolkit with calloop, the wlr protocols, libxkbcommon loaded
@@ -46,8 +76,15 @@ accesskit_winit = { version = "0.34", optional = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop"], optional = true }
 wayland-backend = { version = "0.3", features = ["client_system"], optional = true }
-raw-window-handle = { version = "0.6", optional = true }
+raw-window-handle = "0.6"
 xkbcommon-dl = { version = "0.4", optional = true }
+# RFC-0073 §2: on X11, winit drops the coordinates of its `XdndPosition`
+# messages, and a drag source's pointer grab means the target window gets no
+# motion events either, so a file event would route at a stale pointer. This
+# crate (the one winit itself uses, already linked) instead asks the X server
+# where the pointer is (QueryPointer) while a file hovers and when it drops,
+# and the event routes there. Core protocol only, no extensions.
+x11rb = { version = "0.13", default-features = false }
 # The AT-SPI adapter of a surface on the shell backend (RFC-0068 §8). The same
 # crate `accesskit_winit` uses underneath.
 accesskit_unix = { version = "0.24", default-features = false, optional = true }
@@ -57,11 +94,6 @@ accesskit_unix = { version = "0.24", default-features = false, optional = true }
 # same crates and versions winit already links on macOS (0.5.2 / 0.2.2), named
 # here because this crate now uses them directly to add the two methods to
 # that delegate's class.
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.5.2"
-objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSResponder"] }
-objc2-foundation = { version = "0.2.2", features = ["NSArray", "NSString", "NSURL"] }
-
 [features]
 default = []
 # The Wayland shell backend: layer surfaces for `Panel`, and `Window` as an
@@ -71,7 +103,6 @@ default = []
 wayland-shell = [
     "dep:smithay-client-toolkit",
     "dep:wayland-backend",
-    "dep:raw-window-handle",
     "dep:xkbcommon-dl",
 ]
 # Pulls in AccessKit and hands the tree to the platform's screen reader. Off

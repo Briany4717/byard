@@ -51,14 +51,14 @@ View Main() {
 
     Column #[bg: 0x14141C, p: 20, gap: 12, grow: 1] {
         Row #[gap: 8] {
-            Text("Stock") #[color: 0xFFFFFF, size: 20, weight: bold, grow: 1]
+            Text("Stock") #[color: 0xE6E1E5, size: 20, weight: medium, grow: 1]
             Text("500 rows") #[color: 0x938F99, size: 13, p: (vertical: 4, horizontal: 8)]
         }
 
-        Row #[bg: 0x262636, radius: 8, p: 10, gap: 8] {
-            Text("SKU") #[width: 110, color: 0x938F99, size: 13, weight: bold]
-            Text("Name") #[width: 150, color: 0x938F99, size: 13, weight: bold]
-            Text("Qty") #[width: 50, color: 0x938F99, size: 13, weight: bold]
+        Row #[bg: 0x262636, radius: 8, p: (10, 12), gap: 8] {
+            Text("SKU") #[width: 110, color: 0x938F99, size: 13, weight: medium]
+            Text("Name") #[width: 150, color: 0x938F99, size: 13, weight: medium]
+            Text("Qty") #[width: 50, color: 0x938F99, size: 13, weight: medium]
         }
 
         ScrollView #[
@@ -71,7 +71,7 @@ View Main() {
         ] {
             Column {
                 for i in rows {
-                    Row #[p: 10, gap: 8, height: 36] {
+                    Row #[p: (10, 12), gap: 8, height: 36] {
                         Text("SKU-{i}-A-LONG-CODE") #[
                             width: 110,
                             wrap: false,
@@ -84,12 +84,12 @@ View Main() {
                             color: 0xE6E1E5,
                             size: 13,
                         ]
-                        Text("{i * 3 % 97}") #[width: 50, wrap: false, color: 0x6495ED, size: 13]
+                        Text("{i * 3 % 97}") #[width: 50, wrap: false, color: 0xB8C4E0, size: 13]
                     }
                 }
             }
         }
 
-        Text("   Scroll to see the rest.") #[color: 0x6A6A78, size: 12]
+        Text("   Scroll to see the rest") #[color: 0x6A6A78, size: 12]
     }
 }

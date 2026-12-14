@@ -65,9 +65,9 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     // entry file.
     let (program, provider) = resolve_project(&manifest).map_err(|e| e.to_string())?;
     let shape = byard_compiler::surfaces::surface_shape(&program.views);
-    // Panels are layer surfaces, which the winit host cannot make: a program
-    // with one runs on the Wayland shell backend (RFC-0068 §8), and says so
-    // when it cannot.
+    // Panels are layer surfaces, which the winit host cannot make: on a
+    // Wayland session the program runs on the Wayland shell backend
+    // (RFC-0068 §8), and elsewhere a program with one stops and says so.
     let panels = shape.has_panel;
     let multi = shape.is_multi();
 
@@ -173,10 +173,41 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         title: title.clone(),
         namespace: manifest.name.clone(),
     };
-    if panels {
-        return byard_platform::ShellHost::new(&title, "dev.byard.Byard")
-            .run(app)
-            .map_err(|e| e.to_string());
+    run_app(app, &title, panels, host)
+}
+
+/// Runs the dev runner's `app` on the backend this display server gives a
+/// program of this shape: the Wayland shell backend in a Wayland session,
+/// where a `Window`'s menus can be `xdg_popup`s of that window, winit otherwise
+/// (RFC-0068 §8, RFC-0071 §3).
+fn run_app(app: App, title: &str, panels: bool, host: WinitHost) -> Result<(), String> {
+    match byard_platform::choose_backend(panels) {
+        byard_platform::Backend::Shell {
+            windows_only,
+            connection,
+        } => {
+            let mut shell =
+                byard_platform::ShellHost::new(title, "dev.byard.Byard").with_size(1280, 720);
+            if windows_only {
+                shell = shell.windows_only();
+            }
+            if let Some(conn) = connection {
+                shell = shell.with_connection(conn);
+            }
+            return shell.run(app).map_err(|e| e.to_string());
+        }
+        byard_platform::Backend::PanelWithoutWayland => {
+            // A `Panel` needs a Wayland session (RFC-0068 §3). On Linux the
+            // shell backend is always built, so running it says what is
+            // missing the way it always has; elsewhere there is no backend.
+            #[cfg(target_os = "linux")]
+            return byard_platform::ShellHost::new(title, "dev.byard.Byard")
+                .run(app)
+                .map_err(|e| e.to_string());
+            #[cfg(not(target_os = "linux"))]
+            return Err(byard_platform::panels_not_built());
+        }
+        byard_platform::Backend::Winit => {}
     }
     host.run(app).map_err(|e| format!("event loop error: {e}"))
 }
@@ -537,6 +568,10 @@ impl LogicRuntime for ByldRuntime {
 
     fn multi_surface(&self) -> bool {
         self.multi
+    }
+
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.interp.take_menu_changes()
     }
 
     fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
@@ -1288,6 +1323,7 @@ impl App {
         engine.start_logic_from_view(move |_arena| {
             let (mut interp, tree, current_views) = if initial_views.is_empty() {
                 let mut interp = Interpreter::new();
+                interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
                 interp.set_dispatcher(dispatcher);
                 interp.set_theme(initial_theme);
                 if multi {
@@ -1298,6 +1334,7 @@ impl App {
                 (interp, vec![], vec![])
             } else {
                 let mut interp = Interpreter::new();
+                interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
                 // Both of these provide ambient values, and both must land
                 // before lowering: `inject` resolves against the ambient chain
                 // at lower time, so anything provided afterwards is invisible
@@ -1803,6 +1840,31 @@ impl PlatformHost for App {
             .as_ref()
             .map(|e| e.drain_surface_changes().collect())
             .unwrap_or_default()
+    }
+
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.engine
+            .as_ref()
+            .map(|e| e.drain_menu_changes().collect())
+            .unwrap_or_default()
+    }
+
+    fn on_menu_command(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        command: byard_core::MenuCommand,
+    ) {
+        if let Some(engine) = self.engine.as_ref() {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface,
+                kind: byard_core::EventKind::MenuCommand,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
+                payload: Some(byard_core::InputPayload::Menu(command)),
+                time_ms: now_ms(),
+                mods: byard_core::KeyModifiers::default(),
+            });
+        }
     }
 
     fn on_surface_visibility(

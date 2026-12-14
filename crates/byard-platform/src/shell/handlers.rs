@@ -274,6 +274,14 @@ impl LayerShellHandler for Shell {
 impl WindowHandler for Shell {
     fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
         if let Some(id) = self.find_window(window) {
+            if !self.host.is_multi_surface() {
+                // The one window of a single-window program: the host is asked
+                // first, exactly as the winit host is on its close request.
+                if self.host.on_close_requested(id) {
+                    self.done = true;
+                }
+                return;
+            }
             self.with_windows(|w, b| w.close_requested(id, b));
         }
     }

@@ -46,6 +46,9 @@ struct Keyboard {
     repeat: keys::Repeat,
     /// The key being held that repeats, and the timer that repeats it.
     held: Option<(u32, RegistrationToken)>,
+    /// The seat's `zwp_text_input_v3` for IME (RFC-0040), when the compositor
+    /// offers the manager.
+    text_input: Option<super::ime::ZwpTextInputV3>,
 }
 
 /// Every seat's devices and what the program last heard from them.
@@ -137,11 +140,13 @@ impl Shell {
             }
             Capability::Keyboard => {
                 let proxy = seat.get_keyboard(&self.qh, ());
+                let text_input = self.make_text_input(seat);
                 self.seat.seat_mut(seat).keyboard = Some(Keyboard {
                     proxy,
                     keymap: None,
                     repeat: keys::Repeat::default(),
                     held: None,
+                    text_input,
                 });
             }
             Capability::Touch => {
@@ -170,6 +175,9 @@ impl Shell {
             }
             Capability::Keyboard => {
                 let held = s.keyboard.take().and_then(|k| {
+                    if let Some(ti) = k.text_input {
+                        ti.destroy();
+                    }
                     if k.proxy.version() >= 3 {
                         k.proxy.release();
                     }

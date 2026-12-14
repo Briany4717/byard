@@ -1,5 +1,7 @@
-//! What stands in for the Wayland shell backend where there is none: another
-//! platform, or a build with `wayland-shell` turned off (RFC-0068 §3).
+//! What stands in for the Wayland shell backend where there is none: a
+//! platform other than Linux, where the backend is not built at all (on Linux
+//! it always is, and is chosen at run time from `WAYLAND_DISPLAY`)
+//! (RFC-0068 §3).
 //!
 //! A program with a `Panel` stops at startup, with `PanelsUnsupported` and the
 //! name of what is missing. Panels never fall back to windows: a bar that
@@ -16,6 +18,28 @@ impl ShellHost {
     /// A host that cannot be run: see [`run`](Self::run).
     pub fn new(_title: impl Into<String>, _app_id: impl Into<String>) -> Self {
         Self { _private: () }
+    }
+
+    /// The size the first window opens at, as on Linux; nothing here.
+    #[must_use]
+    pub fn with_size(self, _width: u32, _height: u32) -> Self {
+        self
+    }
+
+    /// Marks the program as one of windows only, as on Linux; nothing here.
+    #[must_use]
+    pub fn windows_only(self) -> Self {
+        self
+    }
+
+    /// Uses an already-open Wayland connection, as on Linux; nothing here.
+    #[must_use]
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "matches the Linux ShellHost builder"
+    )]
+    pub fn with_connection(self, _connection: crate::WaylandConnection) -> Self {
+        self
     }
 
     /// Always fails: this build has no Wayland shell backend.

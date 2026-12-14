@@ -1018,6 +1018,14 @@ impl Interpreter {
                         }
                     }
                 }
+                // The platform's menu chose something (RFC-0071 §3): the
+                // item's action, or an Edit command for the focused field.
+                CoreKind::MenuCommand => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Menu(command)) = ev.payload.as_ref() {
+                        self.apply_menu_command(command);
+                    }
+                }
                 CoreKind::SurfaceVisibility => {
                     consumed[i] = true;
                     if let Some(InputPayload::Bool(visible)) = ev.payload.as_ref() {
@@ -1094,10 +1102,11 @@ impl Interpreter {
                     | CoreKind::SurfaceResized
                     | CoreKind::Screens
                     | CoreKind::PopupDone
+                    | CoreKind::MenuCommand
                     | CoreKind::SurfaceVisibility
                     | CoreKind::WindowPosition => {
                         unreachable!(
-                            "composition, window focus, scheme and accessibility events are consumed before routing"
+                            "composition, window focus, scheme, accessibility, popup and menu events are consumed before routing"
                         )
                     }
                 };
@@ -1112,8 +1121,11 @@ impl Interpreter {
                     InputPayload::Key(k) => Value::Str(k.clone()),
                     // Only a `Composition` carries one, and those are consumed.
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
-                    // Only `Screens` carries one, and it is consumed.
-                    InputPayload::Screens(_) => Value::Str(String::new()),
+                    // Only `Screens` and `MenuCommand` carry one, and both
+                    // are consumed.
+                    InputPayload::Screens(_) | InputPayload::Menu(_) => {
+                        Value::Str(String::new())
+                    }
                     // RFC-0073 §2: what a drop delivered, as the record a
                     // `drop`/`drag_over` handler reads.
                     InputPayload::Drop(data) => drop_record(data),
@@ -1350,6 +1362,10 @@ impl Interpreter {
                 let _ = self.fire_shortcut(ev.mods, key);
             }
         }
+        // A secondary press on an element with a `ContextMenu` recorded where
+        // it happened; the menu is built now that the tree is settled.
+        self.take_pending_context_menu();
+        self.take_pending_menu_activation();
         self.router.forget_address();
         self.reveal_focus(focused);
         // RFC-0040 §6: routing may have moved focus away from a composition.

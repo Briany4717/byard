@@ -49,6 +49,7 @@ mod follow;
 mod instance;
 mod layout;
 mod measure;
+mod menus;
 mod navigation;
 mod overlay;
 mod paint;
@@ -1215,6 +1216,14 @@ pub struct Interpreter {
     /// shortcut mounts: a program that declares none pays one `Option` test
     /// per key press and nothing else.
     shortcuts: Option<shortcuts::ShortcutTable>,
+    /// The running program's menus (RFC-0071 §3), `None` until one is
+    /// written: a program with no menu pays one `Option` test per frame.
+    menus: Option<menus::Menus>,
+    /// Whether the host draws menus itself (macOS, Windows); `false` draws
+    /// them in the window, as Linux and every shot do.
+    native_menus: bool,
+    /// The surface being drawn, which a menu change is about.
+    current_surface: byard_core::SurfaceId,
     /// RFC-0042: the accessibility tree being built by the paint walk, when
     /// the frame asked for one. Empty, and unallocated, otherwise.
     access: access::AccessScratch,
@@ -2139,6 +2148,7 @@ impl Interpreter {
         if self.main_hidden {
             return;
         }
+        self.current_surface = byard_core::SurfaceId::MAIN;
         // Painting lowers the handlers of every interactive element again each
         // frame (they close over the frame's layout), and lowering a call to a
         // `fn` opens a scope for each argument. Those scopes live exactly as
@@ -2382,6 +2392,11 @@ impl Interpreter {
                 navs: &nav_pools,
             },
         };
+
+        // RFC-0071 §3: the menus this surface draws, built from the same tree:
+        // a changed menu bar is queued for the host, and an open context menu
+        // is kept up to date. Nothing is walked when the program has no menu.
+        self.sync_menus(tree, pools);
 
         // RFC-0017: collect every mounted `Overlay` (pre-order = declaration =
         // mount order) and build each into the *same* atlas as an absolutely

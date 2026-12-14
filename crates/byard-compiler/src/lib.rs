@@ -28,6 +28,7 @@ pub mod icons;
 pub mod infer;
 pub mod interp;
 pub mod lexer;
+pub mod menus;
 pub mod names;
 pub mod parser;
 pub mod resolve;

@@ -47,7 +47,9 @@ fontcull-write-fonts = "0.44.3"
 
 
 [features]
-# The Wayland shell backend, so `byard dev` runs panels out of the box (Linux).
+# Kept for compatibility: the Wayland shell backend is no longer optional, it
+# is always built on Linux and chosen at run time from WAYLAND_DISPLAY, so this
+# feature no longer switches anything on (it forwards to an empty feature).
 default = ["wayland-shell"]
 wayland-shell = ["byard-platform/wayland-shell"]
 # RFC-0042 Q4: the dev runner's window with the accessibility bridge, to try

@@ -462,16 +462,33 @@ impl App {
             title: self.title.clone(),
             app_id: window_id.clone(),
         };
+        if let byard_platform::Backend::Shell {
+            windows_only,
+            connection,
+        } = byard_platform::choose_backend(shape.has_panel)
+        {
+            // On a Wayland session every surface of the program runs on the
+            // Wayland shell backend (RFC-0068 §8): windows are xdg_toplevels,
+            // and a menu of a window is an xdg_popup of it, which winit cannot
+            // make. Without one (X11) the program runs on winit as before.
+            let mut shell = byard_platform::ShellHost::new(self.title.clone(), window_id)
+                .with_size(width, height);
+            if windows_only {
+                shell = shell.windows_only();
+            }
+            if let Some(conn) = connection {
+                shell = shell.with_connection(conn);
+            }
+            return shell.run(host);
+        }
         if shape.has_panel {
-            // Panels are layer surfaces, which only the Wayland shell backend
-            // makes (RFC-0068 §8): the program says it can't where it can't.
-            // Only `byard`'s own feature reaches the backend. `byard-platform`'s
-            // may be on in the same build because the `byard` command (`cli`)
-            // asked for it, and an app that never enabled panels must not
-            // link it for that (RFC-0068 §10).
-            #[cfg(feature = "wayland-shell")]
+            // A `Panel` needs a Wayland session (RFC-0068 §3). On Linux the
+            // shell backend is always built, so running it says what is
+            // missing the way it always has; elsewhere the build has no shell
+            // backend at all.
+            #[cfg(target_os = "linux")]
             return byard_platform::ShellHost::new(self.title.clone(), window_id).run(host);
-            #[cfg(not(feature = "wayland-shell"))]
+            #[cfg(not(target_os = "linux"))]
             {
                 drop(host);
                 return Err(ByardError::Platform(byard_platform::panels_not_built()));
@@ -766,6 +783,27 @@ impl PlatformHost for Host {
             .as_ref()
             .map(|e| e.drain_surface_changes().collect())
             .unwrap_or_default()
+    }
+
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.engine
+            .as_ref()
+            .map(|e| e.drain_menu_changes().collect())
+            .unwrap_or_default()
+    }
+
+    fn on_menu_command(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        command: byard_core::MenuCommand,
+    ) {
+        self.push_on(
+            surface,
+            byard_core::EventKind::MenuCommand,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Menu(command)),
+        );
     }
 
     fn on_surface_created(
@@ -1099,6 +1137,9 @@ impl Host {
 
         engine.start_logic_from_view(move |_arena| {
             let mut interp = Interpreter::new();
+            // macOS has a real menu bar; elsewhere Byard draws it in the
+            // window (RFC-0071 §3).
+            interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
             interp.set_dispatcher(dispatcher);
             interp.set_asset_root(assets);
             // Copy, cut and paste in a `TextField` (RFC-0041 §3). Opens
@@ -1334,6 +1375,10 @@ impl LogicRuntime for AppRuntime {
 
     fn multi_surface(&self) -> bool {
         self.interp.has_surfaces()
+    }
+
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.interp.take_menu_changes()
     }
 
     fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {

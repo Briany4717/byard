@@ -173,14 +173,11 @@ the first frame after reveal is the current state, drawn whole. Native views in 
 window hear it through `on_visibility`.
 
 How the host knows differs by platform. macOS, Windows and X11 report occlusion and
-minimising directly. Wayland compositors report a hidden workspace window with the
-`xdg_toplevel` `suspended` state, but winit does not surface that bit (nor occlusion at
-all), so a winit window is paced on its `wl_surface.frame` callbacks instead: the host
-notifies winit before each present, winit withholds the next redraw until the callback
-returns, and a callback that does not return within the two second grace marks the
-window hidden (a fully covered window sends no `suspended` at all, but its callbacks
-stop just the same). The panel host owns its Wayland queue and reads `suspended`
-directly as well as watching its callbacks.
+minimising directly. On Wayland, programs run on Byard's own Wayland shell backend, which
+owns its Wayland queue and reads the `xdg_toplevel` `suspended` state directly (reported
+for a window on another workspace) as well as pacing redraws on `wl_surface.frame`
+callbacks: a fully covered window sends no `suspended` at all, and a callback that does not
+return within the two second grace marks the window hidden.
 
 ## Drawing and testing without a window
 
@@ -207,10 +204,13 @@ steps = [{ tap = 'Button "Add one"' }]
 expect = ['Window "Inspector"', 'Label "The counter reads 1"']
 ```
 
-`byard dev` and a built app open each window on the desktop. They run on winit, one native
-window each, from one event loop: a press in one window changes what another shows, closing a
-window with a `close =>` runs it, and a window whose `when` goes false closes. While `byard dev`
-runs, an edit keeps the windows that are still written open, where they were; the error
-overlay, the HUD and the reload flash appear over the window that has the keyboard (the first
-one, when none does). An edit that adds the program's first `Window`, or removes the last,
-needs `byard dev` to be started again. A program with a `Panel` does not start yet.
+`byard dev` and a built app open each window on the desktop. In a Wayland session they run on
+Byard's own Wayland shell backend, one `xdg_toplevel` each over a single connection; elsewhere
+they run on winit, one native window each, from one event loop: a press in one window changes
+what another shows, closing a window with a `close =>` runs it, and a window whose `when` goes
+false closes. While `byard dev` runs, an edit keeps the windows that are still written open,
+where they were; the error overlay, the HUD and the reload flash appear over the window that has
+the keyboard (the first one, when none does). An edit that adds the program's first `Window`,
+or removes the last, needs `byard dev` to be started again. A program with a `Panel` runs on the
+same shell backend in a Wayland session and stops at startup with `PanelsUnsupported` on any
+other platform or session.

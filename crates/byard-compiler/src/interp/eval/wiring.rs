@@ -1059,6 +1059,12 @@ impl Interpreter {
                     consumed[i] = true;
                     self.router.set_window_origin(ev.pos);
                 }
+                CoreKind::MemoryPressure => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::MemoryPressure(level)) = ev.payload.as_ref() {
+                        self.handle_memory_pressure(*level);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1104,7 +1110,8 @@ impl Interpreter {
                     | CoreKind::PopupDone
                     | CoreKind::MenuCommand
                     | CoreKind::SurfaceVisibility
-                    | CoreKind::WindowPosition => {
+                    | CoreKind::WindowPosition
+                    | CoreKind::MemoryPressure => {
                         unreachable!(
                             "composition, window focus, scheme, accessibility, popup and menu events are consumed before routing"
                         )
@@ -1129,6 +1136,7 @@ impl Interpreter {
                     // RFC-0073 §2: what a drop delivered, as the record a
                     // `drop`/`drag_over` handler reads.
                     InputPayload::Drop(data) => drop_record(data),
+                    InputPayload::MemoryPressure(level) => Value::Str(level.as_str().to_string()),
                 });
                 CompEvent {
                     kind,

@@ -53,7 +53,8 @@ pub use menu::{
 };
 pub use platform::{
     CursorIcon, DragOutKind, DragOutRequest, DropData, DropKind, EventKind, ImeEvent, InputEvent,
-    InputPayload, KeyChord, KeyModifiers, PlatformHost, PointerButton, PointerState, WindowSize,
+    InputPayload, KeyChord, KeyModifiers, MemoryPressure, PlatformHost, PointerButton,
+    PointerState, WindowSize,
 };
 pub use relay::Wake;
 pub use surface::{

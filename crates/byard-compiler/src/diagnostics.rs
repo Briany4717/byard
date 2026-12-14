@@ -1095,6 +1095,13 @@ pub enum CompileError {
         /// The name.
         name: String,
     },
+    /// A declaration tried to use a built-in reserved type name (`MemoryPressure`).
+    ReservedTypeName {
+        /// Source range of the declaration.
+        span: Span,
+        /// The reserved name.
+        name: String,
+    },
     /// A name was used from another package that the package keeps private
     /// (`private View`, `private fn`, `private let`, `private enum`,
     /// `private type`; RFC-0055).
@@ -2067,6 +2074,7 @@ impl CompileError {
             | Self::MethodNotCalled { span, .. }
             | Self::UnknownName { span, .. }
             | Self::DuplicateRecordType { span, .. }
+            | Self::ReservedTypeName { span, .. }
             | Self::TypeArgumentCount { span, .. }
             | Self::PrivateName { span, .. }
             | Self::DuplicateConstant { span, .. }
@@ -2257,6 +2265,7 @@ impl CompileError {
             | Self::MethodNotCalled { span, .. }
             | Self::UnknownName { span, .. }
             | Self::DuplicateRecordType { span, .. }
+            | Self::ReservedTypeName { span, .. }
             | Self::TypeArgumentCount { span, .. }
             | Self::PrivateName { span, .. }
             | Self::DuplicateConstant { span, .. }
@@ -2459,6 +2468,7 @@ impl CompileError {
             Self::MethodNotCalled { .. } => "MethodNotCalled",
             Self::UnknownName { .. } => "UnknownName",
             Self::DuplicateRecordType { .. } => "DuplicateRecordType",
+            Self::ReservedTypeName { .. } => "ReservedTypeName",
             Self::TypeArgumentCount { .. } => "TypeArgumentCount",
             Self::PrivateName { .. } => "PrivateName",
             Self::DuplicateConstant { .. } => "DuplicateConstant",
@@ -3561,6 +3571,9 @@ impl CompileError {
             } => format!("the value written into `{var}` is not a `{expected}`: {problem}"),
             Self::DuplicateRecordType { name, .. } => {
                 format!("the type `{name}` is declared twice in this program")
+            }
+            Self::ReservedTypeName { name, .. } => {
+                format!("`{name}` is a built-in type name and cannot be declared")
             }
             Self::TypeArgumentCount {
                 name,

@@ -104,6 +104,7 @@ fn members_span(members: &[Member]) -> Span {
             | Member::Match { span, .. }
             | Member::Route { span, .. }
             | Member::Lifecycle { span, .. }
+            | Member::MemoryPressure { span, .. }
             | Member::Timer { span, .. }
             | Member::Shortcut { span, .. }
             | Member::Measure { span, .. }
@@ -1264,6 +1265,9 @@ pub struct Interpreter {
     screens_sig: Option<SignalId>,
     /// What a popup is, while one is drawn or looked for (RFC-0068 §7).
     popup: popups::PopupCtx,
+    /// Application-level memory pressure hook installed by `App::on_memory_pressure`
+    /// (RFC-0072 §4).
+    memory_pressure_hook: Option<Box<dyn FnMut(byard_core::MemoryPressure)>>,
 }
 
 /// One mounted native view and the wake slot its [`Wake`](byard_core::Wake)
@@ -1429,7 +1433,48 @@ impl Interpreter {
     /// Creates an empty interpreter.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        let mut interp = Self::default();
+        let mp = crate::parser::ast::memory_pressure_enum();
+        let mut enums = super::shape::Enums::new();
+        enums.insert(mp.name.clone(), mp);
+        interp.enums = std::rc::Rc::new(enums);
+        interp
+    }
+
+    /// Installs the `App::on_memory_pressure` hook called after mounted
+    /// `on memory_pressure` view effects and before native views' hooks
+    /// (RFC-0072 §4).
+    pub fn set_memory_pressure_hook(
+        &mut self,
+        hook: impl FnMut(byard_core::MemoryPressure) + 'static,
+    ) {
+        self.memory_pressure_hook = Some(Box::new(hook));
+    }
+
+    /// Runs the logic-thread response to a memory pressure event (RFC-0072 §4):
+    /// trims engine logic caches (`TextMeasurer`, and off-screen `VectorJit`
+    /// glyphs on `critical`), runs mounted `on memory_pressure(level)` view
+    /// effects in mount order, calls `App::on_memory_pressure`, and notifies
+    /// mounted native views.
+    pub fn handle_memory_pressure(&mut self, level: byard_core::MemoryPressure) {
+        if let Some(measurer) = self.text_measurer.borrow_mut().as_mut() {
+            measurer.trim_pressure(level);
+        }
+        if level == byard_core::MemoryPressure::Critical {
+            self.vector_jit.evict_offscreen();
+        }
+        self.run_memory_pressure_effects(level);
+        if let Some(mut hook) = self.memory_pressure_hook.take() {
+            hook(level);
+            self.memory_pressure_hook = Some(hook);
+        }
+        for entry in self.native_views.iter_mut().flatten() {
+            entry.view.on_memory_pressure(level);
+        }
+        self.drain_calls();
+        if level == byard_core::MemoryPressure::Critical {
+            byard_core::telemetry::request_heap_trim();
+        }
     }
 
     /// A fresh identity for an element being lowered.
@@ -1563,6 +1608,8 @@ impl Interpreter {
             }
             kept_stores.clear();
             let mut enums = super::shape::Enums::new();
+            let mp = crate::parser::ast::memory_pressure_enum();
+            enums.insert(mp.name.clone(), mp);
             for decl in first.enums.iter() {
                 enums.insert(decl.name.clone(), decl.clone());
             }

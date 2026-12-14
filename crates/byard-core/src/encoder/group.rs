@@ -162,6 +162,12 @@ impl GroupCompositor {
         })
     }
 
+    /// Drops any allocated off-screen group target under memory pressure
+    /// (RFC-0072 §4); recreated on demand by [`ensure`](Self::ensure).
+    pub fn release_target(&mut self) {
+        self.target = None;
+    }
+
     /// Makes sure a target of `size` exists, allocating it on the first frame
     /// with a group and again only when the frame changes size.
     pub fn ensure(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat, size: (u32, u32)) {

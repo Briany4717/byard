@@ -109,6 +109,8 @@ impl NativeView for Sparkline {
 - **`on_mount`** and **`on_unmount`** mark the element appearing and going.
 - **`attach`** runs once after mount on the logic thread and hands over an `AttachCtx` with
   a [`Wake`](https://docs.rs/byard/latest/byard/struct.Wake.html) handle.
+- **`on_memory_pressure`** runs after the engine trim, `.byd` handlers, and
+  `App::on_memory_pressure` so the view can drop its own off-screen or expendable caches.
 - **`on_result`** receives the answer to a controller call the view made.
 
 The context hands out no device, no queue and no texture to keep. A view that needs a frame

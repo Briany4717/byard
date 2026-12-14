@@ -1700,6 +1700,19 @@ View Main() { shortcut "cmd+tab" => {} }
 error[ReservedShortcut]: `cmd+tab` is reserved by the window switcher; the app would never see it, so it cannot be a shortcut
 ```
 
+## ReservedTypeName
+
+A declaration tried to define a type or enum under a name the framework reserves for a built-in type (`MemoryPressure`).
+
+```byld,fails
+enum MemoryPressure { low, high }
+View Main() { Text("x") }
+```
+
+```diagnostic
+error[ReservedTypeName]: `MemoryPressure` is a built-in type name and cannot be declared
+```
+
 ## ShapeMismatch
 
 A value written into a `var` of a record type does not have that type's shape: a reply the server sent without a field the type requires. Raised at runtime, where the value arrives, once per assignment.

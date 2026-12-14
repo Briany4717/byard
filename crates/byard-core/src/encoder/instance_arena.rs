@@ -78,6 +78,10 @@ const VERTEX_ALIGNMENT: u64 = 4;
 /// confirm.
 const INITIAL_CAPACITY: usize = 64 * 1024;
 
+/// Sliding window (in uploaded frames) used to compute the arena's recent
+/// high-water mark when trimming slack under memory pressure (RFC-0072 §4).
+const SLACK_WINDOW_FRAMES: usize = 60;
+
 /// A persistent, grow-only GPU buffer shared by every instanced pipeline.
 pub struct InstanceArena {
     gpu: crate::gpu::Tracked<wgpu::Buffer>,
@@ -98,6 +102,12 @@ pub struct InstanceArena {
     /// exactly what makes hardcoding it work on the development machine and
     /// fail, or silently corrupt, elsewhere.
     uniform_alignment: u64,
+    /// Ring buffer of the last [`SLACK_WINDOW_FRAMES`] uploaded byte sizes.
+    recent_peaks: [u64; SLACK_WINDOW_FRAMES],
+    /// Next slot to write in `recent_peaks`.
+    recent_cursor: usize,
+    /// Number of valid entries in `recent_peaks` (up to [`SLACK_WINDOW_FRAMES`]).
+    recent_count: usize,
 }
 
 impl InstanceArena {
@@ -113,6 +123,9 @@ impl InstanceArena {
             grows_this_session: 0,
             buffer_creations: 1,
             uniform_alignment: u64::from(device.limits().min_uniform_buffer_offset_alignment),
+            recent_peaks: [0; SLACK_WINDOW_FRAMES],
+            recent_cursor: 0,
+            recent_count: 0,
         }
     }
 
@@ -299,6 +312,9 @@ impl InstanceArena {
     /// memory; the debug assertion in [`slice`](Self::slice) is the backstop.
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let needed = self.staging.len() as u64;
+        self.recent_peaks[self.recent_cursor] = needed;
+        self.recent_cursor = (self.recent_cursor + 1) % SLACK_WINDOW_FRAMES;
+        self.recent_count = (self.recent_count + 1).min(SLACK_WINDOW_FRAMES);
         if needed > self.capacity {
             // Grow-only, doubling, never shrinking (RFC-0033 §G3). Shrinking
             // would recreate the buffer, the operation being eliminated, at
@@ -374,6 +390,34 @@ impl InstanceArena {
     #[must_use]
     pub const fn uniform_alignment(&self) -> u64 {
         self.uniform_alignment
+    }
+
+    /// Releases capacity above the high-water mark of the last 60 frames under
+    /// memory pressure (RFC-0072 §4), shrinking both the GPU buffer and CPU
+    /// staging capacity. Returns `true` if the GPU buffer was shrunk.
+    pub fn trim_slack(&mut self, device: &wgpu::Device) -> bool {
+        let high_water = if self.recent_count == 0 {
+            0
+        } else {
+            self.recent_peaks[..self.recent_count]
+                .iter()
+                .copied()
+                .max()
+                .unwrap_or(0)
+        };
+        let target = high_water.max(INITIAL_CAPACITY as u64).next_power_of_two();
+        let target_cpu = usize_of(target);
+        if self.staging.capacity() > target_cpu {
+            self.staging.clear();
+            self.staging.shrink_to(target_cpu);
+        }
+        if self.capacity > target {
+            self.gpu = Self::create_buffer(device, target);
+            self.capacity = target;
+            self.buffer_creations += 1;
+            return true;
+        }
+        false
     }
 }
 
@@ -646,5 +690,41 @@ mod tests {
             offset: arena.capacity(),
             len: 16,
         });
+    }
+
+    #[test]
+    fn trim_slack_releases_capacity_above_60_frame_high_water_mark() {
+        let Some((device, queue, _turn)) = try_device() else {
+            eprintln!("no GPU adapter, skipping arena slack test");
+            return;
+        };
+        let mut arena = InstanceArena::new(&device);
+        let initial = arena.capacity();
+
+        // One large frame doubles the arena.
+        arena.begin_frame();
+        let big = vec![0u32; INITIAL_CAPACITY / 4 + 16];
+        let _ = arena.push_vertex(&big);
+        arena.upload(&device, &queue);
+        let grown = arena.capacity();
+        assert_eq!(grown, initial * 2);
+
+        // Within the 60-frame window, the peak is still remembered so trim_slack keeps it.
+        for _ in 0..10 {
+            arena.begin_frame();
+            let _ = arena.push_vertex(&[1u32]);
+            arena.upload(&device, &queue);
+        }
+        assert!(!arena.trim_slack(&device));
+        assert_eq!(arena.capacity(), grown);
+
+        // Once 60 small frames flush the peak out of the window, trim_slack shrinks back.
+        for _ in 0..SLACK_WINDOW_FRAMES {
+            arena.begin_frame();
+            let _ = arena.push_vertex(&[1u32]);
+            arena.upload(&device, &queue);
+        }
+        assert!(arena.trim_slack(&device));
+        assert_eq!(arena.capacity(), initial);
     }
 }

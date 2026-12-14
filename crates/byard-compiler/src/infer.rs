@@ -943,7 +943,7 @@ fn case_record(enum_name: &Symbol, case: &Symbol) -> Symbol {
 
 /// The program's enums by name, each with its distinct cases.
 fn enum_table(decls: &[EnumDecl]) -> HashMap<Symbol, Vec<Symbol>> {
-    decls
+    let mut table: HashMap<Symbol, Vec<Symbol>> = decls
         .iter()
         .map(|e| {
             let mut cases: Vec<Symbol> = Vec::with_capacity(e.cases.len());
@@ -954,7 +954,11 @@ fn enum_table(decls: &[EnumDecl]) -> HashMap<Symbol, Vec<Symbol>> {
             }
             (e.name.clone(), cases)
         })
-        .collect()
+        .collect();
+    table
+        .entry(Symbol::intern("MemoryPressure"))
+        .or_insert_with(|| vec![Symbol::intern("moderate"), Symbol::intern("critical")]);
+    table
 }
 
 /// Checks the program's top-level constants once (RFC-0055 §3): that none
@@ -3354,6 +3358,13 @@ impl Checker<'_> {
             // The measured rect arrives as `it`.
             Member::Measure { action, .. } => {
                 self.check_shadowed(action, &[&Symbol::intern("it")]);
+            }
+            // The system pressure level arrives as `MemoryPressure`.
+            Member::MemoryPressure { param, action, .. } => {
+                let mark = self.undo.len();
+                self.bind(param.clone(), Ty::Named(Symbol::intern("MemoryPressure")));
+                self.value(action);
+                self.leave(mark);
             }
             Member::Expr(expr) => {
                 self.value(expr);
@@ -5943,6 +5954,7 @@ impl Checker<'_> {
                         | "Text"
                         | "Screen"
                         | "Window"
+                        | "MemoryPressure"
                 ) || (typed_units(*span) && matches!(text, "Duration" | "Angle"))
                     || text.contains('.')
                     || self.type_names.contains(name)
@@ -6548,6 +6560,7 @@ fn member_span(member: &Member) -> Span {
         | Member::Shortcut { span, .. }
         | Member::Measure { span, .. }
         | Member::Change { span, .. }
+        | Member::MemoryPressure { span, .. }
         | Member::Style { span, .. } => *span,
         Member::Element(el) => el.span,
         Member::Expr(e) => e.span(),

@@ -47,6 +47,10 @@ pub use byard_core::CursorIcon;
 /// [`ByardError::Registration`].
 pub use byard_core::RegistrationError;
 
+/// Severity of an OS memory-pressure notification passed to
+/// [`App::on_memory_pressure`].
+pub use byard_core::MemoryPressure;
+
 /// The controller boundary: [`HostValue`](bridge::HostValue), the
 /// [`Controller`](bridge::Controller) trait, [`ControllerRegistry`](bridge::ControllerRegistry),
 /// the `From`/`IntoHostValue` conversions, and the reply/timer wire types.

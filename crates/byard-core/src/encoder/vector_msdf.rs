@@ -13,6 +13,8 @@
 //! **only** on the render thread via [`VectorAtlas::apply_uploads`]; a
 //! background worker never touches the `wgpu::Queue`.
 
+use std::collections::{HashMap, HashSet};
+
 use crate::ByardError;
 use crate::frame::{AtlasUpload, VectorInstance};
 
@@ -104,14 +106,37 @@ pub fn sampler(device: &wgpu::Device) -> wgpu::Sampler {
     })
 }
 
+/// Stored cell pixels and physical placement for rebuilding the MSDF atlas to a
+/// smaller working set under critical memory pressure (RFC-0072 §4).
+struct StoredCell {
+    /// Physical coordinates `(x, y, layer)` in the current GPU texture.
+    phys: (u32, u32, u32),
+    width: u32,
+    height: u32,
+    bytes: Vec<u8>,
+}
+
+/// Minimum edge length (in texels) when rebuilding the MSDF atlas to a compact
+/// working set under critical memory pressure.
+const COMPACT_MIN_SIZE: u32 = 64;
+
 /// The MSDF atlas: an RGBA8 array texture plus its sampling bind group. Glyph
 /// fields land in cells via [`apply_uploads`](Self::apply_uploads).
 pub struct VectorAtlas {
     texture: crate::gpu::Tracked<wgpu::Texture>,
     /// The group-1 bind group (atlas view + sampler), rebuilt when the texture
-    /// grows.
+    /// grows or shrinks.
     bind_group: wgpu::BindGroup,
+    /// Logical edge length (`2048`) that upstream `AtlasUpload`s and
+    /// `VectorInstance` UVs address.
+    logical_size: u32,
+    /// Current physical texture edge length (`<= logical_size`).
+    physical_size: u32,
     layers: u32,
+    /// Whether the physical texture has been compacted below `logical_size`.
+    compacted: bool,
+    /// Uploaded cells keyed by logical `(x, y, layer)` origin.
+    cells: HashMap<(u32, u32, u32), StoredCell>,
 }
 
 impl VectorAtlas {
@@ -124,7 +149,26 @@ impl VectorAtlas {
         size: u32,
         layers: u32,
     ) -> Self {
-        let texture = crate::gpu::Tracked::texture(
+        let layers = layers.max(1);
+        let texture = Self::create_texture(device, size, layers);
+        let bind_group = Self::make_bind_group(device, layout, sampler, &texture);
+        Self {
+            texture,
+            bind_group,
+            logical_size: size,
+            physical_size: size,
+            layers,
+            compacted: false,
+            cells: HashMap::new(),
+        }
+    }
+
+    fn create_texture(
+        device: &wgpu::Device,
+        size: u32,
+        layers: u32,
+    ) -> crate::gpu::Tracked<wgpu::Texture> {
+        crate::gpu::Tracked::texture(
             device,
             crate::gpu::Kind::VectorAtlas,
             &wgpu::TextureDescriptor {
@@ -132,7 +176,7 @@ impl VectorAtlas {
                 size: wgpu::Extent3d {
                     width: size,
                     height: size,
-                    depth_or_array_layers: layers.max(1),
+                    depth_or_array_layers: layers,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
@@ -141,13 +185,7 @@ impl VectorAtlas {
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             },
-        );
-        let bind_group = Self::make_bind_group(device, layout, sampler, &texture);
-        Self {
-            texture,
-            bind_group,
-            layers: layers.max(1),
-        }
+        )
     }
 
     fn make_bind_group(
@@ -189,13 +227,74 @@ impl VectorAtlas {
         self.layers
     }
 
+    /// Current physical edge length in texels.
+    #[must_use]
+    pub const fn physical_size(&self) -> u32 {
+        self.physical_size
+    }
+
+    /// Whether the atlas is currently compacted below its logical size and
+    /// needs instance UV remapping when staging vectors.
+    #[must_use]
+    pub const fn is_compacted(&self) -> bool {
+        self.compacted
+    }
+
+    /// Remaps a [`VectorInstance`] from logical atlas coordinates into the
+    /// compacted physical atlas when [`is_compacted`](Self::is_compacted) is
+    /// `true`.
+    #[must_use]
+    pub fn remap_instance(&self, mut inst: VectorInstance) -> VectorInstance {
+        if !self.compacted {
+            return inst;
+        }
+        let key = self.logical_key(inst.atlas_uv_rect, inst.atlas_layer);
+        if let Some(cell) = self.cells.get(&key) {
+            #[allow(clippy::cast_precision_loss)]
+            let denom = self.physical_size as f32;
+            #[allow(clippy::cast_precision_loss)]
+            let (px, py, pw, ph) = (
+                cell.phys.0 as f32,
+                cell.phys.1 as f32,
+                cell.width as f32,
+                cell.height as f32,
+            );
+            inst.atlas_uv_rect = [px / denom, py / denom, (px + pw) / denom, (py + ph) / denom];
+            inst.atlas_layer = cell.phys.2;
+        }
+        inst
+    }
+
+    fn logical_key(&self, uv: [f32; 4], layer: u32) -> (u32, u32, u32) {
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss
+        )]
+        let lx = (uv[0] * self.logical_size as f32).round().max(0.0) as u32;
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss
+        )]
+        let ly = (uv[1] * self.logical_size as f32).round().max(0.0) as u32;
+        (lx, ly, layer)
+    }
+
     /// Applies pending MSDF-field uploads to the atlas (RFC-0009 §2-C).
     /// **Render thread only**, this is the single place a `Queue::write_texture`
     /// for the atlas is issued. Out-of-bounds uploads are skipped defensively.
     /// Returns the `id` of every upload actually applied, so the caller can
     /// acknowledge them back to whoever is resending unconfirmed uploads.
     #[must_use]
-    pub fn apply_uploads(&self, queue: &wgpu::Queue, uploads: &[AtlasUpload]) -> Vec<u64> {
+    pub fn apply_uploads(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        uploads: &[AtlasUpload],
+    ) -> Vec<u64> {
         let mut applied = Vec::with_capacity(uploads.len());
         for up in uploads {
             if up.layer >= self.layers || up.width == 0 || up.height == 0 {
@@ -213,32 +312,197 @@ impl VectorAtlas {
                 );
                 continue;
             }
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: up.x,
-                        y: up.y,
-                        z: up.layer,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &up.bytes,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(up.width * 4),
-                    rows_per_image: Some(up.height),
-                },
-                wgpu::Extent3d {
+            let key = (up.x, up.y, up.layer);
+            let phys = if !self.compacted {
+                key
+            } else if let Some(existing) = self.cells.get(&key) {
+                if existing.width >= up.width && existing.height >= up.height {
+                    existing.phys
+                } else {
+                    self.expand_to_logical(device, queue, layout, sampler);
+                    key
+                }
+            } else if let Some(slot) = self.find_compact_slot(up.width, up.height) {
+                slot
+            } else {
+                self.expand_to_logical(device, queue, layout, sampler);
+                key
+            };
+            let bytes = up.bytes[..expected].to_vec();
+            Self::write_cell(&self.texture, queue, phys, up.width, up.height, &bytes);
+            self.cells.insert(
+                key,
+                StoredCell {
+                    phys,
                     width: up.width,
                     height: up.height,
-                    depth_or_array_layers: 1,
+                    bytes,
                 },
             );
             applied.push(up.id);
         }
         applied
+    }
+
+    fn write_cell(
+        texture: &wgpu::Texture,
+        queue: &wgpu::Queue,
+        (x, y, layer): (u32, u32, u32),
+        width: u32,
+        height: u32,
+        bytes: &[u8],
+    ) {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: layer },
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    fn find_compact_slot(&self, width: u32, height: u32) -> Option<(u32, u32, u32)> {
+        let cell_stride = self
+            .cells
+            .values()
+            .map(|c| c.width.max(c.height))
+            .fold(width.max(height), u32::max)
+            .max(1);
+        let per_row = self.physical_size / cell_stride;
+        if per_row == 0 {
+            return None;
+        }
+        for layer in 0..self.layers {
+            for cy in 0..per_row {
+                for cx in 0..per_row {
+                    let x = cx * cell_stride;
+                    let y = cy * cell_stride;
+                    let occupied = self.cells.values().any(|c| {
+                        c.phys.2 == layer
+                            && x < c.phys.0 + c.width
+                            && x + width > c.phys.0
+                            && y < c.phys.1 + c.height
+                            && y + height > c.phys.1
+                    });
+                    if !occupied {
+                        return Some((x, y, layer));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn expand_to_logical(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+    ) {
+        let texture = Self::create_texture(device, self.logical_size, self.layers);
+        let bind_group = Self::make_bind_group(device, layout, sampler, &texture);
+        for (&key, cell) in &mut self.cells {
+            cell.phys = key;
+            Self::write_cell(&texture, queue, key, cell.width, cell.height, &cell.bytes);
+        }
+        self.texture = texture;
+        self.bind_group = bind_group;
+        self.physical_size = self.logical_size;
+        self.compacted = false;
+    }
+
+    /// Rebuilds the atlas texture to the smallest power-of-two square (down to
+    /// `COMPACT_MIN_SIZE`) that holds only the cells referenced by
+    /// `working_set` (RFC-0072 §4). Off-screen cells are dropped.
+    pub fn rebuild_to_working_set(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        working_set: &[VectorInstance],
+    ) {
+        let live: HashSet<(u32, u32, u32)> = working_set
+            .iter()
+            .map(|inst| self.logical_key(inst.atlas_uv_rect, inst.atlas_layer))
+            .collect();
+        self.cells.retain(|k, _| live.contains(k));
+        self.cells.shrink_to_fit();
+
+        if self.cells.is_empty() {
+            if self.physical_size > COMPACT_MIN_SIZE {
+                let texture = Self::create_texture(device, COMPACT_MIN_SIZE, self.layers);
+                self.bind_group = Self::make_bind_group(device, layout, sampler, &texture);
+                self.texture = texture;
+                self.physical_size = COMPACT_MIN_SIZE;
+                self.compacted = COMPACT_MIN_SIZE < self.logical_size;
+            }
+            return;
+        }
+
+        let cell_stride = self
+            .cells
+            .values()
+            .map(|c| c.width.max(c.height))
+            .max()
+            .unwrap_or(32)
+            .max(1);
+        let count = u32::try_from(self.cells.len()).unwrap_or(u32::MAX);
+        let mut new_size = COMPACT_MIN_SIZE.max(cell_stride.next_power_of_two());
+        while new_size < self.logical_size {
+            let per_row = new_size / cell_stride;
+            let capacity = per_row.saturating_mul(per_row).saturating_mul(self.layers);
+            if capacity >= count {
+                break;
+            }
+            new_size = (new_size * 2).min(self.logical_size);
+        }
+
+        if new_size >= self.physical_size && !self.compacted {
+            return;
+        }
+
+        let texture = Self::create_texture(device, new_size, self.layers);
+        let bind_group = Self::make_bind_group(device, layout, sampler, &texture);
+        let per_row = (new_size / cell_stride).max(1);
+        let mut keys: Vec<(u32, u32, u32)> = self.cells.keys().copied().collect();
+        keys.sort_unstable();
+        for (idx, key) in keys.into_iter().enumerate() {
+            let idx_u32 = u32::try_from(idx).unwrap_or(0);
+            let per_layer = per_row * per_row;
+            let layer = (idx_u32 / per_layer).min(self.layers - 1);
+            let rem = idx_u32 % per_layer;
+            let px = (rem % per_row) * cell_stride;
+            let py = (rem / per_row) * cell_stride;
+            if let Some(cell) = self.cells.get_mut(&key) {
+                cell.phys = (px, py, layer);
+                Self::write_cell(
+                    &texture,
+                    queue,
+                    cell.phys,
+                    cell.width,
+                    cell.height,
+                    &cell.bytes,
+                );
+            }
+        }
+        self.texture = texture;
+        self.bind_group = bind_group;
+        self.physical_size = new_size;
+        self.compacted = new_size < self.logical_size;
     }
 }
 
@@ -445,5 +709,75 @@ mod tests {
         // A glyph drawn near 1:1 still clamps to at least one pixel of softness.
         let small = screen_px_range(4.0, [1.0, 1.0], [2048.0, 2048.0]);
         assert!((small - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rebuild_to_working_set_compacts_atlas_and_remaps_live_instances() {
+        let Some((device, queue, _turn)) = byard_test_gpu::device(crate::engine::device_limits)
+        else {
+            eprintln!("no GPU adapter, skipping vector atlas compaction test");
+            return;
+        };
+        let layout = bind_group_layout(&device);
+        let smp = sampler(&device);
+        let mut atlas = VectorAtlas::new(&device, &layout, &smp, ATLAS_SIZE, ATLAS_LAYERS);
+        let before_bytes = crate::gpu::bytes(crate::gpu::Kind::VectorAtlas);
+
+        let uploads = vec![
+            AtlasUpload {
+                id: 1,
+                layer: 0,
+                x: 0,
+                y: 0,
+                width: 32,
+                height: 32,
+                bytes: vec![200; 32 * 32 * 4],
+            },
+            AtlasUpload {
+                id: 2,
+                layer: 1,
+                x: 64,
+                y: 96,
+                width: 32,
+                height: 32,
+                bytes: vec![150; 32 * 32 * 4],
+            },
+        ];
+        assert_eq!(
+            atlas.apply_uploads(&device, &queue, &layout, &smp, &uploads),
+            vec![1, 2]
+        );
+
+        #[allow(clippy::cast_precision_loss)]
+        let u0 = 64.0 / ATLAS_SIZE as f32;
+        #[allow(clippy::cast_precision_loss)]
+        let v0 = 96.0 / ATLAS_SIZE as f32;
+        #[allow(clippy::cast_precision_loss)]
+        let d = 32.0 / ATLAS_SIZE as f32;
+        let live = VectorInstance::new(
+            crate::frame::Rect::new(0.0, 0.0, 24.0, 24.0),
+            crate::frame::Rect::new(u0, v0, d, d),
+            [1.0; 4],
+            4.0,
+            1,
+        );
+
+        atlas.rebuild_to_working_set(&device, &queue, &layout, &smp, &[live]);
+        let after_bytes = crate::gpu::bytes(crate::gpu::Kind::VectorAtlas);
+        assert!(
+            after_bytes < before_bytes / 16,
+            "expected compacted atlas to shrink drastically: before={before_bytes}, after={after_bytes}"
+        );
+        assert_eq!(atlas.physical_size(), COMPACT_MIN_SIZE);
+        assert!(atlas.is_compacted());
+
+        let remapped = atlas.remap_instance(live);
+        #[allow(clippy::cast_precision_loss)]
+        let expected_span = 32.0 / COMPACT_MIN_SIZE as f32;
+        assert!((remapped.atlas_uv_rect[0] - 0.0).abs() < 1e-6);
+        assert!((remapped.atlas_uv_rect[1] - 0.0).abs() < 1e-6);
+        assert!((remapped.atlas_uv_rect[2] - expected_span).abs() < 1e-6);
+        assert!((remapped.atlas_uv_rect[3] - expected_span).abs() < 1e-6);
+        assert_eq!(remapped.atlas_layer, 0);
     }
 }

@@ -106,6 +106,12 @@ pub trait RenderPipeline: 'static {
     fn write_layer(&self, _queue: &wgpu::Queue, _layer: u32, _pixels: &[u8]) -> bool {
         false
     }
+
+    /// Marks the start of a new frame.
+    fn begin_frame_usage(&self) {}
+
+    /// Releases off-screen resources under memory pressure.
+    fn trim_pipeline_pressure(&self, _level: crate::MemoryPressure) {}
 }
 
 /// The object-safe half of [`RenderPipeline`], which is what the registry
@@ -139,6 +145,14 @@ pub trait ErasedPipeline: 'static {
     /// Writes one layer of this pipeline's array texture (see
     /// [`RenderPipeline::write_layer`]).
     fn write_native_layer(&self, queue: &wgpu::Queue, layer: u32, pixels: &[u8]) -> bool;
+
+    /// Marks the start of a new frame so pipelines can track whether they were
+    /// drawn in the most recent frame.
+    fn begin_frame(&self) {}
+
+    /// Releases off-screen resources on memory pressure when safe to rebuild on
+    /// demand.
+    fn trim_pressure(&self, _level: crate::MemoryPressure) {}
 }
 
 impl<P: RenderPipeline> ErasedPipeline for P {
@@ -168,6 +182,14 @@ impl<P: RenderPipeline> ErasedPipeline for P {
 
     fn write_native_layer(&self, queue: &wgpu::Queue, layer: u32, pixels: &[u8]) -> bool {
         self.write_layer(queue, layer, pixels)
+    }
+
+    fn begin_frame(&self) {
+        self.begin_frame_usage();
+    }
+
+    fn trim_pressure(&self, level: crate::MemoryPressure) {
+        self.trim_pipeline_pressure(level);
     }
 }
 
@@ -281,9 +303,13 @@ impl PipelineRegistry {
         self.entries.is_empty()
     }
 
-    /// Resets the dispatch counter at the start of a frame.
+    /// Resets the dispatch counter and per-pipeline frame usage at the start
+    /// of a frame.
     pub fn begin_frame(&self) {
         self.dispatches.set(0);
+        for entry in &self.entries {
+            entry.pipeline.begin_frame();
+        }
     }
 
     /// How many erased calls this frame has made.
@@ -336,6 +362,14 @@ impl PipelineRegistry {
             .iter()
             .find(|e| e.pipeline.key().type_id() == key.type_id())
             .is_some_and(|e| e.pipeline.write_native_layer(queue, layer, pixels))
+    }
+
+    /// Trims off-screen resources held by registered pipelines under memory
+    /// pressure.
+    pub fn trim_pressure(&self, level: crate::MemoryPressure) {
+        for entry in &self.entries {
+            entry.pipeline.trim_pressure(level);
+        }
     }
 
     /// Draws one segment through every registered pipeline, in order.

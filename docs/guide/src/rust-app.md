@@ -51,6 +51,7 @@ Every step is a method on `App`, chained before `run`, in any order:
 | `hot_reload(bool)` | Follows the project's files while the app runs |
 | `trace(path)` | Writes a Chrome trace of every frame |
 | `on_fault(hook)` | Hands each [fault](language-reference.md#faults) to your code |
+| `on_memory_pressure(hook)` | Hands each [`MemoryPressure`](events-and-actions.md#memory-pressure) event to your code |
 | `without_default_capabilities()` | Drops `Http`, `Json`, `Store` and `Timer` |
 
 A mistake in a registration, such as a controller under a reserved name or two native
@@ -108,6 +109,25 @@ byard::App::new(env!("CARGO_MANIFEST_DIR"))
 `fault` prints as its message, `fault.render()` adds the file, line and source, and
 `fault.diagnostic()` is the typed value. The hook runs between two frames on the thread that runs
 the program, so it must not block.
+
+### `on_memory_pressure`
+
+When the operating system reports low memory, the engine trims its own caches first,
+mounted `on memory_pressure` blocks in `.byd` views run in mount order, and then your
+Rust hook runs with `byard::MemoryPressure::Moderate` or `byard::MemoryPressure::Critical`:
+
+```rust,ignore
+byard::App::new(env!("CARGO_MANIFEST_DIR"))
+    .on_memory_pressure(|level| {
+        if level == byard::MemoryPressure::Critical {
+            // drop app-owned caches
+        }
+    })
+    .run()
+```
+
+The hook runs on the logic thread, so keep it fast and non-blocking; see
+[memory pressure](events-and-actions.md#memory-pressure) for what the engine already frees.
 
 ## A shipped app is not `byard dev`
 

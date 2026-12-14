@@ -205,6 +205,9 @@ pub(crate) enum EffectKind {
         /// The memo of `enabled:`, read when it is pressed or chosen.
         enabled: Option<ScopeId>,
     },
+    /// `on memory_pressure(level) => …`: run in mount order when the system
+    /// reports memory pressure (RFC-0072 §4).
+    MemoryPressure,
 }
 
 /// One structural effect and the mount state it is tracking (RFC-0028 §4b).
@@ -231,6 +234,8 @@ pub(super) struct EffectSlot {
     pub seen: u64,
     /// Whether its scope is currently mounted.
     pub mounted: bool,
+    /// Monotonic order in which this slot was most recently mounted.
+    pub mount_order: u64,
     /// The armed timer, for a [`EffectKind::Timer`] whose scope is mounted.
     /// Dropping it cancels the Tokio task, which is the entire leak story:
     /// unmounting drops this, and a cancelled timer cannot fire into a view
@@ -333,6 +338,8 @@ pub(super) struct Bridge {
     /// How deep the current lowering is inside an action. Zero means a pure
     /// context, where a call is [`CompileError::EffectInPureContext`].
     pub action_depth: u32,
+    /// Monotonic counter assigning mount order to [`EffectSlot::mount_order`].
+    pub next_mount_order: u64,
 }
 
 /// Where a call or timer was placed, so unmount and `latest` know which
@@ -1249,6 +1256,7 @@ impl Interpreter {
             // rule rather than a lowering-order exception.
             seen: 0,
             mounted: false,
+            mount_order: 0,
             timer: None,
             continuation: None,
             last: Vec::new(),
@@ -1310,6 +1318,8 @@ impl Interpreter {
                 unmounted.push(index);
             } else if !slot.mounted && live {
                 slot.mounted = true;
+                self.bridge.next_mount_order += 1;
+                slot.mount_order = self.bridge.next_mount_order;
                 mounted.push(index);
             }
         }
@@ -1570,10 +1580,40 @@ impl Interpreter {
         if matches!(edge, EffectKind::Mount) {
             self.bridge.running_effect.set(Some(index));
         }
-        if let Some(run) = action.borrow_mut().ok.as_mut() {
+        let mut arms = action.borrow_mut();
+        if let Some(run) = arms.ok.as_mut() {
             run(&mut self.ctx, None);
         }
+        drop(arms);
         self.bridge.running_effect.set(None);
+    }
+
+    /// Runs every mounted `on memory_pressure(level)` effect in mount order
+    /// (RFC-0072 §4).
+    pub(super) fn run_memory_pressure_effects(&mut self, level: byard_core::MemoryPressure) {
+        let mut mounted: Vec<(u64, usize)> = self
+            .bridge
+            .effects
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| {
+                (slot.mounted && matches!(slot.kind, EffectKind::MemoryPressure))
+                    .then_some((slot.mount_order, index))
+            })
+            .collect();
+        mounted.sort_unstable_by_key(|&(order, _)| order);
+        let payload = Value::Str(level.as_str().to_string());
+        for (_, index) in mounted {
+            let Some(slot) = self.bridge.effects.get(index) else {
+                continue;
+            };
+            let action = Rc::clone(&slot.action);
+            self.bridge.running_effect.set(Some(index));
+            if let Some(run) = action.borrow_mut().ok.as_mut() {
+                run(&mut self.ctx, Some(&payload));
+            }
+            self.bridge.running_effect.set(None);
+        }
     }
 
     /// Moves diagnostics raised inside lowered closures onto the error list.

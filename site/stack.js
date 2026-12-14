@@ -5,7 +5,8 @@
 // firefly from the mark lands on your views and dives through them. Each one
 // it touches goes dashed (not here) and falls away. The views come down onto
 // Rust, the firefly runs through Rust into the GPU, and carries the light back
-// up, where it draws the interface and settles on it.
+// up, where it draws the interface and settles on it. It flies like a beetle:
+// the wing cases lift and the hind wings under them beat.
 //
 // It reads its colours from the canvas's CSS, so it follows the theme. The
 // layers move in steps, like a plotter, and the firefly flies. It holds still
@@ -148,7 +149,7 @@
     // Where the mark turns, and where its light is, below that.
     const CX = 128, CY = 133, LIGHT = 77, FEET = 109;
 
-    let t = 0, heading = 0, trail = [];
+    let t = 0, heading = 0, open = 1;
 
     const layout = ({ w, h }) => {
       const narrow = w < 520;
@@ -229,41 +230,59 @@
       return b;
     }
 
-    function firefly(ctx, x, y, angle, size, flap, b, c) {
-      const s = size / 256;
+    // The hind wings, which the mark does not show: thin, clear, folded under
+    // the wing cases when it sits. One points left from its hinge; the other is
+    // its mirror.
+    const HIND = typeof Path2D === "function" && {
+      wing: new Path2D("M0 0C-30 -18 -88 -26 -116 -8C-126 0 -118 14 -102 18C-70 24 -30 16 0 6Z"),
+      vein: new Path2D("M0 2L-108 2"),
+    };
+
+    // A firefly flies like a beetle: the wing cases (the mark's wings) lift and
+    // spread, and the hind wings under them beat. open is 0 sitting, 1 flying.
+    function firefly(ctx, x, y, angle, size, open, b, c) {
+      const s = size / 256, beat = Math.sin(t * 34);
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(angle);
       ctx.scale(s, s);
       ctx.translate(-CX, -CY);
-      const r = 170, glowY = CY + LIGHT;
-      const halo = ctx.createRadialGradient(CX, glowY, 0, CX, glowY, r);
-      halo.addColorStop(0, alpha(c.signal, 0.6 * b));
-      halo.addColorStop(0.3, alpha(c.signal, 0.2 * b));
-      halo.addColorStop(1, alpha(c.signal, 0));
-      ctx.fillStyle = halo;
-      ctx.beginPath();
-      ctx.arc(CX, glowY, r, 0, TAU);
-      ctx.fill();
-      if (MARK) {
-        ctx.fillStyle = c.ink;
-        for (const [path, root] of [[MARK.left, 121], [MARK.right, 135]]) {
-          ctx.save();
-          ctx.translate(root, 95);
-          ctx.scale(flap, 1);
-          ctx.translate(-root, -95);
-          ctx.fill(path);
-          ctx.restore();
-        }
-        ctx.fill(MARK.head);
-        ctx.fillStyle = mix(c.signal, "rgb(255,222,186)", 0.55 * b);
-        ctx.fill(MARK.light);
-      } else {
+      if (!MARK) {
         ctx.fillStyle = c.signal;
         ctx.beginPath();
-        ctx.arc(CX, glowY, 30, 0, TAU);
+        ctx.arc(CX, CY + LIGHT, 30, 0, TAU);
         ctx.fill();
+        ctx.restore();
+        return;
       }
+      if (open > 0.05 && HIND) {
+        ctx.fillStyle = alpha(c.ink, 0.22 * open);
+        ctx.strokeStyle = alpha(c.ink, 0.75 * open);
+        ctx.lineWidth = 1 / s;
+        for (const side of [1, -1]) {
+          ctx.save();
+          ctx.translate(CX - side * 4, 112);
+          ctx.scale(side, 1);
+          // From a little behind the side to well forward of it, and back.
+          ctx.rotate(open * (0.25 + 0.6 * beat));
+          ctx.fill(HIND.wing);
+          ctx.stroke(HIND.wing);
+          ctx.stroke(HIND.vein);
+          ctx.restore();
+        }
+      }
+      ctx.fillStyle = mix(c.signal, "rgb(255,222,186)", 0.55 * b);
+      ctx.fill(MARK.light);
+      ctx.fillStyle = c.ink;
+      for (const [path, root, side] of [[MARK.left, 121, 1], [MARK.right, 135, -1]]) {
+        ctx.save();
+        ctx.translate(root, 95);
+        ctx.rotate(side * open * (0.5 + 0.05 * beat));
+        ctx.translate(-root, -95);
+        ctx.fill(path);
+        ctx.restore();
+      }
+      ctx.fill(MARK.head);
       ctx.restore();
     }
 
@@ -281,10 +300,10 @@
 
     mount(cut, {
       still: 13,
-      reset() { t = 0; heading = 0; trail = []; },
+      reset() { t = 0; heading = 0; open = 1; },
       step(dt, box) {
         t += dt;
-        if (t > LOOP) { t = 0; heading = 0; trail = []; }
+        if (t > LOOP) { t = 0; heading = 0; open = 1; }
         const g = layout(box), [x, y, sitting] = where(g, t), [px, py] = where(g, t - 0.05);
         // It faces where it goes, and sits upright.
         let want = heading;
@@ -295,11 +314,8 @@
         d = Math.atan2(Math.sin(d), Math.cos(d));
         heading += d * Math.min(1, dt * 9);
         heading = Math.atan2(Math.sin(heading), Math.cos(heading));
-        if (!sitting && t > 2.3) {
-          const s = g.size / 256;
-          trail.push({ x: x - Math.sin(heading) * LIGHT * s, y: y + Math.cos(heading) * LIGHT * s, t });
-        }
-        while (trail.length && t - trail[0].t > 0.9) trail.shift();
+        // The wing cases open as it takes off and close as it lands.
+        open += ((sitting ? 0 : 1) - open) * Math.min(1, dt * 7);
       },
       draw(ctx, box) {
         const c = box.c, { ink, signal, muted, ground } = c, g = layout(box);
@@ -423,21 +439,9 @@
           }
         }
 
-        ctx.lineCap = "round";
-        ctx.lineWidth = 2;
-        for (let i = 1; i < trail.length; i++) {
-          const a = trail[i - 1], b = trail[i], age = t - b.t;
-          if (age < 0 || age > 0.9) continue;
-          ctx.strokeStyle = alpha(signal, 0.5 * (1 - age / 0.9));
-          ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-        }
-        ctx.lineCap = "butt";
-        ctx.lineWidth = 1.5;
-
         if (t > 2.3) {
           const [x, y, sitting] = where(g, t);
-          const flap = sitting ? 1 : 0.3 + 0.7 * Math.abs(Math.cos(t * 13));
-          firefly(ctx, x, y, heading, g.size, flap, light(t, sitting), c);
+          firefly(ctx, x, y, heading, g.size, open, light(t, sitting), c);
         }
         ctx.globalAlpha = 1;
       },

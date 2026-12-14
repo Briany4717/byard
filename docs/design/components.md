@@ -10,14 +10,15 @@ Colours, type and spacing follow [identity.md](identity.md). "Ink" is
 
 ## Button
 
-A stem and body. The stem is 8 px wide, the body holds the label, both 44 px
+A body between two stems, one at each end, so the button is the same from
+either side. The stems are 8 px wide, the body holds the label, all three 44 px
 tall, 4 px apart.
 
-- **Primary:** stem and body in ink, label in paper.
-- **Secondary:** both outlined in ink, 1.5 px.
+- **Primary:** stems and body in ink, label in paper.
+- **Secondary:** all three outlined in ink, 1.5 px.
 - **Quiet:** no fill, the label underlined 4 px below its baseline.
-- **Pressed and busy:** the stem turns orange. When the work ends the stem dries
-  back to ink.
+- **Pressed and busy:** the stems turn orange. When the work ends they dry back
+  to ink.
 - **Focus:** crop marks.
 - **Disabled:** a dashed outline in `line-200`, label in `ink-300`.
 

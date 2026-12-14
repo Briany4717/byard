@@ -46,8 +46,8 @@
   --space-9: 96px;
 
   --radius-1: 2px;
-  --shape-stem: 4px 2px 2px 4px;
-  --shape-body: 2px 12px 12px 2px;
+  --shape-stem-start: 4px 2px 2px 4px;
+  --shape-stem-end: 2px 4px 4px 2px;
 
   --border-hair: 1px;
   --border-line: 1.5px;
@@ -135,14 +135,12 @@ main > section { padding-block: var(--space-9); }
 
 /* The claim. */
 
-.hero { padding-top: var(--space-8); }
-.hero h1 { margin-bottom: var(--space-5); }
 .lead { font-size: 18px; line-height: 28px; color: var(--ink-200); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-6); }
 
-/* Buttons are a stem and a body. The stem prints
-   orange while pressed and dries back to ink when let go. Focus closes four
-   crop marks in on the button. */
+/* Buttons are a body between two stems, one on each side, so the button reads
+   the same from either end. The stems print orange while pressed and dry back
+   to ink when let go. Focus closes four crop marks in on the button. */
 
 .button {
   position: relative;
@@ -152,33 +150,34 @@ main > section { padding-block: var(--space-9); }
   font: 500 15px/20px var(--font-ui);
   text-decoration: none;
 }
-.button::before {
+.button::before, .button::after {
   content: "";
   width: var(--space-2);
-  border-radius: var(--shape-stem);
   background: var(--ink-100);
   transition: background-color var(--duration-dry) ease-in;
 }
+.button::before { border-radius: var(--shape-stem-start); }
+.button::after { border-radius: var(--shape-stem-end); }
 .button span {
   padding: var(--space-3) var(--space-5);
-  border-radius: var(--shape-body);
+  border-radius: var(--radius-1);
   transition: background-color var(--duration-quick) linear;
 }
 .button.primary span { background: var(--ink-100); color: var(--paper-100); }
-.button:not(.primary)::before { background: transparent; box-shadow: inset 0 0 0 var(--border-line) var(--ink-100); }
-.button:not(.primary) span { box-shadow: inset 0 0 0 var(--border-line) var(--ink-100); }
+.button:not(.primary)::before, .button:not(.primary)::after,
+.button:not(.primary) span { background: transparent; box-shadow: inset 0 0 0 var(--border-line) var(--ink-100); }
 .button:not(.primary):hover span { background: var(--paper-200); }
 .button.primary:hover span { background: var(--ink-200); }
 .button:hover { color: var(--ink-100); }
 .button.primary:hover { color: var(--paper-100); }
 .button:active { transform: translateY(2px); }
-.button:active::before {
+.button:active::before, .button:active::after {
   background: var(--signal-500);
   box-shadow: none;
   transition: none;
 }
 .button:focus-visible { outline: none; }
-.button::after {
+.button span::after {
   --c: var(--ink-100);
   content: "";
   position: absolute;
@@ -196,7 +195,7 @@ main > section { padding-block: var(--space-9); }
     linear-gradient(var(--c), var(--c)) bottom right / 2px 12px;
   background-repeat: no-repeat;
 }
-.button:focus-visible::after {
+.button:focus-visible span::after {
   visibility: visible;
   animation: close-in var(--duration-snap) steps(2, jump-none) forwards;
 }
@@ -230,6 +229,9 @@ pre {
 }
 .install pre { background: var(--paper-200); }
 .copy {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   min-height: 32px;
   padding: 0 var(--space-3);
   border: 0;
@@ -241,6 +243,7 @@ pre {
   transition: background-color var(--duration-quick) linear;
 }
 .copy:hover { background: var(--paper-100); color: var(--ink-100); }
+.copy .icon { width: 16px; height: 16px; }
 
 .window {
   margin: 0;
@@ -269,22 +272,6 @@ pre {
 @media (max-width: 760px) {
   .sheet { grid-template-columns: 1fr; }
   .window .frame { width: min(320px, 100%); }
-}
-
-/* What you get: a spec sheet, one row per fact. */
-
-.spec { margin: 0; border-top: var(--border-line) solid var(--ink-100); }
-.spec div {
-  display: grid;
-  grid-template-columns: 16rem minmax(0, 1fr);
-  gap: var(--space-5);
-  padding-block: var(--space-5);
-  border-bottom: var(--border-hair) solid var(--line-100);
-}
-.spec dt { font: 500 20px/26px var(--font-display); }
-.spec dd { margin: 0; color: var(--ink-200); }
-@media (max-width: 760px) {
-  .spec div { grid-template-columns: 1fr; gap: var(--space-2); }
 }
 
 /* Install. */
@@ -329,9 +316,9 @@ footer {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .button::before, .button span, .copy, .top nav a { transition: none; }
+  .button::before, .button::after, .button span, .copy, .top nav a { transition: none; }
   .button:active { transform: none; }
-  .button:focus-visible::after { animation: none; inset: calc(-1 * var(--space-1)); }
+  .button:focus-visible span::after { animation: none; inset: calc(-1 * var(--space-1)); }
   .window rect { animation: none; stroke-dashoffset: 0; }
   .window img { animation: none; opacity: 1; }
 }
@@ -357,20 +344,11 @@ footer {
   clip-path: inset(0 -100vmax);
 }
 
-/* A section opens with a number, a heading and one line under it. */
+/* A section opens with a heading and one line under it. */
 
 .head { display: grid; gap: var(--space-3); margin-bottom: var(--space-7); max-width: 44rem; }
 .head h2 { margin: 0; font-size: clamp(32px, 4.5vw, 44px); line-height: 1; letter-spacing: -0.02em; }
 .head p { margin: 0; color: var(--ink-200); font-size: 17px; line-height: 26px; }
-.num {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  color: var(--ink-300);
-  font: 400 13px/18px var(--font-mono);
-}
-.num::after { content: ""; width: var(--space-8); border-top: var(--border-hair) solid var(--line-200); }
-
 /* The hero: a label like a drawing's title block, and the last word printed
    in fresh ink that dries. */
 
@@ -486,36 +464,6 @@ footer {
   .gallery .g2, .gallery .g3, .gallery .g4, .gallery .g5 { grid-column: span 1; }
 }
 
-/* Where it comes from: the author's words, the thesis from the first RFC,
-   and the dates in the repository. */
-
-.origin { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-7); }
-.story { display: grid; gap: var(--space-5); align-content: start; }
-.pending {
-  padding: var(--space-5);
-  border: var(--border-line) dashed var(--line-200);
-  color: var(--ink-300);
-}
-.pending p { margin: 0; }
-.why { margin: 0; font: 400 20px/30px var(--font-display); letter-spacing: -0.01em; max-width: 34ch; }
-.thesis {
-  margin: 0;
-  padding-left: var(--space-5);
-  border-left: 3px solid var(--signal-500);
-}
-.thesis p { margin: 0 0 var(--space-3); color: var(--ink-200); }
-.thesis footer, .thesis cite { all: unset; color: var(--ink-300); font: 400 13px/20px var(--font-mono); }
-
-.dates { margin: 0; padding: 0; list-style: none; border-top: var(--border-line) solid var(--ink-100); }
-.dates li {
-  display: grid;
-  grid-template-columns: 7.5rem minmax(0, 1fr);
-  gap: var(--space-4);
-  padding-block: var(--space-3);
-  border-bottom: var(--border-hair) solid var(--line-100);
-}
-.dates time { color: var(--ink-300); font: 400 13px/24px var(--font-mono); }
-
 /* Counters roll to their value like an odometer, a digit at a time. */
 
 .counts { display: flex; flex-wrap: wrap; gap: var(--space-7); margin-top: var(--space-7); }
@@ -616,11 +564,10 @@ footer {
 .parts b { font: 500 20px/26px var(--font-display); }
 .parts code { color: var(--ink-300); font-size: 12px; }
 .parts p { margin: 0; color: var(--ink-200); font-size: 14px; line-height: 22px; }
-.stack { margin-top: var(--space-6); color: var(--ink-200); }
 
 @media (max-width: 760px) {
   .steps { grid-template-columns: 1fr 1fr; }
-  .lesson, .origin { grid-template-columns: 1fr; }
+  .lesson { grid-template-columns: 1fr; }
   .parts { grid-template-columns: 1fr 1fr; }
 }
 
@@ -655,17 +602,6 @@ footer {
   text-decoration: none;
 }
 .ver:hover { background: var(--ink-100); color: var(--paper-100); }
-
-/* The hero: the claim on the left and the firefly on the right. */
-
-.hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
-  gap: var(--space-7);
-  align-items: center;
-}
-.firefly { margin: 0; justify-self: end; width: min(100%, 18rem); }
-.firefly img { display: block; width: 100%; height: auto; }
 
 /* The mark and the logo come in a file for each ground. A page that can switch
    theme shows the one that matches the theme in use, not only the system's. */
@@ -702,8 +638,7 @@ footer {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-6);
 }
-main > section.whys { padding-top: 0; }
-.whys div { display: grid; gap: var(--space-3); align-content: start; padding-top: var(--space-4); border-top: var(--border-line) solid var(--ink-100); }
+.whys > div { display: grid; gap: var(--space-3); align-content: start; padding-top: var(--space-4); border-top: var(--border-line) solid var(--ink-100); }
 .whys h2 { margin: 0; font-size: 22px; line-height: 28px; }
 .whys p { margin: 0; color: var(--ink-200); }
 .whys a { font-weight: 500; }
@@ -715,20 +650,6 @@ main > section.whys { padding-top: 0; }
   color: inherit;
 }
 
-/* What's new: dated lines, newest first. */
-
-.news { margin: 0; padding: 0; list-style: none; border-top: var(--border-line) solid var(--ink-100); }
-.news li {
-  display: grid;
-  grid-template-columns: 9rem 7rem minmax(0, 1fr);
-  gap: var(--space-4);
-  padding-block: var(--space-3);
-  border-bottom: var(--border-hair) solid var(--line-100);
-}
-.news time, .news .date { color: var(--ink-300); font: 400 13px/24px var(--font-mono); }
-.news a { font: 400 14px/24px var(--font-mono); }
-.news span:last-child { color: var(--ink-200); }
-
 /* The release: the one card in orange. */
 
 .card.release { grid-column: span 12; background: var(--signal-500); border-color: #101114; }
@@ -737,25 +658,6 @@ main > section.whys { padding-top: 0; }
 .card.release .when { font: 400 12px/18px var(--font-mono); }
 .card.release code { background: rgb(16 17 20 / 0.12); }
 .card.release a { font-weight: 500; }
-
-/* Built on: the three crates under the engine. */
-
-.built { margin: var(--space-7) 0 var(--space-4); font-size: 16px; line-height: 22px; }
-.found { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); }
-.found a {
-  display: grid;
-  gap: var(--space-2);
-  align-content: start;
-  padding: var(--space-4) var(--space-5);
-  border: var(--border-line) solid var(--ink-100);
-  background: var(--paper-000);
-  color: var(--ink-100);
-  text-decoration: none;
-  transition: transform var(--duration-snap) steps(2), box-shadow var(--duration-snap) steps(2);
-}
-.found a:hover { box-shadow: 4px 4px 0 var(--ink-100); transform: translate(-2px, -2px); }
-.found b { font: 400 16px/22px var(--font-mono); }
-.found span { color: var(--ink-200); font-size: 14px; line-height: 22px; }
 
 /* Get involved. */
 
@@ -787,13 +689,182 @@ footer .cols a:hover { color: var(--signal-600); }
 .license { color: var(--ink-200); }
 
 @media (max-width: 760px) {
-  .hero, .whys, .found, .involved { grid-template-columns: 1fr; }
-  .firefly { justify-self: start; width: min(100%, 10rem); }
-  .news li { grid-template-columns: 1fr; gap: 0; }
+  .whys, .involved { grid-template-columns: 1fr; }
   footer .cols { grid-template-columns: 1fr 1fr; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .found a { transition: none; }
-  .found a:hover { transform: none; }
+  .ways-in a, .ways-in .i-arrow-right { transition: none; }
+  .ways-in a:hover .i-arrow-right { transform: none; }
+}
+
+/* Icons: Byard's own set, drawn in assets/icons on a 24 px grid. Each one is
+   a mask over the colour of the text around it. */
+
+.icon {
+  display: inline-block;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  background-color: currentColor;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+.i-arrow-right { --icon: url(icons/arrow-right.svg); }
+.i-arrow-up-right { --icon: url(icons/arrow-up-right.svg); }
+.i-auto { --icon: url(icons/auto.svg); }
+.i-book { --icon: url(icons/book.svg); }
+.i-check { --icon: url(icons/check.svg); }
+.i-checked { --icon: url(icons/checked.svg); }
+.i-chip { --icon: url(icons/chip.svg); }
+.i-copy { --icon: url(icons/copy.svg); }
+.i-crop { --icon: url(icons/crop.svg); }
+.i-document { --icon: url(icons/document.svg); }
+.i-download { --icon: url(icons/download.svg); }
+.i-editor { --icon: url(icons/editor.svg); }
+.i-flag { --icon: url(icons/flag.svg); }
+.i-gear { --icon: url(icons/gear.svg); }
+.i-grid { --icon: url(icons/grid.svg); }
+.i-moon { --icon: url(icons/moon.svg); }
+.i-package { --icon: url(icons/package.svg); }
+.i-pen { --icon: url(icons/pen.svg); }
+.i-sliders { --icon: url(icons/sliders.svg); }
+.i-steps { --icon: url(icons/steps.svg); }
+.i-sun { --icon: url(icons/sun.svg); }
+.i-tag { --icon: url(icons/tag.svg); }
+.i-terminal { --icon: url(icons/terminal.svg); }
+.i-window { --icon: url(icons/window.svg); }
+
+/* Inside a band the ground is the other scheme, so the logo files swap the
+   other way round. */
+
+.band .on-light { display: none; }
+.band .on-dark { display: block; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme=light]) .band .on-light { display: block; }
+  :root:not([data-theme=light]) .band .on-dark { display: none; }
+}
+:root[data-theme=dark] .band .on-light { display: block; }
+:root[data-theme=dark] .band .on-dark { display: none; }
+
+/* The cover: the bar and the hero in one band. The hero sits on a drafting
+   grid, with the name large, one line under it, and the ways into the site
+   stacked beside it. */
+
+.top.band { padding-block: var(--space-5); }
+.hero {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: var(--space-8);
+  align-items: center;
+}
+main > section.hero { padding-block: var(--space-8) var(--space-9); }
+.hero::before {
+  content: "";
+  position: absolute;
+  inset: 0 calc(50% - 50vw);
+  z-index: -1;
+  background:
+    linear-gradient(var(--line-100) 1px, transparent 1px) 0 0 / 48px 48px,
+    linear-gradient(90deg, var(--line-100) 1px, transparent 1px) 0 0 / 48px 48px;
+  background-position: center top;
+}
+.hero h1 { margin: 0 0 var(--space-5); max-width: none; }
+.hero h1 img { height: clamp(64px, 9vw, 112px); width: auto; }
+.tagline {
+  margin-bottom: var(--space-4);
+  font: 500 clamp(24px, 3vw, 32px)/1.15 var(--font-display);
+  letter-spacing: -0.02em;
+  max-width: 24ch;
+}
+.hero .lead { max-width: 46ch; }
+
+.ways-in { display: grid; gap: var(--space-3); }
+.ways-in a {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 24px;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: 64px;
+  padding: 0 var(--space-5);
+  background: var(--paper-000);
+  border: var(--border-line) solid var(--line-200);
+  color: var(--ink-100);
+  font: 500 17px/24px var(--font-display);
+  text-decoration: none;
+  transition: transform var(--duration-snap) steps(2), box-shadow var(--duration-snap) steps(2);
+}
+.ways-in a:hover {
+  border-color: var(--ink-100);
+  box-shadow: 4px 4px 0 var(--ink-100);
+  transform: translate(-2px, -2px);
+  color: var(--ink-100);
+}
+.ways-in .i-arrow-right { color: var(--ink-300); transition: transform var(--duration-quick) steps(2, jump-none); }
+.ways-in a:hover .i-arrow-right { color: var(--signal-500); transform: translateX(4px); }
+
+/* Icons in the sections: above a heading, or beside it. */
+
+.whys .icon, .card > .icon, .involved .icon { margin-bottom: var(--space-1); }
+.ways .icon { margin-bottom: var(--space-3); }
+.cli h3 { display: flex; align-items: center; gap: var(--space-2); }
+.cli h3 .icon { width: 20px; height: 20px; }
+.theme .icon { width: 16px; height: 16px; }
+
+/* Where it comes from: one sheet. The author's words and the thesis of the
+   first RFC on the left, the dates on a ruler on the right, the latest in
+   fresh ink. */
+
+.origin {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  background: var(--paper-000);
+  border: var(--border-line) solid var(--ink-100);
+  box-shadow: 4px 4px 0 var(--ink-100);
+}
+.story { display: grid; gap: var(--space-6); align-content: start; padding: var(--space-7) var(--space-6); }
+.why { margin: 0; font: 400 22px/32px var(--font-display); letter-spacing: -0.01em; max-width: 32ch; }
+.thesis { display: grid; gap: var(--space-3); margin: 0; padding-top: var(--space-5); border-top: var(--border-hair) solid var(--line-100); }
+.thesis blockquote { margin: 0; }
+.thesis p { margin: 0; color: var(--ink-200); font-size: 17px; line-height: 27px; }
+.thesis figcaption { display: flex; align-items: center; gap: var(--space-2); color: var(--ink-300); font: 400 13px/20px var(--font-mono); }
+.thesis figcaption .icon { width: 16px; height: 16px; }
+
+.dates {
+  margin: 0;
+  padding: var(--space-7) var(--space-6);
+  list-style: none;
+  border-left: var(--border-hair) solid var(--line-100);
+}
+.dates li { position: relative; display: grid; gap: 2px; padding: 0 0 var(--space-5) var(--space-6); }
+.dates li:last-child { padding-bottom: 0; }
+.dates li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 4px;
+  width: 12px;
+  height: 12px;
+  border: var(--border-line) solid var(--ink-100);
+  background: var(--paper-000);
+}
+.dates li::after {
+  content: "";
+  position: absolute;
+  left: 5.25px;
+  top: 16px;
+  bottom: -4px;
+  border-left: var(--border-line) solid var(--ink-100);
+}
+.dates li:last-child::after { display: none; }
+.dates li:last-child::before { border-color: var(--signal-500); background: var(--signal-500); }
+.dates time { color: var(--ink-300); font: 400 12px/18px var(--font-mono); }
+.dates span { font-size: 14px; line-height: 22px; }
+
+@media (max-width: 760px) {
+  .hero, .origin { grid-template-columns: 1fr; }
+  .hero { gap: var(--space-7); }
+  .dates { border-left: 0; border-top: var(--border-hair) solid var(--line-100); }
 }

@@ -14,7 +14,7 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
 </script>
 </head>
 <body>
-<header class="top">
+<header class="top band cover">
   <a class="brand" href="./">
     <img class="on-light" src="brand/byard-logo-light.svg" alt="Byard" width="111" height="32">
     <img class="on-dark" src="brand/byard-logo-dark.svg" alt="Byard" width="111" height="32">
@@ -30,44 +30,53 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
 </header>
 
 <main>
-  <section class="hero">
+  <section class="hero band cover">
     <div class="claim">
-    <p class="label"><i></i>Pre-alpha · 0.2.0-beta.1</p>
-    <h1>Describe the interface, and <span class="fresh">Rust</span> does the rest</h1>
-    <p class="lead">Byard is a UI framework for native apps, drawn straight to the GPU. The
-      interface is byld, a small typed language for views, styles and state. Everything else is
-      ordinary Rust. There is no web view, no browser engine and no JavaScript.</p>
-    <p class="actions">
-      <a class="button primary" href="guide/latest/"><span>Read the guide</span></a>
-      <a class="button" href="#install"><span>Install</span></a>
-    </p>
-    <div class="get">
-      <code id="get-cmd">cargo install byard</code>
-      <button class="copy" type="button" data-copy="get-cmd">Copy</button>
+      <p class="label"><i></i>Pre-alpha · 0.2.0-beta.1</p>
+      <h1>
+        <img class="on-light" src="brand/byard-logo-light.svg" alt="Byard" width="389" height="112">
+        <img class="on-dark" src="brand/byard-logo-dark.svg" alt="Byard" width="389" height="112">
+      </h1>
+      <p class="tagline">Describe the interface, and <span class="fresh">Rust</span> does the rest.</p>
+      <p class="lead">Native apps drawn straight to the GPU. The interface is byld, a small typed
+        language, and everything else is ordinary Rust. There is no web view and no JavaScript.</p>
+      <p class="actions">
+        <a class="button primary" href="guide/latest/"><span>Get started</span></a>
+        <a class="button" href="#install"><span>Install</span></a>
+      </p>
+      <div class="get">
+        <code id="get-cmd">cargo install byard</code>
+        <button class="copy" type="button" data-copy="get-cmd"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button>
+      </div>
+      <p class="get-alt">That installs 0.1.0 from crates.io. The 0.2.0 beta is a download on the
+        <a href="https://github.com/Briany4717/byard/releases">release page</a>.</p>
     </div>
-    <p class="get-alt">That installs 0.1.0 from crates.io. The 0.2.0 beta is a download on the
-      <a href="https://github.com/Briany4717/byard/releases">release page</a>.</p>
-    </div>
-    <figure class="firefly">
-      <img class="on-light" src="brand/byard-mark-light.svg" alt="" width="256" height="256">
-      <img class="on-dark" src="brand/byard-mark-dark.svg" alt="" width="256" height="256">
-    </figure>
+    <nav class="ways-in" aria-label="Start here">
+      <a href="#learn"><i class="icon i-steps" aria-hidden="true"></i><span>Learn byld</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
+      <a href="#examples"><i class="icon i-grid" aria-hidden="true"></i><span>Examples</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
+      <a href="guide/latest/"><i class="icon i-book" aria-hidden="true"></i><span>The guide</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
+      <a href="#cli"><i class="icon i-terminal" aria-hidden="true"></i><span>The byard command</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
+      <a href="#engine"><i class="icon i-chip" aria-hidden="true"></i><span>How a frame is made</span><i class="icon i-arrow-right" aria-hidden="true"></i></a>
+    </nav>
   </section>
 
   <section class="whys" aria-label="Why Byard">
     <div>
+      <i class="icon i-chip" aria-hidden="true"></i>
       <h2>Drawn by the GPU</h2>
       <p>Every frame goes straight to Metal, Direct3D 12, Vulkan or OpenGL. There is no web
         view and no browser engine between your app and the screen.</p>
       <a href="guide/latest/introduction.html">Introduction</a>
     </div>
     <div>
+      <i class="icon i-checked" aria-hidden="true"></i>
       <h2>Checked before it runs</h2>
       <p>byld has types. <code>byard check</code> finds a wrong type, a misspelt name or a
         missing argument before a window opens, and every error has a page that explains it.</p>
       <a href="guide/latest/errors.html">The errors</a>
     </div>
     <div>
+      <i class="icon i-sliders" aria-hidden="true"></i>
       <h2>Styled like the web</h2>
       <p>Padding, borders, radius and a look for hover and press, collected into a named
         style and spread where you need it, the way a CSS class is.</p>
@@ -79,7 +88,7 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
     <h2 id="sample-title">A whole app</h2>
     <div class="sheet">
       <div class="code">
-        <div class="file">main.byd <button class="copy" type="button" data-copy="counter">Copy</button></div>
+        <div class="file">main.byd <button class="copy" type="button" data-copy="counter"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
 <pre><code id="counter">View Counter() {
     var count = 0
 
@@ -103,7 +112,6 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
 
   <section id="learn" class="band" aria-labelledby="learn-title">
     <div class="head">
-      <span class="num">01</span>
       <h2 id="learn-title">Learn byld in four steps</h2>
       <p>One small app, a list of tags, grows a step at a time. Each step is the whole program,
         with what it adds marked, and the pictures were drawn from it as it is written here.</p>
@@ -118,7 +126,7 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
 
     <div class="lesson" id="p-views" role="tabpanel" aria-labelledby="t-views" tabindex="0">
       <div class="code">
-        <div class="file">main.byd <button class="copy" type="button" data-copy="c-views">Copy</button></div>
+        <div class="file">main.byd <button class="copy" type="button" data-copy="c-views"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
 <pre><code id="c-views">View Main() {
     Row #[bg: 0xF3F1EC, p: 24, gap: 8, align: start, grow: 1] {
         Tag("Draft")
@@ -149,7 +157,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
 
     <div class="lesson" id="p-state" role="tabpanel" aria-labelledby="t-state" tabindex="0" hidden>
       <div class="code">
-        <div class="file">main.byd <button class="copy" type="button" data-copy="c-state">Copy</button></div>
+        <div class="file">main.byd <button class="copy" type="button" data-copy="c-state"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
 <pre><code id="c-state">View Main() {
 <mark>    var tags = ["Draft", "In review"]</mark>
 <mark>    var name = ""</mark>
@@ -199,7 +207,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
 
     <div class="lesson" id="p-styles" role="tabpanel" aria-labelledby="t-styles" tabindex="0" hidden>
       <div class="code">
-        <div class="file">main.byd <button class="copy" type="button" data-copy="c-styles">Copy</button></div>
+        <div class="file">main.byd <button class="copy" type="button" data-copy="c-styles"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
 <pre><code id="c-styles">View Main() {
     var tags = ["Draft", "In review"]
     var name = ""
@@ -249,7 +257,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
 
     <div class="lesson" id="p-motion" role="tabpanel" aria-labelledby="t-motion" tabindex="0" hidden>
       <div class="code">
-        <div class="file">main.byd <button class="copy" type="button" data-copy="c-motion">Copy</button></div>
+        <div class="file">main.byd <button class="copy" type="button" data-copy="c-motion"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
 <pre><code id="c-motion">View Main() {
     var tags = ["Draft", "In review"]
     var name = ""
@@ -308,7 +316,6 @@ View Tag(label: Str, tint: Int = 0x101114) {
 
   <section id="examples" aria-labelledby="examples-title">
     <div class="head">
-      <span class="num">02</span>
       <h2 id="examples-title">From the examples folder</h2>
       <p>The repository holds 79 small programs, each one you can open with
         <code>byard dev</code>. These five were drawn by <code>byard shot</code>.</p>
@@ -354,9 +361,8 @@ View Tag(label: Str, tint: Int = 0x101114) {
       and <a href="https://github.com/Briany4717/byard/tree/main/examples/aura_weather">Aura Weather</a>, a reference app with several screens.</p>
   </section>
 
-  <section class="tint" aria-labelledby="origin-title">
+  <section id="origin" aria-labelledby="origin-title">
     <div class="head">
-      <span class="num">03</span>
       <h2 id="origin-title">Where Byard comes from</h2>
     </div>
     <div class="origin">
@@ -365,45 +371,14 @@ View Tag(label: Str, tint: Int = 0x101114) {
           Compose allow, in Rust. The aim grew from there: native apps that are fast, styled with
           something as plain as CSS, and open to other languages through an engine that is still
           being built.</p>
-        <blockquote class="thesis">
-          <p>The ergonomics and readability of React or SwiftUI are achievable with the memory
-            safety, concurrency, and low-level control of Rust, provided the declarative and the
-            systems layers are strictly separated.</p>
-          <footer>
-  <div class="cols">
-    <div>
-      <h2>Learn</h2>
-      <a href="guide/latest/">Guide</a>
-      <a href="#learn">Learn byld</a>
-      <a href="#examples">Examples</a>
-      <a href="#versions">Versions</a>
-    </div>
-    <div>
-      <h2>Project</h2>
-      <a href="https://github.com/Briany4717/byard">Source</a>
-      <a href="https://github.com/Briany4717/byard/releases">Releases</a>
-      <a href="https://github.com/Briany4717/byard/blob/main/CHANGELOG.md">Changelog</a>
-      <a href="https://crates.io/crates/byard">crates.io</a>
-    </div>
-    <div>
-      <h2>Take part</h2>
-      <a href="https://github.com/Briany4717/byard/blob/main/CONTRIBUTING.md">Contributing</a>
-      <a href="https://github.com/Briany4717/byard/tree/main/docs/rfcs">RFCs</a>
-      <a href="https://github.com/Briany4717/byard/issues">Issues</a>
-    </div>
-    <fieldset class="theme">
-      <legend>Theme</legend>
-      <label><input type="radio" name="theme" value="auto" checked> Auto</label>
-      <label><input type="radio" name="theme" value="light"> Light</label>
-      <label><input type="radio" name="theme" value="dark"> Dark</label>
-    </fieldset>
-  </div>
-  <p class="license">Byard is licensed under either of the
-    <a href="https://github.com/Briany4717/byard/blob/main/LICENSE-APACHE">Apache License 2.0</a>
-    or the <a href="https://github.com/Briany4717/byard/blob/main/LICENSE-MIT">MIT license</a>, at
-    your option.</p>
-</footer>
-        </blockquote>
+        <figure class="thesis">
+          <blockquote>
+            <p>The ergonomics and readability of React or SwiftUI are achievable with the memory
+              safety, concurrency, and low-level control of Rust, provided the declarative and the
+              systems layers are strictly separated.</p>
+          </blockquote>
+          <figcaption><i class="icon i-document" aria-hidden="true"></i><a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0001-core-architecture.md">RFC-0001</a>, the first design document</figcaption>
+        </figure>
       </div>
       <ol class="dates">
         <li><time datetime="2026-05-03">3 May 2026</time><span>RFC-0001 sets out the engine: four parts and a language of its own.</span></li>
@@ -421,30 +396,15 @@ View Tag(label: Str, tint: Int = 0x101114) {
     </div>
   </section>
 
-  <section aria-labelledby="news-title">
-    <div class="head">
-      <span class="num">04</span>
-      <h2 id="news-title">What's new</h2>
-      <p>The latest design documents, and what has changed on the main branch since the last
-        release.</p>
-    </div>
-    <ol class="news">
-      <li><time datetime="2026-11-15">15 Nov 2026</time><a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0068-windows-panels-and-screens.md">RFC-0068</a><span>Windows, panels and screens.</span></li>
-      <li><time datetime="2026-11-14">14 Nov 2026</time><a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0067-window-and-roles.md">RFC-0067</a><span>The window as a value, spin buttons and grids, text styles on a canvas, aligned fields.</span></li>
-      <li><time datetime="2026-11-14">14 Nov 2026</time><a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0066-overlays-motion-and-announcements.md">RFC-0066</a><span>Overlays, motion in and out, and what a screen reader is told.</span></li>
-      <li><span class="date">Unreleased</span><a href="https://github.com/Briany4717/byard/blob/main/CHANGELOG.md">Changelog</a><span>An anchored overlay in a panel opens as a popup on Wayland.</span></li>
-    </ol>
-  </section>
-
   <section aria-labelledby="around-title">
     <div class="head">
-      <span class="num">05</span>
       <h2 id="around-title">Around the framework</h2>
       <p>The language comes with a formatter, a language server, packages and a guide for
         every release.</p>
     </div>
     <div class="around">
       <article class="card release">
+        <i class="icon i-tag" aria-hidden="true"></i>
         <p class="when"><time datetime="2026-12-05">5 December 2026</time> · pre-release</p>
         <h3>0.2.0-beta.1</h3>
         <p>Editions, values that may be missing, <code>match</code> and enums that carry values,
@@ -453,6 +413,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
         <a href="https://github.com/Briany4717/byard/blob/main/CHANGELOG.md">Read the changelog</a>
       </article>
       <article class="card c1">
+        <i class="icon i-package" aria-hidden="true"></i>
         <h3>Packages</h3>
         <p><code>byard add</code> puts a dependency in <code>byard.toml</code> and locks it. A
           package can come from a folder, a git tag or a registry, and <code>byard publish</code>
@@ -462,6 +423,7 @@ use material as m</code></pre>
         <p><code>material</code> is byard-material, the first name in the built-in index.</p>
       </article>
       <article class="card c2">
+        <i class="icon i-editor" aria-hidden="true"></i>
         <h3>Editors</h3>
         <p>The VS Code extension colours <code>.byd</code> files and has a colour picker on hex
           literals. Through <code>byld-lsp</code> it also checks as you type.</p>
@@ -472,12 +434,14 @@ use material as m</code></pre>
         <p>There is a JetBrains plugin in the same folder of the repository.</p>
       </article>
       <article class="card c3">
+        <i class="icon i-gear" aria-hidden="true"></i>
         <h3>Rust where you need it</h3>
         <p>A database, a device or a library with no byld equivalent goes in a controller: a
           Rust struct a view can call, <code>async</code> when it waits.</p>
         <a href="guide/latest/rust-controllers.html">Controllers</a>
       </article>
       <article class="card c4 ear">
+        <i class="icon i-book" aria-hidden="true"></i>
         <h3>A guide for each version</h3>
         <p>From getting started to shipping: layout, state, styling, motion, navigation,
           windows, accessibility and the language reference. Each release keeps the guide it
@@ -487,15 +451,14 @@ use material as m</code></pre>
     </div>
   </section>
 
-  <section class="tint" aria-labelledby="cli-title">
+  <section id="cli" class="tint" aria-labelledby="cli-title">
     <div class="head">
-      <span class="num">06</span>
       <h2 id="cli-title">One command for the whole loop</h2>
       <p>The <code>byard</code> command makes a project, runs it, tests it and ships it.</p>
     </div>
     <div class="cli plot">
       <div>
-        <h3>While you work</h3>
+        <h3><i class="icon i-pen" aria-hidden="true"></i>While you work</h3>
         <dl>
           <div style="--i:0"><dt>byard new</dt><dd>A project with a starter <code>main.byd</code>.</dd></div>
           <div style="--i:1"><dt>byard dev</dt><dd>Opens the app and reloads it as you save.</dd></div>
@@ -505,7 +468,7 @@ use material as m</code></pre>
         </dl>
       </div>
       <div>
-        <h3>To prove it works</h3>
+        <h3><i class="icon i-checked" aria-hidden="true"></i>To prove it works</h3>
         <dl>
           <div style="--i:5"><dt>byard shot</dt><dd>Draws the project to a PNG, with no window.</dd></div>
           <div style="--i:6"><dt>byard test</dt><dd>Runs scenario files that draw a view with no window and drive it.</dd></div>
@@ -515,7 +478,7 @@ use material as m</code></pre>
         </dl>
       </div>
       <div>
-        <h3>To share and ship</h3>
+        <h3><i class="icon i-package" aria-hidden="true"></i>To share and ship</h3>
         <dl>
           <div style="--i:10"><dt>byard add</dt><dd>Adds a package and locks it.</dd></div>
           <div style="--i:11"><dt>byard get</dt><dd>Fetches packages and writes <code>byard.lock</code>.</dd></div>
@@ -527,9 +490,8 @@ use material as m</code></pre>
     </div>
   </section>
 
-  <section class="band" aria-labelledby="engine-title">
+  <section id="engine" class="band" aria-labelledby="engine-title">
     <div class="head">
-      <span class="num">07</span>
       <h2 id="engine-title">How a frame is made</h2>
       <p>The engine has four parts on two threads. One thread works out what to draw, the
         other draws it, and they swap finished frames.</p>
@@ -579,33 +541,29 @@ use material as m</code></pre>
       <div><b>Relay</b><code>relay.rs</code><p>The two threads, a double-buffered swap of finished frames, and the pool for async I/O.</p></div>
       <div><b>Encoder</b><code>encoder/</code><p>Small <code>wgpu</code> pipelines for boxes, text, images, icons and paths, in one pass.</p></div>
     </div>
-    <h3 class="built">Built on</h3>
-    <div class="found">
-      <a href="https://crates.io/crates/wgpu"><b>wgpu</b><span>Talks to Metal, Direct3D 12, Vulkan and OpenGL, so the Encoder's pipelines run on all of them.</span></a>
-      <a href="https://crates.io/crates/taffy"><b>taffy</b><span>Works out flexbox and grid layout for the Atlas.</span></a>
-      <a href="https://crates.io/crates/cosmic-text"><b>cosmic-text</b><span>Shapes and lays out text, with fallback between fonts.</span></a>
-    </div>
   </section>
 
   <section aria-labelledby="involved-title">
     <div class="head">
-      <span class="num">08</span>
       <h2 id="involved-title">Get involved</h2>
       <p>Byard is open source and still taking its shape, which makes this a good time to
         change it.</p>
     </div>
     <div class="involved">
       <div>
+        <i class="icon i-book" aria-hidden="true"></i>
         <h3>Read the guide</h3>
         <p>Try the language on something small, and tell what was hard to follow.</p>
         <a href="guide/latest/">Open the guide</a>
       </div>
       <div>
+        <i class="icon i-document" aria-hidden="true"></i>
         <h3>Propose an RFC</h3>
         <p>Decisions about the design are written down first and argued in the open.</p>
         <a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0000-template.md">The template</a>
       </div>
       <div>
+        <i class="icon i-flag" aria-hidden="true"></i>
         <h3>Open an issue</h3>
         <p>A bug, a missing control or a question. Read how to contribute before a pull request.</p>
         <a href="https://github.com/Briany4717/byard/issues/new/choose">New issue</a>
@@ -619,6 +577,7 @@ use material as m</code></pre>
     <p>Byard is pre-alpha: the language and the Rust APIs will still change before 1.0.</p>
     <div class="ways">
       <div>
+        <i class="icon i-download" aria-hidden="true"></i>
         <h3>Without Rust</h3>
         <p>Download the archive for your computer from the latest
           <a href="https://github.com/Briany4717/byard/releases">release</a>. It holds the
@@ -626,6 +585,7 @@ use material as m</code></pre>
           editor extension for VS Code.</p>
       </div>
       <div>
+        <i class="icon i-terminal" aria-hidden="true"></i>
         <h3>With Rust</h3>
 <pre><code>cargo install byard
 byard new hello
@@ -648,14 +608,38 @@ byard dev</code></pre>
 </main>
 
 <footer>
-  <p>Byard is licensed under either of the
+  <div class="cols">
+    <div>
+      <h2>Learn</h2>
+      <a href="guide/latest/">Guide</a>
+      <a href="#learn">Learn byld</a>
+      <a href="#examples">Examples</a>
+      <a href="#versions">Versions</a>
+    </div>
+    <div>
+      <h2>Project</h2>
+      <a href="https://github.com/Briany4717/byard">Source</a>
+      <a href="https://github.com/Briany4717/byard/releases">Releases</a>
+      <a href="https://github.com/Briany4717/byard/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://crates.io/crates/byard">crates.io</a>
+    </div>
+    <div>
+      <h2>Take part</h2>
+      <a href="https://github.com/Briany4717/byard/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="https://github.com/Briany4717/byard/tree/main/docs/rfcs">RFCs</a>
+      <a href="https://github.com/Briany4717/byard/issues">Issues</a>
+    </div>
+    <fieldset class="theme">
+      <legend>Theme</legend>
+      <label><input type="radio" name="theme" value="auto" checked><i class="icon i-auto" aria-hidden="true"></i>Auto</label>
+      <label><input type="radio" name="theme" value="light"><i class="icon i-sun" aria-hidden="true"></i>Light</label>
+      <label><input type="radio" name="theme" value="dark"><i class="icon i-moon" aria-hidden="true"></i>Dark</label>
+    </fieldset>
+  </div>
+  <p class="license">Byard is licensed under either of the
     <a href="https://github.com/Briany4717/byard/blob/main/LICENSE-APACHE">Apache License 2.0</a>
     or the <a href="https://github.com/Briany4717/byard/blob/main/LICENSE-MIT">MIT license</a>, at
     your option.</p>
-  <p><a href="https://github.com/Briany4717/byard">Source</a> ·
-    <a href="https://github.com/Briany4717/byard/releases">Releases</a> ·
-    <a href="https://github.com/Briany4717/byard/blob/main/CHANGELOG.md">Changelog</a> ·
-    <a href="https://crates.io/crates/byard">crates.io</a></p>
 </footer>
 
 <script>
@@ -666,10 +650,11 @@ byard dev</code></pre>
   for (const b of document.querySelectorAll(".copy")) {
     b.addEventListener("click", () => {
       const text = document.getElementById(b.dataset.copy).textContent;
+      const label = b.querySelector("span");
       navigator.clipboard.writeText(text).then(() => {
-        b.textContent = "Copied";
-        setTimeout(() => { b.textContent = "Copy"; }, 1600);
-      }).catch(() => { b.textContent = "Select and copy"; });
+        label.textContent = "Copied";
+        setTimeout(() => { label.textContent = "Copy"; }, 1600);
+      }).catch(() => { label.textContent = "Select and copy"; });
     });
   }
 

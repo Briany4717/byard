@@ -1275,6 +1275,35 @@ fn reject_unknown_theme_keys(theme_tbl: &toml::Table) -> Result<(), String> {
     Ok(())
 }
 
+/// One `[theme.shape]` entry: `token = <radius>` for every corner, or
+/// `token = [top_left, top_right, bottom_right, bottom_left]` for a shape
+/// that is round in some corners and sharp in others.
+fn apply_shape_entry(theme: &mut Theme, token: &str, value: &toml::Value) -> Result<(), String> {
+    let shape_error = || {
+        format!(
+            "byard.toml: theme shape `{token}` must be a corner radius, like \
+             `{token} = 16`, or four, top left first and clockwise, like \
+             `{token} = [16, 16, 0, 16]`"
+        )
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    if let Some(corners) = value.as_array() {
+        let corners: Vec<f32> = corners
+            .iter()
+            .map(|c| as_number(c).filter(|r| *r >= 0.0).map(|r| r as f32))
+            .collect::<Option<_>>()
+            .ok_or_else(shape_error)?;
+        let corners: [f32; 4] = corners.try_into().map_err(|_| shape_error())?;
+        theme.set_shape_corners(token, corners);
+    } else {
+        let radius = as_number(value)
+            .filter(|r| *r >= 0.0)
+            .ok_or_else(shape_error)?;
+        theme.set_shape(token, radius as f32);
+    }
+    Ok(())
+}
+
 /// Applies one `[theme]` table's tokens onto `theme`. `package` names the
 /// package the table came from, so a typography token's `family` resolves to
 /// that package's own font when it declares one (`"Roboto"` inside
@@ -1392,14 +1421,9 @@ fn apply_theme_table(
         }
     }
 
-    // [theme.shape], `token = <radius>`.
     if let Some(shapes) = theme_tbl.get("shape").and_then(toml::Value::as_table) {
         for (token, value) in shapes {
-            let radius = as_number(value).ok_or_else(|| {
-                format!("byard.toml: theme shape `{token}` must be a number (corner radius)")
-            })?;
-            #[allow(clippy::cast_possible_truncation)]
-            theme.set_shape(token, radius as f32);
+            apply_shape_entry(theme, token, value)?;
         }
     }
 
@@ -2229,9 +2253,47 @@ mod tests {
 
     #[test]
     fn shape_tokens_parse_and_canonicalize() {
+        use byard_compiler::interp::theme::ShapeToken;
         let theme = theme_of("[theme.shape]\ncorner_lg = 16\ncorner_xl = 28\n").unwrap();
-        assert_eq!(theme.shape("cornerLg"), Some(16.0));
-        assert_eq!(theme.shape("cornerXl"), Some(28.0));
+        assert_eq!(theme.shape("cornerLg"), Some(ShapeToken::Uniform(16.0)));
+        assert_eq!(theme.shape("cornerXl"), Some(ShapeToken::Uniform(28.0)));
+    }
+
+    /// A shape token can give each corner its own radius, top left first and
+    /// clockwise, so a shape that mixes round and sharp corners is a token too.
+    #[test]
+    fn a_shape_token_can_name_four_corners() {
+        use byard_compiler::interp::theme::ShapeToken;
+        let theme =
+            theme_of("[theme.shape]\nshape_ticket = [16, 16, 0, 16]\nleaf = [28, 0, 28.5, 0]\n")
+                .unwrap();
+        assert_eq!(
+            theme.shape("shapeTicket"),
+            Some(ShapeToken::Corners([16.0, 16.0, 0.0, 16.0]))
+        );
+        assert_eq!(
+            theme.shape("leaf"),
+            Some(ShapeToken::Corners([28.0, 0.0, 28.5, 0.0]))
+        );
+    }
+
+    /// Three corners, a word, or a negative radius is an error that shows both
+    /// forms, not a shape that silently draws square.
+    #[test]
+    fn a_shape_token_that_is_not_one_radius_or_four_is_an_error() {
+        for bad in [
+            "ticket = [16, 16, 0]",
+            "ticket = [16, 16, 0, \"round\"]",
+            "ticket = \"16\"",
+            "ticket = -4",
+            "ticket = [16, 16, -1, 16]",
+        ] {
+            let err = theme_of(&format!("[theme.shape]\n{bad}\n")).unwrap_err();
+            assert!(
+                err.contains("`ticket`") && err.contains("[16, 16, 0, 16]"),
+                "{bad}: {err}"
+            );
+        }
     }
 
     /// `[theme.motion]` declares springs and durations (RFC-0053): a spring by

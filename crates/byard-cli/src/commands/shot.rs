@@ -174,14 +174,27 @@ pub enum Step {
     Type(String),
     /// Let this many milliseconds of app time pass with no input (RFC-0058).
     Wait(u32),
+    /// A trackpad pinch of this scale factor (RFC-0073 §3): `began`,
+    /// `changed` with it, `ended`.
+    Pinch(f32),
+    /// A trackpad rotation of this many degrees (RFC-0073 §3), as a whole
+    /// gesture.
+    Rotate(f32),
+    /// A two-finger swipe this way (RFC-0073 §3), as a whole gesture that
+    /// travels 60% of the way.
+    Swipe(byard_core::SwipeDirection),
+    /// A smart zoom at a logical point (RFC-0073 §3).
+    SmartZoom(f32, f32),
     /// Drop what `data` carries at its point (RFC-0073 §2): the drop hovers
     /// first, then is released, as a platform sends it.
     Drop(byard_core::DropData),
 }
 
 impl Step {
-    /// The input this step is, as one frame's events at time `now`.
-    fn events(&self, now: u32) -> Vec<InputEvent> {
+    /// The input this step is, as one frame's events at time `now`. `pointer`
+    /// is where the pointer is, which is where a pinch, a rotation or a swipe
+    /// happens: the platform delivers them at the cursor.
+    fn events(&self, now: u32, pointer: (f32, f32)) -> Vec<InputEvent> {
         let time_ms = u64::from(now);
         match self {
             Self::Wait(_) => Vec::new(),
@@ -239,6 +252,9 @@ impl Step {
                     mods: byard_core::KeyModifiers::default(),
                 })
                 .collect(),
+            Self::Pinch(_) | Self::Rotate(_) | Self::Swipe(_) | Self::SmartZoom(..) => {
+                self.gesture_events(time_ms, pointer)
+            }
             // RFC-0073 §2: the drop hovers first, then is released, which is
             // the order a platform delivers them in.
             Self::Drop(data) => [EventKind::DragOver, EventKind::Drop]
@@ -255,6 +271,94 @@ impl Step {
                 .collect(),
         }
     }
+
+    /// Each gesture is scripted as the whole of itself, so a handler sees the
+    /// phases it would from hardware (RFC-0073 §3).
+    fn gesture_events(&self, time_ms: u64, pointer: (f32, f32)) -> Vec<InputEvent> {
+        match self {
+            Self::Pinch(scale) => [
+                (byard_core::GesturePhase::Began, 1.0),
+                (byard_core::GesturePhase::Changed, *scale),
+                (byard_core::GesturePhase::Ended, 1.0),
+            ]
+            .into_iter()
+            .map(|(phase, scale)| {
+                gesture_event(
+                    EventKind::Pinch,
+                    byard_core::platform::InputPayload::Pinch {
+                        scale: f64::from(scale),
+                        phase,
+                    },
+                    pointer,
+                    time_ms,
+                )
+            })
+            .collect(),
+            Self::Rotate(angle) => [
+                (byard_core::GesturePhase::Began, 0.0),
+                (byard_core::GesturePhase::Changed, *angle),
+                (byard_core::GesturePhase::Ended, 0.0),
+            ]
+            .into_iter()
+            .map(|(phase, angle)| {
+                gesture_event(
+                    EventKind::Rotate,
+                    byard_core::platform::InputPayload::Rotate {
+                        angle: f64::from(angle),
+                        phase,
+                    },
+                    pointer,
+                    time_ms,
+                )
+            })
+            .collect(),
+            Self::Swipe(direction) => [
+                (byard_core::GesturePhase::Began, 0.0),
+                (byard_core::GesturePhase::Changed, 0.6),
+                (byard_core::GesturePhase::Ended, 0.6),
+            ]
+            .into_iter()
+            .map(|(phase, progress)| {
+                gesture_event(
+                    EventKind::Swipe,
+                    byard_core::platform::InputPayload::Swipe {
+                        direction: *direction,
+                        phase,
+                        progress,
+                    },
+                    pointer,
+                    time_ms,
+                )
+            })
+            .collect(),
+            Self::SmartZoom(x, y) => vec![gesture_event(
+                EventKind::SmartZoom,
+                byard_core::platform::InputPayload::SmartZoom { at: (*x, *y) },
+                (*x, *y),
+                time_ms,
+            )],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// One gesture event at `pos`: gestures have no point of their own, so the
+/// host puts them where the cursor is, and so does a scripted one.
+fn gesture_event(
+    kind: EventKind,
+    payload: byard_core::platform::InputPayload,
+    pos: (f32, f32),
+    time_ms: u64,
+) -> InputEvent {
+    InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind,
+        pos,
+        delta: (0.0, 0.0),
+        payload: Some(payload),
+        time_ms,
+        mods: byard_core::KeyModifiers::default(),
+    }
 }
 
 impl Step {
@@ -265,9 +369,29 @@ impl Step {
                 Some((*x, *y))
             }
             Self::Drag(from, _) => Some(*from),
+            Self::SmartZoom(x, y) => Some((*x, *y)),
             Self::Drop(data) => Some(data.at),
-            Self::Key(_) | Self::Type(_) | Self::Wait(_) => None,
+            Self::Key(_)
+            | Self::Type(_)
+            | Self::Wait(_)
+            | Self::Pinch(_)
+            | Self::Rotate(_)
+            | Self::Swipe(_) => None,
         }
+    }
+
+    /// Where the pointer is when this step ends, for a step that moves it.
+    fn last_point(&self) -> Option<(f32, f32)> {
+        match self {
+            Self::Drag(_, to) => Some(*to),
+            Self::Pinch(_) | Self::Rotate(_) | Self::Swipe(_) => None,
+            other => other.first_point(),
+        }
+    }
+
+    /// Whether this step is a gesture that happens wherever the pointer is.
+    fn is_pointer_gesture(&self) -> bool {
+        matches!(self, Self::Pinch(_) | Self::Rotate(_) | Self::Swipe(_))
     }
 
     /// This step with every point moved by `-origin`: the points of the screens
@@ -293,6 +417,10 @@ impl Step {
                 Self::Hover(x, y)
             }
             Self::Drag(a, b) => Self::Drag(at(*a), at(*b)),
+            Self::SmartZoom(x, y) => {
+                let (x, y) = at((*x, *y));
+                Self::SmartZoom(x, y)
+            }
             Self::Drop(data) => {
                 let mut data = data.clone();
                 let (x, y) = at(data.at);
@@ -305,8 +433,13 @@ impl Step {
 
     /// This step's input, for surface `surface` (RFC-0068 §6): in a program
     /// with windows every event names the surface it is for.
-    fn events_on(&self, now: u32, surface: byard_core::SurfaceId) -> Vec<InputEvent> {
-        let mut events = self.events(now);
+    fn events_on(
+        &self,
+        now: u32,
+        surface: byard_core::SurfaceId,
+        pointer: (f32, f32),
+    ) -> Vec<InputEvent> {
+        let mut events = self.events(now, pointer);
         for ev in &mut events {
             ev.surface = surface;
         }
@@ -505,6 +638,10 @@ pub struct Scene {
     /// The windows of a program that has them (RFC-0068 §9); `None` for the
     /// one implicit window, which is `frame` above.
     windows: Option<Windows>,
+    /// Where the last pointer step left the pointer: the surface and the point
+    /// in its coordinates. A pinch, a rotation or a swipe happens there, as it
+    /// would under a real cursor; `None` until a step puts the pointer down.
+    pointer: Option<(SurfaceId, (f32, f32))>,
 }
 
 /// What a [`Scene`] keeps of a program with surfaces: the last frame each was
@@ -638,6 +775,7 @@ impl Scene {
             size,
             access: options.access,
             skip_idle: std::env::var_os(SHOT_EVERY_FRAME).is_none(),
+            pointer: None,
             windows: multi.then(|| Windows {
                 frames: Vec::new(),
                 focus: None,
@@ -904,8 +1042,12 @@ impl Scene {
     /// A step for the screens as a whole.
     fn apply_routed(&mut self, what: &Step) {
         let Some(first) = what.first_point() else {
-            // A key or text: the surface that has the keyboard.
-            let surface = self.key_surface();
+            // A gesture goes to the surface under the pointer, as the
+            // compositor sends it; a key or text, to the one with the keyboard.
+            let surface = match self.pointer {
+                Some((id, _)) if what.is_pointer_gesture() => id,
+                _ => self.key_surface(),
+            };
             self.send(surface, what);
             return;
         };
@@ -978,7 +1120,11 @@ impl Scene {
         if self.windows.is_some() && Self::moves_focus(what) {
             events.extend(self.focus_events(surface));
         }
-        events.extend(what.events_on(self.now, surface));
+        let pointer = self.pointer_on(surface);
+        events.extend(what.events_on(self.now, surface, pointer));
+        if let Some(at) = what.last_point() {
+            self.pointer = Some((surface, at));
+        }
         self.frame_with(&events);
         if let Step::Drag((x0, y0), (x1, y1)) = what {
             for i in 1..=DRAG_MOVES {
@@ -992,6 +1138,22 @@ impl Scene {
             let mut up = pointer_event(EventKind::PointerUp, *x1, *y1, u64::from(self.now));
             up.surface = surface;
             self.frame_with(&[up]);
+        }
+    }
+
+    /// Where the pointer is on `surface`: where the last pointer step left it,
+    /// or the middle of the surface when it has not been there.
+    fn pointer_on(&self, surface: SurfaceId) -> (f32, f32) {
+        match self.pointer {
+            Some((id, at)) if id == surface => at,
+            _ => {
+                let (w, h) = self
+                    .windows
+                    .as_ref()
+                    .and_then(|_| self.interp.surface_size(surface))
+                    .unwrap_or(self.size);
+                (w / 2.0, h / 2.0)
+            }
         }
     }
 
@@ -1562,5 +1724,71 @@ mod tests {
             assert_eq!(insets.right, 138.0);
             assert_eq!(insets.left, 0.0);
         }
+    }
+
+    use byard_core::{GesturePhase, SwipeDirection};
+
+    /// RFC-0073 §3: each scripted gesture is a whole gesture, the phases a
+    /// handler sees from hardware, with the value it was scripted with.
+    #[test]
+    fn a_scripted_gesture_is_the_whole_gesture() {
+        let pinch = Step::Pinch(1.5).events(0, (0.0, 0.0));
+        let pinch: Vec<_> = pinch
+            .iter()
+            .map(|e| e.payload.clone().expect("a pinch payload"))
+            .collect();
+        assert_eq!(
+            pinch,
+            [
+                byard_core::platform::InputPayload::Pinch {
+                    scale: 1.0,
+                    phase: GesturePhase::Began
+                },
+                byard_core::platform::InputPayload::Pinch {
+                    scale: 1.5,
+                    phase: GesturePhase::Changed
+                },
+                byard_core::platform::InputPayload::Pinch {
+                    scale: 1.0,
+                    phase: GesturePhase::Ended
+                },
+            ]
+        );
+
+        let rotate = Step::Rotate(30.0).events(0, (0.0, 0.0));
+        assert_eq!(rotate.len(), 3);
+        assert!(matches!(
+            rotate[1].payload,
+            Some(byard_core::platform::InputPayload::Rotate {
+                angle: 30.0,
+                phase: GesturePhase::Changed
+            })
+        ));
+
+        let swipe = Step::Swipe(SwipeDirection::Right).events(0, (0.0, 0.0));
+        assert_eq!(swipe.len(), 3);
+        assert!(matches!(
+            swipe[0].payload,
+            Some(byard_core::platform::InputPayload::Swipe {
+                direction: SwipeDirection::Right,
+                phase: GesturePhase::Began,
+                ..
+            })
+        ));
+        assert!(matches!(
+            swipe[2].payload,
+            Some(byard_core::platform::InputPayload::Swipe {
+                direction: SwipeDirection::Right,
+                phase: GesturePhase::Ended,
+                ..
+            })
+        ));
+
+        let zoom = Step::SmartZoom(10.0, 20.0).events(0, (0.0, 0.0));
+        assert_eq!(zoom.len(), 1);
+        assert_eq!(
+            zoom[0].payload,
+            Some(byard_core::platform::InputPayload::SmartZoom { at: (10.0, 20.0) })
+        );
     }
 }

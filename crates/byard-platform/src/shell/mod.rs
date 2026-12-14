@@ -77,6 +77,7 @@ use smithay_client_toolkit::reexports::client::protocol::wl_output::WlOutput;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle};
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+use smithay_client_toolkit::reexports::protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
@@ -278,6 +279,9 @@ pub(crate) struct Shell {
     /// `zwp_text_input_manager_v3`, when the compositor offers it (IME,
     /// RFC-0040).
     text_input: Option<ime::ZwpTextInputManagerV3>,
+    /// RFC-0073 §3: the pointer-gestures global, when the compositor has it.
+    /// winit does not bind it, so Byard does, on its own connection.
+    gestures: Option<ZwpPointerGesturesV1>,
     shm: Shm,
     data_device_manager: Option<DataDeviceManagerState>,
     dnd: dnd::DndState,
@@ -397,6 +401,7 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         viewporter: globals.bind(&qh, 1..=1, ()).ok(),
         fractional_manager: globals.bind(&qh, 1..=1, ()).ok(),
         text_input: None,
+        gestures: globals.bind(&qh, 1..=3, ()).ok(),
         shm,
         data_device_manager: DataDeviceManagerState::bind(&globals, &qh).ok(),
         dnd: dnd::DndState::default(),

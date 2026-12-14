@@ -97,6 +97,22 @@ Box #[pointer_down(e) => _x = e.x + e.y + e.width + e.height] { Text("ok") }
 var x = 0.0
 Box #[pointer_down(e) => x = e.z] {}
 
+//# case: gesture-event-forms
+//# fragment
+//# text: ok
+var _g = 0.0
+Box #[pinch(e) => _g = e.scale, rotate(e) => _g = e.angle,
+       swipe(e) => _g = e.progress, smart_zoom(e) => _g = e.at.x,
+       wheel(e) => _g = e.phase == "momentum" ? e.dy : e.dx] { Text("ok") }
+
+//# case: nav-stack-gestures
+//# fragment
+//# text: home
+var _p = "/"
+NavStack(path: _p) #[gestures: true] {
+    route "/" { Text("home") }
+}
+
 //# case: event-that-has-no-value
 //# fragment
 //# error: EventHasNoValue

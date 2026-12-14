@@ -87,3 +87,8 @@ pub use byard_macro::native_view;
 /// A `Send + Sync + Clone` handle for waking the app from another thread
 /// (RFC-0070 §3).
 pub use byard_core::Wake;
+
+/// Image decoding (RFC-0074): [`decode`](image::decode) turns PNG or JPEG
+/// bytes into RGBA8 on Byard's decode threads, off the IO pool, in a pooled
+/// buffer that a view can hand straight to `write_layer`.
+pub use byard_core::imaging as image;

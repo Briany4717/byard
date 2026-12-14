@@ -497,17 +497,18 @@ impl Tiles {
             .bytes()
             .await
             .map_err(|e| failed(format!("{url}: {e}")))?;
-        let image = image::load_from_memory(&body)
-            .map_err(|e| failed(format!("{url}: {e}")))?
-            .into_rgba8();
-        if image.dimensions() != (TILE, TILE) {
+        // On Byard's decode threads, not this IO worker, and into a pooled
+        // buffer that returns once the tile is on the GPU (RFC-0074).
+        let image = byard::image::decode(body)
+            .await
+            .map_err(|e| failed(format!("{url}: {e}")))?;
+        if (image.width, image.height) != (TILE, TILE) {
             return Err(failed(format!(
                 "{url}: a {}x{} tile, expected {TILE}x{TILE}",
-                image.width(),
-                image.height()
+                image.width, image.height
             )));
         }
-        Ok(HostValue::Bytes(image.into_raw().into()))
+        Ok(HostValue::Bytes(image.pixels))
     }
 }
 

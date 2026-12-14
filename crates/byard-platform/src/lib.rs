@@ -55,10 +55,12 @@ use byard_core::{
 };
 use std::sync::Mutex;
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalSize};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
+#[cfg(target_os = "linux")]
+use winit::platform::x11::ActiveEventLoopExtX11;
 use winit::window::{Window, WindowId};
 
 /// The control flow a poll-mode loop should adopt for the next iteration:
@@ -285,22 +287,33 @@ struct Slot {
     ime_caret: Option<byard_core::frame::Rect>,
     /// Positioner data if this window is a popup surface (RFC-0071 §4).
     popup: Option<byard_core::surface::PopupSpec>,
+    /// Set when the window was created hidden because an X11 override-redirect
+    /// popup is mapped at creation with no background buffer and would show a
+    /// black rectangle until its first frame; cleared when that frame is
+    /// presented and the window is shown.
+    pending_reveal: bool,
 }
 
 impl Slot {
-    fn new(window: Arc<Window>, popup: Option<byard_core::surface::PopupSpec>) -> Self {
+    fn new(
+        window: Arc<Window>,
+        popup: Option<byard_core::surface::PopupSpec>,
+        pending_reveal: bool,
+    ) -> Self {
         Self {
             window,
             cursor_pos: (0.0, 0.0),
             ime_caret: None,
             popup,
+            pending_reveal,
         }
     }
 }
 
-/// Computes a popup's screen-logical top-left `(x, y)` from its `PopupSpec`,
-/// the parent window's screen-logical origin `(px, py)`, and the monitor work
-/// area `(mx, my, mw, mh)`, flipping and sliding inside the monitor.
+/// Computes a popup's screen top-left `(x, y)` from its `PopupSpec`, the
+/// parent window's screen origin `(px, py)`, and the monitor area
+/// `(mx, my, mw, mh)`, all in the same unit (physical pixels on X11),
+/// flipping and sliding inside the monitor.
 #[allow(clippy::cast_possible_truncation)]
 fn popup_screen_position(
     parent_pos: (f64, f64),
@@ -335,20 +348,30 @@ fn popup_screen_position(
     )
 }
 
-/// Resolves a popup's screen-logical `(x, y)` relative to its open parent
-/// window in `slots`, if the parent's position is known.
+/// Whether a window of `kind` on an X11 session must be created hidden and
+/// shown only once its first frame is presented: an override-redirect popup
+/// is mapped at creation with no background buffer, so until the first frame
+/// lands it shows an undefined (black) rectangle.
+fn popup_starts_hidden(kind: byard_core::SurfaceKind, on_x11: bool) -> bool {
+    on_x11 && kind == byard_core::SurfaceKind::Popup
+}
+
+/// Resolves a popup's screen position in physical pixels, relative to its
+/// open parent window in `slots` if the parent's position is known. Physical
+/// throughout: an X11 window is positioned with a `PhysicalPosition`, and
+/// dividing by the parent's scale factor first would only re-multiply inside
+/// `with_position`, misplacing the popup on any scaled or second monitor.
 fn parent_popup_pos(
     slots: &byard_core::PerSurface<Slot>,
     spec: &byard_core::SurfaceSpec,
-) -> Option<(f64, f64)> {
+) -> Option<(i32, i32)> {
     if spec.kind != byard_core::SurfaceKind::Popup {
         return None;
     }
     let popup = spec.popup.as_ref()?;
     let parent = slots.get(popup.parent)?;
-    let scale = parent.window.scale_factor();
     let inner = parent.window.inner_position().ok()?;
-    let parent_pos = (f64::from(inner.x) / scale, f64::from(inner.y) / scale);
+    let parent_pos = (f64::from(inner.x), f64::from(inner.y));
     let monitor = parent
         .window
         .current_monitor()
@@ -357,13 +380,15 @@ fn parent_popup_pos(
             let p = m.position();
             let s = m.size();
             (
-                f64::from(p.x) / scale,
-                f64::from(p.y) / scale,
-                f64::from(s.width) / scale,
-                f64::from(s.height) / scale,
+                f64::from(p.x),
+                f64::from(p.y),
+                f64::from(s.width),
+                f64::from(s.height),
             )
         });
-    Some(popup_screen_position(parent_pos, monitor, popup, spec.size))
+    let (x, y) = popup_screen_position(parent_pos, monitor, popup, spec.size);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some((x.round() as i32, y.round() as i32))
 }
 
 /// Whether `candidate` is an ancestor popup of `descendant` (follows
@@ -490,28 +515,35 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
         let app = &mut *self.app;
         let icon = app.icon_for_window();
         let mut attrs = window_attributes(spec, &app.app_id, icon);
+        #[cfg(target_os = "linux")]
+        let on_x11 = self.event_loop.is_x11();
+        #[cfg(not(target_os = "linux"))]
+        let on_x11 = false;
+        // An X11 popup is an override-redirect window: mapped at creation
+        // with no background buffer, so it opens hidden and is shown when its
+        // first frame is presented (never a black rectangle).
+        let pending_reveal = popup_starts_hidden(spec.kind, on_x11);
         if spec.kind == byard_core::SurfaceKind::Popup {
             #[cfg(target_os = "linux")]
-            {
-                use winit::platform::x11::{
-                    ActiveEventLoopExtX11, WindowAttributesExtX11, WindowType,
-                };
-                if self.event_loop.is_x11() {
-                    attrs = attrs
-                        .with_override_redirect(true)
-                        .with_x11_window_type(vec![WindowType::PopupMenu]);
-                }
+            if on_x11 {
+                use winit::platform::x11::{WindowAttributesExtX11, WindowType};
+                attrs = attrs
+                    .with_override_redirect(true)
+                    .with_x11_window_type(vec![WindowType::PopupMenu]);
             }
             if let Some((px, py)) = parent_popup_pos(&app.slots, spec) {
-                attrs = attrs.with_position(winit::dpi::LogicalPosition::new(px, py));
+                attrs = attrs.with_position(PhysicalPosition::new(px, py));
             }
+        }
+        if pending_reveal {
+            attrs = attrs.with_visible(false);
         }
         let window = self
             .event_loop
             .create_window(attrs)
             .map(Arc::new)
             .map_err(|e| e.to_string())?;
-        app.attach_access(self.event_loop, &window, id);
+        app.attach_access(self.event_loop, &window, id, !pending_reveal);
         let Some(instance) = app.instance.take() else {
             return Err("the program has no graphics instance".to_string());
         };
@@ -536,7 +568,8 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
             }
         }
         app.menus.attach(id, &window);
-        app.slots.insert(id, Slot::new(window, spec.popup));
+        app.slots
+            .insert(id, Slot::new(window, spec.popup, pending_reveal));
         Ok(())
     }
 
@@ -561,7 +594,7 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
                 ));
             }
             if let Some((px, py)) = popup_pos {
-                w.set_outer_position(winit::dpi::LogicalPosition::new(px, py));
+                w.set_outer_position(PhysicalPosition::new(px, py));
             }
         }
     }
@@ -613,19 +646,40 @@ impl<H: PlatformHost> WinitApp<H> {
         )
     )]
     /// Creates the screen-reader adapter for `window`, then shows the window
-    /// (RFC-0042 §5). With the feature off the window was never hidden and
-    /// there is nothing to build.
-    fn attach_access(&mut self, event_loop: &ActiveEventLoop, window: &Window, id: SurfaceId) {
+    /// (RFC-0042 §5) unless `show` is false: a window created hidden to wait
+    /// for its first frame (an X11 popup) is shown by
+    /// [`Self::reveal_after_first_frame`] instead. With the feature off the
+    /// window was never hidden and there is nothing to build.
+    fn attach_access(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window: &Window,
+        id: SurfaceId,
+        show: bool,
+    ) {
         #[cfg(feature = "a11y")]
         {
             self.access.insert(
                 id,
                 access::Bridge::new(event_loop, window, self.access_proxy.clone(), id),
             );
-            window.set_visible(true);
+            if show {
+                window.set_visible(true);
+            }
         }
         #[cfg(not(feature = "a11y"))]
-        let _ = (event_loop, window, id);
+        let _ = (event_loop, window, id, show);
+    }
+
+    /// Shows a window that was created hidden until its first frame (an X11
+    /// popup), now that a frame for `id` has been presented.
+    fn reveal_after_first_frame(&mut self, id: SurfaceId) {
+        if let Some(slot) = self.slots.get_mut(id) {
+            if slot.pending_reveal {
+                slot.window.set_visible(true);
+                slot.pending_reveal = false;
+            }
+        }
     }
 
     /// Turns the IME of `surface`'s window on or off and moves its candidate
@@ -736,6 +790,7 @@ impl<H: PlatformHost> WinitApp<H> {
             return;
         }
         for id in ids {
+            self.reveal_after_first_frame(id);
             self.sync_ime(id);
             if let (Some(access), Some(slot)) = (self.access.get_mut(id), self.slots.get(id)) {
                 access.sync(&self.host, &slot.window);
@@ -784,7 +839,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 return;
             }
         };
-        self.attach_access(event_loop, &window, SurfaceId::MAIN);
+        self.attach_access(event_loop, &window, SurfaceId::MAIN, true);
 
         // create_surface requires the window to be Arc'd ('static bound).
         // No `unsafe` needed with wgpu 24+ + winit 0.30.
@@ -822,7 +877,8 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
 
         window.request_redraw();
         self.menus.attach(SurfaceId::MAIN, &window);
-        self.slots.insert(SurfaceId::MAIN, Slot::new(window, None));
+        self.slots
+            .insert(SurfaceId::MAIN, Slot::new(window, None, false));
     }
 
     #[allow(clippy::too_many_lines, reason = "one arm per window event")]
@@ -892,6 +948,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                     self.fail(event_loop, e);
                     return;
                 }
+                self.reveal_after_first_frame(surface);
                 self.sync_ime(surface);
                 // RFC-0042: sends the screen reader the tree the frame just
                 // presented carries, if it differs from the last one sent. A
@@ -1499,6 +1556,16 @@ mod tests {
             popup_screen_position((100.0, 100.0), monitor, &bottom, (150.0, 120.0)),
             (120.0, 630.0)
         );
+    }
+
+    #[test]
+    fn an_x11_popup_starts_hidden_and_no_other_window_does() {
+        // The black-popup fix: only an override-redirect popup on X11 is
+        // mapped before its first frame can be presented.
+        assert!(popup_starts_hidden(byard_core::SurfaceKind::Popup, true));
+        assert!(!popup_starts_hidden(byard_core::SurfaceKind::Popup, false));
+        assert!(!popup_starts_hidden(byard_core::SurfaceKind::Window, true));
+        assert!(!popup_starts_hidden(byard_core::SurfaceKind::Panel, true));
     }
 
     #[test]

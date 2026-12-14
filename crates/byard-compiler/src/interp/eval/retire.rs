@@ -70,6 +70,9 @@ impl Interpreter {
                 RenderNode::Native { slot, .. } => {
                     if let Some(mut entry) = self.native_views.get_mut(slot).and_then(Option::take)
                     {
+                        // Its persistent textures go with it, on the next
+                        // frame (RFC-0069 §10a).
+                        self.pending_texture_releases.push(entry.id);
                         entry.view.on_unmount();
                     }
                 }

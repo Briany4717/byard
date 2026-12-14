@@ -48,6 +48,12 @@ struct ByldRuntime {
 }
 
 impl LogicRuntime for ByldRuntime {
+    fn on_texture_lost(&mut self, lost: &[byard_core::render::TextureLost]) {
+        // A view's evicted persistent texture is handed back before the tick
+        // that may draw it again (RFC-0069 §10a).
+        self.interp.on_texture_lost(lost);
+    }
+
     fn evaluate_tick(
         &mut self,
         frame: &mut RenderFrame,

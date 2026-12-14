@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use byard_core::encoder::EncoderSubsystem;
 use byard_core::frame::{BoxInstance, RenderFrame, Transform, Viewport};
-use byard_core::render::{Layout, NativeProps, NativeView, RenderCtx};
+use byard_core::render::{Layout, NativeProps, NativeView, NativeViewId, RenderCtx};
 
 const SIZE: u32 = 128;
 /// The rectangle both paths draw, in logical pixels.
@@ -180,7 +180,7 @@ fn intrinsic_frame() -> RenderFrame {
 /// The same frame, drawn by a native view through the extension ABI.
 fn native_frame(view: &mut Quad) -> RenderFrame {
     let mut frame = RenderFrame::new();
-    frame.render_native(view, Layout::new(RECT));
+    frame.render_native(NativeViewId::new(0), view, Layout::new(RECT));
     frame.request_full_redraw();
     frame
 }
@@ -237,7 +237,7 @@ fn a_view_that_emits_nothing_leaves_the_frame_alone() {
     let blank = render_image(&mut enc, &device, &queue, &empty);
 
     let mut frame = RenderFrame::new();
-    frame.render_native(&mut Silent, Layout::new(RECT));
+    frame.render_native(NativeViewId::new(0), &mut Silent, Layout::new(RECT));
     frame.request_full_redraw();
     let mut enc = encoder(&device, &queue);
     let silent = render_image(&mut enc, &device, &queue, &frame);
@@ -268,6 +268,7 @@ fn a_views_batch_is_ordered_against_core_primitives_by_depth_not_by_kind() {
         smooth: 0.0,
     });
     over.render_native(
+        NativeViewId::new(0),
         &mut Quad {
             colour: FILL,
             renders: 0,
@@ -286,6 +287,7 @@ fn a_views_batch_is_ordered_against_core_primitives_by_depth_not_by_kind() {
     // And the other way round: a core box emitted after the view covers it.
     let mut under = RenderFrame::new();
     under.render_native(
+        NativeViewId::new(0),
         &mut Quad {
             colour: FILL,
             renders: 0,
@@ -342,7 +344,7 @@ fn dispatch_stays_per_pipeline_however_many_instances_a_view_emits() {
 
     let dispatches_for = |count: usize| {
         let mut frame = RenderFrame::new();
-        frame.render_native(&mut Many(count), Layout::new(RECT));
+        frame.render_native(NativeViewId::new(0), &mut Many(count), Layout::new(RECT));
         frame.request_full_redraw();
         let mut enc = encoder(&device, &queue);
         let _ = render_image(&mut enc, &device, &queue, &frame);
@@ -420,7 +422,7 @@ fn a_batch_for_a_pipeline_nobody_registered_does_not_take_the_frame_down() {
         transform: Transform::IDENTITY,
         smooth: 0.0,
     });
-    frame.render_native(&mut Ghost, Layout::new(RECT));
+    frame.render_native(NativeViewId::new(0), &mut Ghost, Layout::new(RECT));
     frame.request_full_redraw();
 
     let mut enc = encoder(&device, &queue);
@@ -467,7 +469,7 @@ fn a_view_whose_output_changed_repaints_even_though_nothing_else_did() {
 
     // The first frame asks for a full redraw the way a first frame does.
     let mut first = RenderFrame::new();
-    first.render_native(&mut view, Layout::new(RECT));
+    first.render_native(NativeViewId::new(0), &mut view, Layout::new(RECT));
     first.request_full_redraw();
     let _ = render_image(&mut enc, &device, &queue, &first);
 
@@ -475,7 +477,7 @@ fn a_view_whose_output_changed_repaints_even_though_nothing_else_did() {
     // The only thing that changed is inside the view.
     view.0 = 72.0;
     let mut second = RenderFrame::new();
-    second.render_native(&mut view, Layout::new(RECT));
+    second.render_native(NativeViewId::new(0), &mut view, Layout::new(RECT));
     let _ = render_image(&mut enc, &device, &queue, &second);
     assert!(
         enc.last_frame_was_full_redraw(),
@@ -485,7 +487,7 @@ fn a_view_whose_output_changed_repaints_even_though_nothing_else_did() {
     // And a frame that changed nothing must not force a repaint, or the
     // guarantee above would just be "always redraw" wearing a hat.
     let mut third = RenderFrame::new();
-    third.render_native(&mut view, Layout::new(RECT));
+    third.render_native(NativeViewId::new(0), &mut view, Layout::new(RECT));
     let _ = render_image(&mut enc, &device, &queue, &third);
     assert!(
         !enc.last_frame_was_full_redraw() && !enc.last_frame_scissored(),
@@ -537,7 +539,7 @@ fn a_native_views_clip_reaches_the_gpu() {
 
     let mut frame = RenderFrame::new();
     frame.request_full_redraw();
-    frame.render_native(&mut Clipped, Layout::new(RECT));
+    frame.render_native(NativeViewId::new(0), &mut Clipped, Layout::new(RECT));
     let mut enc = encoder(&device, &queue);
     let image = render_image(&mut enc, &device, &queue, &frame);
 

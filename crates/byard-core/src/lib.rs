@@ -58,8 +58,8 @@ pub use platform::{
 };
 pub use relay::Wake;
 pub use surface::{
-    HIDDEN_GRACE, PerSurface, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec,
-    SurfaceVisibility,
+    HIDDEN_GRACE, PerSurface, SafeInsets, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind,
+    SurfaceSpec, SurfaceVisibility, Titlebar,
 };
 
 /// Trait representing a logic tick execution runner.

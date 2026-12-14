@@ -1045,6 +1045,14 @@ impl Interpreter {
                         }
                     }
                 }
+                // Where the platform's window buttons are (RFC-0073 §1): the
+                // signals behind `window.safe_insets`, nothing to route.
+                CoreKind::SafeInsets => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Insets(insets)) = ev.payload {
+                        self.set_safe_insets(ev.surface, insets);
+                    }
+                }
                 // A surface's close request is the program's, not an
                 // element's (RFC-0068 §2).
                 CoreKind::CloseRequest
@@ -1106,6 +1114,7 @@ impl Interpreter {
                     | CoreKind::AccessSelect
                     | CoreKind::CloseRequest
                     | CoreKind::SurfaceResized
+                    | CoreKind::SafeInsets
                     | CoreKind::Screens
                     | CoreKind::PopupDone
                     | CoreKind::MenuCommand
@@ -1128,9 +1137,9 @@ impl Interpreter {
                     InputPayload::Key(k) => Value::Str(k.clone()),
                     // Only a `Composition` carries one, and those are consumed.
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
-                    // Only `Screens` and `MenuCommand` carry one, and both
-                    // are consumed.
-                    InputPayload::Screens(_) | InputPayload::Menu(_) => {
+                    // Only `Screens`, `MenuCommand` and `SafeInsets` carry
+                    // one, and each is consumed before routing.
+                    InputPayload::Screens(_) | InputPayload::Menu(_) | InputPayload::Insets(_) => {
                         Value::Str(String::new())
                     }
                     // RFC-0073 §2: what a drop delivered, as the record a

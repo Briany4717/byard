@@ -55,6 +55,59 @@ the one window's always was, on the theme's `surface`.
 `Window ... as inspector` gives the window a name, which `byard shot --surface` finds
 it by; without one, its title is the name.
 
+## The title bar
+
+| Attribute | Type | Default | |
+|-----------|------|---------|-|
+| `titlebar` | `.visible` or `.hidden` | `.visible` | `.hidden` draws the content under where the title bar was and keeps the platform's window buttons over it. |
+| `titlebar_buttons_offset` | pair | `(0, 0)` | Moves the platform's buttons from their default place. On macOS it moves the traffic lights, to centre them in a taller bar; positive `y` moves them down. |
+
+`drag_region: true` on any element marks it as part of the window's title bar: a press
+that starts there, and is not taken by an element inside it that handles presses (a
+`Button`, a `TextField`, anything with a `tap`, a `drag` or a press state), moves the
+window. A double press does what a double click on the title bar does on the platform:
+macOS follows `AppleActionOnDoubleClick` (zoom or minimise), Windows maximises, and on
+Linux Byard toggles maximised.
+
+`window.safe_insets` is where the platform's buttons are, a record
+`{ top, left, bottom, right }` of logical pixels, reactive. Use it to keep content out
+from under them. It is all zero in full screen, where the buttons are gone.
+
+```byld
+View Main() {
+    Window #[title: "Browser", titlebar: .hidden, width: 900, height: 600] {
+        Column #[grow: 1] {
+            Row #[
+                drag_region: true,
+                height: 40,
+                gap: 4,
+                p: (left: window.safe_insets.left),
+            ] {
+                Button("Docs")
+                Button("Search")
+            }
+            Text("The page")
+        }
+    }
+}
+```
+
+What the platform does with `.hidden`:
+
+- **macOS**: the content fills the window and the traffic lights stay over it. They
+  are moved by `titlebar_buttons_offset`, and `safe_insets.left` is their trailing edge
+  plus the platform's margin.
+- **Windows**: the caption buttons stay native, so Snap Layouts on the maximise button
+  and Aero Snap keep working, and a drag region moves the window as the caption does.
+  `safe_insets.right` is their width.
+- **Linux**: on Wayland the title bar is Byard's own, so `.hidden` removes it and the app
+  draws its buttons where it wants them; on X11 it is `decorations: false`. A drag
+  region moves the window on both (`xdg_toplevel.move` on Wayland). `safe_insets` is
+  zero, since the buttons are the app's.
+- **`byard shot`**: a window with `.hidden` is drawn with the macOS traffic lights'
+  area as a placeholder on every platform, and the Windows caption buttons, so a
+  layout can be checked headless.
+
 ## Closing
 
 The platform's close request runs the window's `close =>`, which usually sets the

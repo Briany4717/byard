@@ -81,6 +81,11 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSURL",
 ] }
 raw-window-handle = "0.6"
+# RFC-0073 §1: the traffic lights are repositioned and measured through the
+# AppKit bindings winit itself builds against, so these add no crate to the
+# graph. Renamed beside the newer bindings drag and drop uses above.
+objc2-app-kit-winit = { package = "objc2-app-kit", version = "0.2.2", features = ["NSButton", "NSEvent", "NSView", "NSWindow"] }
+objc2-foundation-winit = { package = "objc2-foundation", version = "0.2.2", features = ["NSUserDefaults"] }
 
 # RFC-0071 §3: the Windows menu bar is a Win32 `HMENU` attached to the window.
 [target.'cfg(target_os = "windows")'.dependencies]

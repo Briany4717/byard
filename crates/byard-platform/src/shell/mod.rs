@@ -222,6 +222,11 @@ struct Surf {
     /// The caret the IME is allowed at: `Some` when the surface's frame has a
     /// focused text field, which turns the IME on; `None` turns it off.
     ime: Option<byard_core::frame::Rect>,
+    /// Whether the compositor last configured this window as maximised.
+    maximized: bool,
+    /// The last press on a drag region, so a second one nearby toggles
+    /// maximised.
+    last_drag_press: Option<(std::time::Instant, (f32, f32))>,
 }
 
 /// The role object of a surface.
@@ -800,7 +805,7 @@ impl Shell {
         };
         let (wl, viewport, fractional) = self.new_wl_surface(id);
         let scale = self.first_scale(spec);
-        let decorations = if spec.decorations {
+        let decorations = if crate::decorations(spec) {
             WindowDecorations::RequestServer
         } else {
             WindowDecorations::None
@@ -829,6 +834,7 @@ impl Shell {
             ),
         );
         self.visibility.register(id);
+        self.host.on_safe_insets(id, byard_core::SafeInsets::ZERO);
         Ok(())
     }
 
@@ -1360,6 +1366,8 @@ impl Surf {
             region_sent: region::Plan::Whole,
             text_inputs: Vec::new(),
             ime: None,
+            maximized: false,
+            last_drag_press: None,
         }
     }
 }

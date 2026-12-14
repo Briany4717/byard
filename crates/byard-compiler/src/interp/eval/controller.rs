@@ -1062,9 +1062,7 @@ impl Interpreter {
         // widget that asked for a tile wants to know that the tile failed as
         // much as it wants the tile, and it has no `err` arm to write.
         if self.native_waiting.contains_key(&continuation_id) {
-            let payload = match &result {
-                Ok(value) | Err(value) => value.clone(),
-            };
+            let (Ok(payload) | Err(payload)) = result;
             return self.deliver_native(continuation_id, &payload);
         }
         let Some(continuation) = self.bridge.continuations.remove(&continuation_id) else {

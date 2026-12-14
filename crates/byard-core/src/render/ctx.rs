@@ -152,8 +152,9 @@ pub enum OwnedTextureSource {
         pipeline: PipelineKey,
         /// Which layer.
         layer: u32,
-        /// Tightly packed 8-bit sRGB RGBA, exactly one layer's worth.
-        pixels: Vec<u8>,
+        /// Tightly packed 8-bit sRGB RGBA, exactly one layer's worth. Shared
+        /// with the controller reply it came from.
+        pixels: crate::bridge::Bytes,
     },
 }
 
@@ -298,17 +299,21 @@ impl<'frame> RenderCtx<'frame> {
     /// frame. `pixels` is tightly packed 8-bit sRGB RGBA, exactly the size
     /// `S::LAYERS` declares. Which image is in which layer is the view's own
     /// bookkeeping.
+    ///
+    /// The pixels are shared, not copied: the [`Bytes`](crate::bridge::Bytes)
+    /// a controller answered with, or a `Vec<u8>` handed over, is what the
+    /// GPU upload reads.
     pub fn write_layer<S: crate::encoder::package_shader::Shader>(
         &mut self,
         layer: u32,
-        pixels: &[u8],
+        pixels: impl Into<crate::bridge::Bytes>,
     ) {
         self.textures.push(TextureRequest {
             id: layer,
             source: OwnedTextureSource::Layer {
                 pipeline: PipelineKey::of::<crate::encoder::package_shader::ShaderPipeline<S>>(),
                 layer,
-                pixels: pixels.to_vec(),
+                pixels: pixels.into(),
             },
         });
     }

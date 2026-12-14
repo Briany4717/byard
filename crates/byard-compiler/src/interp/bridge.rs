@@ -101,7 +101,10 @@ mod tests {
     /// sees nothing rather than a quarter of a million numbers.
     #[test]
     fn bytes_have_no_byld_value() {
-        assert_eq!(host_to_value(&HostValue::Bytes(vec![1, 2, 3])), Value::Unit);
+        assert_eq!(
+            host_to_value(&HostValue::Bytes(vec![1, 2, 3].into())),
+            Value::Unit
+        );
     }
 
     #[test]

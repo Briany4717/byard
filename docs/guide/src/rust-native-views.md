@@ -130,7 +130,10 @@ answered in `on_result` on the logic thread. The dashed mean line in the example
 exactly this: it notices its data changed, asks the `Stats` controller for the mean, and
 draws the last answer it was given until a better one arrives. Nothing blocks the frame.
 
-A controller hands a view a picture as `HostValue::Bytes`.
+A controller hands a view a picture as `HostValue::Bytes`. The bytes are shared, not copied:
+`Bytes::from(vec)` takes the decoded `Vec<u8>` over, and the same allocation goes from the
+reply to `on_result` to `cx.write_layer` to the GPU. Keep the `Bytes` a view is given rather
+than turning it back into a `Vec`.
 
 ## Waking from another thread
 

@@ -248,7 +248,7 @@ pub struct Map {
     /// The tiles that have a layer.
     slots: HashMap<TileId, Slot>,
     /// Pixels that arrived and are waiting for the next frame to be written.
-    arrived: Vec<(TileId, Vec<u8>)>,
+    arrived: Vec<(TileId, byard::bridge::Bytes)>,
     frame: u64,
     repaint: bool,
 }
@@ -328,7 +328,7 @@ impl NativeView for Map {
         // Tiles that arrived since the last frame go into their layers.
         for (id, pixels) in std::mem::take(&mut self.arrived) {
             if let Some(slot) = self.slots.get_mut(&id) {
-                cx.write_layer::<MapTiles>(slot.layer, &pixels);
+                cx.write_layer::<MapTiles>(slot.layer, pixels);
                 slot.ready = true;
             }
         }
@@ -499,7 +499,7 @@ impl Tiles {
             .map_err(|e| failed(format!("{url}: {e}")))?;
         let image = image::load_from_memory(&body)
             .map_err(|e| failed(format!("{url}: {e}")))?
-            .to_rgba8();
+            .into_rgba8();
         if image.dimensions() != (TILE, TILE) {
             return Err(failed(format!(
                 "{url}: a {}x{} tile, expected {TILE}x{TILE}",
@@ -507,7 +507,7 @@ impl Tiles {
                 image.height()
             )));
         }
-        Ok(HostValue::Bytes(image.into_raw()))
+        Ok(HostValue::Bytes(image.into_raw().into()))
     }
 }
 

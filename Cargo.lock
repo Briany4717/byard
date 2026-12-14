@@ -671,6 +671,7 @@ dependencies = [
  "bumpalo",
  "byard-test-gpu",
  "bytemuck",
+ "bytes",
  "crossbeam-channel",
  "directories",
  "futures-core",

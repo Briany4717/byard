@@ -18,6 +18,9 @@
 //!
 //! The engine ships a built-in [`Theme::byard_base`] (RFC-0022 §6): a neutral
 //! gray palette, the M3 type scale, and the 0/4/8/12/16/28 shape scale. A
+//! shape token is one radius for every corner or four of their own (see
+//! [`ShapeToken`]), so a design system whose shapes mix round and sharp
+//! corners names them like any other token. A
 //! manifest theme layers on top, it overrides only the tokens it redefines;
 //! everything else falls through to `byard-base`.
 
@@ -188,6 +191,40 @@ const BASE_SHAPES: &[(&str, f32)] = &[
     ("cornerXxl", 48.0),
     ("cornerFull", 9999.0),
 ];
+
+/// A shape token: the corner radii a `radius:` reads from it.
+///
+/// `Uniform` is one radius for all four corners, which is every token of
+/// `byard-base`. `Corners` is four, in the order a `radius:` quad takes them
+/// (top left, top right, bottom right, bottom left), for a shape that is round
+/// in some corners and sharp in others: `[theme.shape] ticket = [16, 16, 0, 16]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ShapeToken {
+    /// One radius for every corner.
+    Uniform(f32),
+    /// A radius for each corner: top left, top right, bottom right, bottom left.
+    Corners([f32; 4]),
+}
+
+impl ShapeToken {
+    /// The four corner radii, top left first and clockwise.
+    #[must_use]
+    pub fn corners(self) -> [f32; 4] {
+        match self {
+            Self::Uniform(r) => [r; 4],
+            Self::Corners(c) => c,
+        }
+    }
+
+    /// The one radius of a uniform token, `None` for one with four corners.
+    #[must_use]
+    pub fn uniform(self) -> Option<f32> {
+        match self {
+            Self::Uniform(r) => Some(r),
+            Self::Corners(_) => None,
+        }
+    }
+}
 
 /// Material 3 Expressive's springs: `(token, stiffness, damping ratio)`.
 /// The ratio is Material's `damping`; [`spring_damping`] turns it into the
@@ -440,8 +477,8 @@ pub struct Theme {
     schemes: BTreeMap<String, BTreeMap<String, i64>>,
     /// `camelCase token → typography`.
     typography: BTreeMap<String, TypoToken>,
-    /// `camelCase token → corner radius`.
-    shapes: BTreeMap<String, f32>,
+    /// `camelCase token → corner radii`.
+    shapes: BTreeMap<String, ShapeToken>,
     /// `camelCase token → spring or duration` (RFC-0053).
     motion: BTreeMap<String, MotionToken>,
     /// Declared font families (RFC-0022 §3, RFC-0034): the name written in
@@ -577,7 +614,7 @@ impl Theme {
             .collect();
         let shapes = BASE_SHAPES
             .iter()
-            .map(|(k, v)| ((*k).to_string(), *v))
+            .map(|(k, v)| ((*k).to_string(), ShapeToken::Uniform(*v)))
             .collect();
         Self {
             name: "byard-base".to_string(),
@@ -698,9 +735,10 @@ impl Theme {
         );
     }
 
-    /// Resolves a `camelCase` shape (corner-radius) token.
+    /// Resolves a `camelCase` shape (corner-radius) token: one radius for
+    /// every corner, or four of their own.
     #[must_use]
-    pub fn shape(&self, token: &str) -> Option<f32> {
+    pub fn shape(&self, token: &str) -> Option<ShapeToken> {
         self.shapes.get(token).copied()
     }
 
@@ -827,7 +865,15 @@ impl Theme {
     /// Sets (or overrides) a shape token. The key is canonicalized to
     /// `camelCase`.
     pub fn set_shape(&mut self, token: &str, radius: f32) {
-        self.shapes.insert(to_camel(token), radius);
+        self.shapes
+            .insert(to_camel(token), ShapeToken::Uniform(radius));
+    }
+
+    /// Sets (or overrides) a shape token with a radius for each corner, top
+    /// left first and clockwise. The key is canonicalized to `camelCase`.
+    pub fn set_shape_corners(&mut self, token: &str, corners: [f32; 4]) {
+        self.shapes
+            .insert(to_camel(token), ShapeToken::Corners(corners));
     }
 
     // ── Theme-default accessors (non-reactive; read `active_dark`) ──────────
@@ -979,9 +1025,23 @@ mod tests {
     #[test]
     fn shape_and_typo_tokens_resolve() {
         let t = Theme::byard_base();
-        assert_eq!(t.shape("cornerLg"), Some(16.0));
+        assert_eq!(t.shape("cornerLg"), Some(ShapeToken::Uniform(16.0)));
         assert_eq!(t.typo_size("titleLarge"), Some(22.0));
         assert!(t.shape("cornerNope").is_none());
+    }
+
+    #[test]
+    fn a_shape_token_can_give_each_corner_its_own_radius() {
+        let mut t = Theme::byard_base();
+        t.set_shape_corners("ticket", [16.0, 16.0, 0.0, 16.0]);
+        let ticket = t.shape("ticket").unwrap();
+        assert_eq!(ticket.corners(), [16.0, 16.0, 0.0, 16.0]);
+        assert_eq!(ticket.uniform(), None);
+        // A uniform token reads as the same radius in every corner.
+        assert_eq!(t.shape("cornerXl").unwrap().corners(), [28.0; 4]);
+        // Declaring a name again replaces it, whichever form it had.
+        t.set_shape("ticket", 8.0);
+        assert_eq!(t.shape("ticket"), Some(ShapeToken::Uniform(8.0)));
     }
 
     #[test]

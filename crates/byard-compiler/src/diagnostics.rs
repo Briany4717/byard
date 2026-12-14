@@ -1385,6 +1385,22 @@ pub enum CompileError {
         /// The controller's own message, taken from the error record.
         message: String,
     },
+    /// `each` or `done` was written on a one-shot controller method that does
+    /// not return a stream (RFC-0070 §1).
+    NotAStream {
+        /// Source range of the call.
+        span: Span,
+        /// The method name.
+        method: String,
+    },
+    /// `ok` was written on a stream controller method, which has no single
+    /// answer (RFC-0070 §1).
+    StreamNeedsEach {
+        /// Source range of the call.
+        span: Span,
+        /// The method name.
+        method: String,
+    },
     /// A reply came back for a continuation that is gone: its view unmounted,
     /// or a hot reload replaced the program (RFC-0028 §5).
     ///
@@ -1866,6 +1882,8 @@ impl CompileError {
             | Self::UnresolvedInject { span, .. }
             | Self::UnknownControllerMethod { span, .. }
             | Self::ControllerCallFailed { span, .. }
+            | Self::NotAStream { span, .. }
+            | Self::StreamNeedsEach { span, .. }
             | Self::NonDataControllerArg { span, .. }
             | Self::NonDataViewProp { span, .. }
             | Self::PathMustStartWithMove { span }
@@ -2050,6 +2068,8 @@ impl CompileError {
             | Self::UnresolvedInject { span, .. }
             | Self::UnknownControllerMethod { span, .. }
             | Self::ControllerCallFailed { span, .. }
+            | Self::NotAStream { span, .. }
+            | Self::StreamNeedsEach { span, .. }
             | Self::NonDataControllerArg { span, .. }
             | Self::NonDataViewProp { span, .. }
             | Self::PathMustStartWithMove { span }
@@ -2239,6 +2259,8 @@ impl CompileError {
             Self::UnresolvedInject { .. } => "UnresolvedInject",
             Self::UnknownControllerMethod { .. } => "UnknownControllerMethod",
             Self::ControllerCallFailed { .. } => "ControllerCallFailed",
+            Self::NotAStream { .. } => "NotAStream",
+            Self::StreamNeedsEach { .. } => "StreamNeedsEach",
             Self::NonDataControllerArg { .. } => "NonDataControllerArg",
             Self::NonDataViewProp { .. } => "NonDataViewProp",
             Self::PathMustStartWithMove { .. } => "PathMustStartWithMove",
@@ -2479,6 +2501,12 @@ impl CompileError {
             } => format!("controller `{controller}` has no method `{name}`"),
             Self::ControllerCallFailed { message, .. } => {
                 format!("this controller call failed and has no `err` arm: {message}")
+            }
+            Self::NotAStream { method, .. } => format!(
+                "`{method}` is not a stream, so `each`/`done` have nothing to run; use `ok`/`err`"
+            ),
+            Self::StreamNeedsEach { method, .. } => {
+                format!("`{method}` is a stream and has no single answer; use `each`/`done`")
             }
             Self::NonDataControllerArg { method, .. } => format!(
                 "`{method}` was passed a value with no data form; only data \

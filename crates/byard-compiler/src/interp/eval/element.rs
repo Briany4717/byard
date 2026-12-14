@@ -59,7 +59,7 @@ impl Interpreter {
             return false;
         };
         attrs.iter().any(|a| {
-            matches!(a.name.as_str(), "weight" | "a11y_role")
+            matches!(a.name.as_str(), "weight" | "a11y_role" | "cursor")
                 && matches!(&a.kind, crate::parser::ast::AttrKind::Prop { value }
                     if self.names_bound_word(value, *span))
         })

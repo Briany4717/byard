@@ -56,5 +56,9 @@ a11y = ["byard-platform/a11y", "byard-cli?/a11y"]
 # would break manifests that list it, which is why it stays.
 wayland-shell = []
 
+[dev-dependencies]
+# One GPU device for the whole test process, used by one test at a time.
+byard-test-gpu = { path = "../byard-test-gpu" }
+
 [lints]
 workspace = true

@@ -51,9 +51,9 @@ View Main() {
             height: 250,
             close => settings = false,
         ] as settings_window {
-            Column #[bg: t.surfaceContainer, p: 24, gap: 18, grow: 1] {
+            Column #[bg: t.surfaceContainer, p: 24, gap: 16, grow: 1] {
                 Text("Settings") #[typo: t.headlineSmall, color: t.onSurface]
-                Text("A window is a surface like the bar is, in the space the panels left.")
+                Text("A window is a surface too, in the space the panels leave")
                     #[typo: t.bodyMedium, color: t.onSurfaceVariant]
                 Row #[gap: 12, align: center] {
                     Text("Notifications") #[typo: t.titleMedium, color: t.onSurface]
@@ -62,7 +62,7 @@ View Main() {
                 }
                 Box #[bg: t.outlineVariant, height: 1] {}
                 Row #[gap: 12, align: center] {
-                    Text(notifications ? "You will hear about everything." : "Quiet.")
+                    Text(notifications ? "You will hear about everything" : "Muted")
                         #[typo: t.bodyMedium, color: t.onSurfaceVariant]
                     Spacer
                     Box #[
@@ -95,7 +95,7 @@ View Wallpaper(s: Screen) {
         input: none,
         namespace: "wallpaper",
     ] as wallpaper {
-        Box #[grow: 1, gradient: (angle: 135deg, from: 0xFF1B1530, to: 0xFF3A2556)] {}
+        Box #[grow: 1, gradient: (angle: 135deg, from: 0xFF1A1820, to: 0xFF2A2533)] {}
     }
 }
 
@@ -110,7 +110,7 @@ View Bar(
 ) {
     inject Theme as t
     Panel #[screen: s, edge: top, height: 44, mt: 8, mx: 12, namespace: "bar"] as bar {
-        Row #[bg: t.surfaceContainer, radius: 22, pl: 6, pr: 18, gap: 14, align: center, grow: 1] {
+        Row #[bg: t.surfaceContainer, radius: 22, pl: 6, pr: 16, gap: 12, align: center, grow: 1] {
             Box #[
                 bg: open ? t.primary : t.primaryContainer,
                 radius: 16,

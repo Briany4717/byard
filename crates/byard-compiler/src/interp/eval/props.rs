@@ -131,6 +131,18 @@ fn tuple_expr_of(value: &Value, span: Span) -> Option<Expr> {
 /// handling, for pairs that only exist after evaluation, a keyframed
 /// `translate` (RFC-0025 §3) being the case that needs it.
 fn axis_pair_of_value(value: &Value, default: (f32, f32)) -> Option<(f32, f32)> {
+    if let Some(fields) = value.as_record() {
+        let axis = |want: &str| {
+            fields
+                .iter()
+                .find(|(k, _)| k.as_str() == want)
+                .and_then(|(_, v)| spacing_value(v))
+        };
+        return Some((
+            axis("x").unwrap_or(default.0),
+            axis("y").unwrap_or(default.1),
+        ));
+    }
     let items = value.as_tuple()?;
     if items.iter().all(|(name, _)| name.is_some()) {
         let axis = |want: &str| {
@@ -360,6 +372,15 @@ impl Interpreter {
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    /// [`enum_token`](Self::enum_token), also reading the short enum form
+    /// `.case`, which the parser keeps as a class reference.
+    pub(super) fn keyword_token(value: &Expr) -> Option<&str> {
+        match value {
+            Expr::ClassRef(name, _) => Some(name.as_str()),
+            other => Self::enum_token(other),
         }
     }
 

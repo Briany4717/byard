@@ -229,6 +229,13 @@ pub(super) struct Live {
     /// Whether nothing in it is in the accessibility tree: it is a popup whose
     /// overlay is `a11y_hidden`, or is written inside an element that is.
     pub(super) a11y_hidden: bool,
+    /// Whether this surface is currently hidden, occluded or minimised
+    /// (RFC-0072 §3). A hidden surface is skipped when drawing and does not
+    /// request animation frames.
+    pub(super) hidden: bool,
+    /// Set when a surface transitions from hidden to visible so its first
+    /// paint evaluates motions at the current clock time and redraws in full.
+    pub(super) revealed: bool,
     /// Whether the caret was blinked off when it was last drawn.
     pub(super) caret_seen: bool,
     /// The hash of the accessibility tree last handed to the relay.
@@ -382,9 +389,11 @@ impl Live {
         force: bool,
         native_views: &[Option<super::NativeEntry>],
     ) -> bool {
-        self.ready()
+        !self.hidden
+            && self.ready()
             && (self.drawn_size != Some(self.size)
                 || force
+                || self.revealed
                 || self.input
                 || self.wants_frame
                 || self.structure_moved
@@ -619,18 +628,32 @@ impl Interpreter {
         self.surfaces.as_ref().is_some_and(|s| s.quit)
     }
 
-    /// Whether any surface wants another tick to be drawn without waiting for
-    /// an event: something is moving, or something it read has changed since.
+    /// Whether every live surface is currently hidden (RFC-0072 §3).
+    pub(super) fn all_surfaces_hidden(&self) -> bool {
+        self.surfaces
+            .as_ref()
+            .is_some_and(|s| !s.live.is_empty() && s.live.iter().all(|l| l.hidden))
+    }
+
+    /// Whether any visible surface wants another tick to be drawn without
+    /// waiting for an event: something is moving, or something it read has
+    /// changed since.
     pub(super) fn surfaces_want_frame(&self) -> bool {
         self.surfaces.as_ref().is_some_and(|s| {
+            let any_visible = s.live.iter().any(|l| !l.hidden);
+            if !any_visible {
+                return false;
+            }
             s.force
                 || s.leaving
                 || s.live.iter().any(|l| {
-                    l.wants_frame
-                        || l.structure_moved
-                        || l.input
-                        || (l.drawn_size.is_some()
-                            && self.ctx.reads_changed_since(&l.reads, l.drawn_seq))
+                    !l.hidden
+                        && (l.wants_frame
+                            || l.revealed
+                            || l.structure_moved
+                            || l.input
+                            || (l.drawn_size.is_some()
+                                && self.ctx.reads_changed_since(&l.reads, l.drawn_seq)))
                 })
         })
     }
@@ -678,6 +701,12 @@ impl Interpreter {
                         self.set_screens(list.clone());
                     }
                 }
+                // A surface became hidden or visible again (RFC-0072 §3).
+                CoreKind::SurfaceVisibility => {
+                    if let Some(InputPayload::Bool(visible)) = ev.payload.as_ref() {
+                        self.set_surface_visibility(ev.surface, *visible);
+                    }
+                }
                 _ => match groups.iter_mut().find(|(id, _)| *id == ev.surface) {
                     Some((_, group)) => group.push(ev.clone()),
                     None => groups.push((ev.surface, vec![ev.clone()])),
@@ -690,11 +719,58 @@ impl Interpreter {
             };
             let st = self.bind_surface(index);
             self.dispatch_events_bound(&group);
+            let drag_out = self.router.take_pending_drag_out();
             self.unbind_surface(index, st);
+            if let Some((kind, value)) = drag_out {
+                self.pending_drag_out = Some(byard_core::DragOutRequest {
+                    surface: id,
+                    kind,
+                    value,
+                });
+            }
             if let Some(s) = self.surfaces.as_mut() {
                 s.live[index].input = true;
             }
         }
+    }
+
+    /// Updates visibility for surface `id` in a multi-surface program
+    /// (RFC-0072 §3): stops blinking when hidden, marks for full redraw at
+    /// current clock time on reveal, and notifies every native view on that
+    /// surface.
+    fn set_surface_visibility(&mut self, id: SurfaceId, visible: bool) {
+        let Some(index) = self.surfaces.as_ref().and_then(|s| s.index(id)) else {
+            return;
+        };
+        let hidden = !visible;
+        let changed = self.surfaces.as_mut().is_some_and(|s| {
+            let l = &mut s.live[index];
+            if l.hidden == hidden {
+                return false;
+            }
+            l.hidden = hidden;
+            if visible {
+                l.revealed = true;
+                l.input = true;
+            }
+            true
+        });
+        if !changed {
+            return;
+        }
+        let st = self.bind_surface(index);
+        if hidden {
+            self.stop_blink();
+        }
+        let mut slots: Vec<usize> = self.native_targets.iter().map(|t| t.slot).collect();
+        slots.sort_unstable();
+        slots.dedup();
+        for slot in slots {
+            if let Some(entry) = self.native_views.get_mut(slot).and_then(Option::as_mut) {
+                entry.view.on_visibility(visible);
+            }
+        }
+        self.unbind_surface(index, st);
     }
 
     /// The platform asked to close surface `id`: its `close =>` runs, and a
@@ -849,7 +925,7 @@ impl Interpreter {
         if !live.needs_drawing(&self.ctx, force, &self.native_views) {
             return false;
         }
-        let (size, structure_moved) = (live.size, live.structure_moved);
+        let (size, structure_moved, revealed) = (live.size, live.structure_moved, live.revealed);
         // A popup's layout is built again every time it is drawn: its content
         // moves with the `when` and `for` inside it, which no surface node
         // reports.
@@ -869,12 +945,12 @@ impl Interpreter {
             .map(|_| PANEL_SCOPE_BASE | id.index());
         let mut frame = new_frame();
         let st = self.bind_surface(index);
-        if force {
-            // A reload or a theme change: this surface's last layout says
-            // nothing about the tree it is drawn from now.
+        if force || revealed {
+            // A reload, theme change or reveal from hidden: redraw in full.
             self.retained.invalidated = true;
             self.paint.reset();
         }
+        self.surface_revealing = revealed;
         self.ctx.watch_reads();
         self.ctx.push_scope_tracker();
         self.panel_scope = panel_scope;
@@ -889,6 +965,7 @@ impl Interpreter {
                 structure_changed: structure_moved,
             }),
         );
+        self.surface_revealing = false;
         self.panel_scope = None;
         self.frame_scopes = self.ctx.pop_scope_tracker();
         let reads = self.ctx.take_reads();
@@ -917,6 +994,7 @@ impl Interpreter {
             l.wants_frame = wants;
             l.input = false;
             l.structure_moved = false;
+            l.revealed = false;
             l.caret_seen = blink && caret_off;
             l.paints += 1;
             std::mem::swap(&mut l.native_slots, &mut self.rendered_native_slots);
@@ -1042,13 +1120,15 @@ impl Interpreter {
             && !s.leaving
             && !self.theme_transitioning()
             && s.live.iter().all(|l| {
-                !l.wants_frame
-                    && !l.input
-                    && !l.structure_moved
-                    && (!l.ready() || l.drawn_size == Some(l.size))
-                    && l.panel.as_ref().is_none_or(|p| p.announced)
-                    && l.popup.as_ref().is_none_or(|p| p.announced)
-                    && (!self.caret_off_changed(l))
+                l.hidden
+                    || (!l.wants_frame
+                        && !l.revealed
+                        && !l.input
+                        && !l.structure_moved
+                        && (!l.ready() || l.drawn_size == Some(l.size))
+                        && l.panel.as_ref().is_none_or(|p| p.announced)
+                        && l.popup.as_ref().is_none_or(|p| p.announced)
+                        && (!self.caret_off_changed(l)))
             })
     }
 
@@ -1374,6 +1454,8 @@ impl Interpreter {
             input: false,
             structure_moved: false,
             a11y_hidden: false,
+            hidden: false,
+            revealed: false,
             caret_seen: false,
             access_hash: None,
             paints: 0,
@@ -1438,6 +1520,7 @@ impl Interpreter {
         spec.name = name.map_or_else(|| title.clone(), |n| n.as_str().to_string());
         if let Some(prev) = prev {
             spec.size = prev.size;
+            spec.position = prev.position;
             spec.transparent = prev.transparent;
             spec.handles_close = prev.handles_close;
         } else {
@@ -1446,6 +1529,9 @@ impl Interpreter {
             }
             if let Some(h) = self.eval_px_prop(attrs, "height") {
                 spec.size.1 = h;
+            }
+            if attrs.iter().any(|a| a.name.as_str() == "position") {
+                spec.position = Some(self.resolve_axis_pair(attrs, "position", (0.0, 0.0)));
             }
             spec.transparent = self.eval_bool_prop(attrs, "transparent").unwrap_or(false);
         }

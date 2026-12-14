@@ -15,8 +15,8 @@
 View Main() {
     var liked = false
 
-    Column #[bg: 0x0E1116, p: 28, gap: 18, width: 420] {
-        Text("Icon font") #[size: 26, weight: 700, color: 0xE7ECF2]
+    Column #[bg: 0x0E1116, p: 28, gap: 18, grow: 1] {
+        Text("Icon font") #[size: 26, weight: 500, color: 0xE7ECF2]
 
         Text("FILL 0") #[size: 12, color: 0x69737F]
         Row #[gap: 18] {
@@ -41,7 +41,7 @@ View Main() {
             Text("star") #[font: symbols, size: 48, color: 0xE7ECF2, variations: (wght: 700)]
         }
 
-        Text("tap the heart") #[size: 12, color: 0x69737F]
+        Text("Tap the heart") #[size: 12, color: 0x69737F]
         Box #[width: 96, height: 96, tap => liked = !liked] {
             Text("favorite") #[
                 font: symbols,

@@ -51,18 +51,25 @@ View Main() {
         gradient_offset: 1.0 with anim.linear(1.4s, from: 0.0, repeat: infinite)
     }
 
-    Column #[bg: 0x141218, p: 28, gap: 22, width: 620] {
-        Row #[gap: 12, align: center] {
-            Text("RFC-0025, looping animations") #[color: 0xE6E1E5, size: 20]
+    Column #[bg: 0x141218, p: 32, gap: 24, grow: 1] {
+        Row #[gap: 8, align: center, width: 560] {
+            Text("Looping animations") #[color: 0xE6E1E5, size: 20]
             Spacer
             Button(loading ? "Stop" : "Start") #[
                 bg: 0x4A4458,
                 color: 0xE6E1E5,
                 radius: 20,
-                p: (8, 16),
+                height: 36,
+                p: (0, 16),
             ]
                 => loading = !loading
-            Button("Replay entrance") #[bg: 0x4A4458, color: 0xE6E1E5, radius: 20, p: (8, 16)]
+            Button("Replay entrance") #[
+                bg: 0x4A4458,
+                color: 0xE6E1E5,
+                radius: 20,
+                height: 36,
+                p: (0, 16),
+            ]
                 => entrance++
         }
 
@@ -113,7 +120,7 @@ View Main() {
                         bg: 0xEF5350 with anim.linear(700ms, from: 0x6750A4,
                             repeat: infinite, reverse: true),
                     ] {
-                        Text("LIVE") #[color: 0xFFFFFF, size: 13, weight: medium]
+                        Text("Live") #[color: 0xFFFFFF, size: 13, weight: medium]
                     }
                 }
             }
@@ -124,7 +131,7 @@ View Main() {
                 width: 34,
                 height: 34,
                 radius: 8,
-                bg: 0xFFB300,
+                bg: 0xD0BCFF,
                 translate: (60, 0) with anim.easeInOut(500ms, from: 0, repeat: 3),
             ] {}
         }
@@ -191,8 +198,8 @@ View Main() {
                         bg: 0x211F26,
                         radius: 8,
                         width: 560,
-                        p: (10, 14),
-                        gap: 10,
+                        p: (12, 16),
+                        gap: 12,
                         align: center,
                         opacity: 1.0 with anim.stagger(linear(320ms, from: 0.0), 90ms, i,
                             restart: entrance),

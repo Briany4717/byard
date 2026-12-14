@@ -25,7 +25,7 @@ View Main() {
     let samples = [40.0, 62.0, 55.0, 78.0, 91.0, 70.0,
         48.0, 83.0, 96.0, 61.0, 74.0, 52.0]
 
-    Column #[bg: 0x14141C, p: 32, gap: 24, width: 560] {
+    Column #[bg: 0x14141C, p: 32, gap: 24, grow: 1] {
         Text("Canvas, path & shape primitives") #[color: 0xE6E1E5, size: 20]
 
         Row #[gap: 32, align: center] {
@@ -100,8 +100,10 @@ View Main() {
             #[color: 0xE6E1E5, size: 15]
         Canvas #[width: 496, height: 96, bg: 0x1C1B22] {
             for i, s in samples {
-                rect(x: 16 + i * 40, y: 88 - s * percent * 0.008 * 88,
-                    w: 24, h: s * percent * 0.008 * 88,
+                // A sample and the slider are both out of 100, so their
+                // product over 10 000 is a fraction of the 80px the bars get.
+                rect(x: 16 + i * 40, y: 88 - s * percent * 0.0001 * 80,
+                    w: 24, h: s * percent * 0.0001 * 80,
                     radius: 3, fill: 0x6750A4)
             }
             when percent > 80 {

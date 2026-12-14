@@ -9,9 +9,11 @@
 //! above the platform views there is nowhere to composite its child surface, so
 //! it draws only in the window's surface, where the OS view covers it.
 
-// The stubs keep the signatures of the real backend, so the host code above
-// compiles unchanged everywhere; some take `self` only for that.
-#![allow(clippy::unused_self)]
+#![allow(
+    clippy::unused_self,
+    reason = "the host is called through the same `Backend` and `HostView` methods on every \
+              platform, even where this one has no window to act on"
+)]
 
 use byard_core::render::{
     HostKind, HostParent, OverlayHost, OverlayId, Placement, PromotedOverlay,

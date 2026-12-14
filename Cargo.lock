@@ -4914,6 +4914,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "web-shell"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard",
+ "byard-compiler",
+ "byard-core",
+ "byard-project",
+ "crossbeam-channel",
+ "toml",
+]
+
+[[package]]
 name = "web-sys"
 version = "0.3.102"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -106,6 +106,12 @@ what to look for when you run it.
   or a registry, a directory or a URL (`byard publish`).
 - **Native views in Rust.** A widget that needs its own drawing (a chart, a
   map) is a native view, written in Rust and used from byld like any element.
+- **Content Byard does not draw.** A platform view hosts an OS view (a web
+  engine, a video layer, a map SDK) that Byard places in its window, and an
+  external texture draws GPU memory another renderer writes, with no copy
+  through the CPU. The guide's
+  [foreign content](docs/guide/src/foreign-content.md) chapter and the
+  [Web Shell](examples/web_shell) example show both.
 
 ## A project
 

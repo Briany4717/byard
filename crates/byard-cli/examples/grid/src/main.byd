@@ -7,36 +7,48 @@
 // What to verify visually:
 //   1. A 3-column dashboard: the cards flow left-to-right, top-to-bottom into
 //      the tracks (auto-placement) with even 12px gaps between cells.
-//   2. The "Revenue" and "Latency" cards each span two columns (`col_span: 2`);
+//   2. The "Revenue" and "Checkout latency" cards each span two columns (`col_span: 2`);
 //      the others take one column.
 //   3. The lower "Notes" card is pinned explicitly to row 3, spanning all three
 //      columns (`row: 3, col_span: 3`).
 //   4. Resizing the window keeps the columns proportional (1fr each), because
 //      grid tracks are fractional, not fixed.
 View Main() {
-    Column #[bg: 0x14141C, p: 24, gap: 16, width: 520] {
-        Text("Grid, RFC-0018") #[color: 0xE6E1E5, size: 20]
+    // Every card is the same surface; only Revenue's figure takes the accent,
+    // so the eye starts there.
+    let card = style { bg: 0x1E1E28, radius: 12, p: 16, gap: 4 }
+    let label = style { color: 0x9A9DA6, size: 13 }
+    let figure = style { color: 0xE8E9EC, size: 24 }
 
-        Grid #[columns: "1fr 1fr 1fr", gap: 12, width: 472, height: 300] {
-            Box #[bg: 0x381E72, radius: 12, col_span: 2, p: 16] {
-                Text("Revenue") #[color: 0xE8DEF8, size: 16]
+    Column #[bg: 0x14141C, p: 24, gap: 16, grow: 1] {
+        Text("Grid") #[color: 0xE6E1E5, size: 20]
+
+        Grid #[columns: "1fr 1fr 1fr", gap: 12, height: 300] {
+            Box #[..card, col_span: 2] {
+                Text("Revenue, this week") #[..label]
+                Text("€48,210") #[..figure, color: 0x9DB8F2]
             }
-            Box #[bg: 0x4A4458, radius: 12, p: 16] {
-                Text("Users") #[color: 0xE6E1E5, size: 16]
+            Box #[..card] {
+                Text("Active users") #[..label]
+                Text("2,904") #[..figure]
             }
-            Box #[bg: 0x633B48, radius: 12, p: 16] {
-                Text("Orders") #[color: 0xFFD8E4, size: 16]
+            Box #[..card] {
+                Text("Orders") #[..label]
+                Text("1,318") #[..figure]
             }
-            Box #[bg: 0x1F3A34, radius: 12, col_span: 2, p: 16] {
-                Text("Latency") #[color: 0xB8F0D8, size: 16]
+            Box #[..card, col_span: 2] {
+                Text("Checkout latency, p95") #[..label]
+                Text("182 ms") #[..figure]
             }
             // Explicitly placed: third row, spanning all three columns.
-            Box #[bg: 0x2A2A3A, radius: 12, row: 3, col_span: 3, p: 16] {
-                Text("Notes") #[color: 0xCAC4D0, size: 16]
+            Box #[..card, row: 3, col_span: 3] {
+                Text("Notes") #[..label]
+                Text("Latency rose after Tuesday's deploy; the rollback is planned for Thursday")
+                    #[color: 0xCAC4D0, size: 14]
             }
         }
 
-        Text("3 columns (1fr each); wide cards use col_span, Notes is pinned to row 3.")
-            #[color: 0x938F99, size: 12, wrap: true, width: 472]
+        Text("3 columns (1fr each); wide cards use col_span, Notes is pinned to row 3")
+            #[color: 0x938F99, size: 12, wrap: true]
     }
 }

@@ -173,7 +173,11 @@ impl Interpreter {
             .iter()
             .map(|a| self.lower_expr(&a.value, None))
             .collect();
-        let (arms, capture) = self.lower_result_arms(ok, err);
+        let (arms, capture) = self.lower_result_arms(super::controller::WrittenArms {
+            ok,
+            err,
+            ..Default::default()
+        });
         let queue = Rc::clone(&self.command_queue);
         let diagnostics = Rc::clone(&self.bridge.diagnostics);
         let running_effect = Rc::clone(&self.bridge.running_effect);
@@ -238,8 +242,7 @@ impl Interpreter {
                 let continuation = command.arms.map(|arms| {
                     self.bridge.open(
                         arms,
-                        command.owner,
-                        command.span,
+                        super::controller::CallOrigin::command(command.owner, command.span),
                         false,
                         command.captured.clone(),
                     )

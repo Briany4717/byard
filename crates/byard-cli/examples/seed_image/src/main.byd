@@ -16,21 +16,21 @@
 View Main() {
     inject Theme as t
 
-    Column #[bg: t.surface, p: 32, gap: 16, width: 560] {
+    Column #[bg: t.surface, p: 32, gap: 16, grow: 1] {
         Text("Seed from an image") #[size: 28, color: t.onSurface]
-        Text("The colours below come from the picture, not from a hex code.")
+        Text("The colours below come from the picture, not from a hex code")
             #[size: 15, color: t.onSurfaceVariant]
 
         Row #[gap: 16, align: center] {
             Image("brand.png") #[width: 240, height: 150, radius: 12]
             Column #[gap: 8] {
-                Box #[bg: t.primary, radius: 12, p: (10, 16)] {
+                Box #[bg: t.primary, radius: 12, p: (8, 16)] {
                     Text("Primary") #[size: 14, color: t.onPrimary]
                 }
-                Box #[bg: t.primaryContainer, radius: 12, p: (10, 16)] {
+                Box #[bg: t.primaryContainer, radius: 12, p: (8, 16)] {
                     Text("Primary container") #[size: 14, color: t.onPrimaryContainer]
                 }
-                Box #[bg: t.tertiary, radius: 12, p: (10, 16)] {
+                Box #[bg: t.tertiary, radius: 12, p: (8, 16)] {
                     Text("Tertiary") #[size: 14, color: t.onTertiary]
                 }
             }
@@ -38,6 +38,7 @@ View Main() {
 
         Box #[
             bg: t.surfaceContainer,
+            max_width: 496,
             radius: 16,
             p: 16,
             border: t.outlineVariant,

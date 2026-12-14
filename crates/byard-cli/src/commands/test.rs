@@ -36,6 +36,7 @@ enum Act {
     Release(Target),
     Hover(Target),
     Drag(Target, Target),
+    Drop(byard_core::DropData),
     Key(Key, String),
     Type(String),
     Wait(u32),
@@ -104,7 +105,7 @@ const TEST_KEYS: &[&str] = &[
     "not_exact",
 ];
 const ACT_KEYS: &[&str] = &[
-    "tap", "hold", "release", "hover", "drag", "key", "type", "wait",
+    "tap", "hold", "release", "hover", "drag", "drop", "key", "type", "wait",
 ];
 const CHECK_KEYS: &[&str] = &["expect", "exact", "not", "not_exact"];
 
@@ -204,6 +205,70 @@ fn drag_of(value: &Value) -> Result<(Target, Target), String> {
     Ok((end(from)?, end(to)?))
 }
 
+/// `drop = { files = ["a.txt"], at = [x, y] }`: what a drop carries, and
+/// where it lands (RFC-0073 §2).
+fn drop_of(value: &Value) -> Result<byard_core::DropData, String> {
+    const KEYS: &[&str] = &["files", "urls", "text", "image", "at"];
+    let Value::Table(t) = value else {
+        return Err("`drop` takes a table, like { files = [\"a.txt\"], at = [10, 20] }".into());
+    };
+    for k in t.keys() {
+        if !KEYS.contains(&k.as_str()) {
+            let near = byard_compiler::util::closest_match(k, KEYS.iter().copied());
+            return Err(match near {
+                Some(n) => format!("unknown key `{k}` in `drop`; did you mean `{n}`?"),
+                None => format!(
+                    "unknown key `{k}` in `drop`; the keys are {}",
+                    KEYS.join(", ")
+                ),
+            });
+        }
+    }
+    let files = t
+        .get("files")
+        .map_or_else(|| Ok(Vec::new()), |v| strings_of(v, "drop.files"))?;
+    let urls = t
+        .get("urls")
+        .map_or_else(|| Ok(Vec::new()), |v| strings_of(v, "drop.urls"))?;
+    let text = t
+        .get("text")
+        .map(|v| string_of(v, "drop.text"))
+        .transpose()?;
+    let image = t
+        .get("image")
+        .map(|v| {
+            let Value::Array(items) = v else {
+                return Err("`drop.image` must be a list of byte values".to_string());
+            };
+            items
+                .iter()
+                .map(|x| {
+                    x.as_integer()
+                        .and_then(|n| u8::try_from(n).ok())
+                        .ok_or_else(|| {
+                            "`drop.image` must hold whole numbers from 0 to 255".to_string()
+                        })
+                })
+                .collect::<Result<Vec<u8>, String>>()
+        })
+        .transpose()?;
+    let at = t
+        .get("at")
+        .map(|v| target_of(v, "drop.at"))
+        .transpose()?
+        .map_or(Ok((0.0, 0.0)), |target| match target {
+            Target::Point(x, y) => Ok((x, y)),
+            Target::Line(_) => Err("`drop.at` takes [x, y] numbers".to_string()),
+        })?;
+    Ok(byard_core::DropData {
+        files,
+        urls,
+        text,
+        image,
+        at,
+    })
+}
+
 /// `"120, 340"` as a point.
 fn parse_xy(s: &str) -> Option<(f32, f32)> {
     let (x, y) = s.split_once(',')?;
@@ -254,6 +319,7 @@ fn step_of(t: &Table) -> Result<TestStep, String> {
                     let (from, to) = drag_of(v)?;
                     Act::Drag(from, to)
                 }
+                "drop" => Act::Drop(drop_of(v)?),
                 "key" => {
                     let chord = string_of(v, act)?;
                     let (mods, name) = byard_core::KeyModifiers::parse_chord(&chord)
@@ -470,6 +536,20 @@ fn describe(act: &Act) -> String {
         Act::Release(t) => format!("release {}", target(t)),
         Act::Hover(t) => format!("hover {}", target(t)),
         Act::Drag(a, b) => format!("drag {} to {}", target(a), target(b)),
+        Act::Drop(d) => format!(
+            "drop {} at {},{}",
+            if !d.files.is_empty() {
+                format!("{:?}", d.files)
+            } else if !d.urls.is_empty() {
+                format!("{:?}", d.urls)
+            } else if d.text.is_some() {
+                "text".to_string()
+            } else {
+                "image".to_string()
+            },
+            d.at.0,
+            d.at.1
+        ),
         Act::Key(_, chord) => format!("key {chord}"),
         Act::Type(s) => format!("type {s:?}"),
         Act::Wait(ms) => format!("wait {ms}"),
@@ -556,6 +636,7 @@ fn shot_step(
             let (_, x1, y1) = point(b)?;
             (s, Step::Drag((x0, y0), (x1, y1)))
         }
+        Act::Drop(d) => (None, Step::Drop(d.clone())),
         Act::Key(k, _) => (None, Step::Key(k.clone())),
         Act::Type(s) => (None, Step::Type(s.clone())),
         Act::Wait(ms) => (None, Step::Wait(*ms)),

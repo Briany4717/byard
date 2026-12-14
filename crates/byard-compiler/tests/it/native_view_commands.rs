@@ -330,3 +330,16 @@ fn a_command_in_a_value_position_is_an_effect_error() {
         interp.errors()
     );
 }
+
+#[test]
+fn a_command_written_with_each_is_not_a_stream() {
+    let (interp, _) = tap(
+        &with_panel("var answer = 0", r"panel.ping() each p => { answer = p }"),
+        ON_BUTTON,
+    );
+    assert!(
+        interp.errors().iter().any(|e| e.kind() == "NotAStream"),
+        "{:?}",
+        interp.errors()
+    );
+}

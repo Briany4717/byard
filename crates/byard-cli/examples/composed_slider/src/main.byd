@@ -25,7 +25,7 @@
 View Main() {
     var value = 0.4
 
-    Column #[bg: 0x14141C, p: 24, gap: 18, width: 360, grow: 1] {
+    Column #[bg: 0x14141C, p: 24, gap: 16, grow: 1] {
         Text("Volume {(value * 100).round()}") #[font: body, color: 0xE6E1E5, size: 18, width: 312]
 
         Row #[

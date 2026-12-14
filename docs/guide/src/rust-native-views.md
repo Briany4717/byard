@@ -104,7 +104,8 @@ impl NativeView for Sparkline {
   itself. It asks the context for a pipeline and emits instances into it. Here one batch holds
   every bar, so a hundred bars are a hundred instances and one draw, not a hundred elements.
 - **`on_event`** handles a routed input event, in the view's own coordinates, and says
-  whether it took it. Declining passes the event on to whatever is behind.
+  whether it took it. Declining passes the event on to whatever is behind. Calling
+  `cx.set_cursor(icon)` sets the pointer cursor while the pointer is over the view.
 - **`on_mount`** and **`on_unmount`** mark the element appearing and going.
 - **`attach`** runs once after mount on the logic thread and hands over an `AttachCtx` with
   a [`Wake`](https://docs.rs/byard/latest/byard/struct.Wake.html) handle.

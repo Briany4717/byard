@@ -684,6 +684,108 @@ View Main() {
 }
 
 #[test]
+fn a_submenu_in_an_open_menu_is_its_title_then_its_items_indented() {
+    // The submenu was one box 26 px high holding its title and its items: the
+    // title came out centred and the items spilled out of the menu, which is
+    // measured to its content.
+    let mut app = App::start(
+        r#"
+View Main() {
+    Column #[width: 300, height: 400] {
+        ContextMenu {
+            MenuItem("Duplicate") => { }
+            Menu("More") {
+                MenuItem("One") => { }
+                MenuItem("Two") => { }
+            }
+        }
+    }
+}
+"#,
+    );
+    app.right_click((20.0, 20.0));
+    let at = |text: &str| {
+        app.frame
+            .texts()
+            .iter()
+            .find(|t| t.text == text)
+            .map(|t| (t.x, t.y))
+            .expect(text)
+    };
+    let (duplicate, more, one, two) = (at("Duplicate"), at("More"), at("One"), at("Two"));
+    assert!(
+        (more.0 - duplicate.0).abs() < 0.5,
+        "the title lines up with the items beside it: {more:?} {duplicate:?}"
+    );
+    assert!(
+        one.0 > more.0 + 8.0,
+        "its items are indented: {one:?} {more:?}"
+    );
+    assert!(more.1 < one.1 && one.1 < two.1, "{more:?} {one:?} {two:?}");
+    let menu = app
+        .frame
+        .instances()
+        .iter()
+        .find(|i| i.radii.iter().all(|r| (r - 8.0).abs() < f32::EPSILON))
+        .expect("the open menu's background");
+    let bottom = menu.rect[1] + menu.rect[3];
+    assert!(
+        two.1 + 16.0 <= bottom,
+        "the last item is inside the menu: {two:?}, menu ends at {bottom}"
+    );
+}
+
+#[test]
+fn a_drawn_item_is_greyed_out_when_disabled_and_marked_when_checked() {
+    // The guide says `enabled:` greys the item out and `checked:` shows a
+    // check mark; the drawn menu did neither, and both follow their
+    // expressions while the menu is open.
+    let mut app = App::start(
+        r#"
+View Main() {
+    var tabs = 1
+    var pinned = false
+    Column #[width: 300, height: 400] {
+        ContextMenu {
+            MenuItem("Close Tab") #[enabled: tabs > 1] => { }
+            MenuItem("Pin") #[checked: pinned] => { }
+        }
+    }
+}
+"#,
+    );
+    app.right_click((20.0, 20.0));
+    let opacity_of = |app: &App, text: &str| {
+        let index = app
+            .frame
+            .texts()
+            .iter()
+            .position(|t| t.text == text)
+            .expect(text);
+        app.frame.composite_opacity(|m| m.text, index)
+    };
+    assert!(
+        opacity_of(&app, "Close Tab") < 0.5,
+        "a disabled item is greyed out"
+    );
+    assert!((opacity_of(&app, "Pin") - 1.0).abs() < f32::EPSILON);
+    assert!(
+        !app.texts().contains(&"\u{2713}".to_string()),
+        "{:?}",
+        app.texts()
+    );
+
+    app.set("tabs", Value::Int(2));
+    app.set("pinned", Value::Bool(true));
+    assert!((opacity_of(&app, "Close Tab") - 1.0).abs() < f32::EPSILON);
+    assert!(
+        app.texts().contains(&"\u{2713}".to_string()),
+        "{:?}",
+        app.texts()
+    );
+}
+
+#[test]
 fn a_menu_bar_that_unmounts_clears_the_host_bar() {
     let mut app = App::start(
         r#"

@@ -60,6 +60,13 @@ const LABEL: &str = "label";
 /// their effects, never laid out or painted.
 const MENU_MODEL: &str = "MenuModel";
 
+/// The mark a drawn item shows while its `checked:` is true.
+const CHECK_MARK: &str = "\u{2713}";
+
+/// The opacity a drawn item is shown at while its `enabled:` is false:
+/// Material's level for disabled content.
+const DISABLED_OPACITY: f64 = 0.38;
+
 /// The environment marker set while a drawn menu's popup branch is lowered:
 /// its items are copies of the model's, so they bind no second shortcut.
 const POPUP_MARK: &str = "$menu_popup";
@@ -346,12 +353,37 @@ impl Interpreter {
                 // A submenu of an open dropdown is drawn inline under its
                 // title, indented: a second popup surface for a menu inside a
                 // menu buys little on the platform that draws menus itself.
+                // A column: the title on a row of its own, as high as and
+                // aligned with an item's, then the items, indented. Only the
+                // title's row has a fixed height, so the column is as high as
+                // all it holds and the popup is measured to fit it.
                 let text = self.menu_title_text(label, span);
-                let mut children = vec![text];
-                children.extend(self.lower_members(members, known_views));
-                node_attrs.push(Self::menu_int("height", 26, span));
-                node_attrs.push(Self::menu_int("pl", 20, span));
-                node_attrs.push(Self::menu_word("align", "center", span));
+                let title_attrs = vec![
+                    Self::menu_int("height", 28, span),
+                    Self::menu_int("pl", 12, span),
+                    Self::menu_int("pr", 12, span),
+                    Self::menu_word("align", "center", span),
+                ];
+                let title_uid = self.fresh_elem_uid();
+                let title = Self::menu_box(
+                    "Row",
+                    title_attrs,
+                    None,
+                    vec![text],
+                    title_uid,
+                    self.cur_inst,
+                );
+                let items = self.lower_members(members, known_views);
+                let items_uid = self.fresh_elem_uid();
+                let items = Self::menu_box(
+                    "Column",
+                    vec![Self::menu_int("pl", 12, span)],
+                    None,
+                    items,
+                    items_uid,
+                    self.cur_inst,
+                );
+                let children = vec![title, items];
                 node_attrs.push(Self::menu_word("a11y_role", "menu", span));
                 return Self::menu_box(MENU, node_attrs, None, children, uid, self.cur_inst);
             }
@@ -439,15 +471,56 @@ impl Interpreter {
                     .as_ref()
                     .and_then(|m| m.shortcuts.get(&uid))
                     .map(KeyChord::label);
-                if let Some(chord) = chord {
+                let prop = |name: &str| {
+                    node_attrs.iter().find_map(|a| match &a.kind {
+                        AttrKind::Prop { value } if a.name.as_str() == name => Some(value.clone()),
+                        _ => None,
+                    })
+                };
+                let (enabled, checked) = (prop("enabled"), prop("checked"));
+                if chord.is_some() || checked.is_some() {
                     children.push(RenderNode::Spacer {
                         attrs: vec![Self::menu_int("grow", 1, span)],
                         inst: self.cur_inst,
                     });
+                }
+                if let Some(chord) = chord {
                     let color = self.menu_color("color", Role::OnSurfaceVariant, span);
                     children.push(self.menu_text(
                         &Expr::StrLit(vec![crate::parser::ast::StrPart::Text(chord)], span),
                         vec![color],
+                    ));
+                }
+                // A check mark at the trailing end, where the chord is, so the
+                // labels of a menu line up whether or not an item can be
+                // checked; it follows `checked:` while the menu is open.
+                if let Some(checked) = checked {
+                    let text = |t: &str| {
+                        Box::new(Expr::StrLit(
+                            vec![crate::parser::ast::StrPart::Text(t.to_string())],
+                            span,
+                        ))
+                    };
+                    let mark = Expr::Ternary {
+                        cond: Box::new(checked),
+                        then: text(CHECK_MARK),
+                        els: text(""),
+                        span,
+                    };
+                    let color = self.menu_color("color", Role::OnSurface, span);
+                    children.push(self.menu_text(&mark, vec![color]));
+                }
+                // A disabled item is drawn at Material's disabled opacity.
+                if let Some(enabled) = enabled {
+                    node_attrs.push(Self::menu_attr(
+                        "opacity",
+                        Expr::Ternary {
+                            cond: Box::new(enabled),
+                            then: Box::new(Expr::FloatLit(1.0, span)),
+                            els: Box::new(Expr::FloatLit(DISABLED_OPACITY, span)),
+                            span,
+                        },
+                        span,
                     ));
                 }
                 if let Some(effect) = effect {

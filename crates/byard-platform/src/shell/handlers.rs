@@ -19,6 +19,10 @@ use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::clie
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{
     self, WpFractionalScaleV1,
 };
+use smithay_client_toolkit::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
+use smithay_client_toolkit::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
+    self, ZwpTextInputV3,
+};
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
@@ -156,6 +160,7 @@ impl SeatHandler for Shell {
         if let Some(mgr) = self.data_device_manager.as_ref() {
             self.dnd.ensure_seat(qh, mgr, &seat);
         }
+        self.add_seat(&seat);
     }
 
     fn new_capability(
@@ -178,7 +183,9 @@ impl SeatHandler for Shell {
         Shell::remove_capability(self, &seat, capability);
     }
 
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
+        Shell::remove_seat(self, &seat);
+    }
 }
 
 impl PointerHandler for Shell {
@@ -406,6 +413,31 @@ impl Dispatch<WpFractionalScaleV1, SurfaceId> for Shell {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
             state.set_scale(*id, layer::fractional_scale(scale));
         }
+    }
+}
+
+impl Dispatch<ZwpTextInputManagerV3, ()> for Shell {
+    fn event(
+        _: &mut Self,
+        _: &ZwpTextInputManagerV3,
+        _: <ZwpTextInputManagerV3 as smithay_client_toolkit::reexports::client::Proxy>::Event,
+        _unit: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwpTextInputV3, ()> for Shell {
+    fn event(
+        state: &mut Self,
+        proxy: &ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _unit: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.text_input_event(proxy, event);
     }
 }
 

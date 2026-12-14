@@ -169,6 +169,7 @@ fn modal_overlay_blocks_the_main_tree_and_dismisses_on_outside_tap() {
                 payload: None,
                 time_ms: t,
                 mods: byard_core::KeyModifiers::default(),
+                ..byard_core::InputEvent::default()
             },
             byard_core::platform::InputEvent {
                 surface: byard_core::SurfaceId::MAIN,
@@ -178,6 +179,7 @@ fn modal_overlay_blocks_the_main_tree_and_dismisses_on_outside_tap() {
                 payload: None,
                 time_ms: t + 20,
                 mods: byard_core::KeyModifiers::default(),
+                ..byard_core::InputEvent::default()
             },
         ]
     };
@@ -233,6 +235,7 @@ fn modal_overlay_content_wins_over_the_scrim() {
             payload: None,
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
         byard_core::platform::InputEvent {
             surface: byard_core::SurfaceId::MAIN,
@@ -242,6 +245,7 @@ fn modal_overlay_content_wins_over_the_scrim() {
             payload: None,
             time_ms: 20,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
     ]);
     interp.tick();
@@ -284,6 +288,7 @@ fn escape_dismisses_the_topmost_modal_overlay() {
         payload: Some(byard_core::platform::InputPayload::Key("Escape".into())),
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp.tick();
     assert_eq!(
@@ -332,6 +337,7 @@ fn when_gated_overlay_unmounts_live_on_dismiss() {
             payload: None,
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
         byard_core::platform::InputEvent {
             surface: byard_core::SurfaceId::MAIN,
@@ -341,6 +347,7 @@ fn when_gated_overlay_unmounts_live_on_dismiss() {
             payload: None,
             time_ms: 20,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
     ]);
     interp.tick();
@@ -385,6 +392,7 @@ fn non_modal_overlay_lets_taps_fall_through() {
             payload: None,
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
         byard_core::platform::InputEvent {
             surface: byard_core::SurfaceId::MAIN,
@@ -394,6 +402,7 @@ fn non_modal_overlay_lets_taps_fall_through() {
             payload: None,
             time_ms: 20,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         },
     ]);
     interp.tick();

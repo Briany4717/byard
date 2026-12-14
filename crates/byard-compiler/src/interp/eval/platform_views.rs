@@ -11,7 +11,7 @@
 use byard_core::access::{AccessAction, AccessForeign};
 use byard_core::relay::{InputSender, PlatformChangeSender, WakeSlot};
 use byard_core::render::{
-    FocusFrom, Placement, PlatformClip, PlatformEmitter, PlatformViewChange, PlatformViewId,
+    Placement, PlatformClip, PlatformEmitter, PlatformViewChange, PlatformViewId,
 };
 
 use super::{Interpreter, PlatformEntry, PlatformState};
@@ -91,8 +91,9 @@ impl Interpreter {
             handlers: Vec::new(),
             shown: None,
             rect: None,
-            elem: None,
             warned: std::collections::HashSet::new(),
+            elem: None,
+            focused: false,
         }));
         if let Some(change) = create {
             self.send_platform_change(change);
@@ -399,6 +400,91 @@ impl Interpreter {
         }
     }
 
+    /// Follows focus into and out of platform views (RFC-0069 §7): the OS
+    /// view is told to take focus when Byard's focus owner becomes it, and to
+    /// give it back when focus moves elsewhere. Only a change is sent, and
+    /// only for views of the surface being drawn.
+    pub(super) fn sync_platform_focus(&mut self) {
+        let Some(platform) = self.platform.as_mut() else {
+            return;
+        };
+        let focused = self.router.focused();
+        let from = self.router.focus_from();
+        let surface = self.drawing_surface;
+        let mut changes = Vec::new();
+        for entry in platform.views.iter_mut().flatten() {
+            if entry.surface != surface {
+                continue;
+            }
+            let shown = entry.shown.as_ref().is_some_and(Placement::is_shown);
+            let want = shown && entry.elem.is_some() && entry.elem == focused;
+            if want == entry.focused {
+                continue;
+            }
+            entry.focused = want;
+            changes.push(if want {
+                PlatformViewChange::Focus {
+                    view: entry.id,
+                    from,
+                }
+            } else {
+                PlatformViewChange::Blur { view: entry.id }
+            });
+        }
+        for change in changes {
+            self.send_platform_change(change);
+        }
+    }
+
+    /// Follows what the OS view says about its focus (RFC-0069 §7): a click on
+    /// it focuses its element, a click away clears it, and a Tab it let go
+    /// moves to the next or previous stop.
+    pub(super) fn apply_platform_focus(
+        &mut self,
+        view: PlatformViewId,
+        change: byard_core::platform::PlatformFocusChange,
+    ) {
+        use byard_core::platform::PlatformFocusChange;
+
+        let Some(slot) = self.platform.as_ref().and_then(|p| {
+            p.views
+                .iter()
+                .position(|e| e.as_ref().is_some_and(|e| e.id == view))
+        }) else {
+            return;
+        };
+        let Some(elem) = self
+            .platform
+            .as_ref()
+            .and_then(|p| p.views[slot].as_ref())
+            .and_then(|e| e.elem)
+        else {
+            return;
+        };
+        match change {
+            PlatformFocusChange::Gained => {
+                if let Some(entry) = self.platform.as_mut().and_then(|p| p.views[slot].as_mut()) {
+                    entry.focused = true;
+                }
+                self.router.move_focus(&mut self.ctx, Some(elem), false);
+            }
+            PlatformFocusChange::Lost => {
+                if let Some(entry) = self.platform.as_mut().and_then(|p| p.views[slot].as_mut()) {
+                    entry.focused = false;
+                }
+                if self.router.focused() == Some(elem) {
+                    self.router.move_focus(&mut self.ctx, None, false);
+                }
+            }
+            PlatformFocusChange::LeftForward | PlatformFocusChange::LeftBackward => {
+                if self.router.focused() == Some(elem) {
+                    self.router
+                        .tab_from(&mut self.ctx, change == PlatformFocusChange::LeftBackward);
+                }
+            }
+        }
+    }
+
     /// Retires one platform view: the main thread is told to destroy its OS
     /// view, and the slot is left empty so later slots keep their indices.
     #[inline(never)]
@@ -477,52 +563,5 @@ impl Interpreter {
                 }
             }
         }
-    }
-
-    /// The platform view drawn as `element`, if one is.
-    fn platform_view_of_element(&self, element: u32) -> Option<PlatformViewId> {
-        self.platform
-            .as_ref()?
-            .views
-            .iter()
-            .flatten()
-            .find(|e| e.elem == Some(element))
-            .map(|e| e.id)
-    }
-
-    /// Carries a change of Byard's focus owner to the OS views: the one left
-    /// is told to let go, the one entered to take it (RFC-0069 §7).
-    pub(super) fn sync_platform_focus(&mut self, previous: Option<u32>) {
-        let now = self.router.focused();
-        if previous == now {
-            return;
-        }
-        if let Some(old) = previous {
-            if let Some(view) = self.platform_view_of_element(old) {
-                self.send_platform_change(PlatformViewChange::Blur { view });
-            }
-        }
-        if let Some(new) = now {
-            if let Some(view) = self.platform_view_of_element(new) {
-                self.send_platform_change(PlatformViewChange::Focus {
-                    view,
-                    from: FocusFrom::Start,
-                });
-            }
-        }
-    }
-
-    /// The OS view of `view` let Tab go (RFC-0069 §7): focus moves to the next
-    /// stop after it, or the previous one when `forward` is false.
-    pub(super) fn platform_focus_left(&mut self, view: PlatformViewId, forward: bool) {
-        let Some(element) = self
-            .platform
-            .as_ref()
-            .and_then(|p| p.views.iter().flatten().find(|e| e.id == view))
-            .and_then(|e| e.elem)
-        else {
-            return;
-        };
-        self.router.focus_after(&mut self.ctx, element, !forward);
     }
 }

@@ -40,6 +40,7 @@ fn pointer_event(kind: EventKind, pos: (f32, f32), time_ms: u64) -> InputEvent {
         payload: None,
         time_ms,
         mods: KeyModifiers::default(),
+        ..Default::default()
     }
 }
 
@@ -52,6 +53,7 @@ fn wheel_event(pos: (f32, f32), dy: f32, time_ms: u64) -> InputEvent {
         payload: None,
         time_ms,
         mods: KeyModifiers::default(),
+        ..Default::default()
     }
 }
 

@@ -32,16 +32,18 @@
 //!
 //! [`PopupSpec`]: byard_core::surface::PopupSpec
 //!
-//! # What is not here
+//! # Input method
 //!
-//! Text input (IME) and compose keys: a text field in a panel takes the keys
-//! the keymap gives and nothing an input method would add.
+//! When the compositor advertises `zwp_text_input_manager_v3`, each seat gets
+//! a `zwp_text_input_v3` so focused text fields and native views receive
+//! preedit and committed text and place the candidate window at their caret.
 
 #[cfg(feature = "a11y")]
 mod a11y;
 mod dnd;
 mod handle;
 mod handlers;
+mod ime;
 mod keys;
 mod layer;
 mod outputs;
@@ -72,6 +74,7 @@ use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle};
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
+use smithay_client_toolkit::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use smithay_client_toolkit::registry::RegistryState;
@@ -230,6 +233,7 @@ pub(crate) struct Shell {
     xdg: Option<XdgShell>,
     viewporter: Option<WpViewporter>,
     fractional_manager: Option<WpFractionalScaleManagerV1>,
+    text_input_manager: Option<ZwpTextInputManagerV3>,
     shm: Shm,
     data_device_manager: Option<DataDeviceManagerState>,
     dnd: dnd::DndState,
@@ -331,6 +335,7 @@ fn run_loop(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardErro
         xdg: XdgShell::bind(&globals, &qh).ok(),
         viewporter: globals.bind(&qh, 1..=1, ()).ok(),
         fractional_manager: globals.bind(&qh, 1..=1, ()).ok(),
+        text_input_manager: globals.bind(&qh, 1..=1, ()).ok(),
         shm,
         data_device_manager: DataDeviceManagerState::bind(&globals, &qh).ok(),
         dnd: dnd::DndState::default(),
@@ -1192,6 +1197,7 @@ impl Shell {
             }
         }
         self.refresh_keyboard_modes(&ids);
+        self.sync_ime(&ids);
         self.sync_cursor();
         #[cfg(feature = "a11y")]
         self.sync_access(&ids);

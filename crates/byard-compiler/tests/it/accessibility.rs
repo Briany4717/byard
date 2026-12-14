@@ -965,6 +965,7 @@ fn a_request_for_something_that_cannot_be_focused_changes_nothing() {
         payload: Some(byard_core::InputPayload::Element(label.0)),
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     run.interp.dispatch_events(&[forged]);
     run.render(true);
@@ -1136,7 +1137,7 @@ fn a_view_describes_nothing_to_a_frame_that_asked_for_no_tree() {
 #[test]
 fn a_platform_view_is_a_group_in_the_tree_and_focus_moves_into_and_out_of_it() {
     use byard_core::access::AccessForeign;
-    use byard_core::platform::{EventKind, InputEvent, InputPayload, KeyModifiers};
+    use byard_core::platform::{EventKind, InputEvent, InputPayload};
     use byard_core::relay::InputSender;
     use byard_core::render::PlatformViewChange;
     use byard_core::render::platform::declare;
@@ -1185,17 +1186,15 @@ fn a_platform_view_is_a_group_in_the_tree_and_focus_moves_into_and_out_of_it() {
     // The OS view lets Tab go: focus leaves it for the next stop, and it is
     // told to let go.
     run.interp.dispatch_events(&[InputEvent {
-        surface: byard_core::SurfaceId::MAIN,
-        kind: EventKind::PlatformFocusLeft,
-        pos: (0.0, 0.0),
-        delta: (0.0, 0.0),
-        payload: Some(InputPayload::FocusLeft {
+        kind: EventKind::PlatformFocus,
+        payload: Some(InputPayload::PlatformFocus {
             view,
-            forward: true,
+            change: byard_core::PlatformFocusChange::LeftForward,
         }),
-        time_ms: 0,
-        mods: KeyModifiers::default(),
+        ..InputEvent::default()
     }]);
+    // The OS view hears it at the next frame, as it heard the focus.
+    run.render(true);
     assert_eq!(run.interp.router.focused(), Some(after.0));
     assert!(
         matches!(changes.drain().as_slice(), [PlatformViewChange::Blur { view: v }] if *v == view)

@@ -65,6 +65,9 @@ pub(super) struct NativeRequest {
 pub(super) struct NativeTarget {
     /// Which live view, by slot.
     pub(super) slot: usize,
+    /// The element index the view was lowered as, when it has one, so a
+    /// keyboard event addressed to focus can find it (RFC-0069 §10c).
+    pub(super) elem: Option<u32>,
     /// Its on-screen rect in logical pixels.
     pub(super) rect: crate::interp::intrinsics::Rect,
     /// How many event handlers had been registered when the view was drawn.
@@ -135,8 +138,62 @@ impl Interpreter {
             return consumed;
         }
         let targets = self.native_targets.clone();
+        // RFC-0069 §10c: the event a native view sees carries what the engine
+        // knows about the gesture, not just where it was. All of it is `Copy`,
+        // so adding it allocates nothing per event.
+        let view_event = |ev: &byard_core::InputEvent, local: (f32, f32)| ViewEvent {
+            kind: ev.kind,
+            local,
+            delta: ev.delta,
+            payload: ev.payload.clone(),
+            modifiers: ev.mods,
+            button: ev.button,
+            pointer: ev.pointer,
+            clicks: ev.clicks,
+            phase: ev.phase,
+            precise: ev.precise,
+            physical: ev.physical,
+            repeat: ev.repeat,
+        };
         for (i, ev) in events.iter().enumerate() {
             if !ev.kind.is_positional() {
+                // Keys, text and composition have no position: they go to the
+                // focused element, and to a native view only when that element
+                // is the view (RFC-0069 §10c).
+                if !matches!(
+                    ev.kind,
+                    byard_core::EventKind::KeyDown
+                        | byard_core::EventKind::KeyUp
+                        | byard_core::EventKind::TextInput
+                        | byard_core::EventKind::Composition
+                        | byard_core::EventKind::CompositionCommit
+                        | byard_core::EventKind::CompositionEnd
+                ) {
+                    continue;
+                }
+                let Some(focused) = self.router.focused() else {
+                    continue;
+                };
+                let Some(target) = targets.iter().find(|t| t.elem == Some(focused)) else {
+                    continue;
+                };
+                let r = target.rect;
+                let Some(entry) = self
+                    .native_views
+                    .get_mut(target.slot)
+                    .and_then(Option::as_mut)
+                else {
+                    continue;
+                };
+                let mut cx = byard_core::render::EventCtx::new();
+                if entry.view.on_event(
+                    &view_event(ev, (0.0, 0.0)),
+                    Layout::new([r.x, r.y, r.w, r.h]),
+                    &mut cx,
+                ) == Handled::Yes
+                {
+                    consumed[i] = true;
+                }
                 continue;
             }
             let (px, py) = ev.pos;
@@ -159,16 +216,10 @@ impl Interpreter {
                 };
                 let layout = Layout::new([r.x, r.y, r.w, r.h]);
                 let mut cx = byard_core::render::EventCtx::new();
-                let handled = entry.view.on_event(
-                    &ViewEvent {
-                        kind: ev.kind,
-                        local: layout.local((px, py)),
-                        delta: ev.delta,
-                        payload: ev.payload.clone(),
-                    },
-                    layout,
-                    &mut cx,
-                );
+                let handled =
+                    entry
+                        .view
+                        .on_event(&view_event(ev, layout.local((px, py))), layout, &mut cx);
                 if let Some(icon) = cx.cursor()
                     && let Some(slot_cursor) = self.native_cursors.get_mut(target.slot)
                 {
@@ -936,9 +987,6 @@ impl Interpreter {
         // RFC-0073 §2: whether a drag ends outside the window is measured
         // against what is drawn this frame.
         self.router.set_surface_size(self.viewport);
-        // Where focus was before this batch, for the platform views that have
-        // to take it or let it go after it (RFC-0069 §7).
-        let focus_before = self.router.focused();
 
         // RFC-0039: offer each event to the native views under the pointer,
         // innermost first, before anything else looks at it. A view that
@@ -954,6 +1002,15 @@ impl Interpreter {
             }
         }
         let mut consumed = self.dispatch_to_native_views(events);
+        // RFC-0069 §10c: a press a native view took is still a click on an
+        // element in the Tab order, so it focuses the view under it. The view
+        // handled the press itself; this only moves focus.
+        for (i, ev) in events.iter().enumerate() {
+            if consumed[i] && ev.kind == CoreKind::PointerDown {
+                self.router
+                    .focus_at(&mut self.ctx, Some(&self.atlas), ev.pos);
+            }
+        }
         // RFC-0040: composition is engine state, applied here rather than
         // routed to an app handler, and never offered to anything else.
         self.apply_composition(events, &mut consumed);
@@ -1029,13 +1086,6 @@ impl Interpreter {
                         self.run_access_action(element, action);
                     }
                 }
-                // RFC-0069 §7: the OS view let Tab go. Byard moves focus on.
-                CoreKind::PlatformFocusLeft => {
-                    consumed[i] = true;
-                    if let Some(InputPayload::FocusLeft { view, forward }) = ev.payload.as_ref() {
-                        self.platform_focus_left(*view, *forward);
-                    }
-                }
                 CoreKind::SurfaceVisibility => {
                     consumed[i] = true;
                     if let Some(InputPayload::Bool(visible)) = ev.payload.as_ref() {
@@ -1068,6 +1118,15 @@ impl Interpreter {
                 CoreKind::PlatformEvent => {
                     consumed[i] = true;
                     self.dispatch_platform_event(ev);
+                }
+                // The OS view's focus (a click on it or away from it) or a
+                // Tab it let go is Byard's focus to follow (RFC-0069 §7).
+                CoreKind::PlatformFocus => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::PlatformFocus { view, change }) = ev.payload.as_ref()
+                    {
+                        self.apply_platform_focus(*view, *change);
+                    }
                 }
                 // RFC-0073 §2: where the window is, for a drag that ends
                 // outside and reports a screen point.
@@ -1118,9 +1177,9 @@ impl Interpreter {
                     | CoreKind::SurfaceResized
                     | CoreKind::Screens
                     | CoreKind::PopupDone
+                    | CoreKind::PlatformFocus
                     | CoreKind::PlatformEvent
                     | CoreKind::AccessAction
-                    | CoreKind::PlatformFocusLeft
                     | CoreKind::SurfaceVisibility
                     | CoreKind::WindowPosition => {
                         unreachable!(
@@ -1139,13 +1198,12 @@ impl Interpreter {
                     InputPayload::Key(k) => Value::Str(k.clone()),
                     // Only a `Composition` carries one, and those are consumed.
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
-                    // Only `Screens`, `PlatformEvent`, `Access` and
-                    // `FocusLeft` carry one, and all are consumed before
-                    // routing.
+                    // Only `Screens`, `PlatformEvent`, `PlatformFocus` and
+                    // `Access` carry one, and all are consumed before routing.
                     InputPayload::Screens(_)
                     | InputPayload::Platform { .. }
-                    | InputPayload::Access { .. }
-                    | InputPayload::FocusLeft { .. } => Value::Str(String::new()),
+                    | InputPayload::PlatformFocus { .. }
+                    | InputPayload::Access { .. } => Value::Str(String::new()),
                     // RFC-0073 §2: what a drop delivered, as the record a
                     // `drop`/`drag_over` handler reads.
                     InputPayload::Drop(data) => drop_record(data),
@@ -1382,11 +1440,24 @@ impl Interpreter {
                 let _ = self.fire_shortcut(ev.mods, key);
             }
         }
+        // RFC-0069 §7: a press on unfocusable Byard content still takes focus
+        // back from an OS view.
+        if events.iter().enumerate().any(|(i, ev)| {
+            !consumed[i]
+                && ev.kind == CoreKind::PointerDown
+                && self
+                    .router
+                    .focusable_at(Some(&self.atlas), ev.pos)
+                    .is_none()
+        }) && self.router.focused().is_some_and(|f| {
+            self.platform
+                .as_ref()
+                .is_some_and(|p| p.views.iter().flatten().any(|e| e.elem == Some(f)))
+        }) {
+            self.router.move_focus(&mut self.ctx, None, false);
+        }
         self.router.forget_address();
         self.reveal_focus(focused);
-        // RFC-0069 §7: a platform view's OS half takes or lets go of keyboard
-        // focus with Byard's focus owner.
-        self.sync_platform_focus(focus_before);
         // RFC-0040 §6: routing may have moved focus away from a composition.
         self.drop_unfocused_preedit();
         // RFC-0041 §6: and from the field whose caret was blinking, or an edit

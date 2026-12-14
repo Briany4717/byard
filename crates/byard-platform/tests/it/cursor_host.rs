@@ -75,11 +75,21 @@ impl PlatformHost for TestHost {
             payload: None,
             time_ms: self.time_ms,
             mods: KeyModifiers::default(),
+            ..InputEvent::default()
         }]);
         self.interp.tick();
     }
 
-    fn on_wheel(&mut self, surface: SurfaceId, dx: f32, dy: f32, x: f32, y: f32) {
+    fn on_wheel(
+        &mut self,
+        surface: SurfaceId,
+        dx: f32,
+        dy: f32,
+        x: f32,
+        y: f32,
+        phase: byard_core::ScrollPhase,
+        precise: bool,
+    ) {
         self.time_ms += 10;
         self.interp.dispatch_events(&[InputEvent {
             surface,
@@ -89,6 +99,9 @@ impl PlatformHost for TestHost {
             payload: None,
             time_ms: self.time_ms,
             mods: KeyModifiers::default(),
+            phase,
+            precise,
+            ..InputEvent::default()
         }]);
         self.interp.tick();
     }
@@ -226,7 +239,15 @@ fn host_seam_resolves_overlay_and_scroll_view_cursors() {
     assert_eq!(host.cursor(SurfaceId::MAIN), CursorIcon::Grab);
 
     // Wheel-scroll under still pointer at (80, 20) -> ResizeCol.
-    host.on_wheel(SurfaceId::MAIN, 0.0, -2.0, 80.0, 20.0);
+    host.on_wheel(
+        SurfaceId::MAIN,
+        0.0,
+        -2.0,
+        80.0,
+        20.0,
+        byard_core::ScrollPhase::Changed,
+        false,
+    );
     host.on_redraw(SurfaceId::MAIN).expect("redraw");
     tracker.sync(host.cursor(SurfaceId::MAIN), &mut sink);
     assert_eq!(host.cursor(SurfaceId::MAIN), CursorIcon::ResizeCol);

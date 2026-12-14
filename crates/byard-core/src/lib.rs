@@ -51,8 +51,9 @@ pub use encoder::BoxInstance;
 pub use encoder::text_glyph::TextLine;
 pub use engine::{Census, Engine, Gpu, SurfaceTarget};
 pub use platform::{
-    CursorIcon, DragOutKind, DragOutRequest, DropData, DropKind, EventKind, ImeEvent, InputEvent,
-    InputPayload, KeyChord, KeyModifiers, PlatformHost, PointerButton, PointerState, WindowSize,
+    ClickCount, CursorIcon, DragOutKind, DragOutRequest, DropData, DropKind, EventKind, ImeEvent,
+    InputEvent, InputPayload, KeyChord, KeyModifiers, PhysicalKey, PlatformFocusChange,
+    PlatformHost, PointerButton, PointerId, PointerState, ScrollPhase, WindowSize,
 };
 pub use relay::Wake;
 pub use surface::{

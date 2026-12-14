@@ -95,6 +95,7 @@ impl App {
             payload,
             time_ms: self.t,
             mods: KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         }
     }
 
@@ -283,6 +284,7 @@ fn an_embedding_with_no_timer_driver_shows_a_steady_caret() {
         payload: None,
         time_ms: t,
         mods: KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     interp.dispatch_events(&[
         press(10, EventKind::PointerDown),

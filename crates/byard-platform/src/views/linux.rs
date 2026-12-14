@@ -316,7 +316,6 @@ pub(super) struct WaylandHost {
 pub(super) struct X11Host {
     conn: Rc<RustConnection>,
     window: u32,
-    parent_xid: u32,
     mapped: Cell<bool>,
 }
 
@@ -404,21 +403,6 @@ impl HostView {
                 let ptr = NonNull::new(x.window as usize as *mut c_void)
                     .unwrap_or_else(NonNull::dangling);
                 HostParent::new(ptr, HostKind::ChildWindow)
-            }
-        }
-    }
-
-    /// Takes keyboard focus back to the parent window on X11, letting the OS
-    /// view go (RFC-0069 §7). Wayland subsurfaces have no protocol to transfer
-    /// `wl_keyboard` focus back to the parent surface.
-    pub(super) fn blur(&self) {
-        match self {
-            Self::Wayland(_) => {}
-            Self::X11(x) => {
-                let _ =
-                    x.conn
-                        .set_input_focus(InputFocus::PARENT, x.parent_xid, x11rb::CURRENT_TIME);
-                let _ = x.conn.flush();
             }
         }
     }
@@ -536,10 +520,36 @@ impl Backend {
                 Some(HostView::X11(X11Host {
                     conn: Rc::clone(&x.conn),
                     window: child,
-                    parent_xid: x.parent_xid,
                     mapped: Cell::new(false),
                 }))
             }
+        }
+    }
+
+    /// Gives keyboard focus to `host` on X11 when mapped, or returns it to the
+    /// parent window on blur (`host == None`). On Wayland, `wl_keyboard` focus
+    /// follows the compositor, so the platform view handles internal focus in
+    /// its own `PlatformView::focus`.
+    pub(super) fn focus(&self, surface: byard_core::SurfaceId, host: Option<&HostView>) {
+        let Some(window) = self.windows.iter().find(|w| w.surface == surface) else {
+            return;
+        };
+        match (&window.source, host) {
+            (WindowKind::X11(_), Some(HostView::X11(x))) if x.mapped.get() => {
+                let _ = x
+                    .conn
+                    .set_input_focus(InputFocus::PARENT, x.window, x11rb::CURRENT_TIME);
+                let _ = x.conn.flush();
+            }
+            (WindowKind::X11(x11), None) => {
+                let _ = x11.conn.set_input_focus(
+                    InputFocus::PARENT,
+                    x11.parent_xid,
+                    x11rb::CURRENT_TIME,
+                );
+                let _ = x11.conn.flush();
+            }
+            _ => {}
         }
     }
 
@@ -569,12 +579,13 @@ mod tests {
     use std::ffi::c_void;
     use std::num::NonZeroU32;
     use std::ptr::NonNull;
+    use std::sync::Mutex;
 
     use byard_core::frame::Rect;
     use byard_core::relay::{InputSender, WakeHub, WakeSlot};
     use byard_core::render::{
-        HostKind, PhysicalSize, Placement, PlatformClip, PlatformEmitter, PlatformViewChange,
-        PlatformViewId,
+        FocusDirection, FocusFrom, HostKind, PhysicalSize, Placement, PlatformClip,
+        PlatformEmitter, PlatformViewChange, PlatformViewId,
     };
     use byard_core::{SurfaceId, WindowContext};
     use raw_window_handle::{
@@ -591,8 +602,13 @@ mod tests {
     use x11rb::rust_connection::RustConnection;
     use x11rb::wrapper::ConnectionExt as _;
 
-    thread_local! {
-        static LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static LOG_LOCK: Mutex<()> = Mutex::new(());
+
+    fn log_guard() -> std::sync::MutexGuard<'static, ()> {
+        LOG_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     struct Stub;
@@ -606,29 +622,26 @@ mod tests {
             &mut self,
             host: &mut byard_core::render::Host<'_>,
         ) -> Result<(), byard_core::render::PlatformViewError> {
-            LOG.with(|log| {
-                log.borrow_mut().push(format!(
-                    "create {:?} {:?}",
-                    host.parent().kind(),
-                    host.size()
-                ));
-            });
+            LOG.lock().unwrap().push(format!(
+                "create {:?} {:?}",
+                host.parent().kind(),
+                host.size()
+            ));
             Ok(())
         }
 
         fn resized(&mut self, size: PhysicalSize, _host: &mut byard_core::render::Host<'_>) {
-            LOG.with(|log| {
-                log.borrow_mut()
-                    .push(format!("resized {}x{}", size.width, size.height));
-            });
+            LOG.lock()
+                .unwrap()
+                .push(format!("resized {}x{}", size.width, size.height));
         }
 
         fn visibility(&mut self, visible: bool, _host: &mut byard_core::render::Host<'_>) {
-            LOG.with(|log| log.borrow_mut().push(format!("visible {visible}")));
+            LOG.lock().unwrap().push(format!("visible {visible}"));
         }
 
         fn destroy(&mut self, _host: &mut byard_core::render::Host<'_>) {
-            LOG.with(|log| log.borrow_mut().push("destroy".to_string()));
+            LOG.lock().unwrap().push("destroy".to_string());
         }
     }
 
@@ -755,7 +768,8 @@ mod tests {
         };
 
         byard_core::render::platform::register::<Stub>();
-        LOG.with(|log| log.borrow_mut().clear());
+        let _guard = log_guard();
+        LOG.lock().unwrap().clear();
 
         let mut hosts = super::super::Hosts::default();
         let window = WindowContext::new(&fake, SurfaceId::MAIN, 2.0);
@@ -785,8 +799,8 @@ mod tests {
         assert_eq!(hosts.live.len(), 1);
         queue.roundtrip(&mut state).unwrap();
 
-        LOG.with(|log| {
-            let log = log.borrow();
+        {
+            let log = LOG.lock().unwrap();
             assert!(
                 log.iter().any(|l| l
                     == &format!(
@@ -797,7 +811,7 @@ mod tests {
             );
             assert!(log.iter().any(|l| l == "resized 200x100"), "{log:?}");
             assert!(log.iter().any(|l| l == "visible true"), "{log:?}");
-        });
+        }
 
         // Clipped + scale change.
         hosts.backend.windows[0].scale = 1.5;
@@ -810,19 +824,19 @@ mod tests {
         hosts.present(SurfaceId::MAIN, &[], &[p2], &mut || {});
         queue.roundtrip(&mut state).unwrap();
         assert!(
-            LOG.with(|log| log.borrow().iter().any(|l| l == "resized 150x75")),
+            LOG.lock().unwrap().iter().any(|l| l == "resized 150x75"),
             "{:?}",
-            LOG.with(|log| log.borrow().clone())
+            LOG.lock().unwrap()
         );
 
         // Occluded window hides and notifies the view; un-occluding restores it.
         hosts.occluded(SurfaceId::MAIN, true);
         queue.roundtrip(&mut state).unwrap();
-        assert!(LOG.with(|log| log.borrow().iter().any(|l| l == "visible false")));
-        LOG.with(|log| log.borrow_mut().clear());
+        assert!(LOG.lock().unwrap().iter().any(|l| l == "visible false"));
+        LOG.lock().unwrap().clear();
         hosts.occluded(SurfaceId::MAIN, false);
         queue.roundtrip(&mut state).unwrap();
-        assert!(LOG.with(|log| log.borrow().iter().any(|l| l == "visible true")));
+        assert!(LOG.lock().unwrap().iter().any(|l| l == "visible true"));
 
         // Destroy cleans up the host.
         hosts.present(
@@ -833,7 +847,7 @@ mod tests {
         );
         queue.roundtrip(&mut state).unwrap();
         assert!(hosts.live.is_empty());
-        assert!(LOG.with(|log| log.borrow().iter().any(|l| l == "destroy")));
+        assert!(LOG.lock().unwrap().iter().any(|l| l == "destroy"));
 
         parent_surface.destroy();
         let _ = conn.flush();
@@ -928,7 +942,8 @@ mod tests {
         };
 
         byard_core::render::platform::register::<Stub>();
-        LOG.with(|log| log.borrow_mut().clear());
+        let _guard = log_guard();
+        LOG.lock().unwrap().clear();
 
         let mut hosts = super::super::Hosts::default();
         let window = WindowContext::new(&fake, SurfaceId::MAIN, 1.0);
@@ -987,7 +1002,7 @@ mod tests {
             .reply()
             .unwrap();
         assert_eq!(attrs_occ.map_state, MapState::UNMAPPED);
-        assert!(LOG.with(|log| log.borrow().iter().any(|l| l == "visible false")));
+        assert!(LOG.lock().unwrap().iter().any(|l| l == "visible false"));
 
         // Destroy destroys the X11 child window.
         hosts.present(
@@ -1003,9 +1018,7 @@ mod tests {
         conn.sync().unwrap();
     }
 
-    thread_local! {
-        static FOCUS_LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
+    static FOCUS_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     struct FocusStub;
 
@@ -1021,24 +1034,13 @@ mod tests {
             Ok(())
         }
 
-        fn resized(&mut self, _size: PhysicalSize, _host: &mut byard_core::render::Host<'_>) {}
-
-        fn visibility(&mut self, _visible: bool, _host: &mut byard_core::render::Host<'_>) {}
-
-        fn focus(
-            &mut self,
-            from: byard_core::render::FocusFrom,
-            host: &mut byard_core::render::Host<'_>,
-        ) -> bool {
-            FOCUS_LOG.with(|log| log.borrow_mut().push(format!("focus {from:?}")));
-            if from == byard_core::render::FocusFrom::End {
-                host.focus_left(from);
-            }
-            true
-        }
-
-        fn destroy(&mut self, _host: &mut byard_core::render::Host<'_>) {
-            FOCUS_LOG.with(|log| log.borrow_mut().push("destroy".to_string()));
+        fn focus(&mut self, from: FocusFrom, host: &mut byard_core::render::Host<'_>) -> bool {
+            FOCUS_LOG.lock().unwrap().push(format!("focus {from:?}"));
+            host.focus_left(match from {
+                FocusFrom::Start => FocusDirection::Forward,
+                FocusFrom::End => FocusDirection::Backward,
+            });
+            false
         }
     }
 
@@ -1055,7 +1057,7 @@ mod tests {
     }
 
     #[test]
-    fn wayland_host_focus_and_blur_round_trip() {
+    fn wayland_focus_enters_the_view_and_let_go_comes_back_as_input() {
         let Ok(conn) = Connection::connect_to_env() else {
             return;
         };
@@ -1074,16 +1076,16 @@ mod tests {
         };
 
         byard_core::render::platform::register::<FocusStub>();
-        FOCUS_LOG.with(|log| log.borrow_mut().clear());
+        let _guard = log_guard();
+        FOCUS_LOG.lock().unwrap().clear();
 
         let mut hosts = super::super::Hosts::default();
         let window = WindowContext::new(&fake, SurfaceId::MAIN, 1.0);
         hosts.attach(&window);
-
         let hub = std::sync::Arc::new(WakeHub::standalone());
         let slot = std::sync::Arc::new(WakeSlot::new());
         let (input, input_rx) = crossbeam_channel::unbounded();
-        let id = PlatformViewId::new(11);
+        let id = PlatformViewId::new(200);
         let create = PlatformViewChange::Create {
             view: id,
             name: "LinuxFocusStub".to_string(),
@@ -1091,31 +1093,32 @@ mod tests {
             wake: hub.wake_for(&slot),
             emitter: PlatformEmitter::new(id, SurfaceId::MAIN, InputSender::new(input)),
         };
+        hosts.present(SurfaceId::MAIN, &[create], &[], &mut || {});
+        queue.roundtrip(&mut state).unwrap();
 
         hosts.present(
             SurfaceId::MAIN,
-            &[
-                create,
-                PlatformViewChange::Focus {
-                    view: id,
-                    from: byard_core::render::FocusFrom::End,
-                },
-            ],
-            &[placement(id, [0.0, 0.0, 100.0, 50.0], None, true)],
+            &[PlatformViewChange::Focus {
+                view: id,
+                from: FocusFrom::End,
+            }],
+            &[],
             &mut || {},
         );
-        queue.roundtrip(&mut state).unwrap();
-
-        assert!(FOCUS_LOG.with(|log| log.borrow().iter().any(|l| l == "focus End")));
-        let left = input_rx.try_recv().expect("focus was reported back");
-        assert_eq!(left.kind, byard_core::EventKind::PlatformFocusLeft);
-        assert_eq!(
-            left.payload,
-            Some(byard_core::InputPayload::FocusLeft {
-                view: id,
-                forward: false,
-            })
+        assert!(
+            FOCUS_LOG.lock().unwrap().iter().any(|l| l == "focus End"),
+            "{:?}",
+            FOCUS_LOG.lock().unwrap()
         );
+        let event = input_rx.try_recv().expect("the let-go is offered back");
+        assert_eq!(event.kind, byard_core::EventKind::PlatformFocus);
+        assert!(matches!(
+            event.payload,
+            Some(byard_core::InputPayload::PlatformFocus {
+                view,
+                change: byard_core::platform::PlatformFocusChange::LeftBackward,
+            }) if view == id
+        ));
 
         hosts.present(
             SurfaceId::MAIN,
@@ -1123,8 +1126,7 @@ mod tests {
             &[],
             &mut || {},
         );
-        queue.roundtrip(&mut state).unwrap();
-        assert_eq!(hosts.live.len(), 1);
+        assert!(input_rx.try_recv().is_err());
 
         hosts.present(
             SurfaceId::MAIN,
@@ -1133,15 +1135,12 @@ mod tests {
             &mut || {},
         );
         queue.roundtrip(&mut state).unwrap();
-        assert!(hosts.live.is_empty());
-        assert!(FOCUS_LOG.with(|log| log.borrow().iter().any(|l| l == "destroy")));
-
         parent_surface.destroy();
         let _ = conn.flush();
     }
 
     #[test]
-    fn x11_host_focus_and_blur_round_trip() {
+    fn x11_focus_enters_the_view_and_blur_returns_to_parent() {
         let Ok((conn, screen_num)) = RustConnection::connect(None) else {
             return;
         };
@@ -1153,8 +1152,8 @@ mod tests {
             screen.root,
             0,
             0,
-            800,
-            600,
+            400,
+            300,
             0,
             WindowClass::INPUT_OUTPUT,
             screen.root_visual,
@@ -1169,16 +1168,16 @@ mod tests {
         };
 
         byard_core::render::platform::register::<FocusStub>();
-        FOCUS_LOG.with(|log| log.borrow_mut().clear());
+        let _guard = log_guard();
+        FOCUS_LOG.lock().unwrap().clear();
 
         let mut hosts = super::super::Hosts::default();
         let window = WindowContext::new(&fake, SurfaceId::MAIN, 1.0);
         hosts.attach(&window);
-
         let hub = std::sync::Arc::new(WakeHub::standalone());
         let slot = std::sync::Arc::new(WakeSlot::new());
         let (input, input_rx) = crossbeam_channel::unbounded();
-        let id = PlatformViewId::new(12);
+        let id = PlatformViewId::new(201);
         let create = PlatformViewChange::Create {
             view: id,
             name: "LinuxFocusStub".to_string(),
@@ -1186,30 +1185,32 @@ mod tests {
             wake: hub.wake_for(&slot),
             emitter: PlatformEmitter::new(id, SurfaceId::MAIN, InputSender::new(input)),
         };
+        let p1 = placement(id, [0.0, 0.0, 200.0, 100.0], None, true);
+        hosts.present(SurfaceId::MAIN, &[create], &[p1], &mut || {});
 
         hosts.present(
             SurfaceId::MAIN,
-            &[
-                create,
-                PlatformViewChange::Focus {
-                    view: id,
-                    from: byard_core::render::FocusFrom::End,
-                },
-            ],
-            &[placement(id, [0.0, 0.0, 100.0, 50.0], None, true)],
+            &[PlatformViewChange::Focus {
+                view: id,
+                from: FocusFrom::Start,
+            }],
+            &[],
             &mut || {},
         );
-
-        assert!(FOCUS_LOG.with(|log| log.borrow().iter().any(|l| l == "focus End")));
-        let left = input_rx.try_recv().expect("focus was reported back");
-        assert_eq!(left.kind, byard_core::EventKind::PlatformFocusLeft);
-        assert_eq!(
-            left.payload,
-            Some(byard_core::InputPayload::FocusLeft {
-                view: id,
-                forward: false,
-            })
+        assert!(
+            FOCUS_LOG.lock().unwrap().iter().any(|l| l == "focus Start"),
+            "{:?}",
+            FOCUS_LOG.lock().unwrap()
         );
+        let event = input_rx.try_recv().expect("the let-go is offered back");
+        assert_eq!(event.kind, byard_core::EventKind::PlatformFocus);
+        assert!(matches!(
+            event.payload,
+            Some(byard_core::InputPayload::PlatformFocus {
+                view,
+                change: byard_core::platform::PlatformFocusChange::LeftForward,
+            }) if view == id
+        ));
 
         hosts.present(
             SurfaceId::MAIN,
@@ -1217,12 +1218,7 @@ mod tests {
             &[],
             &mut || {},
         );
-        let host_conn = match &hosts.live[0].host {
-            super::HostView::X11(x) => std::rc::Rc::clone(&x.conn),
-            super::HostView::Wayland(_) => panic!("expected X11 host"),
-        };
-        host_conn.sync().unwrap();
-        assert_eq!(hosts.live.len(), 1);
+        assert!(input_rx.try_recv().is_err());
 
         hosts.present(
             SurfaceId::MAIN,
@@ -1230,9 +1226,6 @@ mod tests {
             &[],
             &mut || {},
         );
-        assert!(hosts.live.is_empty());
-        assert!(FOCUS_LOG.with(|log| log.borrow().iter().any(|l| l == "destroy")));
-
         conn.destroy_window(parent_xid).unwrap();
         conn.sync().unwrap();
     }

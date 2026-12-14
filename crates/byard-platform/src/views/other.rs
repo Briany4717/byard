@@ -24,8 +24,6 @@ impl HostView {
         HostParent::new(std::ptr::NonNull::dangling(), HostKind::Layer)
     }
 
-    pub(super) fn blur(&self) {}
-
     pub(super) fn remove(&self) {}
 }
 
@@ -48,6 +46,8 @@ impl Backend {
     pub(super) fn make_host(&mut self, _surface: byard_core::SurfaceId) -> Option<HostView> {
         None
     }
+
+    pub(super) fn focus(&self, _surface: byard_core::SurfaceId, _host: Option<&HostView>) {}
 
     pub(super) fn begin(&self) {}
 

@@ -19,13 +19,25 @@
 
 mod clipboard;
 pub mod cursor;
+#[cfg(target_os = "macos")]
+mod macos_dnd;
 mod unsupported;
 pub mod visibility;
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "wayland-shell")),
+    allow(
+        dead_code,
+        reason = "pure Wayland DnD helpers are unit-tested on every OS"
+    )
+)]
+mod wayland_dnd;
 mod windows;
+#[cfg(target_os = "linux")]
+mod x11_dnd;
 
 pub use clipboard::SystemClipboard;
-pub use visibility::VisibilityTracker;
 pub use cursor::{CursorSink, CursorTracker};
+pub use visibility::VisibilityTracker;
 
 /// What a program with a `Panel` is told when the build that runs it has no
 /// Wayland shell backend (RFC-0068 §3): `PanelsUnsupported`, the platform,
@@ -49,10 +61,12 @@ mod shell_absent;
 pub use shell_absent::ShellHost;
 
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
 
 use byard_core::relay::FrameWaker;
 use byard_core::{
-    ByardError, KeyModifiers, PlatformHost, PointerButton, PointerState, SurfaceId,
+    ByardError, DropData, KeyModifiers, PlatformHost, PointerButton, PointerState, SurfaceId,
     SurfaceVisibility, WindowSize,
 };
 use std::sync::Mutex;
@@ -119,6 +133,67 @@ fn window_is_wayland(_window: &Window) -> bool {
     false
 }
 
+/// The drop a file event carries (RFC-0073 §2): the path as text, at the
+/// pointer. winit delivers files on macOS, Windows and X11; URLs, text and
+/// images need a handler of Byard's own, and Wayland needs `wl_data_device`.
+fn file_drop(path: &std::path::Path, at: (f32, f32)) -> DropData {
+    DropData {
+        files: vec![path.to_string_lossy().into_owned()],
+        at,
+        ..DropData::default()
+    }
+}
+
+/// Where a winit file event is routed (RFC-0073 §2): the pointer position
+/// asked of the X server (`x11_dnd`) when it was inside the window, else
+/// the last cursor move into it. On X11 the stale cursor is where the
+/// pointer was before the drag began, under the source's pointer grab
+/// never updated by the drag at all, so the asked position is the drop's.
+fn drag_event_point(stale: (f32, f32), refreshed: Option<(f32, f32)>) -> (f32, f32) {
+    refreshed.unwrap_or(stale)
+}
+
+/// How often the pointer is polled while a file drag hovers an X11 window
+/// (RFC-0073 §2): about one frame, so the hover highlight follows the
+/// pointer instead of staying where the drag entered.
+#[cfg(target_os = "linux")]
+const HOVER_POLL_INTERVAL: Duration = Duration::from_millis(16);
+
+/// The control flow for the next loop iteration given whether a file drag
+/// is hovering an X11 window. While it hovers and the loop would otherwise
+/// block, it wakes on a timer every [`HOVER_POLL_INTERVAL`] to ask the
+/// server where the pointer is; once the hover ends nothing polls, and the
+/// base flow stands (`Wait` for a settled app, `Poll` for one with frame
+/// work, which already wakes every iteration and needs no timer).
+#[cfg(target_os = "linux")]
+fn hover_control_flow(hovering: bool, base: ControlFlow, now: Instant) -> ControlFlow {
+    let next = now + HOVER_POLL_INTERVAL;
+    match base {
+        ControlFlow::Wait if hovering => ControlFlow::WaitUntil(next),
+        ControlFlow::WaitUntil(t) if hovering => ControlFlow::WaitUntil(t.min(next)),
+        other => other,
+    }
+}
+
+/// The position a hover poll re-reports, when the pointer moved since the
+/// last one: `None` while it stands still, or where there is no position to
+/// ask (off X11), which keeps the hover where it is.
+#[cfg(target_os = "linux")]
+fn moved_hover(last: (f32, f32), asked: Option<(f32, f32)>) -> Option<(f32, f32)> {
+    let now = asked?;
+    (now != last).then_some(now)
+}
+
+/// A file drag hovering an X11 window (RFC-0073 §2), from `HoveredFile`
+/// until `DroppedFile` or `HoveredFileCancelled`: what is being dragged and
+/// where the pointer was last reported, so a poll only re-reports a move.
+#[cfg(target_os = "linux")]
+struct DragHover {
+    surface: SurfaceId,
+    data: DropData,
+    last: (f32, f32),
+}
+
 #[cfg(feature = "a11y")]
 mod access;
 
@@ -158,6 +233,15 @@ enum UserEvent {
     /// connected or left, or asked a node to act.
     #[cfg(feature = "a11y")]
     Access(accesskit_winit::Event),
+    /// Platform drag-and-drop hover entered or moved over `surface` (RFC-0073 §2).
+    #[cfg(target_os = "macos")]
+    DragEntered(SurfaceId, DropData),
+    /// Platform drag-and-drop hover left `surface` (RFC-0073 §2).
+    #[cfg(target_os = "macos")]
+    DragLeft(SurfaceId),
+    /// Platform drag-and-drop released over `surface` (RFC-0073 §2).
+    #[cfg(target_os = "macos")]
+    Drop(SurfaceId, DropData),
 }
 
 #[cfg(feature = "a11y")]
@@ -274,6 +358,12 @@ impl WinitHost {
             }
         });
 
+        #[cfg(target_os = "linux")]
+        let x11_backend = {
+            use winit::platform::x11::EventLoopExtX11;
+            event_loop.is_x11()
+        };
+
         let mut app = WinitApp {
             multi: host.is_multi_surface(),
             host,
@@ -295,6 +385,10 @@ impl WinitHost {
             unmatched_notify: Vec::new(),
             access_proxy,
             access: access::Bridges::new(),
+            #[cfg(target_os = "linux")]
+            x11_backend,
+            #[cfg(target_os = "linux")]
+            drag_hover: None,
         };
 
         event_loop
@@ -319,16 +413,37 @@ struct Slot {
     /// The cursor last applied to this window (RFC-0073 §4). Kept so moving
     /// within one element makes no platform call.
     cursor: cursor::CursorTracker,
+    /// The window's id on the X server (RFC-0073 §2), `0` off X11: what a
+    /// file event's pointer position is queried against (`x11_dnd`).
+    #[cfg(target_os = "linux")]
+    x11_id: u32,
 }
 
 impl Slot {
     fn new(window: Arc<Window>) -> Self {
         Self {
+            #[cfg(target_os = "linux")]
+            x11_id: xlib_window_id(&window),
             window,
             cursor_pos: (0.0, 0.0),
             ime_caret: None,
             cursor: cursor::CursorTracker::new(),
         }
+    }
+}
+
+/// The window's id on the X server, for the drag-position watch, or `0`
+/// where the window has none (Wayland).
+#[cfg(target_os = "linux")]
+fn xlib_window_id(window: &Window) -> u32 {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle().map(|h| h.as_raw()) {
+        // An X resource id fits a `u32` on any server there is; one that
+        // did not would simply never be watched. winit's X11 backend
+        // reports the XCB spelling of the same id.
+        Ok(RawWindowHandle::Xlib(handle)) => u32::try_from(handle.window).unwrap_or(u32::MAX),
+        Ok(RawWindowHandle::Xcb(handle)) => handle.window.get(),
+        _ => 0,
     }
 }
 
@@ -362,6 +477,9 @@ fn window_attributes(
         .with_transparent(spec.transparent)
         .with_window_icon(icon)
         .with_visible(!access::NEEDS_HIDDEN_START);
+    if let Some((x, y)) = spec.position {
+        attrs = attrs.with_position(winit::dpi::LogicalPosition::new(f64::from(x), f64::from(y)));
+    }
     if let Some(min) = bound_size(spec.min_size, 0.0) {
         attrs = attrs.with_min_inner_size(min);
     }
@@ -378,6 +496,10 @@ fn window_attributes(
 /// no window at first: the logic thread is started, and a window is made for
 /// each [`byard_core::SurfaceChange::Create`] it asks for, the first of which
 /// is the engine's first surface.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag is its own startup fact, read where it is used"
+)]
 struct WinitApp<H: PlatformHost> {
     host: H,
     /// Whether the program has several windows, asked of the host once.
@@ -428,6 +550,18 @@ struct WinitApp<H: PlatformHost> {
     access_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     /// The screen-reader adapter of each window, once it exists (RFC-0042).
     access: access::Bridges,
+    /// Whether the event loop runs on X11, asked of winit once at startup:
+    /// only there does a file event arrive without its position (RFC-0073
+    /// §2, see `x11_dnd`).
+    #[cfg(target_os = "linux")]
+    x11_backend: bool,
+    /// The file drag currently hovering an X11 window, if any (RFC-0073
+    /// §2), from `HoveredFile` until `DroppedFile` or `HoveredFileCancelled`.
+    /// While it is set the pointer is polled (`poll_drag_hover`): a drag
+    /// source grabs the pointer, so no motion events arrive during the
+    /// hover and the asked position is the only current one.
+    #[cfg(target_os = "linux")]
+    drag_hover: Option<DragHover>,
 }
 
 /// The host's windows as [`windows::Backend`]: the real thing.
@@ -446,6 +580,8 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
             .map(Arc::new)
             .map_err(|e| e.to_string())?;
         app.attach_access(self.event_loop, &window, id);
+        #[cfg(target_os = "macos")]
+        macos_dnd::attach(&window, id, app.access_proxy.clone());
         let Some(instance) = app.instance.take() else {
             return Err("the program has no graphics instance".to_string());
         };
@@ -492,6 +628,19 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
     fn destroy(&mut self, id: SurfaceId) {
         self.app.visibility.unregister(id);
         self.app.unmatched_notify.retain(|u| u != &id);
+        #[cfg(target_os = "macos")]
+        if let Some(slot) = self.app.slots.get(id) {
+            macos_dnd::detach(&slot.window);
+        }
+        #[cfg(target_os = "linux")]
+        if self
+            .app
+            .drag_hover
+            .as_ref()
+            .is_some_and(|h| h.surface == id)
+        {
+            self.app.drag_hover = None;
+        }
         self.app.host.on_surface_destroyed(id);
         self.app.access.remove(id);
         self.app.slots.remove(id);
@@ -678,6 +827,90 @@ impl<H: PlatformHost> WinitApp<H> {
             .map(|(id, s)| (id, s.window.clone()))
     }
 
+    /// Where a file event on `surface` is routed (RFC-0073 §2): where the
+    /// pointer is now, on X11, else the last cursor move into the window.
+    /// The chosen point becomes the slot's cursor, so the next event
+    /// starts from it.
+    fn drag_point(&mut self, surface: SurfaceId) -> (f32, f32) {
+        let stale = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
+        #[cfg(target_os = "linux")]
+        let refreshed = self.refreshed_drag_position(surface);
+        #[cfg(not(target_os = "linux"))]
+        let refreshed: Option<(f32, f32)> = None;
+        let point = drag_event_point(stale, refreshed);
+        if let Some(slot) = self.slots.get_mut(surface) {
+            slot.cursor_pos = point;
+        }
+        point
+    }
+
+    /// The pointer's position in `surface`'s window right now, asked of
+    /// the X server (`x11_dnd`). `None` off X11, or where the pointer is
+    /// not in the window.
+    #[cfg(target_os = "linux")]
+    fn refreshed_drag_position(&self, surface: SurfaceId) -> Option<(f32, f32)> {
+        if !self.x11_backend {
+            return None;
+        }
+        let slot = self.slots.get(surface)?;
+        if slot.x11_id == 0 {
+            return None;
+        }
+        x11_dnd::pointer_in(slot.x11_id, slot.window.scale_factor())
+    }
+
+    /// Follows a file drag hovering an X11 window (RFC-0073 §2): asks the
+    /// server where the pointer is now, and re-reports the hover at the new
+    /// point when it moved, so `drag_over` and the highlight track the
+    /// pointer instead of the point the drag entered at.
+    #[cfg(target_os = "linux")]
+    fn poll_drag_hover(&mut self) {
+        if !self.x11_backend {
+            return;
+        }
+        let asked = self
+            .drag_hover
+            .as_ref()
+            .and_then(|h| self.refreshed_drag_position(h.surface));
+        if let Some(hover) = &mut self.drag_hover {
+            if let Some(moved) = moved_hover(hover.last, asked) {
+                hover.last = moved;
+                hover.data.at = moved;
+                let surface = hover.surface;
+                let data = hover.data.clone();
+                if let Some(slot) = self.slots.get_mut(surface) {
+                    slot.cursor_pos = moved;
+                }
+                self.host.on_drag_entered(surface, data);
+                if !self.multi {
+                    if let Some(slot) = self.slots.get(surface) {
+                        slot.window.request_redraw();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Off Linux there is no X11 hover to follow.
+    #[cfg(not(target_os = "linux"))]
+    #[allow(clippy::unused_self, reason = "the Linux version follows the hover")]
+    fn poll_drag_hover(&mut self) {}
+
+    /// The control flow for the end of this iteration: `base`, with the
+    /// X11 hover timer on top while a file drag hovers a window, so the
+    /// loop wakes every [`HOVER_POLL_INTERVAL`] to follow the pointer and
+    /// never otherwise.
+    fn end_of_iteration_flow(&self, base: ControlFlow) -> ControlFlow {
+        #[cfg(target_os = "linux")]
+        {
+            hover_control_flow(self.drag_hover.is_some(), base, Instant::now())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            base
+        }
+    }
+
     /// Runs `f` on the window bookkeeping with a [`Real`] backend; a window
     /// that cannot be made ends the program.
     fn with_windows<R>(
@@ -858,7 +1091,17 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 .on_system_scheme(theme == winit::window::Theme::Dark);
         }
 
+        // RFC-0073 §2: where the window is, so a drag that ends outside can
+        // report the screen point even before the window is first moved.
+        if let Ok(position) = window.outer_position() {
+            let logical = position.to_logical::<f64>(window.scale_factor());
+            self.host
+                .on_window_moved(SurfaceId::MAIN, logical.x, logical.y);
+        }
+
         window.request_redraw();
+        #[cfg(target_os = "macos")]
+        macos_dnd::attach(&window, SurfaceId::MAIN, self.access_proxy.clone());
         self.slots.insert(SurfaceId::MAIN, Slot::new(window));
         if let Some(vis) = self.visibility.register(SurfaceId::MAIN) {
             self.host.on_surface_visibility(SurfaceId::MAIN, vis);
@@ -1028,6 +1271,54 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 redraw(&window);
             }
 
+            // RFC-0073 §2: file drops, which is what winit delivers on
+            // macOS, Windows and X11, with no position of their own. On X11
+            // `drag_point` asks the server where the pointer is (`x11_dnd`);
+            // everywhere else the point is where the last move put it, the
+            // window's corner until the first.
+            WindowEvent::HoveredFile(path) => {
+                let (x, y) = self.drag_point(surface);
+                let data = file_drop(&path, (x, y));
+                // On X11 the hover is kept and followed by polling the
+                // pointer (`poll_drag_hover`): the drag source's pointer
+                // grab means no motion events arrive while it hovers.
+                #[cfg(target_os = "linux")]
+                if self.x11_backend {
+                    self.drag_hover = Some(DragHover {
+                        surface,
+                        last: (x, y),
+                        data: data.clone(),
+                    });
+                }
+                self.host.on_drag_entered(surface, data);
+                redraw(&window);
+            }
+            WindowEvent::HoveredFileCancelled => {
+                #[cfg(target_os = "linux")]
+                {
+                    self.drag_hover = None;
+                }
+                self.host.on_drag_left(surface);
+                redraw(&window);
+            }
+            WindowEvent::DroppedFile(path) => {
+                #[cfg(target_os = "linux")]
+                {
+                    self.drag_hover = None;
+                }
+                let (x, y) = self.drag_point(surface);
+                self.host.on_drop(surface, file_drop(&path, (x, y)));
+                redraw(&window);
+            }
+
+            // RFC-0073 §2: where the window is, so a drag that ends outside
+            // can report a screen point. Logical pixels, like every pointer
+            // position the host forwards.
+            WindowEvent::Moved(position) => {
+                let logical = position.to_logical::<f64>(window.scale_factor());
+                self.host.on_window_moved(surface, logical.x, logical.y);
+            }
+
             WindowEvent::ModifiersChanged(state) => {
                 self.modifiers = to_key_modifiers(state.state());
                 // The host stamps them onto the events it creates next
@@ -1119,6 +1410,30 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                     return;
                 }
             }
+            #[cfg(target_os = "macos")]
+            UserEvent::DragEntered(surface, data) => {
+                self.host.on_drag_entered(surface, data);
+                if let Some(slot) = self.slots.get(surface) {
+                    slot.window.request_redraw();
+                }
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            UserEvent::DragLeft(surface) => {
+                self.host.on_drag_left(surface);
+                if let Some(slot) = self.slots.get(surface) {
+                    slot.window.request_redraw();
+                }
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            UserEvent::Drop(surface, data) => {
+                self.host.on_drop(surface, data);
+                if let Some(slot) = self.slots.get(surface) {
+                    slot.window.request_redraw();
+                }
+                return;
+            }
         }
         if self.multi {
             self.sync_surfaces(event_loop);
@@ -1145,6 +1460,18 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        while let Some(req) = self.host.take_drag_out() {
+            #[cfg(target_os = "macos")]
+            if let Some(slot) = self.slots.get(req.surface) {
+                macos_dnd::begin_drag_out(&slot.window, req.kind, &req.value);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = req;
+        }
+        // While a file drag hovers an X11 window, follow the pointer; the
+        // flow set below keeps the loop waking on a timer only while the
+        // hover is on.
+        self.poll_drag_hover();
         let now = std::time::Instant::now();
         let wants = self.host.wants_frames();
         // RFC-0072 §3 (Wayland): declare a stall once the grace period has
@@ -1186,18 +1513,18 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             // Every window that asked this round is drawn together, so the
             // glyph atlas is trimmed once (RFC-0068 §5).
             self.flush_redraws(event_loop);
-            event_loop.set_control_flow(control_flow_with_deadline(
+            event_loop.set_control_flow(self.end_of_iteration_flow(control_flow_with_deadline(
                 self.poll, wants, all_hidden, deadline,
-            ));
+            )));
             if self.poll && wants && !all_hidden {
                 self.sync_surfaces(event_loop);
             }
             self.arm_stalled_reveals();
             return;
         }
-        event_loop.set_control_flow(control_flow_with_deadline(
+        event_loop.set_control_flow(self.end_of_iteration_flow(control_flow_with_deadline(
             self.poll, wants, all_hidden, deadline,
-        ));
+        )));
         if self.poll && wants && !all_hidden {
             if let Some(slot) = self.slots.get(SurfaceId::MAIN) {
                 slot.window.request_redraw();
@@ -1590,5 +1917,71 @@ mod tests {
         assert!(!stall_tracking_active(true, false));
         assert!(!stall_tracking_active(false, true));
         assert!(!stall_tracking_active(false, false));
+    }
+
+    #[test]
+    fn a_file_event_is_a_drop_of_its_path_at_the_pointer() {
+        let data = file_drop(std::path::Path::new("/tmp/a.txt"), (12.0, 34.0));
+        assert_eq!(data.files, ["/tmp/a.txt"]);
+        assert_eq!(data.at, (12.0, 34.0));
+        assert!(data.urls.is_empty() && data.text.is_none() && data.image.is_none());
+    }
+
+    #[test]
+    fn a_file_event_routes_to_the_drag_position_not_the_stale_cursor() {
+        // The stale cursor is where the last move into the window left the
+        // pointer (here, outside it entirely, from window creation). The
+        // point asked of the X server is where the pointer actually is,
+        // and it is the one the drop must land on.
+        assert_eq!(
+            drag_event_point((-5.0, 533.0), Some((280.0, 60.0))),
+            (280.0, 60.0)
+        );
+        // With no drag heard of, the last move is all there is.
+        assert_eq!(drag_event_point((-5.0, 533.0), None), (-5.0, 533.0));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_moved_hover_reports_the_new_position_and_a_still_one_does_not() {
+        // The pointer moved since the last report: the hover is re-reported
+        // at the new point, so `drag_over` follows it.
+        assert_eq!(
+            moved_hover((10.0, 10.0), Some((24.0, 40.0))),
+            Some((24.0, 40.0))
+        );
+        // Standing still: nothing to re-report.
+        assert_eq!(moved_hover((10.0, 10.0), Some((10.0, 10.0))), None);
+        // Off X11 there is no position to ask; the hover stays where it was.
+        assert_eq!(moved_hover((10.0, 10.0), None), None);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_loop_wakes_on_a_timer_only_while_a_hover_is_on() {
+        let now = Instant::now();
+        // While a file drag hovers an X11 window and the loop would block,
+        // it wakes about every 16 ms to follow the pointer.
+        assert_eq!(HOVER_POLL_INTERVAL, Duration::from_millis(16));
+        assert_eq!(
+            hover_control_flow(true, ControlFlow::Wait, now),
+            ControlFlow::WaitUntil(now + HOVER_POLL_INTERVAL)
+        );
+        // Once the hover ends nothing polls: a settled app keeps waiting for
+        // OS events, and one with frame work keeps its Poll.
+        assert_eq!(
+            hover_control_flow(false, ControlFlow::Wait, now),
+            ControlFlow::Wait
+        );
+        assert_eq!(
+            hover_control_flow(false, ControlFlow::Poll, now),
+            ControlFlow::Poll
+        );
+        // A spinning loop already wakes every iteration, hover or not, so it
+        // is left alone.
+        assert_eq!(
+            hover_control_flow(true, ControlFlow::Poll, now),
+            ControlFlow::Poll
+        );
     }
 }

@@ -30,6 +30,7 @@ mod control_grow;
 mod controller_boundary;
 mod cursor;
 mod disabled_gate;
+mod drag_and_drop;
 mod ecosystem_vector_wrapper;
 mod element_measure;
 mod event_exposure;

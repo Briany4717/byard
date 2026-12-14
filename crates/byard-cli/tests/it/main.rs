@@ -24,6 +24,7 @@ mod corner_smoothing_example;
 mod data_ops_example;
 mod diagnostics_shape;
 mod drag_step;
+mod drop_step;
 mod error_overlay_example;
 mod example_roots;
 mod fmt;

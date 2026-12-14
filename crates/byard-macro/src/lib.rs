@@ -235,12 +235,22 @@ fn classify(f: &syn::ImplItemFn) -> syn::Result<Method> {
 /// the reply future is `'static`), and its `Ok`/`Err` map back through
 /// `IntoHostValue`. A synchronous method is called when the future is first
 /// polled, which is on the pool and not on the logic thread.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one walk of the impl that emits every arm; splitting it would only move the same lines"
+)]
 fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
     let self_ty = &input.self_ty;
 
     // One match arm per method; what cannot be one is an error, reported
     // beside the untouched impl so nothing else of the person's code is lost.
     let mut arms = Vec::new();
+    // The stream half: one `invoke_stream` arm per stream method, and the
+    // names the descriptor reports to the interpreter and the checker.
+    let mut stream_arms = Vec::new();
+    let mut stream_names: Vec<String> = Vec::new();
+    let mut latest_names: Vec<String> = Vec::new();
+    let mut complete_names: Vec<String> = Vec::new();
     let mut errors: Option<syn::Error> = None;
     // (name in Byld, name in Rust) of each method taken so far, to refuse two
     // that would be one name, and to answer the Rust spelling with the Byld one.
@@ -257,13 +267,17 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
             }
         }
         let ident = &f.sig.ident;
-        let name_str = match method_name(f) {
-            Ok(name) => name,
+        let attrs = match method_attrs(f) {
+            Ok(attrs) => attrs,
             Err(e) => {
                 refuse(&mut errors, e);
                 continue;
             }
         };
+        let name_str = attrs
+            .rename
+            .clone()
+            .unwrap_or_else(|| names::of_ident(ident));
         let rust_name = ident.unraw().to_string();
         if let Some((_, other)) = taken.iter().find(|(public, _)| *public == name_str) {
             let e = syn::Error::new_spanned(
@@ -280,16 +294,45 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
         spelled.push((name_str.clone(), rust_name));
 
         let (binds, call_args) = bind_arguments(f);
-        let dispatch = dispatch(f, &call_args);
-
-        arms.push(quote! {
-            #name_str => {
-                let mut __args = __args.into_iter();
-                #(#binds)*
-                let __this = ::core::clone::Clone::clone(self);
-                ::std::boxed::Box::pin(async move { #dispatch })
+        let shape = match &f.sig.output {
+            ReturnType::Type(_, ty) => stream_shape(ty),
+            ReturnType::Default => None,
+        };
+        if let Some(shape) = shape {
+            stream_names.push(name_str.clone());
+            if attrs.latest {
+                latest_names.push(name_str.clone());
             }
-        });
+            if attrs.complete {
+                complete_names.push(name_str.clone());
+            }
+            stream_arms.push(stream_arm(f, &shape, &name_str, &binds, &call_args));
+            // A stream method called with `ok`/`err` still has to say
+            // something useful rather than "unknown method".
+            arms.push(not_a_future_arm(&name_str));
+        } else {
+            if attrs.latest {
+                refuse(
+                    &mut errors,
+                    syn::Error::new_spanned(
+                        ident,
+                        "`latest` applies to a stream method: a one-shot call has one answer",
+                    ),
+                );
+            }
+            if attrs.complete {
+                complete_names.push(name_str.clone());
+            }
+            let dispatch = dispatch(f, &call_args);
+            arms.push(quote! {
+                #name_str => {
+                    let mut __args = __args.into_iter();
+                    #(#binds)*
+                    let __this = ::core::clone::Clone::clone(self);
+                    ::std::boxed::Box::pin(async move { #dispatch })
+                }
+            });
+        }
     }
 
     // A view that calls the Rust spelling is told the Byld one, rather than
@@ -305,6 +348,41 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
     }
 
     let errors = errors.map(syn::Error::into_compile_error);
+    let stream_methods = (!stream_names.is_empty()).then(|| {
+        quote! {
+            fn stream_methods(&self) -> &'static [&'static str] {
+                &[#(#stream_names),*]
+            }
+        }
+    });
+    let latest_methods = (!latest_names.is_empty()).then(|| {
+        quote! {
+            fn latest_methods(&self) -> &'static [&'static str] {
+                &[#(#latest_names),*]
+            }
+        }
+    });
+    let completes_on_unmount = (!complete_names.is_empty()).then(|| {
+        quote! {
+            fn completes_on_unmount(&self, method: &str) -> bool {
+                matches!(method, #(#complete_names)|*)
+            }
+        }
+    });
+    let invoke_stream = (!stream_arms.is_empty()).then(|| {
+        quote! {
+            fn invoke_stream(
+                &self,
+                method: &str,
+                __args: ::std::vec::Vec<::byard::bridge::HostValue>,
+            ) -> ::core::option::Option<::byard::bridge::BoxStream> {
+                match method {
+                    #(#stream_arms)*
+                    _ => ::core::option::Option::None,
+                }
+            }
+        }
+    });
     quote! {
         #errors
         // A controller method is `async` because the boundary is async, not
@@ -319,6 +397,10 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
             fn type_name(&self) -> &'static str {
                 ::core::stringify!(#self_ty)
             }
+
+            #stream_methods
+            #latest_methods
+            #completes_on_unmount
 
             fn invoke(
                 &self,
@@ -341,6 +423,8 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
                     }
                 }
             }
+
+            #invoke_stream
         }
     }
 }
@@ -405,6 +489,109 @@ fn dispatch(
     }
 }
 
+/// The `invoke_stream` arm of a stream method (RFC-0070 §1): converts the
+/// arguments, starts the method, then forwards each item through
+/// `IntoHostValue` into a [`feed`](::byard::bridge::feed). Doing it with `feed`
+/// keeps every return shape (a stream, a `Result` of one, an item that is
+/// itself a `Result`, an `async fn`) on one path.
+fn stream_arm(
+    f: &syn::ImplItemFn,
+    shape: &StreamShape<'_>,
+    name: &str,
+    binds: &[proc_macro2::TokenStream],
+    call_args: &[proc_macro2::TokenStream],
+) -> proc_macro2::TokenStream {
+    let ident = &f.sig.ident;
+    let is_async = f.sig.asyncness.is_some();
+    let call = if is_async {
+        quote! { __this.#ident(#(#call_args),*).await }
+    } else {
+        quote! { __this.#ident(#(#call_args),*) }
+    };
+    let start = if shape.outer_result {
+        quote! {
+            let __stream = match #call {
+                ::core::result::Result::Ok(__s) => __s,
+                ::core::result::Result::Err(__e) => {
+                    let _ = __tx.send(::core::result::Result::Err(
+                        ::byard::bridge::IntoHostValue::into_host(__e)
+                    )).await;
+                    return;
+                }
+            };
+        }
+    } else {
+        quote! { let __stream = #call; }
+    };
+    let send_item = if is_result(shape.item) {
+        quote! {
+            match __item {
+                ::core::result::Result::Ok(__v) => {
+                    if __tx.send(::core::result::Result::Ok(
+                        ::byard::bridge::IntoHostValue::into_host(__v)
+                    )).await.is_err() {
+                        return;
+                    }
+                }
+                ::core::result::Result::Err(__e) => {
+                    let _ = __tx.send(::core::result::Result::Err(
+                        ::byard::bridge::IntoHostValue::into_host(__e)
+                    )).await;
+                    return;
+                }
+            }
+        }
+    } else {
+        quote! {
+            if __tx.send(::core::result::Result::Ok(
+                ::byard::bridge::IntoHostValue::into_host(__item)
+            )).await.is_err() {
+                return;
+            }
+        }
+    };
+    quote! {
+        #name => {
+            let mut __args = __args.into_iter();
+            #(#binds)*
+            let __this = ::core::clone::Clone::clone(self);
+            ::core::option::Option::Some(::std::boxed::Box::pin(
+                ::byard::bridge::feed(move |__tx| async move {
+                    #start
+                    let mut __stream = ::std::pin::pin!(__stream);
+                    while let ::core::option::Option::Some(__item) =
+                        ::byard::bridge::next_item(&mut __stream).await
+                    {
+                        #send_item
+                    }
+                })
+            ))
+        }
+    }
+}
+
+/// The `invoke` arm of a stream method, reached only when a view wrote
+/// `ok`/`err` where it needed `each`/`done`: says so instead of "unknown".
+fn not_a_future_arm(name: &str) -> proc_macro2::TokenStream {
+    quote! {
+        #name => ::std::boxed::Box::pin(async move {
+            ::core::result::Result::Err(::byard::bridge::HostValue::Record(::std::vec![
+                (
+                    ::std::string::String::from("kind"),
+                    ::byard::bridge::HostValue::Str(::std::string::String::from("not_a_future")),
+                ),
+                (
+                    ::std::string::String::from("message"),
+                    ::byard::bridge::HostValue::Str(::std::format!(
+                        "`{}` is a stream: use `each`/`done` arms",
+                        #name
+                    )),
+                ),
+            ]))
+        }),
+    }
+}
+
 /// For each method a view would call by a different name than Rust's, an arm
 /// that answers the Rust spelling with the Byld one, rather than leaving the
 /// author to wonder why a method visible in the source is "unknown".
@@ -436,33 +623,130 @@ fn refuse(errors: &mut Option<syn::Error>, e: syn::Error) {
     }
 }
 
+/// What a method's `#[byard(…)]` attributes say.
+#[derive(Default)]
+struct MethodAttrs {
+    /// The name a view calls it by, when renamed.
+    rename: Option<String>,
+    /// Keep only the newest item of a stream per tick.
+    latest: bool,
+    /// Do not cancel it when its scope unmounts.
+    complete: bool,
+}
+
 /// The name a view calls `f` by: its `#[byard(rename = "…")]`, or its Rust name
-/// in camelCase.
-fn method_name(f: &syn::ImplItemFn) -> syn::Result<String> {
-    let mut rename: Option<String> = None;
+/// in camelCase, and the other things its `#[byard(…)]` says.
+fn method_attrs(f: &syn::ImplItemFn) -> syn::Result<MethodAttrs> {
+    let mut attrs = MethodAttrs::default();
     for attr in f.attrs.iter().filter(|a| a.path().is_ident("byard")) {
         attr.parse_nested_meta(|meta| {
-            if !meta.path.is_ident("rename") {
-                return Err(meta.error("unknown `byard` option; the only one is `rename = \"…\"`"));
+            if meta.path.is_ident("rename") {
+                if attrs.rename.is_some() {
+                    return Err(meta.error("`rename` is given twice"));
+                }
+                let name: syn::LitStr = meta.value()?.parse()?;
+                if name.value().is_empty() {
+                    return Err(syn::Error::new(name.span(), "a method needs a name"));
+                }
+                attrs.rename = Some(name.value());
+                return Ok(());
             }
-            if rename.is_some() {
-                return Err(meta.error("`rename` is given twice"));
+            if meta.path.is_ident("latest") {
+                attrs.latest = true;
+                return Ok(());
             }
-            let name: syn::LitStr = meta.value()?.parse()?;
-            if name.value().is_empty() {
-                return Err(syn::Error::new(name.span(), "a method needs a name"));
+            if meta.path.is_ident("complete") {
+                attrs.complete = true;
+                return Ok(());
             }
-            rename = Some(name.value());
-            Ok(())
+            Err(meta.error(
+                "unknown `byard` option; the options are `rename = \"…\"`, `latest` and `complete`",
+            ))
         })?;
     }
-    Ok(rename.unwrap_or_else(|| names::of_ident(&f.sig.ident)))
+    Ok(attrs)
 }
 
 /// Whether a return type is syntactically a `Result<…>` (so `invoke` maps its
 /// `Ok`/`Err` arms).
 fn is_result(ty: &Type) -> bool {
     matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Result"))
+}
+
+/// What a stream-returning method's return type says (RFC-0070 §1).
+struct StreamShape<'a> {
+    /// `Result<impl Stream<…>, E>`: the stream itself may fail to start.
+    outer_result: bool,
+    /// The item the stream yields.
+    item: &'a Type,
+}
+
+/// Reads `impl Stream<Item = T>`, `Result<impl Stream<Item = T>, E>` and their
+/// parenthesized forms. `None` for anything else, which is a one-shot method.
+fn stream_shape(ty: &Type) -> Option<StreamShape<'_>> {
+    match ty {
+        Type::ImplTrait(t) => stream_item(&t.bounds).map(|item| StreamShape {
+            outer_result: false,
+            item,
+        }),
+        Type::Paren(p) => stream_shape(&p.elem),
+        Type::Group(g) => stream_shape(&g.elem),
+        Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Result") => {
+            let first = result_ok_type(ty)?;
+            let inner = stream_shape(first)?;
+            Some(StreamShape {
+                outer_result: true,
+                item: inner.item,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The `Item = …` of an `impl … Stream<Item = …>` bound list.
+fn stream_item(
+    bounds: &syn::punctuated::Punctuated<syn::TypeParamBound, syn::Token![+]>,
+) -> Option<&Type> {
+    for bound in bounds {
+        let syn::TypeParamBound::Trait(t) = bound else {
+            continue;
+        };
+        let Some(segment) = t.path.segments.last() else {
+            continue;
+        };
+        if segment.ident != "Stream" {
+            continue;
+        }
+        let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+            continue;
+        };
+        for arg in &args.args {
+            if let syn::GenericArgument::AssocType(assoc) = arg
+                && assoc.ident == "Item"
+            {
+                return Some(&assoc.ty);
+            }
+        }
+    }
+    None
+}
+
+/// The `T` of a `Result<T, E>` written as a path.
+fn result_ok_type(ty: &Type) -> Option<&Type> {
+    let Type::Path(p) = ty else {
+        return None;
+    };
+    let segment = p.path.segments.last()?;
+    if segment.ident != "Result" {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return None;
+    };
+    args.args.iter().find_map(|arg| match arg {
+        syn::GenericArgument::Type(ty) => Some(ty),
+        _ => None,
+    })
 }
 
 /// Maps a Rust field type to the byld type name the interpreter understands.

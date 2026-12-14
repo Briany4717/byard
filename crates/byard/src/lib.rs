@@ -28,6 +28,21 @@ mod shot;
 pub use shot::Shot;
 
 pub use app::App;
+pub use byard_platform::{MainReply, MainThreadClosed, on_main};
+
+/// The native window a view is drawn in (RFC-0069 §1): [`WindowContext`], the
+/// `raw-window-handle` 0.6 handle it carries, the [`Windows`] a main-thread
+/// closure asks by name, and the [`WindowView`] a host tells when a window is
+/// made or goes.
+pub use byard_core::window::{
+    WindowContext, WindowEntry, WindowHandleSource, WindowView, WindowViews, Windows,
+};
+
+/// The `raw-window-handle` 0.6 traits and types [`WindowContext`] speaks:
+/// [`HasWindowHandle`](byard_core::raw_window_handle::HasWindowHandle),
+/// [`HasDisplayHandle`](byard_core::raw_window_handle::HasDisplayHandle) and the
+/// borrowed handles they return.
+pub use byard_core::raw_window_handle;
 
 /// Where the app named `app_id` keeps its data: the directory `Store` writes in.
 /// See [`byard_core::cap::data_dir`].

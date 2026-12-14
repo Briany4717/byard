@@ -42,6 +42,11 @@ pub mod render;
 pub mod surface;
 pub mod telemetry;
 pub mod text;
+pub mod window;
+
+/// The borrowed-handle traits [`window::WindowContext`] implements, so an app
+/// can name `HasWindowHandle` without a dependency of its own (RFC-0069 §1).
+pub use raw_window_handle;
 
 pub use clipboard::{Clipboard, MemoryClipboard};
 pub use encoder::BoxInstance;
@@ -60,6 +65,9 @@ pub use relay::Wake;
 pub use surface::{
     HIDDEN_GRACE, PerSurface, SafeInsets, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind,
     SurfaceSpec, SurfaceVisibility, Titlebar,
+};
+pub use window::{
+    WindowContext, WindowEntry, WindowHandleSource, WindowView, WindowViews, Windows,
 };
 
 /// Trait representing a logic tick execution runner.

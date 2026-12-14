@@ -652,6 +652,7 @@ dependencies = [
  "image",
  "naga",
  "pollster 0.4.0",
+ "raw-window-handle",
  "reqwest",
  "rfd",
  "rustc-hash 2.1.2",

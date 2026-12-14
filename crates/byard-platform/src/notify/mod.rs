@@ -26,32 +26,6 @@ use byard_core::cap::system::{Notification, PanelKind, PanelOptions, SystemBridg
 /// the shell backend into its calloop loop.
 pub(crate) type ClickSink = Arc<dyn Fn(String) + Send + Sync>;
 
-/// One piece of work for the event loop's thread, which is the only thread
-/// `AppKit` may be called on.
-pub(crate) struct MainTask(Box<dyn FnOnce() + Send>);
-
-impl MainTask {
-    /// Wraps `task`.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) fn new(task: impl FnOnce() + Send + 'static) -> Self {
-        Self(Box::new(task))
-    }
-
-    /// Runs it, on the thread it was sent to.
-    pub(crate) fn run(self) {
-        (self.0)();
-    }
-}
-
-impl std::fmt::Debug for MainTask {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("MainTask")
-    }
-}
-
-/// Sends a [`MainTask`] to the event loop's thread.
-pub(crate) type MainScheduler = Arc<dyn Fn(MainTask) + Send + Sync>;
-
 #[cfg(any(
     target_os = "linux",
     target_os = "freebsd",
@@ -87,7 +61,7 @@ pub(crate) fn set_main_window(window: &winit::window::Window) {
 /// What makes the bridge: [`bridge`] is the one a window host is given with
 /// `with_system_bridge`. The host calls it through this pointer, so a program
 /// whose app never asked for a bridge reaches none of the code behind it.
-pub(crate) type BridgeFactory = fn(&str, ClickSink, MainScheduler) -> Arc<dyn SystemBridge>;
+pub(crate) type BridgeFactory = fn(&str, ClickSink) -> Arc<dyn SystemBridge>;
 
 /// The platform's bridge, with the native panels added: they are the same on
 /// every platform (the `dialogs` feature of `byard-core`), so they are not
@@ -117,36 +91,24 @@ impl SystemBridge for WithPanels {
 }
 
 /// The `System` bridge for this platform and the panels, `app_id` naming the
-/// application to the OS, `on_click` receiving the id of a notification the
-/// user clicked and `on_main` running work on the event loop's thread where
-/// the platform requires it.
-pub(crate) fn bridge(
-    app_id: &str,
-    on_click: ClickSink,
-    on_main: MainScheduler,
-) -> Arc<dyn SystemBridge> {
-    Arc::new(WithPanels(platform_bridge(app_id, on_click, on_main)))
+/// application to the OS and `on_click` receiving the id of a notification the
+/// user clicked. Work that must run on the event loop's thread goes through
+/// [`on_main`](crate::on_main), the queue every host drains.
+pub(crate) fn bridge(app_id: &str, on_click: ClickSink) -> Arc<dyn SystemBridge> {
+    Arc::new(WithPanels(platform_bridge(app_id, on_click)))
 }
 
-/// The bridge for this platform, `app_id` naming the application to the OS,
-/// `on_click` receiving the id of a notification the user clicked and
-/// `on_main` running work on the event loop's thread where the platform
-/// requires it.
-#[cfg_attr(not(target_os = "macos"), allow(clippy::needless_pass_by_value))]
-fn platform_bridge(
-    app_id: &str,
-    on_click: ClickSink,
-    on_main: MainScheduler,
-) -> Arc<dyn SystemBridge> {
+/// The bridge for this platform, `app_id` naming the application to the OS and
+/// `on_click` receiving the id of a notification the user clicked.
+fn platform_bridge(app_id: &str, on_click: ClickSink) -> Arc<dyn SystemBridge> {
     #[cfg(target_os = "macos")]
     {
         let _ = app_id;
         macos::install_click(on_click);
-        macos::bridge(on_main)
+        macos::bridge()
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = on_main;
         windows::bridge(app_id, on_click)
     }
     #[cfg(any(
@@ -157,7 +119,6 @@ fn platform_bridge(
         target_os = "dragonfly"
     ))]
     {
-        let _ = on_main;
         linux::bridge(app_id, on_click)
     }
     #[cfg(not(any(
@@ -170,7 +131,7 @@ fn platform_bridge(
         target_os = "dragonfly"
     )))]
     {
-        let _ = (app_id, on_click, on_main);
+        let _ = (app_id, on_click);
         unsupported::bridge()
     }
 }

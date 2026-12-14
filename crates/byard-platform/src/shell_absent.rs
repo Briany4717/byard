@@ -42,6 +42,23 @@ impl ShellHost {
         self
     }
 
+    /// Tells a view about every surface, as on Linux; nothing here.
+    #[must_use]
+    pub fn with_window_view(self, _view: impl byard_core::window::WindowView + 'static) -> Self {
+        self
+    }
+
+    /// Gives the host the views it tells about its surfaces, as on Linux;
+    /// nothing here.
+    #[must_use]
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "matches the Linux ShellHost builder"
+    )]
+    pub fn with_window_views(self, _views: byard_core::window::WindowViews) -> Self {
+        self
+    }
+
     /// Listens for arguments forwarded from a second launch of this app.
     #[cfg(feature = "system")]
     #[must_use]

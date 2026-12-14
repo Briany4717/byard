@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Poll, Waker};
 
-use super::{ClickSink, MainScheduler, MainTask};
+use super::ClickSink;
 use block2::{Block, RcBlock};
 use byard_core::bridge::BoxFuture;
 use byard_core::cap::system::{Notification, SystemBridge, SystemError};
@@ -128,10 +128,9 @@ enum Permission {
     Denied(String),
 }
 
-/// The bridge: what runs `AppKit` work on the event loop's thread.
-struct MacBridge {
-    on_main: MainScheduler,
-}
+/// The bridge. `AppKit` work goes to the event loop's thread through the
+/// host's main-thread queue.
+struct MacBridge;
 
 impl SystemBridge for MacBridge {
     fn notify(&self, notification: Notification) -> BoxFuture<'static, Result<(), SystemError>> {
@@ -160,19 +159,21 @@ impl MacBridge {
         if MainThreadMarker::new().is_some() {
             return work();
         }
-        (self.on_main)(MainTask::new(move || {
+        // The reply only says whether it ran; a host that already ended
+        // has no dock to update.
+        let _ = crate::main_thread::on_main(move |_windows| {
             if let Err(error) = work() {
                 eprintln!("  the dock was not updated: {}", error.message);
             }
-        }));
+        });
         Ok(())
     }
 }
 
 /// Makes the bridge, installing the notification center's delegate and the
 /// click sink.
-pub(crate) fn bridge(on_main: MainScheduler) -> Arc<dyn SystemBridge> {
-    Arc::new(MacBridge { on_main })
+pub(crate) fn bridge() -> Arc<dyn SystemBridge> {
+    Arc::new(MacBridge)
 }
 
 /// Points clicks at `on_click`, called once by the host when the loop is made.

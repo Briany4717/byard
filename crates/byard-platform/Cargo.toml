@@ -34,6 +34,9 @@ wgpu.workspace = true
 # downstream crates can depend on byard-platform without ever importing winit
 # themselves.
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11"] }
+# RFC-0069 §1: the borrowed handle traits a main-thread closure receives, and
+# the Wayland surface backend's raw handle. The crate is types and no code.
+raw-window-handle = { version = "0.6", features = ["std"] }
 # RFC-0042: the accessibility tree, mapped onto AccessKit and handed to the
 # platform's screen-reader API (AT-SPI on Linux, UI Automation on Windows,
 # NSAccessibility on macOS). Opt-in, behind the `a11y` feature: an app that
@@ -122,9 +125,6 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
     "Win32_UI_WindowsAndMessaging",
 ] }
-# Toast notifications and the taskbar overlay add their own bindings with
-# `system`.
-raw-window-handle = { version = "0.6", optional = true }
 
 # RFC-0068 §8: the Wayland shell backend, which runs every program on a
 # Wayland session (windows as xdg_toplevel, menus as xdg_popup). Built on
@@ -190,7 +190,6 @@ system = [
     "windows/UI_Notifications",
     "windows/Win32_System_Com",
     "windows/Win32_UI_Shell",
-    "dep:raw-window-handle",
 ]
 # Kept for compatibility: the Wayland shell backend is no longer optional, it
 # is always built on Linux and chosen at run time from WAYLAND_DISPLAY, so this

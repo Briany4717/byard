@@ -50,6 +50,7 @@ use byard_core::bridge::{Controller, ControllerRegistry};
 use byard_core::frame::{RenderFrame, TargetId};
 use byard_core::relay::IoResult;
 use byard_core::telemetry::trace::TraceWriter;
+use byard_core::window::WindowViews;
 use byard_project::ProjectError;
 
 use crate::report::{ByardErrorExt as _, CompileReport, Fault, FaultHook, FaultLog};
@@ -115,6 +116,8 @@ pub struct App {
     /// What the Rust half frees when memory is short: see
     /// [`on_memory_pressure`](App::on_memory_pressure).
     pub(crate) on_memory_pressure: Option<MemoryPressureHook>,
+    /// The views this app tells about its windows (RFC-0069 §1).
+    views: WindowViews,
 }
 
 /// The program a running app reloads into, and the watcher that sends it.
@@ -159,6 +162,7 @@ impl App {
             trace: None,
             on_fault: None,
             on_memory_pressure: None,
+            views: WindowViews::new(),
         }
     }
 
@@ -346,6 +350,43 @@ impl App {
         self
     }
 
+    /// Registers a view that is told about the window it is drawn in
+    /// (RFC-0069 §1).
+    ///
+    /// A view that draws through the engine is told of its window through the
+    /// frame. A view that draws in the window itself (the Rust half of an
+    /// embedded OS view, a video layer, a map SDK) or a controller that wants
+    /// to place something in it needs the window's handle: to share a texture
+    /// with it, anchor a share sheet to it, ask the platform for its own view
+    /// of the world. This registers such a view, which [`run`](App::run) then
+    /// tells, when its window is made, and tells it is going, before the
+    /// window is dropped.
+    ///
+    /// The view is not `Send`: it is told on the thread that owns the window,
+    /// the main thread, which is the thread a [`WindowContext`](byard_core::window::WindowContext)
+    /// is borrowed on. A controller reaches a window by its `as` name with
+    /// [`byard::on_main`](crate::on_main) instead. The view is `Default`, and
+    /// the app makes one when it registers it.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), byard::ByardError> {
+    /// #[derive(Default)]
+    /// struct WebView;
+    /// impl byard::WindowView for WebView {
+    ///     fn window_attached(&mut self, _window: &byard::WindowContext<'_>) {}
+    ///     fn window_destroyed(&mut self, _window: &byard::WindowContext<'_>) {}
+    /// }
+    /// byard::App::new("src/main.byd")
+    ///     .window_view::<WebView>()
+    ///     .run()
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn window_view<V: byard_core::window::WindowView + Default + 'static>(mut self) -> Self {
+        self.views.add(V::default());
+        self
+    }
+
     /// Registers a shader of the app's own, so a native view can draw
     /// through it (RFC-0039).
     ///
@@ -526,6 +567,9 @@ impl App {
             size: (width, height),
             has_panel: shape.has_panel,
             icon,
+            // The views this app told about windows, so the host can hand the
+            // window a view is drawn in when its window is made (RFC-0069 §1).
+            views: self.views,
             #[cfg(feature = "system")]
             single_instance_lock,
         }
@@ -572,6 +616,7 @@ struct Launch {
     size: (u32, u32),
     has_panel: bool,
     icon: Option<(Vec<u8>, u32, u32)>,
+    views: WindowViews,
     #[cfg(feature = "system")]
     single_instance_lock: Option<byard_platform::single_instance::InstanceLock>,
 }
@@ -590,8 +635,9 @@ impl Launch {
             // Wayland shell backend (RFC-0068 §8): windows are xdg_toplevels,
             // and a menu of a window is an xdg_popup of it, which winit cannot
             // make. Without one (X11) the program runs on winit as before.
-            let mut shell =
-                byard_platform::ShellHost::new(self.title, self.window_id).with_size(width, height);
+            let mut shell = byard_platform::ShellHost::new(self.title, self.window_id)
+                .with_size(width, height)
+                .with_window_views(self.views);
             if windows_only {
                 shell = shell.windows_only();
             }
@@ -615,15 +661,18 @@ impl Launch {
             // missing the way it always has; elsewhere the build has no shell
             // backend at all.
             #[cfg(target_os = "linux")]
-            return byard_platform::ShellHost::new(self.title, self.window_id).run(host);
+            return byard_platform::ShellHost::new(self.title, self.window_id)
+                .with_window_views(self.views)
+                .run(host);
             #[cfg(not(target_os = "linux"))]
             {
                 drop(host);
                 return Err(ByardError::Platform(byard_platform::panels_not_built()));
             }
         }
-        let mut window =
-            byard_platform::WinitHost::new(self.title, width, height).with_app_id(self.window_id);
+        let mut window = byard_platform::WinitHost::new(self.title, width, height)
+            .with_app_id(self.window_id)
+            .with_window_views(self.views);
         #[cfg(feature = "system")]
         {
             window = window.with_system_bridge();

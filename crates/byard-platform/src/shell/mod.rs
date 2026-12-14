@@ -62,6 +62,7 @@ use std::time::{Duration, Instant};
 
 use byard_core::relay::FrameWaker;
 use byard_core::surface::InputRegion;
+use byard_core::window::{WindowContext, WindowViews};
 use byard_core::{
     ByardError, PerSurface, PlatformHost, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind,
     SurfaceSpec, WindowSize,
@@ -117,6 +118,8 @@ pub struct ShellHost {
     single_instance: Option<crate::single_instance::Forwarder>,
     #[cfg(feature = "system")]
     system_bridge: Option<crate::notify::BridgeFactory>,
+    /// The views this host tells about each surface (RFC-0069 §1).
+    views: WindowViews,
 }
 
 impl ShellHost {
@@ -143,6 +146,7 @@ impl ShellHost {
             single_instance: None,
             #[cfg(feature = "system")]
             system_bridge: None,
+            views: WindowViews::new(),
         }
     }
 
@@ -194,6 +198,29 @@ impl ShellHost {
     #[must_use]
     pub fn with_system_bridge(mut self) -> Self {
         self.system_bridge = Some(crate::notify::bridge);
+        self
+    }
+
+    /// Tells `view` about every surface this host makes (RFC-0069 §1).
+    ///
+    /// A panel is a `wl_surface` like any other, so the view receives the same
+    /// [`WindowContext`] a window gets, with its scale and its surface id.
+    #[must_use]
+    pub fn with_window_view(mut self, view: impl byard_core::window::WindowView + 'static) -> Self {
+        self.views.add(view);
+        self
+    }
+
+    /// Gives the host the views it tells about the surfaces it makes (RFC-0069
+    /// §1): the ones an app registered with `App::window_view`.
+    ///
+    /// A panel is a `wl_surface` like any other, so the view receives the same
+    /// [`WindowContext`](byard_core::window::WindowContext) a window gets, with
+    /// its scale and its surface id. A host with no views builds no context and
+    /// pays nothing for this.
+    #[must_use]
+    pub fn with_window_views(mut self, views: WindowViews) -> Self {
+        self.views = views;
         self
     }
 
@@ -317,6 +344,8 @@ pub(crate) struct Shell {
     dnd: dnd::DndState,
     wins: Windows,
     surfs: PerSurface<Surf>,
+    /// The views to tell about each surface (RFC-0069 §1).
+    views: WindowViews,
     visibility: crate::visibility::VisibilityTracker,
     waiting: Vec<Waiting>,
     /// Surfaces that may be able to draw this round.
@@ -384,8 +413,16 @@ fn resolve_connection<E>(
     }
 }
 
-#[allow(clippy::too_many_lines, reason = "the whole start of the backend")]
+/// Runs the shell and always removes the main-thread dispatcher afterwards,
+/// including when the loop fails to start or the connection drops.
 fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
+    let result = run_loop(cfg, host);
+    crate::main_thread::uninstall();
+    result
+}
+
+#[allow(clippy::too_many_lines, reason = "the whole start of the backend")]
+fn run_loop(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
     let conn = resolve_connection(cfg.connection, Connection::connect_to_env)
         .map_err(|e| wayland_err(cfg.windows_only, &e.to_string()))?;
     let (globals, mut queue) = registry_queue_init::<Shell>(&conn).map_err(|e| {
@@ -408,6 +445,9 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
     let mut event_loop: EventLoop<'static, Shell> = EventLoop::try_new().map_err(platform_error)?;
     let loop_handle = event_loop.handle();
     let (ping, ping_source) = make_ping().map_err(platform_error)?;
+    let main_ping = ping.clone();
+    let dispatcher = crate::main_thread::Dispatcher::make(move || main_ping.ping());
+    let _main_guard = crate::main_thread::install(dispatcher);
     let waker: FrameWaker = Arc::new(move || ping.ping());
 
     #[cfg(feature = "a11y")]
@@ -441,6 +481,7 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
             Windows::for_shell()
         },
         surfs: PerSurface::new(),
+        views: cfg.views,
         visibility: crate::visibility::VisibilityTracker::new(),
         waiting: Vec::new(),
         queued: Vec::new(),
@@ -550,8 +591,6 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
             Arc::new(move |id| {
                 let _ = notify_tx.send(id);
             }),
-            // No platform here needs work on the Wayland thread to draw a badge.
-            Arc::new(|_| {}),
         );
         shell.host.on_system_bridge(system_bridge);
     }
@@ -613,7 +652,30 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         let _ = child.kill();
     }
     shell.host.on_exit();
+    // No host is running after this, so `on_main` is closed before the
+    // views are told the windows are going.
+    crate::main_thread::uninstall();
     shell.fatal.take().map_or(Ok(()), Err)
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        if self.views.is_empty() {
+            return;
+        }
+        let targets: Vec<_> = self
+            .surfs
+            .iter()
+            .filter_map(|(id, surf)| {
+                handle::WaylandTarget::new(&self.conn, &surf.wl)
+                    .map(|target| (target, id, surf.scale))
+            })
+            .collect();
+        for (target, id, scale) in targets {
+            let context = WindowContext::new(&target, id, scale);
+            self.views.destroyed(&context);
+        }
+    }
 }
 
 impl Shell {
@@ -670,6 +732,7 @@ impl Shell {
     /// changed, make the panels that were waiting for a screen, and draw the
     /// surfaces that may.
     fn after_dispatch(&mut self) {
+        self.drain_main_jobs();
         while let Some(req) = self.host.take_drag_out() {
             self.start_drag_out(req);
         }
@@ -776,6 +839,50 @@ impl Shell {
 
     // ── surfaces ────────────────────────────────────────────────────────
 
+    /// Tells every view that `id`'s surface exists, with its `wl_surface`
+    /// handle (RFC-0069 §1). A panel is a surface like a window here.
+    fn attach_views(&mut self, id: SurfaceId) {
+        if self.views.is_empty() {
+            return;
+        }
+        let Some(surf) = self.surfs.get(id) else {
+            return;
+        };
+        let scale = surf.scale;
+        let Some(target) = handle::WaylandTarget::new(&self.conn, &surf.wl) else {
+            return;
+        };
+        let context = WindowContext::new(&target, id, scale);
+        self.views.attached(&context);
+    }
+
+    /// Runs what controllers queued with `byard::on_main` (RFC-0069 §1), with
+    /// every open surface, panels included, in the list.
+    fn drain_main_jobs(&mut self) {
+        let jobs = crate::main_thread::drain();
+        if jobs.is_empty() {
+            return;
+        }
+        let targets: Vec<_> = self
+            .surfs
+            .iter()
+            .filter_map(|(id, surf)| {
+                handle::WaylandTarget::new(&self.conn, &surf.wl)
+                    .map(|target| (target, id, surf.spec.name.clone(), surf.scale))
+            })
+            .collect();
+        let entries: Vec<_> = targets
+            .iter()
+            .map(|(target, id, name, scale)| {
+                byard_core::window::WindowEntry::new(name, *id, *scale, target)
+            })
+            .collect();
+        let windows = byard_core::window::Windows::new(entries);
+        for job in jobs {
+            job(&windows);
+        }
+    }
+
     /// Makes the surface of `id` from `spec`, or waits for its screen.
     fn make_surface(&mut self, id: SurfaceId, spec: &SurfaceSpec) -> Result<(), String> {
         match role_kind(spec)? {
@@ -866,6 +973,7 @@ impl Shell {
             ),
         );
         self.visibility.register(id);
+        self.attach_views(id);
         Ok(())
     }
 
@@ -909,6 +1017,7 @@ impl Shell {
         );
         self.visibility.register(id);
         self.host.on_safe_insets(id, byard_core::SafeInsets::ZERO);
+        self.attach_views(id);
         Ok(())
     }
 
@@ -971,6 +1080,7 @@ impl Shell {
             ),
         );
         self.visibility.register(id);
+        self.attach_views(id);
         Ok(())
     }
 
@@ -1082,6 +1192,12 @@ impl Shell {
         let Some(surf) = self.surfs.remove(id) else {
             return;
         };
+        if !self.views.is_empty()
+            && let Some(target) = handle::WaylandTarget::new(&self.conn, &surf.wl)
+        {
+            let context = WindowContext::new(&target, id, surf.scale);
+            self.views.destroyed(&context);
+        }
         self.visibility.unregister(id);
         if surf.drawable {
             self.host.on_surface_destroyed(id);

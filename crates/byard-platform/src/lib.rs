@@ -23,6 +23,7 @@ pub mod cursor;
 mod macos_dnd;
 #[cfg(target_os = "macos")]
 mod macos_open;
+mod main_thread;
 mod menus;
 #[cfg(feature = "system")]
 mod notify;
@@ -97,6 +98,7 @@ use chrome::Chrome;
 
 pub use clipboard::SystemClipboard;
 pub use cursor::{CursorSink, CursorTracker};
+pub use main_thread::{MainReply, MainThreadClosed, on_main};
 pub use pressure::PressureMonitor;
 pub use visibility::VisibilityTracker;
 
@@ -128,6 +130,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use byard_core::relay::FrameWaker;
+use byard_core::window::{WindowContext, WindowViews};
 use byard_core::{
     ByardError, DropData, GesturePhase, KeyModifiers, PlatformHost, PointerButton, PointerState,
     SurfaceId, SurfaceVisibility, SwipeDirection, WindowSize,
@@ -259,6 +262,9 @@ enum UserEvent {
     /// that changed in response to input. It carries no data; its only job is
     /// to wake a `Wait`-mode loop so it redraws the update.
     FramePublished,
+    /// A controller asked for something on the main thread (RFC-0069 §1):
+    /// jobs are in the dispatcher, and this only wakes the loop to drain them.
+    MainJobs,
     /// The screen-reader adapter has something to say (RFC-0042 §5): a reader
     /// connected or left, or asked a node to act.
     #[cfg(feature = "a11y")]
@@ -270,10 +276,6 @@ enum UserEvent {
     /// carrying the id it was posted with.
     #[cfg(feature = "system")]
     NotificationClicked(String),
-    /// Work the System bridge needs on this thread, which is the only one
-    /// some of its platform APIs may run on.
-    #[cfg(feature = "system")]
-    Main(notify::MainTask),
     /// Platform drag-and-drop hover entered or moved over `surface` (RFC-0073 §2).
     #[cfg(target_os = "macos")]
     DragEntered(SurfaceId, DropData),
@@ -319,6 +321,8 @@ pub struct WinitHost {
     /// [`WinitHost::with_system_bridge`]).
     #[cfg(feature = "system")]
     system_bridge: Option<notify::BridgeFactory>,
+    /// The views this host tells about the window (RFC-0069 §1).
+    views: WindowViews,
 }
 
 impl WinitHost {
@@ -336,6 +340,7 @@ impl WinitHost {
             single_instance: None,
             #[cfg(feature = "system")]
             system_bridge: None,
+            views: WindowViews::new(),
         }
     }
 
@@ -393,6 +398,29 @@ impl WinitHost {
         self
     }
 
+    /// Tells `view` about every window this host makes (RFC-0069 §1).
+    ///
+    /// The view receives the window's [`WindowContext`] when the window is
+    /// made and hears that it is going before the window is dropped, so a
+    /// handle it attached to is never left dangling. A host with no view
+    /// builds no context and pays nothing for this.
+    #[must_use]
+    pub fn with_window_view(mut self, view: impl byard_core::window::WindowView + 'static) -> Self {
+        self.views.add(view);
+        self
+    }
+
+    /// Gives the host the views it tells about the windows it makes (RFC-0069
+    /// §1): the ones an app registered with `App::window_view`.
+    ///
+    /// A host with no views builds no context and pays nothing for this, so
+    /// an app that registered none takes the same path as before.
+    #[must_use]
+    pub fn with_window_views(mut self, views: WindowViews) -> Self {
+        self.views = views;
+        self
+    }
+
     /// Runs the `winit` event loop until the window closes, dispatching
     /// every relevant OS event to `host`.
     ///
@@ -425,37 +453,18 @@ impl WinitHost {
         let event_loop = builder
             .build()
             .map_err(|e| ByardError::Platform(e.to_string()))?;
-        // The System bridge (RFC-0073 §5): notifications, dock or taskbar
-        // badges and progress, the click callback that wakes this loop, and
-        // the way back to this thread for the APIs that only run here.
+        // `System` (RFC-0073 §5, §6), when the app asked for it.
         #[cfg(feature = "system")]
-        let system_bridge = self.system_bridge.map(|make| {
-            let click_proxy = event_loop.create_proxy();
-            let main_proxy = event_loop.create_proxy();
-            make(
-                &self.app_id,
-                Arc::new(move |id| {
-                    let _ = click_proxy.send_event(UserEvent::NotificationClicked(id));
-                }),
-                Arc::new(move |task| {
-                    let _ = main_proxy.send_event(UserEvent::Main(task));
-                }),
-            )
-        });
+        let system_bridge = start_system(
+            &event_loop,
+            &self.app_id,
+            self.system_bridge,
+            self.single_instance,
+        );
         // The delegate winit just installed does not forward opened URLs or
         // files; this adds the two methods to it (RFC-0073 §6).
         #[cfg(target_os = "macos")]
         macos_open::install(event_loop.create_proxy());
-        #[cfg(feature = "system")]
-        if let Some(start) = self.single_instance {
-            let open_proxy = event_loop.create_proxy();
-            start(Box::new(move |item| {
-                #[cfg(any(target_os = "macos", target_os = "linux"))]
-                let _ = open_proxy.send_event(UserEvent::Opened(item));
-                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-                let _ = (&open_proxy, item);
-            }));
-        }
         // Poll mode for live-reload dev tools; Wait mode for shipped applications
         // (waits for OS events, no busy-loop, saves battery on static scenes).
         if self.poll {
@@ -483,6 +492,16 @@ impl WinitHost {
             }
         });
 
+        // RFC-0069 §1: the main thread's queue for controllers that ask for a
+        // window. The proxy only wakes the loop; the jobs wait in the
+        // dispatcher until `user_event` drains them.
+        let main_proxy = Mutex::new(event_loop.create_proxy());
+        let dispatcher = main_thread::Dispatcher::make(move || {
+            if let Ok(proxy) = main_proxy.lock() {
+                let _ = proxy.send_event(UserEvent::MainJobs);
+            }
+        });
+        let _main_guard = main_thread::install(dispatcher);
         #[cfg(target_os = "linux")]
         let x11_backend = {
             use winit::platform::x11::EventLoopExtX11;
@@ -502,6 +521,7 @@ impl WinitHost {
             height: self.height,
             icon: self.icon,
             app_id: self.app_id,
+            views: self.views,
             fatal: None,
             poll: self.poll,
             waker,
@@ -526,20 +546,59 @@ impl WinitHost {
             app.host.on_system_bridge(bridge);
         }
 
-        event_loop
+        let ran = event_loop
             .run_app(&mut app)
-            .map_err(|e| ByardError::Platform(e.to_string()))?;
+            .map_err(|e| ByardError::Platform(e.to_string()));
+        // No host is running after this, so `on_main` is closed before the
+        // views are told the windows are going.
+        main_thread::uninstall();
+        let fatal = app.fatal.take();
+        drop(app);
+        ran?;
 
-        match app.fatal {
-            Some(err) => Err(err),
-            None => Ok(()),
-        }
+        fatal.map_or(Ok(()), Err)
     }
+}
+
+/// Starts what `System` needs from this loop (RFC-0073 §5, §6): the bridge,
+/// whose notification clicks wake the loop (what must run on its thread goes
+/// through the main-thread queue), and the listener for a second launch's
+/// arguments.
+#[cfg(feature = "system")]
+fn start_system(
+    event_loop: &EventLoop<UserEvent>,
+    app_id: &str,
+    bridge: Option<notify::BridgeFactory>,
+    single_instance: Option<single_instance::Forwarder>,
+) -> Option<Arc<dyn byard_core::cap::system::SystemBridge>> {
+    let system_bridge = bridge.map(|make| {
+        let click_proxy = event_loop.create_proxy();
+        make(
+            app_id,
+            Arc::new(move |id| {
+                let _ = click_proxy.send_event(UserEvent::NotificationClicked(id));
+            }),
+        )
+    });
+    if let Some(start) = single_instance {
+        let open_proxy = event_loop.create_proxy();
+        start(Box::new(move |item| {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let _ = open_proxy.send_event(UserEvent::Opened(item));
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            let _ = (&open_proxy, item);
+        }));
+    }
+    system_bridge
 }
 
 /// One open window of the program: what the host keeps beside it.
 struct Slot {
     window: Arc<Window>,
+    /// The surface this window draws.
+    surface: SurfaceId,
+    /// The `as` name the program gave it, or its title.
+    name: String,
     /// The cursor's last position in this window, logical.
     cursor_pos: (f32, f32),
     /// The caret last handed to this window's IME, `None` while it is off
@@ -570,6 +629,8 @@ struct Slot {
 impl Slot {
     fn new(
         window: Arc<Window>,
+        surface: SurfaceId,
+        name: String,
         popup: Option<byard_core::surface::PopupSpec>,
         pending_reveal: bool,
     ) -> Self {
@@ -577,6 +638,8 @@ impl Slot {
             #[cfg(target_os = "linux")]
             x11_id: xlib_window_id(&window),
             window,
+            surface,
+            name,
             cursor_pos: (0.0, 0.0),
             ime_caret: None,
             popup,
@@ -835,6 +898,9 @@ struct WinitApp<H: PlatformHost> {
     icon: Option<(Vec<u8>, u32, u32)>,
     /// The id the desktop knows the window by.
     app_id: String,
+    /// The views the host tells about each window (RFC-0069 §1). Empty for a
+    /// program that uses none.
+    views: WindowViews,
     /// Set when a [`PlatformHost`] callback returns `Err`, since
     /// `ApplicationHandler`'s methods can't themselves return a `Result`.
     /// `WinitHost::run` checks this after the event loop exits and surfaces
@@ -944,6 +1010,10 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
             .map_err(|e| e.to_string());
         app.instance = Some(instance);
         made?;
+        if !app.views.is_empty() {
+            let context = WindowContext::new(&*window, id, window.scale_factor());
+            app.views.attached(&context);
+        }
         // The appearance the program opens in, from its first window.
         if app.slots.is_empty() {
             if let Some(theme) = window.theme() {
@@ -952,7 +1022,7 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
             }
         }
         app.menus.attach(id, &window);
-        let mut slot = Slot::new(window, spec.popup, pending_reveal);
+        let mut slot = Slot::new(window, id, spec.name.clone(), spec.popup, pending_reveal);
         slot.chrome.apply(&slot.window, spec);
         let insets = slot.chrome.insets(&slot.window);
         app.slots.insert(id, slot);
@@ -997,6 +1067,16 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
     }
 
     fn destroy(&mut self, id: SurfaceId) {
+        // Tell every view its window is going while the window is still here,
+        // so a handle it attached is valid for the whole call (RFC-0069 §1).
+        if !self.app.views.is_empty()
+            && let Some(slot) = self.app.slots.get(id)
+        {
+            let window = Arc::clone(&slot.window);
+            let surface = slot.surface;
+            let context = WindowContext::new(&*window, surface, window.scale_factor());
+            self.app.views.destroyed(&context);
+        }
         self.app.visibility.unregister(id);
         #[cfg(target_os = "macos")]
         if let Some(slot) = self.app.slots.get(id) {
@@ -1033,6 +1113,23 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
 
     fn exit(&mut self) {
         self.event_loop.exit();
+    }
+}
+
+impl<H: PlatformHost> Drop for WinitApp<H> {
+    fn drop(&mut self) {
+        if self.views.is_empty() {
+            return;
+        }
+        let windows: Vec<(Arc<Window>, SurfaceId)> = self
+            .slots
+            .iter()
+            .map(|(id, slot)| (Arc::clone(&slot.window), id))
+            .collect();
+        for (window, surface) in windows {
+            let context = WindowContext::new(&*window, surface, window.scale_factor());
+            self.views.destroyed(&context);
+        }
     }
 }
 
@@ -1346,6 +1443,33 @@ impl<H: PlatformHost> WinitApp<H> {
             }
         }
     }
+
+    /// Runs the closures controllers queued with `byard::on_main`
+    /// (RFC-0069 §1), with the windows open right now. The closures cannot
+    /// reach back into the app; each gets a [`byard_core::window::Windows`]
+    /// that borrows the slots for the call.
+    fn drain_main_jobs(&mut self) {
+        let jobs = main_thread::drain();
+        if jobs.is_empty() {
+            return;
+        }
+        let entries: Vec<byard_core::window::WindowEntry<'_>> = self
+            .slots
+            .iter()
+            .map(|(id, slot)| {
+                byard_core::window::WindowEntry::new(
+                    &slot.name,
+                    id,
+                    slot.window.scale_factor(),
+                    &*slot.window,
+                )
+            })
+            .collect();
+        let windows = byard_core::window::Windows::new(entries);
+        for job in jobs {
+            job(&windows);
+        }
+    }
 }
 
 impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
@@ -1429,6 +1553,11 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 .on_system_scheme(theme == winit::window::Theme::Dark);
         }
 
+        if !self.views.is_empty() {
+            let context = WindowContext::new(&*window, SurfaceId::MAIN, window.scale_factor());
+            self.views.attached(&context);
+        }
+
         // RFC-0073 §2: where the window is, so a drag that ends outside can
         // report the screen point even before the window is first moved.
         if let Ok(position) = window.outer_position() {
@@ -1441,8 +1570,10 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
         self.menus.attach(SurfaceId::MAIN, &window);
         #[cfg(target_os = "macos")]
         macos_dnd::attach(&window, SurfaceId::MAIN, self.access_proxy.clone());
-        self.slots
-            .insert(SurfaceId::MAIN, Slot::new(window, None, false));
+        self.slots.insert(
+            SurfaceId::MAIN,
+            Slot::new(window, SurfaceId::MAIN, self.title.clone(), None, false),
+        );
         if let Some(vis) = self.visibility.register(SurfaceId::MAIN) {
             self.host.on_surface_visibility(SurfaceId::MAIN, vis);
         }
@@ -1870,9 +2001,9 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 self.bring_forward();
                 self.host.on_notification_click(id);
             }
-            #[cfg(feature = "system")]
-            UserEvent::Main(task) => {
-                task.run();
+            UserEvent::MainJobs => {
+                self.drain_main_jobs();
+                return;
             }
             #[cfg(feature = "a11y")]
             UserEvent::Access(event) => {

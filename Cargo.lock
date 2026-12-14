@@ -613,6 +613,7 @@ dependencies = [
  "byard-macro",
  "byard-platform",
  "byard-project",
+ "byard-test-gpu",
  "crossbeam-channel",
  "image",
  "pollster",

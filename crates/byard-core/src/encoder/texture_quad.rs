@@ -158,14 +158,21 @@ impl RenderPipeline for TextureQuadPipeline {
         let Some(id) = cx.texture else {
             return;
         };
-        let Some(entry) = cx.persistent_textures.get(id) else {
-            // Released, or evicted before this frame drew it. The view is told
-            // through `on_texture_lost` and draws again when it has the pixels.
+        let bind_group = cx
+            .persistent_textures
+            .get(id)
+            .map(|entry| &entry.bind_group);
+        #[cfg(feature = "external-textures")]
+        let bind_group = bind_group.or_else(|| cx.external_textures.get_bind_group(id));
+        let Some(bind_group) = bind_group else {
+            // Released, evicted, or not yet signaled by an external producer.
+            // The view is told through `on_texture_lost` when lost and draws
+            // again when it has pixels.
             return;
         };
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, cx.viewport_bind_group, &[super::clip_offset(None)]);
-        pass.set_bind_group(1, &entry.bind_group, &[]);
+        pass.set_bind_group(1, bind_group, &[]);
         pass.set_vertex_buffer(0, cx.quad_buffer.slice(..));
         pass.set_vertex_buffer(1, cx.arena.slice(cx.instances));
         pass.set_vertex_buffer(2, cx.arena.slice(cx.depths));

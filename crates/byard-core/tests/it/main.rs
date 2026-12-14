@@ -8,6 +8,8 @@
 mod decorated_texture_pipelines;
 mod dev_surface_attribution;
 mod error_overlay_layer;
+#[cfg(feature = "external-textures")]
+mod external_texture;
 mod glyph_cache_reuse;
 mod incremental_scissor;
 mod instrumentation;

@@ -1070,7 +1070,9 @@ pub struct Interpreter {
     /// `slot`. `None` once retired so slots stay stable without shifting.
     native_views: Vec<Option<NativeEntry>>,
     /// The next identity [`mount_native_view`](Self::mount_native_view) hands
-    /// out.
+    /// out. The engine scopes a view's persistent textures by it (RFC-0069
+    /// §10a), and it is never reused, so a late notice cannot land in a view
+    /// that took an old slot.
     next_native_view_id: u64,
     /// Views that unmounted since the last frame was drawn, whose persistent
     /// textures the encoder must release (RFC-0069 §10a). Drained into the next
@@ -1332,8 +1334,8 @@ pub struct Interpreter {
     memory_pressure_hook: Option<Box<dyn FnMut(byard_core::MemoryPressure)>>,
 }
 
-/// One mounted native view and the wake slot its [`Wake`](byard_core::Wake)
-/// points to with a `Weak`.
+/// One mounted native view, its persistent-texture identity, and the wake slot
+/// its [`Wake`](byard_core::Wake) points to with a `Weak`.
 pub(super) struct NativeEntry {
     pub(super) view: Box<dyn byard_core::render::NativeView>,
     /// The view's identity, never reused: the engine scopes its persistent

@@ -65,6 +65,9 @@ wayland-shell = []
 # it through `cli`, and an app is not charged for that, since only this feature
 # lets `App::run` reach it.
 system = ["byard-platform/system"]
+# RFC-0069 §10b: zero-copy external GPU textures (`IOSurface`, `dmabuf`,
+# DXGI shared handle). Opt-in; nothing of it is compiled when off.
+external-textures = ["byard-core/external-textures"]
 
 [dev-dependencies]
 # One GPU device for the whole test process, used by one test at a time.

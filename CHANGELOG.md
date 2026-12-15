@@ -74,6 +74,8 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Package fonts.** Naming a package font on one text leaves the default face alone on the others. A bare name such as `font: Display` now suggests `"kit/Display"` when the package `kit` declares that face, including in the package's own views.
+
 - **Platform views in a window or panel.** An element's OS view was asked for when the view was lowered, before any surface had been reached, so its `Create` named the program's main surface instead of the window or panel it was drawn in. It is asked for on the first frame the element is drawn now, with the surface it is actually in; a view in a branch that is not shown asks for nothing until it is.
 - **A `NavStack` transition inside a `Window`.** The surface stopped drawing one frame into the animation, leaving the incoming screen half way on and the covered screen's platform view still shown. A structural transition now makes every surface want another frame until it settles.
 - **A persisted store kept a stale value.** Setting a key twice in a row, or changing several fields of a `store … persist` in one action, could leave the file with an earlier value: the writes ran as tasks the pool could start in either order. Controller calls now begin in the order the program made them, and `Store` keeps the last value set for each key.

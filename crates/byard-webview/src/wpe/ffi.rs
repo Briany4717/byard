@@ -99,6 +99,7 @@ symbols! {
     wpe_view_event: unsafe extern "C" fn(Ptr, Ptr),
     wpe_view_focus_in: unsafe extern "C" fn(Ptr),
     wpe_view_focus_out: unsafe extern "C" fn(Ptr),
+    wpe_event_touch_new: unsafe extern "C" fn(c_uint, Ptr, c_uint, u32, c_uint, u32, c_double, c_double) -> Ptr,
     wpe_event_unref: unsafe extern "C" fn(Ptr),
     wpe_event_pointer_button_new: unsafe extern "C" fn(c_uint, Ptr, c_uint, u32, c_uint, c_uint, c_double, c_double, c_uint) -> Ptr,
     wpe_event_pointer_move_new: unsafe extern "C" fn(c_uint, Ptr, c_uint, u32, c_uint, c_double, c_double, c_double, c_double) -> Ptr,

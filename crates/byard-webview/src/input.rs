@@ -22,6 +22,15 @@ pub(crate) mod modifier {
 /// One event for the page, in WPE's terms.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum PageInput {
+    /// A contact with a stable sequence for the duration of this touch.
+    Touch {
+        phase: u32,
+        sequence: u32,
+        x: f64,
+        y: f64,
+        modifiers: u32,
+        time: u32,
+    },
     /// A pointer button went down or up: `WPE_EVENT_POINTER_DOWN` or `_UP`.
     Button {
         press: bool,
@@ -66,11 +75,47 @@ pub(crate) enum PageInput {
 #[derive(Debug, Default)]
 pub(crate) struct Pointer {
     held: u32,
+    contacts: Vec<Option<byard_core::platform::PointerId>>,
 }
 
 impl Pointer {
     /// The page's event for `event`, or `None` for one a page has no use for.
     pub(crate) fn page_input(&mut self, event: &InputEvent) -> Option<PageInput> {
+        if event.pointer != byard_core::platform::PointerId::MOUSE
+            && matches!(
+                event.kind,
+                EventKind::PointerDown | EventKind::PointerUp | EventKind::PointerMove
+            )
+        {
+            let id = Some(event.pointer);
+            let active = self.contacts.iter().position(|&p| p == id);
+            let (slot, phase) = match event.kind {
+                EventKind::PointerDown => {
+                    let slot = active
+                        .or_else(|| self.contacts.iter().position(Option::is_none))
+                        .unwrap_or_else(|| {
+                            self.contacts.push(None);
+                            self.contacts.len() - 1
+                        });
+                    self.contacts[slot] = id;
+                    (slot, 9) // WPE_EVENT_TOUCH_DOWN
+                }
+                EventKind::PointerUp => {
+                    let slot = active?;
+                    self.contacts[slot] = None;
+                    (slot, 10) // WPE_EVENT_TOUCH_UP
+                }
+                _ => (active?, 11), // WPE_EVENT_TOUCH_MOVE
+            };
+            return Some(PageInput::Touch {
+                phase,
+                sequence: u32::try_from(slot + 1).ok()?,
+                x: event.pos.0.into(),
+                y: event.pos.1.into(),
+                modifiers: keyboard(event.mods),
+                time: wpe_time(event.time_ms),
+            });
+        }
         let button = event.button.map_or(modifier::BUTTON1, held_button);
         match event.kind {
             EventKind::PointerDown => self.held |= button,
@@ -247,6 +292,40 @@ mod tests {
         ev.payload = Some(InputPayload::Key(name.into()));
         ev.mods = mods;
         ev
+    }
+
+    #[test]
+    fn a_finger_does_not_hold_the_mouse_button() {
+        let mut pointer = Pointer::default();
+        let mut down = event(EventKind::PointerDown, (8.25, 19.5));
+        down.pointer = byard_core::platform::PointerId(1);
+        assert!(!matches!(
+            pointer.page_input(&down),
+            Some(PageInput::Button { .. })
+        ));
+        assert_eq!(pointer.held, 0);
+        down.kind = EventKind::PointerMove;
+        assert_eq!(
+            pointer.page_input(&down),
+            Some(PageInput::Touch {
+                phase: 11,
+                sequence: 1,
+                x: 8.25,
+                y: 19.5,
+                modifiers: 0,
+                time: 1234
+            })
+        );
+        down.kind = EventKind::PointerUp;
+        assert!(matches!(
+            pointer.page_input(&down),
+            Some(PageInput::Touch {
+                phase: 10,
+                sequence: 1,
+                ..
+            })
+        ));
+        assert_eq!(pointer.page_input(&down), None);
     }
 
     #[test]

@@ -484,6 +484,26 @@ impl WebKitPage {
         // reference to beyond the call, so it is released here.
         unsafe {
             let event = match input {
+                PageInput::Touch {
+                    phase,
+                    sequence,
+                    x,
+                    y,
+                    modifiers,
+                    time,
+                } => {
+                    const TOUCHSCREEN: u32 = 3;
+                    (api.wpe_event_touch_new)(
+                        phase,
+                        view,
+                        TOUCHSCREEN,
+                        time,
+                        modifiers,
+                        sequence,
+                        x,
+                        y,
+                    )
+                }
                 PageInput::Button {
                     press,
                     x,

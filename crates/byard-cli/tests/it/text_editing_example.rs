@@ -58,6 +58,7 @@ fn the_header_command_selects_the_typo_it_describes() {
             shift,
             ..KeyModifiers::default()
         },
+        ..byard_core::InputEvent::default()
     };
     step(&mut interp, vec![]);
 

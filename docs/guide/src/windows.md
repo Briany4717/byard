@@ -55,6 +55,59 @@ the one window's always was, on the theme's `surface`.
 `Window ... as inspector` gives the window a name, which `byard shot --surface` finds
 it by; without one, its title is the name.
 
+## The title bar
+
+| Attribute | Type | Default | |
+|-----------|------|---------|-|
+| `titlebar` | `.visible` or `.hidden` | `.visible` | `.hidden` draws the content under where the title bar was and keeps the platform's window buttons over it. |
+| `titlebar_buttons_offset` | pair | `(0, 0)` | Moves the platform's buttons from their default place. On macOS it moves the traffic lights, to centre them in a taller bar; positive `y` moves them down. |
+
+`drag_region: true` on any element marks it as part of the window's title bar: a press
+that starts there, and is not taken by an element inside it that handles presses (a
+`Button`, a `TextField`, anything with a `tap`, a `drag` or a press state), moves the
+window. A double press does what a double click on the title bar does on the platform:
+macOS follows `AppleActionOnDoubleClick` (zoom or minimise), Windows maximises, and on
+Linux Byard toggles maximised.
+
+`window.safe_insets` is where the platform's buttons are, a record
+`{ top, left, bottom, right }` of logical pixels, reactive. Use it to keep content out
+from under them. It is all zero in full screen, where the buttons are gone.
+
+```byld
+View Main() {
+    Window #[title: "Browser", titlebar: .hidden, width: 900, height: 600] {
+        Column #[grow: 1] {
+            Row #[
+                drag_region: true,
+                height: 40,
+                gap: 4,
+                p: (left: window.safe_insets.left),
+            ] {
+                Button("Docs")
+                Button("Search")
+            }
+            Text("The page")
+        }
+    }
+}
+```
+
+What the platform does with `.hidden`:
+
+- **macOS**: the content fills the window and the traffic lights stay over it. They
+  are moved by `titlebar_buttons_offset`, and `safe_insets.left` is their trailing edge
+  plus the platform's margin.
+- **Windows**: the caption buttons stay native, so Snap Layouts on the maximise button
+  and Aero Snap keep working, and a drag region moves the window as the caption does.
+  `safe_insets.right` is their width.
+- **Linux**: on Wayland the title bar is Byard's own, so `.hidden` removes it and the app
+  draws its buttons where it wants them; on X11 it is `decorations: false`. A drag
+  region moves the window on both (`xdg_toplevel.move` on Wayland). `safe_insets` is
+  zero, since the buttons are the app's.
+- **`byard shot`**: a window with `.hidden` is drawn with the macOS traffic lights'
+  area as a placeholder on every platform, and the Windows caption buttons, so a
+  layout can be checked headless.
+
 ## Closing
 
 The platform's close request runs the window's `close =>`, which usually sets the
@@ -162,6 +215,23 @@ hover is a window's own. Keyboard focus is one for the whole program, wherever t
 platform put it. Tab and Shift+Tab move within the window that has it, and never
 cross to another, the way two apps' windows behave.
 
+## A window nobody can see
+
+A window that is covered, minimised, on another workspace or space, or in a hidden app
+stops drawing: its animations do not advance and, after two seconds, it lets go of the
+redraw target it can recreate, and a minimised window shrinks its swapchain to 1x1 (an
+occluded one keeps its swapchain, for the window switcher). Timers keep their wall-clock
+meaning while hidden, so a seconds counter reads true when the window comes back, and
+the first frame after reveal is the current state, drawn whole. Native views in the
+window hear it through `on_visibility`.
+
+How the host knows differs by platform. macOS, Windows and X11 report occlusion and
+minimising directly. On Wayland, programs run on Byard's own Wayland shell backend, which
+owns its Wayland queue and reads the `xdg_toplevel` `suspended` state directly (reported
+for a window on another workspace) as well as pacing redraws on `wl_surface.frame`
+callbacks: a fully covered window sends no `suspended` at all, and a callback that does not
+return within the two second grace marks the window hidden.
+
 ## Drawing and testing without a window
 
 A window is drawn only when something in it changed, or it was resized. A program that is
@@ -187,10 +257,13 @@ steps = [{ tap = 'Button "Add one"' }]
 expect = ['Window "Inspector"', 'Label "The counter reads 1"']
 ```
 
-`byard dev` and a built app open each window on the desktop. They run on winit, one native
-window each, from one event loop: a press in one window changes what another shows, closing a
-window with a `close =>` runs it, and a window whose `when` goes false closes. While `byard dev`
-runs, an edit keeps the windows that are still written open, where they were; the error
-overlay, the HUD and the reload flash appear over the window that has the keyboard (the first
-one, when none does). An edit that adds the program's first `Window`, or removes the last,
-needs `byard dev` to be started again. A program with a `Panel` does not start yet.
+`byard dev` and a built app open each window on the desktop. In a Wayland session they run on
+Byard's own Wayland shell backend, one `xdg_toplevel` each over a single connection; elsewhere
+they run on winit, one native window each, from one event loop: a press in one window changes
+what another shows, closing a window with a `close =>` runs it, and a window whose `when` goes
+false closes. While `byard dev` runs, an edit keeps the windows that are still written open,
+where they were; the error overlay, the HUD and the reload flash appear over the window that has
+the keyboard (the first one, when none does). An edit that adds the program's first `Window`,
+or removes the last, needs `byard dev` to be started again. A program with a `Panel` runs on the
+same shell backend in a Wayland session and stops at startup with `PanelsUnsupported` on any
+other platform or session.

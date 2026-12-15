@@ -1,6 +1,6 @@
 // `var`, `let`, inference, annotations, reactivity and scope.
 
-//# covers: var, let, what-a-view-holds, types, what-the-checker-checks, what-has-to-be-written-and-what-is-inferred, stores, how-the-screen-follows, lifecycle-and-timers
+//# covers: var, let, what-a-view-holds, types, what-the-checker-checks, what-has-to-be-written-and-what-is-inferred, stores, how-the-screen-follows, lifecycle-and-timers, shortcuts
 
 //# case: var-infers-from-its-first-value
 //# fragment
@@ -478,6 +478,41 @@ var _n = 0
 on unmount => { _n++ }
 Text("a")
 
+//# case: on-open-binds-the-item
+//# fragment
+//# text: none
+var shown = "none"
+on open(item) => { shown = item.url ?? item.path ?? "none" }
+Text("{shown}")
+
+//# case: on-open-item-has-two-fields
+//# fragment
+//# error: UnknownField
+var shown = ""
+on open(item) => { shown = item.href }
+Text("{shown}")
+
+//# case: on-notification-click-binds-the-id
+//# fragment
+//# text: none
+var shown = "none"
+on notification_click(id) => { shown = id }
+Text("{shown}")
+
+//# case: on-notification-click-binds-the-id-by-default
+//# fragment
+//# text: 0
+var shown = ""
+on notification_click => { shown = id }
+Text("{shown.len}")
+
+//# case: on-notification-click-id-is-text
+//# fragment
+//# error: UnknownField
+var shown = ""
+on notification_click(id) => { shown = id.url }
+Text("{shown}")
+
 //# case: timers-are-accepted
 //# fragment
 //# text: a
@@ -863,6 +898,51 @@ View Card() {
     var label = "k"
     Text(label)
 }
+
+//# case: shortcut-is-a-view-member
+//# fragment
+//# text: none
+var pressed = "none"
+shortcut "mod+t" => pressed = "tab"
+Text(pressed)
+
+//# case: shortcut-chord-is-checked
+//# fragment
+//# error: UnknownShortcutKey
+shortcut "mod+Escap" => {}
+
+//# case: two-shortcuts-with-one-chord-warn
+//# fragment
+//# warning: DuplicateShortcut
+shortcut "mod+t" => {}
+shortcut "mod+t" => {}
+
+//# case: stream-arms-on-a-controller
+//# fragment
+//# warning: UncheckableInject
+//# text: 0
+inject Downloads as downloads
+var got = 0
+var _finished = false
+var _message = ""
+on mount => {
+    downloads.progress(1)
+        each p => { got = p }
+        done => { _finished = true }
+        err e => { _message = e }
+}
+Text("{got}")
+
+//# case: latest-call-cancels-previous
+//# fragment
+//# warning: UncheckableInject
+//# text: 0
+inject Search as search
+var got = 0
+on mount => {
+    latest search.find("a") ok r => { got = r }
+}
+Text("{got}")
 
 //# case: on-memory-pressure-binds-memory-pressure-enum
 //# text: ok

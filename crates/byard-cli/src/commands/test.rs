@@ -36,9 +36,21 @@ enum Act {
     Release(Target),
     Hover(Target),
     Drag(Target, Target),
+    Drop(byard_core::DropData),
     Key(Key, String),
     Type(String),
     Wait(u32),
+    /// A trackpad pinch by a scale factor (RFC-0073 §3).
+    Pinch(f32),
+    /// A rotation in degrees.
+    Rotate(f32),
+    /// A two-finger swipe.
+    Swipe(byard_core::SwipeDirection),
+    /// A smart zoom at a point.
+    SmartZoom(f32, f32),
+    /// What the next `System` panel answers with (RFC-0073 §5): the paths it
+    /// picks, or none for a cancel.
+    AnswerDialog(Vec<String>),
 }
 
 /// What the tree must and must not hold.
@@ -63,6 +75,17 @@ impl Check {
 enum TestStep {
     Act(Act),
     Check(Check),
+    /// Raise a platform view's event (RFC-0069 §11).
+    Emit {
+        view: String,
+        event: String,
+        value: Value,
+    },
+    /// Assert the commands a platform view was sent, in order (RFC-0070 §4).
+    ExpectCommands {
+        view: String,
+        calls: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -104,8 +127,22 @@ const TEST_KEYS: &[&str] = &[
     "not_exact",
 ];
 const ACT_KEYS: &[&str] = &[
-    "tap", "hold", "release", "hover", "drag", "key", "type", "wait",
+    "tap",
+    "hold",
+    "release",
+    "hover",
+    "drag",
+    "drop",
+    "key",
+    "type",
+    "wait",
+    "pinch",
+    "rotate",
+    "swipe",
+    "smart_zoom",
+    "answer_dialog",
 ];
+const VIEW_KEYS: &[&str] = &["emit", "expect_commands"];
 const CHECK_KEYS: &[&str] = &["expect", "exact", "not", "not_exact"];
 
 fn unknown_key(key: &str, allowed: &[&str]) -> String {
@@ -126,6 +163,32 @@ fn ms_of(v: &Value, what: &str) -> Result<u32, String> {
     v.as_integer()
         .and_then(|n| u32::try_from(n).ok())
         .ok_or_else(|| format!("`{what}` must be a whole number of milliseconds"))
+}
+
+/// A TOML number as the `f32` a gesture delta is.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "a gesture delta is a small fraction, not a 64-bit count"
+)]
+fn number_of(v: &Value, what: &str) -> Result<f32, String> {
+    v.as_float()
+        .or_else(|| v.as_integer().map(|n| n as f64))
+        .map(|n| n as f32)
+        .ok_or_else(|| format!("`{what}` must be a number"))
+}
+
+/// A swipe direction, the words the shot command takes.
+fn swipe_of(v: &Value) -> Result<byard_core::SwipeDirection, String> {
+    match string_of(v, "swipe")?.to_ascii_lowercase().as_str() {
+        "left" => Ok(byard_core::SwipeDirection::Left),
+        "right" => Ok(byard_core::SwipeDirection::Right),
+        "up" => Ok(byard_core::SwipeDirection::Up),
+        "down" => Ok(byard_core::SwipeDirection::Down),
+        other => Err(format!(
+            "`swipe` must be left, right, up or down, not `{other}`"
+        )),
+    }
 }
 
 fn size_of(v: &Value) -> Result<(u32, u32), String> {
@@ -204,6 +267,70 @@ fn drag_of(value: &Value) -> Result<(Target, Target), String> {
     Ok((end(from)?, end(to)?))
 }
 
+/// `drop = { files = ["a.txt"], at = [x, y] }`: what a drop carries, and
+/// where it lands (RFC-0073 §2).
+fn drop_of(value: &Value) -> Result<byard_core::DropData, String> {
+    const KEYS: &[&str] = &["files", "urls", "text", "image", "at"];
+    let Value::Table(t) = value else {
+        return Err("`drop` takes a table, like { files = [\"a.txt\"], at = [10, 20] }".into());
+    };
+    for k in t.keys() {
+        if !KEYS.contains(&k.as_str()) {
+            let near = byard_compiler::util::closest_match(k, KEYS.iter().copied());
+            return Err(match near {
+                Some(n) => format!("unknown key `{k}` in `drop`; did you mean `{n}`?"),
+                None => format!(
+                    "unknown key `{k}` in `drop`; the keys are {}",
+                    KEYS.join(", ")
+                ),
+            });
+        }
+    }
+    let files = t
+        .get("files")
+        .map_or_else(|| Ok(Vec::new()), |v| strings_of(v, "drop.files"))?;
+    let urls = t
+        .get("urls")
+        .map_or_else(|| Ok(Vec::new()), |v| strings_of(v, "drop.urls"))?;
+    let text = t
+        .get("text")
+        .map(|v| string_of(v, "drop.text"))
+        .transpose()?;
+    let image = t
+        .get("image")
+        .map(|v| {
+            let Value::Array(items) = v else {
+                return Err("`drop.image` must be a list of byte values".to_string());
+            };
+            items
+                .iter()
+                .map(|x| {
+                    x.as_integer()
+                        .and_then(|n| u8::try_from(n).ok())
+                        .ok_or_else(|| {
+                            "`drop.image` must hold whole numbers from 0 to 255".to_string()
+                        })
+                })
+                .collect::<Result<Vec<u8>, String>>()
+        })
+        .transpose()?;
+    let at = t
+        .get("at")
+        .map(|v| target_of(v, "drop.at"))
+        .transpose()?
+        .map_or(Ok((0.0, 0.0)), |target| match target {
+            Target::Point(x, y) => Ok((x, y)),
+            Target::Line(_) => Err("`drop.at` takes [x, y] numbers".to_string()),
+        })?;
+    Ok(byard_core::DropData {
+        files,
+        urls,
+        text,
+        image,
+        at,
+    })
+}
+
 /// `"120, 340"` as a point.
 fn parse_xy(s: &str) -> Option<(f32, f32)> {
     let (x, y) = s.split_once(',')?;
@@ -225,8 +352,11 @@ fn check_of(t: &Table) -> Result<Check, String> {
 
 fn step_of(t: &Table) -> Result<TestStep, String> {
     for k in t.keys() {
-        if !ACT_KEYS.contains(&k.as_str()) && !CHECK_KEYS.contains(&k.as_str()) {
-            return Err(unknown_key(k, &[ACT_KEYS, CHECK_KEYS].concat()));
+        if !ACT_KEYS.contains(&k.as_str())
+            && !CHECK_KEYS.contains(&k.as_str())
+            && !VIEW_KEYS.contains(&k.as_str())
+        {
+            return Err(unknown_key(k, &[ACT_KEYS, CHECK_KEYS, VIEW_KEYS].concat()));
         }
     }
     let acts: Vec<&str> = ACT_KEYS
@@ -234,16 +364,22 @@ fn step_of(t: &Table) -> Result<TestStep, String> {
         .copied()
         .filter(|k| t.contains_key(*k))
         .collect();
+    let views: Vec<&str> = VIEW_KEYS
+        .iter()
+        .copied()
+        .filter(|k| t.contains_key(*k))
+        .collect();
     let has_check = CHECK_KEYS.iter().any(|k| t.contains_key(*k));
-    match (acts.as_slice(), has_check) {
-        ([], true) => Ok(TestStep::Check(check_of(t)?)),
-        ([], false) => Err("an empty step".into()),
-        ([_], true) | ([_, _, ..], _) => Err(
-            "a step does one thing: one of tap, hold, release, hover, drag, key, type, wait, or checks \
+    match (acts.as_slice(), views.as_slice(), has_check) {
+        ([], [], true) => Ok(TestStep::Check(check_of(t)?)),
+        ([], [], false) => Err("an empty step".into()),
+        ([_], [], true) | ([_, _, ..], _, _) | (_, [_, _, ..], _) | ([_], [_], _) => Err(
+            "a step does one thing: one of tap, hold, release, hover, drag, key, type, wait, \
+             pinch, rotate, swipe, smart_zoom, answer_dialog, emit, expect_commands, or checks \
              (expect, exact, not, not_exact)"
                 .into(),
         ),
-        ([act], false) => {
+        ([act], [], false) => {
             let v = &t[*act];
             Ok(TestStep::Act(match *act {
                 "tap" => Act::Tap(target_of(v, act)?),
@@ -254,6 +390,7 @@ fn step_of(t: &Table) -> Result<TestStep, String> {
                     let (from, to) = drag_of(v)?;
                     Act::Drag(from, to)
                 }
+                "drop" => Act::Drop(drop_of(v)?),
                 "key" => {
                     let chord = string_of(v, act)?;
                     let (mods, name) = byard_core::KeyModifiers::parse_chord(&chord)
@@ -261,10 +398,97 @@ fn step_of(t: &Table) -> Result<TestStep, String> {
                     Act::Key(Key { name, mods }, chord)
                 }
                 "type" => Act::Type(string_of(v, act)?),
+                "pinch" => Act::Pinch(number_of(v, act)?),
+                "rotate" => Act::Rotate(number_of(v, act)?),
+                "swipe" => Act::Swipe(swipe_of(v)?),
+                "smart_zoom" => match target_of(v, act)? {
+                    Target::Point(x, y) => Act::SmartZoom(x, y),
+                    Target::Line(_) => {
+                        return Err("`smart_zoom` takes [x, y], a point".into());
+                    }
+                },
+                "answer_dialog" => Act::AnswerDialog(strings_of(v, act)?),
                 _ => Act::Wait(ms_of(v, act)?),
             }))
         }
+        ([], ["emit"], false) => {
+            let (view, event, value) = emit_of(&t["emit"])?;
+            Ok(TestStep::Emit { view, event, value })
+        }
+        ([], ["expect_commands"], false) => {
+            let (view, calls) = expect_commands_of(&t["expect_commands"])?;
+            Ok(TestStep::ExpectCommands { view, calls })
+        }
+        _ => Err("a step does one thing".into()),
     }
+}
+
+/// `emit = { view = "web", event = "title", value = "Docs" }`: one platform
+/// view's event and the value it carries.
+fn emit_of(v: &Value) -> Result<(String, String, Value), String> {
+    let t = v
+        .as_table()
+        .ok_or("`emit` takes { view = \"web\", event = \"title\", value = \"Docs\" }")?;
+    for k in t.keys() {
+        if !matches!(k.as_str(), "view" | "event" | "value") {
+            return Err(format!(
+                "unknown key `{k}` in `emit`; the keys are view, event, value"
+            ));
+        }
+    }
+    let get = |k: &str| t.get(k).ok_or_else(|| format!("`emit` needs `{k}`"));
+    let view = string_of(get("view")?, "emit.view")?;
+    let event = string_of(get("event")?, "emit.event")?;
+    let value = t
+        .get("value")
+        .cloned()
+        .unwrap_or_else(|| Value::String(String::new()));
+    Ok((view, event, value))
+}
+
+/// `expect_commands = { view = "web", calls = ["goBack()"] }`: what a platform
+/// view must have been sent, in order.
+fn expect_commands_of(v: &Value) -> Result<(String, Vec<String>), String> {
+    let t = v
+        .as_table()
+        .ok_or("`expect_commands` takes { view = \"web\", calls = [\"goBack()\"] }")?;
+    for k in t.keys() {
+        if !matches!(k.as_str(), "view" | "calls") {
+            return Err(format!(
+                "unknown key `{k}` in `expect_commands`; the keys are view, calls"
+            ));
+        }
+    }
+    let view = string_of(
+        t.get("view").ok_or("`expect_commands` needs `view`")?,
+        "expect_commands.view",
+    )?;
+    let calls = strings_of(
+        t.get("calls").ok_or("`expect_commands` needs `calls`")?,
+        "expect_commands.calls",
+    )?;
+    Ok((view, calls))
+}
+
+/// A TOML value as a platform event or command argument carries it.
+fn host_of(v: &Value) -> Result<byard_core::bridge::HostValue, String> {
+    use byard_core::bridge::HostValue;
+    Ok(match v {
+        Value::String(s) => HostValue::Str(s.clone()),
+        Value::Integer(n) => HostValue::Int(*n),
+        Value::Float(f) => HostValue::Float(*f),
+        Value::Boolean(b) => HostValue::Bool(*b),
+        Value::Array(items) => {
+            HostValue::List(items.iter().map(host_of).collect::<Result<Vec<_>, _>>()?)
+        }
+        Value::Table(fields) => HostValue::Record(
+            fields
+                .iter()
+                .map(|(k, v)| Ok((k.clone(), host_of(v)?)))
+                .collect::<Result<Vec<_>, String>>()?,
+        ),
+        Value::Datetime(_) => return Err("a date is not a platform event value".into()),
+    })
 }
 
 /// The tests of one scenario file. Every mistake in it, not the first.
@@ -393,10 +617,11 @@ fn parse_file(file: &str, text: &str) -> Result<Vec<Test>, Vec<String>> {
         }
         if ok
             && case.last.is_empty()
-            && !case
-                .steps
-                .iter()
-                .any(|s| matches!(s, TestStep::Check(c) if !c.is_empty()))
+            && !case.steps.iter().any(|s| match s {
+                TestStep::Check(c) => !c.is_empty(),
+                TestStep::ExpectCommands { .. } => true,
+                TestStep::Act(_) | TestStep::Emit { .. } => false,
+            })
         {
             err(
                 &label,
@@ -470,9 +695,28 @@ fn describe(act: &Act) -> String {
         Act::Release(t) => format!("release {}", target(t)),
         Act::Hover(t) => format!("hover {}", target(t)),
         Act::Drag(a, b) => format!("drag {} to {}", target(a), target(b)),
+        Act::Drop(d) => format!(
+            "drop {} at {},{}",
+            if !d.files.is_empty() {
+                format!("{:?}", d.files)
+            } else if !d.urls.is_empty() {
+                format!("{:?}", d.urls)
+            } else if d.text.is_some() {
+                "text".to_string()
+            } else {
+                "image".to_string()
+            },
+            d.at.0,
+            d.at.1
+        ),
         Act::Key(_, chord) => format!("key {chord}"),
         Act::Type(s) => format!("type {s:?}"),
         Act::Wait(ms) => format!("wait {ms}"),
+        Act::Pinch(scale) => format!("pinch {scale}"),
+        Act::Rotate(degrees) => format!("rotate {degrees}"),
+        Act::Swipe(direction) => format!("swipe {}", direction.as_str()),
+        Act::SmartZoom(x, y) => format!("smart zoom at {x},{y}"),
+        Act::AnswerDialog(paths) => format!("answer_dialog {paths:?}"),
     }
 }
 
@@ -556,9 +800,19 @@ fn shot_step(
             let (_, x1, y1) = point(b)?;
             (s, Step::Drag((x0, y0), (x1, y1)))
         }
+        Act::Drop(d) => (None, Step::Drop(d.clone())),
         Act::Key(k, _) => (None, Step::Key(k.clone())),
         Act::Type(s) => (None, Step::Type(s.clone())),
         Act::Wait(ms) => (None, Step::Wait(*ms)),
+        Act::Pinch(scale) => (None, Step::Pinch(*scale)),
+        Act::Rotate(degrees) => (None, Step::Rotate(*degrees)),
+        Act::Swipe(direction) => (None, Step::Swipe(*direction)),
+        Act::SmartZoom(x, y) => (None, Step::SmartZoom(*x, *y)),
+        Act::AnswerDialog(_) => {
+            return Err(vec![
+                "`answer_dialog` is not an input: it answers the next panel".to_string(),
+            ]);
+        }
     })
 }
 
@@ -567,6 +821,7 @@ fn tree_text(scene: &Scene) -> String {
 }
 
 /// Runs one test. `Ok` carries the scene, for its picture.
+#[allow(clippy::too_many_lines)]
 fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) {
     let view = project
         .view(test.view.as_deref())
@@ -580,6 +835,11 @@ fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) 
             wall_clock: test.now.as_deref(),
             access: true,
             screens: test.screens.clone(),
+            dialog_answers: test
+                .steps
+                .iter()
+                .any(|s| matches!(s, TestStep::Act(Act::AnswerDialog(_))))
+                .then(byard_core::cap::system::DialogAnswers::new),
         },
     ) {
         Ok(scene) => scene,
@@ -604,13 +864,18 @@ fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) 
         let failed = match step {
             TestStep::Act(act) => {
                 let desc = describe(act);
-                let failed = match shot_step(&scene, act) {
-                    Ok((surface, s)) => {
-                        scene.apply_on(surface, &s);
-                        None
-                    }
-                    Err(reasons) => {
-                        Some((format!("step {} ({desc}) could not run", i + 1), reasons))
+                let failed = if let Act::AnswerDialog(paths) = act {
+                    scene.answer_dialog(paths.clone());
+                    None
+                } else {
+                    match shot_step(&scene, act) {
+                        Ok((surface, s)) => {
+                            scene.apply_on(surface, &s);
+                            None
+                        }
+                        Err(reasons) => {
+                            Some((format!("step {} ({desc}) could not run", i + 1), reasons))
+                        }
                     }
                 };
                 prev = Some(desc);
@@ -625,6 +890,38 @@ fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) 
                     .map_or("before any input".to_string(), |d| format!("after {d}"));
                 (!reasons.is_empty())
                     .then(|| (format!("step {} (a check, {when})", i + 1), reasons))
+            }
+            TestStep::Emit { view, event, value } => {
+                let desc = format!("emit {event} on {view}");
+                let failed = match host_of(value)
+                    .and_then(|value| scene.emit_platform(view, event, value))
+                {
+                    Ok(()) => None,
+                    Err(e) => Some((format!("step {} ({desc}) could not run", i + 1), vec![e])),
+                };
+                prev = Some(desc);
+                failed
+            }
+            TestStep::ExpectCommands { view, calls } => {
+                let desc = format!("expect_commands on {view}");
+                let failed = match scene.platform_commands(view) {
+                    Err(e) => Some((format!("step {} ({desc}) could not run", i + 1), vec![e])),
+                    Ok(actual) if actual == *calls => None,
+                    Ok(actual) => Some((
+                        format!("step {} ({desc})", i + 1),
+                        vec![format!(
+                            "expected the commands\n    {}\n  but the view was sent\n    {}",
+                            calls.join("\n    "),
+                            if actual.is_empty() {
+                                "(none)".to_string()
+                            } else {
+                                actual.join("\n    ")
+                            }
+                        )],
+                    )),
+                };
+                prev = Some(desc);
+                failed
             }
         };
         if let Some((at, reasons)) = failed {
@@ -934,6 +1231,29 @@ mod tests {
             (c.expect.as_slice(), c.not.as_slice()),
             (&["a".to_string()][..], &["b".to_string()][..])
         );
+    }
+
+    /// RFC-0073 §3: a scenario can script each gesture, like it scripts a tap.
+    #[test]
+    fn gestures_are_steps_of_their_own() {
+        let t = &parse(
+            "[[test]]\nname = \"t\"\nexpect = [\"x\"]\nsteps = [\n { pinch = 1.2 },\n { rotate = 30 },\n \
+             { swipe = \"right\" },\n { smart_zoom = [10, 20] },\n]\n",
+        )
+        .unwrap()[0];
+        assert_eq!(
+            t.steps,
+            [
+                TestStep::Act(Act::Pinch(1.2)),
+                TestStep::Act(Act::Rotate(30.0)),
+                TestStep::Act(Act::Swipe(byard_core::SwipeDirection::Right)),
+                TestStep::Act(Act::SmartZoom(10.0, 20.0)),
+            ]
+        );
+        let errs =
+            parse("[[test]]\nname = \"t\"\nexpect = [\"x\"]\nsteps = [{ swipe = \"sideways\" }]\n")
+                .unwrap_err();
+        assert!(errs[0].contains("left, right, up or down"), "{errs:?}");
     }
 
     #[test]

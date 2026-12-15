@@ -16,7 +16,7 @@ use super::{Interpreter, RenderNode, controller, members_span};
 use crate::diagnostics::{CompileError, Span};
 use crate::interp::env::Value;
 use crate::interp::intrinsics::validate_element_in;
-use crate::parser::ast::{ElementNode, Expr, Member};
+use crate::parser::ast::{Attr, ElementNode, Expr, LifecycleKind, Member};
 use crate::symbol::Symbol;
 
 impl Interpreter {
@@ -59,7 +59,7 @@ impl Interpreter {
             return false;
         };
         attrs.iter().any(|a| {
-            matches!(a.name.as_str(), "weight" | "a11y_role")
+            matches!(a.name.as_str(), "weight" | "a11y_role" | "cursor")
                 && matches!(&a.kind, crate::parser::ast::AttrKind::Prop { value }
                     if self.names_bound_word(value, *span))
         })
@@ -271,6 +271,14 @@ impl Interpreter {
                     uid,
                 }
             }
+            // RFC-0071 §3: the menu elements. They are not laid out as
+            // ordinary content (a native host draws them, Linux draws them
+            // itself), so they lower to their own nodes carrying their title
+            // or label, their reactive attributes and, for an item, its
+            // action's structural effect.
+            "MenuBar" | "Menu" | "MenuItem" | "Separator" | "ContextMenu" => {
+                self.lower_menu_element(el, attrs, uid, el_children, known_views)
+            }
             // Value widgets: resolve bound signal and keep as leaf nodes.
             // `Checkbox` (RFC-0018) joins them: a `bind: Bool` leaf that owns its
             // square-plus-checkmark visual and flips on tap/Space.
@@ -312,6 +320,35 @@ impl Interpreter {
                     clip_path: None,
                 }
             }
+            // RFC-0069 §2: an OS view the app declared. The catalog resolved
+            // it exactly as it resolves a native view, so this is an element
+            // like any other; only its instance lives on the main thread.
+            name if byard_core::render::platform::info(name).is_some() => {
+                // RFC-0069 §4: say what the OS view cannot follow exactly,
+                // once per attribute, naming it and the platform.
+                let mut approx = self.platform_approx.clone();
+                approx.extend(approximation_flags(&attrs, false));
+                approx.sort_unstable();
+                approx.dedup();
+                for attribute in approx {
+                    self.errors
+                        .push(crate::diagnostics::CompileError::PlatformViewApproximated {
+                            span: el.span,
+                            view: name.to_string(),
+                            attribute: attribute.to_string(),
+                            platform: std::env::consts::OS.to_string(),
+                        });
+                }
+                let slot = self.mount_platform_view(name, el.anchor_name.clone(), el.span);
+                RenderNode::Platform {
+                    name: el.name.clone(),
+                    attrs,
+                    state_blocks,
+                    env_snapshot: self.capture_env_snapshot(),
+                    slot,
+                    inst: self.cur_inst,
+                }
+            }
             // RFC-0039: a package's native view. Reached here because the
             // catalog resolved the name (`validate_element` has already checked
             // its props and events against the entry the package declared), so
@@ -319,6 +356,19 @@ impl Interpreter {
             // implementation behind it instead of an intrinsic.
             name if byard_core::render::registry::info(name).is_some() => {
                 let slot = self.mount_native_view(name, el.span);
+                // The name an action calls commands through now reaches this
+                // instance (RFC-0070 §4). A `when` branch that is not shown
+                // keeps the `None` slot the declaration recorded.
+                if el.anchor_name.is_some() {
+                    self.command_targets.insert(
+                        uid,
+                        super::commands::CommandTarget {
+                            view: el.name.clone(),
+                            slot: Some(slot),
+                            generation: self.native_generation,
+                        },
+                    );
+                }
                 RenderNode::Native {
                     name: el.name.clone(),
                     attrs,
@@ -352,7 +402,12 @@ impl Interpreter {
                 // not by a rule relaxed for everyone.
                 let (clip_path, el_children) = self.lift_clip_path(el, el_children);
                 let el_children: &[Member] = &el_children;
-                let (children, bound_sig) = if collapse && !el_children.is_empty() {
+                // What this container does that an OS view inside it cannot
+                // follow exactly, inherited by everything lowered under it.
+                let approx = approximation_flags(&attrs, clip_path.is_some());
+                let approx_base = self.platform_approx.len();
+                self.platform_approx.extend(approx);
+                let lowered = if collapse && !el_children.is_empty() {
                     let frac = self.ctx.create_signal(Value::Float(0.0));
                     let snap = self.env.len();
                     self.env
@@ -366,6 +421,8 @@ impl Interpreter {
                 } else {
                     (self.lower_members(el_children, known_views), None)
                 };
+                self.platform_approx.truncate(approx_base);
+                let (children, bound_sig) = lowered;
                 RenderNode::Box {
                     name: el.name.clone(),
                     attrs,
@@ -551,15 +608,25 @@ impl Interpreter {
             // was written in, and emitted as a node so its position in the
             // tree is what decides when it mounts.
             Member::Lifecycle {
-                on_mount, action, ..
+                kind,
+                binding,
+                action,
+                ..
             } => {
-                if let Ok(lowered) = self.lower_action(action, None) {
-                    let kind = if *on_mount {
-                        controller::EffectKind::Mount
+                let effect = match kind {
+                    LifecycleKind::Mount => controller::EffectKind::Mount,
+                    LifecycleKind::Unmount => controller::EffectKind::Unmount,
+                    LifecycleKind::Open => controller::EffectKind::Open,
+                    LifecycleKind::NotificationClick => controller::EffectKind::NotificationClick,
+                };
+                let lowered =
+                    if matches!(kind, LifecycleKind::Open | LifecycleKind::NotificationClick) {
+                        self.lower_action(action, binding.clone())
                     } else {
-                        controller::EffectKind::Unmount
+                        self.lower_action(action, None)
                     };
-                    let index = self.register_effect(kind, lowered);
+                if let Ok(lowered) = lowered {
+                    let index = self.register_effect(effect, lowered);
                     out.push(RenderNode::Effect { index });
                 }
             }
@@ -592,6 +659,58 @@ impl Interpreter {
                         lowered,
                     );
                     out.push(RenderNode::Effect { index });
+                }
+            }
+            // RFC-0071 §2: a shortcut is a structural effect too. Mounting it
+            // puts its chord in the program-wide table, unmounting takes it
+            // out, and a press runs the action.
+            Member::Shortcut {
+                chord,
+                chord_span,
+                attrs,
+                action,
+                ..
+            } => {
+                let lowered = self.lower_action(action, None);
+                let parsed = byard_core::KeyChord::parse(chord);
+                match (lowered, parsed) {
+                    (Ok(lowered), Ok(chord)) => {
+                        // `enabled:` is reactive: a memo, read when the chord
+                        // is pressed, so a change is seen on the next press.
+                        let enabled =
+                            attrs
+                                .iter()
+                                .find_map(|attr| match (&attr.kind, attr.name.as_str()) {
+                                    (crate::parser::ast::AttrKind::Prop { value }, "enabled") => {
+                                        Some(value)
+                                    }
+                                    _ => None,
+                                });
+                        let enabled = enabled.map(|value| {
+                            let compute = self.lower_expr(value, None);
+                            self.ctx.open_memo(compute)
+                        });
+                        let repeat = self.eval_bool_prop(attrs, "repeat").unwrap_or(false);
+                        let index = self.register_effect(
+                            controller::EffectKind::Shortcut {
+                                chord,
+                                enabled,
+                                repeat,
+                            },
+                            lowered,
+                        );
+                        out.push(RenderNode::Effect { index });
+                    }
+                    (_, Err(_)) => {
+                        self.errors.push(CompileError::UnknownShortcutKey {
+                            span: *chord_span,
+                            chord: chord.clone(),
+                            word: crate::util::unknown_chord_part(chord),
+                            hint: crate::util::chord_hint(chord),
+                        });
+                    }
+                    // The action's own errors were pushed by `lower_action`.
+                    (Err(_), _) => {}
                 }
             }
             // `on change(a, b) => …`: one memo per watched value, read when
@@ -726,4 +845,29 @@ impl Interpreter {
             _ => {}
         }
     }
+}
+
+/// What an element does that an OS view inside it cannot follow exactly
+/// (RFC-0069 §4), as the attribute names the warning uses.
+///
+/// A rounded clip and a partial opacity are exact where the host can set a
+/// corner radius and a layer opacity (macOS, Windows), so they are only named
+/// on a platform that ignores them. A rotation or a scale is approximated
+/// everywhere, and a path clip is not a rounded rectangle at all.
+fn approximation_flags(attrs: &[Attr], path_clip: bool) -> Vec<&'static str> {
+    let exact_extras = cfg!(any(target_os = "macos", target_os = "windows"));
+    let mut out = Vec::new();
+    if path_clip {
+        out.push("clip(path)");
+    }
+    for attr in attrs {
+        match attr.name.as_str() {
+            "rotate" => out.push("rotate"),
+            "scale" => out.push("scale"),
+            "radius" | "rrect" if !exact_extras => out.push("rounded clip"),
+            "opacity" if !exact_extras => out.push("opacity"),
+            _ => {}
+        }
+    }
+    out
 }

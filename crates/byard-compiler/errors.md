@@ -319,6 +319,28 @@ View Main() {
 error[ClockOutsideAction]: `now()` reads the clock once, when an action runs; to show the time, write it to a `var` in an action, such as `every 1s => time = now()`
 ```
 
+## CommandArgumentTypeMismatch
+
+An argument of a command call has a type the command does not take. The command's declaration in `byard.toml` says what each one is.
+
+```toml,native_views
+[native_views.ErrorWebView]
+
+[native_views.ErrorWebView.commands]
+find = { args = ["str"], returns = "int" }
+```
+
+```byld,fails
+View Main() {
+    ErrorWebView as page
+    Button("Find") => page.find(42)
+}
+```
+
+```diagnostic
+error[CommandArgumentTypeMismatch]: `ErrorWebView.find`: a string
+```
+
 ## ConflictingGroupMode
 
 Both `fuse:` and `morph:` on one `Canvas`. They cannot be combined: morphing between fused groups would need groups inside groups, and a group is kept flat so the cost of drawing it stays bounded.
@@ -572,6 +594,21 @@ View Main() {
 error[DuplicateMeasure]: this element already declares `on measure`; one element has one measured rect, so a second handler would only race the first
 ```
 
+## DuplicateMenuBar
+
+Two `MenuBar`s in one surface. A window has one menu bar, and the second would draw over the first.
+
+```byld,fails
+View Main() {
+    MenuBar { Menu("File") {} }
+    MenuBar { Menu("Edit") {} }
+}
+```
+
+```diagnostic
+error[DuplicateMenuBar]: another `MenuBar` is already in this surface; a window has one menu bar, and two would draw over each other
+```
+
 ## DuplicateParam
 
 The same callee parameter was bound twice, positional + named, or named twice.
@@ -614,6 +651,23 @@ View Main() { Text("x") }
 
 ```diagnostic
 error[DuplicateRecordType]: the type `P` is declared twice in this program
+```
+
+## DuplicateShortcut
+
+*A warning*: the program still runs, the innermost mounted shortcut wins.
+
+Two `shortcut` members in one view use the same chord. At most one of them can ever run, and which is not something the source shows.
+
+```byld,fails
+View Main() {
+    shortcut "mod+t" => {}
+    shortcut "mod+t" => {}
+}
+```
+
+```diagnostic
+warning[DuplicateShortcut]: another `shortcut` in this view is already `mod+t`; only one of them can ever run
 ```
 
 ## DuplicateStateBlock
@@ -1023,6 +1077,34 @@ View Main() {
 error[MeasureFeedback]: `on measure` writes `w`, which this element's own `width` reads: measuring a size that depends on the measurement cannot settle. Move the consumer into a child, which is what the measured size is for
 ```
 
+## MenuItemOutsideMenu
+
+A `MenuItem` or a `Separator` written outside a `Menu` or a `ContextMenu`: there is no menu for it to be an entry of.
+
+```byld,fails
+View Main() {
+    MenuItem("Loose")
+}
+```
+
+```diagnostic
+error[MenuItemOutsideMenu]: a `MenuItem` is an entry of a menu: put it inside a `Menu` or a `ContextMenu`
+```
+
+## MenuOutsideMenuBar
+
+A `Menu` written outside a `MenuBar`, another `Menu` (where it is a submenu) or a `ContextMenu`: nothing would ever show it.
+
+```byld,fails
+View Main() {
+    Menu("File") { MenuItem("New") }
+}
+```
+
+```diagnostic
+error[MenuOutsideMenuBar]: a `Menu` is shown by a `MenuBar` (or is a submenu of another `Menu`, or inside a `ContextMenu`); outside one nothing would ever show it
+```
+
 ## MethodNotCalled
 
 A method was named without the parentheses that call it. `xs.sum` reads a field called `sum`, and a list has none, so it drew nothing: write `xs.sum()`.
@@ -1050,6 +1132,22 @@ View Main() {
 
 ```diagnostic
 error[MisplacedAnchorTail]: `width: match(menu)` needs an `anchor_to:` on the same element: the width comes from the anchor's resolved rect, and an element that anchors to nothing has no rect to read
+```
+
+## MisplacedMenuBar
+
+A `MenuBar` written where it is not at the surface level: inside an ordinary element rather than at the top of a single-window program or inside a `Window`.
+
+```byld,fails
+View Main() {
+    Column {
+        MenuBar { Menu("File") {} }
+    }
+}
+```
+
+```diagnostic
+error[MisplacedMenuBar]: a `MenuBar` goes at the surface level: the top of a single-window program, or inside a `Window`; it is the bar of a window, not content drawn inside one
 ```
 
 ## MisplacedNavCase
@@ -1257,6 +1355,10 @@ View Main() {
 error[NestingTooDeep]: nested more than 256 levels deep: move the inner part into a `let`, a `fn` or a view of its own
 ```
 
+## NonDataCommandArg
+
+A command was given a signal, a callback or another handle. Only data crosses to a native view, as only data crosses to a controller: pass the value, not the thing holding it.
+
 ## NonDataControllerArg
 
 A controller call is passed something that is not data: a `Signal`, a memo, a callback, a theme or another controller handle. A controller runs on another thread and receives values only; pass the value the signal holds.
@@ -1338,6 +1440,25 @@ View Main() {
 ```diagnostic
 error[NoneNotHandled]: what `.get()` gives may be none. Give it a value for when it is: `… ?? fallback`, or name it and test the name: `let x = …`, then `when x != none { … }`
 ```
+
+## NotACommandTarget
+
+A command was called through an `as` name that belongs to something which is not a native view, such as a `Box` or a user view.
+
+```byld,fails
+View Main() {
+    Box as target
+    Button("Back") => target.goBack()
+}
+```
+
+```diagnostic
+error[NotACommandTarget]: `target` names a `Box`
+```
+
+## NotAStream
+
+`each` or `done` was written on a one-shot controller method that does not return a stream. Use `ok`/`err` for one-shot calls.
 
 ## NotAStyle
 
@@ -1454,6 +1575,38 @@ View Main() { Canvas #[width: 100, height: 100] {
 error[PathStrokeUnsupported]: a `path(d: …)` renders fills only, and no path takes `dash`: write the path as a body (`path(stroke: …) { move(…) … }`) to stroke it, or use `arc`/`line`/`bezier` for a dashed line
 ```
 
+## PlatformViewApproximated
+
+*A warning*: the program still runs.
+
+A platform view is inside something its OS view cannot follow exactly: a `rotate`, a `scale` or a `clip(path)` on any platform, and a rounded clip or a partial `opacity` where the host cannot set a corner radius or a layer opacity. The OS view is placed by the transformed bounds (or by the plain rectangle) instead, and this names the attribute and the platform so nothing degrades silently.
+
+```byld,fails
+View Main() {
+    Box #[scale: 2] { WebView #[url: "x", width: 200, height: 100] }
+}
+```
+
+```diagnostic
+warning[PlatformViewApproximated]: `WebView` is inside `scale`, which an OS view cannot follow exactly
+```
+
+## PopupNeedsAnchor
+
+`popup: true` on an `Overlay` whose content anchors to nothing: a popup is placed against its anchor.
+
+```byld,fails
+View Main() {
+    Overlay #[popup: true] {
+        Column { Text("x") }
+    }
+}
+```
+
+```diagnostic
+error[PopupNeedsAnchor]: `popup: true` makes an `Overlay` a surface of its own, placed against the element its content anchors to; add `anchor_to:` to the content, or drop `popup` and draw it inside the window
+```
+
 ## PredicateNotBool
 
 A `filter`/`when` predicate did not evaluate to `Bool`.
@@ -1551,6 +1704,18 @@ error[RecursiveView]: recursive view cycle without a `when`/`for` guard: A → B
 
 An app registered a controller under a name the framework reserves for one of its own capabilities.
 
+## ReservedShortcut
+
+A `shortcut` uses a chord the platform keeps for itself (the window switcher, the window manager, the system), so the app would never see the key.
+
+```byld,fails
+View Main() { shortcut "cmd+tab" => {} }
+```
+
+```diagnostic
+error[ReservedShortcut]: `cmd+tab` is reserved by the window switcher; the app would never see it, so it cannot be a shortcut
+```
+
 ## ReservedTypeName
 
 A declaration tried to define a type or enum under a name the framework reserves for a built-in type (`MemoryPressure`).
@@ -1578,6 +1743,23 @@ View V() { arc(cx: 24, cy: 24, r: 20) }
 
 ```diagnostic
 error[ShapeOutsideCanvas]: shape command `arc` is only valid inside a `Canvas` body
+```
+
+## ShortcutShadowedByTextEditing
+
+*A warning*: the program still runs, the shortcut just never fires while a text field has focus.
+
+A `shortcut` uses a chord a focused `TextField` keeps for editing (`mod+a`, `mod+c`, the arrows, and the rest of its key table), so the field takes the key first.
+
+```byld,fails
+View Main() {
+    shortcut "mod+a" => {}
+    TextField
+}
+```
+
+```diagnostic
+warning[ShortcutShadowedByTextEditing]: `mod+a` is what a focused `TextField` does for select all; the shortcut does not fire while the field has focus
 ```
 
 ## SizeOnStretchedAxis
@@ -1622,6 +1804,10 @@ View Main() {
 ```diagnostic
 error[StoreProvided]: `Settings` is a `store`: the program has one of it, which a view reads and writes with `inject Settings as …`, so there is nothing to provide: delete the `provide`
 ```
+
+## StreamNeedsEach
+
+`ok` was written on a stream controller method. A stream produces many items over time and has no single answer; use `each`/`done`/`err`.
 
 ## StringNestingTooDeep
 
@@ -1896,6 +2082,21 @@ View Main() {
 error[UnknownBreakpoint]: no breakpoint `huge` is declared; add it to `[theme.breakpoints]` in byard.toml, or write a width in logical pixels
 ```
 
+## UnknownCommand
+
+A command call named a command the native view does not expose. The view's commands are declared in `byard.toml`, and the nearest one is suggested when there is one.
+
+```byld,fails
+View Main() {
+    ErrorWebView as page
+    Button("Find") => page.fnd("rust")
+}
+```
+
+```diagnostic
+error[UnknownCommand]: `ErrorWebView` has no command `fnd`
+```
+
 ## UnknownContext
 
 `provide`, or `inject`, of a name that is no context.
@@ -2042,6 +2243,18 @@ View Main() {
 
 ```diagnostic
 error[UnknownShapeParam]: `circle` does not recognize parameter `radius`
+```
+
+## UnknownShortcutKey
+
+A `shortcut` chord names a key or modifier the chord grammar does not know. The message suggests the nearest one it does.
+
+```byld,fails
+View Main() { shortcut "mod+Escap" => {} }
+```
+
+```diagnostic
+error[UnknownShortcutKey]: `Escap` is not part of the chord `mod+Escap` (did you mean `Escape`?)
 ```
 
 ## UnknownStateTarget

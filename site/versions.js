@@ -31,8 +31,8 @@
       item.appendChild(link);
       var tag = document.createElement("span");
       tag.className = "tag";
-      if (entry.name === data.latest) tag.textContent = "latest release";
-      else if (entry.name === "dev") tag.textContent = "main branch";
+      if (entry.name === data.latest) tag.textContent = "Latest release";
+      else if (entry.name === "dev") tag.textContent = "Main branch";
       if (tag.textContent) item.appendChild(tag);
       list.appendChild(item);
     });

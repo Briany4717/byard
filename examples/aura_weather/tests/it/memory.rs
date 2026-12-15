@@ -355,6 +355,9 @@ const PRESSURE_CHILD_ENV: &str = "AURA_PRESSURE_CHILD";
 const PRESSURE_PREFIX: &str = "aura-pressure:";
 
 fn measure_critical_pressure() -> (u64, u64, u64, u64, u64) {
+    // What `App::run` does first, before the server or the app start a
+    // thread; this harness builds the app by hand.
+    byard_core::telemetry::limit_heap_arenas();
     byard_core::render::register_shader::<aura_weather::map::MapTiles>();
     let srv = server();
     let mut app = App::start(&srv);
@@ -410,6 +413,7 @@ fn measure_critical_pressure() -> (u64, u64, u64, u64, u64) {
         )),
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     assert!(
         byard_core::telemetry::wait_for_heap_trim(Duration::from_secs(5)),

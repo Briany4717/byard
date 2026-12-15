@@ -320,6 +320,7 @@ View Main() {
             payload: Some(InputPayload::MemoryPressure(level)),
             time_ms: 0,
             mods: KeyModifiers::default(),
+            ..InputEvent::default()
         });
     });
 

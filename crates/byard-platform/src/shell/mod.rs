@@ -1,8 +1,11 @@
-//! The Wayland shell backend (RFC-0068 §8): a program with a `Panel` runs here.
+//! The Wayland shell backend (RFC-0068 §8): in a Wayland session every
+//! program runs here, one per display server, with no setting to choose
+//! between it and winit (X11, macOS and Windows run on winit).
 //!
 //! One Wayland connection, one calloop event loop, and every surface of the
 //! program on them: a layer surface for each `Panel`, an `xdg_toplevel` for
-//! each `Window`. Built on smithay-client-toolkit, the 0.19 winit already links.
+//! each `Window`, an `xdg_popup` for each popup. Built on smithay-client-
+//! toolkit, the 0.19 winit already links.
 //!
 //! # How a frame gets to the screen
 //!
@@ -32,20 +35,25 @@
 //!
 //! [`PopupSpec`]: byard_core::surface::PopupSpec
 //!
-//! # What is not here
+//! # Text input
 //!
-//! Text input (IME) and compose keys: a text field in a panel takes the keys
-//! the keymap gives and nothing an input method would add.
+//! A focused text field turns the IME on: `zwp_text_input_v3` per seat, its
+//! caret rectangle following the field the presented frame reports, and its
+//! preedit and commit events mapped onto [`ImeEvent`](byard_core::ImeEvent)
+//! the way winit maps them (RFC-0040 §3/§4). See [`ime`].
 
 #[cfg(feature = "a11y")]
 mod a11y;
+mod dnd;
 mod handle;
 mod handlers;
+mod ime;
 mod keys;
 mod layer;
 mod outputs;
 mod popup;
 mod region;
+mod scheme;
 mod seat;
 mod xkb;
 
@@ -54,8 +62,9 @@ use std::time::{Duration, Instant};
 
 use byard_core::relay::FrameWaker;
 use byard_core::surface::InputRegion;
+use byard_core::window::{WindowContext, WindowViews};
 use byard_core::{
-    ByardError, PerSurface, PlatformHost, ScreenInfo, SurfaceId, SurfaceKind,
+    ByardError, PerSurface, PlatformHost, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind,
     SurfaceSpec, WindowSize,
 };
 use smithay_client_toolkit::compositor::{CompositorState, Region};
@@ -69,18 +78,20 @@ use smithay_client_toolkit::reexports::client::protocol::wl_output::WlOutput;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle};
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
+use smithay_client_toolkit::reexports::protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use smithay_client_toolkit::registry::RegistryState;
 use smithay_client_toolkit::seat::SeatState;
-use smithay_client_toolkit::seat::pointer::cursor_shape::CursorShapeManager;
+use smithay_client_toolkit::data_device_manager::DataDeviceManagerState;
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{LayerShell, LayerSurface};
 use smithay_client_toolkit::shell::xdg::XdgShell;
 use smithay_client_toolkit::shell::xdg::XdgSurface as _;
 use smithay_client_toolkit::shell::xdg::popup::Popup;
 use smithay_client_toolkit::shell::xdg::window::{Window, WindowDecorations};
+use smithay_client_toolkit::shm::Shm;
 
 use crate::unsupported;
 use crate::windows::{Backend, Windows};
@@ -93,6 +104,22 @@ use crate::windows::{Backend, Windows};
 pub struct ShellHost {
     title: String,
     app_id: String,
+    /// Whether the program writes no `Panel`: it then ends with its last
+    /// window, as a program of windows always has, instead of running until
+    /// it is stopped. See [`windows_only`](Self::windows_only).
+    windows_only: bool,
+    /// The size the main window of a single-window program opens at, in
+    /// logical pixels. See [`with_size`](Self::with_size).
+    size: (u32, u32),
+    /// An already-open Wayland connection from backend probing, if one was
+    /// taken, so [`run`](Self::run) does not connect a second time.
+    connection: Option<crate::WaylandConnection>,
+    #[cfg(feature = "system")]
+    single_instance: Option<crate::single_instance::Forwarder>,
+    #[cfg(feature = "system")]
+    system_bridge: Option<crate::notify::BridgeFactory>,
+    /// The views this host tells about each surface (RFC-0069 §1).
+    views: WindowViews,
 }
 
 impl ShellHost {
@@ -100,24 +127,117 @@ impl ShellHost {
     /// whose windows carry `app_id` (the id a desktop matches `.desktop` files
     /// and window rules to).
     pub fn new(title: impl Into<String>, app_id: impl Into<String>) -> Self {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the default window size is small positive whole logical pixels"
+        )]
+        let size = (
+            byard_core::SurfaceSpec::DEFAULT_SIZE.0 as u32,
+            byard_core::SurfaceSpec::DEFAULT_SIZE.1 as u32,
+        );
         Self {
             title: title.into(),
             app_id: app_id.into(),
+            windows_only: false,
+            size,
+            connection: None,
+            #[cfg(feature = "system")]
+            single_instance: None,
+            #[cfg(feature = "system")]
+            system_bridge: None,
+            views: WindowViews::new(),
         }
+    }
+
+    /// Uses an already-open Wayland connection instead of connecting again
+    /// when [`run`](Self::run) starts.
+    #[must_use]
+    pub fn with_connection(mut self, connection: crate::WaylandConnection) -> Self {
+        self.connection = Some(connection);
+        self
+    }
+
+    /// The size the one window of a single-window program opens at, in logical
+    /// pixels, the size the winit host's `new` takes. The default is the one a
+    /// window has always opened at, [`SurfaceSpec::DEFAULT_SIZE`].
+    #[must_use]
+    pub fn with_size(mut self, width: u32, height: u32) -> Self {
+        self.size = (width, height);
+        self
+    }
+
+    /// Marks the program as one of windows only, with no `Panel`: it ends when
+    /// its last window closes (RFC-0068 §2), as on every other backend, rather
+    /// than running until it is told to stop, which is what a program with
+    /// panels does, having no last window.
+    ///
+    /// The compositor's `zwlr_layer_shell_v1` is then not needed, and a program
+    /// that writes a `Panel` still stops at startup with `PanelsUnsupported`
+    /// saying the layer shell is missing.
+    #[must_use]
+    pub fn windows_only(mut self) -> Self {
+        self.windows_only = true;
+        self
+    }
+
+    /// Listens for arguments forwarded from a second launch of this app and
+    /// delivers them to [`PlatformHost::on_open`] (RFC-0073 §6). Behind the
+    /// `system` feature.
+    #[cfg(feature = "system")]
+    #[must_use]
+    pub fn with_single_instance(mut self, lock: crate::single_instance::InstanceLock) -> Self {
+        self.single_instance = Some(lock.into_forwarder());
+        self
+    }
+
+    /// Gives the program a `System` bridge: notifications and the native
+    /// panels. Without it `System` answers `err unsupported` for them, and none
+    /// of their code is reachable from this host. Behind the `system` feature.
+    #[cfg(feature = "system")]
+    #[must_use]
+    pub fn with_system_bridge(mut self) -> Self {
+        self.system_bridge = Some(crate::notify::bridge);
+        self
+    }
+
+    /// Tells `view` about every surface this host makes (RFC-0069 §1).
+    ///
+    /// A panel is a `wl_surface` like any other, so the view receives the same
+    /// [`WindowContext`] a window gets, with its scale and its surface id.
+    #[must_use]
+    pub fn with_window_view(mut self, view: impl byard_core::window::WindowView + 'static) -> Self {
+        self.views.add(view);
+        self
+    }
+
+    /// Gives the host the views it tells about the surfaces it makes (RFC-0069
+    /// §1): the ones an app registered with `App::window_view`.
+    ///
+    /// A panel is a `wl_surface` like any other, so the view receives the same
+    /// [`WindowContext`](byard_core::window::WindowContext) a window gets, with
+    /// its scale and its surface id. A host with no views builds no context and
+    /// pays nothing for this.
+    #[must_use]
+    pub fn with_window_views(mut self, views: WindowViews) -> Self {
+        self.views = views;
+        self
     }
 
     /// Connects to the compositor and runs `host` until the program is
     /// stopped. A program with panels has no last window, so it ends when it is
     /// told to (a `Window`'s `close =>` that quits, a signal), not because a
-    /// surface went.
+    /// surface went; a windows-only program ends with its last window.
     ///
     /// # Errors
     ///
     /// [`ByardError::Platform`] saying `PanelsUnsupported` when there is no
-    /// Wayland session or the compositor has no `zwlr_layer_shell_v1`, before
-    /// anything is made; or whatever a host callback or the connection fails
-    /// with.
+    /// Wayland session, or when the program writes a `Panel` and the
+    /// compositor has no `zwlr_layer_shell_v1`, before anything is made; or
+    /// whatever a host callback or the connection fails with.
     pub fn run(self, host: impl PlatformHost + 'static) -> Result<(), ByardError> {
+        // Before any thread of the program allocates (RFC-0072 §4).
+        byard_core::telemetry::limit_heap_arenas();
         run(self, Box::new(host))
     }
 }
@@ -155,6 +275,16 @@ struct Surf {
     region: Option<InputRegion>,
     /// What was sent for the input region last.
     region_sent: region::Plan,
+    /// The seat text inputs that entered this surface (IME, RFC-0040).
+    text_inputs: Vec<ime::ZwpTextInputV3>,
+    /// The caret the IME is allowed at: `Some` when the surface's frame has a
+    /// focused text field, which turns the IME on; `None` turns it off.
+    ime: Option<byard_core::frame::Rect>,
+    /// Whether the compositor last configured this window as maximised.
+    maximized: bool,
+    /// The last press on a drag region, so a second one nearby toggles
+    /// maximised.
+    last_drag_press: Option<(std::time::Instant, (f32, f32))>,
 }
 
 /// The role object of a surface.
@@ -195,15 +325,27 @@ pub(crate) struct Shell {
     compositor: CompositorState,
     outputs: OutputState,
     seats: SeatState,
-    layers: LayerShell,
-    /// The layer-shell version bound, 1 to 4.
-    layer_version: u32,
+    /// The layer shell, when the compositor offers `zwlr_layer_shell_v1`;
+    /// `None` on one that does not, where only windows and popups are made.
+    layers: Option<LayerShell>,
+    /// The layer-shell version bound, 1 to 4, with [`layers`](Self::layers).
+    layer_version: Option<u32>,
     xdg: Option<XdgShell>,
     viewporter: Option<WpViewporter>,
     fractional_manager: Option<WpFractionalScaleManagerV1>,
-    cursor_shape: Option<CursorShapeManager>,
+    /// `zwp_text_input_manager_v3`, when the compositor offers it (IME,
+    /// RFC-0040).
+    text_input: Option<ime::ZwpTextInputManagerV3>,
+    /// RFC-0073 §3: the pointer-gestures global, when the compositor has it.
+    /// winit does not bind it, so Byard does, on its own connection.
+    gestures: Option<ZwpPointerGesturesV1>,
+    shm: Shm,
+    data_device_manager: Option<DataDeviceManagerState>,
+    dnd: dnd::DndState,
     wins: Windows,
     surfs: PerSurface<Surf>,
+    /// The views to tell about each surface (RFC-0069 §1).
+    views: WindowViews,
     visibility: crate::visibility::VisibilityTracker,
     waiting: Vec<Waiting>,
     /// Surfaces that may be able to draw this round.
@@ -217,6 +359,10 @@ pub(crate) struct Shell {
     /// The screens the program was last told.
     screens_told: Vec<ScreenInfo>,
     seat: seat::Devices,
+    /// The system's appearance last told to the program (RFC-0071 §5), and
+    /// the `dbus-monitor` child watching for it to change.
+    scheme: Option<bool>,
+    scheme_watch: Option<std::process::Child>,
     /// The screen-reader adapter of each surface (RFC-0042).
     #[cfg(feature = "a11y")]
     a11y: a11y::Bridges,
@@ -224,6 +370,11 @@ pub(crate) struct Shell {
     a11y_tx: smithay_client_toolkit::reexports::calloop::channel::Sender<a11y::Message>,
     app_id: String,
     title: String,
+    /// The size the main window of a single-window program opens at.
+    main_size: (u32, u32),
+    /// The frame waker of the loop, handed to the host at `on_start` or, for
+    /// a single-window program, at `on_resume` with its main surface.
+    waker: FrameWaker,
     done: bool,
     fatal: Option<ByardError>,
 }
@@ -241,28 +392,62 @@ fn advertised(globals: &GlobalList, interface: &str) -> Option<u32> {
     })
 }
 
-#[allow(clippy::too_many_lines, reason = "the whole start of the backend")]
+fn wayland_err(windows_only: bool, detail: &str) -> ByardError {
+    if windows_only {
+        platform_error(unsupported::no_wayland_for_windows(detail))
+    } else {
+        platform_error(unsupported::no_wayland(detail))
+    }
+}
+
+/// Returns the Wayland connection handed to [`ShellHost`] if one was already
+/// opened during backend selection, or opens a fresh one with `connect` when
+/// none was handed.
+fn resolve_connection<E>(
+    handed: Option<crate::WaylandConnection>,
+    connect: impl FnOnce() -> Result<Connection, E>,
+) -> Result<Connection, E> {
+    match handed {
+        Some(conn) => Ok(conn.inner),
+        None => connect(),
+    }
+}
+
+/// Runs the shell and always removes the main-thread dispatcher afterwards,
+/// including when the loop fails to start or the connection drops.
 fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
-    let conn = Connection::connect_to_env()
-        .map_err(|e| platform_error(unsupported::no_wayland(&e.to_string())))?;
+    let result = run_loop(cfg, host);
+    crate::main_thread::uninstall();
+    result
+}
+
+#[allow(clippy::too_many_lines, reason = "the whole start of the backend")]
+fn run_loop(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
+    let conn = resolve_connection(cfg.connection, Connection::connect_to_env)
+        .map_err(|e| wayland_err(cfg.windows_only, &e.to_string()))?;
     let (globals, mut queue) = registry_queue_init::<Shell>(&conn).map_err(|e| {
-        platform_error(unsupported::no_wayland(&format!(
-            "the registry could not be read: {e}"
-        )))
+        wayland_err(
+            cfg.windows_only,
+            &format!("the registry could not be read: {e}"),
+        )
     })?;
     let qh = queue.handle();
 
-    let layer_version = advertised(&globals, layer::INTERFACE)
-        .map(layer::bound_version)
-        .ok_or_else(|| platform_error(unsupported::no_layer_shell()))?;
-    let layers = LayerShell::bind(&globals, &qh)
-        .map_err(|_| platform_error(unsupported::no_layer_shell()))?;
+    let layers = LayerShell::bind(&globals, &qh).ok();
+    let layer_version = layers.as_ref().map(|_| {
+        advertised(&globals, layer::INTERFACE).map_or(layer::MAX_VERSION, layer::bound_version)
+    });
     let compositor = CompositorState::bind(&globals, &qh)
         .map_err(|e| platform_error(format!("this compositor has no wl_compositor: {e}")))?;
+    let shm = Shm::bind(&globals, &qh)
+        .map_err(|e| platform_error(format!("this compositor has no wl_shm: {e}")))?;
 
     let mut event_loop: EventLoop<'static, Shell> = EventLoop::try_new().map_err(platform_error)?;
     let loop_handle = event_loop.handle();
     let (ping, ping_source) = make_ping().map_err(platform_error)?;
+    let main_ping = ping.clone();
+    let dispatcher = crate::main_thread::Dispatcher::make(move || main_ping.ping());
+    let _main_guard = crate::main_thread::install(dispatcher);
     let waker: FrameWaker = Arc::new(move || ping.ping());
 
     #[cfg(feature = "a11y")]
@@ -285,9 +470,18 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         xdg: XdgShell::bind(&globals, &qh).ok(),
         viewporter: globals.bind(&qh, 1..=1, ()).ok(),
         fractional_manager: globals.bind(&qh, 1..=1, ()).ok(),
-        cursor_shape: CursorShapeManager::bind(&globals, &qh).ok(),
-        wins: Windows::for_shell(),
+        text_input: None,
+        gestures: globals.bind(&qh, 1..=3, ()).ok(),
+        shm,
+        data_device_manager: DataDeviceManagerState::bind(&globals, &qh).ok(),
+        dnd: dnd::DndState::default(),
+        wins: if cfg.windows_only {
+            Windows::default()
+        } else {
+            Windows::for_shell()
+        },
         surfs: PerSurface::new(),
+        views: cfg.views,
         visibility: crate::visibility::VisibilityTracker::new(),
         waiting: Vec::new(),
         queued: Vec::new(),
@@ -295,15 +489,23 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         screens_dirty: true,
         screens_told: Vec::new(),
         seat: seat::Devices::default(),
+        scheme: None,
+        scheme_watch: None,
         #[cfg(feature = "a11y")]
         a11y: a11y::Bridges::default(),
         #[cfg(feature = "a11y")]
         a11y_tx,
         app_id: cfg.app_id,
         title: cfg.title,
+        main_size: cfg.size,
+        waker: waker.clone(),
         done: false,
         fatal: None,
     };
+
+    // The text input manager before the first round trips, so the seats that
+    // arrive with a keyboard get their `zwp_text_input_v3` at once (RFC-0040).
+    shell.bind_text_input(&globals);
 
     // The registry's first answers: the outputs with their names and sizes,
     // the seats with what they can do, the keymaps. Two round trips, so the
@@ -317,6 +519,22 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
     loop_handle
         .insert_source(ping_source, |(), _unit, shell: &mut Shell| shell.wake())
         .map_err(|e| platform_error(e.error))?;
+
+    // The system's light or dark setting, read from the XDG settings portal
+    // and watched for changes (RFC-0071 §5). winit reads none on Wayland, so
+    // this backend reads what its own CSD would have read.
+    shell.tell_scheme();
+    let (scheme_tx, scheme_rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
+    if let Some(child) = scheme::watch_scheme(scheme_tx) {
+        shell.scheme_watch = Some(child);
+        loop_handle
+            .insert_source(scheme_rx, |event, (), shell: &mut Shell| {
+                if let smithay_client_toolkit::reexports::calloop::channel::Event::Msg(s) = event {
+                    shell.scheme_changed(s);
+                }
+            })
+            .map_err(|e| platform_error(e.error))?;
+    }
 
     #[cfg(feature = "a11y")]
     loop_handle
@@ -339,13 +557,71 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
         let _ = pressure_tx.send(level);
     });
 
-    // winit reads no system appearance on Wayland either, and the portal that
-    // does needs a D-Bus client the tree does not have: say so, once.
-    eprintln!(
-        "  the Wayland shell backend cannot read the system's light or dark setting yet; \
-         `scheme = \"system\"` uses the theme's own scheme"
-    );
-    shell.host.on_start(waker)?;
+    #[cfg(feature = "system")]
+    if let Some(start) = cfg.single_instance {
+        let (open_tx, open_rx) =
+            smithay_client_toolkit::reexports::calloop::channel::channel::<byard_core::OpenItem>();
+        loop_handle
+            .insert_source(open_rx, |event, (), shell: &mut Shell| {
+                if let smithay_client_toolkit::reexports::calloop::channel::Event::Msg(item) = event
+                {
+                    shell.host.on_open(item);
+                }
+            })
+            .map_err(|e| platform_error(e.error))?;
+        start(Box::new(move |item| {
+            let _ = open_tx.send(item);
+        }));
+    }
+
+    #[cfg(feature = "system")]
+    if let Some(make) = cfg.system_bridge {
+        // Notification clicks arrive on the D-Bus reader task of the System
+        // bridge; this channel brings them onto the loop that owns the program.
+        let (notify_tx, notify_rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
+        loop_handle
+            .insert_source(notify_rx, |event, (), shell: &mut Shell| {
+                if let smithay_client_toolkit::reexports::calloop::channel::Event::Msg(id) = event {
+                    shell.host.on_notification_click(id);
+                }
+            })
+            .map_err(|e| platform_error(e.error))?;
+        let system_bridge = make(
+            &shell.app_id,
+            Arc::new(move |id| {
+                let _ = notify_tx.send(id);
+            }),
+        );
+        shell.host.on_system_bridge(system_bridge);
+    }
+    if shell.host.is_multi_surface() {
+        // A program of several surfaces opens no window until the logic
+        // thread asks for one.
+        shell.host.on_start(waker)?;
+    } else {
+        // A program of one window: the backend makes its window itself, as
+        // the winit host does at resume, and the host is told of it through
+        // `on_resume` when the compositor first configures it. The bookkeeping
+        // is the one a program of windows has, so the program ends with its
+        // last window.
+        let mut spec = SurfaceSpec::window(&shell.title);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "window sizes are small positive whole logical pixels"
+        )]
+        {
+            spec.size = (shell.main_size.0 as f32, shell.main_size.1 as f32);
+        }
+        let create = SurfaceChange::Create {
+            id: SurfaceId::MAIN,
+            spec,
+        };
+        if let Err(e) = shell.with_windows(|w, b| w.apply(&[create], b)) {
+            return Err(platform_error(e));
+        }
+    }
     shell.tell_screens();
 
     while !shell.done && shell.fatal.is_none() {
@@ -372,7 +648,34 @@ fn run(cfg: ShellHost, host: Box<dyn PlatformHost>) -> Result<(), ByardError> {
             .map_err(platform_error)?;
         shell.after_dispatch();
     }
+    if let Some(mut child) = shell.scheme_watch.take() {
+        let _ = child.kill();
+    }
+    shell.host.on_exit();
+    // No host is running after this, so `on_main` is closed before the
+    // views are told the windows are going.
+    crate::main_thread::uninstall();
     shell.fatal.take().map_or(Ok(()), Err)
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        if self.views.is_empty() {
+            return;
+        }
+        let targets: Vec<_> = self
+            .surfs
+            .iter()
+            .filter_map(|(id, surf)| {
+                handle::WaylandTarget::new(&self.conn, &surf.wl)
+                    .map(|target| (target, id, surf.scale))
+            })
+            .collect();
+        for (target, id, scale) in targets {
+            let context = WindowContext::new(&target, id, scale);
+            self.views.destroyed(&context);
+        }
+    }
 }
 
 impl Shell {
@@ -391,6 +694,9 @@ impl Shell {
                 return;
             }
         }
+        // The menus are drawn by the program itself on this backend (Linux
+        // has no native menu), so the queue is only drained, never installed.
+        let _ = self.host.take_menu_changes();
         let versions: Vec<(SurfaceId, Option<u64>)> = self
             .wins
             .ids()
@@ -426,6 +732,10 @@ impl Shell {
     /// changed, make the panels that were waiting for a screen, and draw the
     /// surfaces that may.
     fn after_dispatch(&mut self) {
+        self.drain_main_jobs();
+        while let Some(req) = self.host.take_drag_out() {
+            self.start_drag_out(req);
+        }
         if self.screens_dirty {
             self.tell_screens();
             self.make_waiting();
@@ -529,18 +839,56 @@ impl Shell {
 
     // ── surfaces ────────────────────────────────────────────────────────
 
+    /// Tells every view that `id`'s surface exists, with its `wl_surface`
+    /// handle (RFC-0069 §1). A panel is a surface like a window here.
+    fn attach_views(&mut self, id: SurfaceId) {
+        if self.views.is_empty() {
+            return;
+        }
+        let Some(surf) = self.surfs.get(id) else {
+            return;
+        };
+        let scale = surf.scale;
+        let Some(target) = handle::WaylandTarget::new(&self.conn, &surf.wl) else {
+            return;
+        };
+        let context = WindowContext::new(&target, id, scale);
+        self.views.attached(&context);
+    }
+
+    /// Runs what controllers queued with `byard::on_main` (RFC-0069 §1), with
+    /// every open surface, panels included, in the list.
+    fn drain_main_jobs(&mut self) {
+        let jobs = crate::main_thread::drain();
+        if jobs.is_empty() {
+            return;
+        }
+        let targets: Vec<_> = self
+            .surfs
+            .iter()
+            .filter_map(|(id, surf)| {
+                handle::WaylandTarget::new(&self.conn, &surf.wl)
+                    .map(|target| (target, id, surf.spec.name.clone(), surf.scale))
+            })
+            .collect();
+        let entries: Vec<_> = targets
+            .iter()
+            .map(|(target, id, name, scale)| {
+                byard_core::window::WindowEntry::new(name, *id, *scale, target)
+            })
+            .collect();
+        let windows = byard_core::window::Windows::new(entries);
+        for job in jobs {
+            job(&windows);
+        }
+    }
+
     /// Makes the surface of `id` from `spec`, or waits for its screen.
     fn make_surface(&mut self, id: SurfaceId, spec: &SurfaceSpec) -> Result<(), String> {
-        match spec.kind {
-            SurfaceKind::Panel => self.make_panel(id, spec),
-            SurfaceKind::Window => self.make_toplevel(id, spec),
-            SurfaceKind::Popup => self.make_popup(id, spec),
-            // A surface kind this backend has no way to make yet; a new
-            // kind's arm goes above this one.
-            _ => Err(format!(
-                "this backend cannot make a surface of kind {:?} yet",
-                spec.kind
-            )),
+        match role_kind(spec)? {
+            RoleKind::Layer => self.make_panel(id, spec),
+            RoleKind::Window => self.make_toplevel(id, spec),
+            RoleKind::Popup => self.make_popup(id, spec),
         }
     }
 
@@ -561,6 +909,11 @@ impl Shell {
     }
 
     fn make_panel(&mut self, id: SurfaceId, spec: &SurfaceSpec) -> Result<(), String> {
+        let (Some(layers), Some(layer_version)) = (self.layers.as_ref(), self.layer_version) else {
+            // The compositor offers no zwlr_layer_shell_v1, so no panel can be
+            // made on it (RFC-0068 §3).
+            return Err(unsupported::no_layer_shell());
+        };
         let Some(l) = spec.layer.as_ref() else {
             return Err("a panel has no layer-shell part".to_string());
         };
@@ -577,14 +930,14 @@ impl Shell {
         let output = output.flatten();
         let (wl, viewport, fractional) = self.new_wl_surface(id);
         let scale = self.first_scale(spec);
-        let layer_surface = self.layers.create_layer_surface(
+        let layer_surface = layers.create_layer_surface(
             &self.qh,
             wl.clone(),
             layer::layer(l.layer),
             Some(l.namespace.clone()),
             output.as_ref(),
         );
-        let wire = layer::Wire::of(l, spec.size, self.layer_version, false);
+        let wire = layer::Wire::of(l, spec.size, layer_version, false);
         let changes = wire.changes_from(None);
         if changes.anchor {
             layer_surface.set_anchor(wire.anchor);
@@ -620,6 +973,7 @@ impl Shell {
             ),
         );
         self.visibility.register(id);
+        self.attach_views(id);
         Ok(())
     }
 
@@ -633,7 +987,7 @@ impl Shell {
         };
         let (wl, viewport, fractional) = self.new_wl_surface(id);
         let scale = self.first_scale(spec);
-        let decorations = if spec.decorations {
+        let decorations = if crate::decorations(spec) {
             WindowDecorations::RequestServer
         } else {
             WindowDecorations::None
@@ -662,6 +1016,8 @@ impl Shell {
             ),
         );
         self.visibility.register(id);
+        self.host.on_safe_insets(id, byard_core::SafeInsets::ZERO);
+        self.attach_views(id);
         Ok(())
     }
 
@@ -686,6 +1042,7 @@ impl Shell {
         let (wl, viewport, fractional) = self.new_wl_surface(id);
         // It opens on its parent's screen, at its parent's scale.
         let scale = parent.scale;
+        let parent_kind = role_kind(&parent.spec)?;
         let parent_xdg = match &parent.role {
             Role::Layer(_) => None,
             Role::Window(w) => Some(w.xdg_surface()),
@@ -693,8 +1050,10 @@ impl Shell {
         };
         let made = Popup::from_surface(parent_xdg, &positioner, &self.qh, wl.clone(), xdg)
             .map_err(|e| format!("a popup could not be made: {e}"))?;
-        if let Role::Layer(ls) = &parent.role {
-            ls.get_popup(made.xdg_popup());
+        if popup_parent(parent_kind) == PopupParent::Layer {
+            if let Role::Layer(ls) = &parent.role {
+                ls.get_popup(made.xdg_popup());
+            }
         }
         if wanted.grab {
             // A grab names the press that opened the popup. With no press yet
@@ -721,6 +1080,7 @@ impl Shell {
             ),
         );
         self.visibility.register(id);
+        self.attach_views(id);
         Ok(())
     }
 
@@ -752,7 +1112,10 @@ impl Shell {
             return;
         }
         let focused_field = self.host.text_input(id).is_some();
-        let version = self.layer_version;
+        // A layer surface only exists when the layer shell was bound, so the
+        // version is there with it; 0 stands in elsewhere, where no layer
+        // wire is ever built.
+        let version = self.layer_version.unwrap_or(0);
         let Some(surf) = self.surfs.get_mut(id) else {
             return;
         };
@@ -829,11 +1192,18 @@ impl Shell {
         let Some(surf) = self.surfs.remove(id) else {
             return;
         };
+        if !self.views.is_empty()
+            && let Some(target) = handle::WaylandTarget::new(&self.conn, &surf.wl)
+        {
+            let context = WindowContext::new(&target, id, surf.scale);
+            self.views.destroyed(&context);
+        }
         self.visibility.unregister(id);
         if surf.drawable {
             self.host.on_surface_destroyed(id);
         }
         self.seat.surface_gone(id);
+        self.dnd.surface_gone(id);
         #[cfg(feature = "a11y")]
         self.a11y.detach(id);
         if let Some(f) = surf.fractional {
@@ -841,6 +1211,9 @@ impl Shell {
         }
         if let Some(v) = surf.viewport {
             v.destroy();
+        }
+        for ti in surf.text_inputs {
+            ti.destroy();
         }
         // The role object destroys itself, and its `wl_surface`, when dropped.
         drop(surf.role);
@@ -898,8 +1271,15 @@ impl Shell {
         let Some(size) = self.window_size(id) else {
             return Ok(());
         };
-        self.host
-            .on_surface_created(&self.instance, id, wgpu_surface, size, transparent)?;
+        if id == SurfaceId::MAIN && !self.host.is_multi_surface() {
+            // The one window of a single-window program: the host starts its
+            // engine on it, as the winit host does at resume.
+            self.host
+                .on_resume(&self.instance, wgpu_surface, size, self.waker.clone())?;
+        } else {
+            self.host
+                .on_surface_created(&self.instance, id, wgpu_surface, size, transparent)?;
+        }
         if let Some(surf) = self.surfs.get_mut(id) {
             surf.drawable = true;
         }
@@ -955,19 +1335,22 @@ impl Shell {
             return;
         }
         surf.scale = scale;
-        if !surf.configured {
-            return;
-        }
-        self.apply_scale(id);
-        if let Some(size) = self.window_size(id) {
-            if self.surfs.get(id).is_some_and(|s| s.drawable) {
-                self.host.on_resize(id, size);
+        let configured = surf.configured;
+        if configured {
+            self.apply_scale(id);
+            if let Some(size) = self.window_size(id) {
+                if self.surfs.get(id).is_some_and(|s| s.drawable) {
+                    self.host.on_resize(id, size);
+                }
+            }
+            if let Some(surf) = self.surfs.get_mut(id) {
+                surf.want_draw = true;
+                self.queued.push(id);
             }
         }
-        if let Some(surf) = self.surfs.get_mut(id) {
-            surf.want_draw = true;
-            self.queued.push(id);
-        }
+        // The platform-view hosts keep the scale they were attached with:
+        // tell them again, which is idempotent (RFC-0069 §1, §9).
+        self.attach_views(id);
     }
 
     /// Sends the input region of `id` if it differs from the one it has.
@@ -1074,6 +1457,8 @@ impl Shell {
             }
         }
         self.refresh_keyboard_modes(&ids);
+        self.sync_ime(&presented);
+        self.sync_cursor();
         #[cfg(feature = "a11y")]
         self.sync_access(&ids);
         let _ = self.conn.flush();
@@ -1083,7 +1468,10 @@ impl Shell {
     /// follows whether it has a focused text field (RFC-0068 §3). Looked at
     /// after each frame, which is when focus moves.
     fn refresh_keyboard_modes(&mut self, ids: &[SurfaceId]) {
-        if self.layer_version >= layer::ON_DEMAND_SINCE {
+        if self
+            .layer_version
+            .is_none_or(|v| v >= layer::ON_DEMAND_SINCE)
+        {
             return;
         }
         for &id in ids {
@@ -1169,6 +1557,10 @@ impl Surf {
             misses: 0,
             region: None,
             region_sent: region::Plan::Whole,
+            text_inputs: Vec::new(),
+            ime: None,
+            maximized: false,
+            last_drag_press: None,
         }
     }
 }
@@ -1245,5 +1637,123 @@ impl Backend for Real<'_> {
             s.region = Some(region.clone());
         }
         self.shell.apply_region(id);
+    }
+}
+
+// ── the role decisions, pure so they are testable without a compositor ──
+
+/// The Wayland role a surface is made as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RoleKind {
+    /// A layer surface.
+    Layer,
+    /// An `xdg_toplevel`.
+    Window,
+    /// An `xdg_popup`.
+    Popup,
+}
+
+/// The role a spec asks for, or why no role can be made of it. A surface kind
+/// this backend has no way to make yet is the error; a new kind's arm goes in
+/// the match.
+fn role_kind(spec: &SurfaceSpec) -> Result<RoleKind, String> {
+    match spec.kind {
+        SurfaceKind::Panel => Ok(RoleKind::Layer),
+        SurfaceKind::Window => Ok(RoleKind::Window),
+        SurfaceKind::Popup => Ok(RoleKind::Popup),
+        other => Err(format!(
+            "this backend cannot make a surface of kind {other:?} yet"
+        )),
+    }
+}
+
+/// How a popup is parented to its parent's role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PopupParent {
+    /// An `xdg_popup` of the parent's `xdg_surface`, when the parent is a
+    /// window or another popup.
+    Xdg,
+    /// A popup of a layer surface, which the parent takes through
+    /// `get_popup` instead.
+    Layer,
+}
+
+/// The parent a popup of a parent of this role gets. A popup of a window is
+/// an `xdg_popup` of that window's `xdg_surface`, never another toplevel:
+/// that is what keeps a menu of a window from opening as a window of its own.
+fn popup_parent(parent: RoleKind) -> PopupParent {
+    match parent {
+        RoleKind::Layer => PopupParent::Layer,
+        RoleKind::Window | RoleKind::Popup => PopupParent::Xdg,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spec_gets_the_role_its_kind_asks_for() {
+        use byard_core::surface::popup::{Align, Side};
+        use byard_core::surface::{PopupSpec, Rect};
+        assert_eq!(role_kind(&SurfaceSpec::window("w")), Ok(RoleKind::Window));
+        assert_eq!(role_kind(&SurfaceSpec::panel("ns")), Ok(RoleKind::Layer));
+        let popup = PopupSpec::anchored(
+            SurfaceId::MAIN,
+            Rect::default(),
+            Side::Below,
+            Align::Start,
+            0,
+            true,
+            false,
+        );
+        assert_eq!(
+            role_kind(&SurfaceSpec::popup("ov", popup)),
+            Ok(RoleKind::Popup)
+        );
+    }
+
+    #[test]
+    fn a_popup_of_a_window_is_an_xdg_popup_of_it_never_a_toplevel() {
+        assert_eq!(popup_parent(RoleKind::Window), PopupParent::Xdg);
+        assert_eq!(popup_parent(RoleKind::Popup), PopupParent::Xdg);
+        assert_eq!(popup_parent(RoleKind::Layer), PopupParent::Layer);
+    }
+
+    #[test]
+    fn a_handed_connection_is_reused_without_connecting_again() {
+        let (client, _server) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        let expected = Connection::from_socket(client).expect("connection from socket");
+        let host =
+            ShellHost::new("test", "dev.byard.Test").with_connection(crate::WaylandConnection {
+                inner: expected.clone(),
+            });
+        let got = resolve_connection::<std::convert::Infallible>(host.connection, || {
+            panic!("ShellHost must not connect again when handed a connection")
+        })
+        .expect("handed connection");
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn without_a_handed_connection_it_connects_and_keeps_the_full_error() {
+        use smithay_client_toolkit::reexports::client::ConnectError;
+
+        let err = resolve_connection(None, || Err(ConnectError::NoCompositor))
+            .expect_err("no handed connection falls back to connect");
+        let detail = err.to_string();
+
+        let ByardError::Platform(win_msg) = wayland_err(true, &detail) else {
+            panic!("expected platform error");
+        };
+        assert!(!win_msg.starts_with("PanelsUnsupported:"), "{win_msg}");
+        assert!(win_msg.contains(&detail), "{win_msg}");
+        assert!(win_msg.contains("DISPLAY"), "{win_msg}");
+
+        let ByardError::Platform(panel_msg) = wayland_err(false, &detail) else {
+            panic!("expected platform error");
+        };
+        assert!(panel_msg.starts_with("PanelsUnsupported:"), "{panel_msg}");
+        assert!(panel_msg.contains(&detail), "{panel_msg}");
     }
 }

@@ -180,8 +180,73 @@ warning[UncheckableInject]: `Greeter` is not an ambient value here
 
 A warning does not fail the check. It says the calls through `greeter` could not be
 verified, because they depend on Rust the checker has not linked. A call to a capability
-the engine provides, `Http`, `Json` and `Store`, is checked, and a misspelt method is an
+the engine provides, `Http`, `Json`, `Store` and `System`, is checked, and a misspelt method is an
 error. A call to your own controller is checked when the app runs.
+
+## Streams
+
+A call answers once. When Rust has values that keep coming (a download's bytes, a web
+page's title, a socket's messages), the method returns a *stream* instead. It is written
+like any other method, with a stream as its return type:
+
+```rust,ignore,excerpt
+    /// Counts down from `from` to zero, one value every 150 ms, as a stream.
+    ///
+    /// A stream is a method that produces values over time instead of one
+    /// answer. The view writes `each n => …` for each value and `done => …`
+    /// for the end; when the view goes away, this future is dropped and the
+    /// `send` below fails.
+    fn countdown(&self, from: i64) -> impl byard::Stream<Item = i64> {
+        byard::feed(move |tx| async move {
+            for n in (0..=from).rev() {
+                if tx.send(n).await.is_err() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+        })
+    }
+```
+
+`byard::Stream` is the stream trait, re-exported so an app needs no dependency of its own,
+and `byard::feed` builds one from a closure that pushes items. The closure gets a
+`byard::Sender`; `send` waits while the queue is full, so a producer cannot run away with
+memory, and returns an error once the view that was reading has gone, which is the signal
+to stop. A method may also return any stream it likes, `impl byard::Stream<Item = T>`, and
+`Result<impl Stream<…>, E>` to fail before the first item.
+
+The view writes the call it would write for a one-shot method, with `each` and `done`
+instead of `ok` and `err`:
+
+```byld,fails
+View Main() {
+    inject Greeter as greeter
+    var count = 0
+    var message = ""
+    on mount => {
+        greeter.countdown(5)
+            each n => { count = n }
+            done => { count = 0 }
+            err e => { message = "{e}" }
+    }
+    Text("{count} {message}")
+}
+```
+
+```diagnostic
+warning[UncheckableInject]: `Greeter` is not an ambient value here
+```
+
+`each n => …` runs once per item, in the order they were sent, with the item bound to `n`.
+`done => …` runs once when the stream ends, and `err e => …` if it fails. All three are
+optional. The subscription belongs to the block it is written in, as a timer does: when
+that block unmounts, the stream is dropped and its producer sees the closed sender.
+
+A stream that changes faster than the screen can show it needs only its newest value
+(progress, a title, a cursor): mark the method `#[byard(latest)]` and the items of one
+tick are coalesced to the last. Without it every item is kept, up to the queue bound, so
+a log or a chat loses nothing. A call marked `#[byard(complete)]` is not cancelled when
+its block unmounts, for a write that must finish.
 
 ## What crosses
 
@@ -299,7 +364,7 @@ identity to `app_id` and to `data_dir`, a constant being the simplest way to do 
   write any `var` of the view that made the call.
 - **Calling an unknown method is an error reply**, never a panic. Calling a method by its
   Rust name, `export_csv`, is one too, and it says to write `exportCsv`.
-- **Four names are taken.** `Http`, `Json`, `Store` and `Timer` are reserved for the
+- **Five names are taken.** `Http`, `Json`, `Store`, `System` and `Timer` are reserved for the
   engine's own capabilities. `App::provide` rejects a controller named one of them and
   `run` fails saying so. Name yours something else.
 
@@ -309,3 +374,36 @@ If the work is a request to a server that sends JSON, `Http` already does it, wi
 Rust. Reach for a controller when you need a library, a secret that must not live in a
 `.byd` file, or a result computed off the logic thread. The same boundary is how a
 [native view](rust-native-views.md) asks for data.
+
+## Reaching a window
+
+A controller runs on the logic thread, and the window it is drawn in belongs to the
+platform, so a controller that needs the window's handle does not have it. `byard::on_main`
+hands a closure to the thread that owns the window, waits for it, and answers with a
+future, so a call that asks for a handle is a call that gets one:
+
+```rust,ignore,excerpt
+let has_window = byard::on_main(|windows| {
+    windows
+        .get("settings")
+        .and_then(|window| window.window_handle().ok())
+        .is_some()
+})
+.await;
+```
+
+The closure gets the `Windows` a host builds for one call, and looks one up by the `as`
+name a view gave its window, or by `"main"` for the one window a program with no `Window`
+has. A panel is a surface too, so a program with panels finds each by its `as` name. The
+context it finds borrows that window for the call, so it cannot be kept: use it inside the
+closure, and hand back owned data about it.
+
+A view registered with `App::window_view` is told its `WindowContext` when the window is
+made, and told the window is going before it is dropped. It implements `byard::WindowView`
+and takes the window's `raw_window_handle` and `raw_display_handle` through
+`byard::WindowContext`, for the call it is used in.
+
+The context is `!Send` and `!Sync`, so it cannot cross a thread, and it checks the thread
+it was made on: a call answered from another thread gets `HandleError::Unavailable`. A view
+is told of the window going while the window is still there, so a handle it held never
+dangles.

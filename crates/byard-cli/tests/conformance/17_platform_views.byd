@@ -1,0 +1,22 @@
+// Platform views: an element whose OS view lives outside Byard, and the `as`
+// name that receives its commands (RFC-0069, RFC-0070 §4).
+//
+// `WebView` is declared in the harness, as `byard check` reads it from
+// `byard.toml`; no Rust is linked.
+
+//# case: platform-view-element-and-command
+//# fragment
+WebView #[url: "https://example.com"] as web
+Button("go") => web.goBack()
+
+//# case: platform-view-event-handler
+//# fragment
+var title = ""
+WebView #[url: "x", title(t) => { title = t }] as web
+Text(title)
+
+//# case: an-anchor-is-not-a-value
+//# fragment
+//# error: UnknownName
+WebView #[url: "x"] as web
+Text(web)

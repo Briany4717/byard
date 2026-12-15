@@ -10,12 +10,15 @@ IconNameNotStatic
 ImportAfterView
 ImportShadowsBuiltin
 MorphSubpathMismatch
+NonDataCommandArg
 NonDataControllerArg
 NonDataViewProp
+NotAStream
 PackageCycle
 PrivateName
 ReservedControllerName
 ShapeMismatch
+StreamNeedsEach
 SvgTooComplexForMssdf
 SvgUnsupportedFeatures
 UnknownControllerMethod

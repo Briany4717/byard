@@ -117,6 +117,12 @@ fn member_in(member: &mut Member, f: &mut dyn FnMut(&mut Expr), deep: bool) {
         | Member::MemoryPressure { action, .. } => {
             expr_in(action, f, deep);
         }
+        Member::Shortcut { attrs, action, .. } => {
+            for a in attrs {
+                attr(a, f, deep);
+            }
+            expr_in(action, f, deep);
+        }
         Member::Change {
             watched, action, ..
         } => {
@@ -280,9 +286,16 @@ fn expr_in(e: &mut Expr, f: &mut dyn FnMut(&mut Expr), deep: bool) {
         Expr::KeyframeStep { value, .. } | Expr::Let { value, .. } | Expr::Cast { value, .. } => {
             expr_in(value, f, deep);
         }
-        Expr::ControllerCall { call, ok, err, .. } => {
+        Expr::ControllerCall {
+            call,
+            each,
+            done,
+            ok,
+            err,
+            ..
+        } => {
             expr_in(call, f, deep);
-            for a in [ok, err].into_iter().flatten() {
+            for a in [each, done, ok, err].into_iter().flatten() {
                 expr_in(&mut a.action, f, deep);
             }
         }

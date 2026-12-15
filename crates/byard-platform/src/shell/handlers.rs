@@ -19,6 +19,13 @@ use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::clie
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{
     self, WpFractionalScaleV1,
 };
+use smithay_client_toolkit::reexports::protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_pinch_v1::{
+    self, ZwpPointerGesturePinchV1,
+};
+use smithay_client_toolkit::reexports::protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_swipe_v1::{
+    self, ZwpPointerGestureSwipeV1,
+};
+use smithay_client_toolkit::reexports::protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
@@ -31,15 +38,18 @@ use smithay_client_toolkit::shell::wlr_layer::{
 use smithay_client_toolkit::shell::xdg::popup::{Popup, PopupConfigure, PopupHandler};
 use smithay_client_toolkit::reexports::csd_frame::WindowState;
 use smithay_client_toolkit::shell::xdg::window::{Window, WindowConfigure, WindowHandler};
+use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{
-    delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_touch, delegate_xdg_popup, delegate_xdg_shell, delegate_xdg_window,
-    registry_handlers,
+    delegate_compositor, delegate_data_device, delegate_layer, delegate_output, delegate_pointer,
+    delegate_registry, delegate_seat, delegate_shm, delegate_touch, delegate_xdg_popup,
+    delegate_xdg_shell,
+    delegate_xdg_window, registry_handlers,
 };
 
 use super::{Role, Shell, layer, popup};
 
 delegate_compositor!(Shell);
+delegate_data_device!(Shell);
 delegate_output!(Shell);
 delegate_seat!(Shell);
 delegate_pointer!(Shell);
@@ -48,6 +58,7 @@ delegate_layer!(Shell);
 delegate_xdg_shell!(Shell);
 delegate_xdg_window!(Shell);
 delegate_xdg_popup!(Shell);
+delegate_shm!(Shell);
 delegate_registry!(Shell);
 
 impl Shell {
@@ -148,7 +159,11 @@ impl SeatHandler for Shell {
         &mut self.seats
     }
 
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
+    fn new_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: WlSeat) {
+        if let Some(mgr) = self.data_device_manager.as_ref() {
+            self.dnd.ensure_seat(qh, mgr, &seat);
+        }
+    }
 
     fn new_capability(
         &mut self,
@@ -170,7 +185,9 @@ impl SeatHandler for Shell {
         Shell::remove_capability(self, &seat, capability);
     }
 
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
+        Shell::remove_seat(self, &seat);
+    }
 }
 
 impl PointerHandler for Shell {
@@ -266,6 +283,14 @@ impl LayerShellHandler for Shell {
 impl WindowHandler for Shell {
     fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
         if let Some(id) = self.find_window(window) {
+            if !self.host.is_multi_surface() {
+                // The one window of a single-window program: the host is asked
+                // first, exactly as the winit host is on its close request.
+                if self.host.on_close_requested(id) {
+                    self.done = true;
+                }
+                return;
+            }
             self.with_windows(|w, b| w.close_requested(id, b));
         }
     }
@@ -281,10 +306,11 @@ impl WindowHandler for Shell {
         let Some(id) = self.find_window(window) else {
             return;
         };
-        let (current, opening) = self
-            .surfs
-            .get(id)
-            .map_or(((0, 0), (0.0, 0.0)), |s| (s.logical, s.spec.size));
+        let maximized = configure.is_maximized();
+        let (current, opening) = self.surfs.get_mut(id).map_or(((0, 0), (0.0, 0.0)), |s| {
+            s.maximized = maximized;
+            (s.logical, s.spec.size)
+        });
         let size = layer::window_size(
             (
                 configure.new_size.0.map(std::num::NonZeroU32::get),
@@ -385,6 +411,70 @@ impl Dispatch<WpFractionalScaleManagerV1, ()> for Shell {
     }
 }
 
+/// RFC-0073 §3: the pointer-gestures manager, which only makes the gesture
+/// objects and has no event of its own.
+impl Dispatch<ZwpPointerGesturesV1, ()> for Shell {
+    fn event(
+        _: &mut Self,
+        _: &ZwpPointerGesturesV1,
+        _: <ZwpPointerGesturesV1 as smithay_client_toolkit::reexports::client::Proxy>::Event,
+        _unit: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+/// A pinch: the protocol's scale is absolute, the engine's is per event.
+impl Dispatch<ZwpPointerGesturePinchV1, ()> for Shell {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGesturePinchV1,
+        event: zwp_pointer_gesture_pinch_v1::Event,
+        _unit: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_pointer_gesture_pinch_v1::Event::Begin { surface, .. } => {
+                state.pinch_begin(&surface);
+            }
+            zwp_pointer_gesture_pinch_v1::Event::Update {
+                scale, rotation, ..
+            } => state.pinch_update(scale, rotation),
+            zwp_pointer_gesture_pinch_v1::Event::End { cancelled, .. } => {
+                state.pinch_end(cancelled != 0);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A swipe: its travel is the progress an interactive transition follows.
+impl Dispatch<ZwpPointerGestureSwipeV1, ()> for Shell {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGestureSwipeV1,
+        event: zwp_pointer_gesture_swipe_v1::Event,
+        _unit: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_pointer_gesture_swipe_v1::Event::Begin { surface, .. } => {
+                state.swipe_begin(&surface);
+            }
+            zwp_pointer_gesture_swipe_v1::Event::Update { dx, dy, .. } => {
+                state.swipe_update(dx, dy);
+            }
+            zwp_pointer_gesture_swipe_v1::Event::End { cancelled, .. } => {
+                state.swipe_end(cancelled != 0);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The fractional scale of a surface, whose user data is the surface's id.
 impl Dispatch<WpFractionalScaleV1, SurfaceId> for Shell {
     fn event(
@@ -398,5 +488,11 @@ impl Dispatch<WpFractionalScaleV1, SurfaceId> for Shell {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
             state.set_scale(*id, layer::fractional_scale(scale));
         }
+    }
+}
+
+impl ShmHandler for Shell {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
     }
 }

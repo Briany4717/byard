@@ -49,12 +49,29 @@ cli = ["dep:byard-cli", "byard-cli/wayland-shell"]
 # RFC-0042 Q4: hands the accessibility tree to the platform's screen reader
 # through AccessKit. Opt-in: `byard = { ..., features = ["a11y"] }`.
 a11y = ["byard-platform/a11y", "byard-cli?/a11y"]
-# RFC-0068 §8: the Wayland shell backend, which runs a program with a `Panel`
-# (Linux only). Opt-in, because an app with no panel would carry it for nothing:
-# `byard = { version = "0.1", features = ["wayland-shell"] }`. The `byard`
-# command has it through `cli`, so `cargo install byard` runs panels; an app is
-# not charged for that, since only this feature lets `App::run` reach it.
-wayland-shell = ["byard-platform/wayland-shell", "byard-cli?/wayland-shell"]
+# Kept for compatibility: the Wayland shell backend is no longer optional. It
+# is always built on Linux and chosen at run time from WAYLAND_DISPLAY (every
+# program runs on it in a Wayland session, so a `Window`'s menus are
+# xdg_popups), so this feature no longer switches anything on. Removing it
+# would break manifests that list it, which is why it stays.
+wayland-shell = []
+# RFC-0073 §5, §6: the parts of the `System` capability that carry code or
+# dependencies: the native open and save panels (`rfd`), notifications (the XDG
+# portal client on Linux, `UNUserNotificationCenter` on macOS, toasts on
+# Windows), the dock and taskbar badge and progress, and single-instance
+# forwarding of a second launch's arguments. Opt-in, so an app that never uses
+# `System` links none of it: `byard = { version = "0.1", features = ["system"] }`.
+# Off, those `System` methods answer `err unsupported`. The `byard` command has
+# it through `cli`, and an app is not charged for that, since only this feature
+# lets `App::run` reach it.
+system = ["byard-platform/system"]
+# RFC-0069 §10b: zero-copy external GPU textures (`IOSurface`, `dmabuf`,
+# DXGI shared handle). Opt-in; nothing of it is compiled when off.
+external-textures = ["byard-core/external-textures"]
+
+[dev-dependencies]
+# One GPU device for the whole test process, used by one test at a time.
+byard-test-gpu = { path = "../byard-test-gpu" }
 
 [lints]
 workspace = true

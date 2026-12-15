@@ -1388,6 +1388,8 @@ impl Interpreter {
     /// expanded, so their live subtree is counted (RFC-0018).
     pub(super) fn flat_len(&self, node: &RenderNode, pools: Pools<'_>) -> usize {
         match node {
+            // A menu the host draws is one 0x0 leaf, its subtree not built.
+            RenderNode::Box { name, .. } if self.host_draws_menu(name.as_str()) => 1,
             RenderNode::Box { children, .. } => {
                 1 + self
                     .expand_concrete(children, pools)
@@ -1650,7 +1652,8 @@ impl Interpreter {
                 let answer = self
                     .native_views
                     .get(*slot)
-                    .map_or(known, |v| v.measure(known));
+                    .and_then(Option::as_ref)
+                    .map_or(known, |e| e.view.measure(known));
                 let id = match (answer.width, answer.height) {
                     (Some(w), Some(h)) => self.atlas.add_leaf(LeafSize::new(w, h))?,
                     (w, h) => {
@@ -1661,6 +1664,32 @@ impl Interpreter {
                         let _ = (w, h);
                         leaf
                     }
+                };
+                self.apply_flex_item(attrs, id, false)?;
+                self.env.truncate(env_base);
+                flat_ids.push(id);
+                Ok(id)
+            }
+            // RFC-0069 §2: a platform view is laid out like a native one, from
+            // the `width`/`height` it writes. It has no `measure` to ask: its
+            // Rust half runs on the main thread, which layout never touches.
+            RenderNode::Platform {
+                attrs,
+                env_snapshot,
+                ..
+            } => {
+                let env_base = self.env.len();
+                for (k, v) in env_snapshot {
+                    self.env.push(k.clone(), v.clone());
+                }
+                let w = self.eval_px_prop(attrs, "width");
+                let h = self.eval_px_prop(attrs, "height");
+                let id = match (w, h) {
+                    (Some(w), Some(h)) => self.atlas.add_leaf(LeafSize::new(w, h))?,
+                    // One free axis fills: a platform view with no size
+                    // written takes the room its parent gives it, like a
+                    // native view that answers "fill".
+                    _ => self.atlas.add_flex_leaf(1.0, 0.0)?,
                 };
                 self.apply_flex_item(attrs, id, false)?;
                 self.env.truncate(env_base);
@@ -1720,6 +1749,14 @@ impl Interpreter {
                 uid,
                 ..
             } => {
+                // RFC-0071 §3: a host that draws the menus itself gives them
+                // no room: a 0x0 leaf keeps the flat-id cursor aligned while
+                // the paint walk skips the subtree.
+                if self.host_draws_menu(name.as_str()) {
+                    let id = self.atlas.add_leaf(LeafSize::new(0.0, 0.0))?;
+                    flat_ids.push(id);
+                    return Ok(id);
+                }
                 // RFC-0016 responsive variants reach layout here, one pass ahead
                 // of paint and with no interaction state, so only viewport
                 // blocks can apply. An interaction block's layout properties

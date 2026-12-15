@@ -16,6 +16,7 @@ use crate::interp::theme::Theme;
 use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, Member, StrPart};
 use crate::util::closest_match;
 use byard_core::access::AccessRole;
+use byard_core::menu::MenuRole;
 
 /// The closed set of intrinsic names (RFC-0005 §4).
 pub const INTRINSIC_NAMES: &[&str] = &[
@@ -42,6 +43,11 @@ pub const INTRINSIC_NAMES: &[&str] = &[
     "ZStack",
     "NavStack",
     "NavHost",
+    "MenuBar",
+    "Menu",
+    "MenuItem",
+    "Separator",
+    "ContextMenu",
 ];
 
 /// Whether `name` is one of the RFC-0026 navigation containers, whose children
@@ -395,11 +401,20 @@ const POINTER_EVENTS: &[&str] = &[
     "double_tap",
     "secondary",
     "wheel",
+    // RFC-0073 §3: trackpad gestures, on any element, like the wheel.
+    "pinch",
+    "rotate",
+    "swipe",
+    "smart_zoom",
     // RFC-0063: a press that has moved past the tap slop, delivered to the
     // element it began on.
     "drag_start",
     "drag",
     "drag_end",
+    // RFC-0073 §2: what a drop does over an element that accepts it.
+    "drag_over",
+    "drag_leave",
+    "drop",
     // `focus =>`/`blur =>` sugar (RFC-0012 S2) makes *any* interactive
     // element focusable on demand (`register_focusable` creates a fresh
     // internal `focused_sig` when `focused:` wasn't given), so, unlike
@@ -508,6 +523,18 @@ fn add_universal(m: &mut HashMap<&'static str, PropDef>) {
     // an element the pointer passes through.
     m.insert("autofocus", pnt(PropType::Bool));
     m.insert("interactive", pnt(PropType::Bool));
+    // RFC-0073 §4: pointer cursor shape for this element and its descendants.
+    m.insert(
+        "cursor",
+        pnt(PropType::Enum(&byard_core::CursorIcon::KEYWORDS)),
+    );
+    // RFC-0073 §2: what an element takes from a drop, and what it offers to
+    // drag out. Paint class: neither moves anything.
+    m.insert("drop_accept", pnt(PropType::List));
+    m.insert("drag_out", pnt(PropType::Str));
+    // RFC-0073 §1: a press that starts here, and is not taken by an element
+    // inside it, moves the window.
+    m.insert("drag_region", pnt(PropType::Bool));
     for flag in [
         "a11y_checked",
         "a11y_mixed",
@@ -691,18 +718,41 @@ fn parse_grid_track(t: &str) -> Option<byard_core::atlas::GridTrack> {
 /// view can be given a `width`, a `bg` or an `opacity` like anything else; the
 /// declared props are added on top, with the classes the view declared.
 fn native_view(info: &byard_core::render::NativeViewInfo) -> Intrinsic {
+    declared_view(info.props, info.events)
+}
+
+/// The [`Intrinsic`] a registered platform view presents (RFC-0069 §2, §Q8).
+///
+/// Identical to a native view's: the tools need not know it is foreign. It
+/// shares [`declared_view`] with one so the two can never drift.
+fn platform_view(info: &byard_core::render::PlatformViewInfo) -> Intrinsic {
+    declared_view(info.props, info.events)
+}
+
+/// The byld type a prop, or a command's argument, declared in Rust as `ty`
+/// is checked against.
+pub(crate) fn native_value_type(ty: byard_core::render::NativePropType) -> PropType {
     use byard_core::render::NativePropType as N;
+    match ty {
+        N::Int => PropType::Int,
+        N::Float => PropType::Float,
+        N::Bool => PropType::Bool,
+        N::Str => PropType::Str,
+        N::Color => PropType::Color,
+        N::Vec2 => PropType::Vec2,
+        N::Floats => PropType::List,
+    }
+}
+
+/// The [`Intrinsic`] of a view declared in Rust, native or platform: layout,
+/// decoration, transform and effects, then the props and events it declared.
+fn declared_view(
+    declared: &[byard_core::render::NativeProp],
+    events: &[&'static str],
+) -> Intrinsic {
     let mut props = props_from(&[LAYOUT, DECORATION, EFFECTS, TRANSFORM]);
-    for prop in info.props {
-        let ty = match prop.ty {
-            N::Int => PropType::Int,
-            N::Float => PropType::Float,
-            N::Bool => PropType::Bool,
-            N::Str => PropType::Str,
-            N::Color => PropType::Color,
-            N::Vec2 => PropType::Vec2,
-            N::Floats => PropType::List,
-        };
+    for prop in declared {
+        let ty = native_value_type(prop.ty);
         props.insert(
             prop.name,
             PropDef {
@@ -722,14 +772,17 @@ fn native_view(info: &byard_core::render::NativeViewInfo) -> Intrinsic {
         focusable: false,
         interactive: true,
         props,
-        events: events_from(false, info.events),
+        events: events_from(false, events),
     }
 }
 
-/// Looks up the intrinsic named `name` (RFC-0005 §4 table), or the native view
-/// registered under it (RFC-0039).
+/// Looks up the intrinsic named `name` (RFC-0005 §4 table), or the native or
+/// platform view registered under it (RFC-0039, RFC-0069 §2).
 #[must_use]
 pub fn lookup(name: &str) -> Option<Intrinsic> {
+    if let Some(info) = byard_core::render::platform::info(name) {
+        return Some(platform_view(&info));
+    }
     if let Some(info) = byard_core::render::registry::info(name) {
         return Some(native_view(&info));
     }
@@ -1139,12 +1192,18 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
             props.insert("title", pnt(PropType::Str));
             props.insert("width", pnt(PropType::Float));
             props.insert("height", pnt(PropType::Float));
+            props.insert("position", pnt(PropType::Vec2));
             props.insert("min_width", pnt(PropType::Float));
             props.insert("min_height", pnt(PropType::Float));
             props.insert("max_width", pnt(PropType::Float));
             props.insert("max_height", pnt(PropType::Float));
             props.insert("resizable", pnt(PropType::Bool));
             props.insert("decorations", pnt(PropType::Bool));
+            // RFC-0073 §1: draw the content under the title bar while the
+            // platform's window buttons stay over it, and where those buttons
+            // sit relative to their default.
+            props.insert("titlebar", pnt(PropType::Enum(&["visible", "hidden"])));
+            props.insert("titlebar_buttons_offset", pnt(PropType::Vec2));
             props.insert("transparent", pnt(PropType::Bool));
             Intrinsic {
                 arity: 0,
@@ -1195,6 +1254,9 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
             props.insert("modal", lay(PropType::Bool));
             props.insert("dismiss_on_outside", lay(PropType::Bool));
             props.insert("scrim", pnt(PropType::Color));
+            // RFC-0071 §4: a popup surface of its own, placed against the
+            // anchor its content names.
+            props.insert("popup", lay(PropType::Bool));
             add_universal(&mut props);
             Intrinsic {
                 arity: 0,
@@ -1204,6 +1266,83 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
                 interactive: true,
                 props,
                 events: events_from(false, &["dismiss"]),
+            }
+        }
+        // RFC-0071 §3: the menu elements. They are drawn by the platform, or
+        // by Byard on Linux, rather than laid out as ordinary content, so none
+        // of them takes layout, decoration or pointer events of its own. A
+        // `Menu` and a `MenuItem` take their title and label as content; every
+        // reactive attribute a `MenuItem` has is an ordinary value.
+        "MenuBar" => {
+            let mut props = HashMap::new();
+            add_universal(&mut props);
+            Intrinsic {
+                arity: 0,
+                content: None,
+                children: true,
+                focusable: false,
+                interactive: false,
+                props,
+                events: HashSet::new(),
+            }
+        }
+        "Menu" => {
+            let mut props = HashMap::new();
+            props.insert("enabled", pnt(PropType::Bool));
+            add_universal(&mut props);
+            Intrinsic {
+                arity: 1,
+                content: Some(PropType::Str),
+                children: true,
+                focusable: false,
+                interactive: false,
+                props,
+                events: HashSet::new(),
+            }
+        }
+        "MenuItem" => {
+            let mut props = HashMap::new();
+            props.insert("shortcut", pnt(PropType::Str));
+            props.insert("enabled", pnt(PropType::Bool));
+            props.insert("checked", pnt(PropType::Bool));
+            props.insert("role", pnt(PropType::Enum(&MenuRole::KEYWORDS)));
+            props.insert("icon", pnt(PropType::Str));
+            add_universal(&mut props);
+            Intrinsic {
+                arity: 1,
+                content: Some(PropType::Str),
+                children: false,
+                focusable: false,
+                interactive: false,
+                props,
+                events: HashSet::new(),
+            }
+        }
+        "Separator" => {
+            let mut props = HashMap::new();
+            add_universal(&mut props);
+            Intrinsic {
+                arity: 0,
+                content: None,
+                children: false,
+                focusable: false,
+                interactive: false,
+                props,
+                events: HashSet::new(),
+            }
+        }
+        "ContextMenu" => {
+            let mut props = HashMap::new();
+            props.insert("enabled", pnt(PropType::Bool));
+            add_universal(&mut props);
+            Intrinsic {
+                arity: 0,
+                content: None,
+                children: true,
+                focusable: false,
+                interactive: false,
+                props,
+                events: HashSet::new(),
             }
         }
         // RFC-0018: `Grid`, a CSS-grid container. Content: none. Children: any
@@ -1305,6 +1444,8 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
             let mut props = props_from(&[LAYOUT, BASIS, DECORATION, EFFECTS, TRANSFORM]);
             props.insert("transition", lay(PropType::Enum(TRANSITION)));
             props.insert("swipe_back", lay(PropType::Bool));
+            // RFC-0073 §3: two-finger trackpad swipe as back.
+            props.insert("gestures", lay(PropType::Bool));
             props.insert("deep_link", lay(PropType::Bool));
             props.insert("max_depth", lay(PropType::Int));
             props.insert("anchor", lay(PropType::Enum(ANCHOR)));
@@ -1417,14 +1558,12 @@ fn describe_member(m: &Member) -> String {
         Member::Timer { every, .. } => {
             format!("an `{}` timer", if *every { "every" } else { "after" })
         }
-        Member::Lifecycle { on_mount, .. } => {
-            format!(
-                "an `on {}` effect",
-                if *on_mount { "mount" } else { "unmount" }
-            )
+        Member::Lifecycle { kind, .. } => {
+            format!("an `on {}` effect", kind.as_str())
         }
         Member::Measure { .. } => "an `on measure` event".to_string(),
         Member::Change { .. } => "an `on change` effect".to_string(),
+        Member::Shortcut { chord, .. } => format!("the shortcut `{chord}`"),
         Member::MemoryPressure { .. } => "an `on memory_pressure` effect".to_string(),
         Member::Expr(_) => "an expression".to_string(),
     }
@@ -1445,6 +1584,7 @@ fn member_span(m: &Member) -> crate::diagnostics::Span {
         | Member::Route { span, .. }
         | Member::Lifecycle { span, .. }
         | Member::Timer { span, .. }
+        | Member::Shortcut { span, .. }
         | Member::Measure { span, .. }
         | Member::Change { span, .. }
         | Member::MemoryPressure { span, .. }
@@ -1461,7 +1601,17 @@ fn member_span(m: &Member) -> crate::diagnostics::Span {
 fn takes_a_trailing_action(element: &str) -> bool {
     !matches!(
         element,
-        "Text" | "Spacer" | "Image" | "VectorIcon" | "Overlay" | "NavStack" | "NavHost"
+        "Text"
+            | "Spacer"
+            | "Image"
+            | "VectorIcon"
+            | "Overlay"
+            | "NavStack"
+            | "NavHost"
+            | "MenuBar"
+            | "Menu"
+            | "Separator"
+            | "ContextMenu"
     )
 }
 
@@ -2163,7 +2313,7 @@ fn check_animated_gradient(value: &Expr, errs: &mut Vec<CompileError>) {
 /// Light, false-positive-averse type check: only clear scalar-literal
 /// mismatches and unknown enum tokens are flagged; identifiers/members (which
 /// may resolve to a reactive `var`) are accepted.
-fn check_value_type(ty: PropType, value: &Expr) -> Option<CompileError> {
+pub(crate) fn check_value_type(ty: PropType, value: &Expr) -> Option<CompileError> {
     let span = value.span();
     let mismatch = |what: &str| {
         Some(CompileError::AttributeTypeMismatch {
@@ -2279,7 +2429,9 @@ fn check_value_type(ty: PropType, value: &Expr) -> Option<CompileError> {
                 })
             }
         }
-        (PropType::Enum(set), Expr::Ident(sym, _)) => {
+        // A keyword is written bare (`hidden`) or with its leading dot
+        // (`.hidden`), which the parser reads as a class reference.
+        (PropType::Enum(set), Expr::Ident(sym, _) | Expr::ClassRef(sym, _)) => {
             let tok = sym.as_str();
             if tok == "true" || tok == "false" || set.contains(&tok) {
                 None
@@ -2994,10 +3146,13 @@ fn validate_canvas_body(members: &[Member], errs: &mut Vec<CompileError>, theme:
             Member::Provide { span, .. } => push_non_shape(errs, *span, "provide"),
             Member::Style { span, .. } => push_non_shape(errs, *span, "style"),
             Member::Route { kind, span, .. } => push_non_shape(errs, *span, kind.as_str()),
-            Member::Lifecycle { span, .. } => push_non_shape(errs, *span, "on mount"),
+            Member::Lifecycle { kind, span, .. } => {
+                push_non_shape(errs, *span, &format!("on {}", kind.as_str()));
+            }
             Member::Timer { span, .. } => push_non_shape(errs, *span, "a timer"),
             Member::Measure { span, .. } => push_non_shape(errs, *span, "on measure"),
             Member::Change { span, .. } => push_non_shape(errs, *span, "on change"),
+            Member::Shortcut { span, .. } => push_non_shape(errs, *span, "a shortcut"),
             Member::MemoryPressure { span, .. } => {
                 push_non_shape(errs, *span, "on memory_pressure");
             }

@@ -50,6 +50,8 @@ pub struct Options<'a> {
 }
 
 pub fn run(opts: Options<'_>) -> Result<(), String> {
+    // First, before the watcher or the host start a thread (RFC-0072 §4).
+    byard_core::telemetry::limit_heap_arenas();
     let started = std::time::Instant::now();
     let Options {
         file,
@@ -65,9 +67,9 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     // entry file.
     let (program, provider) = resolve_project(&manifest).map_err(|e| e.to_string())?;
     let shape = byard_compiler::surfaces::surface_shape(&program.views);
-    // Panels are layer surfaces, which the winit host cannot make: a program
-    // with one runs on the Wayland shell backend (RFC-0068 §8), and says so
-    // when it cannot.
+    // Panels are layer surfaces, which the winit host cannot make: on a
+    // Wayland session the program runs on the Wayland shell backend
+    // (RFC-0068 §8), and elsewhere a program with one stops and says so.
     let panels = shape.has_panel;
     let multi = shape.is_multi();
 
@@ -130,7 +132,9 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
     // the logic thread, so it crosses as an atomic.
     let hud_visible = Arc::new(AtomicBool::new(manifest.dev.hud));
 
-    let mut host = WinitHost::new(&title, 1280, 720).with_poll();
+    let mut host = WinitHost::new(&title, 1280, 720)
+        .with_poll()
+        .with_system_bridge();
     // The project's icon, if it names one: `byard dev` is the app's window too.
     if let Some(icon) = manifest.icon.as_ref().and_then(|p| image::open(p).ok()) {
         let icon = icon.to_rgba8();
@@ -141,6 +145,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         engine: None,
         project: manifest.name.clone(),
         http: manifest.http.clone(),
+        system: manifest.system.clone(),
         header: Some(header),
         dev: manifest.dev.clone(),
         want_profile: profile,
@@ -168,15 +173,50 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         hud_telemetry: None,
         last_frame: std::time::Instant::now(),
         mods: byard_core::KeyModifiers::default(),
+        clicks: byard_core::ClickCount::default(),
         multi,
         panels,
         title: title.clone(),
         namespace: manifest.name.clone(),
+        system_bridge: None,
     };
-    if panels {
-        return byard_platform::ShellHost::new(&title, "dev.byard.Byard")
-            .run(app)
-            .map_err(|e| e.to_string());
+    run_app(app, &title, panels, host)
+}
+
+/// Runs the dev runner's `app` on the backend this display server gives a
+/// program of this shape: the Wayland shell backend in a Wayland session,
+/// where a `Window`'s menus can be `xdg_popup`s of that window, winit otherwise
+/// (RFC-0068 §8, RFC-0071 §3).
+fn run_app(app: App, title: &str, panels: bool, host: WinitHost) -> Result<(), String> {
+    match byard_platform::choose_backend(panels) {
+        byard_platform::Backend::Shell {
+            windows_only,
+            connection,
+        } => {
+            let mut shell = byard_platform::ShellHost::new(title, "dev.byard.Byard")
+                .with_size(1280, 720)
+                .with_system_bridge();
+            if windows_only {
+                shell = shell.windows_only();
+            }
+            if let Some(conn) = connection {
+                shell = shell.with_connection(conn);
+            }
+            return shell.run(app).map_err(|e| e.to_string());
+        }
+        byard_platform::Backend::PanelWithoutWayland => {
+            // A `Panel` needs a Wayland session (RFC-0068 §3). On Linux the
+            // shell backend is always built, so running it says what is
+            // missing the way it always has; elsewhere there is no backend.
+            #[cfg(target_os = "linux")]
+            return byard_platform::ShellHost::new(title, "dev.byard.Byard")
+                .with_system_bridge()
+                .run(app)
+                .map_err(|e| e.to_string());
+            #[cfg(not(target_os = "linux"))]
+            return Err(byard_platform::panels_not_built());
+        }
+        byard_platform::Backend::Winit => {}
     }
     host.run(app).map_err(|e| format!("event loop error: {e}"))
 }
@@ -527,6 +567,13 @@ impl LogicRuntime for ByldRuntime {
         self.interp.apply_io_results(results)
     }
 
+    fn on_texture_lost(&mut self, lost: &[byard_core::render::TextureLost]) {
+        // The encoder evicted a view's persistent texture: the same hand-off
+        // the app runtime does, so `byard dev` behaves like the app
+        // (RFC-0069 §10a).
+        self.interp.on_texture_lost(lost);
+    }
+
     fn wants_another_frame(&self) -> bool {
         self.interp.needs_another_frame()
     }
@@ -539,12 +586,32 @@ impl LogicRuntime for ByldRuntime {
         self.multi
     }
 
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.interp.take_menu_changes()
+    }
+
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.interp.take_drag_out()
+    }
+
     fn evaluate_surfaces(
         &mut self,
         relay: &byard_core::relay::Relay,
         input_events: &[byard_core::platform::InputEvent],
     ) -> byard_core::relay::SurfaceTick {
         self.evaluate_windows(relay, input_events)
+    }
+
+    fn handles_wake(&self) -> bool {
+        true
+    }
+
+    fn on_wake(&mut self, frame: bool, view: bool) {
+        self.interp.on_wake(frame, view);
+    }
+
+    fn was_woken(&self) -> bool {
+        self.interp.was_woken()
     }
 
     fn evaluate_tick(
@@ -619,9 +686,10 @@ impl LogicRuntime for ByldRuntime {
             }
             // RFC-0026 deep linking: the host's whole job is to hand the URL
             // over, from here it is an ordinary navigation, with the same
-            // push, transition and `route_change` as a tap.
+            // push, transition and `route_change` as a tap. `on open(item)`
+            // hears the same item (RFC-0073 §6).
             if let Some(url) = self.pending_deep_link.take() {
-                if self.interp.apply_deep_link(&url) {
+                if self.interp.apply_open(Some(&url), None) {
                     self.interp.tick();
                     self.wake_render_loop();
                 } else {
@@ -711,7 +779,7 @@ impl ByldRuntime {
                 }
             }
             if let Some(url) = self.pending_deep_link.take() {
-                if self.interp.apply_deep_link(&url) {
+                if self.interp.apply_open(Some(&url), None) {
                     self.interp.tick();
                     self.wake_render_loop();
                 } else {
@@ -1059,6 +1127,8 @@ struct App {
     project: String,
     /// The manifest's `[http]` table (RFC-0029).
     http: byard_project::manifest::HttpConfig,
+    /// The manifest's `[system]` table (RFC-0073 §5).
+    system: byard_project::manifest::SystemConfig,
     width_bits: Option<Arc<AtomicU32>>,
     height_bits: Option<Arc<AtomicU32>>,
     /// Mirror of the logic thread's active-animation set (RFC-0010), read by the
@@ -1142,6 +1212,9 @@ struct App {
     /// The modifier keys held now, stamped onto the key and pointer events
     /// this host creates (RFC-0041 §2).
     mods: byard_core::KeyModifiers,
+    /// Consecutive presses, so every pointer event carries its click count
+    /// (RFC-0069 §10c).
+    clicks: byard_core::ClickCount,
     /// Whether the program writes `Window` (RFC-0068): each window is a surface
     /// of the engine, drawn and fed input on its own.
     multi: bool,
@@ -1152,13 +1225,22 @@ struct App {
     title: String,
     /// The namespace of a panel that names none: the project's name.
     namespace: String,
+    /// The platform bridge for notifications, badges, progress and native
+    /// panels, handed over by the window host before the program starts
+    /// (RFC-0073 §5).
+    system_bridge: Option<Arc<dyn byard_core::cap::system::SystemBridge>>,
 }
 
 impl App {
     /// The capabilities a `.byd` file may `inject`, with the project's
     /// `[http]` origins applied.
     fn capabilities(&self) -> byard_core::bridge::ControllerRegistry {
-        crate::capabilities::registry(&self.project, &self.http)
+        crate::capabilities::registry(
+            &self.project,
+            &self.http,
+            &self.system,
+            self.system_bridge.clone(),
+        )
     }
 
     /// Starts the file watcher and returns the two channels the logic thread
@@ -1272,6 +1354,7 @@ impl App {
         engine.start_logic_from_view(move |_arena| {
             let (mut interp, tree, current_views) = if initial_views.is_empty() {
                 let mut interp = Interpreter::new();
+                interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
                 interp.set_dispatcher(dispatcher);
                 interp.set_theme(initial_theme);
                 if multi {
@@ -1282,6 +1365,7 @@ impl App {
                 (interp, vec![], vec![])
             } else {
                 let mut interp = Interpreter::new();
+                interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
                 // Both of these provide ambient values, and both must land
                 // before lowering: `inject` resolves against the ambient chain
                 // at lower time, so anything provided afterwards is invisible
@@ -1597,6 +1681,53 @@ impl App {
                 payload: None,
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..byard_core::InputEvent::default()
+            });
+        }
+    }
+
+    /// Forwards one OS input event to the engine, stamped with the modifiers
+    /// held and the clock.
+    fn push_input(
+        &self,
+        surface: byard_core::SurfaceId,
+        kind: byard_core::platform::EventKind,
+        pos: (f32, f32),
+        delta: (f32, f32),
+        payload: Option<byard_core::platform::InputPayload>,
+    ) {
+        if let Some(engine) = &self.engine {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface,
+                kind,
+                pos,
+                delta,
+                payload,
+                time_ms: now_ms(),
+                mods: self.mods,
+                ..byard_core::platform::InputEvent::default()
+            });
+        }
+    }
+
+    /// Passes a drop on to the program (RFC-0073 §2), as a hover or a release.
+    fn push_drop(
+        &self,
+        surface: byard_core::SurfaceId,
+        kind: byard_core::platform::EventKind,
+        data: byard_core::DropData,
+    ) {
+        if let Some(engine) = &self.engine {
+            let at = data.at;
+            engine.push_input(byard_core::platform::InputEvent {
+                surface,
+                kind,
+                pos: at,
+                delta: (0.0, 0.0),
+                payload: Some(byard_core::platform::InputPayload::Drop(data)),
+                time_ms: now_ms(),
+                mods: self.mods,
+                ..Default::default()
             });
         }
     }
@@ -1742,6 +1873,28 @@ impl PlatformHost for App {
         }
     }
 
+    fn on_safe_insets(&mut self, surface: byard_core::SurfaceId, insets: byard_core::SafeInsets) {
+        if let Some(engine) = &self.engine {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface,
+                kind: byard_core::platform::EventKind::SafeInsets,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
+                payload: Some(byard_core::platform::InputPayload::Insets(insets)),
+                time_ms: now_ms(),
+                mods: self.mods,
+                ..byard_core::platform::InputEvent::default()
+            });
+        }
+    }
+
+    fn window_drag_at(&self, surface: byard_core::SurfaceId, x: f32, y: f32) -> bool {
+        self.engine
+            .as_ref()
+            .and_then(|engine| engine.latest_frame_for(surface))
+            .is_some_and(|frame| frame.starts_window_drag(x, y))
+    }
+
     fn on_redraw(&mut self, surface: byard_core::SurfaceId) -> Result<(), ByardError> {
         if self.multi {
             return self.on_redraw_round(&[surface]);
@@ -1766,6 +1919,32 @@ impl PlatformHost for App {
             .as_ref()
             .map(|e| e.drain_surface_changes().collect())
             .unwrap_or_default()
+    }
+
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.engine
+            .as_ref()
+            .map(|e| e.drain_menu_changes().collect())
+            .unwrap_or_default()
+    }
+
+    fn on_menu_command(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        command: byard_core::MenuCommand,
+    ) {
+        if let Some(engine) = self.engine.as_ref() {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface,
+                kind: byard_core::EventKind::MenuCommand,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
+                payload: Some(byard_core::InputPayload::Menu(command)),
+                time_ms: now_ms(),
+                mods: byard_core::KeyModifiers::default(),
+                ..byard_core::platform::InputEvent::default()
+            });
+        }
     }
 
     fn on_surface_visibility(
@@ -1849,6 +2028,7 @@ impl PlatformHost for App {
                 payload: Some(byard_core::InputPayload::Screens(screens)),
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..byard_core::InputEvent::default()
             });
         }
     }
@@ -1874,6 +2054,7 @@ impl PlatformHost for App {
                 payload: None,
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..byard_core::InputEvent::default()
             });
         }
     }
@@ -1888,6 +2069,7 @@ impl PlatformHost for App {
                 payload: None,
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..byard_core::InputEvent::default()
             });
         }
     }
@@ -1938,6 +2120,7 @@ impl PlatformHost for App {
                         payload: None,
                         time_ms: now_ms(),
                         mods: byard_core::KeyModifiers::default(),
+                        ..byard_core::InputEvent::default()
                     });
                 }
             }
@@ -1953,6 +2136,7 @@ impl PlatformHost for App {
         state: PointerState,
         x: f32,
         y: f32,
+        pointer: byard_core::PointerId,
     ) {
         if let Some(engine) = &self.engine {
             let kind = match state {
@@ -1965,15 +2149,24 @@ impl PlatformHost for App {
             // button reports as a plain left-click.
             let payload = (button == PointerButton::Right)
                 .then_some(byard_core::platform::InputPayload::Bool(true));
-            engine.push_input(byard_core::platform::InputEvent {
+            let time = now_ms();
+            let clicks = match state {
+                PointerState::Pressed => self.clicks.press(time, (x, y)),
+                PointerState::Released => self.clicks.count(),
+            };
+            let mut event = byard_core::platform::InputEvent::new(
                 surface,
                 kind,
-                pos: (x, y),
-                delta: (0.0, 0.0),
+                (x, y),
+                (0.0, 0.0),
                 payload,
-                time_ms: now_ms(),
-                mods: self.mods,
-            });
+                time,
+                self.mods,
+            );
+            event.button = Some(button);
+            event.pointer = pointer;
+            event.clicks = clicks;
+            engine.push_input(event);
         }
     }
 
@@ -1987,6 +2180,7 @@ impl PlatformHost for App {
                 payload: None,
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..byard_core::InputEvent::default()
             });
         }
     }
@@ -2005,6 +2199,41 @@ impl PlatformHost for App {
                 payload: Some(byard_core::platform::InputPayload::Bool(focused)),
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..byard_core::InputEvent::default()
+            });
+        }
+    }
+
+    fn on_open(&mut self, item: byard_core::OpenItem) {
+        if let Some(engine) = &self.engine {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface: byard_core::SurfaceId::MAIN,
+                kind: byard_core::platform::EventKind::Open,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
+                payload: Some(byard_core::platform::InputPayload::Open(item)),
+                time_ms: now_ms(),
+                mods: byard_core::KeyModifiers::default(),
+                ..byard_core::platform::InputEvent::default()
+            });
+        }
+    }
+
+    fn on_system_bridge(&mut self, bridge: Arc<dyn byard_core::cap::system::SystemBridge>) {
+        self.system_bridge = Some(bridge);
+    }
+
+    fn on_notification_click(&mut self, id: String) {
+        if let Some(engine) = &self.engine {
+            engine.push_input(byard_core::platform::InputEvent {
+                surface: byard_core::SurfaceId::MAIN,
+                kind: byard_core::platform::EventKind::NotificationClick,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
+                payload: Some(byard_core::platform::InputPayload::NotificationClick(id)),
+                time_ms: now_ms(),
+                mods: byard_core::KeyModifiers::default(),
+                ..byard_core::platform::InputEvent::default()
             });
         }
     }
@@ -2019,11 +2248,19 @@ impl PlatformHost for App {
                 payload: Some(byard_core::platform::InputPayload::Bool(dark)),
                 time_ms: now_ms(),
                 mods: byard_core::KeyModifiers::default(),
+                ..byard_core::InputEvent::default()
             });
         }
     }
 
-    fn on_key(&mut self, surface: byard_core::SurfaceId, key: &str, pressed: bool) {
+    fn on_key(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        key: &str,
+        pressed: bool,
+        physical: byard_core::PhysicalKey,
+        repeat: bool,
+    ) {
         if let Some(engine) = &self.engine {
             let kind = if pressed {
                 byard_core::platform::EventKind::KeyDown
@@ -2033,15 +2270,18 @@ impl PlatformHost for App {
             // The router keys `Tab` traversal and `Backspace`/edit
             // handling off this payload, dropping it here silently
             // breaks both, since every key would otherwise look identical.
-            engine.push_input(byard_core::platform::InputEvent {
+            let mut event = byard_core::platform::InputEvent::new(
                 surface,
                 kind,
-                pos: (0.0, 0.0),
-                delta: (0.0, 0.0),
-                payload: Some(byard_core::platform::InputPayload::Key(key.to_string())),
-                time_ms: now_ms(),
-                mods: self.mods,
-            });
+                (0.0, 0.0),
+                (0.0, 0.0),
+                Some(byard_core::platform::InputPayload::Key(key.to_string())),
+                now_ms(),
+                self.mods,
+            );
+            event.physical = physical;
+            event.repeat = repeat;
+            engine.push_input(event);
         }
     }
 
@@ -2055,6 +2295,7 @@ impl PlatformHost for App {
                 payload: Some(byard_core::platform::InputPayload::Key(text.to_string())),
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..byard_core::InputEvent::default()
             });
         }
     }
@@ -2075,6 +2316,19 @@ impl PlatformHost for App {
             engine.latest_frame_for(surface)?.text_input()
         } else {
             engine.text_input()
+        }
+    }
+
+    fn cursor(&self, surface: byard_core::SurfaceId) -> byard_core::CursorIcon {
+        let Some(engine) = self.engine.as_ref() else {
+            return byard_core::CursorIcon::Default;
+        };
+        if self.multi {
+            engine
+                .latest_frame_for(surface)
+                .map_or(byard_core::CursorIcon::Default, |f| f.pointer_cursor())
+        } else {
+            engine.cursor()
         }
     }
 
@@ -2102,31 +2356,142 @@ impl PlatformHost for App {
     }
 
     fn on_scroll(&mut self, surface: byard_core::SurfaceId, dx: f32, dy: f32, x: f32, y: f32) {
+        self.push_input(
+            surface,
+            byard_core::platform::EventKind::Scroll,
+            (x, y),
+            (dx, dy),
+            None,
+        );
+    }
+
+    fn on_wheel(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        dx: f32,
+        dy: f32,
+        x: f32,
+        y: f32,
+        phase: byard_core::GesturePhase,
+        precise: bool,
+    ) {
+        self.push_input(
+            surface,
+            byard_core::platform::EventKind::Wheel,
+            (x, y),
+            (dx, dy),
+            Some(byard_core::platform::InputPayload::Wheel { phase, precise }),
+        );
+    }
+
+    fn on_pinch(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        scale: f64,
+        phase: byard_core::GesturePhase,
+        x: f32,
+        y: f32,
+    ) {
+        self.push_input(
+            surface,
+            byard_core::platform::EventKind::Pinch,
+            (x, y),
+            (0.0, 0.0),
+            Some(byard_core::platform::InputPayload::Pinch { scale, phase }),
+        );
+    }
+
+    fn on_rotate(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        angle: f64,
+        phase: byard_core::GesturePhase,
+        x: f32,
+        y: f32,
+    ) {
+        self.push_input(
+            surface,
+            byard_core::platform::EventKind::Rotate,
+            (x, y),
+            (0.0, 0.0),
+            Some(byard_core::platform::InputPayload::Rotate { angle, phase }),
+        );
+    }
+
+    fn on_swipe(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        direction: byard_core::SwipeDirection,
+        phase: byard_core::GesturePhase,
+        progress: f64,
+        x: f32,
+        y: f32,
+    ) {
+        self.push_input(
+            surface,
+            byard_core::platform::EventKind::Swipe,
+            (x, y),
+            (0.0, 0.0),
+            Some(byard_core::platform::InputPayload::Swipe {
+                direction,
+                phase,
+                progress,
+            }),
+        );
+    }
+
+    fn on_smart_zoom(&mut self, surface: byard_core::SurfaceId, x: f32, y: f32) {
+        self.push_input(
+            surface,
+            byard_core::platform::EventKind::SmartZoom,
+            (x, y),
+            (0.0, 0.0),
+            Some(byard_core::platform::InputPayload::SmartZoom { at: (x, y) }),
+        );
+    }
+
+    fn on_drag_entered(&mut self, surface: byard_core::SurfaceId, data: byard_core::DropData) {
+        self.push_drop(surface, byard_core::platform::EventKind::DragOver, data);
+    }
+
+    fn on_drag_left(&mut self, surface: byard_core::SurfaceId) {
         if let Some(engine) = &self.engine {
             engine.push_input(byard_core::platform::InputEvent {
                 surface,
-                kind: byard_core::platform::EventKind::Scroll,
-                pos: (x, y),
-                delta: (dx, dy),
+                kind: byard_core::platform::EventKind::DragLeave,
+                pos: (0.0, 0.0),
+                delta: (0.0, 0.0),
                 payload: None,
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..Default::default()
             });
         }
     }
 
-    fn on_wheel(&mut self, surface: byard_core::SurfaceId, dx: f32, dy: f32, x: f32, y: f32) {
+    fn on_drop(&mut self, surface: byard_core::SurfaceId, data: byard_core::DropData) {
+        self.push_drop(surface, byard_core::platform::EventKind::Drop, data);
+    }
+
+    fn on_window_moved(&mut self, surface: byard_core::SurfaceId, x: f64, y: f64) {
         if let Some(engine) = &self.engine {
+            #[allow(clippy::cast_possible_truncation)]
+            let at = (x as f32, y as f32);
             engine.push_input(byard_core::platform::InputEvent {
                 surface,
-                kind: byard_core::platform::EventKind::Wheel,
-                pos: (x, y),
-                delta: (dx, dy),
+                kind: byard_core::platform::EventKind::WindowPosition,
+                pos: at,
+                delta: (0.0, 0.0),
                 payload: None,
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..Default::default()
             });
         }
+    }
+
+    fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
+        self.engine.as_ref().and_then(Engine::take_drag_out)
     }
 }
 
@@ -2163,6 +2528,23 @@ fn perf_warning_text(warning: &byard_compiler::interp::eval::PerfWarning) -> Str
         PerfWarning::UnprovidedNativeCall { controller, method } => format!(
             "a native view called `{controller}.{method}`, and no controller named \
              `{controller}` is provided; register it with `App::provide` (RFC-0039)"
+        ),
+        // RFC-0069 §4: the OS view cannot follow this exactly, so it follows
+        // the closest rectangle. Said once per view and attribute.
+        PerfWarning::PlatformViewApproximated {
+            view,
+            attribute,
+            platform,
+        } => format!(
+            "`{view}` is inside `{attribute}`, which an OS view cannot follow exactly on \
+             {platform}; it is placed by the transformed bounds (RFC-0069 §4)"
+        ),
+        // RFC-0069 §6: an OS view sits above Byard's surface, so a non-overlay
+        // element drawn where one is is not visible, however it got there.
+        PerfWarning::DrawnUnderPlatformView { element, view } => format!(
+            "`{element}` is drawn where the platform view `{view}` already is, so the \
+             OS view covers it; only an `Overlay` is drawn above a platform view \
+             (RFC-0069 §6)"
         ),
     }
 }

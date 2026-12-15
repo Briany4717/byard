@@ -158,6 +158,49 @@ impl Rect {
     }
 }
 
+/// One region of a frame that takes part in deciding whether a press starts a
+/// window drag (RFC-0073 §1): a `drag_region` element, or an element inside
+/// one that takes the press.
+///
+/// `order` is the paint order the region was registered in, so the platform
+/// can ask whether anything that takes a press sits above a drag region at a
+/// point. A frame with no drag region carries neither list.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HitRegion {
+    /// The element's hit rectangle, in the space it was laid out in.
+    pub rect: Rect,
+    /// The ancestors' paint transform it is drawn under, if any.
+    pub frame: Option<Transform>,
+    /// Its place in paint order: a later region is drawn over an earlier one.
+    pub order: u32,
+}
+
+impl HitRegion {
+    /// Whether the region contains `(x, y)` in viewport space.
+    #[must_use]
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        let point = match &self.frame {
+            None => [x, y],
+            Some(t) => {
+                // The inverse of `Transform::apply_point`: undo the
+                // translation, rotate back about the pivot, divide the scale
+                // out. A zero scale maps to no point rather than dividing by
+                // zero.
+                if t.scale[0] == 0.0 || t.scale[1] == 0.0 {
+                    return false;
+                }
+                let dx = x - t.translate[0] - t.origin[0];
+                let dy = y - t.translate[1] - t.origin[1];
+                let (sin, cos) = (-t.rotate).sin_cos();
+                let rx = dx * cos - dy * sin;
+                let ry = dx * sin + dy * cos;
+                [t.origin[0] + rx / t.scale[0], t.origin[1] + ry / t.scale[1]]
+            }
+        };
+        self.rect.contains(point[0], point[1])
+    }
+}
+
 /// A paint-time affine transform (RFC-0011): translate/scale/rotate about a
 /// pivot, plus an opacity multiplier. Applied in the vertex/fragment shader
 /// *after* Taffy has placed the element, layout geometry and hit-testing rects
@@ -1882,12 +1925,22 @@ pub struct RenderFrame {
     /// platform can place its IME candidate window (RFC-0040 §4). `None` when
     /// no text field has focus, which is also what turns the IME off.
     text_input: Option<TextInputState>,
+    /// The pointer cursor resolved for this frame by hit-testing (RFC-0073 §4).
+    pointer_cursor: crate::platform::CursorIcon,
 
     /// Whether an assistive technology is listening, so the producer should
     /// fill [`access`](Self::access) (RFC-0042). Stamped by the relay when it
     /// hands the frame out, from one relaxed atomic load; `false` on a frame
     /// nobody stamped, which is what a frame that builds no tree looks like.
     access_wanted: bool,
+
+    /// The `drag_region` elements of this frame, in paint order (RFC-0073
+    /// §1). Empty unless the program uses one, so a program that does not
+    /// pays nothing.
+    drag_regions: Vec<HitRegion>,
+    /// The elements that take a press, in paint order: what a drag region
+    /// must not steal a press from.
+    press_regions: Vec<HitRegion>,
     /// The accessibility tree of this frame (RFC-0042), present only when
     /// [`access_wanted`](Self::access_wanted) was set and the producer built
     /// one. `None` is the whole cost of the feature while nothing listens.
@@ -1972,9 +2025,26 @@ pub struct RenderFrame {
     /// drained by the encoder (RFC-0039).
     native_textures: Vec<crate::render::TextureRequest>,
 
+    /// External-texture backend capabilities stamped by the relay so
+    /// [`RenderCtx::import_texture`](crate::render::RenderCtx::import_texture)
+    /// reports unavailable backends/extensions synchronously without allocating.
+    #[cfg(feature = "external-textures")]
+    external_support: Option<std::sync::Arc<crate::render::ExternalSupport>>,
+
     /// Controller requests this frame's native views issued (RFC-0039), in
     /// emission order. Drained by the engine after the walk.
     native_calls: Vec<crate::render::NativeCall>,
+
+    /// Where this frame puts each platform view that changed (RFC-0069 §3),
+    /// applied by the main thread in the transaction that presents it. Empty,
+    /// and never allocated, for a program with no platform view.
+    placements: Vec<crate::render::Placement>,
+
+    /// The `Overlay`s drawn into their own child surface above a platform view
+    /// (RFC-0069 §6), each with the second copy of what it draws, already in
+    /// the child surface's coordinates. Empty, and never allocated, for a
+    /// program that promotes none.
+    promoted: Vec<crate::render::PromotedOverlay>,
 
     /// Running global emission counter, mapped to a depth by [`draw_depth`].
     /// Reset each [`clear`](Self::clear); advanced by every `push_*` drawable.
@@ -2015,6 +2085,9 @@ pub struct NativeOutcome {
     /// Where this view's controller requests landed in the frame's pool, so
     /// the engine can dispatch them knowing whose they are.
     pub calls: std::ops::Range<usize>,
+    /// Where the view asked the input method's candidate window to go, in its
+    /// own logical pixels, if it asked (RFC-0069 §10c).
+    pub ime_area: Option<[f32; 4]>,
 }
 
 /// A content-clip rectangle (RFC-0005 `ScrollView`). `rect` is in logical
@@ -2201,12 +2274,57 @@ impl RenderFrame {
         self.text_input
     }
 
+    /// Records the pointer cursor resolved for this frame (RFC-0073 §4).
+    pub fn set_pointer_cursor(&mut self, cursor: crate::platform::CursorIcon) {
+        self.pointer_cursor = cursor;
+    }
+
+    /// The pointer cursor resolved for this frame (RFC-0073 §4).
+    #[must_use]
+    pub const fn pointer_cursor(&self) -> crate::platform::CursorIcon {
+        self.pointer_cursor
+    }
+
     /// Records whether an assistive technology is listening (RFC-0042), which
     /// is the producer's cue to build an accessibility tree for this frame.
     /// The relay calls it when it hands a frame out; a headless run sets it to
     /// ask for the tree.
     pub fn set_access_wanted(&mut self, wanted: bool) {
         self.access_wanted = wanted;
+    }
+
+    /// Records one `drag_region` element of this frame (RFC-0073 §1), in paint
+    /// order.
+    pub fn push_drag_region(&mut self, region: HitRegion) {
+        self.drag_regions.push(region);
+    }
+
+    /// Records one element that takes a press (RFC-0073 §1), in paint order.
+    pub fn push_press_region(&mut self, region: HitRegion) {
+        self.press_regions.push(region);
+    }
+
+    /// The `drag_region` elements of this frame, in paint order.
+    #[must_use]
+    pub fn drag_regions(&self) -> &[HitRegion] {
+        &self.drag_regions
+    }
+
+    /// Whether a press at `(x, y)` starts a window drag (RFC-0073 §1): it is
+    /// on a drag region and no element that takes the press is drawn over it
+    /// there. A `Button` inside a drag region still receives its press.
+    #[must_use]
+    pub fn starts_window_drag(&self, x: f32, y: f32) -> bool {
+        self.drag_regions
+            .iter()
+            .rev()
+            .find(|r| r.contains(x, y))
+            .is_some_and(|region| {
+                !self
+                    .press_regions
+                    .iter()
+                    .any(|p| p.order > region.order && p.contains(x, y))
+            })
     }
 
     /// Whether the producer should build an accessibility tree for this frame
@@ -2235,6 +2353,21 @@ impl RenderFrame {
     /// one.
     pub const fn access_mut(&mut self) -> Option<&mut crate::access::AccessTree> {
         self.access.as_mut()
+    }
+
+    /// Takes the accessibility tree being built, leaving this frame without
+    /// one.
+    ///
+    /// A subtree painted into another frame (a promoted overlay, RFC-0069 §6)
+    /// lends it the window's tree for the walk, so its nodes still join the
+    /// window's tree rather than the child surface's copy, which is never read.
+    pub fn take_access(&mut self) -> Option<crate::access::AccessTree> {
+        self.access.take()
+    }
+
+    /// Gives back a tree taken with [`take_access`](Self::take_access).
+    pub fn put_access(&mut self, tree: crate::access::AccessTree) {
+        self.access = Some(tree);
     }
 
     /// How many nodes the frame's accessibility storage can hold without
@@ -2275,7 +2408,10 @@ impl RenderFrame {
         self.atlas_uploads.clear();
         self.clip_masks.clear();
         self.text_input = None;
+        self.pointer_cursor = crate::platform::CursorIcon::Default;
         self.access_wanted = false;
+        self.drag_regions.clear();
+        self.press_regions.clear();
         if let Some(tree) = self.access.take() {
             self.access_spare = Some(tree);
         }
@@ -2304,6 +2440,8 @@ impl RenderFrame {
         self.native.begin_frame();
         self.native_textures.clear();
         self.native_calls.clear();
+        self.placements.clear();
+        self.promoted.clear();
         self.layer_marks.clear();
         self.dev_base = None;
         self.draw_seq = 0;
@@ -2336,6 +2474,19 @@ impl RenderFrame {
     /// stack), or `None` when nothing is being clipped.
     fn active_clip(&self) -> Option<u16> {
         self.clip_stack.last().copied()
+    }
+
+    /// The clip in force right now: the intersection of every open ancestor
+    /// clip, with its radii, or `None` when nothing is clipped.
+    ///
+    /// Read by a platform view's placement (RFC-0069 §3), which is why it is
+    /// public while `active_clip` is not: the OS view
+    /// has to follow exactly the clip Byard's own content is drawn under.
+    #[must_use]
+    pub fn current_clip(&self) -> Option<ClipRect> {
+        self.active_clip()
+            .and_then(|index| self.clips.get(usize::from(index)))
+            .copied()
     }
 
     /// Opens a content clip (RFC-0005 `ScrollView`): every drawable pushed until
@@ -2413,6 +2564,154 @@ impl RenderFrame {
     /// Closes the most recently opened content clip.
     pub fn end_clip(&mut self) {
         self.clip_stack.pop();
+    }
+
+    /// Records where a platform view goes this frame (RFC-0069 §3), for the
+    /// main thread to apply in the same transaction as the present.
+    pub fn push_placement(&mut self, placement: crate::render::Placement) {
+        self.placements.push(placement);
+    }
+
+    /// This frame's platform-view placements, in emission order. Empty for a
+    /// program with none, and the vector is not allocated until one is.
+    #[must_use]
+    pub fn placements(&self) -> &[crate::render::Placement] {
+        &self.placements
+    }
+
+    /// Whether this frame has to be presented through the main thread's
+    /// platform transaction because it moves an OS view (RFC-0069 §3).
+    #[must_use]
+    pub fn has_placements(&self) -> bool {
+        !self.placements.is_empty()
+    }
+
+    /// Takes this frame's platform-view placements, leaving the pool empty.
+    ///
+    /// Used when a subtree was painted into a frame of its own (a promoted
+    /// overlay, RFC-0069 §6): the placements belong to the window's frame,
+    /// where the main thread applies them, not to the child surface's copy.
+    pub fn take_placements(&mut self) -> Vec<crate::render::Placement> {
+        std::mem::take(&mut self.placements)
+    }
+
+    /// Moves what `from` still owes the window into this frame: its platform
+    /// placements, controller calls and IME caret.
+    ///
+    /// A promoted overlay is painted into a frame of its own (RFC-0069 §6).
+    /// Its pixels go to the child surface, but these are not pixels: they are
+    /// instructions to the main thread about where the OS view of a platform
+    /// view inside it goes, calls a controller has to receive, and where the
+    /// input method should follow the caret. The child surface's copy is
+    /// never read for them.
+    pub fn absorb_control(&mut self, from: &mut Self) {
+        self.placements.append(&mut from.placements);
+        self.native_calls.append(&mut from.native_calls);
+        if let Some(caret) = from.text_input.take() {
+            self.text_input = Some(caret);
+        }
+    }
+
+    /// Records an `Overlay` drawn into its own child surface above a platform
+    /// view (RFC-0069 §6).
+    pub fn push_promoted(&mut self, overlay: crate::render::PromotedOverlay) {
+        self.promoted.push(overlay);
+    }
+
+    /// The overlays promoted above a platform view this frame, in mount order.
+    /// Empty for a program that promotes none, and the vector is not allocated
+    /// until one is.
+    #[must_use]
+    pub fn promoted(&self) -> &[crate::render::PromotedOverlay] {
+        &self.promoted
+    }
+
+    /// Whether any overlay was promoted this frame.
+    #[must_use]
+    pub fn has_promoted(&self) -> bool {
+        !self.promoted.is_empty()
+    }
+
+    /// Moves everything this frame draws by `(dx, dy)` logical pixels.
+    ///
+    /// Used on the copy of a promoted overlay that goes into its child surface:
+    /// it is painted at the window's coordinates, like everything else, and the
+    /// child surface's top-left is where the overlay is, so the copy is moved
+    /// to the child's own space before it is handed over (RFC-0069 §6).
+    ///
+    /// Geometry the shaders place through a transform is moved by the
+    /// transform; the pools that carry screen-space coordinates (text, images,
+    /// glyphs) are moved directly. Native-view batches are opaque bytes the
+    /// engine cannot interpret, so they are not moved; a promoted overlay
+    /// containing a native view is what that costs.
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        for instance in &mut self.instances {
+            instance.transform.translate[0] += dx;
+            instance.transform.translate[1] += dy;
+        }
+        for decorated in &mut self.decorated {
+            decorated.base.transform.translate[0] += dx;
+            decorated.base.transform.translate[1] += dy;
+        }
+        for texture in &mut self.textures {
+            texture.rect[0] += dx;
+            texture.rect[1] += dy;
+        }
+        for text in &mut self.texts {
+            text.x += dx;
+            text.y += dy;
+        }
+        for vector in &mut self.vector_instances {
+            vector.screen_rect[0] += dx;
+            vector.screen_rect[1] += dy;
+        }
+        for shape in &mut self.canvas_shapes {
+            shape.transform.translate[0] += dx;
+            shape.transform.translate[1] += dy;
+        }
+        for fill in &mut self.fills {
+            fill.transform.translate[0] += dx;
+            fill.transform.translate[1] += dy;
+        }
+        for ripple in &mut self.ripples {
+            ripple.t_translate[0] += dx;
+            ripple.t_translate[1] += dy;
+        }
+        for backdrop in &mut self.backdrops {
+            backdrop.transform.translate[0] += dx;
+            backdrop.transform.translate[1] += dy;
+        }
+        for clip in &mut self.clips {
+            clip.rect.x += dx;
+            clip.rect.y += dy;
+            clip.mask_bounds.x += dx;
+            clip.mask_bounds.y += dy;
+        }
+        // A path clip's coverage mesh is in the same logical space as the clip
+        // that names it, so it moves with it (the mesh may be cached and shared
+        // with another frame, `make_mut` copies only then).
+        for mask in &mut self.clip_masks {
+            let mesh = std::sync::Arc::make_mut(&mut mask.mesh);
+            for vertex in &mut mesh.vertices {
+                vertex.pos[0] += dx;
+                vertex.pos[1] += dy;
+            }
+            mesh.bounds[0] += dx;
+            mesh.bounds[1] += dy;
+            mask.bounds.x += dx;
+            mask.bounds.y += dy;
+        }
+        for group in &mut self.groups {
+            group.pivot[0] += dx;
+            group.pivot[1] += dy;
+        }
+        if let Some(input) = &mut self.text_input {
+            input.caret.x += dx;
+            input.caret.y += dy;
+        }
     }
 
     /// Appends a [`BoxInstance`] to the frame.
@@ -2531,12 +2830,24 @@ impl RenderFrame {
         self.backdrop_clips.push(c);
     }
 
+    /// Installs the shared external-texture capability probe on this frame
+    /// (RFC-0069 §10b).
+    #[cfg(feature = "external-textures")]
+    pub fn set_external_support(
+        &mut self,
+        support: Option<std::sync::Arc<crate::render::ExternalSupport>>,
+    ) {
+        self.external_support = support;
+    }
+
     /// Draws one native view into this frame (RFC-0039).
     ///
     /// The engine calls this where it lowers an intrinsic: the view is handed
     /// the box layout resolved for it and a [`RenderCtx`] over this frame's
     /// pools, and whatever it emits takes the next draw-order depth and the
-    /// clip in force, exactly as a `push_*` would have.
+    /// clip in force, exactly as a `push_*` would have. `id` is the mounted
+    /// view's identity, the scope its persistent textures are kept under
+    /// (RFC-0069 §10a).
     ///
     /// Returns whether the view asked for another frame
     /// ([`RenderCtx::request_repaint`]).
@@ -2545,6 +2856,7 @@ impl RenderFrame {
     /// [`RenderCtx::request_repaint`]: crate::render::RenderCtx::request_repaint
     pub fn render_native(
         &mut self,
+        id: crate::render::NativeViewId,
         view: &mut dyn crate::render::NativeView,
         layout: crate::render::Layout,
     ) -> NativeOutcome {
@@ -2555,7 +2867,10 @@ impl RenderFrame {
             &mut self.native_textures,
             &mut self.native_calls,
             depth,
+            id,
         );
+        #[cfg(feature = "external-textures")]
+        cx.set_shared_external_support(self.external_support.as_ref());
         match clip {
             Some(shape) => cx.clip(shape, |cx| view.render(layout, cx)),
             None => view.render(layout, &mut cx),
@@ -2563,7 +2878,22 @@ impl RenderFrame {
         NativeOutcome {
             repaint: cx.wants_repaint(),
             calls: cx.calls_issued(),
+            ime_area: cx.ime_area(),
         }
+    }
+
+    /// Queues the release of every persistent texture `view` owned, because it
+    /// unmounted (RFC-0069 §10a).
+    ///
+    /// The engine calls this on the next frame after a view goes away, and the
+    /// encoder frees what it held for it in that frame's upload pass. A view
+    /// that is still mounted keeps its textures; dropping a single one is
+    /// [`RenderCtx::drop_texture`](crate::render::RenderCtx::drop_texture).
+    pub fn release_native_textures(&mut self, view: crate::render::NativeViewId) {
+        self.native_textures.push(crate::render::TextureRequest {
+            id: 0,
+            source: crate::render::OwnedTextureSource::ReleaseView { view },
+        });
     }
 
     /// The controller requests this frame's views issued (RFC-0039), which
@@ -3205,28 +3535,35 @@ impl RenderFrame {
         self.full_redraw |= previous.full_redraw;
         // A layer a view wrote is written once. If the frame that carried it
         // was never rendered, the write is still owed, ahead of this frame's
-        // own so a newer write to the same layer wins.
+        // own so a newer write to the same layer wins. The same holds for a
+        // persistent texture's creation, write and release (RFC-0069 §10a):
+        // the view asked once, and the next frame may only draw it.
         let owed: Vec<crate::render::TextureRequest> = previous
             .native_textures
             .iter()
-            .filter_map(|request| match &request.source {
-                crate::render::OwnedTextureSource::Layer {
-                    pipeline,
-                    layer,
-                    pixels,
-                } => Some(crate::render::TextureRequest {
+            .filter_map(|request| {
+                Some(crate::render::TextureRequest {
                     id: request.id,
-                    source: crate::render::OwnedTextureSource::Layer {
-                        pipeline: *pipeline,
-                        layer: *layer,
-                        pixels: pixels.clone(),
-                    },
-                }),
-                _ => None,
+                    source: request.source.carried_over()?,
+                })
             })
             .collect();
         if !owed.is_empty() {
             self.native_textures.splice(0..0, owed);
+        }
+        // A placement is sent once, when it changes (RFC-0069 §3). One in a
+        // frame that was never rendered is still owed, or the OS view stays
+        // where it was, hidden off screen for a view just created, until
+        // its element happens to move. This frame's own placement of the same
+        // view is newer and wins.
+        let owed: Vec<crate::render::Placement> = previous
+            .placements
+            .iter()
+            .filter(|old| self.placements.iter().all(|new| new.view != old.view))
+            .cloned()
+            .collect();
+        if !owed.is_empty() {
+            self.placements.splice(0..0, owed);
         }
         merge_flags(
             &mut self.instances_dirty,
@@ -3738,6 +4075,56 @@ mod tests {
     /// Whether two 2-vectors agree within a tight float tolerance.
     fn approx(a: [f32; 2], b: [f32; 2]) -> bool {
         (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4
+    }
+
+    /// RFC-0073 §1: a press on a drag region with nothing over it starts a
+    /// window drag; a press on an element drawn above the region does not.
+    #[test]
+    fn a_press_drags_only_where_nothing_above_the_drag_region_takes_it() {
+        let mut f = RenderFrame::new();
+        f.push_drag_region(HitRegion {
+            rect: Rect::new(0.0, 0.0, 200.0, 40.0),
+            frame: None,
+            order: 1,
+        });
+        assert!(f.starts_window_drag(10.0, 20.0));
+        assert!(!f.starts_window_drag(10.0, 60.0));
+        // A button painted inside the region takes the press there.
+        f.push_press_region(HitRegion {
+            rect: Rect::new(80.0, 5.0, 30.0, 30.0),
+            frame: None,
+            order: 2,
+        });
+        assert!(!f.starts_window_drag(90.0, 20.0));
+        assert!(f.starts_window_drag(10.0, 20.0));
+        // A press region registered *before* the drag region is beneath it.
+        let mut f = RenderFrame::new();
+        f.push_press_region(HitRegion {
+            rect: Rect::new(0.0, 0.0, 50.0, 40.0),
+            frame: None,
+            order: 1,
+        });
+        f.push_drag_region(HitRegion {
+            rect: Rect::new(0.0, 0.0, 200.0, 40.0),
+            frame: None,
+            order: 2,
+        });
+        assert!(f.starts_window_drag(10.0, 20.0));
+    }
+
+    /// A transformed region is hit-tested in its own space, as the router does.
+    #[test]
+    fn a_transformed_drag_region_is_hit_tested_in_its_own_space() {
+        let region = HitRegion {
+            rect: Rect::new(0.0, 0.0, 100.0, 20.0),
+            frame: Some(Transform {
+                translate: [50.0, 30.0],
+                ..Transform::IDENTITY
+            }),
+            order: 1,
+        };
+        assert!(region.contains(60.0, 35.0));
+        assert!(!region.contains(10.0, 10.0));
     }
 
     #[test]
@@ -5247,6 +5634,81 @@ mod paint_digest_tests {
         f.push_decorated(card());
         d.apply(&mut f);
         assert!(!f.decorated()[0].dirty);
+    }
+
+    /// A promoted overlay is painted at the window's coordinates and handed to
+    /// its child surface in the child's: every pool that carries geometry
+    /// moves by the same offset, so the copy lands exactly over the original.
+    #[test]
+    fn translating_moves_every_geometry_pool_into_a_child_surfaces_space() {
+        let mut f = RenderFrame::new();
+        let mut solid = BoxInstance::default();
+        solid.transform.translate = [10.0, 20.0];
+        f.push_instance(solid);
+        let mut decorated = DecoratedBox::default();
+        decorated.base.transform.translate = [10.0, 20.0];
+        f.push_decorated(decorated);
+        f.push_texture(TextureSampler {
+            rect: [10.0, 20.0, 5.0, 5.0],
+            src: String::new(),
+            fit: ImageFit::Fill,
+            radii: [0.0; 4],
+            smooth: 0.0,
+            opacity: 1.0,
+            dirty: true,
+        });
+        f.push_text(TextLine {
+            x: 10.0,
+            y: 20.0,
+            ..line("a")
+        });
+        f.push_vector(VectorInstance::new(
+            Rect::new(10.0, 20.0, 5.0, 5.0),
+            Rect::new(0.0, 0.0, 1.0, 1.0),
+            [1.0; 4],
+            1.0,
+            0,
+        ));
+        let mut shape = CanvasShape::default();
+        shape.transform.translate = [10.0, 20.0];
+        f.push_canvas_shape(shape);
+        let mut ripple = <RippleInstance as bytemuck::Zeroable>::zeroed();
+        ripple.t_translate = [10.0, 20.0];
+        f.push_ripple(ripple);
+        f.begin_clip(Rect::new(10.0, 20.0, 30.0, 40.0));
+
+        f.translate(-10.0, -20.0);
+
+        assert_eq!(f.instances()[0].transform.translate, [0.0, 0.0]);
+        assert_eq!(f.decorated()[0].base.transform.translate, [0.0, 0.0]);
+        assert_eq!(f.textures()[0].rect, [0.0, 0.0, 5.0, 5.0]);
+        assert_eq!((f.texts()[0].x, f.texts()[0].y), (0.0, 0.0));
+        assert_eq!(f.vector_instances()[0].screen_rect, [0.0, 0.0, 5.0, 5.0]);
+        assert_eq!(f.canvas_shapes()[0].transform.translate, [0.0, 0.0]);
+        assert_eq!(f.ripples()[0].t_translate, [0.0, 0.0]);
+        assert_eq!(f.clips()[0].rect, Rect::new(0.0, 0.0, 30.0, 40.0));
+        // Nothing moves twice: a zero offset is a no-op.
+        let before = f.texts()[0].x;
+        f.translate(0.0, 0.0);
+        assert_eq!(f.texts()[0].x, before);
+    }
+
+    #[test]
+    fn a_promoted_overlay_is_carried_until_the_frame_is_cleared() {
+        let mut f = RenderFrame::new();
+        assert!(!f.has_promoted());
+        assert!(f.promoted().is_empty());
+        f.push_promoted(crate::render::PromotedOverlay {
+            id: crate::render::OverlayId::new(3),
+            rect: Rect::new(1.0, 2.0, 30.0, 40.0),
+            modal: true,
+            frame: Box::new(RenderFrame::new()),
+        });
+        assert!(f.has_promoted());
+        assert_eq!(f.promoted()[0].id, crate::render::OverlayId::new(3));
+        assert!(f.promoted()[0].modal);
+        f.clear();
+        assert!(!f.has_promoted(), "a reused frame carries none of the last");
     }
 
     #[test]

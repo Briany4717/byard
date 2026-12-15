@@ -218,6 +218,20 @@ fn collect_member_symbols(doc: &Document, members: &[Member], out: &mut Vec<Docu
             Member::Element(el) => {
                 collect_element_symbol(doc, el, out);
             }
+            Member::Shortcut { chord, span, .. } => {
+                let range = doc.line_index.span_to_range(&doc.content, *span);
+                #[allow(deprecated)]
+                out.push(DocumentSymbol {
+                    name: format!("shortcut \"{chord}\""),
+                    detail: Some("Shortcut".to_string()),
+                    kind: SymbolKind::KEY,
+                    tags: None,
+                    deprecated: None,
+                    range,
+                    selection_range: range,
+                    children: None,
+                });
+            }
             Member::Style { rules, span } => {
                 let range = doc.line_index.span_to_range(&doc.content, *span);
                 let mut style_children = Vec::new();
@@ -345,11 +359,11 @@ fn collect_member_symbols(doc: &Document, members: &[Member], out: &mut Vec<Docu
                     },
                 });
             }
-            Member::Lifecycle { on_mount, span, .. } => {
+            Member::Lifecycle { kind, span, .. } => {
                 let range = doc.line_index.span_to_range(&doc.content, *span);
                 #[allow(deprecated)]
                 out.push(DocumentSymbol {
-                    name: if *on_mount { "on mount" } else { "on unmount" }.to_string(),
+                    name: format!("on {}", kind.as_str()),
                     detail: Some("Lifecycle effect".to_string()),
                     kind: SymbolKind::EVENT,
                     tags: None,

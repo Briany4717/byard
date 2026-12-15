@@ -26,7 +26,7 @@ View Counter() {
 
     Column #[gap: 20, p: 32, align: center] {
         Text("{count} taps") #[size: 24]
-        Button("+") #[bg: 0x3B82F6, color: 0xFFFFFF, radius: 8] => count++
+        Button("+") #[bg: 0x101114, color: 0xF3F1EC, radius: 2] => count++
     }
 }
 ```
@@ -106,6 +106,12 @@ what to look for when you run it.
   or a registry, a directory or a URL (`byard publish`).
 - **Native views in Rust.** A widget that needs its own drawing (a chart, a
   map) is a native view, written in Rust and used from byld like any element.
+- **Content Byard does not draw.** A platform view hosts an OS view (a web
+  engine, a video layer, a map SDK) that Byard places in its window, and an
+  external texture draws GPU memory another renderer writes, with no copy
+  through the CPU. The guide's
+  [foreign content](docs/guide/src/foreign-content.md) chapter and the
+  [Web Shell](examples/web_shell) example show both.
 
 ## A project
 
@@ -149,7 +155,7 @@ Unchanged parts of a frame are not laid out or redrawn again.
 | `byard-core` | The engine: rendering, layout, text, the frame and threading |
 | `byard-compiler` | The byld parser, checker and interpreter |
 | `byard-project` | Reading a project: manifest, theme, packages, lockfile |
-| `byard-platform` | The window and input host (winit, and Wayland for panels) |
+| `byard-platform` | The window and input host (winit on X11, macOS and Windows; Wayland shell backend on Linux) |
 | `byard-cli` | The `byard` command |
 | `byard-macro` | The macros for controllers and native views |
 | `byld-lsp` | Editor support (early) |

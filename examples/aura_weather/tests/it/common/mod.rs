@@ -294,6 +294,7 @@ impl App {
                 payload: Some(InputPayload::Key(c.to_string())),
                 time_ms: t,
                 mods: byard_core::KeyModifiers::default(),
+                ..byard_core::InputEvent::default()
             }]);
         }
     }
@@ -308,6 +309,7 @@ impl App {
             payload: None,
             time_ms: t,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         let t = u64::from(self.now);
         self.step(&[
@@ -423,6 +425,7 @@ impl App {
             payload: None,
             time_ms: t,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         let t = u64::from(self.now);
         self.step(&[

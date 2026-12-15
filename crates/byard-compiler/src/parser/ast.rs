@@ -445,8 +445,9 @@ pub enum Member {
         /// Source span.
         span: Span,
     },
-    /// `on mount => action` / `on unmount => action`, a lifecycle effect
-    /// (RFC-0028 §4b).
+    /// `on mount => action` / `on unmount => action` / `on open(item) =>
+    /// action` / `on notification_click(id) => action`, a lifecycle effect
+    /// (RFC-0028 §4b, RFC-0073 §5, §6).
     ///
     /// The entry point a data-backed screen needs: something has to ask for
     /// the data when the screen appears, and every other action position in
@@ -455,8 +456,11 @@ pub enum Member {
     /// enclosing scope, and a `when` that brings a screen back runs `on mount`
     /// again rather than showing whatever the previous mount had loaded.
     Lifecycle {
-        /// `true` for `on mount`, `false` for `on unmount`.
-        on_mount: bool,
+        /// Which edge or delivery runs it.
+        kind: LifecycleKind,
+        /// The name the delivered value binds to: `on open(item)`'s item,
+        /// `on notification_click(id)`'s id.
+        binding: Option<Symbol>,
         /// The action to run at that edge.
         action: Expr,
         /// Source span.
@@ -480,6 +484,25 @@ pub enum Member {
         /// any expression that is a number of them (`wait * 1ms`).
         dur: Expr,
         /// The action to run on each fire.
+        action: Expr,
+        /// Source span.
+        span: Span,
+    },
+    /// `shortcut "mod+t" #[enabled: …] => action`, an app-level key binding
+    /// (RFC-0071 §2).
+    ///
+    /// Active while its enclosing scope is mounted, in every window of the
+    /// program, wherever focus is. A press first goes to a focused text field's
+    /// editing keys and to the focused element's `key_down`, and only an
+    /// unhandled one reaches the shortcut table.
+    Shortcut {
+        /// The chord as written, `mod+shift+]`.
+        chord: String,
+        /// Source span of the chord literal alone.
+        chord_span: Span,
+        /// The attributes written on it: `enabled:` and `repeat:`.
+        attrs: Vec<Attr>,
+        /// The action a press runs.
         action: Expr,
         /// Source span.
         span: Span,
@@ -541,6 +564,34 @@ pub enum Member {
     },
     /// A bare expression statement (e.g. a call).
     Expr(Expr),
+}
+
+/// Which edge or delivery a [`Member::Lifecycle`] runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LifecycleKind {
+    /// `on mount => action`, once each time the enclosing scope mounts.
+    Mount,
+    /// `on unmount => action`, once each time it unmounts.
+    Unmount,
+    /// `on open(item) => action`, when the system hands the app a URL or a
+    /// file (RFC-0073 §6).
+    Open,
+    /// `on notification_click(id) => action`, when the user clicks a system
+    /// notification the app posted (RFC-0073 §5).
+    NotificationClick,
+}
+
+impl LifecycleKind {
+    /// The words after `on`, for diagnostics and the language server.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mount => "mount",
+            Self::Unmount => "unmount",
+            Self::Open => "open",
+            Self::NotificationClick => "notification_click",
+        }
+    }
 }
 
 /// One result arm of an async controller call (RFC-0028 §4):
@@ -784,6 +835,8 @@ pub enum StyleStateKind {
     /// The element is leaving, kept drawn until its motion ends: the values it
     /// goes to (RFC-0066 §3).
     Leave,
+    /// An accepted drop is hovering the element (RFC-0073 §2).
+    DropTarget,
 }
 
 impl StyleStateKind {
@@ -807,6 +860,7 @@ impl StyleStateKind {
             "focus_within" => Some(Self::FocusWithin),
             "enter" => Some(Self::Enter),
             "leave" => Some(Self::Leave),
+            "drop_target" => Some(Self::DropTarget),
             _ => None,
         }
     }
@@ -828,11 +882,12 @@ impl StyleStateKind {
             Self::FocusWithin => "focus_within",
             Self::Enter => "enter",
             Self::Leave => "leave",
+            Self::DropTarget => "drop_target",
         }
     }
 
     /// Every state name, for `closest_match` suggestions.
-    pub const NAMES: [&'static str; 13] = [
+    pub const NAMES: [&'static str; 14] = [
         "hover",
         "pressed",
         "focused",
@@ -846,6 +901,7 @@ impl StyleStateKind {
         "focus_within",
         "enter",
         "leave",
+        "drop_target",
     ];
 }
 
@@ -1138,11 +1194,19 @@ pub enum Expr {
         /// The call itself (`api.forecast("Tokyo")`), an [`Expr::Call`] whose
         /// callee is a [`Expr::Member`] on the injected handle.
         call: Box<Expr>,
+        /// `each name => action`: one run per stream item, the item bound to
+        /// `name` (RFC-0070 §1).
+        each: Option<ResultArm>,
+        /// `done => action`: once when the stream ends.
+        done: Option<ResultArm>,
         /// `ok name => action`: the success arm and the name its payload binds
         /// to.
         ok: Option<ResultArm>,
         /// `err name => action`: the failure arm.
         err: Option<ResultArm>,
+        /// `latest <call>` (RFC-0070 §2): cancel any earlier in-flight call
+        /// from the same call site in this instance before starting this one.
+        latest: bool,
         /// Source span.
         span: Span,
     },

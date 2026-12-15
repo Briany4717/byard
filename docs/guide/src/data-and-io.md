@@ -45,7 +45,7 @@ View Main() {
 
 A real weather screen, and no Rust. byld reaches the network, JSON and storage
 through *capabilities*: Rust services the engine provides, that a view calls the
-same way it would call a controller of its own. This chapter covers the three that
+same way it would call a controller of its own. This chapter covers the four that
 come with Byard, then the two things that are part of the language and need no
 capability: timers and the clock.
 
@@ -168,6 +168,44 @@ changes. `"{asked.urlEncoded()}"` keeps a `&` or `#` typed into the field from c
 the request short. And `res.json as GeoReply` gives the reply a type, so
 `reply.resluts` is a check error and not an empty list, and what the server sent is
 compared with `GeoReply` when it arrives.
+
+### Streams: values that keep coming
+
+A request answers once. A web page's title, a download's bytes, a file watcher or a socket
+changes many times, and asking again with `every` both wakes the logic thread for nothing
+and shows each change late. A controller method that owns such a source returns a stream
+instead, and the view subscribes to it with `each`:
+
+```byld,fails
+View Main() {
+    inject Page as page
+    var title = ""
+    var loading = true
+    on mount => {
+        page.events()
+            each e => { title = e }
+            done => { loading = false }
+            err e => { loading = false }
+    }
+    Text(loading ? "loading" : title)
+}
+```
+
+```diagnostic
+warning[UncheckableInject]: `Page` is not an ambient value here
+```
+
+`each e => …` runs once per value, `done => …` when the stream ends and `err e => …` if it
+fails. The subscription is owned by the block, so leaving the screen cancels the Rust side:
+the stream is dropped and a producer's next send fails. Nothing polls while the stream is
+quiet, so a silent subscription costs no logic wake.
+
+Items are applied in the tick they arrive in, all of them before the screen re-evaluates:
+a thousand values from one burst are one frame. A stream faster than the screen is held at
+a queue bound (64 items not yet applied) rather than growing without limit, and a method
+marked `#[byard(latest)]` keeps only the newest value per tick, which is what a title or a
+progress bar wants. The Rust half is in
+[controllers](rust-controllers.md#streams).
 
 ## Http
 
@@ -427,9 +465,107 @@ The file belongs to the app by its *identity*. Under `byard dev` that is the pro
 name. In a shipped app it is the executable's name, or the `app_id` you set in Rust, never
 the name of the entry file. See [the Rust half](rust-app.md).
 
+## System
+
+`System` is the window's way out: open a link, show a file where the file manager is,
+and ask for a file or a folder with the platform's own panel.
+
+`System` is opt-in, so an app that never uses it carries none of its code. Add the feature to
+the app's `Cargo.toml`:
+
+```toml
+byard = { version = "0.1", features = ["system"] }
+```
+
+Without it, `openUrl` and `reveal` still work, and every method that needs the platform's
+panels, notifications, dock or taskbar or the single-instance forwarding of `on open` answers
+`err` with kind `unsupported`. The `byard` command always has the feature, so `byard run`
+and `byard dev` work with every app.
+
+```byld
+View Main() {
+    inject System as system
+    var picked = "none"
+
+    Column #[gap: 8] {
+        Text(picked)
+        Button("Open the guide") => system.openUrl("https://byard.dev")
+        Button("Show in the file manager") => system.reveal("/tmp")
+        Button("Pick a file") => {
+            system.openFile({ title: "Open", multiple: true })
+                ok paths => { picked = paths.join(", ") }
+                err e => { picked = e.kind }
+        }
+        Button("Save as") => {
+            system.saveFile({ name: "note.txt", types: ["txt"] })
+                ok path => { picked = path ?? "cancelled" }
+        }
+        Button("Pick a folder") => {
+            system.pickFolder()
+                ok folder => { picked = folder ?? "cancelled" }
+        }
+        Button("Download done") => {
+            system.notify({ title: "Download complete", body: "report.pdf", id: "dl-1" })
+        }
+        Button("Half way") => system.progress(0.5)
+    }
+
+    on notification_click(id) => { picked = "clicked {id}" }
+}
+```
+
+- `system.openUrl(url)` opens `http` and `https` with the platform's handler. Any other
+  scheme is refused unless `byard.toml` lists it:
+
+  ```toml
+  [system]
+  open_schemes = ["mailto", "myapp"]
+  ```
+
+  That is what keeps a page or a message the app shows from making it open `file:` or a
+  custom scheme the app never agreed to.
+- `system.reveal(path)` selects the file in the file manager.
+- `system.openFile(opts)` answers with a `List<Str>`, empty when the panel was cancelled.
+- `system.saveFile(opts)` and `system.pickFolder(opts)` answer with a `Str?`, none when
+  cancelled.
+
+`opts` is a record: `title`, `directory`, `name`, `types` (extensions) and `multiple`.
+The panels are the native ones, and they never block the view: the answer arrives in the
+`ok` arm like any other capability reply. An app built without the `system`
+feature answers `err` with kind `unsupported`.
+
+- `system.notify(n)` posts a notification, `n` being `{ title, body?, id? }`. The first one
+  asks the user for permission; a refusal answers `err` with kind `denied`. Clicking the
+  notification brings the app forward and runs every mounted `on notification_click(id)`
+  with the `id` it was posted with, also when the click is what started the app again.
+  Notifications need a bundle identity: on macOS a bundled app, on Windows the application
+  id `byard bundle` registers. Under `byard dev` they are written to standard error with a
+  note saying why instead.
+- `system.badge(text)` sets the dock badge on macOS or the taskbar badge on Windows; an
+  empty string or none clears it.
+- `system.progress(fraction?)` sets a progress indicator from 0 to 1 on the same dock or
+  taskbar; none clears it.
+
+A dock or taskbar badge and progress have no equivalent on the free desktop: on Linux they
+answer `err` with kind `unsupported`.
+
+In `byard test`, a panel is answered by a script instead of a person:
+
+```toml
+[[test]]
+name = "picking a file fills the field"
+steps = [
+  { answer_dialog = ["/tmp/a.txt", "/tmp/b.txt"] },
+  { tap = "Button \"Pick a file\"" },
+]
+expect = "/tmp/a.txt, /tmp/b.txt"
+```
+
+`answer_dialog` takes the paths the next panel picks; an empty list is a cancel.
+
 ## Your own capabilities
 
-`Http`, `Json`, `Store` and `Timer` are reserved names. An app cannot provide a Rust
+`Http`, `Json`, `Store`, `System` and `Timer` are reserved names. An app cannot provide a Rust
 controller under one of them, so `inject Http as http` means the same in every project.
 `Timer` is reserved and is not a capability: timers are the `every` and `after` lines,
 and there is nothing to inject.

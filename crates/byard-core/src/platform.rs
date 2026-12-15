@@ -72,7 +72,7 @@ pub struct WindowSize {
 // modifier keys and they are independent. A bitflags type would satisfy the
 // lint and make every call site less readable than `mods.shift`.
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct KeyModifiers {
     /// Shift.
     pub shift: bool,
@@ -99,6 +99,20 @@ impl KeyModifiers {
             self.meta
         } else {
             self.ctrl
+        }
+    }
+
+    /// The platform's shortcut key alone: `Cmd` on macOS, `Ctrl` elsewhere.
+    ///
+    /// What a menu command is carried with when it is handed to a focused
+    /// field as the editing key it means (RFC-0071 §3).
+    #[must_use]
+    pub const fn default_shortcut() -> Self {
+        Self {
+            shift: false,
+            ctrl: !cfg!(target_os = "macos"),
+            alt: false,
+            meta: cfg!(target_os = "macos"),
         }
     }
 
@@ -192,6 +206,115 @@ impl KeyModifiers {
     }
 }
 
+/// A key chord: the modifiers held plus the logical key, the unit a
+/// `shortcut` is declared and looked up by (RFC-0071 §1).
+///
+/// Equality is exact: every modifier must match, so `mod+t` does not fire on
+/// `mod+shift+t`. Two chords compare and hash by the whole set, which is what
+/// lets the shortcut table be a hash map instead of a walk of the view tree.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct KeyChord {
+    /// The modifiers held.
+    pub mods: KeyModifiers,
+    /// The logical key, named as the platform reports it (`"a"`,
+    /// `"ArrowLeft"`, `" "`).
+    pub key: String,
+}
+
+impl KeyChord {
+    /// Parses a chord written as a person writes it, `mod+shift+]` or
+    /// `ctrl+ArrowLeft`, with the same grammar as
+    /// [`KeyModifiers::parse_chord`].
+    ///
+    /// # Errors
+    ///
+    /// An unknown modifier or key, in words a person can act on.
+    pub fn parse(chord: &str) -> Result<Self, String> {
+        let (mods, key) = KeyModifiers::parse_chord(chord)?;
+        Ok(Self { mods, key })
+    }
+
+    /// Whether a press with `mods` on `key` is this chord.
+    #[must_use]
+    pub fn matches(&self, mods: KeyModifiers, key: &str) -> bool {
+        self.mods == mods && self.key == key
+    }
+
+    /// The chord as a menu shows it: the platform's names for the modifiers,
+    /// in the order menus write them (`Ctrl+Option+Shift+Cmd` on macOS), then
+    /// the key.
+    #[must_use]
+    pub fn label(&self) -> String {
+        let mut parts = Vec::new();
+        if self.mods.ctrl {
+            parts.push("Ctrl".to_string());
+        }
+        if self.mods.alt {
+            parts.push(
+                if cfg!(target_os = "macos") {
+                    "Option"
+                } else {
+                    "Alt"
+                }
+                .to_string(),
+            );
+        }
+        if self.mods.shift {
+            parts.push("Shift".to_string());
+        }
+        if self.mods.meta {
+            parts.push(
+                if cfg!(target_os = "macos") {
+                    "Cmd"
+                } else {
+                    "Super"
+                }
+                .to_string(),
+            );
+        }
+        parts.push(display_key(&self.key));
+        parts.join("+")
+    }
+}
+
+impl std::fmt::Display for KeyChord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label())
+    }
+}
+
+/// A key as a menu writes it: the one-character keys upper-cased (a menu says
+/// `Cmd+T`, not `Cmd+t`), the named ones as they are.
+fn display_key(key: &str) -> String {
+    if key == " " {
+        "Space".to_string()
+    } else if key.chars().count() == 1 {
+        key.to_uppercase()
+    } else {
+        key.to_string()
+    }
+}
+
+/// The named keys a chord accepts besides a single character, as the parser
+/// spells them. Also what a "did you mean" suggestion is chosen from.
+pub const NAMED_KEYS: &[&str] = &[
+    "Left",
+    "Right",
+    "Up",
+    "Down",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    "Insert",
+    "Backspace",
+    "Delete",
+    "Enter",
+    "Tab",
+    "Escape",
+    "Space",
+];
+
 /// The key names a command line accepts, as an error lists them.
 const KEY_NAMES: &str = "Left, Right, Up, Down, Home, End, PageUp, PageDown, Insert, Backspace, \
      Delete, Enter, Tab, Escape or Space (an arrow also as ArrowLeft and so on)";
@@ -222,6 +345,445 @@ pub enum PointerState {
     Pressed,
     /// The button was just released.
     Released,
+}
+
+/// The stage a continuous input is in: a wheel, a pinch, a rotation or a
+/// swipe (RFC-0073 §3).
+///
+/// A gesture is a stream of events, not one: [`Began`](Self::Began) once,
+/// [`Changed`](Self::Changed) while it moves, then exactly one of
+/// [`Ended`](Self::Ended) or [`Cancelled`](Self::Cancelled). A wheel's
+/// [`Momentum`](Self::Momentum) is the platform's own inertia after the
+/// fingers lifted, which an app must not simulate again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GesturePhase {
+    /// The gesture started.
+    Began,
+    /// It moved.
+    #[default]
+    Changed,
+    /// It finished.
+    Ended,
+    /// The platform took it back, and its effect should be undone.
+    Cancelled,
+    /// A wheel's platform-provided inertia, after the fingers lifted.
+    Momentum,
+}
+
+impl GesturePhase {
+    /// The phase as text, the way a `byld` handler reads it: `began`,
+    /// `changed`, `ended`, `cancelled` or `momentum`, the same words as the
+    /// enum cases `.began`, `.changed`, `.ended`, `.cancelled`, `.momentum`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Began => "began",
+            Self::Changed => "changed",
+            Self::Ended => "ended",
+            Self::Cancelled => "cancelled",
+            Self::Momentum => "momentum",
+        }
+    }
+}
+
+/// Which pointer an event came from (RFC-0069 section 10c).
+///
+/// A mouse is one pointer for the whole window, [`PointerId::MOUSE`]; a touch
+/// screen or a pen reports one id per finger or tool, so a view can keep what
+/// it is doing with each apart. Ids are the host's to assign and only mean
+/// something while that pointer is down.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct PointerId(pub u64);
+
+impl PointerId {
+    /// The mouse, and the pointer of a host that has only one.
+    pub const MOUSE: Self = Self(0);
+}
+
+/// A key's physical identity, independent of the keyboard layout's language
+/// (RFC-0069 section 10c).
+///
+/// A logical key is what was typed (`é`, `ArrowLeft`); the physical key is
+/// where it is on the board (`KeyE`, `ArrowLeft`). A view that forwards input
+/// to foreign content, or binds a shortcut that must not move with the
+/// layout, uses this. A host names the keys it knows and gives the raw code
+/// it was handed otherwise.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum PhysicalKey {
+    /// A key with a cross-platform name, such as `KeyA` or `ShiftLeft`, as
+    /// the windowing layer names it.
+    Named(&'static str),
+    /// The platform's own key code, when it has no cross-platform name.
+    Code(u32),
+    /// The host could not say.
+    #[default]
+    Unidentified,
+}
+
+/// Counts consecutive presses into a click count (RFC-0069 section 10c).
+///
+/// A host feeds it each press with its time and position, and stamps the
+/// count it returns onto the press and release it makes. A press within
+/// [`DOUBLE_CLICK_MS`](Self::DOUBLE_CLICK_MS) and
+/// [`CLICK_SLOP`](Self::CLICK_SLOP) of the last is the next click of the same
+/// gesture; anything else starts again at one.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClickCount {
+    last: Option<(u64, (f32, f32))>,
+    count: u8,
+}
+
+impl ClickCount {
+    /// Milliseconds within which a press is the next click of the last one.
+    pub const DOUBLE_CLICK_MS: u64 = 300;
+    /// Logical pixels a press may move and still be the same gesture.
+    pub const CLICK_SLOP: f32 = 8.0;
+
+    /// Records a press and returns the click count it belongs to.
+    pub fn press(&mut self, time_ms: u64, pos: (f32, f32)) -> u8 {
+        self.count = match self.last {
+            Some((t, p))
+                if time_ms.saturating_sub(t) < Self::DOUBLE_CLICK_MS
+                    && (pos.0 - p.0).abs() <= Self::CLICK_SLOP
+                    && (pos.1 - p.1).abs() <= Self::CLICK_SLOP =>
+            {
+                self.count.saturating_add(1).max(1)
+            }
+            _ => 1,
+        };
+        self.last = Some((time_ms, pos));
+        self.count
+    }
+
+    /// The count of the press in flight, zero before the first one.
+    #[must_use]
+    pub const fn count(&self) -> u8 {
+        self.count
+    }
+}
+
+/// The pointer cursor shape an element or native view asks for (RFC-0073 §4).
+///
+/// Platform-independent: `byard-platform` maps each variant onto the host
+/// windowing library's cursor icon (or hides the cursor for [`CursorIcon::None`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CursorIcon {
+    /// The platform's standard arrow cursor.
+    #[default]
+    Default,
+    /// Pointing hand (links, clickable controls).
+    Pointer,
+    /// Horizontal I-beam for selectable or editable text (`TextField` default).
+    Text,
+    /// Vertical I-beam for vertical text.
+    VerticalText,
+    /// Crosshair for precision selection.
+    Crosshair,
+    /// Four-way move cursor.
+    Move,
+    /// Open hand indicating draggable content.
+    Grab,
+    /// Closed hand while dragging.
+    Grabbing,
+    /// Action not allowed / forbidden.
+    NotAllowed,
+    /// Busy / waiting (hourglass or spinner).
+    Wait,
+    /// Background activity while still interactive.
+    Progress,
+    /// Help / question mark.
+    Help,
+    /// Copy drag-and-drop indicator.
+    Copy,
+    /// Alias / shortcut link indicator.
+    Alias,
+    /// Zoom in (magnifying glass with plus).
+    ZoomIn,
+    /// Zoom out (magnifying glass with minus).
+    ZoomOut,
+    /// North edge resize.
+    ResizeN,
+    /// South edge resize.
+    ResizeS,
+    /// East edge resize.
+    ResizeE,
+    /// West edge resize.
+    ResizeW,
+    /// North-east corner resize.
+    ResizeNe,
+    /// North-west corner resize.
+    ResizeNw,
+    /// South-east corner resize.
+    ResizeSe,
+    /// South-west corner resize.
+    ResizeSw,
+    /// East-west horizontal resize.
+    ResizeEw,
+    /// North-south vertical resize.
+    ResizeNs,
+    /// North-east / south-west diagonal resize.
+    ResizeNesw,
+    /// North-west / south-east diagonal resize.
+    ResizeNwse,
+    /// Column splitter resize.
+    ResizeCol,
+    /// Row splitter resize.
+    ResizeRow,
+    /// Hide the pointer cursor.
+    None,
+}
+
+impl CursorIcon {
+    /// Every keyword `cursor:` accepts in `byld` (RFC-0073 §4).
+    pub const KEYWORDS: [&'static str; 31] = [
+        "default",
+        "pointer",
+        "text",
+        "vertical_text",
+        "crosshair",
+        "move",
+        "grab",
+        "grabbing",
+        "not_allowed",
+        "wait",
+        "progress",
+        "help",
+        "copy",
+        "alias",
+        "zoom_in",
+        "zoom_out",
+        "resize_n",
+        "resize_s",
+        "resize_e",
+        "resize_w",
+        "resize_ne",
+        "resize_nw",
+        "resize_se",
+        "resize_sw",
+        "resize_ew",
+        "resize_ns",
+        "resize_nesw",
+        "resize_nwse",
+        "resize_col",
+        "resize_row",
+        "none",
+    ];
+
+    /// Parses a `byld` `cursor:` keyword into its [`CursorIcon`] variant.
+    #[must_use]
+    pub fn from_keyword(word: &str) -> Option<Self> {
+        match word {
+            "default" => Some(Self::Default),
+            "pointer" => Some(Self::Pointer),
+            "text" => Some(Self::Text),
+            "vertical_text" => Some(Self::VerticalText),
+            "crosshair" => Some(Self::Crosshair),
+            "move" => Some(Self::Move),
+            "grab" => Some(Self::Grab),
+            "grabbing" => Some(Self::Grabbing),
+            "not_allowed" => Some(Self::NotAllowed),
+            "wait" => Some(Self::Wait),
+            "progress" => Some(Self::Progress),
+            "help" => Some(Self::Help),
+            "copy" => Some(Self::Copy),
+            "alias" => Some(Self::Alias),
+            "zoom_in" => Some(Self::ZoomIn),
+            "zoom_out" => Some(Self::ZoomOut),
+            "resize_n" => Some(Self::ResizeN),
+            "resize_s" => Some(Self::ResizeS),
+            "resize_e" => Some(Self::ResizeE),
+            "resize_w" => Some(Self::ResizeW),
+            "resize_ne" => Some(Self::ResizeNe),
+            "resize_nw" => Some(Self::ResizeNw),
+            "resize_se" => Some(Self::ResizeSe),
+            "resize_sw" => Some(Self::ResizeSw),
+            "resize_ew" => Some(Self::ResizeEw),
+            "resize_ns" => Some(Self::ResizeNs),
+            "resize_nesw" => Some(Self::ResizeNesw),
+            "resize_nwse" => Some(Self::ResizeNwse),
+            "resize_col" => Some(Self::ResizeCol),
+            "resize_row" => Some(Self::ResizeRow),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    /// The `byld` keyword for this cursor icon.
+    #[must_use]
+    pub const fn as_keyword(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Pointer => "pointer",
+            Self::Text => "text",
+            Self::VerticalText => "vertical_text",
+            Self::Crosshair => "crosshair",
+            Self::Move => "move",
+            Self::Grab => "grab",
+            Self::Grabbing => "grabbing",
+            Self::NotAllowed => "not_allowed",
+            Self::Wait => "wait",
+            Self::Progress => "progress",
+            Self::Help => "help",
+            Self::Copy => "copy",
+            Self::Alias => "alias",
+            Self::ZoomIn => "zoom_in",
+            Self::ZoomOut => "zoom_out",
+            Self::ResizeN => "resize_n",
+            Self::ResizeS => "resize_s",
+            Self::ResizeE => "resize_e",
+            Self::ResizeW => "resize_w",
+            Self::ResizeNe => "resize_ne",
+            Self::ResizeNw => "resize_nw",
+            Self::ResizeSe => "resize_se",
+            Self::ResizeSw => "resize_sw",
+            Self::ResizeEw => "resize_ew",
+            Self::ResizeNs => "resize_ns",
+            Self::ResizeNesw => "resize_nesw",
+            Self::ResizeNwse => "resize_nwse",
+            Self::ResizeCol => "resize_col",
+            Self::ResizeRow => "resize_row",
+            Self::None => "none",
+        }
+    }
+}
+
+/// The direction a two-finger swipe went (RFC-0073 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwipeDirection {
+    /// Toward the left edge: forward in a browser.
+    Left,
+    /// Toward the right edge: back in a browser.
+    Right,
+    /// Upward.
+    Up,
+    /// Downward.
+    Down,
+}
+
+impl SwipeDirection {
+    /// The direction as text, the way a `byld` handler reads it (`left`,
+    /// `right`, `up`, `down`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Up => "up",
+            Self::Down => "down",
+        }
+    }
+}
+
+/// One kind of content a drag and drop can carry (RFC-0073 §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropKind {
+    /// File paths.
+    Files,
+    /// Web or file URLs.
+    Urls,
+    /// Plain text.
+    Text,
+    /// Image bytes.
+    Image,
+}
+
+impl DropKind {
+    /// The name the `byld` `drop_accept` list uses.
+    #[must_use]
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Urls => "urls",
+            Self::Text => "text",
+            Self::Image => "image",
+        }
+    }
+
+    /// The kind a `drop_accept` keyword names, if it names one.
+    #[must_use]
+    pub fn from_keyword(word: &str) -> Option<Self> {
+        match word.trim_start_matches('.') {
+            "files" | "file" => Some(Self::Files),
+            "urls" | "url" => Some(Self::Urls),
+            "text" => Some(Self::Text),
+            "image" => Some(Self::Image),
+            _ => None,
+        }
+    }
+}
+
+/// What a drag and drop delivered to a window (RFC-0073 §2).
+///
+/// One payload for every platform: a file drop fills `files`, a URL drop
+/// `urls`, a text drop `text` and an image drop `image`. `at` is the pointer
+/// in the surface's logical pixels when the platform knows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DropData {
+    /// The dropped file paths, as the platform gives them.
+    pub files: Vec<String>,
+    /// The dropped URLs.
+    pub urls: Vec<String>,
+    /// The dropped text, when there was any.
+    pub text: Option<String>,
+    /// The dropped image bytes, when there were any.
+    pub image: Option<Vec<u8>>,
+    /// The pointer position in the surface's logical pixels.
+    pub at: (f32, f32),
+}
+
+impl DropData {
+    /// Whether this drop carries `kind`.
+    #[must_use]
+    pub fn has(&self, kind: DropKind) -> bool {
+        match kind {
+            DropKind::Files => !self.files.is_empty(),
+            DropKind::Urls => !self.urls.is_empty(),
+            DropKind::Text => self.text.is_some(),
+            DropKind::Image => self.image.is_some(),
+        }
+    }
+
+    /// Whether this drop carries nothing at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.urls.is_empty() && self.text.is_none() && self.image.is_none()
+    }
+}
+
+/// The kinds of item `drag_out` can offer to another app (RFC-0073 §2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragOutKind {
+    /// A file path.
+    File,
+    /// A URL.
+    Url,
+    /// Plain text.
+    Text,
+}
+
+impl DragOutKind {
+    /// The kind a `drag_out` `kind:` keyword names.
+    #[must_use]
+    pub fn from_keyword(word: &str) -> Option<Self> {
+        match word.trim_start_matches('.') {
+            "file" => Some(Self::File),
+            "url" => Some(Self::Url),
+            "text" => Some(Self::Text),
+            _ => None,
+        }
+    }
+}
+
+/// A request from the logic thread to start an OS drag session (RFC-0073 §2)
+/// when a drag gesture on a `drag_out` element leaves the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DragOutRequest {
+    /// The surface the drag started on.
+    pub surface: crate::SurfaceId,
+    /// What is dragged: a file, a URL or text.
+    pub kind: DragOutKind,
+    /// The path, URL or text.
+    pub value: String,
 }
 
 /// The event kinds the Phase-2 router models.
@@ -303,6 +865,11 @@ pub enum EventKind {
     /// to an element; the program of several windows draws the surface again
     /// at it and its `window.width` and `window.height` follow.
     SurfaceResized,
+    /// Where the platform's window buttons are, in logical pixels, from each
+    /// edge (RFC-0073 §1): in `InputEvent.payload` as `InputPayload::Insets`.
+    /// All zero in full screen. Not routed to an element; the interpreter
+    /// writes the signals behind `window.safe_insets`.
+    SafeInsets,
     /// The platform's list of connected screens changed (RFC-0068 §4): the new
     /// list, in the order `screens` reads it, is in `InputEvent.payload` as
     /// `InputPayload::Screens`. Not routed to an element; the interpreter
@@ -313,11 +880,69 @@ pub enum EventKind {
     /// element: the popup's overlay runs its `dismiss`, as a press outside runs
     /// it in a window.
     PopupDone,
+    /// The platform's menu sent a command (RFC-0071 §3): a `MenuItem` was
+    /// chosen, or a standard Edit command was. The command is in
+    /// `InputEvent.payload` as [`InputPayload::Menu`]. Not routed to an
+    /// element: the interpreter runs the item's action or applies the edit.
+    MenuCommand,
+    // ── Trackpad gestures (RFC-0073 §3) ─────────────────────────────────
+    /// A pinch: the scale factor since the last event and the phase, in
+    /// `InputEvent.payload` as [`InputPayload::Pinch`].
+    Pinch,
+    /// A rotation: the angle in degrees since the last event and the phase,
+    /// in `InputEvent.payload` as [`InputPayload::Rotate`].
+    Rotate,
+    /// A two-finger swipe: its direction, phase and progress, in
+    /// `InputEvent.payload` as [`InputPayload::Swipe`].
+    Swipe,
+    /// A smart zoom (a two-finger double tap on macOS): where it happened, in
+    /// `InputEvent.payload` as [`InputPayload::SmartZoom`].
+    SmartZoom,
+    /// The system opened a URL or a file into the app (RFC-0073 §6):
+    /// `InputEvent.payload` is `InputPayload::Open`. Not routed to an element;
+    /// the interpreter hands it to deep-link routing and `on open` handlers.
+    Open,
+    /// A system notification was clicked (RFC-0073 §5): `InputEvent.payload`
+    /// is `InputPayload::NotificationClick` carrying the notification's `id`.
+    /// Not routed to an element; the interpreter runs mounted
+    /// `on notification_click` handlers.
+    NotificationClick,
+    /// A platform view's OS view gained or lost keyboard focus, or let Tab go
+    /// past one of its ends (RFC-0069 §7): what happened, and which view, are
+    /// in `InputEvent.payload` as `InputPayload::PlatformFocus`. Consumed by
+    /// the interpreter, which moves Byard's focus to match.
+    PlatformFocus,
+    /// A platform view raised one of its declared events (RFC-0069 §2): the
+    /// view, the event's name and its value are in `InputEvent.payload` as
+    /// `InputPayload::Platform`. Routed to the element that owns the view, in
+    /// the same tick order as a tap.
+    PlatformEvent,
+    /// An assistive technology asked a node a native or platform view
+    /// described to act (RFC-0069 §8): the node and the action are in
+    /// `InputEvent.payload` as `InputPayload::Access`. Routed to the view that
+    /// owns the node, not to a byld handler.
+    AccessAction,
     /// A surface became hidden or visible again (RFC-0072 §3): `true` in
     /// `InputEvent.payload` as `InputPayload::Bool` means visible, `false`
     /// means hidden or minimised. Not routed to an element; the interpreter
     /// pauses paint and motion for hidden surfaces and notifies native views.
     SurfaceVisibility,
+    /// A drop is hovering the window (RFC-0073 §2): what it carries is in
+    /// `InputEvent.payload` as `InputPayload::Drop`, and where it is in
+    /// `InputEvent.pos`. Routed to the element under the pointer that accepts
+    /// one of its kinds.
+    DragOver,
+    /// The drop that was hovering the window left it (RFC-0073 §2). Routed to
+    /// the element that last accepted the drop.
+    DragLeave,
+    /// The drop was released over the window (RFC-0073 §2): what it carries is
+    /// in `InputEvent.payload` as `InputPayload::Drop`. Routed to the element
+    /// under the pointer that accepts one of its kinds.
+    Drop,
+    /// The window moved on the desktop (RFC-0073 §2): its new top-left corner
+    /// in screen coordinates is in `InputEvent.pos`. Not routed to an element;
+    /// the program keeps it to turn a pointer position into a screen point.
+    WindowPosition,
     /// The system reported memory pressure (RFC-0072 §4): `InputEvent.payload`
     /// carries `InputPayload::MemoryPressure`. Not routed to an element; the
     /// interpreter trims logic caches and notifies mounted views, `App`, and
@@ -329,7 +954,20 @@ impl EventKind {
     /// Whether this is a continuous (coalescible) event.
     #[must_use]
     pub fn is_continuous(self) -> bool {
-        matches!(self, Self::PointerMove | Self::Scroll | Self::Wheel)
+        matches!(
+            self,
+            Self::PointerMove | Self::Scroll | Self::Wheel | Self::DragOver
+        )
+    }
+
+    /// Whether this event is one of the trackpad gestures of RFC-0073 §3,
+    /// which carry a [`GesturePhase`] in their payload.
+    #[must_use]
+    pub fn is_gesture(self) -> bool {
+        matches!(
+            self,
+            Self::Pinch | Self::Rotate | Self::Swipe | Self::SmartZoom
+        )
     }
 
     /// Whether this event happens at a place, so `InputEvent.pos` is where
@@ -352,7 +990,14 @@ impl EventKind {
             | Self::Hover
             | Self::LongPress
             | Self::DoubleTap
-            | Self::Secondary => true,
+            | Self::Secondary
+            | Self::Pinch
+            | Self::Rotate
+            | Self::Swipe
+            | Self::SmartZoom
+            | Self::DragOver
+            | Self::DragLeave
+            | Self::Drop => true,
             Self::Change
             | Self::KeyDown
             | Self::KeyUp
@@ -367,9 +1012,17 @@ impl EventKind {
             | Self::WindowFocus
             | Self::CloseRequest
             | Self::SurfaceResized
+            | Self::SafeInsets
             | Self::Screens
             | Self::PopupDone
+            | Self::MenuCommand
+            | Self::Open
+            | Self::NotificationClick
+            | Self::PlatformFocus
+            | Self::PlatformEvent
+            | Self::AccessAction
             | Self::SurfaceVisibility
+            | Self::WindowPosition
             | Self::MemoryPressure => false,
         }
     }
@@ -404,6 +1057,15 @@ pub enum InputPayload {
     Key(String),
     /// The connected screens, as the host lists them (RFC-0068 §4).
     Screens(Vec<crate::surface::ScreenInfo>),
+    /// A URL or file the system opened into the app (RFC-0073 §6).
+    Open(OpenItem),
+    /// The `id` of a clicked system notification (RFC-0073 §5).
+    NotificationClick(String),
+    /// What a drag and drop carries (RFC-0073 §2).
+    Drop(DropData),
+    /// Where the platform's window buttons are (RFC-0073 §1), in logical
+    /// pixels from each edge; all zero in full screen.
+    Insets(crate::surface::SafeInsets),
     /// An IME preedit and its cursor, a byte range inside it (RFC-0040).
     Preedit {
         /// The text being composed.
@@ -411,8 +1073,86 @@ pub enum InputPayload {
         /// The IME's cursor; `None` hides it.
         cursor: Option<(usize, usize)>,
     },
+    /// What a platform menu item sent (RFC-0071 §3).
+    Menu(crate::menu::MenuCommand),
     /// System memory pressure level (RFC-0072 §4).
     MemoryPressure(MemoryPressure),
+    /// A wheel event's phase and whether its delta is in pixels (RFC-0073 §3).
+    Wheel {
+        /// Where in the gesture it is.
+        phase: GesturePhase,
+        /// `true` for pixel deltas (a trackpad, a high-resolution mouse),
+        /// `false` for line deltas (a classic wheel).
+        precise: bool,
+    },
+    /// A pinch's scale factor since the last event and its phase (RFC-0073
+    /// §3): `1.0` is no change, `1.1` a tenth larger.
+    Pinch {
+        /// The factor since the last event.
+        scale: f64,
+        /// Where in the gesture it is.
+        phase: GesturePhase,
+    },
+    /// A rotation's angle in degrees since the last event and its phase
+    /// (RFC-0073 §3), counterclockwise positive.
+    Rotate {
+        /// The angle since the last event, in degrees.
+        angle: f64,
+        /// Where in the gesture it is.
+        phase: GesturePhase,
+    },
+    /// A two-finger swipe's direction, phase and progress (RFC-0073 §3).
+    Swipe {
+        /// Which way it went.
+        direction: SwipeDirection,
+        /// Where in the gesture it is.
+        phase: GesturePhase,
+        /// How far, `0.0` to `1.0`: an interactive transition follows it.
+        progress: f64,
+    },
+    /// A smart zoom's centre, in surface coordinates (RFC-0073 §3).
+    SmartZoom {
+        /// Where it happened, in logical pixels.
+        at: (f32, f32),
+    },
+    /// An event a platform view raised (RFC-0069 §2), from its OS half on the
+    /// main thread to the element in the logic thread's tree.
+    Platform {
+        /// Which mounted view raised it.
+        view: crate::render::PlatformViewId,
+        /// The declared event's name, as `byld` writes it.
+        event: String,
+        /// Its value, in the boundary's data vocabulary.
+        value: crate::bridge::HostValue,
+    },
+    /// An action an assistive technology asked of a node a view described
+    /// (RFC-0069 §8).
+    Access {
+        /// The node, by its index in the accessibility tree.
+        element: u32,
+        /// What was asked.
+        action: crate::access::AccessAction,
+    },
+    /// What happened to a platform view's OS focus (RFC-0069 §7).
+    PlatformFocus {
+        /// Which mounted view.
+        view: crate::render::PlatformViewId,
+        /// Gained, lost, or left through one end.
+        change: PlatformFocusChange,
+    },
+}
+
+/// What happened to a platform view's OS focus (RFC-0069 §7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlatformFocusChange {
+    /// The OS view became first responder, as a click on it does.
+    Gained,
+    /// It stopped being first responder, as a click on Byard content does.
+    Lost,
+    /// Tab went past its last control: Byard moves to the next stop.
+    LeftForward,
+    /// Shift+Tab went past its first: Byard moves to the previous stop.
+    LeftBackward,
 }
 
 /// System memory pressure severity delivered to the engine and application
@@ -480,15 +1220,15 @@ impl ImeEvent {
             Self::Commit(text) => (EventKind::CompositionCommit, Some(InputPayload::Key(text))),
             Self::Disabled => (EventKind::CompositionEnd, None),
         };
-        Some(InputEvent {
-            surface: crate::SurfaceId::MAIN,
+        Some(InputEvent::new(
+            crate::SurfaceId::MAIN,
             kind,
-            pos: (0.0, 0.0),
-            delta: (0.0, 0.0),
+            (0.0, 0.0),
+            (0.0, 0.0),
             payload,
             time_ms,
-            mods: KeyModifiers::default(),
-        })
+            KeyModifiers::default(),
+        ))
     }
 }
 
@@ -513,6 +1253,140 @@ pub struct InputEvent {
     /// (none held) for events that have no keyboard to ask, such as a
     /// system-scheme change.
     pub mods: KeyModifiers,
+    /// The pointer button a press or release is about, or the one held during
+    /// a move (RFC-0069 §10c).
+    pub button: Option<PointerButton>,
+    /// Which pointer the event came from.
+    pub pointer: PointerId,
+    /// Consecutive presses of the same gesture: 1 for a press, 2 for a double
+    /// click, and so on (RFC-0069 §10c).
+    pub clicks: u8,
+    /// The physical key, for a key event.
+    pub physical: PhysicalKey,
+    /// Whether a key event is the platform repeating a held key.
+    pub repeat: bool,
+}
+
+impl InputEvent {
+    /// An event with everything a plain event carries, and the fields only
+    /// some events use at their neutral values.
+    #[must_use]
+    pub fn new(
+        surface: crate::surface::SurfaceId,
+        kind: EventKind,
+        pos: (f32, f32),
+        delta: (f32, f32),
+        payload: Option<InputPayload>,
+        time_ms: u64,
+        mods: KeyModifiers,
+    ) -> Self {
+        Self {
+            surface,
+            kind,
+            pos,
+            delta,
+            payload,
+            time_ms,
+            mods,
+            button: None,
+            pointer: PointerId::MOUSE,
+            clicks: 0,
+            physical: PhysicalKey::Unidentified,
+            repeat: false,
+        }
+    }
+
+    /// Where a wheel or a gesture is in its life, and whether its delta is in
+    /// pixels rather than wheel lines (RFC-0073 §3).
+    ///
+    /// Read from the payload, which is the one place a host puts them. A
+    /// trackpad's `scroll` is precise by definition. Any other event is a
+    /// lone [`GesturePhase::Changed`] that is not precise.
+    #[must_use]
+    pub fn gesture(&self) -> (GesturePhase, bool) {
+        match &self.payload {
+            Some(InputPayload::Wheel { phase, precise }) => (*phase, *precise),
+            Some(
+                InputPayload::Pinch { phase, .. }
+                | InputPayload::Rotate { phase, .. }
+                | InputPayload::Swipe { phase, .. },
+            ) => (*phase, false),
+            _ => (GesturePhase::Changed, self.kind == EventKind::Scroll),
+        }
+    }
+}
+
+impl Default for InputEvent {
+    /// A neutral pointer move on the main surface, for a literal that sets
+    /// the fields it cares about and takes the rest from here.
+    fn default() -> Self {
+        Self::new(
+            crate::SurfaceId::MAIN,
+            EventKind::PointerMove,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            None,
+            0,
+            KeyModifiers::default(),
+        )
+    }
+}
+
+/// A URL or a file the operating system asked the app to open: a link
+/// clicked in another app, a file double-clicked, `open -a` (RFC-0073 §6).
+///
+/// Exactly one of the two is normally set, but neither is guaranteed: a
+/// handler reads the one it understands and says what it does with the other
+/// missing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenItem {
+    /// The URL, when a link was opened.
+    pub url: Option<String>,
+    /// The file's path, when a file was opened.
+    pub path: Option<String>,
+}
+
+impl OpenItem {
+    /// A link.
+    #[must_use]
+    pub fn url(url: impl Into<String>) -> Self {
+        Self {
+            url: Some(url.into()),
+            path: None,
+        }
+    }
+
+    /// A file.
+    #[must_use]
+    pub fn path(path: impl Into<String>) -> Self {
+        Self {
+            url: None,
+            path: Some(path.into()),
+        }
+    }
+
+    /// Whether it names nothing at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.url.is_none() && self.path.is_none()
+    }
+
+    /// The URLs and files in a process's command-line arguments: a link with a
+    /// scheme, or an existing path, which is how a system starts an app for a
+    /// double-clicked file or a clicked link on Windows and Linux
+    /// (RFC-0073 §6). Flags (leading `-`) are ignored.
+    #[must_use]
+    pub fn from_args(args: impl IntoIterator<Item = String>) -> Vec<Self> {
+        args.into_iter()
+            .filter(|arg| !arg.starts_with('-'))
+            .filter_map(|arg| {
+                if std::path::Path::new(&arg).exists() {
+                    return Some(Self::path(arg));
+                }
+                crate::cap::system::url_scheme(&arg).map(|_| Self::url(arg))
+            })
+            .collect()
+    }
 }
 
 /// Application hooks driven by a concrete platform host.
@@ -684,7 +1558,9 @@ pub trait PlatformHost {
     fn on_popup_done(&mut self, _surface: crate::SurfaceId) {}
 
     /// Called when a pointer (mouse) button changes state over `surface` at
-    /// coordinates (x, y).
+    /// coordinates (x, y), from pointer `pointer` (RFC-0069 §10c): the mouse
+    /// is [`PointerId::MOUSE`], a touch screen or pen gives one id per finger
+    /// or tool.
     ///
     /// Defaults to a no-op.
     fn on_pointer_input(
@@ -694,6 +1570,7 @@ pub trait PlatformHost {
         _state: PointerState,
         _x: f32,
         _y: f32,
+        _pointer: PointerId,
     ) {
     }
 
@@ -703,18 +1580,73 @@ pub trait PlatformHost {
     /// Defaults to a no-op.
     fn on_system_scheme(&mut self, _dark: bool) {}
 
+    /// Called with where the platform's window buttons are over `surface`
+    /// (RFC-0073 §1), in logical pixels from each edge, when the window opens,
+    /// when it is resized or its title bar changes, and whenever it enters or
+    /// leaves full screen (where the answer is all zeros). A host forwards it
+    /// as [`EventKind::SafeInsets`] with [`InputPayload::Insets`], which
+    /// updates `window.safe_insets`.
+    ///
+    /// Defaults to a no-op, so a host that does not compute insets leaves
+    /// `window.safe_insets` at zero.
+    fn on_safe_insets(&mut self, _surface: crate::SurfaceId, _insets: crate::SafeInsets) {}
+
+    /// A URL or file was opened into the app: a link clicked in another app, a
+    /// file double-clicked, `open -a` (RFC-0073 §6).
+    ///
+    /// Defaults to a no-op, so a host that ignores open events still runs.
+    fn on_open(&mut self, _item: crate::OpenItem) {}
+
+    /// Gives the host the platform's [`SystemBridge`](crate::cap::system::SystemBridge)
+    /// once the event loop exists, so [`System`](crate::cap::System) can post
+    /// notifications, update dock/taskbar badges and progress, and show native
+    /// panels (RFC-0073 §5), when the window host was built with the `system`
+    /// feature.
+    ///
+    /// Called before [`on_resume`](Self::on_resume) or [`on_start`](Self::on_start).
+    /// Defaults to a no-op, so a host that does not forward a bridge leaves
+    /// `System` with its default behaviour (answering `unsupported`).
+    fn on_system_bridge(&mut self, _bridge: std::sync::Arc<dyn crate::cap::system::SystemBridge>) {}
+
+    /// A system notification was clicked, either while the app was running or
+    /// when launching it (RFC-0073 §5).
+    ///
+    /// Defaults to a no-op, so a host that ignores notification clicks still runs.
+    fn on_notification_click(&mut self, _id: String) {}
+
     /// Called when the cursor moves to coordinates (x, y) of `surface`.
     ///
     /// Defaults to a no-op.
     fn on_cursor_moved(&mut self, _surface: crate::SurfaceId, _x: f32, _y: f32) {}
 
+    /// Whether a press at `(x, y)` of `surface` starts a window drag
+    /// (RFC-0073 §1): the latest frame says it landed on a `drag_region` with
+    /// no element taking the press over it. A host asks this on the press,
+    /// before forwarding it, and moves the window instead of delivering it.
+    ///
+    /// Defaults to `false`, so a host that does not implement drag regions
+    /// forwards every press as it did.
+    fn window_drag_at(&self, _surface: crate::SurfaceId, _x: f32, _y: f32) -> bool {
+        false
+    }
+
     /// Called when a keyboard key is pressed or released in `surface`.
     ///
     /// `key` is the logical key name (e.g. `"a"`, `"Enter"`, `"Backspace"`,
     /// `"Tab"`). `pressed` is `true` for key-down, `false` for key-up.
+    /// `physical` is where the key is on the board, and `repeat` whether the
+    /// platform is repeating a held key (RFC-0069 §10c).
     ///
     /// Defaults to a no-op.
-    fn on_key(&mut self, _surface: crate::SurfaceId, _key: &str, _pressed: bool) {}
+    fn on_key(
+        &mut self,
+        _surface: crate::SurfaceId,
+        _key: &str,
+        _pressed: bool,
+        _physical: PhysicalKey,
+        _repeat: bool,
+    ) {
+    }
 
     /// Called before [`on_key`](Self::on_key) with the modifier state, so a
     /// host can claim a chord for itself.
@@ -778,6 +1710,15 @@ pub trait PlatformHost {
         None
     }
 
+    /// The pointer cursor this frame resolved for `surface` (RFC-0073 §4).
+    /// The platform thread reads it after each redraw and tells the OS window
+    /// only when it differs from the cursor last applied to that surface.
+    ///
+    /// Defaults to [`CursorIcon::Default`].
+    fn cursor(&self, _surface: crate::SurfaceId) -> CursorIcon {
+        CursorIcon::Default
+    }
+
     /// Called with `true` when an assistive technology connects to the window
     /// and `false` when the last one goes (RFC-0042 §5). A host passes it on
     /// to its engine ([`Engine::set_access_active`](crate::engine::Engine::set_access_active)),
@@ -815,17 +1756,124 @@ pub trait PlatformHost {
 
     /// Called on a trackpad-style scroll gesture at cursor position `(x, y)`
     /// of `surface`, with `(dx, dy)` the scroll delta in logical pixels
-    /// (RFC-0012 §A loose end: `scroll`'s hardware origin).
+    /// (RFC-0012 §A loose end: `scroll`'s hardware origin). The same motion
+    /// also arrives through [`on_wheel`](Self::on_wheel), which carries its
+    /// [`GesturePhase`] and precision.
     ///
     /// Defaults to a no-op.
     fn on_scroll(&mut self, _surface: crate::SurfaceId, _dx: f32, _dy: f32, _x: f32, _y: f32) {}
 
-    /// Called on a physical mouse-wheel tick at cursor position `(x, y)` of
-    /// `surface`, with `(dx, dy)` the wheel delta (RFC-0012 §A loose end:
-    /// `wheel`'s hardware origin).
+    /// Called on a wheel event at cursor position `(x, y)` of `surface`, with
+    /// `(dx, dy)` the delta (RFC-0012 §A loose end: `wheel`'s hardware
+    /// origin), its [`GesturePhase`] and whether it is precise, pixel, deltas
+    /// (RFC-0073 §3).
     ///
     /// Defaults to a no-op.
-    fn on_wheel(&mut self, _surface: crate::SurfaceId, _dx: f32, _dy: f32, _x: f32, _y: f32) {}
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call per OS wheel event, and the arguments are that event"
+    )]
+    fn on_wheel(
+        &mut self,
+        _surface: crate::SurfaceId,
+        _dx: f32,
+        _dy: f32,
+        _x: f32,
+        _y: f32,
+        _phase: GesturePhase,
+        _precise: bool,
+    ) {
+    }
+
+    /// Called on a pinch at cursor position `(x, y)` of `surface` (RFC-0073
+    /// §3), with `scale` the factor since the last event (`1.0` is no change)
+    /// and the gesture's [`GesturePhase`].
+    ///
+    /// Defaults to a no-op.
+    fn on_pinch(
+        &mut self,
+        _surface: crate::SurfaceId,
+        _scale: f64,
+        _phase: GesturePhase,
+        _x: f32,
+        _y: f32,
+    ) {
+    }
+
+    /// Called on a rotation at cursor position `(x, y)` of `surface`
+    /// (RFC-0073 §3), with `angle` the change in degrees since the last event,
+    /// counterclockwise positive, and the gesture's [`GesturePhase`].
+    ///
+    /// Defaults to a no-op.
+    fn on_rotate(
+        &mut self,
+        _surface: crate::SurfaceId,
+        _angle: f64,
+        _phase: GesturePhase,
+        _x: f32,
+        _y: f32,
+    ) {
+    }
+
+    /// Called on a two-finger swipe at cursor position `(x, y)` of `surface`
+    /// (RFC-0073 §3), with its direction, [`GesturePhase`] and `progress`
+    /// (`0.0` to `1.0`, for an interactive transition that follows it).
+    ///
+    /// Defaults to a no-op.
+    fn on_swipe(
+        &mut self,
+        _surface: crate::SurfaceId,
+        _direction: SwipeDirection,
+        _phase: GesturePhase,
+        _progress: f64,
+        _x: f32,
+        _y: f32,
+    ) {
+    }
+
+    /// Called on a smart zoom (a two-finger double tap on macOS, RFC-0073 §3)
+    /// at `(x, y)` of `surface`.
+    ///
+    /// Defaults to a no-op.
+    fn on_smart_zoom(&mut self, _surface: crate::SurfaceId, _x: f32, _y: f32) {}
+
+    // ── Drag and drop (RFC-0073 §2) ─────────────────────────────────────
+
+    /// A drop started hovering `surface` (RFC-0073 §2): what it carries, and
+    /// where the pointer is. A host usually forwards it as an
+    /// [`EventKind::DragOver`] input event with an [`InputPayload::Drop`].
+    ///
+    /// Defaults to a no-op.
+    fn on_drag_entered(&mut self, _surface: crate::SurfaceId, _data: DropData) {}
+
+    /// The drop that was hovering `surface` left it without being released.
+    /// A host usually forwards it as an [`EventKind::DragLeave`] input event.
+    ///
+    /// Defaults to a no-op.
+    fn on_drag_left(&mut self, _surface: crate::SurfaceId) {}
+
+    /// A drop was released over `surface` (RFC-0073 §2): what it carries, and
+    /// where the pointer is. A host usually forwards it as an
+    /// [`EventKind::Drop`] input event with an [`InputPayload::Drop`].
+    ///
+    /// Defaults to a no-op.
+    fn on_drop(&mut self, _surface: crate::SurfaceId, _data: DropData) {}
+
+    /// `surface`'s window moved on the desktop (RFC-0073 §2): its new
+    /// top-left corner in screen coordinates. A host usually forwards it as an
+    /// [`EventKind::WindowPosition`] input event, so a drag that ends outside
+    /// can report the screen point.
+    ///
+    /// Defaults to a no-op.
+    fn on_window_moved(&mut self, _surface: crate::SurfaceId, _x: f64, _y: f64) {}
+
+    /// Takes a pending OS drag-out request queued when a drag on a `drag_out`
+    /// element left the window (RFC-0073 §2).
+    ///
+    /// Defaults to `None`.
+    fn take_drag_out(&mut self) -> Option<DragOutRequest> {
+        None
+    }
 
     // ── Several surfaces (RFC-0068 §5) ──────────────────────────────────
 
@@ -853,6 +1901,23 @@ pub trait PlatformHost {
     fn take_surface_changes(&mut self) -> Vec<crate::SurfaceChange> {
         Vec::new()
     }
+
+    /// Takes the menu changes the logic thread queued, in order (RFC-0071
+    /// §3). A host installs its native menu bar, or opens a context menu, to
+    /// match them.
+    ///
+    /// Defaults to none, a host with no menus.
+    fn take_menu_changes(&mut self) -> Vec<crate::menu::MenuChange> {
+        Vec::new()
+    }
+
+    /// The platform's menu chose something (RFC-0071 §3): a `MenuItem` by its
+    /// id, or a standard Edit command. A host passes it on as an
+    /// [`InputEvent`] of [`EventKind::MenuCommand`], so the action runs on the
+    /// logic thread in the next tick.
+    ///
+    /// Defaults to a no-op.
+    fn on_menu_command(&mut self, _surface: crate::SurfaceId, _command: crate::menu::MenuCommand) {}
 
     /// Called when the host made a window for `surface`, with the `wgpu`
     /// surface of it (`size` is the window's own size, physical, and
@@ -951,6 +2016,18 @@ mod tests {
 
     use super::*;
 
+    /// RFC-0073 §4: every keyword the language lists parses back to the same
+    /// keyword, so the attribute's vocabulary and the platform type cannot
+    /// drift apart.
+    #[test]
+    fn every_cursor_keyword_round_trips_through_the_enum() {
+        for keyword in CursorIcon::KEYWORDS {
+            let icon = CursorIcon::from_keyword(keyword).expect("listed keyword parses");
+            assert_eq!(icon.as_keyword(), keyword);
+        }
+        assert_eq!(CursorIcon::from_keyword("flibber"), None);
+    }
+
     /// Minimal `PlatformHost` that exercises only the trait's default
     /// methods, so the default `on_close_requested` body is covered without
     /// needing a real `wgpu`/window environment.
@@ -978,16 +2055,21 @@ mod tests {
     /// window is `MAIN`, which is also what a default event says.
     #[test]
     fn an_input_event_names_its_surface_and_defaults_to_the_main_one() {
-        let event = InputEvent {
-            surface: crate::SurfaceId::default(),
-            kind: EventKind::Tap,
-            pos: (1.0, 2.0),
-            delta: (0.0, 0.0),
-            payload: None,
-            time_ms: 0,
-            mods: KeyModifiers::default(),
-        };
+        let event = InputEvent::new(
+            crate::SurfaceId::default(),
+            EventKind::Tap,
+            (1.0, 2.0),
+            (0.0, 0.0),
+            None,
+            0,
+            KeyModifiers::default(),
+        );
         assert_eq!(event.surface, crate::SurfaceId::MAIN);
+        assert_eq!(event.button, None);
+        assert_eq!(event.pointer, PointerId::MOUSE);
+        assert_eq!(event.clicks, 0);
+        assert_eq!(event.physical, PhysicalKey::Unidentified);
+        assert!(!event.repeat);
         let elsewhere = InputEvent {
             surface: crate::SurfaceId::new(4),
             ..event.clone()
@@ -1002,6 +2084,11 @@ mod tests {
         let mut host = DefaultsOnlyHost;
         assert!(!host.is_multi_surface());
         assert_eq!(host.take_surface_changes().len(), 0);
+        assert_eq!(host.take_menu_changes().len(), 0);
+        host.on_menu_command(
+            crate::SurfaceId::MAIN,
+            crate::menu::MenuCommand::Edit(crate::menu::EditCommand::Copy),
+        );
         assert_eq!(host.frame_version(crate::SurfaceId::MAIN), None);
         assert!(host.access_frame(crate::SurfaceId::new(1)).is_none());
     }
@@ -1064,13 +2151,21 @@ mod tests {
         let mut host = DefaultsOnlyHost;
         // Must not panic for any button/state combination.
         let main = crate::SurfaceId::MAIN;
-        host.on_pointer_input(main, PointerButton::Left, PointerState::Pressed, 0.0, 0.0);
+        host.on_pointer_input(
+            main,
+            PointerButton::Left,
+            PointerState::Pressed,
+            0.0,
+            0.0,
+            PointerId::MOUSE,
+        );
         host.on_pointer_input(
             main,
             PointerButton::Other(7),
             PointerState::Released,
             10.0,
             20.0,
+            PointerId(3),
         );
         host.on_cursor_moved(main, 15.0, 25.0);
     }
@@ -1080,7 +2175,155 @@ mod tests {
         let mut host = DefaultsOnlyHost;
         // Must not panic for any delta/position combination.
         host.on_scroll(crate::SurfaceId::MAIN, 1.0, -2.0, 10.0, 20.0);
-        host.on_wheel(crate::SurfaceId::MAIN, 0.0, 3.0, 30.0, 40.0);
+        host.on_wheel(
+            crate::SurfaceId::MAIN,
+            0.0,
+            3.0,
+            30.0,
+            40.0,
+            GesturePhase::Began,
+            false,
+        );
+        host.on_wheel(
+            crate::SurfaceId::MAIN,
+            2.0,
+            -1.0,
+            30.0,
+            40.0,
+            GesturePhase::Momentum,
+            true,
+        );
+    }
+
+    /// RFC-0073 §3: the gesture callbacks are all optional, so a host that
+    /// does not care about gestures implements none of them.
+    #[test]
+    fn gesture_callbacks_default_to_no_ops() {
+        let mut host = DefaultsOnlyHost;
+        host.on_pinch(crate::SurfaceId::MAIN, 1.2, GesturePhase::Changed, 1.0, 2.0);
+        host.on_rotate(crate::SurfaceId::MAIN, -15.0, GesturePhase::Ended, 1.0, 2.0);
+        host.on_swipe(
+            crate::SurfaceId::MAIN,
+            SwipeDirection::Right,
+            GesturePhase::Began,
+            0.25,
+            1.0,
+            2.0,
+        );
+        host.on_smart_zoom(crate::SurfaceId::MAIN, 3.0, 4.0);
+    }
+
+    #[test]
+    fn a_gesture_phase_and_direction_read_as_the_words_byld_compares() {
+        assert_eq!(GesturePhase::default(), GesturePhase::Changed);
+        for (phase, word) in [
+            (GesturePhase::Began, "began"),
+            (GesturePhase::Changed, "changed"),
+            (GesturePhase::Ended, "ended"),
+            (GesturePhase::Cancelled, "cancelled"),
+            (GesturePhase::Momentum, "momentum"),
+        ] {
+            assert_eq!(phase.as_str(), word);
+        }
+        for (direction, word) in [
+            (SwipeDirection::Left, "left"),
+            (SwipeDirection::Right, "right"),
+            (SwipeDirection::Up, "up"),
+            (SwipeDirection::Down, "down"),
+        ] {
+            assert_eq!(direction.as_str(), word);
+        }
+    }
+
+    /// RFC-0073 §3: a gesture happens where the pointer is, so it is routed by
+    /// position like a wheel, and a smart zoom is a gesture too.
+    #[test]
+    fn gestures_are_positional_events() {
+        for kind in [
+            EventKind::Pinch,
+            EventKind::Rotate,
+            EventKind::Swipe,
+            EventKind::SmartZoom,
+        ] {
+            assert!(kind.is_positional(), "{kind:?}");
+            assert!(kind.is_gesture(), "{kind:?}");
+        }
+        assert!(EventKind::Wheel.is_positional());
+        assert!(!EventKind::Wheel.is_gesture());
+        assert!(!EventKind::KeyDown.is_positional());
+    }
+
+    /// The payloads are plain data, readable without any windowing crate.
+    #[test]
+    fn gesture_payloads_are_comparable_and_debuggable() {
+        let pinch = InputPayload::Pinch {
+            scale: 1.5,
+            phase: GesturePhase::Changed,
+        };
+        assert_eq!(pinch.clone(), pinch);
+        let _ = format!("{pinch:?}");
+        assert_ne!(
+            pinch,
+            InputPayload::Pinch {
+                scale: 0.5,
+                phase: GesturePhase::Changed
+            }
+        );
+        let swipe = InputPayload::Swipe {
+            direction: SwipeDirection::Left,
+            phase: GesturePhase::Momentum,
+            progress: 0.75,
+        };
+        assert_eq!(swipe.clone(), swipe);
+        let _ = format!("{swipe:?}");
+    }
+
+    /// RFC-0073 §3: an event's phase and precision come from its payload,
+    /// whatever kind of gesture it is.
+    #[test]
+    fn an_events_gesture_phase_and_precision_come_from_its_payload() {
+        let with = |kind, payload| InputEvent {
+            kind,
+            payload,
+            ..InputEvent::default()
+        };
+        let wheel = with(
+            EventKind::Wheel,
+            Some(InputPayload::Wheel {
+                phase: GesturePhase::Momentum,
+                precise: true,
+            }),
+        );
+        assert_eq!(wheel.gesture(), (GesturePhase::Momentum, true));
+        let pinch = with(
+            EventKind::Pinch,
+            Some(InputPayload::Pinch {
+                scale: 1.1,
+                phase: GesturePhase::Began,
+            }),
+        );
+        assert_eq!(pinch.gesture(), (GesturePhase::Began, false));
+        assert_eq!(
+            with(EventKind::Scroll, None).gesture(),
+            (GesturePhase::Changed, true)
+        );
+        assert_eq!(
+            with(EventKind::Tap, None).gesture(),
+            (GesturePhase::Changed, false)
+        );
+    }
+
+    /// A click count follows presses that are one gesture and starts over
+    /// when the press is too late or too far (RFC-0069 §10c).
+    #[test]
+    fn clicks_count_until_the_gesture_breaks() {
+        let mut clicks = ClickCount::default();
+        assert_eq!(clicks.count(), 0, "nothing pressed yet");
+        assert_eq!(clicks.press(1000, (10.0, 10.0)), 1);
+        assert_eq!(clicks.press(1100, (12.0, 11.0)), 2, "a double click");
+        assert_eq!(clicks.press(1200, (10.0, 10.0)), 3, "and a triple");
+        assert_eq!(clicks.press(2000, (10.0, 10.0)), 1, "too late to be one");
+        assert_eq!(clicks.press(2010, (100.0, 10.0)), 1, "too far to be one");
     }
 
     #[test]
@@ -1166,6 +2409,27 @@ mod tests {
     }
 
     #[test]
+    fn a_key_chord_parses_matches_and_labels_for_a_menu() {
+        let chord = KeyChord::parse("mod+shift+t").expect("a chord");
+        assert!(chord.matches(chord.mods, "t"));
+        assert!(!chord.matches(chord.mods, "y"));
+        assert!(!chord.matches(KeyModifiers::default(), "t"));
+        let label = chord.label();
+        assert!(label.contains("Shift") && label.ends_with('T'), "{label}");
+        assert_eq!(
+            KeyChord::parse("Escape").expect("a chord").label(),
+            "Escape"
+        );
+        assert_eq!(KeyChord::parse("space").expect("a chord").label(), "Space");
+        // The key is named as the platform reports it, so `Left` is `ArrowLeft`.
+        assert_eq!(
+            KeyChord::parse("ctrl+Left").expect("a chord").label(),
+            "Ctrl+ArrowLeft"
+        );
+        assert!(KeyChord::parse("Flibber").is_err());
+    }
+
+    #[test]
     fn window_size_is_copy_clone_eq_and_debug() {
         let a = WindowSize {
             width: 800,
@@ -1181,5 +2445,57 @@ mod tests {
 
         // Debug must not panic.
         let _ = format!("{a:?}");
+    }
+
+    /// RFC-0073 §2: one payload says what a drop carried, by kind.
+    #[test]
+    fn a_drop_says_what_it_carries() {
+        let mut data = DropData::default();
+        assert!(data.is_empty());
+        for kind in [
+            DropKind::Files,
+            DropKind::Urls,
+            DropKind::Text,
+            DropKind::Image,
+        ] {
+            assert!(!data.has(kind));
+        }
+        data.files.push("a.txt".into());
+        assert!(data.has(DropKind::Files) && !data.is_empty());
+        data.urls.push("https://byard.dev".into());
+        data.text = Some("hi".into());
+        data.image = Some(vec![1, 2, 3]);
+        for kind in [
+            DropKind::Files,
+            DropKind::Urls,
+            DropKind::Text,
+            DropKind::Image,
+        ] {
+            assert!(data.has(kind), "{kind:?}");
+        }
+        // The keywords the language writes are the ones the kinds answer to.
+        for kind in [
+            DropKind::Files,
+            DropKind::Urls,
+            DropKind::Text,
+            DropKind::Image,
+        ] {
+            assert_eq!(DropKind::from_keyword(kind.keyword()), Some(kind));
+            assert_eq!(
+                DropKind::from_keyword(&format!(".{}", kind.keyword())),
+                Some(kind)
+            );
+        }
+        assert_eq!(DropKind::from_keyword("nonsense"), None);
+    }
+
+    /// RFC-0073 §2: a drop happens at a place, a window move does not, and a
+    /// hovering drop is continuous.
+    #[test]
+    fn drag_and_drop_events_say_where_they_happen() {
+        assert!(EventKind::DragOver.is_positional() && EventKind::DragOver.is_continuous());
+        assert!(EventKind::Drop.is_positional() && !EventKind::Drop.is_continuous());
+        assert!(EventKind::DragLeave.is_positional());
+        assert!(!EventKind::WindowPosition.is_positional());
     }
 }

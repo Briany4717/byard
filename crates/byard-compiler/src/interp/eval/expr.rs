@@ -954,8 +954,11 @@ impl Interpreter {
             // it lowers here it is known to be in effect position.
             Expr::ControllerCall {
                 call,
+                each,
+                done,
                 ok,
                 err,
+                latest,
                 span,
             } => {
                 let Expr::Call {
@@ -967,27 +970,54 @@ impl Interpreter {
                     return Box::new(|_| Value::Unit);
                 };
                 let _ = call_span;
-                self.lower_controller_call(callee, args, ok.as_ref(), err.as_ref(), *span)
-                    .unwrap_or_else(|| {
-                        // Arms were written on a receiver that resolves to
-                        // something other than a controller. Reported rather
-                        // than lowered as a plain call: the arms would never
-                        // run, and a result handler that silently never fires
-                        // is the worst shape this mistake could take.
-                        //
-                        // A receiver that resolves to *nothing* is already
-                        // covered by the `inject` diagnostic at its
-                        // declaration, and saying it twice would point the
-                        // developer at the call instead of the cause.
-                        if self.receiver_is_bound(callee) {
-                            self.errors.push(CompileError::UnknownControllerMethod {
+                if let Some(lowered) =
+                    self.lower_command_call(callee, args, ok.as_ref(), err.as_ref(), *span)
+                {
+                    // A command answers once (RFC-0070 §4): `each`/`done`
+                    // would be arms that never run.
+                    if each.is_some() || done.is_some() {
+                        if let Expr::Member { field, .. } = callee.as_ref() {
+                            self.errors.push(CompileError::NotAStream {
                                 span: *span,
-                                controller: "this receiver".to_string(),
-                                name: "an `ok`/`err` arm needs an injected controller".to_string(),
+                                method: field.to_string(),
                             });
                         }
-                        Box::new(|_| Value::Unit)
-                    })
+                        return Box::new(|_| Value::Unit);
+                    }
+                    return lowered;
+                }
+                self.lower_controller_call(
+                    callee,
+                    args,
+                    super::controller::WrittenArms {
+                        each: each.as_ref(),
+                        done: done.as_ref(),
+                        ok: ok.as_ref(),
+                        err: err.as_ref(),
+                    },
+                    *latest,
+                    *span,
+                )
+                .unwrap_or_else(|| {
+                    // Arms were written on a receiver that resolves to
+                    // something other than a controller. Reported rather
+                    // than lowered as a plain call: the arms would never
+                    // run, and a result handler that silently never fires
+                    // is the worst shape this mistake could take.
+                    //
+                    // A receiver that resolves to *nothing* is already
+                    // covered by the `inject` diagnostic at its
+                    // declaration, and saying it twice would point the
+                    // developer at the call instead of the cause.
+                    if self.receiver_is_bound(callee) {
+                        self.errors.push(CompileError::UnknownControllerMethod {
+                            span: *span,
+                            controller: "this receiver".to_string(),
+                            name: "an arm needs an injected controller".to_string(),
+                        });
+                    }
+                    Box::new(|_| Value::Unit)
+                })
             }
             Expr::ClassRef(class, _) => {
                 let s = format!(".{class}");
@@ -1334,6 +1364,22 @@ impl Interpreter {
                 if let Some(extent) = self.window_extent(expr, payload_name) {
                     return Box::new(move |ctx| ctx.read_signal(extent));
                 }
+                // `window.safe_insets.<edge>` (RFC-0073 §1): each edge is its
+                // own reactive signal. The record on its own is a snapshot.
+                if let Some(inset) = self.window_inset(expr, payload_name) {
+                    return Box::new(move |ctx| ctx.read_signal(inset));
+                }
+                if self.is_window_safe_insets(expr, payload_name) {
+                    let [top, left, bottom, right] = self.safe_inset_signals();
+                    return Box::new(move |ctx| {
+                        Value::Record(vec![
+                            (Symbol::intern("top"), ctx.read_signal(top)),
+                            (Symbol::intern("left"), ctx.read_signal(left)),
+                            (Symbol::intern("bottom"), ctx.read_signal(bottom)),
+                            (Symbol::intern("right"), ctx.read_signal(right)),
+                        ])
+                    });
+                }
                 if let Some(lowered) = self.lower_enum_case(base, field, payload_name) {
                     return lowered;
                 }
@@ -1414,6 +1460,58 @@ impl Interpreter {
         }
         let (w, h) = self.window_signals();
         Some(if field.as_str() == "width" { w } else { h })
+    }
+
+    /// Whether `expr` is `window.safe_insets` itself (RFC-0073 §1).
+    fn is_window_safe_insets(&self, expr: &Expr, payload_name: Option<&Symbol>) -> bool {
+        let Expr::Member { base, field, .. } = expr else {
+            return false;
+        };
+        let Expr::Ident(name, _) = base.as_ref() else {
+            return false;
+        };
+        field.as_str() == "safe_insets" && self.is_builtin_window(name, payload_name)
+    }
+
+    /// The signal `window.safe_insets.<edge>` reads, or `None` when `expr` is
+    /// not one (RFC-0073 §1).
+    fn window_inset(&mut self, expr: &Expr, payload_name: Option<&Symbol>) -> Option<SignalId> {
+        let Expr::Member { base, field, .. } = expr else {
+            return None;
+        };
+        if !self.is_window_safe_insets(base, payload_name) {
+            return None;
+        }
+        let index = match field.as_str() {
+            "top" => 0,
+            "left" => 1,
+            "bottom" => 2,
+            "right" => 3,
+            _ => return None,
+        };
+        Some(self.safe_inset_signals()[index])
+    }
+
+    /// The four signals behind `window.safe_insets` of the window being
+    /// lowered, in `top, left, bottom, right` order, made on first read for the
+    /// implicit window (RFC-0073 §1).
+    fn safe_inset_signals(&mut self) -> [SignalId; 4] {
+        if let Some(signals) = self.enclosing_safe_insets() {
+            return signals;
+        }
+        if let Some(signals) = self.safe_insets {
+            return signals;
+        }
+        let value = self.safe_insets_value;
+        let signals = [
+            Value::Float(f64::from(value.top)),
+            Value::Float(f64::from(value.left)),
+            Value::Float(f64::from(value.bottom)),
+            Value::Float(f64::from(value.right)),
+        ]
+        .map(|v| self.ctx.create_signal(v));
+        self.safe_insets = Some(signals);
+        signals
     }
 
     /// A comparison of `window.width` or `window.height` with a bare name
@@ -1613,13 +1711,25 @@ impl Interpreter {
             }));
         }
 
-        // Shape (corner-radius) tokens.
-        if let Some(radius) = self.theme.shape(f) {
+        // Shape (corner-radius) tokens. A uniform one reads as its radius; one
+        // with a radius per corner reads as the positional quad a `radius:`
+        // takes, so `radius: t.ticket` is the same as writing the four out.
+        if let Some(shape) = self.theme.shape(f) {
             #[allow(clippy::cast_possible_truncation)]
-            let radius = radius.round() as i64;
+            let value = match shape {
+                crate::interp::theme::ShapeToken::Uniform(radius) => {
+                    Value::Int(radius.round() as i64)
+                }
+                crate::interp::theme::ShapeToken::Corners(corners) => Value::Tuple(
+                    corners
+                        .iter()
+                        .map(|r| (None, Value::Int(r.round() as i64)))
+                        .collect(),
+                ),
+            };
             return Some(Box::new(move |ctx| {
                 let _ = ctx.read_signal(sig);
-                Value::Int(radius)
+                value.clone()
             }));
         }
 
@@ -1926,6 +2036,15 @@ impl Interpreter {
                 return self.lower_clock_read(name, callee.span());
             }
         }
+        // A call on an element's `as` name: a native view's command
+        // (RFC-0070 §4), checked against the view's declaration. Before the
+        // collection methods, which answer to a method name alone: `add` is
+        // both a `Set`'s and a command's, and the receiver decides. A name
+        // bound as a value is not an element, which is what keeps
+        // `xs.add(x)` the `Set` method.
+        if let Some(lowered) = self.lower_command_call(callee, args, None, None, callee.span()) {
+            return lowered;
+        }
         // Collection method calls (RFC-0027 §4): `xs.push(v)`, `.removeAt(i)`,
         // `.contains(v)`, `.map(f)`, `.filter(f)`, each pure and value-returning.
         if let Expr::Member { base, field, .. } = callee {
@@ -1936,7 +2055,17 @@ impl Interpreter {
         // A call on an injected controller handle with no arms: fire-and-forget
         // (RFC-0028 §4). It takes the *same* lowering as the arm-bearing form,
         // so whether anyone reads the answer cannot change what the call does.
-        if let Some(lowered) = self.lower_controller_call(callee, args, None, None, callee.span()) {
+        if let Some(lowered) = self.lower_controller_call(
+            callee,
+            args,
+            super::controller::WrittenArms::default(),
+            false,
+            callee.span(),
+        ) {
+            return lowered;
+        }
+        // `page.goBack()` on a platform view's `as` name (RFC-0070 §4).
+        if let Some(lowered) = self.lower_platform_command(callee, args, callee.span()) {
             return lowered;
         }
         Box::new(|_| Value::Unit)

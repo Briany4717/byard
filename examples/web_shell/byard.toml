@@ -1,0 +1,25 @@
+[project]
+name = "web_shell"
+entry = "src/main.byd"
+
+[bundle]
+name = "Web Shell"
+id = "dev.byard.web-shell"
+version = "0.1.0"
+categories = ["Network"]
+summary = "A browser shell whose chrome is Byard and whose page is a platform view"
+license = "MIT OR Apache-2.0"
+homepage = "https://github.com/Briany4717/byard/tree/main/examples/web_shell"
+
+# The page is an OS view, so the tools know its element without linking Rust.
+# These are the props the Rust half takes; a typo in one is an ordinary error,
+# and the app refuses to start if this table and the registered type disagree.
+[platform_views.WebView]
+url = "str"
+title = "str"
+progress = "float"
+
+[theme]
+name = "web-shell"
+scheme = "dark"
+seed = "#5B8DEF"

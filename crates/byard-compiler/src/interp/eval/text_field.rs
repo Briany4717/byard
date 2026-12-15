@@ -810,6 +810,9 @@ impl Interpreter {
         let on_edit = self.field_actions(attrs, bounds, &["input", "change"]);
         let on_typed = self.field_actions(attrs, bounds, &["text_input"]);
         let on_key = self.field_actions(attrs, bounds, &["key_down"]);
+        // With no `key_down` of its own, the field claims only its editing
+        // keys, so every other chord still reaches a shortcut (RFC-0071 §2).
+        let only_editing = on_key.is_empty();
         let on_submit = self.field_actions(attrs, bounds, &["submit"]);
 
         // Handlers: typing and the keys edit the value at the caret, the
@@ -857,7 +860,11 @@ impl Interpreter {
                 ),
             ];
             for (kind, action) in events {
-                self.router.on(idx, hit_rect, kind, action);
+                if kind == Kind::KeyDown && only_editing {
+                    self.router.on_text_key(idx, hit_rect, action);
+                } else {
+                    self.router.on(idx, hit_rect, kind, action);
+                }
             }
             // RFC-0064: a multiline field scrolls with the wheel and a
             // trackpad, ahead of what is around it; `dispatch_events` asks it.
@@ -938,6 +945,11 @@ impl Interpreter {
     ) {
         use byard_core::platform::{EventKind as CoreKind, InputPayload};
         for (i, ev) in events.iter().enumerate() {
+            // A native view with focus took this one (RFC-0069 §10c), so the
+            // text field's composition must not also act on it.
+            if consumed[i] {
+                continue;
+            }
             match ev.kind {
                 CoreKind::Composition => {
                     consumed[i] = true;
@@ -1006,6 +1018,16 @@ impl Interpreter {
         self.composition
             .as_ref()
             .is_some_and(|c| !c.text.is_empty() && self.router.is_focused(c.owner))
+    }
+
+    /// The text of the pending preedit, if any. Test-facing: what the IME has
+    /// composed and not yet committed.
+    #[must_use]
+    pub fn composition_text(&self) -> Option<&str> {
+        self.composition
+            .as_ref()
+            .map(|c| c.text.as_str())
+            .filter(|t| !t.is_empty())
     }
 
     /// Discards the preedit of a field that has lost focus (RFC-0040 §6).

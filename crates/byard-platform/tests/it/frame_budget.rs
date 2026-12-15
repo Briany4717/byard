@@ -741,6 +741,7 @@ impl FieldApp {
             payload: None,
             time_ms: 10,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         self.draw(&[
             at(byard_core::EventKind::PointerDown),
@@ -830,5 +831,229 @@ fn a_scene_with_no_text_field_keeps_no_editing_state_and_arms_nothing() {
     assert!(
         frame.text_input().is_none(),
         "and the platform is told there is no text input"
+    );
+}
+
+/// A steady frame that draws a persistent texture allocates no more than one
+/// that draws a solid box (RFC-0069 §10a).
+///
+/// The absolute per-frame allocation count belongs to wgpu and the font stack
+/// (see [`MAX_ALLOCATIONS_PER_FRAME`]); what this can isolate is the engine's
+/// own addition. The two frames below do the same amount of engine work, one
+/// native view, one batch, one draw, and differ only in that the second draws
+/// a persistent texture through `texture_quad` instead of a box through
+/// `solid_box`. If keeping, touching or binding a persistent texture
+/// allocated anything per frame, the second count would be the larger one.
+#[test]
+fn a_steady_frame_drawing_a_persistent_texture_allocates_no_more_than_a_plain_one() {
+    use byard_core::frame::{BoxInstance, ImageFit, Transform};
+    use byard_core::render::{
+        Layout, NativeProps, NativeView, NativeViewId, RenderCtx, TextureDesc, TextureFormat,
+        TextureKey,
+    };
+
+    /// One solid box, the baseline's whole emission.
+    struct Solid;
+
+    impl NativeProps for Solid {}
+
+    impl NativeView for Solid {
+        fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
+            let pipeline = cx.pipeline::<byard_core::encoder::SolidBoxPipeline>();
+            cx.emit(
+                pipeline,
+                &[BoxInstance {
+                    rect: layout.rect,
+                    color: [0.2, 0.4, 0.8, 1.0],
+                    radii: [0.0; 4],
+                    transform: Transform::IDENTITY,
+                    smooth: 0.0,
+                }],
+            );
+        }
+    }
+
+    /// One persistent texture, written once and drawn every frame.
+    struct Textured {
+        desc: TextureDesc,
+        wrote: bool,
+    }
+
+    impl NativeProps for Textured {}
+
+    impl NativeView for Textured {
+        fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
+            let texture = cx.texture(TextureKey::new(1), self.desc);
+            if !self.wrote {
+                cx.write_texture(texture.key(), (0, 0, 8, 8), vec![0x33u8; 8 * 8 * 4]);
+                self.wrote = true;
+            }
+            cx.draw_texture(texture, layout, ImageFit::Fill);
+        }
+    }
+
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping the persistent texture budget case");
+        return;
+    };
+    let mut enc = pollster::block_on(EncoderSubsystem::init(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        1.0,
+        PHYS_W,
+        PHYS_H,
+    ))
+    .expect("encoder init");
+    enc.update_viewport(Viewport::new(W, H), PHYS_W, PHYS_H, 1.0);
+    let target = make_target(&device);
+    let layout = Layout::new([8.0, 8.0, 48.0, 48.0]);
+
+    let solid_id = NativeViewId::new(1);
+    let textured_id = NativeViewId::new(2);
+    let mut solid = Solid;
+    let mut textured = Textured {
+        desc: TextureDesc::new((8, 8), TextureFormat::Rgba8Srgb),
+        wrote: false,
+    };
+    let mut frame = RenderFrame::new();
+
+    // Warm both paths: the first frames create the texture, the bind group and
+    // the arena's buffers, which no steady frame after them pays again.
+    for i in 0..4 {
+        frame.clear();
+        if i % 2 == 0 {
+            frame.render_native(solid_id, &mut solid, layout);
+        } else {
+            frame.render_native(textured_id, &mut textured, layout);
+        }
+        frame.request_full_redraw();
+        let cmd = enc
+            .encode_frame_from_relay(&target, &frame)
+            .expect("encode");
+        queue.submit(std::iter::once(cmd));
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    let measure = |enc: &mut EncoderSubsystem,
+                   frame: &mut RenderFrame,
+                   view: &mut dyn NativeView,
+                   id: NativeViewId|
+     -> usize {
+        frame.clear();
+        frame.render_native(id, view, layout);
+        frame.request_full_redraw();
+        count_allocations(|| {
+            let cmd = enc.encode_frame_from_relay(&target, frame).expect("encode");
+            queue.submit(std::iter::once(cmd));
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        })
+        .1
+    };
+
+    let plain = measure(&mut enc, &mut frame, &mut solid, solid_id);
+    let persistent = measure(&mut enc, &mut frame, &mut textured, textured_id);
+    eprintln!("persistent texture frame: {persistent} allocations, plain: {plain}");
+    assert!(
+        persistent <= plain,
+        "a steady frame drawing a persistent texture performed {persistent} \
+         allocations against {plain} for a plain box: the texture path must add none"
+    );
+}
+
+// ── A stream that says nothing (RFC-0070 §1, RFC-0046) ─────────────────────
+//
+// A subscription is not work while its stream is quiet: the pool task parks on
+// the stream and the logic thread is not woken. This is the budget case for
+// streams, beside the caret's, and like it needs no GPU: a wake is a result
+// arriving on the relay, and what a frame costs once it is drawn is bounded by
+// the ceilings above.
+
+/// A stream that never yields anything.
+struct Never;
+
+impl byard_core::bridge::Stream for Never {
+    type Item = Result<byard_core::bridge::HostValue, byard_core::bridge::HostValue>;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::task::Poll::Pending
+    }
+}
+
+/// A controller with a silent stream.
+struct Quiet;
+
+impl byard_core::bridge::Controller for Quiet {
+    fn type_name(&self) -> &'static str {
+        "Quiet"
+    }
+
+    fn invoke(
+        &self,
+        _method: &str,
+        _args: Vec<byard_core::bridge::HostValue>,
+    ) -> byard_core::bridge::BoxFuture<
+        'static,
+        Result<byard_core::bridge::HostValue, byard_core::bridge::HostValue>,
+    > {
+        Box::pin(async { Ok(byard_core::bridge::HostValue::Unit) })
+    }
+
+    fn stream_methods(&self) -> &'static [&'static str] {
+        &["events"]
+    }
+
+    fn invoke_stream(
+        &self,
+        method: &str,
+        _args: Vec<byard_core::bridge::HostValue>,
+    ) -> Option<byard_core::bridge::BoxStream> {
+        (method == "events").then(|| Box::pin(Never) as byard_core::bridge::BoxStream)
+    }
+}
+
+#[test]
+fn a_silent_stream_subscription_wakes_the_logic_thread_zero_times() {
+    let parsed = parse(
+        r#"
+View Main() {
+    inject Quiet as quiet
+    on mount => { quiet.events() each v => {} }
+    Text("x")
+}
+"#,
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let relay = byard_core::relay::Relay::new().expect("relay");
+    let mut registry = byard_core::bridge::ControllerRegistry::new();
+    registry.insert(Arc::new(Quiet));
+    let dispatcher =
+        byard_core::bridge::Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+    let mut interp = Interpreter::new();
+    interp.set_dispatcher(dispatcher);
+    interp.load_views(&parsed.views);
+    let tree = interp.lower_view(&parsed.views[0], &["Main"]);
+    interp.tick();
+    let mut frame = RenderFrame::new();
+    interp.render(&tree, &mut frame, W, H);
+    assert_eq!(
+        interp.outstanding_continuations(),
+        1,
+        "the subscription must be live for the test to mean anything"
+    );
+    let start = std::time::Instant::now();
+    let mut wakes = 0;
+    while start.elapsed() < std::time::Duration::from_millis(300) {
+        while relay.try_recv_io_result().is_some() {
+            wakes += 1;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(
+        wakes, 0,
+        "a stream with nothing to say woke the logic thread {wakes} times"
     );
 }

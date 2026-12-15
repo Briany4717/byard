@@ -30,7 +30,12 @@ impl NativeProps for Greedy {
 impl NativeView for Greedy {
     fn render(&mut self, _layout: Layout, _cx: &mut RenderCtx<'_>) {}
 
-    fn on_event(&mut self, event: &byard_core::render::Event, _layout: Layout) -> Handled {
+    fn on_event(
+        &mut self,
+        event: &byard_core::render::Event,
+        _layout: Layout,
+        _cx: &mut byard_core::render::EventCtx,
+    ) -> Handled {
         OFFERED.lock().unwrap().push(event.kind);
         Handled::Yes
     }
@@ -41,6 +46,7 @@ impl NativeViewMeta for Greedy {
         name: "TestGreedy",
         props: &[],
         events: &[],
+        commands: &[],
     };
 
     fn create() -> Box<dyn NativeView> {
@@ -57,6 +63,7 @@ fn ev(kind: EventKind, pos: (f32, f32), payload: Option<InputPayload>, t: u64) -
         payload,
         time_ms: t,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }
 }
 

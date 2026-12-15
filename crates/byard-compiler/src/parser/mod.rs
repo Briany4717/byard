@@ -1065,7 +1065,13 @@ impl<'a> Parser<'a> {
         let word = word.as_str();
         if matches!(
             word,
-            "mount" | "unmount" | "measure" | "change" | "memory_pressure"
+            "mount"
+                | "unmount"
+                | "measure"
+                | "change"
+                | "memory_pressure"
+                | "open"
+                | "notification_click"
         ) {
             return false;
         }
@@ -1132,7 +1138,7 @@ impl<'a> Parser<'a> {
             Some(Token::Ident(name))
                 if name.as_str() == "on"
                     && matches!(self.peek2(), Some(Token::Ident(ref s))
-                        if s.as_str() == "mount" || s.as_str() == "unmount") =>
+                        if matches!(s.as_str(), "mount" | "unmount" | "open" | "notification_click")) =>
             {
                 Some(self.parse_lifecycle())
             }
@@ -1178,6 +1184,9 @@ impl<'a> Parser<'a> {
                 match name.as_str() {
                     "route" => Some(self.parse_route(RouteKind::Route)),
                     "tab" => Some(self.parse_route(RouteKind::Tab)),
+                    // RFC-0071 §2: contextual, the string after the word is
+                    // what makes it a shortcut and not an element.
+                    "shortcut" => Some(self.parse_shortcut()),
                     _ => Some(Member::Element(self.parse_element())),
                 }
             }
@@ -1290,16 +1299,50 @@ impl<'a> Parser<'a> {
         names
     }
 
-    /// `lifecycle := "on" ("mount" | "unmount") "=>" action` (RFC-0028 §4b).
+    /// `lifecycle := "on" ("mount" | "unmount" | ("open" | "notification_click")
+    /// ["(" ident ")"]) "=>" action` (RFC-0028 §4b, RFC-0073 §5, §6).
     fn parse_lifecycle(&mut self) -> Member {
+        use ast::LifecycleKind;
         let start = self.cur_span();
         self.advance(); // on
-        let on_mount = matches!(self.cur(), Some(Token::Ident(s)) if s.as_str() == "mount");
-        self.advance(); // mount | unmount
+        let word = match self.cur() {
+            Some(Token::Ident(word)) => word.as_str().to_string(),
+            _ => String::new(),
+        };
+        self.advance(); // mount | unmount | open | notification_click
+        let kind = match word.as_str() {
+            "open" => LifecycleKind::Open,
+            "notification_click" => LifecycleKind::NotificationClick,
+            "mount" => LifecycleKind::Mount,
+            _ => LifecycleKind::Unmount,
+        };
+        let binding = match kind {
+            LifecycleKind::Open | LifecycleKind::NotificationClick => {
+                let default = if kind == LifecycleKind::Open {
+                    "item"
+                } else {
+                    "id"
+                };
+                let what = if kind == LifecycleKind::Open {
+                    "the name the opened item binds to"
+                } else {
+                    "the name the clicked notification's id binds to"
+                };
+                if self.eat(&Token::LParen) {
+                    let name = self.expect_ident(what);
+                    self.expect(&Token::RParen, "')'");
+                    name
+                } else {
+                    Some(Symbol::intern(default))
+                }
+            }
+            LifecycleKind::Mount | LifecycleKind::Unmount => None,
+        };
         self.expect(&Token::Arrow, "'=>'");
         let action = self.parse_expr(0);
         Member::Lifecycle {
-            on_mount,
+            kind,
+            binding,
             action,
             span: self.span_from(start),
         }
@@ -1344,6 +1387,45 @@ impl<'a> Parser<'a> {
         let action = self.parse_expr(0);
         Member::Change {
             watched,
+            action,
+            span: self.span_from(start),
+        }
+    }
+
+    /// `shortcut := "shortcut" STRING ("#[" attrs "]")? "=>" action` (RFC-0071
+    /// §2).
+    ///
+    /// The chord is a static literal, like a route pattern: the table is keyed
+    /// by it, so an interpolated one would have no key to be found under. Any
+    /// interpolation is dropped with a diagnostic.
+    fn parse_shortcut(&mut self) -> Member {
+        let start = self.cur_span();
+        self.advance(); // shortcut
+        let chord_span = self.cur_span();
+        self.advance(); // STRING
+        let parts = self.parse_string_literal(chord_span);
+        let mut chord = String::new();
+        for part in &parts {
+            match part {
+                ast::StrPart::Text(t) => chord.push_str(t.as_str()),
+                ast::StrPart::Interp(_, _) => self.error_at(
+                    chord_span,
+                    "a literal key chord (interpolation is not allowed, the shortcut \
+                     table is keyed by it)",
+                ),
+            }
+        }
+        let attrs = if matches!(self.cur(), Some(Token::HashBracket)) {
+            self.parse_attr_block()
+        } else {
+            Vec::new()
+        };
+        self.expect(&Token::Arrow, "'=>'");
+        let action = self.parse_expr(0);
+        Member::Shortcut {
+            chord,
+            chord_span,
+            attrs,
             action,
             span: self.span_from(start),
         }

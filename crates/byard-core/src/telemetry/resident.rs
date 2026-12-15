@@ -23,6 +23,74 @@ const TRIM_SETTLE_DELAY: Duration = Duration::from_millis(50);
 /// Cooldown window after a trim during which additional requests are coalesced.
 const TRIM_COOLDOWN_DELAY: Duration = Duration::from_secs(1);
 
+/// The malloc arenas a Byard process lets glibc keep (RFC-0072 §4).
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const HEAP_ARENAS: core::ffi::c_int = 2;
+
+/// Whether the person running the program already set a glibc allocator
+/// parameter, through its own environment variable or `GLIBC_TUNABLES`, which
+/// Byard then leaves as they set it.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn heap_set_by_user(variable: &str, tunable: &str) -> bool {
+    set_in(
+        std::env::var_os(variable).is_some(),
+        std::env::var("GLIBC_TUNABLES").ok().as_deref(),
+        tunable,
+    )
+}
+
+/// The decision behind [`heap_set_by_user`], from what the environment holds:
+/// the variable is set, or the tunables list names the parameter.
+#[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]
+fn set_in(variable_set: bool, tunables: Option<&str>, tunable: &str) -> bool {
+    variable_set
+        || tunables.is_some_and(|list| {
+            list.split(':').any(|entry| {
+                entry
+                    .split_once('=')
+                    .is_some_and(|(name, _)| name == tunable)
+            })
+        })
+}
+
+/// Caps glibc's malloc arenas for this process at two, once, so that what a
+/// pressure drop frees can go back to the system (RFC-0072 §4).
+///
+/// glibc gives a thread that finds the arenas busy an arena of its own, up to
+/// eight per core. The logic, render, relay and driver threads then each
+/// dirty pages in arenas of their own, which [`trim_os_heap`] rarely hands
+/// back because a few live blocks keep every page in use: a window that drops
+/// its caches under `critical` pressure kept nearly all the memory it had grown
+/// by. Two arenas keep the logic and render threads off one lock (small blocks
+/// come from each thread's cache without it either way), and the freed memory
+/// sits in arenas a trim can return.
+///
+/// Hosts call this before they start any thread, and so does the
+/// interpreter, which every program builds first. It leaves the limit alone
+/// when `MALLOC_ARENA_MAX` or `GLIBC_TUNABLES` already sets one, and does
+/// nothing on other platforms, whose allocators do not keep arenas per thread.
+pub fn limit_heap_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            // From `<malloc.h>`.
+            const M_ARENA_MAX: core::ffi::c_int = -8;
+            unsafe extern "C" {
+                fn mallopt(param: core::ffi::c_int, value: core::ffi::c_int) -> core::ffi::c_int;
+            }
+            if heap_set_by_user("MALLOC_ARENA_MAX", "glibc.malloc.arena_max") {
+                return;
+            }
+            // SAFETY: `mallopt(M_ARENA_MAX, n)` only bounds how many arenas
+            // glibc creates from now on; arenas that exist keep working.
+            unsafe {
+                let _ = mallopt(M_ARENA_MAX, HEAP_ARENAS);
+            }
+        });
+    }
+}
+
 /// Returns freed heap pages back to the OS on platforms where the system
 /// allocator retains them (`malloc_trim(0)` on Linux glibc,
 /// `malloc_zone_pressure_relief(NULL, 0)` on macOS, and
@@ -327,12 +395,17 @@ fn lower_current_thread_priority() {
 /// buffers that are worth keeping are pooled on purpose (RFC-0074 §3).
 ///
 /// Called once, before the runtime starts its worker threads; later calls do
-/// nothing. A no-op off glibc, whose allocators do not move the threshold.
+/// nothing. It leaves the threshold alone when `MALLOC_MMAP_THRESHOLD_` or
+/// `GLIBC_TUNABLES` already sets one, as [`limit_heap_arenas`] does for the
+/// arenas. A no-op off glibc, whose allocators do not move the threshold.
 pub fn fix_heap_thresholds() {
     static FIXED: std::sync::Once = std::sync::Once::new();
     FIXED.call_once(|| {
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         {
+            if heap_set_by_user("MALLOC_MMAP_THRESHOLD_", "glibc.malloc.mmap_threshold") {
+                return;
+            }
             const M_MMAP_THRESHOLD: core::ffi::c_int = -3;
             const MMAP_THRESHOLD: core::ffi::c_int = 128 * 1024;
             unsafe extern "C" {
@@ -685,5 +758,29 @@ mod tests {
         assert!(cooldown_start.elapsed() < Duration::from_millis(10));
         assert!(scheduler.wait_for_trim(Duration::from_secs(1)));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_heap_parameter_the_user_set_is_left_alone() {
+        assert!(set_in(true, None, "glibc.malloc.mmap_threshold"));
+        assert!(set_in(
+            false,
+            Some("glibc.malloc.arena_max=4:glibc.malloc.mmap_threshold=65536"),
+            "glibc.malloc.mmap_threshold"
+        ));
+        assert!(!set_in(
+            false,
+            Some("glibc.malloc.arena_max=4"),
+            "glibc.malloc.mmap_threshold"
+        ));
+        assert!(
+            !set_in(
+                false,
+                Some("glibc.malloc.mmap_threshold_x=1"),
+                "glibc.malloc.mmap_threshold"
+            ),
+            "a longer name is another parameter"
+        );
+        assert!(!set_in(false, None, "glibc.malloc.arena_max"));
     }
 }

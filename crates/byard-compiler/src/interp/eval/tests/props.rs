@@ -653,6 +653,36 @@ fn theme_shape_accessor_sets_corner_radius() {
     );
 }
 
+/// A shape token with a radius per corner paints each corner its own: a
+/// design system whose shapes mix round and sharp corners names them once.
+#[test]
+fn theme_shape_token_with_four_corners_rounds_each_corner_on_its_own() {
+    let mut theme = super::super::theme::Theme::byard_base();
+    theme.set_shape_corners("ticket", [16.0, 16.0, 0.0, 16.0]);
+    let mut interp = Interpreter::new();
+    interp.set_theme(theme);
+    let frame = theme_render(
+        &mut interp,
+        "View C() {\n inject Theme as t\n Box #[bg: 0x222222, radius: t.ticket, width: 80, height: 40] {}\n}",
+    );
+    assert_eq!(frame.instances()[0].radii, [16.0, 16.0, 0.0, 16.0]);
+}
+
+/// The quad token reads as the tuple a `radius:` writes, so a `?:` between two
+/// shape tokens picks one or the other whole.
+#[test]
+fn a_four_corner_shape_token_works_on_either_side_of_a_choice() {
+    let mut theme = super::super::theme::Theme::byard_base();
+    theme.set_shape_corners("ticket", [16.0, 16.0, 0.0, 16.0]);
+    let mut interp = Interpreter::new();
+    interp.set_theme(theme);
+    let frame = theme_render(
+        &mut interp,
+        "View C() {\n inject Theme as t\n let on = false\n Box #[bg: 0x222222, radius: on ? t.cornerNone : t.ticket, width: 80, height: 40] {}\n}",
+    );
+    assert_eq!(frame.instances()[0].radii, [16.0, 16.0, 0.0, 16.0]);
+}
+
 #[test]
 fn manifest_custom_token_resolves_over_base() {
     let mut theme = super::super::theme::Theme::byard_base();
@@ -1092,4 +1122,35 @@ fn the_window_is_made_only_when_a_program_reads_it() {
     assert_eq!(used.ctx.peek_signal(h), Value::Float(300.0));
     used.render(&tree, &mut frame, 640.0, 300.0);
     assert_eq!(used.ctx.peek_signal(w), Value::Float(640.0));
+}
+
+/// RFC-0073 §1: the one window has safe insets too, all zero until the
+/// platform says where its buttons are.
+#[test]
+fn the_safe_insets_of_the_one_window_follow_the_platform() {
+    let (mut interp, tree) = lower_named(
+        "View Main() { Text(\"{window.safe_insets.left}\") }",
+        "Main",
+    );
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.tick();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    let text = |f: &byard_core::frame::RenderFrame| {
+        f.texts()
+            .iter()
+            .map(|t| t.text.clone())
+            .collect::<Vec<String>>()
+    };
+    assert_eq!(text(&frame), ["0"]);
+    interp.set_safe_insets(
+        byard_core::SurfaceId::MAIN,
+        byard_core::SafeInsets {
+            left: 12.0,
+            ..byard_core::SafeInsets::ZERO
+        },
+    );
+    interp.tick();
+    frame.clear();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    assert_eq!(text(&frame), ["12"]);
 }

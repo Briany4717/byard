@@ -127,7 +127,17 @@ impl Controller for Json {
         method: &str,
         args: Vec<HostValue>,
     ) -> BoxFuture<'static, Result<HostValue, HostValue>> {
-        let out = match method {
+        // The work happens inside the future, on the pool: the part of
+        // `invoke` before it runs on the logic thread, and a large document
+        // must not stall a frame there.
+        let method = method.to_string();
+        Box::pin(async move { Self::run(&method, &args) })
+    }
+}
+
+impl Json {
+    fn run(method: &str, args: &[HostValue]) -> Result<HostValue, HostValue> {
+        match method {
             "parse" => match args.first() {
                 Some(HostValue::Str(text)) => parse(text).ok_or_else(|| {
                     // Malformed input is an ordinary failure of a parse, not a
@@ -148,21 +158,13 @@ impl Controller for Json {
                 "unknown_method",
                 &format!("`Json` has no method `{other}`"),
             )),
-        };
-        Box::pin(async move { out })
+        }
     }
 }
 
-/// The shape every capability's `err` arm receives (RFC-0029 §2): a record with
-/// a machine-readable `kind` and a human-readable `message`, so a view can
-/// branch on the first and show the second.
-#[must_use]
-pub fn error(kind: &str, message: &str) -> HostValue {
-    HostValue::Record(vec![
-        ("kind".to_string(), HostValue::Str(kind.to_string())),
-        ("message".to_string(), HostValue::Str(message.to_string())),
-    ])
-}
+/// The shape every capability's `err` arm receives (RFC-0029 §2), kept here
+/// for the callers that always had it at this path.
+pub use super::error;
 
 #[cfg(test)]
 mod tests {

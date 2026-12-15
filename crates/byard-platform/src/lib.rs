@@ -2559,7 +2559,33 @@ fn key_to_str(key: &Key) -> String {
             NamedKey::ArrowDown => "ArrowDown".to_string(),
             NamedKey::Home => "Home".to_string(),
             NamedKey::End => "End".to_string(),
+            NamedKey::PageUp => "PageUp".to_string(),
+            NamedKey::PageDown => "PageDown".to_string(),
+            NamedKey::Insert => "Insert".to_string(),
+            NamedKey::F1 => "F1".to_string(),
+            NamedKey::F2 => "F2".to_string(),
+            NamedKey::F3 => "F3".to_string(),
+            NamedKey::F4 => "F4".to_string(),
+            NamedKey::F5 => "F5".to_string(),
+            NamedKey::F6 => "F6".to_string(),
+            NamedKey::F7 => "F7".to_string(),
+            NamedKey::F8 => "F8".to_string(),
+            NamedKey::F9 => "F9".to_string(),
             NamedKey::F10 => "F10".to_string(),
+            NamedKey::F11 => "F11".to_string(),
+            NamedKey::F12 => "F12".to_string(),
+            NamedKey::F13 => "F13".to_string(),
+            NamedKey::F14 => "F14".to_string(),
+            NamedKey::F15 => "F15".to_string(),
+            NamedKey::F16 => "F16".to_string(),
+            NamedKey::F17 => "F17".to_string(),
+            NamedKey::F18 => "F18".to_string(),
+            NamedKey::F19 => "F19".to_string(),
+            NamedKey::F20 => "F20".to_string(),
+            NamedKey::F21 => "F21".to_string(),
+            NamedKey::F22 => "F22".to_string(),
+            NamedKey::F23 => "F23".to_string(),
+            NamedKey::F24 => "F24".to_string(),
             NamedKey::ContextMenu => "ContextMenu".to_string(),
             _ => String::new(),
         },
@@ -3197,6 +3223,12 @@ mod tests {
             "ContextMenu"
         );
         assert_eq!(key_to_str(&Key::Named(NamedKey::F10)), "F10");
+        assert_eq!(key_to_str(&Key::Named(NamedKey::F1)), "F1");
+        assert_eq!(key_to_str(&Key::Named(NamedKey::F5)), "F5");
+        assert_eq!(key_to_str(&Key::Named(NamedKey::F24)), "F24");
+        assert_eq!(key_to_str(&Key::Named(NamedKey::PageUp)), "PageUp");
+        assert_eq!(key_to_str(&Key::Named(NamedKey::PageDown)), "PageDown");
+        assert_eq!(key_to_str(&Key::Named(NamedKey::Insert)), "Insert");
     }
 
     #[test]

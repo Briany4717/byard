@@ -188,6 +188,7 @@ impl KeyModifiers {
             "tab" => "Tab".to_string(),
             "escape" | "esc" => "Escape".to_string(),
             "space" => " ".to_string(),
+            k if function_key(k).is_some() => k.to_ascii_uppercase(),
             _ if key.chars().count() == 1 => key.to_string(),
             "" => return Err(format!("`{chord}` names no key")),
             _ => {
@@ -295,6 +296,12 @@ fn display_key(key: &str) -> String {
     }
 }
 
+/// The number of a function key named `f1` to `f24` (any case), or `None`.
+fn function_key(key: &str) -> Option<u8> {
+    let n: u8 = key.strip_prefix(['f', 'F'])?.parse().ok()?;
+    (1..=24).contains(&n).then_some(n)
+}
+
 /// The named keys a chord accepts besides a single character, as the parser
 /// spells them. Also what a "did you mean" suggestion is chosen from.
 pub const NAMED_KEYS: &[&str] = &[
@@ -313,11 +320,23 @@ pub const NAMED_KEYS: &[&str] = &[
     "Tab",
     "Escape",
     "Space",
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "F10",
+    "F11",
+    "F12",
 ];
 
 /// The key names a command line accepts, as an error lists them.
 const KEY_NAMES: &str = "Left, Right, Up, Down, Home, End, PageUp, PageDown, Insert, Backspace, \
-     Delete, Enter, Tab, Escape or Space (an arrow also as ArrowLeft and so on)";
+     Delete, Enter, Tab, Escape, Space or F1 to F24 (an arrow also as ArrowLeft and so on)";
 
 /// A mouse/pointer button, expressed without depending on any windowing
 /// crate's types, mirrors the variants `winit::event::MouseButton` exposes
@@ -2360,6 +2379,17 @@ mod tests {
             .is_dev_chord()
         );
         assert!(!KeyModifiers::default().is_dev_chord());
+    }
+
+    #[test]
+    fn function_keys_are_named_as_the_platform_names_them() {
+        assert_eq!(KeyChord::parse("F5").unwrap().key, "F5");
+        assert_eq!(KeyChord::parse("f11").unwrap().key, "F11");
+        assert_eq!(KeyChord::parse("shift+F24").unwrap().key, "F24");
+        assert_eq!(KeyChord::parse("mod+f").unwrap().key, "f");
+        assert!(KeyChord::parse("F25").is_err());
+        assert!(KeyChord::parse("F0").is_err());
+        assert_eq!(KeyChord::parse("F5").unwrap().label(), "F5");
     }
 
     #[test]

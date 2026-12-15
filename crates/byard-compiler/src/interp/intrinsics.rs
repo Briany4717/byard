@@ -1012,6 +1012,7 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
             let mut props = props_from(&[LAYOUT, DECORATION, EFFECTS, TRANSFORM]);
             props.insert("value", lay(PropType::Bool));
             props.insert("bind", lay(PropType::Bool));
+            props.insert("color", pnt(PropType::Color));
             props.insert("indeterminate", lay(PropType::Bool));
             props.insert("focused", pnt(PropType::Bool));
             props.insert("disabled", pnt(PropType::Bool));

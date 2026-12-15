@@ -1676,6 +1676,10 @@ impl LayoutAtlas {
             },
             ..Default::default()
         };
+        // A word wider than the whole container still wraps inside it.
+        if spec.width.is_none() {
+            style.max_size.width = Dimension::percent(1.0);
+        }
         boxed.apply(&mut style);
 
         // **Text content is layout-class** (RFC-0032 §R2), the single most
@@ -3004,6 +3008,18 @@ fn measure_text_node(
         AvailableSpace::MinContent => Some(0.0),
     });
     let (width, height) = match sizer {
+        Some(s)
+            if known.width.is_none()
+                && avail.width == AvailableSpace::MinContent
+                && spec.width.is_none() =>
+        {
+            s.min_content(
+                &spec.content,
+                spec.font_size,
+                spec.weight,
+                spec.family.as_deref(),
+            )
+        }
         Some(s) => s.measure(
             &spec.content,
             spec.font_size,

@@ -86,12 +86,29 @@ struct Keyboard {
     text_input: Option<super::ime::ZwpTextInputV3>,
 }
 
+/// What the pointer is currently over on the shell backend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PointerFocus {
+    surface: SurfaceId,
+    wl: smithay_client_toolkit::reexports::client::backend::ObjectId,
+    is_overlay: bool,
+}
+
+/// The active touch point acting as a pointer on the shell backend.
+#[derive(Clone, Copy, Debug)]
+struct ActiveTouch {
+    finger: i32,
+    surface: SurfaceId,
+    origin: (f32, f32),
+    pos: (f32, f32),
+}
+
 /// Every seat's devices and what the program last heard from them.
 #[derive(Default)]
 pub(crate) struct Devices {
     seats: Vec<Seat>,
     /// The surface the pointer is over.
-    pointer_focus: Option<SurfaceId>,
+    pointer_focus: Option<PointerFocus>,
     /// The cursor last applied on the focused surface, so moving within one
     /// element makes no Wayland request (RFC-0073 §4).
     applied_cursor: Option<CursorIcon>,
@@ -99,7 +116,7 @@ pub(crate) struct Devices {
     keyboard_focus: Option<SurfaceId>,
     modifiers: KeyModifiers,
     /// The finger that is acting as the pointer, and the surface it is on.
-    touch: Option<(i32, SurfaceId, (f32, f32))>,
+    touch: Option<ActiveTouch>,
     /// The seat and the serial of the last press of a button, a key or a
     /// finger: what `xdg_popup.grab` names as the input that opened a popup.
     last_press: Option<(WlSeat, u32)>,
@@ -115,14 +132,14 @@ pub(crate) struct Devices {
 impl Devices {
     /// A surface went away: nothing points at it or types into it any more.
     pub(crate) fn surface_gone(&mut self, id: SurfaceId) {
-        if self.pointer_focus == Some(id) {
+        if self.pointer_focus.as_ref().is_some_and(|f| f.surface == id) {
             self.pointer_focus = None;
             self.applied_cursor = None;
         }
         if self.keyboard_focus == Some(id) {
             self.keyboard_focus = None;
         }
-        if self.touch.is_some_and(|(_, s, _)| s == id) {
+        if self.touch.is_some_and(|t| t.surface == id) {
             self.touch = None;
         }
         if self.pinch.as_ref().is_some_and(|p| p.surface == id) {
@@ -238,18 +255,21 @@ impl Devices {
     }
 
     fn seat_mut(&mut self, seat: &WlSeat) -> &mut Seat {
-        if let Some(i) = self.seats.iter().position(|s| &s.proxy == seat) {
-            return &mut self.seats[i];
-        }
-        self.seats.push(Seat {
-            proxy: seat.clone(),
-            pointer: None,
-            pinch: None,
-            swipe: None,
-            keyboard: None,
-            touch: None,
-        });
-        self.seats.last_mut().expect("just pushed")
+        let i = if let Some(i) = self.seats.iter().position(|s| &s.proxy == seat) {
+            i
+        } else {
+            let i = self.seats.len();
+            self.seats.push(Seat {
+                proxy: seat.clone(),
+                pointer: None,
+                pinch: None,
+                swipe: None,
+                keyboard: None,
+                touch: None,
+            });
+            i
+        };
+        &mut self.seats[i]
     }
 
     /// The seat and the serial of the last press, for a popup's grab.
@@ -385,40 +405,128 @@ impl Shell {
 
     // ── pointer ─────────────────────────────────────────────────────────
 
+    /// Clears hover if the pointer was over a promoted overlay subsurface that
+    /// closed during the frame present, since the compositor may not send a
+    /// synthetic motion back onto the window under a platform view.
+    pub(crate) fn reconcile_overlay_pointer_focus(&mut self) {
+        let closed = self
+            .seat
+            .pointer_focus
+            .as_ref()
+            .is_some_and(|f| f.is_overlay && !crate::views::is_live_overlay(&f.wl));
+        if closed && let Some(focus) = self.seat.pointer_focus.take() {
+            self.seat.applied_cursor = None;
+            self.host
+                .on_cursor_moved(focus.surface, OFF_SURFACE, OFF_SURFACE);
+        }
+    }
+
+    fn reenters_same_surface(&self, rest: &[PointerEvent], surface: SurfaceId) -> bool {
+        rest.iter().any(|next| {
+            matches!(next.kind, PointerEventKind::Enter { .. })
+                && self
+                    .find_input(&next.surface)
+                    .is_some_and(|hit| hit.surface == surface)
+        })
+    }
+
+    fn untracked_pointer_event(&mut self, event: &PointerEvent, rest: &[PointerEvent]) {
+        match event.kind {
+            PointerEventKind::Leave { .. } => {
+                if self
+                    .seat
+                    .pointer_focus
+                    .as_ref()
+                    .is_some_and(|f| f.wl == event.surface.id())
+                    && let Some(prev) = self.seat.pointer_focus.take()
+                {
+                    self.seat.applied_cursor = None;
+                    if !self.reenters_same_surface(rest, prev.surface) {
+                        self.host
+                            .on_cursor_moved(prev.surface, OFF_SURFACE, OFF_SURFACE);
+                    }
+                }
+            }
+            PointerEventKind::Enter { .. } => {
+                if let Some(prev) = self.seat.pointer_focus.take() {
+                    self.seat.applied_cursor = None;
+                    self.host
+                        .on_cursor_moved(prev.surface, OFF_SURFACE, OFF_SURFACE);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// A frame of pointer events.
+    pub(crate) fn pointer_events(&mut self, pointer: &WlPointer, events: &[PointerEvent]) {
+        self.dispatch_pointer_events(Some(pointer), events);
+    }
+
     #[allow(
         clippy::cast_possible_truncation,
         reason = "surface coordinates are far inside f32's range"
     )]
-    pub(crate) fn pointer_events(&mut self, pointer: &WlPointer, events: &[PointerEvent]) {
-        for event in events {
-            let Some(id) = self.find(&event.surface) else {
+    pub(crate) fn dispatch_pointer_events(
+        &mut self,
+        pointer: Option<&WlPointer>,
+        events: &[PointerEvent],
+    ) {
+        for (i, event) in events.iter().enumerate() {
+            let Some(hit) = self.find_input(&event.surface) else {
+                self.untracked_pointer_event(event, &events[i + 1..]);
                 continue;
             };
-            let (x, y) = (event.position.0 as f32, event.position.1 as f32);
+            let id = hit.surface;
+            let (x, y) = (
+                hit.origin.0 + event.position.0 as f32,
+                hit.origin.1 + event.position.1 as f32,
+            );
             match event.kind {
                 PointerEventKind::Enter { .. } => {
-                    self.seat.pointer_focus = Some(id);
+                    if let Some(prev) = self.seat.pointer_focus.as_ref()
+                        && prev.surface != id
+                    {
+                        self.host
+                            .on_cursor_moved(prev.surface, OFF_SURFACE, OFF_SURFACE);
+                    }
+                    self.seat.pointer_focus = Some(PointerFocus {
+                        surface: id,
+                        wl: event.surface.id(),
+                        is_overlay: hit.is_overlay,
+                    });
                     self.seat.pointer_pos = (x, y);
                     self.seat.applied_cursor = None;
                     self.apply_cursor_icon(self.host.cursor(id));
                     self.host.on_cursor_moved(id, x, y);
                 }
                 PointerEventKind::Leave { .. } => {
-                    if self.seat.pointer_focus == Some(id) {
-                        self.seat.pointer_focus = None;
-                        self.seat.applied_cursor = None;
+                    let matches_focus = self
+                        .seat
+                        .pointer_focus
+                        .as_ref()
+                        .is_some_and(|f| f.wl == event.surface.id());
+                    let reenters = self.reenters_same_surface(&events[i + 1..], id);
+                    if matches_focus {
+                        if !reenters {
+                            self.seat.pointer_focus = None;
+                            self.seat.applied_cursor = None;
+                            self.host.on_cursor_moved(id, OFF_SURFACE, OFF_SURFACE);
+                        }
+                    } else if self.seat.pointer_focus.is_none() && !reenters {
+                        self.host.on_cursor_moved(id, OFF_SURFACE, OFF_SURFACE);
                     }
-                    self.host.on_cursor_moved(id, OFF_SURFACE, OFF_SURFACE);
                 }
                 PointerEventKind::Motion { .. } => {
                     self.seat.pointer_pos = (x, y);
                     self.host.on_cursor_moved(id, x, y);
                 }
                 PointerEventKind::Press { button, serial, .. } => {
-                    self.seat.pressed(serial, |s| {
-                        s.pointer.as_ref().is_some_and(|p| p.pointer() == pointer)
-                    });
+                    if let Some(pointer) = pointer {
+                        self.seat.pressed(serial, |s| {
+                            s.pointer.as_ref().is_some_and(|p| p.pointer() == pointer)
+                        });
+                    }
                     let ptr_button = keys::pointer_button(button);
                     if ptr_button == byard_core::PointerButton::Left
                         && self.host.window_drag_at(id, x, y)
@@ -449,39 +557,41 @@ impl Shell {
                     horizontal,
                     vertical,
                     ..
-                } => {
-                    let axis = |a: smithay_client_toolkit::seat::pointer::AxisScroll| keys::Axis {
-                        absolute: a.absolute,
-                        discrete: a.discrete,
-                    };
-                    let (dx, dy, precise) = match keys::scroll(axis(horizontal), axis(vertical)) {
-                        Some(keys::Scroll::Wheel(dx, dy)) => (dx, dy, false),
-                        Some(keys::Scroll::Pixels(dx, dy)) => {
-                            self.host.on_scroll(id, dx, dy, x, y);
-                            (dx, dy, true)
-                        }
-                        None => continue,
-                    };
-                    self.host.on_wheel(
-                        id,
-                        dx,
-                        dy,
-                        x,
-                        y,
-                        byard_core::GesturePhase::Changed,
-                        precise,
-                    );
-                    if self.seat.modifiers.ctrl {
-                        self.host.on_pinch(
-                            id,
-                            crate::ctrl_wheel_pinch(dy, precise),
-                            byard_core::GesturePhase::Changed,
-                            x,
-                            y,
-                        );
-                    }
-                }
+                } => self.pointer_axis(id, (x, y), horizontal, vertical),
             }
+        }
+    }
+
+    fn pointer_axis(
+        &mut self,
+        id: SurfaceId,
+        at: (f32, f32),
+        horizontal: smithay_client_toolkit::seat::pointer::AxisScroll,
+        vertical: smithay_client_toolkit::seat::pointer::AxisScroll,
+    ) {
+        let axis = |a: smithay_client_toolkit::seat::pointer::AxisScroll| keys::Axis {
+            absolute: a.absolute,
+            discrete: a.discrete,
+        };
+        let (x, y) = at;
+        let (dx, dy, precise) = match keys::scroll(axis(horizontal), axis(vertical)) {
+            Some(keys::Scroll::Wheel(dx, dy)) => (dx, dy, false),
+            Some(keys::Scroll::Pixels(dx, dy)) => {
+                self.host.on_scroll(id, dx, dy, x, y);
+                (dx, dy, true)
+            }
+            None => return,
+        };
+        self.host
+            .on_wheel(id, dx, dy, x, y, byard_core::GesturePhase::Changed, precise);
+        if self.seat.modifiers.ctrl {
+            self.host.on_pinch(
+                id,
+                crate::ctrl_wheel_pinch(dy, precise),
+                byard_core::GesturePhase::Changed,
+                x,
+                y,
+            );
         }
     }
 
@@ -517,9 +627,10 @@ impl Shell {
 
     /// A pinch began: the protocol's scale is absolute from here.
     pub(crate) fn pinch_begin(&mut self, surface: &WlSurface) {
-        let Some(id) = self.find(surface) else {
+        let Some(hit) = self.find_input(surface) else {
             return;
         };
+        let id = hit.surface;
         let (x, y) = self.seat.pointer_pos;
         self.seat.begin_pinch(id);
         self.host
@@ -560,10 +671,10 @@ impl Shell {
 
     /// A swipe began; its direction is known once it moves.
     pub(crate) fn swipe_begin(&mut self, surface: &WlSurface) {
-        let Some(id) = self.find(surface) else {
+        let Some(hit) = self.find_input(surface) else {
             return;
         };
-        self.seat.begin_swipe(id);
+        self.seat.begin_swipe(hit.surface);
     }
 
     /// A swipe moved: the accumulated travel is its progress, over the
@@ -606,7 +717,7 @@ impl Shell {
     /// Syncs the pointer cursor on the currently focused surface, issuing a
     /// Wayland request only when the resolved cursor changed (RFC-0073 §4).
     pub(crate) fn sync_cursor(&mut self) {
-        let Some(id) = self.seat.pointer_focus else {
+        let Some(id) = self.seat.pointer_focus.as_ref().map(|f| f.surface) else {
             return;
         };
         let want = self.host.cursor(id);
@@ -652,16 +763,42 @@ impl Shell {
         finger: i32,
         position: (f64, f64),
     ) {
-        self.seat
-            .pressed(serial, |s| s.touch.as_ref() == Some(touch));
+        self.touch_down_at(Some(touch), serial, surface, finger, position);
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "surface coordinates are far inside f32's range"
+    )]
+    pub(crate) fn touch_down_at(
+        &mut self,
+        touch: Option<&WlTouch>,
+        serial: u32,
+        surface: &WlSurface,
+        finger: i32,
+        position: (f64, f64),
+    ) {
+        if let Some(touch) = touch {
+            self.seat
+                .pressed(serial, |s| s.touch.as_ref() == Some(touch));
+        }
         if self.seat.touch.is_some() {
             return;
         }
-        let Some(id) = self.find(surface) else {
+        let Some(hit) = self.find_input(surface) else {
             return;
         };
-        let at = (position.0 as f32, position.1 as f32);
-        self.seat.touch = Some((finger, id, at));
+        let id = hit.surface;
+        let at = (
+            hit.origin.0 + position.0 as f32,
+            hit.origin.1 + position.1 as f32,
+        );
+        self.seat.touch = Some(ActiveTouch {
+            finger,
+            surface: id,
+            origin: hit.origin,
+            pos: at,
+        });
         self.host.on_cursor_moved(id, at.0, at.1);
         self.host.on_pointer_input(
             id,
@@ -679,35 +816,40 @@ impl Shell {
         reason = "surface coordinates are far inside f32's range"
     )]
     pub(crate) fn touch_motion(&mut self, finger: i32, position: (f64, f64)) {
-        let Some((f, id, _)) = self.seat.touch else {
+        let Some(mut active) = self.seat.touch else {
             return;
         };
-        if f != finger {
+        if active.finger != finger {
             return;
         }
-        let at = (position.0 as f32, position.1 as f32);
-        self.seat.touch = Some((f, id, at));
-        self.host.on_cursor_moved(id, at.0, at.1);
+        let at = (
+            active.origin.0 + position.0 as f32,
+            active.origin.1 + position.1 as f32,
+        );
+        active.pos = at;
+        self.seat.touch = Some(active);
+        self.host.on_cursor_moved(active.surface, at.0, at.1);
     }
 
     /// The acting finger came up, or the compositor took the touch away.
     pub(crate) fn touch_up(&mut self, finger: Option<i32>) {
-        let Some((f, id, at)) = self.seat.touch else {
+        let Some(active) = self.seat.touch else {
             return;
         };
-        if finger.is_some_and(|v| v != f) {
+        if finger.is_some_and(|v| v != active.finger) {
             return;
         }
         self.seat.touch = None;
         self.host.on_pointer_input(
-            id,
+            active.surface,
             byard_core::PointerButton::Left,
             PointerState::Released,
-            at.0,
-            at.1,
-            byard_core::PointerId(u64::try_from(f).unwrap_or_default() + 1),
+            active.pos.0,
+            active.pos.1,
+            byard_core::PointerId(u64::try_from(active.finger).unwrap_or_default() + 1),
         );
-        self.host.on_cursor_moved(id, OFF_SURFACE, OFF_SURFACE);
+        self.host
+            .on_cursor_moved(active.surface, OFF_SURFACE, OFF_SURFACE);
     }
 
     // ── keyboard ────────────────────────────────────────────────────────
@@ -981,5 +1123,965 @@ mod tests {
 
         assert_eq!(dev.end_pinch(false), None);
         assert_eq!(dev.end_swipe(false, |_| 200.0), None);
+    }
+
+    #[test]
+    fn seat_mut_inserts_once_and_reuses_existing_seat() {
+        use smithay_client_toolkit::reexports::client::Connection;
+
+        let (client, _server) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        let conn = Connection::from_socket(client).expect("connection from socket");
+        let seat = WlSeat::inert(conn.backend().downgrade());
+
+        let mut dev = Devices::default();
+        assert_eq!(&dev.seat_mut(&seat).proxy, &seat);
+        assert_eq!(dev.seats.len(), 1);
+        assert_eq!(&dev.seat_mut(&seat).proxy, &seat);
+        assert_eq!(dev.seats.len(), 1);
+    }
+
+    #[test]
+    fn seat_mut_tracks_distinct_seats_from_compositor() {
+        use smithay_client_toolkit::reexports::client::globals::{
+            GlobalListContents, registry_queue_init,
+        };
+        use smithay_client_toolkit::reexports::client::protocol::{wl_registry, wl_seat};
+        use smithay_client_toolkit::reexports::client::{Connection, Dispatch, QueueHandle};
+
+        struct State;
+
+        impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+            fn event(
+                _state: &mut Self,
+                _proxy: &wl_registry::WlRegistry,
+                _event: wl_registry::Event,
+                _data: &GlobalListContents,
+                _conn: &Connection,
+                _qh: &QueueHandle<Self>,
+            ) {
+            }
+        }
+
+        impl Dispatch<wl_seat::WlSeat, ()> for State {
+            fn event(
+                _state: &mut Self,
+                _proxy: &wl_seat::WlSeat,
+                _event: wl_seat::Event,
+                _data: &(),
+                _conn: &Connection,
+                _qh: &QueueHandle<Self>,
+            ) {
+            }
+        }
+
+        if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            return;
+        }
+        let _guard = crate::views::test_guard();
+        let Ok(conn) = Connection::connect_to_env() else {
+            return;
+        };
+        let Ok((globals, queue)) = registry_queue_init::<State>(&conn) else {
+            return;
+        };
+        let qh = queue.handle();
+        let Ok(first) = globals.bind::<wl_seat::WlSeat, _, _>(&qh, 1..=9, ()) else {
+            return;
+        };
+        let Ok(second) = globals.bind::<wl_seat::WlSeat, _, _>(&qh, 1..=9, ()) else {
+            return;
+        };
+        assert_ne!(first, second);
+
+        let mut dev = Devices::default();
+        assert_eq!(&dev.seat_mut(&first).proxy, &first);
+        assert_eq!(dev.seats.len(), 1);
+        assert_eq!(&dev.seat_mut(&second).proxy, &second);
+        assert_eq!(dev.seats.len(), 2);
+        assert_eq!(&dev.seat_mut(&first).proxy, &first);
+        assert_eq!(&dev.seat_mut(&second).proxy, &second);
+        assert_eq!(dev.seats.len(), 2);
+
+        if first.version() >= 5 {
+            first.release();
+        }
+        if second.version() >= 5 {
+            second.release();
+        }
+    }
+
+    struct OverlaySeatProbe;
+
+    impl byard_core::render::NativeProps for OverlaySeatProbe {}
+
+    impl byard_core::render::PlatformView for OverlaySeatProbe {
+        fn create(
+            &mut self,
+            _host: &mut byard_core::render::Host<'_>,
+        ) -> Result<(), byard_core::render::PlatformViewError> {
+            Ok(())
+        }
+    }
+
+    impl byard_core::render::PlatformViewMeta for OverlaySeatProbe {
+        const INFO: byard_core::render::PlatformViewInfo = byard_core::render::PlatformViewInfo {
+            name: "OverlaySeatProbe",
+            props: &[],
+            events: &[],
+            commands: &[],
+        };
+
+        fn create() -> Box<dyn byard_core::render::PlatformView> {
+            Box::new(Self)
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct RecordedState {
+        moves: Vec<(SurfaceId, f32, f32)>,
+        inputs: Vec<(
+            SurfaceId,
+            byard_core::PointerButton,
+            PointerState,
+            f32,
+            f32,
+            byard_core::PointerId,
+        )>,
+        wheels: Vec<(SurfaceId, f32, f32, f32, f32, bool)>,
+        scrolls: Vec<(SurfaceId, f32, f32, f32, f32)>,
+        cursor: CursorIcon,
+    }
+
+    struct RecordingHost {
+        state: std::rc::Rc<std::cell::RefCell<RecordedState>>,
+        interp: Option<(
+            byard_compiler::interp::eval::Interpreter,
+            Vec<byard_compiler::interp::eval::RenderNode>,
+            byard_core::frame::RenderFrame,
+        )>,
+        time_ms: u64,
+    }
+
+    impl RecordingHost {
+        fn recording_only(state: std::rc::Rc<std::cell::RefCell<RecordedState>>) -> Self {
+            Self {
+                state,
+                interp: None,
+                time_ms: 0,
+            }
+        }
+
+        fn with_interp(
+            state: std::rc::Rc<std::cell::RefCell<RecordedState>>,
+            interp: byard_compiler::interp::eval::Interpreter,
+            tree: Vec<byard_compiler::interp::eval::RenderNode>,
+            frame: byard_core::frame::RenderFrame,
+        ) -> Self {
+            Self {
+                state,
+                interp: Some((interp, tree, frame)),
+                time_ms: 0,
+            }
+        }
+
+        fn render_frame(
+            interp: &mut byard_compiler::interp::eval::Interpreter,
+            tree: &[byard_compiler::interp::eval::RenderNode],
+            frame: &mut byard_core::frame::RenderFrame,
+        ) {
+            frame.clear();
+            interp.render(tree, frame, 400.0, 300.0);
+        }
+    }
+
+    impl byard_core::PlatformHost for RecordingHost {
+        fn on_resume(
+            &mut self,
+            _instance: &wgpu::Instance,
+            _surface: wgpu::Surface<'static>,
+            _size: byard_core::WindowSize,
+            _waker: byard_core::relay::FrameWaker,
+        ) -> Result<(), byard_core::ByardError> {
+            Ok(())
+        }
+
+        fn on_resize(&mut self, _surface: SurfaceId, _size: byard_core::WindowSize) {}
+
+        fn on_redraw(&mut self, _surface: SurfaceId) -> Result<(), byard_core::ByardError> {
+            Ok(())
+        }
+
+        fn on_cursor_moved(&mut self, surface: SurfaceId, x: f32, y: f32) {
+            self.state.borrow_mut().moves.push((surface, x, y));
+            if let Some((interp, tree, frame)) = &mut self.interp {
+                self.time_ms += 10;
+                interp.dispatch_events(&[byard_core::InputEvent {
+                    surface,
+                    kind: byard_core::EventKind::PointerMove,
+                    pos: (x, y),
+                    delta: (0.0, 0.0),
+                    payload: None,
+                    time_ms: self.time_ms,
+                    mods: KeyModifiers::default(),
+                    ..Default::default()
+                }]);
+                interp.tick();
+                Self::render_frame(interp, tree, frame);
+                self.state.borrow_mut().cursor = frame.pointer_cursor();
+            }
+        }
+
+        fn on_pointer_input(
+            &mut self,
+            surface: SurfaceId,
+            button: byard_core::PointerButton,
+            state: PointerState,
+            x: f32,
+            y: f32,
+            pointer: byard_core::PointerId,
+        ) {
+            self.state
+                .borrow_mut()
+                .inputs
+                .push((surface, button, state, x, y, pointer));
+            if let Some((interp, tree, frame)) = &mut self.interp {
+                self.time_ms += 10;
+                let kind = match state {
+                    PointerState::Pressed => byard_core::EventKind::PointerDown,
+                    PointerState::Released => byard_core::EventKind::PointerUp,
+                };
+                let mut event = byard_core::InputEvent {
+                    surface,
+                    kind,
+                    pos: (x, y),
+                    delta: (0.0, 0.0),
+                    payload: None,
+                    time_ms: self.time_ms,
+                    mods: KeyModifiers::default(),
+                    ..Default::default()
+                };
+                event.button = Some(button);
+                event.pointer = pointer;
+                event.clicks = 1;
+                interp.dispatch_events(&[event]);
+                interp.tick();
+                Self::render_frame(interp, tree, frame);
+                self.state.borrow_mut().cursor = frame.pointer_cursor();
+            }
+        }
+
+        fn on_wheel(
+            &mut self,
+            surface: SurfaceId,
+            dx: f32,
+            dy: f32,
+            x: f32,
+            y: f32,
+            _phase: byard_core::GesturePhase,
+            precise: bool,
+        ) {
+            self.state
+                .borrow_mut()
+                .wheels
+                .push((surface, dx, dy, x, y, precise));
+        }
+
+        fn on_scroll(&mut self, surface: SurfaceId, dx: f32, dy: f32, x: f32, y: f32) {
+            self.state
+                .borrow_mut()
+                .scrolls
+                .push((surface, dx, dy, x, y));
+        }
+
+        fn cursor(&self, _surface: SurfaceId) -> CursorIcon {
+            self.state.borrow().cursor
+        }
+    }
+
+    fn compile_overlay_app(
+        src: &str,
+    ) -> (
+        byard_compiler::interp::eval::Interpreter,
+        Vec<byard_compiler::interp::eval::RenderNode>,
+        byard_core::frame::RenderFrame,
+        byard_core::relay::PlatformChangeSender,
+    ) {
+        let _ = byard_core::render::platform::register::<OverlaySeatProbe>();
+        let parsed = byard_compiler::parser::parse(src);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let mut interp = byard_compiler::interp::eval::Interpreter::new();
+        let changes = byard_core::relay::PlatformChangeSender::new();
+        let (input, _rx) = crossbeam_channel::unbounded();
+        interp.set_platform_channels(changes.clone(), byard_core::relay::InputSender::new(input));
+        interp.load_views(&parsed.views);
+        let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
+        let tree = interp.lower_view(&parsed.views[0], &known);
+        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+        interp.tick();
+        let mut frame = byard_core::frame::RenderFrame::new();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+        (interp, tree, frame, changes)
+    }
+
+    fn pointer_event(
+        surface: WlSurface,
+        position: (f64, f64),
+        kind: PointerEventKind,
+    ) -> PointerEvent {
+        PointerEvent {
+            surface,
+            position,
+            kind,
+        }
+    }
+
+    struct TestSession {
+        // Dropped before `test` so the test handle releases its reference
+        // first, and `Shell`'s `views` drops before `Shell::conn`.
+        shared: crate::PlatformViewsShared,
+        test: crate::shell::TestShell,
+    }
+
+    impl TestSession {
+        fn open(
+            host: Box<dyn byard_core::PlatformHost>,
+            shared: crate::PlatformViewsShared,
+        ) -> Option<Self> {
+            let mut views = byard_core::window::WindowViews::new();
+            views.add(crate::PlatformViews::new(shared.clone()));
+            let test = Shell::connect_for_test(host, views)?;
+            Some(Self { shared, test })
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::too_many_lines,
+        reason = "exercises real Wayland tap and overlay move end to end"
+    )]
+    fn tap_over_promoted_wayland_overlay_reaches_app_at_logical_position() {
+        let _guard = crate::views::test_guard();
+        let src = r#"
+            View Main() {
+                var count = 0
+                var moved = false
+                Column #[m: 20] {
+                    OverlaySeatProbe #[width: 200, height: 200]
+                }
+                when !moved {
+                    Overlay #[modal: false] {
+                        Box #[at: (x: 40, y: 50), width: 120, height: 40, cursor: count == 0 ? pointer : wait, tap => {
+                            count += 1
+                            moved = true
+                        }] {
+                            Text("Menu")
+                        }
+                    }
+                }
+                when moved {
+                    Overlay #[modal: false] {
+                        Box #[at: (x: 110, y: 90), width: 120, height: 40, cursor: count == 1 ? crosshair : wait, tap => count += 1] {
+                            Text("Moved")
+                        }
+                    }
+                }
+            }
+        "#;
+        let (interp, tree, frame, changes) = compile_overlay_app(src);
+        let initial_changes = changes.drain();
+        let initial_placements = frame.placements().to_vec();
+        assert_eq!(frame.promoted().len(), 1);
+        let first_rect = frame.promoted()[0].rect;
+        let first_overlay_id = frame.promoted()[0].id;
+        let initial_cursor = frame.pointer_cursor();
+
+        let shared = crate::PlatformViewsShared::new();
+        let state = std::rc::Rc::new(std::cell::RefCell::new(RecordedState {
+            moves: Vec::new(),
+            inputs: Vec::new(),
+            wheels: Vec::new(),
+            scrolls: Vec::new(),
+            cursor: initial_cursor,
+        }));
+        let host = RecordingHost::with_interp(
+            std::rc::Rc::clone(&state),
+            interp,
+            tree,
+            byard_core::frame::RenderFrame::new(),
+        );
+        let Some(mut session) = TestSession::open(Box::new(host), shared) else {
+            return;
+        };
+
+        session.shared.place_test_overlays(
+            SurfaceId::MAIN,
+            &initial_changes,
+            &initial_placements,
+            frame.promoted(),
+        );
+        drop(frame);
+        let overlay_foreign = session
+            .shared
+            .wayland_overlay_surface(SurfaceId::MAIN, first_overlay_id)
+            .expect("promoted overlay subsurface");
+        let overlay_wl = session
+            .test
+            .shell
+            .foreign_wl_surface(&overlay_foreign)
+            .expect("overlay surface on shell connection");
+        assert_eq!(
+            overlay_wl.id(),
+            overlay_foreign.id(),
+            "shared wl_display object IDs match across connections"
+        );
+
+        let local_x = f64::from(40.0 + 30.0 - first_rect.x);
+        let local_y = f64::from(50.0 + 20.0 - first_rect.y);
+        let expected_x = first_rect.x.round() + local_x as f32;
+        let expected_y = first_rect.y.round() + local_y as f32;
+
+        session.test.shell.dispatch_pointer_events(
+            None,
+            &[
+                pointer_event(
+                    overlay_wl.clone(),
+                    (local_x, local_y),
+                    PointerEventKind::Enter { serial: 1 },
+                ),
+                pointer_event(
+                    overlay_wl.clone(),
+                    (local_x, local_y),
+                    PointerEventKind::Press {
+                        time: 10,
+                        button: smithay_client_toolkit::seat::pointer::BTN_LEFT,
+                        serial: 2,
+                    },
+                ),
+            ],
+        );
+        assert_eq!(
+            state.borrow().cursor,
+            CursorIcon::Pointer,
+            "press alone does not fire tap"
+        );
+
+        session.test.shell.dispatch_pointer_events(
+            None,
+            &[pointer_event(
+                overlay_wl,
+                (local_x, local_y),
+                PointerEventKind::Release {
+                    time: 18,
+                    button: smithay_client_toolkit::seat::pointer::BTN_LEFT,
+                    serial: 3,
+                },
+            )],
+        );
+        assert_eq!(
+            state.borrow().inputs,
+            vec![
+                (
+                    SurfaceId::MAIN,
+                    byard_core::PointerButton::Left,
+                    PointerState::Pressed,
+                    expected_x,
+                    expected_y,
+                    byard_core::PointerId::MOUSE,
+                ),
+                (
+                    SurfaceId::MAIN,
+                    byard_core::PointerButton::Left,
+                    PointerState::Released,
+                    expected_x,
+                    expected_y,
+                    byard_core::PointerId::MOUSE,
+                ),
+            ]
+        );
+        assert_eq!(
+            state.borrow().moves,
+            vec![(SurfaceId::MAIN, expected_x, expected_y)]
+        );
+
+        // The first tap changed `moved = true`, opening the second overlay at
+        // (110, 90). Move onto the main surface at (130, 105) to confirm the
+        // first tap fired once (`count == 1`, giving `Crosshair`).
+        let main_wl = session.test.shell.main_wl_surface().expect("main surface");
+        session.test.shell.dispatch_pointer_events(
+            None,
+            &[pointer_event(
+                main_wl.clone(),
+                (130.0, 105.0),
+                PointerEventKind::Enter { serial: 4 },
+            )],
+        );
+        assert_eq!(
+            state.borrow().cursor,
+            CursorIcon::Crosshair,
+            "the tap fired once and moved the overlay to (110, 90)"
+        );
+
+        // Place a moved promoted overlay at (110, 90) and click inside it.
+        let moved_overlay = byard_core::render::PromotedOverlay {
+            id: byard_core::render::OverlayId::new(999),
+            rect: byard_core::frame::Rect::new(110.0, 90.0, 120.0, 40.0),
+            modal: false,
+            frame: Box::new(byard_core::frame::RenderFrame::new()),
+        };
+        session
+            .shared
+            .place_test_overlays(SurfaceId::MAIN, &[], &[], &[moved_overlay]);
+        let moved_foreign = session
+            .shared
+            .wayland_overlay_surface(SurfaceId::MAIN, byard_core::render::OverlayId::new(999))
+            .expect("second overlay subsurface");
+        let moved_wl = session
+            .test
+            .shell
+            .foreign_wl_surface(&moved_foreign)
+            .expect("second overlay on shell connection");
+        state.borrow_mut().inputs.clear();
+        session.test.shell.dispatch_pointer_events(
+            None,
+            &[
+                pointer_event(
+                    main_wl,
+                    (130.0, 105.0),
+                    PointerEventKind::Leave { serial: 5 },
+                ),
+                pointer_event(
+                    moved_wl.clone(),
+                    (20.0, 15.0),
+                    PointerEventKind::Enter { serial: 6 },
+                ),
+                pointer_event(
+                    moved_wl.clone(),
+                    (20.0, 15.0),
+                    PointerEventKind::Press {
+                        time: 30,
+                        button: smithay_client_toolkit::seat::pointer::BTN_LEFT,
+                        serial: 7,
+                    },
+                ),
+                pointer_event(
+                    moved_wl,
+                    (20.0, 15.0),
+                    PointerEventKind::Release {
+                        time: 38,
+                        button: smithay_client_toolkit::seat::pointer::BTN_LEFT,
+                        serial: 8,
+                    },
+                ),
+            ],
+        );
+        assert_eq!(
+            state.borrow().inputs,
+            vec![
+                (
+                    SurfaceId::MAIN,
+                    byard_core::PointerButton::Left,
+                    PointerState::Pressed,
+                    130.0,
+                    105.0,
+                    byard_core::PointerId::MOUSE,
+                ),
+                (
+                    SurfaceId::MAIN,
+                    byard_core::PointerButton::Left,
+                    PointerState::Released,
+                    130.0,
+                    105.0,
+                    byard_core::PointerId::MOUSE,
+                ),
+            ]
+        );
+        assert_eq!(
+            state.borrow().cursor,
+            CursorIcon::Wait,
+            "second tap fired once at the moved overlay coordinates"
+        );
+        session
+            .test
+            .queue
+            .roundtrip(&mut session.test.shell)
+            .expect("compositor roundtrip");
+    }
+
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::too_many_lines,
+        reason = "exercises real Wayland enter/motion/leave/close hover transitions"
+    )]
+    fn hover_over_promoted_wayland_overlay_is_consistent_and_clears_when_closed() {
+        let _guard = crate::views::test_guard();
+        let src = r"
+            View Main() {
+                Column #[m: 20] {
+                    OverlaySeatProbe #[width: 200, height: 200]
+                }
+                Overlay #[modal: false] {
+                    Box #[at: (x: 40, y: 50), width: 120, height: 40, bg: 0x222222, cursor: pointer] {
+                        on hover { bg: 0x00FF00 }
+                    }
+                }
+            }
+        ";
+        let (interp, tree, frame, changes) = compile_overlay_app(src);
+        let initial_changes = changes.drain();
+        let initial_placements = frame.placements().to_vec();
+        assert_eq!(frame.promoted().len(), 1);
+        let overlay_rect = frame.promoted()[0].rect;
+        let overlay_id = frame.promoted()[0].id;
+        let (ox, oy) = (overlay_rect.x.round(), overlay_rect.y.round());
+
+        let shared = crate::PlatformViewsShared::new();
+        let state = std::rc::Rc::new(std::cell::RefCell::new(RecordedState {
+            moves: Vec::new(),
+            inputs: Vec::new(),
+            wheels: Vec::new(),
+            scrolls: Vec::new(),
+            cursor: frame.pointer_cursor(),
+        }));
+        let initial_promoted_copy = byard_core::render::PromotedOverlay {
+            id: overlay_id,
+            rect: overlay_rect,
+            modal: false,
+            frame: Box::new(byard_core::frame::RenderFrame::new()),
+        };
+        let host = RecordingHost::with_interp(std::rc::Rc::clone(&state), interp, tree, frame);
+        let Some(mut session) = TestSession::open(Box::new(host), shared) else {
+            return;
+        };
+
+        session.shared.place_test_overlays(
+            SurfaceId::MAIN,
+            &initial_changes,
+            &initial_placements,
+            std::slice::from_ref(&initial_promoted_copy),
+        );
+        let main_wl = session.test.shell.main_wl_surface().expect("main surface");
+        let overlay_wl = session
+            .test
+            .shell
+            .foreign_wl_surface(
+                &session
+                    .shared
+                    .wayland_overlay_surface(SurfaceId::MAIN, overlay_id)
+                    .expect("overlay surface"),
+            )
+            .expect("overlay on shell");
+        let view_wl = session
+            .test
+            .shell
+            .foreign_wl_surface(
+                &session
+                    .shared
+                    .wayland_host_surface(SurfaceId::MAIN)
+                    .expect("platform view surface"),
+            )
+            .expect("platform view on shell");
+
+        let local_x = f64::from(40.0 + 15.0 - ox);
+        let local_y = f64::from(50.0 + 15.0 - oy);
+        let wx = ox + local_x as f32;
+        let wy = oy + local_y as f32;
+
+        // Moving from main surface to overlay in one frame must not emit OFF_SURFACE.
+        session.test.shell.dispatch_pointer_events(
+            None,
+            &[pointer_event(
+                main_wl.clone(),
+                (5.0, 5.0),
+                PointerEventKind::Enter { serial: 1 },
+            )],
+        );
+        state.borrow_mut().moves.clear();
+        session.test.shell.dispatch_pointer_events(
+            None,
+            &[
+                pointer_event(
+                    main_wl.clone(),
+                    (5.0, 5.0),
+                    PointerEventKind::Leave { serial: 2 },
+                ),
+                pointer_event(
+                    overlay_wl.clone(),
+                    (local_x, local_y),
+                    PointerEventKind::Enter { serial: 3 },
+                ),
+                pointer_event(
+                    overlay_wl.clone(),
+                    (local_x + 10.0, local_y + 5.0),
+                    PointerEventKind::Motion { time: 20 },
+                ),
+            ],
+        );
+        assert_eq!(
+            state.borrow().moves,
+            vec![
+                (SurfaceId::MAIN, wx, wy),
+                (SurfaceId::MAIN, wx + 10.0, wy + 5.0),
+            ]
+        );
+        assert_eq!(state.borrow().cursor, CursorIcon::Pointer);
+
+        // Moving back from overlay to main in one frame must not emit OFF_SURFACE.
+        state.borrow_mut().moves.clear();
+        session.test.shell.dispatch_pointer_events(
+            None,
+            &[
+                pointer_event(
+                    overlay_wl.clone(),
+                    (local_x + 10.0, local_y + 5.0),
+                    PointerEventKind::Leave { serial: 4 },
+                ),
+                pointer_event(
+                    main_wl.clone(),
+                    (8.0, 9.0),
+                    PointerEventKind::Enter { serial: 5 },
+                ),
+            ],
+        );
+        assert_eq!(state.borrow().moves, vec![(SurfaceId::MAIN, 8.0, 9.0)]);
+        assert_eq!(state.borrow().cursor, CursorIcon::Default);
+
+        // Moving from overlay onto the platform view subsurface emits OFF_SURFACE once.
+        session.test.shell.dispatch_pointer_events(
+            None,
+            &[
+                pointer_event(
+                    main_wl.clone(),
+                    (8.0, 9.0),
+                    PointerEventKind::Leave { serial: 6 },
+                ),
+                pointer_event(
+                    overlay_wl.clone(),
+                    (local_x, local_y),
+                    PointerEventKind::Enter { serial: 7 },
+                ),
+            ],
+        );
+        state.borrow_mut().moves.clear();
+        session.test.shell.dispatch_pointer_events(
+            None,
+            &[
+                pointer_event(
+                    overlay_wl.clone(),
+                    (local_x, local_y),
+                    PointerEventKind::Leave { serial: 8 },
+                ),
+                pointer_event(
+                    view_wl.clone(),
+                    (5.0, 5.0),
+                    PointerEventKind::Enter { serial: 9 },
+                ),
+            ],
+        );
+        assert_eq!(
+            state.borrow().moves,
+            vec![(SurfaceId::MAIN, OFF_SURFACE, OFF_SURFACE)]
+        );
+        assert_eq!(state.borrow().cursor, CursorIcon::Default);
+
+        // Closing the overlay while hovered reconciles pointer focus without waiting
+        // for compositor events, and a stale Leave afterwards does not duplicate OFF_SURFACE.
+        session.test.shell.dispatch_pointer_events(
+            None,
+            &[pointer_event(
+                overlay_wl.clone(),
+                (local_x, local_y),
+                PointerEventKind::Enter { serial: 10 },
+            )],
+        );
+        assert_eq!(state.borrow().cursor, CursorIcon::Pointer);
+        state.borrow_mut().moves.clear();
+        session
+            .shared
+            .place_test_overlays(SurfaceId::MAIN, &[], &initial_placements, &[]);
+        session.test.shell.reconcile_overlay_pointer_focus();
+        assert_eq!(
+            state.borrow().moves,
+            vec![(SurfaceId::MAIN, OFF_SURFACE, OFF_SURFACE)]
+        );
+        assert_eq!(state.borrow().cursor, CursorIcon::Default);
+
+        // Re-enter main, then deliver a stale Leave for the closed overlay: main
+        // stays focused and no OFF_SURFACE is emitted.
+        state.borrow_mut().moves.clear();
+        session.test.shell.dispatch_pointer_events(
+            None,
+            &[
+                pointer_event(
+                    main_wl,
+                    (12.0, 12.0),
+                    PointerEventKind::Enter { serial: 11 },
+                ),
+                pointer_event(
+                    overlay_wl,
+                    (local_x, local_y),
+                    PointerEventKind::Leave { serial: 12 },
+                ),
+            ],
+        );
+        assert_eq!(state.borrow().moves, vec![(SurfaceId::MAIN, 12.0, 12.0)]);
+
+        // Closing an overlay and entering the platform view before reconciliation
+        // still clears hover cleanly.
+        session.shared.place_test_overlays(
+            SurfaceId::MAIN,
+            &[],
+            &initial_placements,
+            &[initial_promoted_copy],
+        );
+        let reopened_overlay_wl = session
+            .test
+            .shell
+            .foreign_wl_surface(
+                &session
+                    .shared
+                    .wayland_overlay_surface(SurfaceId::MAIN, overlay_id)
+                    .expect("recreated overlay surface"),
+            )
+            .expect("recreated overlay on shell");
+        session.test.shell.dispatch_pointer_events(
+            None,
+            &[pointer_event(
+                reopened_overlay_wl,
+                (local_x, local_y),
+                PointerEventKind::Enter { serial: 13 },
+            )],
+        );
+        assert_eq!(state.borrow().cursor, CursorIcon::Pointer);
+        state.borrow_mut().moves.clear();
+        session
+            .shared
+            .place_test_overlays(SurfaceId::MAIN, &[], &initial_placements, &[]);
+        session.test.shell.dispatch_pointer_events(
+            None,
+            &[pointer_event(
+                view_wl,
+                (10.0, 10.0),
+                PointerEventKind::Enter { serial: 14 },
+            )],
+        );
+        assert_eq!(
+            state.borrow().moves,
+            vec![(SurfaceId::MAIN, OFF_SURFACE, OFF_SURFACE)]
+        );
+        assert_eq!(state.borrow().cursor, CursorIcon::Default);
+        session
+            .test
+            .queue
+            .roundtrip(&mut session.test.shell)
+            .expect("compositor roundtrip");
+    }
+
+    #[test]
+    fn touch_and_wheel_over_promoted_wayland_overlay_translate_coordinates() {
+        let _guard = crate::views::test_guard();
+        let shared = crate::PlatformViewsShared::new();
+        let state = std::rc::Rc::new(std::cell::RefCell::new(RecordedState {
+            moves: Vec::new(),
+            inputs: Vec::new(),
+            wheels: Vec::new(),
+            scrolls: Vec::new(),
+            cursor: CursorIcon::Default,
+        }));
+        let host = RecordingHost::recording_only(std::rc::Rc::clone(&state));
+        let Some(mut session) = TestSession::open(Box::new(host), shared) else {
+            return;
+        };
+
+        let overlay_id = byard_core::render::OverlayId::new(77);
+        let promoted = byard_core::render::PromotedOverlay {
+            id: overlay_id,
+            rect: byard_core::frame::Rect::new(40.0, 60.0, 150.0, 80.0),
+            modal: false,
+            frame: Box::new(byard_core::frame::RenderFrame::new()),
+        };
+        session
+            .shared
+            .place_test_overlays(SurfaceId::MAIN, &[], &[], &[promoted]);
+        let overlay_wl = session
+            .test
+            .shell
+            .foreign_wl_surface(
+                &session
+                    .shared
+                    .wayland_overlay_surface(SurfaceId::MAIN, overlay_id)
+                    .expect("overlay surface"),
+            )
+            .expect("overlay on shell");
+
+        let scroll_axis = |absolute| smithay_client_toolkit::seat::pointer::AxisScroll {
+            absolute,
+            discrete: 0,
+            stop: false,
+        };
+        session.test.shell.dispatch_pointer_events(
+            None,
+            &[pointer_event(
+                overlay_wl.clone(),
+                (12.0, 18.0),
+                PointerEventKind::Axis {
+                    time: 10,
+                    horizontal: scroll_axis(0.0),
+                    vertical: scroll_axis(15.0),
+                    source: None,
+                },
+            )],
+        );
+        assert_eq!(
+            state.borrow().scrolls,
+            vec![(SurfaceId::MAIN, 0.0, -15.0, 52.0, 78.0)]
+        );
+        assert_eq!(
+            state.borrow().wheels,
+            vec![(SurfaceId::MAIN, 0.0, -15.0, 52.0, 78.0, true)]
+        );
+
+        state.borrow_mut().moves.clear();
+        session
+            .test
+            .shell
+            .touch_down_at(None, 1, &overlay_wl, 0, (12.0, 18.0));
+        session.test.shell.touch_motion(0, (20.0, 24.0));
+        session.test.shell.touch_up(Some(0));
+        assert_eq!(
+            state.borrow().moves,
+            vec![
+                (SurfaceId::MAIN, 52.0, 78.0),
+                (SurfaceId::MAIN, 60.0, 84.0),
+                (SurfaceId::MAIN, OFF_SURFACE, OFF_SURFACE),
+            ]
+        );
+        assert_eq!(
+            state.borrow().inputs,
+            vec![
+                (
+                    SurfaceId::MAIN,
+                    byard_core::PointerButton::Left,
+                    PointerState::Pressed,
+                    52.0,
+                    78.0,
+                    byard_core::PointerId(1),
+                ),
+                (
+                    SurfaceId::MAIN,
+                    byard_core::PointerButton::Left,
+                    PointerState::Released,
+                    60.0,
+                    84.0,
+                    byard_core::PointerId(1),
+                ),
+            ]
+        );
+        session
+            .test
+            .queue
+            .roundtrip(&mut session.test.shell)
+            .expect("compositor roundtrip");
     }
 }

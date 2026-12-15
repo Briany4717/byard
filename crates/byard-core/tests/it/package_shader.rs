@@ -103,8 +103,8 @@ impl NativeView for TwoSwatches {
     fn render(&mut self, _layout: Layout, cx: &mut RenderCtx<'_>) {
         if !self.written {
             self.written = true;
-            cx.write_layer::<Swatches>(0, &layer_of(RED));
-            cx.write_layer::<Swatches>(1, &layer_of(GREEN));
+            cx.write_layer::<Swatches>(0, layer_of(RED));
+            cx.write_layer::<Swatches>(1, layer_of(GREEN));
         }
         let handle = cx.shader::<Swatches>();
         cx.emit(

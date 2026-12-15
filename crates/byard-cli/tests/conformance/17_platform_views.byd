@@ -20,3 +20,38 @@ Text(title)
 //# error: UnknownName
 WebView #[url: "x"] as web
 Text(web)
+
+//# case: platform-view-command-with-args
+//# fragment
+WebView #[url: "https://example.com"] as web
+Button("find") => web.find("rust")
+
+//# case: platform-view-unknown-command
+//# fragment
+//# error: UnknownCommand
+WebView #[url: "x"] as web
+Button("go") => web.goBak()
+
+//# case: platform-view-command-wrong-arity
+//# fragment
+//# error: ArityMismatch
+WebView #[url: "x"] as web
+Button("find") => web.find()
+
+//# case: platform-view-command-wrong-arg-type
+//# fragment
+//# error: CommandArgumentTypeMismatch
+WebView #[url: "x"] as web
+Button("find") => web.find(42)
+
+//# case: platform-view-command-with-ok-arm
+//# fragment
+//# error: PlatformCommandHasNoReply
+WebView #[url: "x"] as web
+Button("go") => web.goBack() ok x => {}
+
+//# case: platform-view-command-with-err-arm
+//# fragment
+//# error: PlatformCommandHasNoReply
+WebView #[url: "x"] as web
+Button("go") => web.goBack() err e => {}

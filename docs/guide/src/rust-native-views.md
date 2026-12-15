@@ -290,7 +290,34 @@ answered in `on_result` on the logic thread. The dashed mean line in the example
 exactly this: it notices its data changed, asks the `Stats` controller for the mean, and
 draws the last answer it was given until a better one arrives. Nothing blocks the frame.
 
-A controller hands a view a picture as `HostValue::Bytes`.
+A controller hands a view a picture as `HostValue::Bytes`. The bytes are shared, not copied:
+`Bytes::from(vec)` takes the decoded `Vec<u8>` over, and the same allocation goes from the
+reply to `on_result` to `cx.write_layer` to the GPU. Keep the `Bytes` a view is given rather
+than turning it back into a `Vec`.
+
+## Decoding images
+
+A controller that fetches a picture decodes it with `byard::image::decode`, not with the
+`image` crate inside its async method:
+
+```rust
+#[byard::byard_controller]
+impl Tiles {
+    async fn tile(&self, z: i64, x: i64, y: i64) -> Result<HostValue, HostValue> {
+        let body = self.client.get(url(z, x, y)).send().await?.bytes().await?;
+        let image = byard::image::decode(body).await.map_err(failed)?;
+        Ok(HostValue::Bytes(image.pixels))
+    }
+}
+```
+
+The fetch stays on the IO pool; the decode runs on Byard's own decode threads, so a page of
+thumbnails never holds every IO worker. `image.pixels` is 8-bit sRGB RGBA, rows tightly
+packed, in a buffer Byard keeps for the next image of that size: it goes back when the last
+copy is dropped, after `write_layer` has put it on the GPU. `byard::image::decode_file`
+does the same for a file. PNG and JPEG are decoded; an image past 16384 pixels a side or
+256 MiB decoded is refused from its header, before anything is allocated. `Image`
+elements decode through the same threads.
 
 ## Waking from another thread
 

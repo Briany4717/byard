@@ -2551,6 +2551,12 @@ impl EncoderSubsystem {
     ///   working set, and releases off-screen group and backdrop scratch layers.
     pub fn trim_memory_pressure(&mut self, level: crate::MemoryPressure) {
         self.texture_cache.trim_pressure(level);
+        // The decoders' idle buffers go with the decoded images they held,
+        // before the heap trim below returns their pages.
+        match level {
+            crate::MemoryPressure::Moderate => crate::imaging::trim_pool_to_recent(),
+            crate::MemoryPressure::Critical => crate::imaging::trim_pool(),
+        }
         self.staging.release();
         self.gpu_samples_scratch.clear();
         self.gpu_samples_scratch.shrink_to_fit();

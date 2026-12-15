@@ -289,7 +289,7 @@ impl Interpreter {
         // `border` yields an outlined box with a transparent interior (the M3
         // look), otherwise a muted filled slot (`Toggle`'s OFF tint). The
         // container is pushed *before* the mark, both on the decorated pipeline,
-        // so the white mark lands on top.
+        // so the mark lands on top.
         let bg = self.eval_color_prop(attrs, "bg");
         let border = self.eval_color_prop(attrs, "border");
         let border_width = if border.is_some() {
@@ -304,7 +304,7 @@ impl Interpreter {
             dim_alpha(super::intrinsics::color_rgba_auto(c), opacity)
         });
         // Opaque accent, as for `Toggle`.
-        let accent = bg.unwrap_or(self.theme.primary());
+        let accent = bg.unwrap_or_else(|| self.theme.primary());
         let fill = if filled {
             dim_alpha(super::intrinsics::color_to_rgba(accent, false), opacity)
         } else if border.is_some() {
@@ -326,9 +326,30 @@ impl Interpreter {
             ..Default::default()
         });
 
-        // The mark, in white, on the filled square (also decorated, so it paints
-        // above the container).
-        let mark = dim_alpha([1.0, 1.0, 1.0, 1.0], opacity);
+        // Resolve the mark only when drawing a tick or dash.
+        let mut mark = || {
+            let ink = self.eval_color_prop(attrs, "color").or_else(|| {
+                if bg.is_none() {
+                    self.theme.color("onPrimary", self.theme.active_dark)
+                } else {
+                    None
+                }
+            });
+            let rgba = ink.map_or_else(
+                || {
+                    // The fill is already linear RGB. Choose the higher WCAG
+                    // contrast: black wins when (L + 0.05)^2 >= 1.05 * 0.05.
+                    let l = 0.2126 * fill[0] + 0.7152 * fill[1] + 0.0722 * fill[2];
+                    if (l + 0.05).powi(2) >= 1.05 * 0.05 {
+                        [0.0, 0.0, 0.0, 1.0]
+                    } else {
+                        [1.0; 4]
+                    }
+                },
+                super::intrinsics::color_rgba_auto,
+            );
+            dim_alpha(rgba, opacity)
+        };
         if indeterminate {
             // Mixed state: a single horizontal bar (checked overrides mixed only
             // in the container fill; the dash renders whenever `indeterminate`).
@@ -342,7 +363,7 @@ impl Interpreter {
                         bar_w,
                         bar_h,
                     ],
-                    color: mark,
+                    color: mark(),
                     radii: [bar_h / 2.0; 4],
                     transform,
                     smooth: 0.0,
@@ -353,6 +374,7 @@ impl Interpreter {
         } else if is_on {
             // A two-stroke checkmark: canonical vertices in the unit square,
             // each segment a rounded quad rotated to its angle.
+            let mark = mark();
             let t = (side * 0.13).max(2.0);
             let pts = [
                 [ox + side * 0.26, oy + side * 0.52], // short-stroke start

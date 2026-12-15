@@ -420,6 +420,18 @@ fn run(
             layout: false,
         }],
         &["title".to_string()],
+        &[
+            byard_core::render::registry::DeclaredCommand {
+                name: "goBack".to_string(),
+                args: Vec::new(),
+                returns: None,
+            },
+            byard_core::render::registry::DeclaredCommand {
+                name: "find".to_string(),
+                args: vec![byard_core::render::registry::NativePropType::Str],
+                returns: None,
+            },
+        ],
     );
     let program = resolve(source, packages, edition);
     let found = byard_project::check::check_program(&program, Theme::byard_base());

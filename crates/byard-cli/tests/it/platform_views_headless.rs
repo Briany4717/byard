@@ -19,7 +19,8 @@ fn project(name: &str, main: &str, tests: Option<&str>) -> PathBuf {
         dir.join("byard.toml"),
         format!(
             "[project]\nname = \"{name}\"\nentry = \"src/main.byd\"\n\n\
-             [platform_views.WebView]\nurl = \"str\"\nevents = [\"title\"]\n"
+             [platform_views.WebView]\nurl = \"str\"\nevents = [\"title\"]\n\n\
+             [platform_views.WebView.commands]\ngoBack = {{}}\n"
         ),
     )
     .unwrap();

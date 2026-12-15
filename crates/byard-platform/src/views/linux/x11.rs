@@ -502,6 +502,7 @@ mod tests {
             name: "X11HostStub",
             props: &[],
             events: &[],
+            commands: &[],
         };
 
         fn create() -> Box<dyn byard_core::render::PlatformView> {

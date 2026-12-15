@@ -1,0 +1,5 @@
+[project]
+name = "sample"
+entry = "src/main.byd"
+[dependencies]
+kit = { path = "../kit" }

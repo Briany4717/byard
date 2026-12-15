@@ -103,7 +103,7 @@ pub use byard_core::render;
 /// and the prop assignment behind it, leaving the drawing to the author.
 pub use byard_macro::native_view;
 
-/// Exposes `#[command]` methods on a native view's `impl NativeView` block to
+/// Exposes `#[command]` methods on a native or platform view's `impl` block to
 /// byld as `name.method(args)` (RFC-0070 §4).
 pub use byard_macro::commands;
 /// Marks a Rust struct as a platform view (RFC-0069 §2): the Rust half of an OS
@@ -114,3 +114,8 @@ pub use byard_macro::platform_view;
 /// A `Send + Sync + Clone` handle for waking the app from another thread
 /// (RFC-0070 §3).
 pub use byard_core::Wake;
+
+/// Image decoding (RFC-0074): [`decode`](image::decode) turns PNG or JPEG
+/// bytes into RGBA8 on Byard's decode threads, off the IO pool, in a pooled
+/// buffer that a view can hand straight to `write_layer`.
+pub use byard_core::imaging as image;

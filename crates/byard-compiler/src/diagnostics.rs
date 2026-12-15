@@ -1338,8 +1338,8 @@ pub enum CompileError {
         /// The closest declared command, if any.
         hint: Option<String>,
     },
-    /// A command was called through an `as` name that is not a native view
-    /// (RFC-0070 §4): an intrinsic, or a user view.
+    /// A command was called through an `as` name that is not a native or
+    /// platform view (RFC-0070 §4): an intrinsic, or a user view.
     NotACommandTarget {
         /// Source range of the call.
         span: Span,
@@ -1366,6 +1366,17 @@ pub enum CompileError {
     NonDataCommandArg {
         /// Source range of the offending argument.
         span: Span,
+        /// The command being called.
+        command: String,
+    },
+    /// `ok` or `err` arms were written on a platform view command (RFC-0070
+    /// §4): a platform view's command runs on the main thread and answers
+    /// nothing back.
+    PlatformCommandHasNoReply {
+        /// Source range of the call.
+        span: Span,
+        /// The platform view's element name.
+        view: String,
         /// The command being called.
         command: String,
     },
@@ -1954,6 +1965,7 @@ impl CompileError {
             | Self::NotACommandTarget { span, .. }
             | Self::CommandArgumentTypeMismatch { span, .. }
             | Self::NonDataCommandArg { span, .. }
+            | Self::PlatformCommandHasNoReply { span, .. }
             | Self::NonDataViewProp { span, .. }
             | Self::PathMustStartWithMove { span }
             | Self::EffectInPureContext { span, .. }
@@ -2146,6 +2158,7 @@ impl CompileError {
             | Self::NotACommandTarget { span, .. }
             | Self::CommandArgumentTypeMismatch { span, .. }
             | Self::NonDataCommandArg { span, .. }
+            | Self::PlatformCommandHasNoReply { span, .. }
             | Self::NonDataViewProp { span, .. }
             | Self::PathMustStartWithMove { span }
             | Self::EffectInPureContext { span, .. }
@@ -2343,6 +2356,7 @@ impl CompileError {
             Self::NotACommandTarget { .. } => "NotACommandTarget",
             Self::CommandArgumentTypeMismatch { .. } => "CommandArgumentTypeMismatch",
             Self::NonDataCommandArg { .. } => "NonDataCommandArg",
+            Self::PlatformCommandHasNoReply { .. } => "PlatformCommandHasNoReply",
             Self::NonDataViewProp { .. } => "NonDataViewProp",
             Self::PathMustStartWithMove { .. } => "PathMustStartWithMove",
             Self::EffectInPureContext { .. } => "EffectInPureContext",
@@ -2600,8 +2614,8 @@ impl CompileError {
                 view, name, hint, ..
             } => with_hint(format!("`{view}` has no command `{name}`"), hint.as_deref()),
             Self::NotACommandTarget { name, element, .. } => format!(
-                "`{name}` names a `{element}`, which is not a native view: only a native \
-                 view has commands"
+                "`{name}` names a `{element}`, which is not a native or platform view: only a \
+                 native or platform view has commands"
             ),
             Self::CommandArgumentTypeMismatch {
                 view,
@@ -2614,6 +2628,10 @@ impl CompileError {
             Self::NonDataCommandArg { command, .. } => format!(
                 "`{command}` was passed a value with no data form; a command takes data \
                  (numbers, strings, lists, records)"
+            ),
+            Self::PlatformCommandHasNoReply { view, command, .. } => format!(
+                "`{view}.{command}` is a platform view command and answers nothing; remove the \
+                 `ok`/`err` arms, and raise an event from the view if it needs to report back"
             ),
             Self::PathMustStartWithMove { .. } => {
                 "a `path` body starts with `move(x, y)`: the first command says where the \
@@ -2906,6 +2924,13 @@ impl CompileError {
                  `{family}` font; use a string literal, or list the names in `byard.toml` under \
                  `[assets.fonts] {family} = {{ icons_include = [..] }}`"
             ),
+            Self::UnknownFontFamily {
+                name,
+                hint: Some(family),
+                ..
+            } if family.contains('/') => {
+                format!("no font family `{name}` is declared; did you mean \"{family}\"?")
+            }
             Self::UnknownFontFamily { name, hint, .. } => with_hint(
                 format!(
                     "no font family `{name}` is declared; add it to \

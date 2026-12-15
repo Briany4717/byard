@@ -1379,7 +1379,12 @@ pub fn declare_native_views(manifest: &Manifest) {
 /// registered the real ones is left alone, and a tool gets a stand-in.
 pub fn declare_platform_views(manifest: &Manifest) {
     for view in &manifest.platform_views {
-        byard_core::render::platform::declare(&view.name, &view.props, &view.events);
+        byard_core::render::platform::declare(
+            &view.name,
+            &view.props,
+            &view.events,
+            &view.commands,
+        );
     }
 }
 

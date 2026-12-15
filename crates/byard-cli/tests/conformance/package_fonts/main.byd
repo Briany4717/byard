@@ -1,0 +1,8 @@
+use kit as k
+
+View Main() {
+    Column #[p: 24, gap: 12] {
+        Text("Default 0123 Rag") #[size: 34]
+        Text("Quoted 0123 Rag") #[font: "kit/Display", size: 34]
+    }
+}

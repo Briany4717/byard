@@ -262,7 +262,7 @@ pub enum HostValue {
     Str(String),
     List(Vec<HostValue>),
     Record(Vec<(String, HostValue)>),
-    Bytes(Vec<u8>),
+    Bytes(Bytes),
 }
 ```
 

@@ -1143,7 +1143,7 @@ fn a_platform_view_is_a_group_in_the_tree_and_focus_moves_into_and_out_of_it() {
     use byard_core::render::PlatformViewChange;
     use byard_core::render::platform::declare;
 
-    declare("A11yPlatformProbe", &[], &[]);
+    declare("A11yPlatformProbe", &[], &[], &[]);
     let mut run = Run::lowered(
         r#"View Main() {
             Column {

@@ -16,7 +16,7 @@ use super::{Interpreter, RenderNode, controller, members_span};
 use crate::diagnostics::{CompileError, Span};
 use crate::interp::env::Value;
 use crate::interp::intrinsics::validate_element_in;
-use crate::parser::ast::{Attr, ElementNode, Expr, LifecycleKind, Member};
+use crate::parser::ast::{Attr, ElementNode, Expr, LifecycleKind, Member, RemoteState, StateBlock};
 use crate::symbol::Symbol;
 
 impl Interpreter {
@@ -63,6 +63,42 @@ impl Interpreter {
                 && matches!(&a.kind, crate::parser::ast::AttrKind::Prop { value }
                     if self.names_bound_word(value, *span))
         })
+    }
+
+    /// The generated label follows the button's states, including presses on
+    /// its padding. Keep the original selectors and animation spans, but only
+    /// forward colour so the label does not paint the button's background.
+    fn button_label_states(&mut self, uid: u32, blocks: &[StateBlock]) -> Vec<StateBlock> {
+        let mut label = Vec::new();
+        for block in blocks {
+            let attrs: Vec<_> = block
+                .attrs
+                .iter()
+                .filter(|a| a.name.as_str() == "color")
+                .cloned()
+                .collect();
+            if attrs.is_empty() {
+                continue;
+            }
+            let mut remote = block.remote.clone();
+            if !block.states.is_empty() {
+                self.remote_targets.insert(uid);
+                remote.extend(block.states.iter().map(|&kind| RemoteState {
+                    name: Symbol::intern("Button"),
+                    kind,
+                    span: block.span,
+                    target: Some(uid),
+                }));
+            }
+            label.push(StateBlock {
+                states: Vec::new(),
+                remote,
+                attrs,
+                viewport: block.viewport.clone(),
+                span: block.span,
+            });
+        }
+        label
     }
 
     // ── element lowering (RFC-0005) ─────────────────────────────────────
@@ -157,6 +193,7 @@ impl Interpreter {
                     // `Button` set in bold rendered at the theme default with
                     // nothing to say so.
                     let label_attrs = Self::text_shaping_attrs(&attrs);
+                    let label_states = self.button_label_states(uid, &state_blocks);
                     RenderNode::Box {
                         name: Symbol::intern("Button"),
                         attrs,
@@ -164,7 +201,7 @@ impl Interpreter {
                         anchor_name: el.anchor_name.clone(),
                         children: vec![RenderNode::Text {
                             attrs: label_attrs,
-                            state_blocks: Vec::new(),
+                            state_blocks: label_states,
                             content,
                             env_snapshot: Vec::new(),
                             inst: self.cur_inst,

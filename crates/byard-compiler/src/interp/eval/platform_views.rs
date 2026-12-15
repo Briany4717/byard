@@ -18,7 +18,7 @@ use byard_core::render::{
 use super::{Interpreter, Lowered, PlatformEntry, PlatformState, Value};
 use crate::diagnostics::CompileError;
 use crate::interp::bridge::{host_to_value, value_to_host};
-use crate::parser::ast::{Arg, Attr, AttrKind, Expr};
+use crate::parser::ast::{Arg, Attr, AttrKind};
 use crate::symbol::Symbol;
 
 impl Interpreter {
@@ -191,8 +191,8 @@ impl Interpreter {
     }
 
     /// Lowers `anchor.method(args)` when `anchor` names a platform view
-    /// (RFC-0070 §4), or `None` when the receiver is an ordinary value or
-    /// controller, so the caller falls through to those.
+    /// (RFC-0070 §4), after [`lower_command_call`](Self::lower_command_call)
+    /// has validated the command against the view's catalog.
     ///
     /// The command is queued, not sent: an action cannot borrow the
     /// interpreter, so it raises a [`PendingPlatformCommand`] on a shared
@@ -200,31 +200,11 @@ impl Interpreter {
     /// places at the next `&mut self` point, as a controller call does.
     pub(super) fn lower_platform_command(
         &mut self,
-        callee: &Expr,
+        receiver: &Symbol,
+        method: String,
         args: &[Arg],
         span: crate::diagnostics::Span,
-    ) -> Option<Lowered> {
-        let Expr::Member { base, field, .. } = callee else {
-            return None;
-        };
-        let Expr::Ident(receiver, _) = base.as_ref() else {
-            return None;
-        };
-        // A name in scope is a controller, a value or a collection; only an
-        // element's `as` name (or its type name) is free to be a command
-        // target.
-        if self.env.lookup(receiver).is_some() {
-            return None;
-        }
-        let known = self.platform.as_ref().is_some_and(|p| {
-            p.views.iter().flatten().any(|e| {
-                e.anchor.as_ref().is_some_and(|a| a == receiver) || e.type_name == receiver.as_str()
-            })
-        });
-        if !known {
-            return None;
-        }
-        let method = field.as_str().to_string();
+    ) -> Lowered {
         let mut arg_computes: Vec<Lowered> = args
             .iter()
             .map(|a| self.lower_expr(&a.value, None))
@@ -232,16 +212,16 @@ impl Interpreter {
         let queue = std::rc::Rc::clone(&self.pending_platform_commands);
         let diagnostics = std::rc::Rc::clone(&self.bridge.diagnostics);
         let receiver = receiver.clone();
-        Some(Box::new(move |ctx| {
+        Box::new(move |ctx| {
             let mut host_args = Vec::with_capacity(arg_computes.len());
             for compute in &mut arg_computes {
                 let value = compute(ctx);
                 let Some(host) = value_to_host(&value) else {
                     diagnostics
                         .borrow_mut()
-                        .push(CompileError::NonDataControllerArg {
+                        .push(CompileError::NonDataCommandArg {
                             span,
-                            method: method.clone(),
+                            command: method.clone(),
                         });
                     return Value::Unit;
                 };
@@ -253,7 +233,7 @@ impl Interpreter {
                 args: host_args,
             });
             Value::Unit
-        }))
+        })
     }
 
     /// Places every platform command raised since the last drain: records it

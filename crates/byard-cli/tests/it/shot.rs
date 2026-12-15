@@ -4,6 +4,8 @@
 //! Skips when the machine has no GPU adapter, which is the only way the
 //! command itself can fail on a valid project.
 
+#[cfg(target_os = "linux")]
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -17,6 +19,45 @@ fn scratch_named(tag: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+#[test]
+fn theme_shadow_matches_the_same_literal_colour() {
+    let dir = scratch_named("-shadow");
+    std::fs::write(
+        dir.join("byard.toml"),
+        "[project]\nname = \"shadow\"\nentry = \"main.byd\"\n[theme.color.light]\nprimary = \"#FF0000\"\n",
+    ).unwrap();
+    std::fs::write(dir.join("main.byd"), "View Main() {
+    inject Theme as t
+    Row #[p: 40, gap: 40, bg: 0xFFFFFF] {
+        Box #[bg: 0xFFFFFF, radius: 12, width: 120, height: 80, shadow: (y: 10, blur: 20, spread: 4, color: 0xFFFF0000)] {}
+        Box #[bg: 0xFFFFFF, radius: 12, width: 120, height: 80, shadow: (y: 10, blur: 20, spread: 4, color: t.primary)] {}
+    }
+}
+").unwrap();
+    let png = dir.join("out.png");
+    let out = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+        .arg("shot")
+        .arg(&dir)
+        .arg("-o")
+        .arg(&png)
+        .args(["--size", "440x300", "--scale", "1"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("no GPU adapter") {
+        return;
+    }
+    assert!(out.status.success(), "{stderr}");
+    let img = image::open(png).unwrap().to_rgb8();
+    let literal = img.get_pixel(100, 125);
+    assert!(
+        literal[0] > 250 && literal[1] < 150 && literal[2] < 150,
+        "{literal:?}"
+    );
+    assert_eq!(img.get_pixel(260, 125), literal);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -256,4 +297,320 @@ fn a_longer_hold_has_spread_the_ripple_further() {
     };
     let late = ripple_shot("late", &["--at", "240", "--hold", "200,90"]).unwrap();
     assert_ne!(early.as_raw(), late.as_raw());
+}
+
+#[test]
+fn selected_tab_changes_its_label_colour() {
+    check_tab_colours(
+        "-tabs",
+        r#"
+View Main() {
+    var tab = "home"
+    let tabButton = style {
+        radius: 20, p: (10, 20), bg: 0xE0E0E0, color: 0x555555
+        on selected { bg: 0x1A237E, color: 0xFFFFFF }
+    }
+    Row #[p: 24, gap: 10] {
+        Button("Home") #[..tabButton, selected: tab == "home"] => tab = "home"
+        Button("Settings") #[..tabButton, selected: tab == "settings"] => tab = "settings"
+    }
+}
+"#,
+        [80, 260],
+        70,
+        [255; 3],
+        [85; 3],
+    );
+}
+
+#[test]
+fn navigation_guide_tab_colours() {
+    // A Windows checkout may turn the chapter's line endings into CRLF.
+    let chapter = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/guide/src/navigation.md"
+    ))
+    .unwrap()
+    .replace("\r\n", "\n");
+    let sample = chapter
+        .split("```byld\n")
+        .skip(1)
+        .filter_map(|block| block.split_once("```"))
+        .find(|(src, _)| src.contains("let tabButton"))
+        .unwrap()
+        .0;
+    check_tab_colours(
+        "-nav-tabs",
+        sample,
+        [290, 470],
+        522,
+        [208, 188, 255],
+        [147, 143, 153],
+    );
+}
+
+fn check_tab_colours(tag: &str, src: &str, xs: [u32; 2], top: u32, active: [u8; 3], base: [u8; 3]) {
+    let dir = scratch_named(tag);
+    std::fs::write(
+        dir.join("byard.toml"),
+        "[project]\nname = \"tabs\"\nentry = \"main.byd\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("main.byd"), src).unwrap();
+    let png = dir.join("tabs.png");
+    for settings in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_byard-cli"));
+        cmd.arg("shot")
+            .arg(&dir)
+            .arg("-o")
+            .arg(&png)
+            .args(["--size", "440x300", "--scale", "2"]);
+        if settings {
+            cmd.arg("--tap")
+                .arg(format!("{},{}", xs[1] / 2 + 25, top / 2 + 10));
+        }
+        let out = cmd.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.contains("no GPU adapter") {
+            return;
+        }
+        assert!(out.status.success(), "{stderr}");
+        let img = image::open(&png).unwrap().to_rgb8();
+        // Sample inside each pill, away from its rounded edges.
+        for (x, selected) in [(xs[0], !settings), (xs[1], settings)] {
+            let ink = if selected { active } else { base };
+            assert!(
+                (top..top + 40).any(|y| (x..x + 100).any(|i| img.get_pixel(i, y).0 == ink)),
+                "expected ink {ink:?} at x={x}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn checkbox_marks_follow_the_fill_theme_and_style() {
+    let dir = scratch_named("-checkbox");
+    std::fs::write(
+        dir.join("byard.toml"),
+        r##"[project]
+name = "ticks"
+entry = "main.byd"
+[theme.color.light]
+on_primary = "#11FF22"
+[theme.color.dark]
+on_primary = "#330044"
+"##,
+    )
+    .unwrap();
+    let png = dir.join("ticks.png");
+    let render = |scheme: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+            .arg("shot")
+            .arg(&dir)
+            .arg("-o")
+            .arg(&png)
+            .args(["--size", "440x300", "--scale", "2", scheme])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.contains("no GPU adapter") {
+            return None;
+        }
+        assert!(out.status.success(), "{stderr}");
+        Some(image::open(&png).unwrap().to_rgb8())
+    };
+    std::fs::write(
+        dir.join("main.byd"),
+        r"View Main() {
+    var on = true
+    Row #[p: 24, gap: 16] {
+        Checkbox #[bind: on, width: 32, height: 32]
+        Checkbox #[bind: on, width: 32, height: 32, bg: 0xFFEB3B]
+    }
+}",
+    )
+    .unwrap();
+    // Sample the long stroke near its midpoint, away from antialiased edges.
+    for (scheme, ink) in [("--light", [17, 255, 34]), ("--dark", [51, 0, 68])] {
+        let Some(img) = render(scheme) else { return };
+        assert_eq!(img.get_pixel(181, 80).0, [0, 0, 0], "black on yellow");
+        assert_eq!(img.get_pixel(85, 80).0, ink, "{scheme} on_primary");
+    }
+    std::fs::write(
+        dir.join("main.byd"),
+        r"View Main() {
+    var on = true
+    let mark = style { color: 0xFF0000 on checked { color: 0x00FF00 } }
+    Row #[p: 24, gap: 16] {
+        Checkbox #[bind: on, width: 32, height: 32, color: 0xFF0000]
+        Checkbox #[indeterminate: true, width: 32, height: 32, color: 0x0000FF]
+        Checkbox #[..mark, bind: on, width: 32, height: 32]
+        Checkbox #[bind: on, width: 32, height: 32, bg: 0x111111]
+    }
+}",
+    )
+    .unwrap();
+    let check = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+        .arg("check")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{check:?}");
+    let img = render("--dark").unwrap();
+    assert_eq!(img.get_pixel(85, 80).0, [255, 0, 0]);
+    assert_eq!(img.get_pixel(176, 80).0, [0, 0, 255]);
+    assert_eq!(img.get_pixel(277, 80).0, [0, 255, 0]);
+    assert_eq!(img.get_pixel(373, 80).0, [255, 255, 255]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(target_os = "linux")]
+fn write_shot_package(kit: &Path) {
+    std::fs::create_dir_all(kit.join("src")).unwrap();
+    std::fs::create_dir_all(kit.join("fonts")).unwrap();
+    let fonts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/assets/fonts");
+    let display = "SpaceGrotesk-Variable.ttf";
+    std::fs::copy(fonts.join(display), kit.join("fonts").join(display)).unwrap();
+    std::fs::write(
+        kit.join("byard.toml"),
+        include_str!("../conformance/package_fonts/kit.toml"),
+    )
+    .unwrap();
+    std::fs::write(
+        kit.join("src/lib.byd"),
+        r#"View Title(text: Str) {
+    Text(text) #[font: "kit/Display", size: 34, color: 0x000000]
+}
+"#,
+    )
+    .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_scaled_shot_keeps_the_default_face_with_a_package_font() {
+    let dir = scratch_named("-scaled-package-font");
+    write_shot_package(&dir.join("kit"));
+    let manifest = include_str!("../conformance/package_fonts/byard.toml");
+    let control_manifest = "[project]\nname = \"c\"\nentry = \"src/main.byd\"\n";
+    let render = |name: &str, manifest: &str, source: &str| {
+        let project = dir.join(name);
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::write(project.join("byard.toml"), manifest).unwrap();
+        std::fs::write(project.join("src/main.byd"), source).unwrap();
+        let png = dir.join(format!("{name}.png"));
+        let out = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+            .arg("shot")
+            .arg(project)
+            .arg("-o")
+            .arg(&png)
+            .args(["--size", "440x300", "--scale", "2"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        if error.contains("no GPU adapter") {
+            return None;
+        }
+        assert!(out.status.success(), "{error}");
+        let image = image::open(png).unwrap().to_rgb8();
+        assert_eq!(image.dimensions(), (880, 600));
+        // This ends in the gap immediately after the first line at scale 2.
+        Some(image::imageops::crop_imm(&image, 0, 0, 880, 148).to_image())
+    };
+    let Some(app) = render(
+        "app",
+        manifest,
+        include_str!("../fixtures/package_font_shot/app.byd"),
+    ) else {
+        eprintln!("no GPU adapter, skipping byard shot");
+        return;
+    };
+    let control = render(
+        "control",
+        control_manifest,
+        include_str!("../fixtures/package_font_shot/control.byd"),
+    )
+    .unwrap();
+    assert!(control.pixels().any(|px| px.0 == [0, 0, 0]));
+    let changed = app
+        .pixels()
+        .zip(control.pixels())
+        .filter(|(app, control)| app != control)
+        .count();
+    assert_eq!(changed, 0, "first line differs in {}", dir.display());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn package_font_leaves_unstyled_text_alone() {
+    let dir = scratch_named("-package-font");
+    let app = dir.join("app");
+    let system = dir.join("system");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::create_dir_all(&system).unwrap();
+    write_shot_package(&dir.join("kit"));
+    // Space Mono lacks Ω. Its system fallback, Manrope, must also survive
+    // registration of a package face with an exact match for weight 400.
+    let fonts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/assets/fonts");
+    for name in ["SpaceMono-Regular.ttf", "Manrope-Variable.ttf"] {
+        std::fs::copy(fonts.join(name), system.join(name)).unwrap();
+    }
+    let config = dir.join("fonts.conf");
+    std::fs::write(
+        &config,
+        format!(
+            "<fontconfig><dir>{}</dir><alias><family>sans-serif</family>\
+         <prefer><family>Space Mono</family></prefer></alias></fontconfig>",
+            system.display()
+        ),
+    )
+    .unwrap();
+    let manifest = include_str!("../conformance/package_fonts/byard.toml");
+    let source = include_str!("../fixtures/package_font_shot/app.byd");
+    let render = |manifest: &str, source: &str| {
+        std::fs::write(app.join("byard.toml"), manifest).unwrap();
+        std::fs::write(app.join("src/main.byd"), source).unwrap();
+        let png = dir.join("out.png");
+        let out = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+            .env("FONTCONFIG_FILE", &config)
+            .arg("shot")
+            .arg(&app)
+            .arg("-o")
+            .arg(&png)
+            .args(["--size", "440x260", "--scale", "1"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        if error.contains("no GPU adapter") {
+            return None;
+        }
+        assert!(out.status.success(), "{error}");
+        Some(image::open(png).unwrap().to_rgb8())
+    };
+    let Some(mixed) = render(manifest, source) else {
+        return;
+    };
+    let plain = source
+        .lines()
+        .filter(|s| !s.contains("use kit") && !s.contains("k.Title") && !s.contains("Quoted"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let base = manifest.split_once("[dependencies]").unwrap().0;
+    let first = |img: &image::RgbImage| image::imageops::crop_imm(img, 0, 0, 440, 74).to_image();
+    let default = first(&render(base, &plain).unwrap());
+    assert_eq!(first(&mixed), default);
+    let named = source.replacen("#[size:", "#[font: \"kit/Display\", size:", 1);
+    assert_ne!(first(&render(manifest, &named).unwrap()), default);
+    // Centering makes the measured width observable in the glyph positions.
+    let omega = |s: &str| {
+        s.replace("Default 0123 Rag", "Default 0123 Rag Ω")
+            .replace("align: start", "align: center")
+    };
+    assert_eq!(
+        first(&render(manifest, &omega(source)).unwrap()),
+        first(&render(base, &omega(&plain)).unwrap())
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -1066,7 +1066,7 @@ pub fn parse_native_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, St
 
 /// Parses `[platform_views]`: the same shape as `[native_views]`, for the OS
 /// views a platform view hosts (RFC-0069 §2).
-fn parse_platform_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String> {
+pub fn parse_platform_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String> {
     parse_declared_views(table, "platform_views")
 }
 
@@ -1074,6 +1074,7 @@ fn parse_platform_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, Stri
 /// name in the manifest, so its errors name the one the author wrote.
 fn parse_declared_views(table: &toml::Table, key: &str) -> Result<Vec<NativeViewDecl>, String> {
     use byard_core::render::registry::DeclaredProp;
+    let table_key = key;
     let Some(value) = table.get(key) else {
         return Ok(Vec::new());
     };
@@ -1117,7 +1118,7 @@ fn parse_declared_views(table: &toml::Table, key: &str) -> Result<Vec<NativeView
                 continue;
             }
             if key == "commands" {
-                commands = parse_commands(name, spec, &err)?;
+                commands = parse_commands(name, spec, table_key_allows_returns(table_key), &err)?;
                 continue;
             }
             let (ty, layout) = match spec {
@@ -1178,11 +1179,18 @@ fn native_type(written: &str) -> Option<byard_core::render::registry::NativeProp
     }
 }
 
-/// `[native_views.Name.commands]`: each byld name to its argument types and
-/// return type (RFC-0070 §4).
+/// Whether commands in `table_key` may declare a return type (`native_views`
+/// may; `platform_views` run on the main thread and answer nothing).
+fn table_key_allows_returns(table_key: &str) -> bool {
+    table_key != "platform_views"
+}
+
+/// `[native_views.Name.commands]` or `[platform_views.Name.commands]`: each
+/// byld name to its argument types and return type (RFC-0070 §4).
 fn parse_commands(
     view: &str,
     value: &toml::Value,
+    allow_returns: bool,
     err: &impl Fn(String) -> String,
 ) -> Result<Vec<byard_core::render::registry::DeclaredCommand>, String> {
     use byard_core::render::registry::DeclaredCommand;
@@ -1232,12 +1240,20 @@ fn parse_commands(
         let returns = match spec.get("returns") {
             None => None,
             Some(toml::Value::String(written)) if written == "unit" => None,
-            Some(toml::Value::String(written)) => Some(native_type(written).ok_or_else(|| {
-                err(format!(
-                    "`{view}.commands.{name}`: unknown return type `{written}` \
-                     (one of int, float, bool, str, color, vec2, floats, unit)"
-                ))
-            })?),
+            Some(toml::Value::String(written)) => {
+                if !allow_returns {
+                    return Err(err(format!(
+                        "`{view}.commands.{name}`: a platform view command answers nothing, so \
+                         `returns` can only be `\"unit\"` or omitted"
+                    )));
+                }
+                Some(native_type(written).ok_or_else(|| {
+                    err(format!(
+                        "`{view}.commands.{name}`: unknown return type `{written}` \
+                         (one of int, float, bool, str, color, vec2, floats, unit)"
+                    ))
+                })?)
+            }
             Some(_) => {
                 return Err(err(format!(
                     "`{view}.commands.{name}`: `returns` is a type name"
@@ -3056,6 +3072,39 @@ mod tests {
         );
         assert_eq!(web.commands[2].returns, None, "`{{}}` returns nothing");
         assert_eq!(web.commands[3].returns, None, "`unit` returns nothing");
+    }
+
+    #[test]
+    fn platform_view_commands_are_read_and_non_unit_returns_are_refused() {
+        let views = parse_platform_views(
+            &"[platform_views.WebView]\nurl = \"str\"\n\
+              [platform_views.WebView.commands]\n\
+              goBack = {}\n\
+              find = { args = [\"str\"] }\n\
+              reload = { returns = \"unit\" }\n"
+                .parse::<toml::Table>()
+                .unwrap(),
+        )
+        .unwrap();
+        let [web] = views.as_slice() else {
+            panic!("{views:?}");
+        };
+        let names: Vec<&str> = web.commands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["goBack", "find", "reload"]);
+        assert_eq!(
+            web.commands[1].args,
+            [byard_core::render::registry::NativePropType::Str]
+        );
+        assert_eq!(web.commands[1].returns, None);
+
+        let err = parse_platform_views(
+            &"[platform_views.WebView.commands]\n\
+              goBack = { returns = \"bool\" }\n"
+                .parse::<toml::Table>()
+                .unwrap(),
+        )
+        .unwrap_err();
+        assert!(err.contains("answers nothing"), "{err}");
     }
 
     #[test]

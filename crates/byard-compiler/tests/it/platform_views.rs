@@ -28,6 +28,7 @@ impl PlatformViewMeta for WinProbe {
         name: "WinProbe",
         props: &[],
         events: &[],
+        commands: &[],
     };
 
     fn create() -> Box<dyn PlatformView> {

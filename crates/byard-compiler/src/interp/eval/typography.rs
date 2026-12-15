@@ -466,12 +466,17 @@ impl Interpreter {
             {
                 continue;
             }
-            errors.push(CompileError::UnknownFontFamily {
-                span,
-                name: name.clone(),
-                hint: crate::util::closest_match(&name, declared.iter().map(String::as_str))
-                    .map(str::to_string),
-            });
+            let hint = declared
+                .iter()
+                .map(String::as_str)
+                .find(|family| {
+                    family
+                        .split_once('/')
+                        .is_some_and(|(_, local)| local == name)
+                })
+                .or_else(|| crate::util::closest_match(&name, declared.iter().map(String::as_str)))
+                .map(str::to_owned);
+            errors.push(CompileError::UnknownFontFamily { span, name, hint });
         }
         Self::walk_font_members(&el.children, declared, icons, bound, errors);
         for slot in el.slot_members() {

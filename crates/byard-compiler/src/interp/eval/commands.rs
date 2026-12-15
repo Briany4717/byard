@@ -123,18 +123,14 @@ impl Interpreter {
             return Some(Box::new(|_| Value::Unit));
         }
 
-        // A platform view's OS half lives on the main thread, so its commands
-        // are queued there and answer nothing back (RFC-0069 §2). A name a
-        // native view registered stays the native view's.
-        if byard_core::render::registry::info(target.view.as_str()).is_none()
-            && byard_core::render::platform::info(target.view.as_str()).is_some()
-        {
-            return self.lower_platform_command(callee, args, span);
-        }
-
         let view = target.view.as_str().to_string();
         let method = field.as_str().to_string();
-        let Some(info) = byard_core::render::registry::info(&view) else {
+        let (commands, is_platform) = if let Some(info) = byard_core::render::registry::info(&view)
+        {
+            (info.commands, false)
+        } else if let Some(info) = byard_core::render::platform::info(&view) {
+            (info.commands, true)
+        } else {
             self.errors.push(CompileError::NotACommandTarget {
                 span: *field_span,
                 name: receiver.as_str().to_string(),
@@ -142,8 +138,8 @@ impl Interpreter {
             });
             return Some(Box::new(|_| Value::Unit));
         };
-        let Some(command) = info.commands.iter().find(|c| c.name == method) else {
-            let hint = crate::util::closest_match(&method, info.commands.iter().map(|c| c.name))
+        let Some(command) = commands.iter().find(|c| c.name == method) else {
+            let hint = crate::util::closest_match(&method, commands.iter().map(|c| c.name))
                 .map(str::to_string);
             self.errors.push(CompileError::UnknownCommand {
                 span: *field_span,
@@ -153,6 +149,14 @@ impl Interpreter {
             });
             return Some(Box::new(|_| Value::Unit));
         };
+
+        if is_platform && (ok.is_some() || err.is_some()) {
+            self.errors.push(CompileError::PlatformCommandHasNoReply {
+                span,
+                view: view.clone(),
+                command: method.clone(),
+            });
+        }
 
         if args.len() != command.args.len() {
             self.errors.push(CompileError::ArityMismatch {
@@ -176,6 +180,10 @@ impl Interpreter {
                     expected: says,
                 });
             }
+        }
+
+        if is_platform {
+            return Some(self.lower_platform_command(receiver, method, args, span));
         }
 
         let mut arg_computes: Vec<Lowered> = args

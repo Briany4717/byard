@@ -42,11 +42,20 @@ impl Controller for Tiles {
                 "tile".to_string(),
                 args.into_iter().next().unwrap_or(HostValue::Unit),
             )])),
+            // An image's pixels, from an allocation the test can recognise.
+            "pixels" => {
+                let pixels = byard_core::bridge::Bytes::from(vec![7_u8; 64 * 1024]);
+                PIXELS_SENT.store(pixels.as_ptr() as usize, Ordering::SeqCst);
+                Ok(HostValue::Bytes(pixels))
+            }
             other => Err(HostValue::Str(format!("no method {other}"))),
         };
         Box::pin(async move { out })
     }
 }
+
+/// Where the pixels the controller answered with live.
+static PIXELS_SENT: AtomicUsize = AtomicUsize::new(0);
 
 /// What the view has been told, as a test can see it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -59,6 +68,8 @@ struct Seen {
     /// comparing thread ids, because "only `Send` handles cross" is a claim
     /// about *where* code runs, not only about what it holds.
     off_thread: bool,
+    /// Where the pixels the view was handed live, if it was handed any.
+    pixels_at: Option<usize>,
 }
 
 static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
@@ -92,7 +103,11 @@ impl NativeView for Map {
         cx.call(
             key,
             "Tiles",
-            "fetch",
+            if self.zoom == PIXELS_ZOOM {
+                "pixels"
+            } else {
+                "fetch"
+            },
             vec![HostValue::Int(i64::from(
                 u32::try_from(self.zoom).unwrap_or(0),
             ))],
@@ -117,6 +132,9 @@ impl NativeView for Map {
         let mut seen = SEEN.lock().unwrap();
         let seen = seen.get_or_insert_with(Seen::default);
         seen.answers.push((key.0, tile));
+        if let HostValue::Bytes(pixels) = value {
+            seen.pixels_at = Some(pixels.as_ptr() as usize);
+        }
         // The delivery must happen on the thread the view renders on: that is
         // what makes it safe for a view to touch its own graphics-adjacent
         // state here at all (graphics state never leaves its thread).
@@ -223,6 +241,29 @@ fn seen() -> Seen {
 }
 
 const MAP: &str = "View Main() { TileMap #[zoom: 7, width: 100, height: 100] }";
+
+/// The zoom at which the test view asks for pixels instead of a tile record.
+const PIXELS_ZOOM: i64 = 99;
+
+#[test]
+fn pixels_reach_the_view_without_being_copied() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut harness = Harness::new(
+        "View Main() { TileMap #[zoom: 99, width: 100, height: 100] }",
+        true,
+    );
+    assert!(harness.pump(), "the reply was applied");
+    let sent = PIXELS_SENT.load(Ordering::SeqCst);
+    assert_ne!(sent, 0, "the controller answered with pixels");
+    assert_eq!(
+        seen().pixels_at,
+        Some(sent),
+        "the view reads the controller's own allocation: an image is shared \
+         across the bridge, never copied on the way"
+    );
+}
 
 #[test]
 fn a_view_asks_a_controller_and_is_answered_on_the_logic_thread() {

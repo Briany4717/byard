@@ -38,6 +38,10 @@ use macos as backend;
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as backend;
+#[cfg(all(target_os = "linux", test))]
+pub(crate) use linux::test_guard;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::{is_live_overlay, overlay_route};
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod other;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -101,6 +105,53 @@ impl PlatformPresenter for PlatformViewsShared {
         self.0
             .borrow_mut()
             .present(surface, changes, placements, overlays, host, present);
+    }
+}
+
+#[cfg(all(target_os = "linux", test))]
+impl PlatformViewsShared {
+    pub(crate) fn place_test_overlays(
+        &self,
+        surface: byard_core::SurfaceId,
+        changes: &[PlatformViewChange],
+        placements: &[Placement],
+        overlays: &[byard_core::render::PromotedOverlay],
+    ) {
+        let mut hosts = self.0.borrow_mut();
+        hosts.backend.begin();
+        for change in changes {
+            hosts.apply(change);
+        }
+        for placement in placements {
+            hosts.place(placement);
+        }
+        let mut seen = Vec::with_capacity(overlays.len());
+        for overlay in overlays {
+            seen.push(overlay.id);
+            let _ = hosts.backend.place_overlay(surface, overlay);
+        }
+        hosts.backend.retain_overlays(surface, &seen);
+        for placement in placements {
+            if let Some(entry) = hosts.live.iter().find(|l| l.id == placement.view) {
+                entry.host.after_present();
+            }
+        }
+        hosts.backend.commit();
+    }
+
+    pub(crate) fn wayland_overlay_surface(
+        &self,
+        surface: byard_core::SurfaceId,
+        id: byard_core::render::OverlayId,
+    ) -> Option<wayland_client::protocol::wl_surface::WlSurface> {
+        self.0.borrow().backend.wayland_overlay_surface(surface, id)
+    }
+
+    pub(crate) fn wayland_host_surface(
+        &self,
+        surface: byard_core::SurfaceId,
+    ) -> Option<wayland_client::protocol::wl_surface::WlSurface> {
+        self.0.borrow().backend.wayland_host_surface(surface)
     }
 }
 

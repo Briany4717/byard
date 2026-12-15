@@ -121,7 +121,7 @@ fn a_value_that_is_not_a_record_never_panics() {
         HostValue::Int(3),
         HostValue::Str("x".into()),
         HostValue::List(vec![HostValue::Int(1)]),
-        HostValue::Bytes(vec![1, 2]),
+        HostValue::Bytes(vec![1, 2].into()),
     ] {
         assert_eq!(Address::from_host(value).zip, None);
     }

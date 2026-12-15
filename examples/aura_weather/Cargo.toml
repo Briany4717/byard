@@ -13,7 +13,6 @@ publish = false
 byard = { path = "../../crates/byard" }
 # The map's tile controller: fetch a tile, decode it.
 reqwest = { workspace = true, features = ["rustls-tls-webpki-roots"] }
-image = { workspace = true, features = ["png"] }
 
 [lints]
 workspace = true
@@ -21,6 +20,8 @@ workspace = true
 # The tests read the app as its runtime does (the project, then the program)
 # and drive it through the interpreter, with no window.
 [dev-dependencies]
+# Encodes the PNG tiles the map tests serve.
+image = { workspace = true, features = ["png"] }
 byard-project  = { path = "../../crates/byard-project" }
 byard-compiler = { path = "../../crates/byard-compiler" }
 byard-core     = { path = "../../crates/byard-core" }

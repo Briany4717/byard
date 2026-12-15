@@ -35,6 +35,7 @@ pub mod engine;
 pub mod evaluator;
 pub mod frame;
 pub mod gpu;
+pub mod imaging;
 pub mod menu;
 pub mod platform;
 pub mod relay;

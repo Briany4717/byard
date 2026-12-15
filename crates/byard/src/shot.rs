@@ -573,7 +573,8 @@ impl Target {
             result: Ok(byard_core::encoder::texture_sampler::DecodedRgba {
                 width: image.width(),
                 height: image.height(),
-                bytes: image.into_rgba(),
+                // The snapshot's own buffer, handed over without a copy.
+                bytes: image.into_rgba().into(),
             }),
         };
         self.encoder.apply_decoded(decoded);

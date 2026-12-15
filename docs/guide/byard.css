@@ -268,9 +268,9 @@ pre > .buttons button.clip-button:hover::before { filter: none; }
 }
 .cards ul > li::before, .exercise::before { left: 0; background-position: left, top left, bottom left; }
 .cards ul > li::after, .exercise::after { right: 0; background-position: right, top right, bottom right; }
-.cards ul > li:is(:hover, :focus-within), .exercise:focus-within { --bracket: var(--signal-500); transition: none; }
-.cards ul > li:is(:hover, :focus-within)::before, .exercise:focus-within::before { transform: translateX(3px); }
-.cards ul > li:is(:hover, :focus-within)::after, .exercise:focus-within::after { transform: translateX(-3px); }
+.cards ul > li:is(:hover, :focus-within), .exercise:is(:hover, :focus-within) { --bracket: var(--signal-500); transition: none; }
+.cards ul > li:is(:hover, :focus-within)::before, .exercise:is(:hover, :focus-within)::before { transform: translateX(3px); }
+.cards ul > li:is(:hover, :focus-within)::after, .exercise:is(:hover, :focus-within)::after { transform: translateX(-3px); }
 @media (prefers-reduced-motion: reduce) {
   .cards ul > li, .cards ul > li::before, .cards ul > li::after,
   .exercise, .exercise::before, .exercise::after { transition: none; }

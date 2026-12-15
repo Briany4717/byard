@@ -1,0 +1,5 @@
+[package]
+name = "kit"
+version = "0.1.0"
+[assets.fonts]
+Display = "fonts/SpaceGrotesk-Variable.ttf"

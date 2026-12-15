@@ -165,7 +165,7 @@ View Bar(
     }
 }
 
-View MenuItem(label: Str, hint: Str, run: Fn() = {}) {
+View MenuRow(label: Str, hint: Str, run: Fn() = {}) {
     inject Theme as t
     Row #[
         height: 44,

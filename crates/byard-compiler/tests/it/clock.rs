@@ -56,6 +56,7 @@ impl Run {
             payload: None,
             time_ms: time,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         self.interp.dispatch_events(&[
             at(EventKind::PointerDown, time),

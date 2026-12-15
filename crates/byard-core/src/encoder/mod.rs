@@ -77,13 +77,17 @@ pub mod canvas_fill;
 pub mod canvas_shape;
 pub mod clip_mask;
 pub mod decorated_box;
+#[cfg(feature = "external-textures")]
+pub mod external_texture;
 pub mod gpu_timer;
 pub mod group;
 pub mod instance_arena;
 pub mod package_shader;
+pub mod persistent_texture;
 pub mod pipeline;
 pub mod ripple;
 pub mod text_glyph;
+pub mod texture_quad;
 pub mod texture_sampler;
 pub mod variation_glyphs;
 pub mod vector_msdf;
@@ -102,7 +106,6 @@ pub const GPU_UI_PASS_SCOPE: &str = "gpu.ui_pass";
 use std::sync::Arc;
 
 use bytemuck;
-use wgpu::util::DeviceExt;
 
 use crate::ByardError;
 use crate::frame::{
@@ -267,21 +270,26 @@ pub struct TargetKey(u64);
 /// Dropped after a hidden surface's grace period (RFC-0072 §3) and recreated
 /// full-size on the first frame after reveal, which forces a full redraw.
 struct PersistentTarget {
-    /// Retained colour target that `LoadOp::Load` + scissor draws land on.
-    color: wgpu::Texture,
+    /// Retained colour target that `LoadOp::Load` + scissor draws land on,
+    /// counted under [`crate::gpu::Kind::RedrawTarget`] while it lives.
+    color: crate::gpu::Tracked<wgpu::Texture>,
     /// Cached view of `color`.
     view: wgpu::TextureView,
-    /// Frame-local draw-order depth buffer (RFC-0011), sized to match `color`.
+    /// Frame-local draw-order depth buffer (RFC-0011), sized to match `color`
+    /// and counted with it. Kept for its accounting; the view is what draws.
+    _depth: crate::gpu::Tracked<wgpu::Texture>,
+    /// View of the depth buffer.
     depth_view: wgpu::TextureView,
 }
 
 impl PersistentTarget {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat, phys_w: u32, phys_h: u32) -> Self {
         let (color, view) = create_persistent_target(device, format, phys_w, phys_h);
-        let depth_view = create_depth_target(device, phys_w, phys_h);
+        let (depth, depth_view) = create_depth_target(device, phys_w, phys_h);
         Self {
             color,
             view,
+            _depth: depth,
             depth_view,
         }
     }
@@ -454,8 +462,8 @@ pub struct EncoderSubsystem {
     /// unconditionally **replaces** the destination regardless of its
     /// alpha, making it possible to genuinely wipe a rect.
     clear_pipeline: wgpu::RenderPipeline,
-    quad_buffer: wgpu::Buffer,
-    viewport_buffer: wgpu::Buffer,
+    quad_buffer: crate::gpu::Tracked<wgpu::Buffer>,
+    viewport_buffer: crate::gpu::Tracked<wgpu::Buffer>,
     /// The frame's clip table, as the fragment shaders read it (RFC-0037 clip
     /// masks). One 256-byte-aligned entry per clip, selected by the dynamic
     /// offset the clip-run walker sets; entry 0 is the "no clip" sentinel, so
@@ -463,7 +471,7 @@ pub struct EncoderSubsystem {
     /// already pay.
     ///
     /// Grow-only, like every other per-frame buffer here.
-    clip_buffer: wgpu::Buffer,
+    clip_buffer: crate::gpu::Tracked<wgpu::Buffer>,
     /// How many aligned entries [`clip_buffer`](Self::clip_buffer) can hold.
     clip_capacity: u32,
     /// The coverage strip for `clip(path)` (RFC-0037), bound beside the clip
@@ -482,6 +490,27 @@ pub struct EncoderSubsystem {
     image_sampler: wgpu::Sampler,
     /// Path-keyed cache of decoded image textures.
     texture_cache: texture_sampler::TextureCache,
+    /// Persistent textures native views own across frames, and their
+    /// per-view accounting (RFC-0069 §10a).
+    persistent_textures: persistent_texture::PersistentTextureStore,
+    /// Imported external textures and swap chains (RFC-0069 §10b).
+    #[cfg(feature = "external-textures")]
+    external_textures: external_texture::ExternalTextureStore,
+    /// Detected backend capability for importing external textures.
+    #[cfg(feature = "external-textures")]
+    external_support: crate::render::ExternalSupport,
+    /// Set by `wgpu::Device::set_device_lost_callback` when the device is lost.
+    #[cfg(feature = "external-textures")]
+    device_lost: Arc<std::sync::atomic::AtomicBool>,
+    /// External chain buffers read by the latest encoded frame, released via
+    /// `Queue::on_submitted_work_done` in `submit`.
+    #[cfg(feature = "external-textures")]
+    pending_external_releases: Vec<(Arc<crate::render::external::ExternalChainInner>, usize)>,
+    /// Reports evicted persistent textures to the logic thread, which hands
+    /// them to the views that owned them (RFC-0069 §10a). `None` until
+    /// [`set_texture_lost_sender`](Self::set_texture_lost_sender), so a bare
+    /// encoder (tests) evicts without a receiver.
+    texture_lost_tx: Option<crossbeam_channel::Sender<crate::render::TextureLost>>,
     /// `VectorMSDF` pipeline (RFC-0009 §1, the fifth pipeline), samples
     /// [`vector_atlas`](Self::vector_atlas) to draw crisp monochrome icons.
     /// `CanvasShape` pipeline (RFC-0020, the sixth pipeline), analytic-SDF
@@ -514,6 +543,16 @@ pub struct EncoderSubsystem {
     /// directly, this is the only place `Queue::write_texture` is called for
     /// it).
     vector_atlas: VectorAtlas,
+    /// Kept so [`VectorAtlas`] can rebuild its bind group when compacted on
+    /// critical memory pressure or expanded again on new uploads.
+    vector_atlas_layout: wgpu::BindGroupLayout,
+    vector_sampler: wgpu::Sampler,
+    /// `VectorInstance`s from the most recently encoded frame, used on critical
+    /// memory pressure to retain only the working set in [`vector_atlas`].
+    last_vectors: Vec<VectorInstance>,
+    /// Clip count from the most recently encoded frame, used to bound
+    /// `clip_buffer` when trimming staging slack.
+    last_clip_count: u32,
     /// Reports applied-upload ids back to whoever is re-sending unconfirmed
     /// `AtlasUpload`s (the dev JIT cache), installed via
     /// [`set_vector_ack_sender`](Self::set_vector_ack_sender). `None` skips
@@ -607,18 +646,26 @@ impl EncoderSubsystem {
         height: u32,
     ) -> Result<Self, ByardError> {
         // Static geometry shared by every SolidBox instance.
-        let quad_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("ByardCore - Static Quad Buffer"),
-            contents: bytemuck::cast_slice(QUAD_VERTICES),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
+        let quad_buffer = crate::gpu::Tracked::buffer_init(
+            &device,
+            crate::gpu::Kind::Staging,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("ByardCore - Static Quad Buffer"),
+                contents: bytemuck::cast_slice(QUAD_VERTICES),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        );
 
-        let viewport_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ByardCore - Viewport Uniform Buffer"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let viewport_buffer = crate::gpu::Tracked::buffer(
+            &device,
+            crate::gpu::Kind::Staging,
+            &wgpu::BufferDescriptor {
+                label: Some("ByardCore - Viewport Uniform Buffer"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ByardCore - Viewport Bind Group Layout"),
@@ -675,12 +722,16 @@ impl EncoderSubsystem {
         // Room for the sentinel plus a first handful of clips; grown, never
         // shrunk, like the instance arena.
         let clip_capacity: u32 = 16;
-        let clip_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ByardCore - Clip Table"),
-            size: CLIP_STRIDE * u64::from(clip_capacity),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let clip_buffer = crate::gpu::Tracked::buffer(
+            &device,
+            crate::gpu::Kind::Staging,
+            &wgpu::BufferDescriptor {
+                label: Some("ByardCore - Clip Table"),
+                size: CLIP_STRIDE * u64::from(clip_capacity),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
         let clip_masks = clip_mask::ClipMaskAtlas::new(&device, &queue).await?;
         let groups =
             group::GroupCompositor::new(&device, surface_format, quad_vertex_layout()).await?;
@@ -744,6 +795,16 @@ impl EncoderSubsystem {
         // Decorated-box and texture pipelines (RFC-0001 §3.1).
         let (decorated_pipeline, texture_pipeline, texture_bind_group_layout, image_sampler) =
             build_decorated_texture_pipelines(&device, &bind_group_layout, surface_format).await?;
+        // The draw half of persistent textures (RFC-0069 §10a): one texture
+        // per draw, sampled through the same group-1 layout the image
+        // pipeline uses.
+        let texture_quad_pipeline = texture_quad::build_pipeline(
+            &device,
+            &bind_group_layout,
+            &texture_bind_group_layout,
+            surface_format,
+        )
+        .await?;
 
         // `VectorMSDF` pipeline (RFC-0009 §1, the fifth pipeline).
         let vector_atlas_layout = vector_msdf::bind_group_layout(&device);
@@ -872,6 +933,9 @@ impl EncoderSubsystem {
         pipelines.register_core(texture_sampler::TextureSamplerPipeline::new(
             texture_pipeline,
         ))?;
+        pipelines.register_core(texture_quad::TextureQuadPipeline::new(
+            texture_quad_pipeline,
+        ))?;
         pipelines.register_core(vector_msdf::VectorMsdfPipeline::new(vector_pipeline))?;
         // RFC-0037 draws after the Tier-1 shapes it shares a canvas with,
         // which is where a fill belongs: a stroke over its own fill is the
@@ -888,6 +952,18 @@ impl EncoderSubsystem {
         for built in package_pipelines {
             pipelines.register(pipeline::PipelineOrder::Package, built)?;
         }
+
+        #[cfg(feature = "external-textures")]
+        let device_lost = {
+            let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let cb_flag = Arc::clone(&flag);
+            device.set_device_lost_callback(move |_reason, _message| {
+                cb_flag.store(true, std::sync::atomic::Ordering::Release);
+            });
+            flag
+        };
+        #[cfg(feature = "external-textures")]
+        let external_support = crate::render::ExternalSupport::from_device(&device);
 
         Ok(Self {
             device,
@@ -906,11 +982,25 @@ impl EncoderSubsystem {
             texture_bind_group_layout,
             image_sampler,
             texture_cache: texture_sampler::TextureCache::default(),
+            persistent_textures: persistent_texture::PersistentTextureStore::default(),
+            #[cfg(feature = "external-textures")]
+            external_textures: external_texture::ExternalTextureStore::new(),
+            #[cfg(feature = "external-textures")]
+            external_support,
+            #[cfg(feature = "external-textures")]
+            device_lost,
+            #[cfg(feature = "external-textures")]
+            pending_external_releases: Vec::new(),
+            texture_lost_tx: None,
             canvas_records,
             backdrop_pipelines,
             blur_scratch: backdrop::ScratchCache::new(),
             blur_auto_capable: false,
             vector_atlas,
+            vector_atlas_layout,
+            vector_sampler,
+            last_vectors: Vec::new(),
+            last_clip_count: 0,
             vector_ack_tx: None,
             io: None,
             surface_format,
@@ -1019,6 +1109,21 @@ impl EncoderSubsystem {
     #[must_use]
     pub fn has_target(&self, key: TargetKey) -> bool {
         self.t.key == key || self.parked.iter().any(|p| p.key == key)
+    }
+
+    /// Makes the target's next frame redraw everything.
+    ///
+    /// The incremental path trusts that a primitive at an index is the same
+    /// primitive as last frame. A promoted overlay's copy is rebuilt from
+    /// scratch every frame (RFC-0069 §6), so its indices mean nothing across
+    /// frames and only a full redraw is honest. Returns `false` for a target
+    /// this encoder does not know.
+    pub fn force_full_redraw(&mut self, key: TargetKey) -> bool {
+        if !self.bind_target(key) {
+            return false;
+        }
+        self.t.needs_full_redraw = true;
+        true
     }
 
     /// The format every surface of this encoder draws in.
@@ -1192,6 +1297,9 @@ impl EncoderSubsystem {
         self.round_open = true;
         self.text_pipeline.set_defer_atlas_trim(true);
         self.texture_cache.begin_frame();
+        self.persistent_textures.begin_frame();
+        #[cfg(feature = "external-textures")]
+        self.external_textures.begin_frame();
     }
 
     /// Closes the round: trims the glyph atlas and the image cache once, after
@@ -1204,6 +1312,35 @@ impl EncoderSubsystem {
         self.text_pipeline.set_defer_atlas_trim(false);
         self.text_pipeline.trim_atlas();
         self.texture_cache.trim();
+        self.trim_persistent_textures();
+    }
+
+    /// Evicts hidden persistent textures until their budgets hold, telling
+    /// the views that owned them (RFC-0069 §10a).
+    ///
+    /// Runs once a frame, or once a round, like the image cache's trim: between
+    /// two surfaces of one round it would evict what the second is about to
+    /// draw.
+    fn trim_persistent_textures(&mut self) {
+        let store = &mut self.persistent_textures;
+        let tx = &self.texture_lost_tx;
+        store.trim(|id| {
+            if let Some(tx) = tx {
+                let _ = tx.send(crate::render::TextureLost {
+                    view: id.view,
+                    key: id.key,
+                });
+            }
+        });
+        #[cfg(feature = "external-textures")]
+        if let Some(tx) = &self.texture_lost_tx {
+            self.external_textures.drain_lost(|id| {
+                let _ = tx.send(crate::render::TextureLost {
+                    view: id.view,
+                    key: id.key,
+                });
+            });
+        }
     }
 
     /// How many times the glyph atlas has been trimmed, for the assertion that
@@ -1278,6 +1415,15 @@ impl EncoderSubsystem {
         // that the pipelines themselves do not pay.
         crate::profile_scope!("encode.submit");
         self.queue.submit(std::iter::once(buffer));
+        #[cfg(feature = "external-textures")]
+        if !self.pending_external_releases.is_empty() {
+            let releases = std::mem::take(&mut self.pending_external_releases);
+            self.queue.on_submitted_work_done(move || {
+                for (chain, slot) in releases {
+                    chain.notify_released(slot);
+                }
+            });
+        }
         if self.gpu_timing_pending {
             self.gpu_timing_pending = false;
             if let Some(timer) = &mut self.gpu_timer {
@@ -1314,14 +1460,19 @@ impl EncoderSubsystem {
     /// instance arena makes.
     fn upload_clips(&mut self, table: &[crate::frame::ClipRect]) {
         let needed = u32::try_from(table.len() + 1).unwrap_or(u32::MAX);
+        self.last_clip_count = needed;
         if needed > self.clip_capacity {
             let capacity = needed.next_power_of_two();
-            self.clip_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("ByardCore - Clip Table"),
-                size: CLIP_STRIDE * u64::from(capacity),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            self.clip_buffer = crate::gpu::Tracked::buffer(
+                &self.device,
+                crate::gpu::Kind::Staging,
+                &wgpu::BufferDescriptor {
+                    label: Some("ByardCore - Clip Table"),
+                    size: CLIP_STRIDE * u64::from(capacity),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            );
             self.clip_capacity = capacity;
             self.viewport_bind_group = build_viewport_bind_group(
                 &self.device,
@@ -1533,23 +1684,165 @@ impl EncoderSubsystem {
             // dropped on a skip-frame.
             // The layers native views wrote this frame (RFC-0039), under the
             // same rule: written here and nowhere else, whether or not the
-            // frame goes on to draw.
+            // frame goes on to draw. Persistent textures (RFC-0069 §10a) are
+            // kept, written and released here too, before any pass opens.
+            if !self.round_open {
+                self.persistent_textures.begin_frame();
+                #[cfg(feature = "external-textures")]
+                self.external_textures.begin_frame();
+            }
+            #[cfg(feature = "external-textures")]
+            self.pending_external_releases.clear();
             for request in native.textures {
-                if let crate::render::OwnedTextureSource::Layer {
-                    pipeline,
-                    layer,
-                    pixels,
-                } = &request.source
-                {
-                    if !self
-                        .pipelines
-                        .write_layer(&self.queue, *pipeline, *layer, pixels)
-                    {
-                        refused_layer(pipeline.name(), *layer);
+                match &request.source {
+                    crate::render::OwnedTextureSource::Layer {
+                        pipeline,
+                        layer,
+                        pixels,
+                    } => {
+                        if !self
+                            .pipelines
+                            .write_layer(&self.queue, *pipeline, *layer, pixels)
+                        {
+                            refused_layer(pipeline.name(), *layer);
+                        }
                     }
+                    crate::render::OwnedTextureSource::Texture { view, key, desc } => {
+                        self.persistent_textures.keep(
+                            &self.device,
+                            &self.texture_bind_group_layout,
+                            &self.image_sampler,
+                            crate::render::PersistentTextureId {
+                                view: *view,
+                                key: *key,
+                            },
+                            *desc,
+                        );
+                    }
+                    crate::render::OwnedTextureSource::Touch { view, key } => {
+                        self.persistent_textures
+                            .touch(crate::render::PersistentTextureId {
+                                view: *view,
+                                key: *key,
+                            });
+                    }
+                    crate::render::OwnedTextureSource::Write {
+                        view,
+                        key,
+                        rect,
+                        pixels,
+                    } => {
+                        self.persistent_textures.write(
+                            &self.queue,
+                            crate::render::PersistentTextureId {
+                                view: *view,
+                                key: *key,
+                            },
+                            *rect,
+                            pixels,
+                        );
+                    }
+                    crate::render::OwnedTextureSource::Release { view, key } => {
+                        let id = crate::render::PersistentTextureId {
+                            view: *view,
+                            key: *key,
+                        };
+                        self.persistent_textures.release(id);
+                        #[cfg(feature = "external-textures")]
+                        self.external_textures.release(id);
+                    }
+                    crate::render::OwnedTextureSource::ReleaseView { view } => {
+                        self.persistent_textures.release_view(*view);
+                        #[cfg(feature = "external-textures")]
+                        self.external_textures.release_view(*view);
+                    }
+                    #[cfg(feature = "external-textures")]
+                    crate::render::OwnedTextureSource::ImportExternal {
+                        view,
+                        key,
+                        format,
+                        source,
+                    } => {
+                        self.external_textures.import_standalone(
+                            &self.device,
+                            &self.texture_bind_group_layout,
+                            &self.image_sampler,
+                            crate::render::PersistentTextureId {
+                                view: *view,
+                                key: *key,
+                            },
+                            *format,
+                            source,
+                        );
+                    }
+                    #[cfg(feature = "external-textures")]
+                    crate::render::OwnedTextureSource::ImportChainSlot {
+                        view,
+                        chain_key,
+                        slot,
+                        format,
+                        source,
+                        chain,
+                    } => {
+                        self.external_textures.import_chain_slot(
+                            &self.device,
+                            &self.texture_bind_group_layout,
+                            &self.image_sampler,
+                            crate::render::PersistentTextureId {
+                                view: *view,
+                                key: *chain_key,
+                            },
+                            *slot,
+                            *format,
+                            source,
+                            chain,
+                        );
+                    }
+                    #[cfg(feature = "external-textures")]
+                    crate::render::OwnedTextureSource::ResolveChain {
+                        view,
+                        key,
+                        chain: _,
+                    } => {
+                        self.external_textures.resolve_chain(
+                            crate::render::PersistentTextureId {
+                                view: *view,
+                                key: *key,
+                            },
+                            &self.device,
+                            &mut self.pending_external_releases,
+                        );
+                    }
+                    // The one-frame uploads of RFC-0039: recorded, and drawn
+                    // by nothing (see `upload_texture`'s deprecation).
+                    crate::render::OwnedTextureSource::Rgba8 { .. }
+                    | crate::render::OwnedTextureSource::Path(_) => {}
                 }
             }
-            let applied = self.vector_atlas.apply_uploads(&self.queue, atlas_uploads);
+            #[cfg(feature = "external-textures")]
+            {
+                self.external_textures.poll_pending();
+                if self.device_lost.load(std::sync::atomic::Ordering::Acquire) {
+                    self.external_textures.handle_device_lost();
+                }
+            }
+            // A batch that names a persistent texture keeps it for this frame
+            // even if the view emitted it without asking again.
+            for batch in native.batches {
+                if let Some(id) = batch.texture {
+                    self.persistent_textures.touch(id);
+                }
+            }
+            if !self.round_open {
+                self.trim_persistent_textures();
+            }
+            let applied = self.vector_atlas.apply_uploads(
+                &self.device,
+                &self.queue,
+                &self.vector_atlas_layout,
+                &self.vector_sampler,
+                atlas_uploads,
+            );
             if let Some(tx) = &self.vector_ack_tx {
                 for id in applied {
                     // The dev JIT cache may have already dropped this entry (a
@@ -1578,6 +1871,15 @@ impl EncoderSubsystem {
         let native_digest = native_batch_digest(native.batches);
         let native_changed = native_digest != self.t.last_native_digest;
         self.t.last_native_digest = native_digest;
+        // A persistent texture written or remade this frame changes pixels
+        // without changing the instance bytes that draw it, so the digest
+        // above cannot see it. Repaint in full rather than guess which quads
+        // sampled it: a write is occasional, a stale image is forever.
+        #[cfg(feature = "external-textures")]
+        let persistent_changed = self.persistent_textures.changed_this_frame()
+            || self.external_textures.changed_this_frame();
+        #[cfg(not(feature = "external-textures"))]
+        let persistent_changed = self.persistent_textures.changed_this_frame();
 
         if self.t.persistent.is_none() {
             self.t.persistent = Some(PersistentTarget::new(
@@ -1589,7 +1891,7 @@ impl EncoderSubsystem {
             self.t.needs_full_redraw = true;
         }
         let full_redraw = needs_full_redraw_this_frame(
-            self.t.needs_full_redraw || dirty.full || native_changed,
+            self.t.needs_full_redraw || dirty.full || native_changed || persistent_changed,
             self.t.last_instance_count,
             instances.len(),
             self.t.last_text_count,
@@ -1842,6 +2144,9 @@ impl EncoderSubsystem {
                     texture_depths: depths.texture,
                     canvas_depths: depths.canvas,
                     clips,
+                    persistent_textures: &self.persistent_textures,
+                    #[cfg(feature = "external-textures")]
+                    external_textures: &self.external_textures,
                 },
                 &segments,
                 dev_segment_start,
@@ -1891,6 +2196,9 @@ impl EncoderSubsystem {
                 depth_or_array_layers: 1,
             },
         );
+
+        self.last_vectors.clear();
+        self.last_vectors.extend_from_slice(vectors);
 
         // RFC-0030 §I1 sub-scope. Recording every primitive's bounds for next
         // frame's scissor is another whole-pool linear pass that used to sit
@@ -2046,6 +2354,11 @@ impl EncoderSubsystem {
             }
         } else {
             for t in textures {
+                // Already resident: uploaded by the host, as a platform view's
+                // snapshot is, so there is no file to decode.
+                if self.texture_cache.mark_used(&t.src) {
+                    continue;
+                }
                 let decoded = texture_sampler::DecodedImage {
                     src: t.src.clone(),
                     result: texture_sampler::decode_rgba(&t.src),
@@ -2079,6 +2392,106 @@ impl EncoderSubsystem {
     #[must_use]
     pub const fn texture_cache_bytes(&self) -> u64 {
         self.texture_cache.resident_bytes()
+    }
+
+    /// Sets how much VRAM persistent textures may hold before hidden ones are
+    /// evicted (RFC-0069 §10a), default
+    /// [`persistent_texture::DEFAULT_PERSISTENT_TEXTURE_BUDGET_BYTES`].
+    pub fn set_persistent_texture_budget(&mut self, bytes: u64) {
+        self.persistent_textures.set_budget(bytes);
+    }
+
+    /// Sets the per-view share of that budget, default
+    /// [`persistent_texture::DEFAULT_PER_VIEW_TEXTURE_BUDGET_BYTES`].
+    pub fn set_persistent_texture_per_view_budget(&mut self, bytes: u64) {
+        self.persistent_textures.set_per_view_budget(bytes);
+    }
+
+    /// VRAM currently held by persistent textures, in bytes (RFC-0069 §10a).
+    #[must_use]
+    pub const fn persistent_texture_bytes(&self) -> u64 {
+        self.persistent_textures.resident_bytes()
+    }
+
+    /// Bytes ever uploaded into persistent textures through writes
+    /// (RFC-0069 §10a). A steady frame that only draws does not move it.
+    #[must_use]
+    pub const fn persistent_texture_uploads(&self) -> u64 {
+        self.persistent_textures.uploaded_bytes()
+    }
+
+    /// Persistent textures evicted under a budget, ever (RFC-0069 §10a).
+    #[must_use]
+    pub const fn persistent_texture_evictions(&self) -> u64 {
+        self.persistent_textures.evictions()
+    }
+
+    /// How many persistent textures are held (RFC-0069 §10a).
+    #[must_use]
+    pub fn persistent_texture_count(&self) -> usize {
+        self.persistent_textures.len()
+    }
+
+    /// VRAM held by the persistent textures of `view`, in bytes
+    /// (RFC-0069 §10a).
+    #[must_use]
+    pub fn persistent_texture_view_bytes(&self, view: crate::render::NativeViewId) -> u64 {
+        self.persistent_textures.view_bytes(view)
+    }
+
+    /// Installs the channel evicted persistent textures are reported through,
+    /// for the logic thread to hand to the views that owned them
+    /// (RFC-0069 §10a).
+    pub fn set_texture_lost_sender(
+        &mut self,
+        tx: crossbeam_channel::Sender<crate::render::TextureLost>,
+    ) {
+        self.texture_lost_tx = Some(tx);
+    }
+
+    /// Sets the probed external-texture backend support for this encoder
+    /// (RFC-0069 §10b).
+    #[cfg(feature = "external-textures")]
+    pub fn set_external_support(&mut self, support: crate::render::ExternalSupport) {
+        self.external_support = support;
+    }
+
+    /// Returns the probed external-texture backend support (RFC-0069 §10b).
+    #[cfg(feature = "external-textures")]
+    #[must_use]
+    pub const fn external_support(&self) -> &crate::render::ExternalSupport {
+        &self.external_support
+    }
+
+    /// How many standalone external textures and chains are currently imported.
+    #[cfg(feature = "external-textures")]
+    #[must_use]
+    pub fn external_texture_count(&self) -> usize {
+        self.external_textures.len()
+    }
+
+    /// Total GPU memory footprint of currently imported external textures.
+    #[cfg(feature = "external-textures")]
+    #[must_use]
+    pub fn external_texture_bytes(&self) -> u64 {
+        self.external_textures.imported_bytes()
+    }
+
+    /// Marks the device lost on the encoder, dropping external textures and
+    /// reporting `on_texture_lost` notices (RFC-0069 §10b).
+    #[cfg(feature = "external-textures")]
+    pub fn notify_external_device_lost(&mut self) {
+        self.device_lost
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.external_textures.handle_device_lost();
+        if let Some(tx) = &self.texture_lost_tx {
+            self.external_textures.drain_lost(|id| {
+                let _ = tx.send(crate::render::TextureLost {
+                    view: id.view,
+                    key: id.key,
+                });
+            });
+        }
     }
 
     /// Installs the async-decode plumbing: the relay's I/O runtime handle
@@ -2124,6 +2537,95 @@ impl EncoderSubsystem {
             &self.image_sampler,
             decoded,
         );
+    }
+
+    /// Trims GPU and CPU encoder caches in response to system memory pressure
+    /// (RFC-0072 §4).
+    ///
+    /// - `Moderate`: trims off-screen decoded images above budget (0-frame idle
+    ///   threshold), shrinks CPU staging scratch and clip buffer slack, trims
+    ///   instance arena capacity above the 60-frame high-water mark, and trims
+    ///   the glyph atlas.
+    /// - `Critical`: all of `Moderate`, plus evicts all off-screen decoded
+    ///   images, rebuilds the glyph and vector atlases to the last frame's
+    ///   working set, and releases off-screen group and backdrop scratch layers.
+    pub fn trim_memory_pressure(&mut self, level: crate::MemoryPressure) {
+        self.texture_cache.trim_pressure(level);
+        // The decoders' idle buffers go with the decoded images they held,
+        // before the heap trim below returns their pages.
+        match level {
+            crate::MemoryPressure::Moderate => crate::imaging::trim_pool_to_recent(),
+            crate::MemoryPressure::Critical => crate::imaging::trim_pool(),
+        }
+        self.staging.release();
+        self.gpu_samples_scratch.clear();
+        self.gpu_samples_scratch.shrink_to_fit();
+
+        if self.arena.trim_slack(&self.device) {
+            self.canvas_records.refresh(&self.device, &self.arena);
+        }
+
+        let min_clips = self.last_clip_count.max(16).next_power_of_two();
+        if self.clip_capacity > min_clips {
+            self.clip_buffer = crate::gpu::Tracked::buffer(
+                &self.device,
+                crate::gpu::Kind::Staging,
+                &wgpu::BufferDescriptor {
+                    label: Some("ByardCore - Clip Table"),
+                    size: CLIP_STRIDE * u64::from(min_clips),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            );
+            self.clip_capacity = min_clips;
+            self.viewport_bind_group = build_viewport_bind_group(
+                &self.device,
+                &self.viewport_layout,
+                &self.viewport_buffer,
+                &self.clip_buffer,
+                &self.clip_masks,
+            );
+        }
+
+        self.text_pipeline
+            .trim_pressure(&self.device, &self.queue, level);
+
+        if level == crate::MemoryPressure::Critical {
+            self.vector_atlas.rebuild_to_working_set(
+                &self.device,
+                &self.queue,
+                &self.vector_atlas_layout,
+                &self.vector_sampler,
+                &self.last_vectors,
+            );
+            self.last_vectors.shrink_to_fit();
+            self.groups.release_target();
+            self.pipelines.trim_pressure(level);
+            self.blur_scratch.clear();
+            self.blur_scratch.shrink_to_fit();
+
+            self.t.viewport_dirty = true;
+            self.t.needs_full_redraw = true;
+            for parked in &mut self.parked {
+                parked.viewport_dirty = true;
+                parked.needs_full_redraw = true;
+                if parked.persistent.is_none()
+                    && let Some(text) = parked.text.as_mut()
+                {
+                    TextGlyphPipeline::clear_parked_target(text);
+                }
+            }
+            // Let the driver finish with the buffers just dropped before the
+            // background worker hands the pages back.
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            crate::telemetry::request_heap_trim();
+        }
+    }
+
+    /// Physical edge length of the MSDF vector atlas texture, for tests.
+    #[must_use]
+    pub const fn vector_atlas_size(&self) -> u32 {
+        self.vector_atlas.physical_size()
     }
 }
 
@@ -2263,6 +2765,7 @@ pub(crate) struct FrameStaging {
 pub(crate) struct StagingScratch {
     decorated: Vec<decorated_box::DecoratedInstance>,
     canvas: Vec<canvas_shape::CanvasShapeInstance>,
+    vectors: Vec<VectorInstance>,
     depth: Vec<f32>,
 }
 
@@ -2303,6 +2806,8 @@ pub struct StagedBatch {
     /// run, so a batch that forgets its own clip does not draw unclipped, it
     /// draws under whatever rectangle the scene happened to leave behind.
     clip: Option<crate::render::ClipShape>,
+    /// The persistent texture it draws, for `texture_quad` (RFC-0069 §10a).
+    texture: Option<crate::render::PersistentTextureId>,
 }
 
 impl FrameStaging {
@@ -2343,6 +2848,8 @@ impl FrameStaging {
         self.scratch.decorated.shrink_to_fit();
         self.scratch.canvas.clear();
         self.scratch.canvas.shrink_to_fit();
+        self.scratch.vectors.clear();
+        self.scratch.vectors.shrink_to_fit();
         self.scratch.depth.clear();
         self.scratch.depth.shrink_to_fit();
     }
@@ -2495,6 +3002,10 @@ struct DrawPrimitives<'a> {
     canvas_depths: &'a [f32],
     /// Content-clip table + per-pool clip slices (RFC-0005 `ScrollView`).
     clips: FrameClips<'a>,
+    /// Persistent textures a `texture_quad` batch binds (RFC-0069 §10a).
+    persistent_textures: &'a persistent_texture::PersistentTextureStore,
+    #[cfg(feature = "external-textures")]
+    external_textures: &'a external_texture::ExternalTextureStore,
 }
 
 /// One contiguous slice of the frame's draw stream, rendered inside a single
@@ -2578,7 +3089,18 @@ fn stage_segment(
         sub_slice(primitives.canvas_depths, &seg.canvas),
         record_base,
     );
-    out.vector = arena.push_vertex(&primitives.vectors[seg.vector.clone()]);
+    out.vector = if primitives.vector_atlas.is_compacted() {
+        let slice = &primitives.vectors[seg.vector.clone()];
+        scratch.vectors.clear();
+        scratch.vectors.extend(
+            slice
+                .iter()
+                .map(|&inst| primitives.vector_atlas.remap_instance(inst)),
+        );
+        arena.push_vertex(&scratch.vectors)
+    } else {
+        arena.push_vertex(&primitives.vectors[seg.vector.clone()])
+    };
     canvas_fill::stage(
         arena,
         &mut out.fills,
@@ -2631,6 +3153,7 @@ fn stage_native_batches(
             depths,
             count: batch.count,
             clip: batch.clip,
+            texture: batch.texture,
         });
     }
 }
@@ -2657,6 +3180,7 @@ fn native_batch_digest(batches: &[crate::render::NativeBatch]) -> u64 {
         batch.pipeline.name().hash(&mut hasher);
         batch.count.hash(&mut hasher);
         batch.bytes.hash(&mut hasher);
+        batch.texture.hash(&mut hasher);
         batch.depth.to_bits().hash(&mut hasher);
         match batch.clip {
             None => 0u8.hash(&mut hasher),
@@ -3309,6 +3833,10 @@ fn draw_ui_pass(
                     quad_buffer,
                     records_bind_group: &records.bind_group,
                     vector_atlas,
+                    texture: staged.texture,
+                    persistent_textures: primitives.persistent_textures,
+                    #[cfg(feature = "external-textures")]
+                    external_textures: primitives.external_textures,
                 },
             );
             if !known {
@@ -3400,25 +3928,29 @@ fn create_persistent_target(
     format: wgpu::TextureFormat,
     width: u32,
     height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
+) -> (crate::gpu::Tracked<wgpu::Texture>, wgpu::TextureView) {
     // wgpu textures must be at least 1×1; a window can in principle report
     // a momentary zero-sized client area mid-resize.
     let width = width.max(1);
     let height = height.max(1);
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("ByardCore - Persistent UI Colour Target"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
+    let texture = crate::gpu::Tracked::texture(
+        device,
+        crate::gpu::Kind::RedrawTarget,
+        &wgpu::TextureDescriptor {
+            label: Some("ByardCore - Persistent UI Colour Target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
         },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
+    );
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     (texture, view)
 }
@@ -3426,24 +3958,33 @@ fn create_persistent_target(
 /// Creates the frame-local draw-order depth target's view (RFC-0011). Sized to
 /// match [`create_persistent_target`]; `RENDER_ATTACHMENT` only (never copied to
 /// the swapchain, depth is scratch, discarded at the end of each pass).
-fn create_depth_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
+fn create_depth_target(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+) -> (crate::gpu::Tracked<wgpu::Texture>, wgpu::TextureView) {
     let width = width.max(1);
     let height = height.max(1);
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("ByardCore - Draw-Order Depth Target"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
+    let texture = crate::gpu::Tracked::texture(
+        device,
+        crate::gpu::Kind::RedrawTarget,
+        &wgpu::TextureDescriptor {
+            label: Some("ByardCore - Draw-Order Depth Target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
         },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: DEPTH_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (texture, view)
 }
 
 /// Deliberately generous (over-estimating) bounding box for a [`TextLine`],

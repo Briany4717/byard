@@ -34,25 +34,42 @@ pub mod encoder;
 pub mod engine;
 pub mod evaluator;
 pub mod frame;
+pub mod gpu;
+pub mod imaging;
+pub mod menu;
 pub mod platform;
 pub mod relay;
 pub mod render;
 pub mod surface;
 pub mod telemetry;
 pub mod text;
+pub mod window;
+
+/// The borrowed-handle traits [`window::WindowContext`] implements, so an app
+/// can name `HasWindowHandle` without a dependency of its own (RFC-0069 §1).
+pub use raw_window_handle;
 
 pub use clipboard::{Clipboard, MemoryClipboard};
 pub use encoder::BoxInstance;
 pub use encoder::text_glyph::TextLine;
 pub use engine::{Census, Engine, Gpu, SurfaceTarget};
+pub use menu::{
+    ContextMenuDesc, EditCommand, MenuBarDesc, MenuChange, MenuCommand, MenuDesc, MenuEntry,
+    MenuId, MenuItemDesc, MenuItemId, MenuRole,
+};
 pub use platform::{
-    CursorIcon, DragOutKind, DragOutRequest, DropData, DropKind, EventKind, ImeEvent, InputEvent,
-    InputPayload, KeyChord, KeyModifiers, PlatformHost, PointerButton, PointerState, WindowSize,
+    ClickCount, CursorIcon, DragOutKind, DragOutRequest, DropData, DropKind, EventKind,
+    GesturePhase, ImeEvent, InputEvent, InputPayload, KeyChord, KeyModifiers, MemoryPressure,
+    OpenItem, PhysicalKey, PlatformFocusChange, PlatformHost, PointerButton, PointerId,
+    PointerState, SwipeDirection, WindowSize,
 };
 pub use relay::Wake;
 pub use surface::{
-    HIDDEN_GRACE, PerSurface, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind, SurfaceSpec,
-    SurfaceVisibility,
+    HIDDEN_GRACE, PerSurface, SafeInsets, ScreenInfo, SurfaceChange, SurfaceId, SurfaceKind,
+    SurfaceSpec, SurfaceVisibility, Titlebar,
+};
+pub use window::{
+    WindowContext, WindowEntry, WindowHandleSource, WindowView, WindowViews, Windows,
 };
 
 /// Trait representing a logic tick execution runner.
@@ -80,6 +97,25 @@ pub trait LogicRuntime {
     fn apply_io_results(&mut self, _results: Vec<relay::IoResult>) -> bool {
         false
     }
+
+    /// The menu changes the tick made, in order (RFC-0071 §3): what the relay
+    /// hands the main thread so it can install a menu bar or open a context
+    /// menu. Drained after every tick, so nothing piles up.
+    ///
+    /// Defaulted to none, so a runtime with no menus, every existing one, is
+    /// unaffected.
+    fn take_menu_changes(&mut self) -> Vec<crate::menu::MenuChange> {
+        Vec::new()
+    }
+
+    /// The render thread evicted persistent textures this runtime's views
+    /// owned (RFC-0069 §10a), so each view can upload again when it has the
+    /// pixels. Called on the logic thread before the tick that follows the
+    /// eviction.
+    ///
+    /// Defaulted to nothing, so a runtime with no native views, every
+    /// existing one, is unaffected.
+    fn on_texture_lost(&mut self, _lost: &[render::TextureLost]) {}
 
     /// Whether the frame just produced is not the last word: something is
     /// still moving, or this tick changed state that only the next tick can

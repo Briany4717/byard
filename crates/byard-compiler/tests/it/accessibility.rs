@@ -193,7 +193,7 @@ fn an_element_with_a_tap_handler_is_a_button_whatever_it_is_called() {
 #[test]
 fn a_native_view_is_a_group_unless_it_declares_otherwise() {
     use byard_core::render::registry::{DeclaredProp, declare};
-    assert!(declare("A11yProbeView", &[] as &[DeclaredProp]));
+    assert!(declare("A11yProbeView", &[] as &[DeclaredProp], &[], &[]));
     let run = Run::start(
         r#"View Main() { Column { A11yProbeView #[a11y_label: "Chart", width: 50, height: 40] } }"#,
     );
@@ -965,6 +965,7 @@ fn a_request_for_something_that_cannot_be_focused_changes_nothing() {
         payload: Some(byard_core::InputPayload::Element(label.0)),
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     run.interp.dispatch_events(&[forged]);
     run.render(true);
@@ -1015,4 +1016,194 @@ fn a_multiline_field_says_so_and_a_single_line_one_does_not() {
     assert!(multi(", min_lines: 2, max_lines: 5"));
     assert!(!multi(""));
     assert!(!multi(", lines: 1"));
+}
+
+// ── Native and platform views (RFC-0069 §8) ────────────────────────────
+
+/// What the described view was told, and how often it was asked.
+static DESCRIBED_ACTIONS: std::sync::Mutex<Vec<AccessAction>> = std::sync::Mutex::new(Vec::new());
+static DESCRIBED_ASKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A native view with bars: two children of its own, each where it draws.
+#[derive(Default)]
+struct Described;
+
+impl byard_core::render::NativeProps for Described {}
+
+impl byard_core::render::NativeView for Described {
+    fn render(
+        &mut self,
+        _layout: byard_core::render::Layout,
+        _cx: &mut byard_core::render::RenderCtx<'_>,
+    ) {
+    }
+
+    fn accessibility(
+        &self,
+        layout: byard_core::render::Layout,
+    ) -> Option<byard_core::access::NativeAccessible> {
+        use byard_core::access::{AccessRole, NativeAccessible};
+        DESCRIBED_ASKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let [x, y, w, h] = layout.rect;
+        Some(
+            NativeAccessible::new(AccessRole::Image)
+                .with_label("bars from the view")
+                .with_child(
+                    byard_core::frame::Rect::new(x, y, w / 2.0, h),
+                    NativeAccessible::new(AccessRole::Image).with_label("first"),
+                )
+                .with_child(
+                    byard_core::frame::Rect::new(x + w / 2.0, y, w / 2.0, h),
+                    NativeAccessible::new(AccessRole::Image).with_label("second"),
+                ),
+        )
+    }
+
+    fn on_access_action(&mut self, action: AccessAction) {
+        DESCRIBED_ACTIONS.lock().unwrap().push(action);
+    }
+}
+
+impl byard_core::render::NativeViewMeta for Described {
+    const INFO: byard_core::render::NativeViewInfo = byard_core::render::NativeViewInfo {
+        name: "DescribedProbe",
+        props: &[],
+        events: &[],
+        commands: &[],
+    };
+
+    fn create() -> Box<dyn byard_core::render::NativeView> {
+        Box::new(Self)
+    }
+}
+
+#[test]
+fn a_native_view_describes_itself_and_hears_the_actions_on_its_nodes() {
+    use byard_core::access::AccessForeign;
+    use byard_core::render::registry::register;
+
+    register::<Described>();
+    let mut run = Run::start(
+        r#"View Main() { Column { DescribedProbe #[a11y_label: "Chart", width: 100, height: 60] } }"#,
+    );
+    let chart = run.named("Chart");
+    assert_eq!(
+        chart.role,
+        AccessRole::Image,
+        "the view's role, where the element declared none"
+    );
+    assert!(matches!(chart.foreign, Some(AccessForeign::Native(_))));
+    let chart_id = chart.id;
+    let text = run.access().to_text();
+    assert!(text.contains("first") && text.contains("second"), "{text}");
+    let first = run.named("first");
+    assert_eq!(first.parent, Some(chart_id), "{text}");
+    assert!(
+        first.id.0 >= 1 << 30,
+        "a view's child gets an id no element uses: {}",
+        first.id.0
+    );
+    assert_eq!(first.bounds.width, 50.0);
+    assert_eq!(first.bounds.height, 60.0);
+    let first_id = first.id;
+
+    run.ask(first_id, AccessAction::Press);
+    assert_eq!(
+        *DESCRIBED_ACTIONS.lock().unwrap(),
+        [AccessAction::Press],
+        "the view hears the action of the node it described"
+    );
+}
+
+#[test]
+fn a_view_describes_nothing_to_a_frame_that_asked_for_no_tree() {
+    use byard_core::render::registry::register;
+
+    register::<Described>();
+    let mut run = Run::lowered(
+        r#"View Main() { Column { DescribedProbe #[a11y_label: "Chart", width: 100, height: 60] } }"#,
+    );
+    let before = DESCRIBED_ASKS.load(std::sync::atomic::Ordering::Relaxed);
+    run.render(false);
+    assert_eq!(
+        DESCRIBED_ASKS.load(std::sync::atomic::Ordering::Relaxed),
+        before,
+        "no tree is built, so the view is never asked"
+    );
+    assert_eq!(run.interp.access_scratch_capacity(), 0);
+    run.render(true);
+    assert!(DESCRIBED_ASKS.load(std::sync::atomic::Ordering::Relaxed) > before);
+}
+
+#[test]
+fn a_platform_view_is_a_group_in_the_tree_and_focus_moves_into_and_out_of_it() {
+    use byard_core::access::AccessForeign;
+    use byard_core::platform::{EventKind, InputEvent, InputPayload};
+    use byard_core::relay::InputSender;
+    use byard_core::render::PlatformViewChange;
+    use byard_core::render::platform::declare;
+
+    declare("A11yPlatformProbe", &[], &[], &[]);
+    let mut run = Run::lowered(
+        r#"View Main() {
+            Column {
+                A11yPlatformProbe #[a11y_label: "page", width: 200, height: 100]
+                Button("After") #[width: 80, height: 30] => 0
+            }
+        }"#,
+    );
+    run.render(true);
+    let page = run.named("page");
+    assert_eq!(page.role, AccessRole::Group);
+    assert!(page.flags.contains(AccessFlags::FOCUSABLE));
+    assert_eq!(page.actions, AccessActions::FOCUS);
+    let view = match page.foreign {
+        Some(AccessForeign::Platform(view)) => view,
+        other => panic!("platform view expected, got {other:?}"),
+    };
+    let page_id = page.id;
+    let after = run.named("After").id;
+    assert!(
+        run.access()
+            .to_text()
+            .contains("platform view Group \"page\""),
+        "{}",
+        run.access().to_text()
+    );
+
+    let changes = byard_core::relay::PlatformChangeSender::new();
+    let (input, _input_rx) = crossbeam_channel::unbounded();
+    run.interp
+        .set_platform_channels(changes.clone(), InputSender::new(input));
+    // The OS view is asked for on the first frame drawn with a channel to ask
+    // through, so that frame comes before any focus can reach it.
+    run.render(true);
+    assert!(
+        matches!(changes.drain().as_slice(), [PlatformViewChange::Create { view: v, .. }] if *v == view)
+    );
+
+    // A reader focuses the platform view: Byard's focus follows, and the OS
+    // view is told to take it.
+    run.ask(page_id, AccessAction::Focus);
+    assert_eq!(run.interp.router.focused(), Some(page_id.0));
+    assert!(
+        matches!(changes.drain().as_slice(), [PlatformViewChange::Focus { view: v, .. }] if *v == view)
+    );
+
+    // The OS view lets Tab go: focus leaves it for the next stop, and it is
+    // told to let go.
+    run.interp.dispatch_events(&[InputEvent {
+        kind: EventKind::PlatformFocus,
+        payload: Some(InputPayload::PlatformFocus {
+            view,
+            change: byard_core::PlatformFocusChange::LeftForward,
+        }),
+        ..InputEvent::default()
+    }]);
+    // The OS view hears it at the next frame, as it heard the focus.
+    run.render(true);
+    assert_eq!(run.interp.router.focused(), Some(after.0));
+    assert!(
+        matches!(changes.drain().as_slice(), [PlatformViewChange::Blur { view: v }] if *v == view)
+    );
 }

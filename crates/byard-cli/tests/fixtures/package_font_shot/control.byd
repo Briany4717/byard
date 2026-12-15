@@ -1,0 +1,5 @@
+View Main() {
+    Column #[p: 24, gap: 12, bg: 0xFFFFFF, grow: 1, align: start] {
+        Text("Default 0123 Rag") #[size: 34, color: 0x000000]
+    }
+}

@@ -1123,3 +1123,88 @@ fn the_window_is_made_only_when_a_program_reads_it() {
     used.render(&tree, &mut frame, 640.0, 300.0);
     assert_eq!(used.ctx.peek_signal(w), Value::Float(640.0));
 }
+
+/// RFC-0073 §1: the one window has safe insets too, all zero until the
+/// platform says where its buttons are.
+#[test]
+fn the_safe_insets_of_the_one_window_follow_the_platform() {
+    let (mut interp, tree) = lower_named(
+        "View Main() { Text(\"{window.safe_insets.left}\") }",
+        "Main",
+    );
+    let mut frame = byard_core::frame::RenderFrame::new();
+    interp.tick();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    let text = |f: &byard_core::frame::RenderFrame| {
+        f.texts()
+            .iter()
+            .map(|t| t.text.clone())
+            .collect::<Vec<String>>()
+    };
+    assert_eq!(text(&frame), ["0"]);
+    interp.set_safe_insets(
+        byard_core::SurfaceId::MAIN,
+        byard_core::SafeInsets {
+            left: 12.0,
+            ..byard_core::SafeInsets::ZERO
+        },
+    );
+    interp.tick();
+    frame.clear();
+    interp.render(&tree, &mut frame, 400.0, 300.0);
+    assert_eq!(text(&frame), ["12"]);
+}
+
+#[test]
+fn theme_shadow_layers_follow_the_scheme_in_a_style_state() {
+    let parsed = parse(
+        "View Main() {
+        inject Theme as t
+        let raised = style {
+            bg: 0xFFFFFF
+            on disabled {
+                shadow: [(y: 2, color: t.primary), (y: 4, color: t.primary.alpha(0.3))]
+            }
+        }
+        Box #[..raised, disabled: true, width: 120, height: 80] {}
+    }",
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    interp.set_theme(super::super::theme::Theme::byard_base());
+    let tree = interp.lower_view(&parsed.views[0], &[]);
+    for dark in [false, true] {
+        interp.set_theme_dark(dark);
+        interp.tick();
+        let mut frame = byard_core::frame::RenderFrame::new();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+        let primary = crate::interp::intrinsics::color_rgba_auto(
+            interp.theme.color("primary", dark).unwrap(),
+        );
+        let mut translucent = primary;
+        translucent[3] = 77.0 / 255.0;
+        let layers = frame.decorated();
+        assert_eq!(layers.len(), 2);
+        assert_eq!(layers[0].shadow_color, translucent);
+        assert_eq!(layers[1].shadow_color, primary);
+    }
+}
+
+#[test]
+fn theme_shadow_in_a_stored_list_keeps_its_colour() {
+    let mut interp = Interpreter::new();
+    interp.set_theme(super::super::theme::Theme::byard_base());
+    let frame = theme_render(
+        &mut interp,
+        "View Main() {
+        inject Theme as t
+        let layers = [(y: 4, color: t.primary)]
+        Box #[width: 120, height: 80, bg: 0xFFFFFF, shadow: layers] {}
+    }",
+    );
+    assert_eq!(
+        frame.decorated()[0].shadow_color,
+        crate::interp::intrinsics::color_rgba_auto(interp.theme.primary())
+    );
+}

@@ -363,7 +363,9 @@ impl Interpreter {
     /// for a value that is always a compile-time keyword.
     pub(super) fn enum_token(value: &Expr) -> Option<&str> {
         match value {
-            Expr::Ident(sym, _) => Some(sym.as_str()),
+            // A keyword may be written with a leading dot (`.hidden`), which
+            // the parser reads as the class reference it is everywhere else.
+            Expr::Ident(sym, _) | Expr::ClassRef(sym, _) => Some(sym.as_str()),
             // A keyword may also be written as a plain string literal
             // (`fit: "cover"`). A single, non-interpolated run is a token; an
             // interpolated string is not.
@@ -454,7 +456,9 @@ impl Interpreter {
 
         let mut style = ContainerStyle::default();
         style.direction = match element_name {
-            "Row" => FlexDir::Row,
+            // RFC-0071 §3: a drawn menu bar is a row of titles, and an item a
+            // row of its label and its chord.
+            "Row" | "MenuBar" | "MenuItem" => FlexDir::Row,
             _ => FlexDir::Column,
         };
         // RFC-0005 `ScrollView`: a scroll container, content is measured at
@@ -965,7 +969,7 @@ impl Interpreter {
             _ => 0.0,
         };
         let colour = |v: &Value| match v {
-            Value::Int(c) => super::intrinsics::color_to_rgba(*c, true),
+            Value::Int(c) => super::intrinsics::color_rgba_auto(*c),
             _ => super::intrinsics::color_to_rgba(DEFAULT_SHADOW_COLOR, true),
         };
         let named = fields.iter().any(|(n, _)| n.is_some());
@@ -1248,10 +1252,10 @@ impl Interpreter {
         }
     }
 
-    /// Evaluates a shadow `color` field (a `0xAARRGGBB` literal) to RGBA.
+    /// Evaluates a shadow colour, treating RGB values as opaque.
     fn eval_shadow_color(&mut self, e: &Expr) -> [f32; 4] {
         let packed = self.eval_color_expr(e).unwrap_or(DEFAULT_SHADOW_COLOR);
-        super::intrinsics::color_to_rgba(packed, true)
+        super::intrinsics::color_rgba_auto(packed)
     }
 
     pub(super) fn resolve_radii(&mut self, attrs: &[Attr], name: &str) -> [f32; 4] {

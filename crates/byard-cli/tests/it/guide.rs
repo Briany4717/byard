@@ -24,6 +24,10 @@
 //!   compiler's words. Every non-empty line must appear in a diagnostic the
 //!   block really produces, as `error[Kind]: message`.
 //! - ```` ```toml ```` must parse as TOML (`toml,ignore` is skipped).
+//! - ```` ```toml,native_views ```` declares native views for the `byld` samples
+//!   after it, as `byard.toml` would, so a chapter can show commands on one.
+//! - ```` ```toml,platform_views ```` declares platform views for the `byld`
+//!   samples after it, as `byard.toml` would.
 //! - ```` ```rust,ignore,excerpt ```` is a piece of real Rust: every non-blank
 //!   line must appear, as written, in a `.rs` file of the repository or in the
 //!   README. (`ignore` keeps mdBook from compiling it; `excerpt` is the tag this
@@ -378,26 +382,16 @@ fn check_samples(blocks: &[Block]) -> Result<Tally, String> {
     let mut shown: Option<(usize, Vec<String>)> = None;
 
     for (index, block) in blocks.iter().enumerate() {
+        if block.language() == "toml" && block.has("native_views") {
+            declare_views_block(block, &mut problems);
+            continue;
+        }
+        if block.language() == "toml" && block.has("platform_views") {
+            declare_platform_views_block(block, &mut problems);
+            continue;
+        }
         if block.language() == "diagnostic" {
-            let follows = shown.as_ref().is_some_and(|(prev, _)| prev + 1 == index);
-            let Some((_, produced)) = shown.as_ref().filter(|_| follows) else {
-                let _ = writeln!(
-                    problems,
-                    "{}: a `diagnostic` block must come straight after a `byld,fails` or `byld,faults` block",
-                    block.place()
-                );
-                continue;
-            };
-            for quoted in block.body.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                if !produced.iter().any(|p| p.contains(quoted)) {
-                    let _ = writeln!(
-                        problems,
-                        "{}: the guide quotes a diagnostic the sample does not produce:\n    {quoted}\n  it produces:\n{}",
-                        block.place(),
-                        indent_lines(produced)
-                    );
-                }
-            }
+            shown = check_diagnostic_block(index, block, shown, &mut problems);
             continue;
         }
         if block.language() != "byld" {
@@ -482,11 +476,108 @@ fn indent_lines(lines: &[String]) -> String {
         .join("\n")
 }
 
+/// Checks one `diagnostic` block against the messages of the `fails` or
+/// `faults` block just before it, and returns what a later one follows.
+fn check_diagnostic_block(
+    index: usize,
+    block: &Block,
+    shown: Option<(usize, Vec<String>)>,
+    problems: &mut String,
+) -> Option<(usize, Vec<String>)> {
+    let follows = shown.as_ref().is_some_and(|(prev, _)| prev + 1 == index);
+    let Some((_, produced)) = shown.as_ref().filter(|_| follows) else {
+        let _ = writeln!(
+            problems,
+            "{}: a `diagnostic` block must come straight after a `byld,fails` or `byld,faults` block",
+            block.place()
+        );
+        return shown;
+    };
+    for quoted in block.body.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if !produced.iter().any(|p| p.contains(quoted)) {
+            let _ = writeln!(
+                problems,
+                "{}: the guide quotes a diagnostic the sample does not produce:\n    {quoted}\n  it produces:\n{}",
+                block.place(),
+                indent_lines(produced)
+            );
+        }
+    }
+    shown
+}
+
+/// Registers the native views a `toml,native_views` block declares, for the
+/// samples after it: a native view is not something a bare byld file can
+/// declare, and the chapter that shows commands shows them on one.
+fn declare_views_block(block: &Block, problems: &mut String) {
+    if let Err(why) = declare_native_views(&block.body) {
+        let _ = writeln!(problems, "{}: {why}", block.place());
+    }
+}
+
+/// Registers the native views a `toml,native_views` block declares, so the
+/// `byld` samples that follow can name them.
+fn declare_native_views(body: &str) -> Result<(), String> {
+    let table: toml::Table = body.parse().map_err(|e| format!("not valid TOML: {e}"))?;
+    let views = byard_project::manifest::parse_native_views(&table)?;
+    if views.is_empty() {
+        return Err("a `native_views` block declares no `[native_views.Name]`".to_string());
+    }
+    for view in views {
+        byard_core::render::registry::declare(
+            &view.name,
+            &view.props,
+            &view.events,
+            &view.commands,
+        );
+    }
+    Ok(())
+}
+
+/// Registers the platform views a `toml,platform_views` block declares, for
+/// the samples after it.
+fn declare_platform_views_block(block: &Block, problems: &mut String) {
+    if let Err(why) = declare_platform_views(&block.body) {
+        let _ = writeln!(problems, "{}: {why}", block.place());
+    }
+}
+
+/// Registers the platform views a `toml,platform_views` block declares, so the
+/// `byld` samples that follow can name them.
+fn declare_platform_views(body: &str) -> Result<(), String> {
+    let table: toml::Table = body.parse().map_err(|e| format!("not valid TOML: {e}"))?;
+    let views = byard_project::manifest::parse_platform_views(&table)?;
+    if views.is_empty() {
+        return Err("a `platform_views` block declares no `[platform_views.Name]`".to_string());
+    }
+    for view in views {
+        byard_core::render::platform::declare(
+            &view.name,
+            &view.props,
+            &view.events,
+            &view.commands,
+        );
+    }
+    Ok(())
+}
+
 // ── The tests ───────────────────────────────────────────────────────────────
 
 /// The reason the guide exists as a test: every sample in it checks.
 #[test]
 fn every_byld_sample_in_the_guide_checks() {
+    // The platform-view chapter names an element whose Rust is not linked into
+    // this test, exactly as `byard check` reads it from `[platform_views]`.
+    byard_core::render::platform::declare(
+        "WebView",
+        &[byard_core::render::registry::DeclaredProp {
+            name: "url".to_string(),
+            ty: byard_core::render::registry::NativePropType::Str,
+            layout: false,
+        }],
+        &["title".to_string()],
+        &[],
+    );
     let blocks = all_blocks();
     let tally = match check_samples(&blocks) {
         Ok(tally) => tally,

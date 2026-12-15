@@ -61,8 +61,10 @@ pub struct DecodedRgba {
     pub width: u32,
     /// Pixel height.
     pub height: u32,
-    /// Tightly packed RGBA8 rows (`4 * width * height` bytes).
-    pub bytes: Vec<u8>,
+    /// Tightly packed RGBA8 rows (`4 * width * height` bytes), in a buffer
+    /// of the decode pool that goes back to it once this is dropped after the
+    /// upload (RFC-0074 §5).
+    pub bytes: bytes::Bytes,
 }
 
 /// The result of one async decode, sent back through the I/O channel and
@@ -119,6 +121,8 @@ pub struct TextureEntry {
     pub width: u32,
     /// Source pixel height.
     pub height: u32,
+    /// Tracked GPU texture backing `bind_group`.
+    _texture: crate::gpu::Tracked<wgpu::Texture>,
 }
 
 /// Lifecycle of a single cached texture.
@@ -367,6 +371,54 @@ impl TextureCache {
         }
     }
 
+    /// Evicts decoded images not used on the most recent frame under memory
+    /// pressure (RFC-0072 §4).
+    ///
+    /// - On `moderate`, drops off-screen `Ready` entries with a 0-frame idle
+    ///   threshold until `resident_bytes` fits `budget_bytes`.
+    /// - On `critical`, drops all off-screen `Ready` entries regardless of
+    ///   budget.
+    ///
+    /// Entries drawn on the most recent frame (`last_used == self.frame`),
+    /// pending decodes, and active reloads are never evicted, so nothing
+    /// visible changes.
+    pub fn trim_pressure(&mut self, level: crate::MemoryPressure) {
+        let target_budget = match level {
+            crate::MemoryPressure::Moderate => {
+                if self.resident_bytes <= self.budget_bytes {
+                    return;
+                }
+                self.budget_bytes
+            }
+            crate::MemoryPressure::Critical => 0,
+        };
+        let frame = self.frame;
+        let keys: Vec<&String> = self.entries.keys().collect();
+        let mut idle: Vec<(usize, u64, u64)> = keys
+            .iter()
+            .enumerate()
+            .filter_map(|(i, key)| {
+                let slot = &self.entries[*key];
+                let evictable =
+                    matches!(slot.state, TextureState::Ready(_)) && slot.last_used < frame;
+                evictable.then_some((i, slot.last_used, slot.bytes))
+            })
+            .collect();
+        let victims: Vec<String> = choose_evictions(&mut idle, self.resident_bytes, target_budget)
+            .into_iter()
+            .map(|i| keys[i].clone())
+            .collect();
+        if !victims.is_empty() {
+            for key in victims {
+                if let Some(slot) = self.entries.remove(&key) {
+                    self.resident_bytes = self.resident_bytes.saturating_sub(slot.bytes);
+                    self.evictions += 1;
+                }
+            }
+            self.entries.shrink_to_fit();
+        }
+    }
+
     /// Decodes again every entry that is the file at `changed` (dev hot
     /// reload), returning how many. An entry drawn so far keeps drawing until
     /// the new pixels are uploaded; one that had failed (the file was missing
@@ -483,13 +535,25 @@ impl TextureCache {
     }
 }
 
-/// Spawns the decode of `src` on the I/O pool; the result comes back through
-/// `tx`, which also wakes the render loop.
+/// Reads `src` on the I/O pool and decodes it on the decode threads
+/// (RFC-0074 §5); the result comes back through `tx`, which also wakes the
+/// render loop.
 fn spawn_decode(io_handle: &tokio::runtime::Handle, tx: &DecodeResultSender, src: &str) {
     let src_owned = src.to_string();
     let tx = tx.clone();
     io_handle.spawn(async move {
-        let result = decode_rgba(&src_owned);
+        let read = {
+            let src = src_owned.clone();
+            tokio::task::spawn_blocking(move || std::fs::read(src)).await
+        };
+        let result = match read {
+            Ok(Ok(encoded)) => crate::imaging::decode(encoded)
+                .await
+                .map(into_rgba)
+                .map_err(|e| e.to_string()),
+            Ok(Err(e)) => Err(not_found(&e)),
+            Err(e) => Err(e.to_string()),
+        };
         // The receiver (the render thread) may already be gone on shutdown;
         // a dropped send is fine, nothing left to paint into.
         tx.send(Box::new(DecodedImage {
@@ -499,24 +563,29 @@ fn spawn_decode(io_handle: &tokio::runtime::Handle, tx: &DecodeResultSender, src
     });
 }
 
-/// Decodes an image file to RGBA8 **off the render thread** (no `wgpu` calls).
-///
-/// Blocking file read + CPU decode; this is what the I/O pool runs. The result
-/// is uploaded later by [`upload_rgba`]. `pub(crate)` so the encoder's
-/// no-relay fallback path can decode synchronously.
+/// What a file that could not be read is reported as, with where it was
+/// looked for.
+fn not_found(err: &std::io::Error) -> String {
+    let cwd = std::env::current_dir().map_or_else(|_| "?".to_string(), |p| p.display().to_string());
+    format!("searched relative to {cwd}: {err}")
+}
+
+fn into_rgba(image: crate::imaging::DecodedImage) -> DecodedRgba {
+    DecodedRgba {
+        width: image.width,
+        height: image.height,
+        bytes: image.pixels,
+    }
+}
+
+/// Decodes an image file to RGBA8 on the calling thread, into the decode
+/// pool (no `wgpu` calls). The encoder's no-relay fallback, which has no
+/// runtime to hand the work to. The result is uploaded by [`upload_rgba`].
 pub(crate) fn decode_rgba(src: &str) -> Result<DecodedRgba, String> {
-    let img = image::open(src).map_err(|err| {
-        let cwd =
-            std::env::current_dir().map_or_else(|_| "?".to_string(), |p| p.display().to_string());
-        format!("searched relative to {cwd}: {err}")
-    })?;
-    let img = img.to_rgba8();
-    let (width, height) = img.dimensions();
-    Ok(DecodedRgba {
-        width,
-        height,
-        bytes: img.into_raw(),
-    })
+    let encoded = std::fs::read(src).map_err(|e| not_found(&e))?;
+    crate::imaging::decode_blocking(&encoded)
+        .map(into_rgba)
+        .map_err(|e| e.to_string())
 }
 
 /// Uploads decoded RGBA8 pixels to a fresh GPU texture + bind group. Runs on
@@ -539,16 +608,20 @@ fn upload_rgba(
         height,
         depth_or_array_layers: 1,
     };
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("ByardCore - Sampled Image Texture"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
+    let texture = crate::gpu::Tracked::texture(
+        device,
+        crate::gpu::Kind::ImageCache,
+        &wgpu::TextureDescriptor {
+            label: Some("ByardCore - Sampled Image Texture"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+    );
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture: &texture,
@@ -583,6 +656,7 @@ fn upload_rgba(
         bind_group,
         width,
         height,
+        _texture: texture,
     }
 }
 
@@ -882,10 +956,13 @@ impl super::pipeline::RenderPipeline for TextureSamplerPipeline {
         // the unit of work here is one image, not a run of instances. A batch
         // says nothing about which image it wants.
         //
-        // A view that draws images registers its own pipeline with its own
-        // binding, which is what the extension ABI is for, and it is a better
-        // answer than a texture id smuggled through an instance field would
-        // be. Said out loud rather than silently drawn as nothing.
+        // A persistent texture is drawn through `texture_quad`
+        // (`RenderCtx::draw_texture`), which the ABI knows about and which
+        // binds it per batch; anything else a view samples registers its own
+        // pipeline with its own binding, which is what the extension ABI is
+        // for, and it is a better answer than a texture id smuggled through
+        // an instance field would be. Said out loud rather than silently
+        // drawn as nothing.
         if cx.count > 0 {
             log_unbatchable();
         }
@@ -902,7 +979,8 @@ fn log_unbatchable() {
     SAID.call_once(|| {
         eprintln!(
             "  a native view emitted into `texture_sampler`, which draws one \
-             image at a time and cannot take a batch. Register a pipeline that \
+             image at a time and cannot take a batch. Draw a persistent texture \
+             through `RenderCtx::draw_texture`, or register a pipeline that \
              binds the texture the view wants (RFC-0039)."
         );
     });
@@ -1228,7 +1306,7 @@ mod tests {
             result: Ok(DecodedRgba {
                 width: side,
                 height: side,
-                bytes: vec![200; (4 * side * side) as usize],
+                bytes: vec![200; (4 * side * side) as usize].into(),
             }),
         }
     }
@@ -1472,5 +1550,46 @@ mod tests {
         assert_eq!(cache.get(src).map(|e| (e.width, e.height)), Some((5, 5)));
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn pressure_trim_evicts_offscreen_with_zero_grace_and_keeps_onscreen() {
+        let Some((device, queue, _turn)) = try_device() else {
+            eprintln!("no GPU adapter, skipping pressure texture cache test");
+            return;
+        };
+        let layout = bind_group_layout(&device);
+        let smp = sampler(&device);
+        // Budget fits one 16x16 texture (1024 bytes), not two.
+        let mut cache = TextureCache::with_budget(TEX);
+        cache.begin_frame();
+        cache.apply_decoded(&device, &queue, &layout, &smp, decoded("off", 16));
+        cache.apply_decoded(&device, &queue, &layout, &smp, decoded("on", 16));
+
+        // Next frame draws only "on", so "off" is off-screen with 1 idle frame (< 30).
+        cache.begin_frame();
+        assert!(cache.mark_used("on"));
+        cache.trim();
+        assert_eq!(cache.len(), 2, "normal trim respects 30-frame grace");
+
+        // Moderate pressure uses a 0-frame idle threshold to return within budget.
+        cache.trim_pressure(crate::MemoryPressure::Moderate);
+        assert!(cache.get("off").is_none(), "off-screen image evicted");
+        assert!(cache.get("on").is_some(), "on-screen image kept");
+        assert_eq!(cache.resident_bytes(), TEX);
+
+        // Critical pressure also keeps on-screen images and evicts all off-screen ones,
+        // even when under budget.
+        let mut under = TextureCache::with_budget(10 * TEX);
+        under.begin_frame();
+        under.apply_decoded(&device, &queue, &layout, &smp, decoded("bg", 16));
+        under.apply_decoded(&device, &queue, &layout, &smp, decoded("fg", 16));
+        under.begin_frame();
+        assert!(under.mark_used("fg"));
+        under.trim_pressure(crate::MemoryPressure::Moderate);
+        assert_eq!(under.len(), 2, "moderate stays at budget");
+        under.trim_pressure(crate::MemoryPressure::Critical);
+        assert!(under.get("bg").is_none(), "critical drops all off-screen");
+        assert!(under.get("fg").is_some(), "critical keeps on-screen");
     }
 }

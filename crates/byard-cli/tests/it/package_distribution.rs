@@ -587,3 +587,58 @@ fn a_git_dependency_caches_only_what_publish_archives() {
     assert!(out.status.success(), "{}", text(&out));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// These conformance cases need real manifests and font bytes.
+#[test]
+fn package_font_hint() {
+    let dir = scratch("hint");
+    let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance/package_fonts");
+    for (src, dest) in [
+        ("byard.toml", "app/byard.toml"),
+        ("bare.byd", "app/src/main.byd"),
+        ("kit.toml", "kit/byard.toml"),
+        ("badge.byd", "kit/src/badge.byd"),
+    ] {
+        write(
+            &dir.join(dest),
+            &std::fs::read_to_string(cases.join(src)).unwrap(),
+        );
+    }
+    std::fs::create_dir_all(dir.join("kit/fonts")).unwrap();
+    let font = "fonts/SpaceGrotesk-Variable.ttf";
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("examples/assets")
+            .join(font),
+        dir.join("kit").join(font),
+    )
+    .unwrap();
+    let app = dir.join("app");
+    let out = byard(&app, &dir, &["check"]);
+    let report = text(&out);
+    assert!(!out.status.success());
+    for file in ["main.byd", "badge.byd"] {
+        assert!(
+            report.lines().any(|line| line.contains(file)
+                && line.contains("UnknownFontFamily")
+                && line.contains("did you mean \"kit/Display\"?")
+                && !line.contains("add it")),
+            "{report}"
+        );
+    }
+
+    // Check the guide sample and the same spelling inside the package.
+    let sample = include_str!("../conformance/package_fonts/main.byd");
+    assert!(include_str!("../../../../docs/guide/src/packages.md").contains(sample));
+    write(&app.join("src/main.byd"), sample);
+    let badge = dir.join("kit/src/badge.byd");
+    write(
+        &badge,
+        &std::fs::read_to_string(&badge)
+            .unwrap()
+            .replace("font: Display", "font: \"kit/Display\""),
+    );
+    let out = byard(&app, &dir, &["check"]);
+    assert!(out.status.success(), "{}", text(&out));
+    std::fs::remove_dir_all(dir).unwrap();
+}

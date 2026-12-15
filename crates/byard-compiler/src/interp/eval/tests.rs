@@ -11,6 +11,7 @@ mod layout;
 mod lowering;
 mod overlay;
 mod paint;
+mod platform_views;
 mod props;
 mod retire;
 mod scroll;
@@ -66,5 +67,6 @@ fn pointer(
         payload: None,
         time_ms: t,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }
 }

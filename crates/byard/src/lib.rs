@@ -28,6 +28,21 @@ mod shot;
 pub use shot::Shot;
 
 pub use app::App;
+pub use byard_platform::{MainReply, MainThreadClosed, on_main};
+
+/// The native window a view is drawn in (RFC-0069 §1): [`WindowContext`], the
+/// `raw-window-handle` 0.6 handle it carries, the [`Windows`] a main-thread
+/// closure asks by name, and the [`WindowView`] a host tells when a window is
+/// made or goes.
+pub use byard_core::window::{
+    WindowContext, WindowEntry, WindowHandleSource, WindowView, WindowViews, Windows,
+};
+
+/// The `raw-window-handle` 0.6 traits and types [`WindowContext`] speaks:
+/// [`HasWindowHandle`](byard_core::raw_window_handle::HasWindowHandle),
+/// [`HasDisplayHandle`](byard_core::raw_window_handle::HasDisplayHandle) and the
+/// borrowed handles they return.
+pub use byard_core::raw_window_handle;
 
 /// Where the app named `app_id` keeps its data: the directory `Store` writes in.
 /// See [`byard_core::cap::data_dir`].
@@ -46,6 +61,10 @@ pub use byard_core::CursorIcon;
 /// Which names an app registered that it may not, in a
 /// [`ByardError::Registration`].
 pub use byard_core::RegistrationError;
+
+/// Severity of an OS memory-pressure notification passed to
+/// [`App::on_memory_pressure`].
+pub use byard_core::MemoryPressure;
 
 /// The controller boundary: [`HostValue`](bridge::HostValue), the
 /// [`Controller`](bridge::Controller) trait, [`ControllerRegistry`](bridge::ControllerRegistry),
@@ -84,6 +103,19 @@ pub use byard_core::render;
 /// and the prop assignment behind it, leaving the drawing to the author.
 pub use byard_macro::native_view;
 
+/// Exposes `#[command]` methods on a native or platform view's `impl` block to
+/// byld as `name.method(args)` (RFC-0070 §4).
+pub use byard_macro::commands;
+/// Marks a Rust struct as a platform view (RFC-0069 §2): the Rust half of an OS
+/// view Byard places but never draws. Generates the same catalog entry as
+/// `#[native_view]`, so `byld` treats both alike.
+pub use byard_macro::platform_view;
+
 /// A `Send + Sync + Clone` handle for waking the app from another thread
 /// (RFC-0070 §3).
 pub use byard_core::Wake;
+
+/// Image decoding (RFC-0074): [`decode`](image::decode) turns PNG or JPEG
+/// bytes into RGBA8 on Byard's decode threads, off the IO pool, in a pooled
+/// buffer that a view can hand straight to `write_layer`.
+pub use byard_core::imaging as image;

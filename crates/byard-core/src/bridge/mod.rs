@@ -25,6 +25,11 @@ pub use stream::{
 /// after type erasure (RFC-0028 §2).
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Shared, immutable bytes: what [`HostValue::Bytes`] carries. Cloning one
+/// shares the allocation; `Bytes::from(vec)` takes a `Vec<u8>` over without a
+/// copy.
+pub use bytes::Bytes;
+
 /// The neutral, `Send`, serialization-free boundary value (RFC-0028 §1). It
 /// mirrors the data subset of the interpreter's `Value` (and RFC-0027's
 /// `Record`), so a controller's arguments and results drop straight into the
@@ -50,7 +55,12 @@ pub enum HostValue {
     /// Raw bytes: decoded pixels, a file's contents. What a controller hands
     /// a native view that draws an image (RFC-0039). `byld` has no value for
     /// it, so a view written in `byld` reads it as nothing.
-    Bytes(Vec<u8>),
+    ///
+    /// Shared, not owned: cloning it, handing it to a view and writing it to a
+    /// layer all share one allocation, so an image crosses from the controller
+    /// to the GPU without being copied. `Bytes::from(vec)` takes a `Vec<u8>`
+    /// over without copying it either.
+    Bytes(Bytes),
 }
 
 // The boundary type is `Send + 'static` and owns only plain data.

@@ -180,7 +180,7 @@ warning[UncheckableInject]: `Greeter` is not an ambient value here
 
 A warning does not fail the check. It says the calls through `greeter` could not be
 verified, because they depend on Rust the checker has not linked. A call to a capability
-the engine provides, `Http`, `Json` and `Store`, is checked, and a misspelt method is an
+the engine provides, `Http`, `Json`, `Store` and `System`, is checked, and a misspelt method is an
 error. A call to your own controller is checked when the app runs.
 
 ## Streams
@@ -262,7 +262,7 @@ pub enum HostValue {
     Str(String),
     List(Vec<HostValue>),
     Record(Vec<(String, HostValue)>),
-    Bytes(Vec<u8>),
+    Bytes(Bytes),
 }
 ```
 
@@ -364,7 +364,7 @@ identity to `app_id` and to `data_dir`, a constant being the simplest way to do 
   write any `var` of the view that made the call.
 - **Calling an unknown method is an error reply**, never a panic. Calling a method by its
   Rust name, `export_csv`, is one too, and it says to write `exportCsv`.
-- **Four names are taken.** `Http`, `Json`, `Store` and `Timer` are reserved for the
+- **Five names are taken.** `Http`, `Json`, `Store`, `System` and `Timer` are reserved for the
   engine's own capabilities. `App::provide` rejects a controller named one of them and
   `run` fails saying so. Name yours something else.
 
@@ -374,3 +374,36 @@ If the work is a request to a server that sends JSON, `Http` already does it, wi
 Rust. Reach for a controller when you need a library, a secret that must not live in a
 `.byd` file, or a result computed off the logic thread. The same boundary is how a
 [native view](rust-native-views.md) asks for data.
+
+## Reaching a window
+
+A controller runs on the logic thread, and the window it is drawn in belongs to the
+platform, so a controller that needs the window's handle does not have it. `byard::on_main`
+hands a closure to the thread that owns the window, waits for it, and answers with a
+future, so a call that asks for a handle is a call that gets one:
+
+```rust,ignore,excerpt
+let has_window = byard::on_main(|windows| {
+    windows
+        .get("settings")
+        .and_then(|window| window.window_handle().ok())
+        .is_some()
+})
+.await;
+```
+
+The closure gets the `Windows` a host builds for one call, and looks one up by the `as`
+name a view gave its window, or by `"main"` for the one window a program with no `Window`
+has. A panel is a surface too, so a program with panels finds each by its `as` name. The
+context it finds borrows that window for the call, so it cannot be kept: use it inside the
+closure, and hand back owned data about it.
+
+A view registered with `App::window_view` is told its `WindowContext` when the window is
+made, and told the window is going before it is dropped. It implements `byard::WindowView`
+and takes the window's `raw_window_handle` and `raw_display_handle` through
+`byard::WindowContext`, for the call it is used in.
+
+The context is `!Send` and `!Sync`, so it cannot cross a thread, and it checks the thread
+it was made on: a call answered from another thread gets `HandleError::Unavailable`. A view
+is told of the window going while the window is still there, so a handle it held never
+dangles.

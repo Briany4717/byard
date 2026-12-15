@@ -16,7 +16,7 @@ use super::{Interpreter, RenderNode, controller, members_span};
 use crate::diagnostics::{CompileError, Span};
 use crate::interp::env::Value;
 use crate::interp::intrinsics::validate_element_in;
-use crate::parser::ast::{ElementNode, Expr, Member};
+use crate::parser::ast::{Attr, ElementNode, Expr, LifecycleKind, Member, RemoteState, StateBlock};
 use crate::symbol::Symbol;
 
 impl Interpreter {
@@ -63,6 +63,42 @@ impl Interpreter {
                 && matches!(&a.kind, crate::parser::ast::AttrKind::Prop { value }
                     if self.names_bound_word(value, *span))
         })
+    }
+
+    /// The generated label follows the button's states, including presses on
+    /// its padding. Keep the original selectors and animation spans, but only
+    /// forward colour so the label does not paint the button's background.
+    fn button_label_states(&mut self, uid: u32, blocks: &[StateBlock]) -> Vec<StateBlock> {
+        let mut label = Vec::new();
+        for block in blocks {
+            let attrs: Vec<_> = block
+                .attrs
+                .iter()
+                .filter(|a| a.name.as_str() == "color")
+                .cloned()
+                .collect();
+            if attrs.is_empty() {
+                continue;
+            }
+            let mut remote = block.remote.clone();
+            if !block.states.is_empty() {
+                self.remote_targets.insert(uid);
+                remote.extend(block.states.iter().map(|&kind| RemoteState {
+                    name: Symbol::intern("Button"),
+                    kind,
+                    span: block.span,
+                    target: Some(uid),
+                }));
+            }
+            label.push(StateBlock {
+                states: Vec::new(),
+                remote,
+                attrs,
+                viewport: block.viewport.clone(),
+                span: block.span,
+            });
+        }
+        label
     }
 
     // ── element lowering (RFC-0005) ─────────────────────────────────────
@@ -157,6 +193,7 @@ impl Interpreter {
                     // `Button` set in bold rendered at the theme default with
                     // nothing to say so.
                     let label_attrs = Self::text_shaping_attrs(&attrs);
+                    let label_states = self.button_label_states(uid, &state_blocks);
                     RenderNode::Box {
                         name: Symbol::intern("Button"),
                         attrs,
@@ -164,7 +201,7 @@ impl Interpreter {
                         anchor_name: el.anchor_name.clone(),
                         children: vec![RenderNode::Text {
                             attrs: label_attrs,
-                            state_blocks: Vec::new(),
+                            state_blocks: label_states,
                             content,
                             env_snapshot: Vec::new(),
                             inst: self.cur_inst,
@@ -271,6 +308,14 @@ impl Interpreter {
                     uid,
                 }
             }
+            // RFC-0071 §3: the menu elements. They are not laid out as
+            // ordinary content (a native host draws them, Linux draws them
+            // itself), so they lower to their own nodes carrying their title
+            // or label, their reactive attributes and, for an item, its
+            // action's structural effect.
+            "MenuBar" | "Menu" | "MenuItem" | "Separator" | "ContextMenu" => {
+                self.lower_menu_element(el, attrs, uid, el_children, known_views)
+            }
             // Value widgets: resolve bound signal and keep as leaf nodes.
             // `Checkbox` (RFC-0018) joins them: a `bind: Bool` leaf that owns its
             // square-plus-checkmark visual and flips on tap/Space.
@@ -312,6 +357,35 @@ impl Interpreter {
                     clip_path: None,
                 }
             }
+            // RFC-0069 §2: an OS view the app declared. The catalog resolved
+            // it exactly as it resolves a native view, so this is an element
+            // like any other; only its instance lives on the main thread.
+            name if byard_core::render::platform::info(name).is_some() => {
+                // RFC-0069 §4: say what the OS view cannot follow exactly,
+                // once per attribute, naming it and the platform.
+                let mut approx = self.platform_approx.clone();
+                approx.extend(approximation_flags(&attrs, false));
+                approx.sort_unstable();
+                approx.dedup();
+                for attribute in approx {
+                    self.errors
+                        .push(crate::diagnostics::CompileError::PlatformViewApproximated {
+                            span: el.span,
+                            view: name.to_string(),
+                            attribute: attribute.to_string(),
+                            platform: std::env::consts::OS.to_string(),
+                        });
+                }
+                let slot = self.mount_platform_view(name, el.anchor_name.clone(), el.span);
+                RenderNode::Platform {
+                    name: el.name.clone(),
+                    attrs,
+                    state_blocks,
+                    env_snapshot: self.capture_env_snapshot(),
+                    slot,
+                    inst: self.cur_inst,
+                }
+            }
             // RFC-0039: a package's native view. Reached here because the
             // catalog resolved the name (`validate_element` has already checked
             // its props and events against the entry the package declared), so
@@ -319,6 +393,19 @@ impl Interpreter {
             // implementation behind it instead of an intrinsic.
             name if byard_core::render::registry::info(name).is_some() => {
                 let slot = self.mount_native_view(name, el.span);
+                // The name an action calls commands through now reaches this
+                // instance (RFC-0070 §4). A `when` branch that is not shown
+                // keeps the `None` slot the declaration recorded.
+                if el.anchor_name.is_some() {
+                    self.command_targets.insert(
+                        uid,
+                        super::commands::CommandTarget {
+                            view: el.name.clone(),
+                            slot: Some(slot),
+                            generation: self.native_generation,
+                        },
+                    );
+                }
                 RenderNode::Native {
                     name: el.name.clone(),
                     attrs,
@@ -352,7 +439,12 @@ impl Interpreter {
                 // not by a rule relaxed for everyone.
                 let (clip_path, el_children) = self.lift_clip_path(el, el_children);
                 let el_children: &[Member] = &el_children;
-                let (children, bound_sig) = if collapse && !el_children.is_empty() {
+                // What this container does that an OS view inside it cannot
+                // follow exactly, inherited by everything lowered under it.
+                let approx = approximation_flags(&attrs, clip_path.is_some());
+                let approx_base = self.platform_approx.len();
+                self.platform_approx.extend(approx);
+                let lowered = if collapse && !el_children.is_empty() {
                     let frac = self.ctx.create_signal(Value::Float(0.0));
                     let snap = self.env.len();
                     self.env
@@ -366,6 +458,8 @@ impl Interpreter {
                 } else {
                     (self.lower_members(el_children, known_views), None)
                 };
+                self.platform_approx.truncate(approx_base);
+                let (children, bound_sig) = lowered;
                 RenderNode::Box {
                     name: el.name.clone(),
                     attrs,
@@ -551,15 +645,25 @@ impl Interpreter {
             // was written in, and emitted as a node so its position in the
             // tree is what decides when it mounts.
             Member::Lifecycle {
-                on_mount, action, ..
+                kind,
+                binding,
+                action,
+                ..
             } => {
-                if let Ok(lowered) = self.lower_action(action, None) {
-                    let kind = if *on_mount {
-                        controller::EffectKind::Mount
+                let effect = match kind {
+                    LifecycleKind::Mount => controller::EffectKind::Mount,
+                    LifecycleKind::Unmount => controller::EffectKind::Unmount,
+                    LifecycleKind::Open => controller::EffectKind::Open,
+                    LifecycleKind::NotificationClick => controller::EffectKind::NotificationClick,
+                };
+                let lowered =
+                    if matches!(kind, LifecycleKind::Open | LifecycleKind::NotificationClick) {
+                        self.lower_action(action, binding.clone())
                     } else {
-                        controller::EffectKind::Unmount
+                        self.lower_action(action, None)
                     };
-                    let index = self.register_effect(kind, lowered);
+                if let Ok(lowered) = lowered {
+                    let index = self.register_effect(effect, lowered);
                     out.push(RenderNode::Effect { index });
                 }
             }
@@ -661,6 +765,15 @@ impl Interpreter {
                         .collect();
                     let index =
                         self.register_effect(controller::EffectKind::Change { watched }, lowered);
+                    out.push(RenderNode::Effect { index });
+                }
+            }
+            // RFC-0072 §4: `on memory_pressure(level) => …`, mounted with its
+            // enclosing scope and called in mount order on memory pressure.
+            Member::MemoryPressure { param, action, .. } => {
+                if let Ok(lowered) = self.lower_action(action, Some(param.clone())) {
+                    let index =
+                        self.register_effect(controller::EffectKind::MemoryPressure, lowered);
                     out.push(RenderNode::Effect { index });
                 }
             }
@@ -769,4 +882,29 @@ impl Interpreter {
             _ => {}
         }
     }
+}
+
+/// What an element does that an OS view inside it cannot follow exactly
+/// (RFC-0069 §4), as the attribute names the warning uses.
+///
+/// A rounded clip and a partial opacity are exact where the host can set a
+/// corner radius and a layer opacity (macOS, Windows), so they are only named
+/// on a platform that ignores them. A rotation or a scale is approximated
+/// everywhere, and a path clip is not a rounded rectangle at all.
+fn approximation_flags(attrs: &[Attr], path_clip: bool) -> Vec<&'static str> {
+    let exact_extras = cfg!(any(target_os = "macos", target_os = "windows"));
+    let mut out = Vec::new();
+    if path_clip {
+        out.push("clip(path)");
+    }
+    for attr in attrs {
+        match attr.name.as_str() {
+            "rotate" => out.push("rotate"),
+            "scale" => out.push("scale"),
+            "radius" | "rrect" if !exact_extras => out.push("rounded clip"),
+            "opacity" if !exact_extras => out.push("opacity"),
+            _ => {}
+        }
+    }
+    out
 }

@@ -7,6 +7,14 @@
 - [Install and first run](getting-started.md)
 - [The dev loop](dev-loop.md)
 
+# Learn
+
+- [Learn](learn/index.md)
+  - [Learning byld](learn/byld.md)
+  - [Building principles](learn/building.md)
+  - [Development](learn/development.md)
+  - [The Byard principles](learn/principles.md)
+
 # The language
 
 - [Views and parameters](views-and-parameters.md)
@@ -22,6 +30,7 @@
 - [Navigation](navigation.md)
 - [Several windows](windows.md)
 - [Panels and screens](panels.md)
+- [Menus](menus.md)
 - [Data and I/O](data-and-io.md)
 
 # Theming
@@ -32,6 +41,8 @@
 
 - [Controllers](rust-controllers.md)
 - [Native views](rust-native-views.md)
+- [Platform views](rust-platform-views.md)
+- [Foreign content](foreign-content.md)
 - [The App](rust-app.md)
 
 # Distribution

@@ -87,6 +87,7 @@ impl NativeViewMeta for WakeBox {
             layout: false,
         }],
         events: &[],
+        commands: &[],
     };
 
     fn create() -> Box<dyn NativeView> {

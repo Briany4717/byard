@@ -1,6 +1,7 @@
 //! Procedural macros for byard: `#[byard_controller]`, the boundary marker
-//! (RFC-0028 §2, correcting erratum CB1), and `#[native_view]`, which declares
-//! a package-authored widget (RFC-0039).
+//! (RFC-0028 §2, correcting erratum CB1), `#[native_view]`, which declares
+//! a package-authored widget (RFC-0039), and `#[commands]`, which exposes the
+//! command methods of a native view to byld (RFC-0070 §4).
 //!
 //! `#[byard_controller]` has two forms, distinguished by what it annotates:
 //!
@@ -27,6 +28,7 @@ use quote::quote;
 use syn::ext::IdentExt as _;
 use syn::{DeriveInput, Fields, Item, ReturnType, Type, parse_macro_input};
 
+mod command_view;
 mod host_value;
 mod names;
 mod native_view;
@@ -97,6 +99,73 @@ fn derive(
 #[proc_macro_attribute]
 pub fn native_view(attr: TokenStream, item: TokenStream) -> TokenStream {
     native_view::expand(attr, item)
+}
+
+/// Exposes a native or platform view's commands to `byld` (RFC-0070 §4):
+/// `#[command]` methods on the `impl NativeView` or `impl PlatformView` block
+/// become `name.method(args)` calls, with their byld names, argument types and
+/// (for native views) return type in the view's catalog.
+///
+/// ```
+/// # use byard::bridge::HostValue;
+/// # use byard::render::{Layout, NativeView, RenderCtx};
+/// # #[byard::native_view(name = "WebView")]
+/// # #[derive(Default)]
+/// # struct WebView { history: Vec<String> }
+/// #[byard::commands]
+/// impl NativeView for WebView {
+///     fn render(&mut self, _layout: Layout, _cx: &mut RenderCtx<'_>) {}
+///
+///     /// Goes back one page, answering whether there was one.
+///     #[command]
+///     fn go_back(&mut self) -> bool {
+///         self.history.pop().is_some()
+///     }
+/// }
+/// ```
+///
+/// On a `NativeView`, a command takes `&mut self`, runs on the logic thread
+/// between frames, and returns a value byld can read (`i64`, `f64`, `bool`,
+/// `String`, …), `()` or a `Result` of one. A `Result`'s error reaches the
+/// call's `err` arm; a `String` error arrives as a record with `kind` and
+/// `message`.
+///
+/// On a `PlatformView`, a command runs on the main thread and answers nothing
+/// (`()`), optionally taking a trailing `&mut Host<'_>`; raise an event through
+/// `host.emitter()` when it needs to report back.
+#[proc_macro_attribute]
+pub fn commands(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    command_view::expand(item.into()).into()
+}
+
+/// Marks a Rust struct as a platform view (RFC-0069 §2): the Rust half of an OS
+/// view (a web view, a video layer, a map SDK) that Byard places in its window
+/// but never draws.
+///
+/// ```
+/// # use byard::render::{Host, PlatformView, PlatformViewError};
+/// #[byard::platform_view(name = "WebView")]
+/// #[derive(Default)]
+/// struct WebView {
+///     #[prop] url: String,
+///     #[event] title: String,
+/// }
+/// # impl PlatformView for WebView {
+/// #     fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
+/// #         Ok(())
+/// #     }
+/// # }
+/// ```
+///
+/// It emits the same catalog entry `#[native_view]` does (so `byld` checks a
+/// platform view's props, events and commands identically), and a constructor
+/// that makes a `PlatformView`. Put `#[byard::commands]` on the
+/// `impl PlatformView` block to expose `#[command]` methods. The `PlatformView`
+/// impl stays the author's: it runs on the main thread and fills the OS view
+/// Byard gives it.
+#[proc_macro_attribute]
+pub fn platform_view(attr: TokenStream, item: TokenStream) -> TokenStream {
+    native_view::expand_platform(attr, item)
 }
 
 /// Marks a Rust struct, or its `impl` block, as a byard controller (RFC-0028
@@ -621,6 +690,14 @@ fn refuse(errors: &mut Option<syn::Error>, e: syn::Error) {
         Some(all) => all.combine(e),
         None => *errors = Some(e),
     }
+}
+
+/// The name a view calls `f` by: its `#[byard(rename = "…")]`, or its Rust name
+/// in camelCase.
+pub(crate) fn method_name(f: &syn::ImplItemFn) -> syn::Result<String> {
+    Ok(method_attrs(f)?
+        .rename
+        .unwrap_or_else(|| names::of_ident(&f.sig.ident)))
 }
 
 /// What a method's `#[byard(…)]` attributes say.

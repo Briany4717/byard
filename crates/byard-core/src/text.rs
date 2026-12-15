@@ -94,6 +94,7 @@ impl MeasureKey<'_> {
 /// logic thread.
 pub struct TextMeasurer {
     font_system: FontSystem,
+    fallback: SystemFallback,
     /// The one `cosmic-text` buffer every shaping goes through. A miss used to
     /// build a fresh buffer and drop it; setting its metrics, size and text
     /// again leaves nothing of the last string in it (see
@@ -123,6 +124,18 @@ impl Default for TextMeasurer {
 /// Decouples the atlas from the concrete shaper (`TextMeasurer`) and keeps
 /// measurement cached and single-sourced.
 pub trait TextSizer {
+    /// Size at the narrowest line breaks the shaper allows between words.
+    /// Sizers without separate word wrapping use their narrowest measurement.
+    fn min_content(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        family: Option<&str>,
+    ) -> (f32, f32) {
+        self.measure(text, font_size, Some(0.0), weight, family)
+    }
+
     /// Shaped `(width, height)` of `text` at `font_size`, `weight` and
     /// `family`, wrapped to `max_width` logical px when `Some` (`None` =
     /// natural single line).
@@ -141,7 +154,27 @@ pub trait TextSizer {
     ) -> (f32, f32);
 }
 
+// Like the natural width (u32::MAX), this is outside the finite widths.
+const MIN_CONTENT: u32 = u32::MAX - 1;
+
 impl TextSizer for TextMeasurer {
+    fn min_content(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        family: Option<&str>,
+    ) -> (f32, f32) {
+        let key = MeasureKey {
+            text,
+            font_size_bits: font_size.to_bits(),
+            wrap_width_bits: MIN_CONTENT,
+            weight,
+            family,
+        };
+        self.measure_keyed(key.hash64(), &key, font_size, Some(0.0))
+    }
+
     fn measure(
         &mut self,
         text: &str,
@@ -162,6 +195,7 @@ impl TextMeasurer {
         let scratch = Buffer::new(&mut font_system, Metrics::new(16.0, 19.2));
         Self {
             font_system,
+            fallback: SystemFallback::default(),
             scratch,
             cache: FxHashMap::default(),
             access_clock: 0,
@@ -230,7 +264,17 @@ impl TextMeasurer {
             return entry.measured;
         }
 
+        // At zero width the usual glyph fallback splits every word.
+        // Only the intrinsic query needs word breaks without that fallback.
+        if key.wrap_width_bits == MIN_CONTENT {
+            self.scratch
+                .set_wrap(&mut self.font_system, glyphon::Wrap::Word);
+        }
         let measured = self.shape(key.text, font_size, max_width, key.weight, key.family);
+        if key.wrap_width_bits == MIN_CONTENT {
+            self.scratch
+                .set_wrap(&mut self.font_system, glyphon::Wrap::WordOrGlyph);
+        }
 
         // A different key in this slot is replaced, not grown: the cache holds
         // one entry per hash, so a collision is a re-shape for the loser.
@@ -259,12 +303,39 @@ impl TextMeasurer {
     /// middle down to where nothing is older, and every following miss would
     /// walk the whole cache to free a single slot.
     fn evict_least_recently_used_half(&mut self) {
+        if self.cache.is_empty() {
+            return;
+        }
         let mut accessed: Vec<u64> = self.cache.values().map(|e| e.last_access).collect();
         let half = accessed.len() / 2;
         let (_, &mut median, _) = accessed.select_nth_unstable(half);
         // Every access time is unique (the clock moves on every lookup), so
         // this keeps exactly the newer half.
         self.cache.retain(|_, entry| entry.last_access > median);
+    }
+
+    /// Trims the measurement cache under memory pressure (RFC-0072 §4):
+    /// drops the least recently used half on `moderate`, or clears all cached
+    /// measurements on `critical`, and shrinks the backing map capacity.
+    pub fn trim_pressure(&mut self, level: crate::MemoryPressure) {
+        match level {
+            crate::MemoryPressure::Moderate => {
+                self.evict_least_recently_used_half();
+            }
+            crate::MemoryPressure::Critical => {
+                self.cache.clear();
+                self.scratch = Buffer::new_empty(Metrics::new(16.0, 20.0));
+                self.fallback = SystemFallback::default();
+                reset_font_system_caches(&mut self.font_system);
+            }
+        }
+        self.cache.shrink_to_fit();
+    }
+
+    /// How many measurements are currently cached (for diagnostics and tests).
+    #[must_use]
+    pub fn cache_len(&self) -> usize {
+        self.cache.len()
     }
 
     /// Registers a font family's bytes with this measurer's `FontSystem` and
@@ -311,14 +382,15 @@ impl TextMeasurer {
         if !is_drawable_size(font_size) {
             return logical;
         }
+        let fonts = self.fallback.for_family(&mut self.font_system, family);
         self.scratch.set_metrics_and_size(
-            &mut self.font_system,
+            fonts,
             Metrics::new(font_size, font_size * 1.2),
             Some(width),
             None,
         );
         self.scratch.set_text(
-            &mut self.font_system,
+            fonts,
             &shapeable(text),
             &Attrs::new()
                 .family(family_of(family))
@@ -326,8 +398,7 @@ impl TextMeasurer {
             Shaping::Advanced,
             None,
         );
-        self.scratch
-            .shape_until_scroll(&mut self.font_system, false);
+        self.scratch.shape_until_scroll(fonts, false);
         // The end of each visual line, per hard line, from its last glyph.
         let mut ends: Vec<Vec<usize>> = vec![Vec::new(); logical.len()];
         for run in self.scratch.layout_runs() {
@@ -340,13 +411,8 @@ impl TextMeasurer {
             }
         }
         if text.len() > SCRATCH_RETAINS_UP_TO {
-            self.scratch.set_text(
-                &mut self.font_system,
-                "",
-                &Attrs::new(),
-                Shaping::Basic,
-                None,
-            );
+            self.scratch
+                .set_text(fonts, "", &Attrs::new(), Shaping::Basic, None);
         }
         let mut out = Vec::with_capacity(logical.len());
         for ((start, end), cuts) in logical.into_iter().zip(ends) {
@@ -381,14 +447,15 @@ impl TextMeasurer {
         }
         let line_height = font_size * 1.2;
         // `None` measures the natural single line; `Some(w)` wraps to `w`.
+        let fonts = self.fallback.for_family(&mut self.font_system, family);
         self.scratch.set_metrics_and_size(
-            &mut self.font_system,
+            fonts,
             Metrics::new(font_size, line_height),
             max_width,
             None,
         );
         self.scratch.set_text(
-            &mut self.font_system,
+            fonts,
             &shapeable(text),
             &Attrs::new()
                 .family(family_of(family))
@@ -396,8 +463,7 @@ impl TextMeasurer {
             Shaping::Advanced,
             None,
         );
-        self.scratch
-            .shape_until_scroll(&mut self.font_system, false);
+        self.scratch.shape_until_scroll(fonts, false);
 
         let (width, lines) = self
             .scratch
@@ -407,13 +473,8 @@ impl TextMeasurer {
             // The buffer keeps the shaped lines of the last string. Keeping a
             // page of text alive for the sake of the next label is the wrong
             // way round, so a long one is cleared out again.
-            self.scratch.set_text(
-                &mut self.font_system,
-                "",
-                &Attrs::new(),
-                Shaping::Basic,
-                None,
-            );
+            self.scratch
+                .set_text(fonts, "", &Attrs::new(), Shaping::Basic, None);
         }
         #[allow(clippy::cast_precision_loss)]
         let height = lines.max(1) as f32 * line_height;
@@ -616,16 +677,45 @@ pub fn new_font_system() -> FontSystem {
     FontSystem::new_with_locale_and_db(locale.clone(), db.clone())
 }
 
+/// Even with a pinned sans family, cosmic-text searches every loaded face
+/// for missing glyphs. Shape unnamed runs against the original database.
+/// Both databases start as clones of the same scan and registration only
+/// appends faces, so the painter can rasterize those IDs in the full one.
+#[derive(Default)]
+pub(crate) struct SystemFallback(Option<Box<FontSystem>>);
+
+impl SystemFallback {
+    /// Only mixed projects need a second shaping cache.
+    pub(crate) fn for_family<'a>(
+        &'a mut self,
+        all: &'a mut FontSystem,
+        family: Option<&str>,
+    ) -> &'a mut FontSystem {
+        if family.is_some() || all.db().len() == system_fonts().1.len() {
+            return all;
+        }
+        self.0.get_or_insert_with(|| Box::new(new_font_system()))
+    }
+}
+
+/// Drops `font_system`'s internal font, match and codepoint caches while
+/// preserving its locale and registered font database.
+pub fn reset_font_system_caches(font_system: &mut FontSystem) {
+    let placeholder =
+        FontSystem::new_with_locale_and_db(String::new(), glyphon::fontdb::Database::new());
+    let (locale, db) = std::mem::replace(font_system, placeholder).into_locale_and_db();
+    *font_system = FontSystem::new_with_locale_and_db(locale, db);
+}
+
 /// The system's fonts and locale, scanned and prepared once per process.
 fn system_fonts() -> &'static (String, glyphon::fontdb::Database) {
     static FONTS: std::sync::OnceLock<(String, glyphon::fontdb::Database)> =
         std::sync::OnceLock::new();
-    FONTS.get_or_init(|| scan_system_fonts().into_locale_and_db())
+    FONTS.get_or_init(|| prepare_system_fonts(FontSystem::new()).into_locale_and_db())
 }
 
-/// Reads every system font and declares the system face's axis weights.
-fn scan_system_fonts() -> FontSystem {
-    let mut fs = FontSystem::new();
+/// Pins the system sans-serif family and declares its axis weights.
+fn prepare_system_fonts(mut fs: FontSystem) -> FontSystem {
     let mut probe = Buffer::new(&mut fs, Metrics::new(16.0, 20.0));
     probe.set_text(
         &mut fs,
@@ -640,6 +730,14 @@ fn scan_system_fonts() -> FontSystem {
         .next()
         .and_then(|run| run.glyphs.first().map(|g| g.font_id));
     if let Some(id) = face {
+        // The configured sans may be missing. Keep the face the system
+        // actually chose before a project font can satisfy that name.
+        if let Some((family, _)) = fs.db().face(id).and_then(|face| face.families.first())
+            && family != fs.db().family_name(&Family::SansSerif)
+        {
+            let family = family.clone();
+            fs.db_mut().set_sans_serif_family(family);
+        }
         declare_axis_weights(fs.db_mut(), id);
     }
     fs
@@ -1120,6 +1218,36 @@ mod tests {
     }
 
     #[test]
+    fn package_font_leaves_the_default_face_alone() {
+        let mut db = glyphon::fontdb::Database::new();
+        let body = register_into(&mut db, &Arc::from(BODY)).unwrap();
+        // The configured sans is absent until the package registers it.
+        db.set_sans_serif_family("Space Grotesk");
+        let mut fs = prepare_system_fonts(FontSystem::new_with_locale_and_db("en-US".into(), db));
+        let display = register_into(fs.db_mut(), &Arc::from(DISPLAY)).unwrap();
+        for (text, family, expected) in [
+            ("Default 0123 Rag", None, &body),
+            ("Quoted 0123 Rag", Some(display.as_str()), &display),
+        ] {
+            let mut buffer = Buffer::new(&mut fs, Metrics::new(34.0, 41.0));
+            buffer.set_text(
+                &mut fs,
+                text,
+                &Attrs::new().family(family_of(family)),
+                Shaping::Advanced,
+                None,
+            );
+            buffer.shape_until_scroll(&mut fs, false);
+            for glyph in buffer.layout_runs().next().unwrap().glyphs {
+                assert_eq!(
+                    &fs.db().face(glyph.font_id).unwrap().families[0].0,
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_system_face_answers_to_every_weight() {
         use glyphon::{Attrs, Buffer, Metrics, Shaping};
 
@@ -1387,5 +1515,22 @@ mod tests {
             "an eviction frees half: {} left",
             m.cache.len()
         );
+    }
+
+    #[test]
+    fn pressure_trim_halves_on_moderate_and_clears_on_critical_even_when_empty() {
+        let mut m = TextMeasurer::new();
+        m.trim_pressure(crate::MemoryPressure::Moderate);
+        m.trim_pressure(crate::MemoryPressure::Critical);
+        assert_eq!(m.cache_len(), 0);
+
+        for i in 0..20 {
+            let _ = m.measure(&format!("item-{i}"), 14.0, 400, None);
+        }
+        assert_eq!(m.cache_len(), 20);
+        m.trim_pressure(crate::MemoryPressure::Moderate);
+        assert!(m.cache_len() <= 10, "moderate halves: {}", m.cache_len());
+        m.trim_pressure(crate::MemoryPressure::Critical);
+        assert_eq!(m.cache_len(), 0, "critical clears cache");
     }
 }

@@ -303,17 +303,22 @@ has focus.
 
 ## Checkbox
 
-A box with a tick. `bg` is the colour it fills with when checked, and `on checked`
-styles it. `indeterminate: true` draws the mixed dash for a parent of partly chosen
-items. It is a display state, so give it no `bind`:
+A checked box uses the theme's `primary` fill and `on_primary` tick. Set `bg` for
+a different fill and the tick switches to black or white, whichever gives more
+contrast. Set `color` to choose the tick colour yourself, including in a style
+state such as `on checked`.
+
+`indeterminate: true` draws a dash for a parent of partly chosen items. The dash
+uses the same colour rules as the tick. It is a display state, so omit `bind` in
+the second box below.
 
 ```byld
 View Main() {
     var wifi = true
 
     Row #[bg: 0x14141C, p: 20, gap: 12, align: center] {
-        Checkbox #[bind: wifi, bg: 0x7DD3A8, width: 22, height: 22]
-        Checkbox #[indeterminate: true, bg: 0xD0BCFF, width: 22, height: 22]
+        Checkbox #[bind: wifi, bg: 0x7DD3A8, color: 0x143825, width: 22, height: 22]
+        Checkbox #[indeterminate: true, bg: 0xD0BCFF, color: 0x381E72, width: 22, height: 22]
         Text("Wi-Fi is {wifi ? "on" : "off"}") #[color: 0xFFFFFF]
     }
 }

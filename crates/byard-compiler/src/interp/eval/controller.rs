@@ -83,6 +83,16 @@ pub(super) struct WrittenArms<'a> {
     pub err: Option<&'a ResultArm>,
 }
 
+/// The names a result arm may read after its call returns (RFC-0028 §4): the
+/// enclosing function's parameters, whose value the call captured as a memo,
+/// and the stack values it was written under.
+pub(super) struct ArmCapture {
+    /// Parameters in scope at the call site, by memo.
+    pub in_scope: Vec<(Symbol, ScopeId)>,
+    /// Stack values in scope at the call site, by name.
+    pub held: Vec<Symbol>,
+}
+
 /// A controller call raised by a running action and not yet scheduled.
 pub(super) struct PendingCall {
     /// Which registered controller to dispatch on.
@@ -173,6 +183,14 @@ pub(crate) enum EffectKind {
         /// The memo of each watched value.
         watched: Vec<ScopeId>,
     },
+    /// `on open(item) => …` (RFC-0073 §6): run when the system hands the app a
+    /// URL or a file while the scope is mounted. It has no mount or unmount
+    /// action of its own; being mounted is what makes it a receiver.
+    Open,
+    /// `on notification_click(id) => …` (RFC-0073 §5): run when the user
+    /// clicks one of the app's system notifications. Like [`Self::Open`], it
+    /// receives while mounted and has no mount edge of its own.
+    NotificationClick,
     /// `shortcut "mod+t" => …` (RFC-0071 §2): while the scope is mounted its
     /// chord is in the program-wide table, and a press runs the action. It has
     /// no mount action of its own, mounting *is* registering it.
@@ -185,6 +203,19 @@ pub(crate) enum EffectKind {
         /// Whether a held chord fires again (`repeat: true`).
         repeat: bool,
     },
+    /// A `MenuItem` (RFC-0071 §3): its action, which the platform runs by id
+    /// when the item is chosen, and the chord it binds if it has a `shortcut`,
+    /// which is in the program-wide table exactly like a `shortcut` member's
+    /// while the item is mounted.
+    MenuCommand {
+        /// The chord it also answers to, if it has one.
+        chord: Option<byard_core::KeyChord>,
+        /// The memo of `enabled:`, read when it is pressed or chosen.
+        enabled: Option<ScopeId>,
+    },
+    /// `on memory_pressure(level) => …`: run in mount order when the system
+    /// reports memory pressure (RFC-0072 §4).
+    MemoryPressure,
 }
 
 /// One structural effect and the mount state it is tracking (RFC-0028 §4b).
@@ -211,6 +242,8 @@ pub(super) struct EffectSlot {
     pub seen: u64,
     /// Whether its scope is currently mounted.
     pub mounted: bool,
+    /// Monotonic order in which this slot was most recently mounted.
+    pub mount_order: u64,
     /// The armed timer, for a [`EffectKind::Timer`] whose scope is mounted.
     /// Dropping it cancels the Tokio task, which is the entire leak story:
     /// unmounting drops this, and a cancelled timer cannot fire into a view
@@ -223,6 +256,42 @@ pub(super) struct EffectSlot {
     /// scope last settled. Empty while unmounted, so a scope that comes back
     /// starts from what it finds rather than from what it left.
     pub last: Vec<Value>,
+}
+
+/// The values an arm's capture names, as they are when the call's answer
+/// arrives: from the running arm's stack when a name is there, else from the
+/// memo the parameter was bound to.
+pub(super) fn capture_arm_values(
+    ctx: &mut crate::interp::reactive::ReactiveCtx,
+    capture: &ArmCapture,
+) -> Vec<(Symbol, Value)> {
+    // A call placed from inside another call's arm is already running on
+    // captured values, and those win over the argument.
+    let on_stack = |name: &Symbol| {
+        super::LAMBDA_ARGS.with(|args| {
+            args.borrow()
+                .iter()
+                .rev()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.clone())
+        })
+    };
+    capture
+        .in_scope
+        .iter()
+        .map(|(name, memo)| {
+            (
+                name.clone(),
+                on_stack(name).unwrap_or_else(|| ctx.read_memo(*memo)),
+            )
+        })
+        .chain(
+            capture
+                .held
+                .iter()
+                .filter_map(|name| on_stack(name).map(|v| (name.clone(), v))),
+        )
+        .collect()
 }
 
 /// Everything the interpreter needs to reach the async world, kept in one
@@ -277,12 +346,14 @@ pub(super) struct Bridge {
     /// How deep the current lowering is inside an action. Zero means a pure
     /// context, where a call is [`CompileError::EffectInPureContext`].
     pub action_depth: u32,
+    /// Monotonic counter assigning mount order to [`EffectSlot::mount_order`].
+    pub next_mount_order: u64,
 }
 
 /// Where a call or timer was placed, so unmount and `latest` know which
 /// continuations belong to it.
 #[derive(Clone, Copy)]
-struct CallOrigin {
+pub(super) struct CallOrigin {
     owner: Option<usize>,
     inst: u32,
     for_slot: u32,
@@ -290,6 +361,15 @@ struct CallOrigin {
 }
 
 impl CallOrigin {
+    /// A call placed on a native view's command (RFC-0070 §4): it belongs to
+    /// the effect that placed it, and to no row or instance.
+    pub(super) fn command(owner: Option<usize>, span: Span) -> Self {
+        Self {
+            span,
+            ..Self::detached(owner)
+        }
+    }
+
     fn detached(owner: Option<usize>) -> Self {
         Self {
             owner,
@@ -324,7 +404,7 @@ impl Bridge {
     /// Registers `arms` under a fresh continuation id. `repeating` is `true`
     /// only for an `every` timer, whose ticks resume into the same action
     /// forever; everything else is one-shot.
-    fn open(
+    pub(super) fn open(
         &mut self,
         arms: Rc<RefCell<CallArms>>,
         origin: CallOrigin,
@@ -488,6 +568,73 @@ impl Interpreter {
         }
     }
 
+    /// Lowers a call's `ok`/`err` arms and remembers what they may read.
+    ///
+    /// The arms are lowered **here**, once, in the environment the call was
+    /// written in. Lowering them when the reply lands would be lowering them
+    /// somewhere else: the row, the branch, the instance the call belongs to
+    /// may all be out of scope by then, and the arm would resolve `t` against
+    /// an environment that no longer has one.
+    ///
+    /// A parameter of the function the call is written in is the one name an
+    /// arm must not resolve there: a parameter reads its argument each time it
+    /// is read, and by the time the answer arrives the argument may have moved
+    /// on (`search(query)` while the user keeps typing). The capture holds
+    /// those values from when the call was placed.
+    pub(super) fn lower_result_arms(
+        &mut self,
+        written: WrittenArms<'_>,
+    ) -> (Option<Rc<RefCell<CallArms>>>, ArmCapture) {
+        let wanted = written.each.is_some()
+            || written.done.is_some()
+            || written.ok.is_some()
+            || written.err.is_some();
+        let in_scope = if wanted {
+            self.inlined_params.clone()
+        } else {
+            Vec::new()
+        };
+        // Names held on the stack where the call is written, a block's `let`
+        // or an enclosing arm's captures, are gone by the time the reply
+        // lands, so the call holds on to their values too.
+        let held: Vec<Symbol> = if wanted {
+            self.lambda_params
+                .iter()
+                .filter(|n| !in_scope.iter().any(|(p, _)| p == *n))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let shadowed = self.lambda_params.len();
+        self.lambda_params
+            .extend(in_scope.iter().map(|(name, _)| name.clone()));
+        let arms = if wanted {
+            let lower = |interp: &mut Self, arm: &ResultArm| {
+                interp
+                    .lower_action(&arm.action, Some(arm.binding.clone()))
+                    .ok()
+            };
+            let each = written.each.and_then(|arm| lower(self, arm));
+            // `done` has no payload: no binding to install.
+            let done = written
+                .done
+                .and_then(|arm| self.lower_action(&arm.action, None).ok());
+            let ok = written.ok.and_then(|arm| lower(self, arm));
+            let err = written.err.and_then(|arm| lower(self, arm));
+            Some(Rc::new(RefCell::new(CallArms {
+                each,
+                done,
+                ok,
+                err,
+            })))
+        } else {
+            None
+        };
+        self.lambda_params.truncate(shadowed);
+        (arms, ArmCapture { in_scope, held })
+    }
+
     /// Lowers `receiver.method(args)` when `receiver` is a controller handle,
     /// with optional result arms (RFC-0028 §4). Returns `None` when the
     /// receiver is not a controller, so the caller falls through to the
@@ -551,63 +698,7 @@ impl Interpreter {
             .map(|a| self.lower_expr(&a.value, None))
             .collect();
 
-        // The arms are lowered **here**, once, in the environment the call was
-        // written in. Lowering them when the reply lands would be lowering
-        // them somewhere else: the row, the branch, the instance the call
-        // belongs to may all be out of scope by then, and the arm would
-        // resolve `t` against an environment that no longer has one.
-        //
-        // A parameter of the function the call is written in is the one name
-        // an arm must not resolve there: a parameter reads its argument each
-        // time it is read, and by the time the answer arrives the argument
-        // may have moved on (`search(query)` while the user keeps typing). So
-        // the arms read those names from what the call captured when it was
-        // placed.
-        let has_arms =
-            arms.each.is_some() || arms.done.is_some() || arms.ok.is_some() || arms.err.is_some();
-        let in_scope = if has_arms {
-            self.inlined_params.clone()
-        } else {
-            Vec::new()
-        };
-        // Names held on the stack where the call is written, a block's `let`
-        // or an enclosing arm's captures, are gone by the time the reply
-        // lands, so the call holds on to their values too.
-        let held: Vec<Symbol> = if has_arms {
-            self.lambda_params
-                .iter()
-                .filter(|n| !in_scope.iter().any(|(p, _)| p == *n))
-                .cloned()
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let shadowed = self.lambda_params.len();
-        self.lambda_params
-            .extend(in_scope.iter().map(|(name, _)| name.clone()));
-        let arms = if has_arms {
-            let lower = |interp: &mut Self, arm: &ResultArm| {
-                interp
-                    .lower_action(&arm.action, Some(arm.binding.clone()))
-                    .ok()
-            };
-            let each_action = arms.each.and_then(|arm| lower(self, arm));
-            let done_action = arms.done.and_then(|arm| {
-                // `done` has no payload: no binding to install.
-                self.lower_action(&arm.action, None).ok()
-            });
-            let ok_action = arms.ok.and_then(|arm| lower(self, arm));
-            let err_action = arms.err.and_then(|arm| lower(self, arm));
-            Some(Rc::new(RefCell::new(CallArms {
-                each: each_action,
-                done: done_action,
-                ok: ok_action,
-                err: err_action,
-            })))
-        } else {
-            None
-        };
-        self.lambda_params.truncate(shadowed);
+        let (arms, capture) = self.lower_result_arms(arms);
 
         let queue = Rc::clone(&self.bridge.queue);
         let diagnostics = Rc::clone(&self.bridge.diagnostics);
@@ -633,30 +724,7 @@ impl Interpreter {
                 };
                 host_args.push(host);
             }
-            // A call placed from inside another call's arm is already
-            // running on captured values, and those win over the argument.
-            let on_stack = |name: &Symbol| {
-                super::LAMBDA_ARGS.with(|args| {
-                    args.borrow()
-                        .iter()
-                        .rev()
-                        .find(|(n, _)| n == name)
-                        .map(|(_, v)| v.clone())
-                })
-            };
-            let captured = in_scope
-                .iter()
-                .map(|(name, memo)| {
-                    (
-                        name.clone(),
-                        on_stack(name).unwrap_or_else(|| ctx.read_memo(*memo)),
-                    )
-                })
-                .chain(
-                    held.iter()
-                        .filter_map(|name| on_stack(name).map(|v| (name.clone(), v))),
-                )
-                .collect();
+            let captured = capture_arm_values(ctx, &capture);
             queue.borrow_mut().push(PendingCall {
                 controller,
                 method: method.clone(),
@@ -867,6 +935,68 @@ impl Interpreter {
                 continuation.call = Some(handle);
             }
         }
+        self.drain_platform_commands();
+    }
+
+    /// Delivers a URL or a file the system opened to the app (RFC-0073 §6).
+    ///
+    /// A URL goes through the deep-link routing every `NavStack` with
+    /// `deep_link: true` already listens to, so a routed app needs no extra
+    /// code; `on open(item)` is for apps that are not routed by URL. The item
+    /// is `{ url: Str?, path: Str? }`, and only mounted handlers run.
+    ///
+    /// Returns whether anything took it, which is what a host logs when
+    /// nothing did.
+    pub fn apply_open(&mut self, url: Option<&str>, path: Option<&str>) -> bool {
+        let mut took = url.is_some_and(|url| self.apply_deep_link(url));
+        let payload = Value::Record(vec![
+            (
+                Symbol::intern("url"),
+                url.map_or(Value::Unit, |url| Value::Str(url.to_string())),
+            ),
+            (
+                Symbol::intern("path"),
+                path.map_or(Value::Unit, |path| Value::Str(path.to_string())),
+            ),
+        ]);
+        took |= self.deliver_to_effects(|kind| matches!(kind, EffectKind::Open), &payload);
+        took
+    }
+
+    /// Delivers the `id` of a clicked system notification to the mounted
+    /// `on notification_click(id)` handlers (RFC-0073 §5).
+    ///
+    /// Returns whether any handler took it.
+    pub fn apply_notification_click(&mut self, id: &str) -> bool {
+        self.deliver_to_effects(
+            |kind| matches!(kind, EffectKind::NotificationClick),
+            &Value::Str(id.to_string()),
+        )
+    }
+
+    /// Runs every mounted effect of `wanted` with `payload` bound, and
+    /// schedules what they called. Returns whether any ran.
+    fn deliver_to_effects(
+        &mut self,
+        wanted: impl Fn(&EffectKind) -> bool,
+        payload: &Value,
+    ) -> bool {
+        let mut took = false;
+        for index in 0..self.bridge.effects.len() {
+            let slot = &self.bridge.effects[index];
+            if !slot.mounted || !wanted(&slot.kind) {
+                continue;
+            }
+            let action = Rc::clone(&slot.action);
+            self.bridge.running_effect.set(Some(index));
+            if let Some(run) = action.borrow_mut().ok.as_mut() {
+                run(&mut self.ctx, Some(payload));
+            }
+            self.bridge.running_effect.set(None);
+            took = true;
+        }
+        self.drain_calls();
+        took
     }
 
     /// Applies everything the pool completed since the last tick (RFC-0028 §5
@@ -933,7 +1063,10 @@ impl Interpreter {
                 applied |= self.fire_timer(tick.continuation_id);
             }
         }
-        // A result arm may itself have called a controller.
+        // A result arm may itself have called a controller, or raised a
+        // command; both are drained here, commands first so a controller call
+        // one of their arms makes reaches the pool in this same pass.
+        self.drain_commands();
         self.drain_calls();
         applied
     }
@@ -1053,7 +1186,11 @@ impl Interpreter {
     }
 
     /// Runs the arm `continuation_id` names, binding `result`'s payload.
-    fn resume(&mut self, continuation_id: u64, result: Result<HostValue, HostValue>) -> bool {
+    pub(super) fn resume(
+        &mut self,
+        continuation_id: u64,
+        result: Result<HostValue, HostValue>,
+    ) -> bool {
         // Fire-and-forget: the reply is expected and there is nothing to run.
         if continuation_id == 0 {
             return false;
@@ -1062,9 +1199,7 @@ impl Interpreter {
         // widget that asked for a tile wants to know that the tile failed as
         // much as it wants the tile, and it has no `err` arm to write.
         if self.native_waiting.contains_key(&continuation_id) {
-            let payload = match &result {
-                Ok(value) | Err(value) => value.clone(),
-            };
+            let (Ok(payload) | Err(payload)) = result;
             return self.deliver_native(continuation_id, &payload);
         }
         let Some(continuation) = self.bridge.continuations.remove(&continuation_id) else {
@@ -1189,6 +1324,7 @@ impl Interpreter {
             // rule rather than a lowering-order exception.
             seen: 0,
             mounted: false,
+            mount_order: 0,
             timer: None,
             continuation: None,
             last: Vec::new(),
@@ -1250,6 +1386,8 @@ impl Interpreter {
                 unmounted.push(index);
             } else if !slot.mounted && live {
                 slot.mounted = true;
+                self.bridge.next_mount_order += 1;
+                slot.mount_order = self.bridge.next_mount_order;
                 mounted.push(index);
             }
         }
@@ -1510,10 +1648,40 @@ impl Interpreter {
         if matches!(edge, EffectKind::Mount) {
             self.bridge.running_effect.set(Some(index));
         }
-        if let Some(run) = action.borrow_mut().ok.as_mut() {
+        let mut arms = action.borrow_mut();
+        if let Some(run) = arms.ok.as_mut() {
             run(&mut self.ctx, None);
         }
+        drop(arms);
         self.bridge.running_effect.set(None);
+    }
+
+    /// Runs every mounted `on memory_pressure(level)` effect in mount order
+    /// (RFC-0072 §4).
+    pub(super) fn run_memory_pressure_effects(&mut self, level: byard_core::MemoryPressure) {
+        let mut mounted: Vec<(u64, usize)> = self
+            .bridge
+            .effects
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| {
+                (slot.mounted && matches!(slot.kind, EffectKind::MemoryPressure))
+                    .then_some((slot.mount_order, index))
+            })
+            .collect();
+        mounted.sort_unstable_by_key(|&(order, _)| order);
+        let payload = Value::Str(level.as_str().to_string());
+        for (_, index) in mounted {
+            let Some(slot) = self.bridge.effects.get(index) else {
+                continue;
+            };
+            let action = Rc::clone(&slot.action);
+            self.bridge.running_effect.set(Some(index));
+            if let Some(run) = action.borrow_mut().ok.as_mut() {
+                run(&mut self.ctx, Some(&payload));
+            }
+            self.bridge.running_effect.set(None);
+        }
     }
 
     /// Moves diagnostics raised inside lowered closures onto the error list.

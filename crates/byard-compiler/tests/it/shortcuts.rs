@@ -63,6 +63,7 @@ impl App {
             payload: Some(InputPayload::Key(name)),
             time_ms: self.t,
             mods,
+            ..Default::default()
         };
         let mut up = down.clone();
         up.kind = EventKind::KeyUp;
@@ -137,6 +138,7 @@ fn mod_is_the_platform_key_and_an_explicit_one_is_exact() {
             meta: !cfg!(target_os = "macos"),
             ..KeyModifiers::default()
         },
+        ..Default::default()
     };
     let mut up = other.clone();
     up.kind = EventKind::KeyUp;
@@ -169,6 +171,7 @@ fn a_held_chord_fires_once_unless_it_repeats() {
             payload: Some(InputPayload::Key("1".to_string())),
             time_ms: app.t,
             mods: KeyModifiers::parse_chord("mod+1").unwrap().0,
+            ..Default::default()
         };
         app.send(&[down]);
     }
@@ -184,6 +187,7 @@ fn a_held_chord_fires_once_unless_it_repeats() {
         payload: Some(InputPayload::Key("1".to_string())),
         time_ms: app.t,
         mods: KeyModifiers::default(),
+        ..Default::default()
     }]);
     app.key("mod+1");
     assert_eq!(app.var("once"), Value::Int(2));
@@ -198,6 +202,7 @@ fn a_held_chord_fires_once_unless_it_repeats() {
             payload: Some(InputPayload::Key("2".to_string())),
             time_ms: app.t,
             mods: KeyModifiers::parse_chord("mod+2").unwrap().0,
+            ..Default::default()
         };
         app.send(&[down]);
     }
@@ -374,6 +379,7 @@ impl Windows {
             payload: Some(InputPayload::Key(name)),
             time_ms: self.t,
             mods,
+            ..Default::default()
         };
         let mut up = down.clone();
         up.kind = EventKind::KeyUp;

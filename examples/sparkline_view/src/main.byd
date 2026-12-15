@@ -25,6 +25,7 @@ View Main() {
     inject Theme as t
     var series = [12.0, 30.0, 18.0, 44.0, 26.0, 51.0, 33.0]
     var next = 20.0
+    var peak = 0.0
 
     k.Page(title: "A widget written in Rust", name: "sparkline_view") {
         Column #[p: 32, gap: 24, grow: 1] {

@@ -1,0 +1,31 @@
+// Commands on a native view (RFC-0070 §4): `name.method(args)` where `name`
+// is an element's `as` tag. The view `ConformanceProbe` is provided by the
+// conformance harness, since a bare `.byd` file cannot declare one.
+
+//# case: a-command-value-reaches-its-ok-arm
+//# text: 42
+View Main() {
+    var answer = 0
+    ConformanceProbe #[width: 40, height: 20] as probe
+    on mount => probe.double(21) ok n => { answer = n }
+    Text("{answer}")
+}
+
+//# case: a-command-error-reaches-its-err-arm
+//# text: boom: the probe failed
+View Main() {
+    var answer = ""
+    ConformanceProbe #[width: 40, height: 20] as probe
+    on mount => probe.fail() err e => { answer = "{e.kind}: {e.message}" }
+    Text("{answer}")
+}
+
+//# case: a-command-on-an-unmounted-element-answers-not-mounted
+//# text: not_mounted
+View Main() {
+    var shown = false
+    var answer = ""
+    when shown { ConformanceProbe as probe }
+    on mount => probe.double(1) ok n => { answer = "ok {n}" } err e => { answer = e.kind }
+    Text("{answer}")
+}

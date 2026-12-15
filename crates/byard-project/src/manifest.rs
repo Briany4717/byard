@@ -169,6 +169,9 @@ pub struct Manifest {
     /// The `[http]` table (RFC-0029): where a request that names only a
     /// path goes.
     pub http: HttpConfig,
+    /// The `[system]` table (RFC-0073 §5): the URL schemes the `System`
+    /// capability may hand to the platform besides `http` and `https`.
+    pub system: SystemConfig,
     /// The files outside the source tree the project is built from: the
     /// manifest itself and a `[theme] seed = { image = "…" }` picture. What a
     /// dev runner watches besides the sources, so editing either applies
@@ -178,6 +181,9 @@ pub struct Manifest {
     /// half draws, declared so that tools which cannot link that Rust
     /// (`byard check`, `byard dev`, the editor) still know them.
     pub native_views: Vec<NativeViewDecl>,
+    /// The `[platform_views]` table (RFC-0069 §2): the OS views the app hosts,
+    /// declared for the same reason `[native_views]` is, with the same keys.
+    pub platform_views: Vec<NativeViewDecl>,
     /// `[project] icon`: the picture the app's window and taskbar show, an
     /// absolute path. `None` when the project names none.
     pub icon: Option<PathBuf>,
@@ -228,15 +234,101 @@ pub struct BundleConfig {
     /// `homepage`: the app's web page, an `http` or `https` URL. `AppStream`
     /// warns about a component without one, and Flathub refuses it.
     pub homepage: Option<String>,
+    /// `[bundle.url_schemes]`: the URL schemes the app handles, and whether it
+    /// also claims `http` and `https` (RFC-0073 §6).
+    pub url_schemes: UrlSchemes,
+    /// `[bundle.file_types.<name>]`: the file types the app opens, in the order
+    /// they were written.
+    pub file_types: Vec<FileType>,
+    /// `single_instance`: whether a second launch forwards its arguments to the
+    /// running instance on Windows and Linux (RFC-0073 §6). Defaults to `true`
+    /// when the bundle declares URL schemes or file types, `false` otherwise.
+    pub single_instance: Option<bool>,
 }
 
-/// One element of `[native_views]`: a name and the properties it takes.
+/// `[bundle.url_schemes]`: what a link can name the app by.
+///
+/// ```toml
+/// [bundle.url_schemes]
+/// schemes = ["myapp"]
+/// default_browser = false
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UrlSchemes {
+    /// The schemes the app owns, besides `http` and `https`.
+    pub schemes: Vec<String>,
+    /// Whether the app also claims `http` and `https`, which makes it
+    /// eligible to be chosen as the default browser.
+    pub default_browser: bool,
+}
+
+/// One `[bundle.file_types.<name>]`: a kind of file the app opens.
+///
+/// ```toml
+/// [bundle.file_types.html]
+/// extensions = ["html", "htm"]
+/// mime = "text/html"
+/// role = "viewer"
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileType {
+    /// The table's key, the name the system shows for the type.
+    pub name: String,
+    /// The file extensions, without their dot.
+    pub extensions: Vec<String>,
+    /// The MIME type, when the manifest names one.
+    pub mime: Option<String>,
+    /// Whether the app views or edits the type.
+    pub role: FileTypeRole,
+}
+
+/// What an app does with a file type it opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FileTypeRole {
+    /// It shows the file: the default.
+    #[default]
+    Viewer,
+    /// It changes the file.
+    Editor,
+}
+
+impl FileTypeRole {
+    /// The role as the macOS document type names it (`Viewer`, `Editor`).
+    #[must_use]
+    pub fn macos(self) -> &'static str {
+        match self {
+            Self::Viewer => "Viewer",
+            Self::Editor => "Editor",
+        }
+    }
+}
+
+/// The `[system]` table: what the `System` capability may open.
+///
+/// ```toml
+/// [system]
+/// open_schemes = ["mailto", "myapp"]
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SystemConfig {
+    /// Schemes `system.openUrl` may hand to the platform besides `http` and
+    /// `https`, which are always allowed.
+    pub open_schemes: Vec<String>,
+}
+
+/// One element of `[native_views]`: a name, the properties it takes, the
+/// events it raises and the commands it exposes (RFC-0070 §4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeViewDecl {
     /// The element's name, as `byld` writes it.
     pub name: String,
     /// Its properties, in the order written.
     pub props: Vec<byard_core::render::registry::DeclaredProp>,
+    /// The events it can raise, written as `events = ["title", …]` (RFC-0069
+    /// §Q8): what a handler in `byld` may name on the element.
+    pub events: Vec<String>,
+    /// Its commands, in the order written.
+    pub commands: Vec<byard_core::render::registry::DeclaredCommand>,
 }
 
 /// The `[http]` table: the origins an app's requests resolve against, so its
@@ -250,6 +342,28 @@ pub struct HttpConfig {
     /// `[http.hosts]`: named origins, `http.get("air:/path")` resolving
     /// against the one named `air`. In declaration order.
     pub hosts: Vec<(String, String)>,
+}
+
+impl BundleConfig {
+    /// Whether the app declares a URL scheme or a file type, so the system may
+    /// start it with one and a bundle writes the metadata for it.
+    #[must_use]
+    pub fn handles_anything(&self) -> bool {
+        !self.url_schemes.schemes.is_empty()
+            || self.url_schemes.default_browser
+            || !self.file_types.is_empty()
+    }
+
+    /// Whether a second launch forwards its arguments to the running instance
+    /// instead of opening a second window (RFC-0073 §6).
+    ///
+    /// True by default when [`handles_anything`](Self::handles_anything) is
+    /// true, and overridable with `[bundle] single_instance`.
+    #[must_use]
+    pub fn is_single_instance(&self) -> bool {
+        self.single_instance
+            .unwrap_or_else(|| self.handles_anything())
+    }
 }
 
 impl Manifest {
@@ -336,8 +450,10 @@ impl Manifest {
                 theme: Theme::byard_base(),
                 dev: DevConfig::default(),
                 http: HttpConfig::default(),
+                system: SystemConfig::default(),
                 watch_files: Vec::new(),
                 native_views: Vec::new(),
+                platform_views: Vec::new(),
                 icon: None,
                 bundle: BundleConfig::default(),
                 edition: Edition::BASELINE,
@@ -369,8 +485,10 @@ impl Manifest {
             theme: Theme::byard_base(),
             dev: DevConfig::default(),
             http: HttpConfig::default(),
+            system: SystemConfig::default(),
             watch_files: Vec::new(),
             native_views: Vec::new(),
+            platform_views: Vec::new(),
             icon: None,
             bundle: BundleConfig::default(),
             edition: Edition::BASELINE,
@@ -460,7 +578,9 @@ impl Manifest {
         // RFC-0030 §V2: the dev runner's own surface.
         let dev = parse_dev(&table).map_err(in_manifest)?;
         let http = parse_http(&table).map_err(in_manifest)?;
+        let system = parse_system(&table).map_err(in_manifest)?;
         let native_views = parse_native_views(&table).map_err(in_manifest)?;
+        let platform_views = parse_platform_views(&table).map_err(in_manifest)?;
         let icon = parse_icon(project, &project_root).map_err(in_manifest)?;
         let bundle = parse_bundle(&table).map_err(in_manifest)?;
         let edition = parse_edition(&table).map_err(in_manifest)?;
@@ -477,8 +597,10 @@ impl Manifest {
             theme,
             dev,
             http,
+            system,
             watch_files,
             native_views,
+            platform_views,
             icon,
             bundle,
             edition,
@@ -602,7 +724,9 @@ fn reject_unknown_manifest_keys(table: &toml::Table) -> Result<(), String> {
             "theme",
             "dev",
             "http",
+            "system",
             "native_views",
+            "platform_views",
             "bundle",
             "lints",
         ],
@@ -661,27 +785,45 @@ fn parse_bundle(table: &toml::Table) -> Result<BundleConfig, String> {
         return Ok(bundle);
     };
     for (key, value) in tbl {
-        if key == "categories" {
-            let list = value
-                .as_array()
-                .and_then(|items| {
-                    items
-                        .iter()
-                        .map(toml::Value::as_str)
-                        .collect::<Option<Vec<_>>>()
-                })
-                .filter(|items| {
-                    items
-                        .iter()
-                        .all(|c| !c.trim().is_empty() && !c.contains(';'))
-                })
-                .ok_or_else(|| {
-                    "byard.toml: [bundle] `categories` is a list of names, \
-                     like [\"Utility\"]"
-                        .to_string()
+        match key.as_str() {
+            "url_schemes" => {
+                bundle.url_schemes = parse_url_schemes(value)?;
+                continue;
+            }
+            "file_types" => {
+                bundle.file_types = parse_file_types(value)?;
+                continue;
+            }
+            "single_instance" => {
+                let flag = value.as_bool().ok_or_else(|| {
+                    "byard.toml: [bundle] `single_instance` is true or false".to_string()
                 })?;
-            bundle.categories = list.into_iter().map(str::to_string).collect();
-            continue;
+                bundle.single_instance = Some(flag);
+                continue;
+            }
+            "categories" => {
+                let list = value
+                    .as_array()
+                    .and_then(|items| {
+                        items
+                            .iter()
+                            .map(toml::Value::as_str)
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .filter(|items| {
+                        items
+                            .iter()
+                            .all(|c| !c.trim().is_empty() && !c.contains(';'))
+                    })
+                    .ok_or_else(|| {
+                        "byard.toml: [bundle] `categories` is a list of names, \
+                         like [\"Utility\"]"
+                            .to_string()
+                    })?;
+                bundle.categories = list.into_iter().map(str::to_string).collect();
+                continue;
+            }
+            _ => {}
         }
         let text = value
             .as_str()
@@ -730,6 +872,158 @@ fn parse_bundle(table: &toml::Table) -> Result<BundleConfig, String> {
     Ok(bundle)
 }
 
+/// A URL scheme as RFC 3986 writes it: a letter, then letters, digits, `+`,
+/// `-` and `.`. Returned lowercase, which is how every system compares them.
+fn parse_scheme(text: &str, where_: &str) -> Result<String, String> {
+    let valid = text.starts_with(|c: char| c.is_ascii_alphabetic())
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if !valid {
+        return Err(format!(
+            "byard.toml: {where_}: `{text}` is not a URL scheme, like `myapp` or `mailto`"
+        ));
+    }
+    Ok(text.to_ascii_lowercase())
+}
+
+/// Reads a deduplicated, validated list of URL schemes from `tbl[key]`.
+fn parse_scheme_list(tbl: &toml::Table, key: &str, section: &str) -> Result<Vec<String>, String> {
+    let Some(schemes) = tbl.get(key) else {
+        return Ok(Vec::new());
+    };
+    let list = schemes
+        .as_array()
+        .ok_or_else(|| format!("byard.toml: {section} `{key}` is a list of names"))?;
+    let where_ = format!("{section} `{key}`");
+    let mut out = Vec::new();
+    for scheme in list {
+        let text = scheme
+            .as_str()
+            .ok_or_else(|| format!("byard.toml: {where_} is a list of names"))?;
+        let scheme = parse_scheme(text, &where_)?;
+        if !out.contains(&scheme) {
+            out.push(scheme);
+        }
+    }
+    Ok(out)
+}
+
+/// `[bundle.url_schemes]`: the schemes the app handles.
+fn parse_url_schemes(value: &toml::Value) -> Result<UrlSchemes, String> {
+    let tbl = value
+        .as_table()
+        .ok_or_else(|| "byard.toml: [bundle.url_schemes] is a table".to_string())?;
+    reject_unknown_keys(tbl, "[bundle.url_schemes]", &["schemes", "default_browser"])?;
+    let schemes = parse_scheme_list(tbl, "schemes", "[bundle.url_schemes]")?;
+    let default_browser = match tbl.get("default_browser") {
+        None => false,
+        Some(browser) => browser.as_bool().ok_or_else(|| {
+            "byard.toml: [bundle.url_schemes] `default_browser` is true or false".to_string()
+        })?,
+    };
+    Ok(UrlSchemes {
+        schemes,
+        default_browser,
+    })
+}
+
+/// `[bundle.file_types.<name>]`: the kinds of file the app opens.
+fn parse_file_types(value: &toml::Value) -> Result<Vec<FileType>, String> {
+    let tbl = value
+        .as_table()
+        .ok_or_else(|| "byard.toml: [bundle.file_types] is a table of types".to_string())?;
+    let mut out: Vec<FileType> = Vec::new();
+    for (name, body) in tbl {
+        let body = body
+            .as_table()
+            .ok_or_else(|| format!("byard.toml: [bundle.file_types.{name}] is a table"))?;
+        reject_unknown_keys(
+            body,
+            &format!("[bundle.file_types.{name}]"),
+            &["extensions", "mime", "role"],
+        )?;
+        let extensions = body
+            .get("extensions")
+            .and_then(toml::Value::as_array)
+            .ok_or_else(|| {
+                format!(
+                    "byard.toml: [bundle.file_types.{name}] `extensions` is a list, \
+                     like [\"html\"]"
+                )
+            })?;
+        let mut clean = Vec::new();
+        for extension in extensions {
+            let text = extension.as_str().ok_or_else(|| {
+                format!("byard.toml: [bundle.file_types.{name}] `extensions` holds names")
+            })?;
+            let text = text.strip_prefix('.').unwrap_or(text).to_ascii_lowercase();
+            let valid = !text.is_empty()
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '_'));
+            if !valid {
+                return Err(format!(
+                    "byard.toml: [bundle.file_types.{name}] `{text}` is not a file extension"
+                ));
+            }
+            if !clean.contains(&text) {
+                clean.push(text);
+            }
+        }
+        if clean.is_empty() {
+            return Err(format!(
+                "byard.toml: [bundle.file_types.{name}] names no extension"
+            ));
+        }
+        let mime = match body.get("mime") {
+            None => None,
+            Some(v) => {
+                let text = v.as_str().ok_or_else(|| {
+                    format!("byard.toml: [bundle.file_types.{name}] `mime` is a string")
+                })?;
+                if !text.contains('/') || text.contains(char::is_whitespace) {
+                    return Err(format!(
+                        "byard.toml: [bundle.file_types.{name}] `mime = \"{text}\"` is not a \
+                         MIME type, like \"text/html\""
+                    ));
+                }
+                Some(text.to_string())
+            }
+        };
+        let role = match body.get("role") {
+            None => FileTypeRole::Viewer,
+            Some(v) => match v.as_str() {
+                Some("viewer") => FileTypeRole::Viewer,
+                Some("editor") => FileTypeRole::Editor,
+                _ => {
+                    return Err(format!(
+                        "byard.toml: [bundle.file_types.{name}] `role` is \"viewer\" or \
+                         \"editor\""
+                    ));
+                }
+            },
+        };
+        out.push(FileType {
+            name: name.clone(),
+            extensions: clean,
+            mime,
+            role,
+        });
+    }
+    Ok(out)
+}
+
+/// `[system]`: the schemes `system.openUrl` may open.
+fn parse_system(table: &toml::Table) -> Result<SystemConfig, String> {
+    let Some(tbl) = table.get("system").and_then(toml::Value::as_table) else {
+        return Ok(SystemConfig::default());
+    };
+    reject_unknown_keys(tbl, "[system]", &["open_schemes"])?;
+    let open_schemes = parse_scheme_list(tbl, "open_schemes", "[system]")?;
+    Ok(SystemConfig { open_schemes })
+}
+
 /// `[project] icon`: a path relative to the project, which has to be there.
 fn parse_icon(project: Option<&toml::Value>, root: &Path) -> Result<Option<PathBuf>, String> {
     let Some(value) = project.and_then(|p| p.get("icon")) else {
@@ -747,36 +1041,51 @@ fn parse_icon(project: Option<&toml::Value>, root: &Path) -> Result<Option<PathB
     Ok(Some(path))
 }
 
-/// Parses `[native_views]`: one table per element, a property per key.
+/// Parses `[native_views]`: one table per element, a property per key, an
+/// optional `events` list and an optional `commands` table (RFC-0070 §4).
 ///
 /// ```toml
 /// [native_views.Map]
 /// lat = "float"
 /// zoom = { type = "float", layout = true }
+/// events = ["moved"]
+///
+/// [native_views.Map.commands]
+/// flyTo = { args = ["float", "float"], returns = "bool" }
 /// ```
 ///
 /// A property's type is one of `int`, `float`, `bool`, `str`, `color`, `vec2`
 /// or `floats`. `layout = true` says a change to it can change the element's
-/// size, which is what the Rust side's `#[prop(layout)]` says.
-fn parse_native_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String> {
-    use byard_core::render::registry::{DeclaredProp, NativePropType};
-    let Some(value) = table.get("native_views") else {
+/// size, which is what the Rust side's `#[prop(layout)]` says. `events` lists
+/// the events the element raises, which a handler in `byld` may name. A
+/// command's `args` are those types, and its `returns` is one of them or
+/// `unit`.
+pub fn parse_native_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String> {
+    parse_declared_views(table, "native_views")
+}
+
+/// Parses `[platform_views]`: the same shape as `[native_views]`, for the OS
+/// views a platform view hosts (RFC-0069 §2).
+pub fn parse_platform_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String> {
+    parse_declared_views(table, "platform_views")
+}
+
+/// [`parse_native_views`] for either declared-view table: `key` is the table's
+/// name in the manifest, so its errors name the one the author wrote.
+fn parse_declared_views(table: &toml::Table, key: &str) -> Result<Vec<NativeViewDecl>, String> {
+    use byard_core::render::registry::DeclaredProp;
+    let table_key = key;
+    let Some(value) = table.get(key) else {
         return Ok(Vec::new());
     };
-    let err = |what: String| format!("byard.toml: [native_views]: {what}");
+    let err = |what: String| format!("byard.toml: [{key}]: {what}");
     let views = value
         .as_table()
         .ok_or_else(|| err("must be a table of elements".to_string()))?;
-    let prop_type = |view: &str, prop: &str, written: &str| match written {
-        "int" => Ok(NativePropType::Int),
-        "float" => Ok(NativePropType::Float),
-        "bool" => Ok(NativePropType::Bool),
-        "str" => Ok(NativePropType::Str),
-        "color" => Ok(NativePropType::Color),
-        "vec2" => Ok(NativePropType::Vec2),
-        "floats" => Ok(NativePropType::Floats),
-        other => Err(err(format!(
-            "`{view}.{prop}`: unknown type `{other}` (one of int, float, bool, str, color, \
+    let prop_type = |view: &str, prop: &str, written: &str| match native_type(written) {
+        Some(ty) => Ok(ty),
+        None => Err(err(format!(
+            "`{view}.{prop}`: unknown type `{written}` (one of int, float, bool, str, color, \
              vec2, floats)"
         ))),
     };
@@ -791,36 +1100,56 @@ fn parse_native_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String
             .as_table()
             .ok_or_else(|| err(format!("`{name}` must be a table of properties")))?;
         let mut props = Vec::new();
-        for (prop, spec) in body {
+        let mut events = Vec::new();
+        let mut commands = Vec::new();
+        for (key, spec) in body {
+            if key == "events" {
+                let list = spec.as_array().ok_or_else(|| {
+                    err(format!(
+                        "`{name}.events` must be a list of event names, like [\"title\"]"
+                    ))
+                })?;
+                for event in list {
+                    let event = event
+                        .as_str()
+                        .ok_or_else(|| err(format!("`{name}.events` must hold event names")))?;
+                    events.push(event.to_string());
+                }
+                continue;
+            }
+            if key == "commands" {
+                commands = parse_commands(name, spec, table_key_allows_returns(table_key), &err)?;
+                continue;
+            }
             let (ty, layout) = match spec {
-                toml::Value::String(written) => (prop_type(name, prop, written)?, false),
+                toml::Value::String(written) => (prop_type(name, key, written)?, false),
                 toml::Value::Table(spec) => {
-                    for key in spec.keys() {
-                        if !matches!(key.as_str(), "type" | "layout") {
-                            return Err(err(format!("`{name}.{prop}`: unknown key `{key}`")));
+                    for inner in spec.keys() {
+                        if !matches!(inner.as_str(), "type" | "layout") {
+                            return Err(err(format!("`{name}.{key}`: unknown key `{inner}`")));
                         }
                     }
                     let written = spec
                         .get("type")
                         .and_then(toml::Value::as_str)
-                        .ok_or_else(|| err(format!("`{name}.{prop}` needs a `type`")))?;
+                        .ok_or_else(|| err(format!("`{name}.{key}` needs a `type`")))?;
                     let layout = match spec.get("layout") {
                         None => false,
                         Some(toml::Value::Boolean(b)) => *b,
                         Some(_) => {
-                            return Err(err(format!("`{name}.{prop}`: `layout` is true or false")));
+                            return Err(err(format!("`{name}.{key}`: `layout` is true or false")));
                         }
                     };
-                    (prop_type(name, prop, written)?, layout)
+                    (prop_type(name, key, written)?, layout)
                 }
                 _ => {
                     return Err(err(format!(
-                        "`{name}.{prop}` is a type name, or `{{ type = …, layout = … }}`"
+                        "`{name}.{key}` is a type name, or `{{ type = …, layout = … }}`"
                     )));
                 }
             };
             props.push(DeclaredProp {
-                name: prop.clone(),
+                name: key.clone(),
                 ty,
                 layout,
             });
@@ -828,6 +1157,113 @@ fn parse_native_views(table: &toml::Table) -> Result<Vec<NativeViewDecl>, String
         out.push(NativeViewDecl {
             name: name.clone(),
             props,
+            events,
+            commands,
+        });
+    }
+    Ok(out)
+}
+
+/// The value type one written type name is, if it is one.
+fn native_type(written: &str) -> Option<byard_core::render::registry::NativePropType> {
+    use byard_core::render::registry::NativePropType;
+    match written {
+        "int" => Some(NativePropType::Int),
+        "float" => Some(NativePropType::Float),
+        "bool" => Some(NativePropType::Bool),
+        "str" => Some(NativePropType::Str),
+        "color" => Some(NativePropType::Color),
+        "vec2" => Some(NativePropType::Vec2),
+        "floats" => Some(NativePropType::Floats),
+        _ => None,
+    }
+}
+
+/// Whether commands in `table_key` may declare a return type (`native_views`
+/// may; `platform_views` run on the main thread and answer nothing).
+fn table_key_allows_returns(table_key: &str) -> bool {
+    table_key != "platform_views"
+}
+
+/// `[native_views.Name.commands]` or `[platform_views.Name.commands]`: each
+/// byld name to its argument types and return type (RFC-0070 §4).
+fn parse_commands(
+    view: &str,
+    value: &toml::Value,
+    allow_returns: bool,
+    err: &impl Fn(String) -> String,
+) -> Result<Vec<byard_core::render::registry::DeclaredCommand>, String> {
+    use byard_core::render::registry::DeclaredCommand;
+    let table = value.as_table().ok_or_else(|| {
+        err(format!(
+            "`{view}.commands` must be a table of `name = {{ args = […], returns = … }}`"
+        ))
+    })?;
+    let mut out = Vec::new();
+    for (name, spec) in table {
+        let spec = spec.as_table().ok_or_else(|| {
+            err(format!(
+                "`{view}.commands.{name}` is `{{ args = […], returns = \"…\" }}`"
+            ))
+        })?;
+        for key in spec.keys() {
+            if !matches!(key.as_str(), "args" | "returns") {
+                return Err(err(format!(
+                    "`{view}.commands.{name}`: unknown key `{key}` (the keys are args, returns)"
+                )));
+            }
+        }
+        let args = match spec.get("args") {
+            None => Vec::new(),
+            Some(toml::Value::Array(items)) => items
+                .iter()
+                .map(|item| {
+                    let written = item.as_str().ok_or_else(|| {
+                        err(format!(
+                            "`{view}.commands.{name}`: each argument is a type name"
+                        ))
+                    })?;
+                    native_type(written).ok_or_else(|| {
+                        err(format!(
+                            "`{view}.commands.{name}`: unknown argument type `{written}` \
+                             (one of int, float, bool, str, color, vec2, floats)"
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => {
+                return Err(err(format!(
+                    "`{view}.commands.{name}`: `args` is a list of type names"
+                )));
+            }
+        };
+        let returns = match spec.get("returns") {
+            None => None,
+            Some(toml::Value::String(written)) if written == "unit" => None,
+            Some(toml::Value::String(written)) => {
+                if !allow_returns {
+                    return Err(err(format!(
+                        "`{view}.commands.{name}`: a platform view command answers nothing, so \
+                         `returns` can only be `\"unit\"` or omitted"
+                    )));
+                }
+                Some(native_type(written).ok_or_else(|| {
+                    err(format!(
+                        "`{view}.commands.{name}`: unknown return type `{written}` \
+                         (one of int, float, bool, str, color, vec2, floats, unit)"
+                    ))
+                })?)
+            }
+            Some(_) => {
+                return Err(err(format!(
+                    "`{view}.commands.{name}`: `returns` is a type name"
+                )));
+            }
+        };
+        out.push(DeclaredCommand {
+            name: name.clone(),
+            args,
+            returns,
         });
     }
     Ok(out)
@@ -2566,6 +3002,29 @@ mod tests {
     }
 
     #[test]
+    fn platform_views_are_read_from_their_own_table() {
+        let table = "[platform_views.WebView]\nurl = \"str\"\nescape = \"bool\"\n"
+            .parse::<toml::Table>()
+            .unwrap();
+        let views = parse_platform_views(&table).unwrap();
+        let [web] = views.as_slice() else {
+            panic!("{views:?}");
+        };
+        assert_eq!(web.name, "WebView");
+        let props: Vec<&str> = web.props.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(props, ["url", "escape"]);
+        // A manifest with none has none, and does not read the other table.
+        assert_eq!(
+            parse_platform_views(&"[native_views.Map]\nlat = \"float\"\n".parse().unwrap())
+                .unwrap()
+                .len(),
+            0
+        );
+        let err = parse_platform_views(&"[platform_views.web]\n".parse().unwrap()).unwrap_err();
+        assert!(err.contains("[platform_views]"), "{err}");
+    }
+
+    #[test]
     fn a_native_view_declaration_that_is_wrong_says_how() {
         for (src, says) in [
             (
@@ -2579,6 +3038,95 @@ mod tests {
                 "unknown key `relayout`",
             ),
             ("native_views = 3\n", "table of elements"),
+        ] {
+            let err = native_views_of(src).unwrap_err();
+            assert!(err.contains(says), "{src}: {err}");
+        }
+    }
+
+    #[test]
+    fn native_view_commands_are_read_with_their_types() {
+        let views = native_views_of(
+            "[native_views.WebView]\nurl = \"str\"\n\
+             [native_views.WebView.commands]\n\
+             goBack = { returns = \"bool\" }\n\
+             find = { args = [\"str\"], returns = \"int\" }\n\
+             reset = {}\n\
+             stop = { returns = \"unit\" }\n",
+        )
+        .unwrap();
+        let [web] = views.as_slice() else {
+            panic!("{views:?}");
+        };
+        assert_eq!(web.props.len(), 1);
+        let names: Vec<&str> = web.commands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["goBack", "find", "reset", "stop"]);
+        let find = &web.commands[1];
+        assert_eq!(
+            find.args,
+            [byard_core::render::registry::NativePropType::Str]
+        );
+        assert_eq!(
+            find.returns,
+            Some(byard_core::render::registry::NativePropType::Int)
+        );
+        assert_eq!(web.commands[2].returns, None, "`{{}}` returns nothing");
+        assert_eq!(web.commands[3].returns, None, "`unit` returns nothing");
+    }
+
+    #[test]
+    fn platform_view_commands_are_read_and_non_unit_returns_are_refused() {
+        let views = parse_platform_views(
+            &"[platform_views.WebView]\nurl = \"str\"\n\
+              [platform_views.WebView.commands]\n\
+              goBack = {}\n\
+              find = { args = [\"str\"] }\n\
+              reload = { returns = \"unit\" }\n"
+                .parse::<toml::Table>()
+                .unwrap(),
+        )
+        .unwrap();
+        let [web] = views.as_slice() else {
+            panic!("{views:?}");
+        };
+        let names: Vec<&str> = web.commands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["goBack", "find", "reload"]);
+        assert_eq!(
+            web.commands[1].args,
+            [byard_core::render::registry::NativePropType::Str]
+        );
+        assert_eq!(web.commands[1].returns, None);
+
+        let err = parse_platform_views(
+            &"[platform_views.WebView.commands]\n\
+              goBack = { returns = \"bool\" }\n"
+                .parse::<toml::Table>()
+                .unwrap(),
+        )
+        .unwrap_err();
+        assert!(err.contains("answers nothing"), "{err}");
+    }
+
+    #[test]
+    fn a_command_declaration_that_is_wrong_says_how() {
+        for (src, says) in [
+            ("[native_views.Map.commands]\nflyTo = 3\n", "returns"),
+            (
+                "[native_views.Map.commands]\nflyTo = { args = [\"number\"] }\n",
+                "unknown argument type `number`",
+            ),
+            (
+                "[native_views.Map.commands]\nflyTo = { returning = \"bool\" }\n",
+                "unknown key `returning`",
+            ),
+            (
+                "[native_views.Map.commands]\nflyTo = { returns = \"number\" }\n",
+                "unknown return type `number`",
+            ),
+            (
+                "[native_views.Map.commands]\nflyTo = { args = \"float\" }\n",
+                "args` is a list",
+            ),
         ] {
             let err = native_views_of(src).unwrap_err();
             assert!(err.contains(says), "{src}: {err}");
@@ -2719,6 +3267,132 @@ mod tests {
         let dir = project_with("bad-key", "[bundle]\ncolour = \"red\"", &[]);
         let err = Manifest::discover(Some(&dir)).err().unwrap().to_string();
         assert!(err.contains("unknown key `colour`"), "{err}");
+    }
+
+    #[test]
+    fn the_bundle_table_names_the_schemes_and_file_types_it_handles() {
+        let dir = project_with(
+            "bundle-handlers",
+            "[bundle.url_schemes]\nschemes = [\"MyApp\", \"mailto\"]\ndefault_browser = true\n\
+             \n[bundle.file_types.html]\nextensions = [\".HTML\", \"htm\"]\nmime = \"text/html\"\n\
+             role = \"editor\"\n\
+             \n[bundle.file_types.text]\nextensions = [\"txt\"]\n",
+            &[],
+        );
+        let bundle = Manifest::discover(Some(&dir)).unwrap().bundle;
+        assert_eq!(bundle.url_schemes.schemes, ["myapp", "mailto"]);
+        assert!(bundle.url_schemes.default_browser);
+        assert_eq!(bundle.file_types.len(), 2);
+        let html = &bundle.file_types[0];
+        assert_eq!(html.name, "html");
+        assert_eq!(html.extensions, ["html", "htm"]);
+        assert_eq!(html.mime.as_deref(), Some("text/html"));
+        assert_eq!(html.role, FileTypeRole::Editor);
+        assert_eq!(bundle.file_types[1].role, FileTypeRole::Viewer);
+        assert_eq!(bundle.file_types[1].mime, None);
+    }
+
+    #[test]
+    fn a_bundle_handler_that_is_malformed_is_an_error() {
+        for (bad, what) in [
+            (
+                "[bundle.url_schemes]\nschemes = [\"1app\"]",
+                "not a URL scheme",
+            ),
+            ("[bundle.url_schemes]\nschemes = \"app\"", "list of names"),
+            (
+                "[bundle.url_schemes]\ndefault_browser = \"yes\"",
+                "true or false",
+            ),
+            ("[bundle.url_schemes]\ncolour = true", "unknown key"),
+            (
+                "[bundle.file_types.html]\nmime = \"text/html\"",
+                "`extensions` is a list",
+            ),
+            (
+                "[bundle.file_types.html]\nextensions = [\"ht ml\"]",
+                "not a file extension",
+            ),
+            (
+                "[bundle.file_types.html]\nextensions = [\"html\"]\nmime = \"html\"",
+                "not a MIME type",
+            ),
+            (
+                "[bundle.file_types.html]\nextensions = [\"html\"]\nrole = \"owner\"",
+                "\"viewer\" or \"editor\"",
+            ),
+            (
+                "[bundle.file_types.html]\nextensions = [\"html\"]\ncolour = 1",
+                "unknown key",
+            ),
+        ] {
+            let dir = project_with("bad-handlers", bad, &[]);
+            let err = Manifest::discover(Some(&dir)).err().unwrap().to_string();
+            assert!(err.contains(what), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn single_instance_defaults_to_whether_the_bundle_handles_anything() {
+        let plain = project_with("si-plain", "", &[]);
+        let plain_bundle = Manifest::discover(Some(&plain)).unwrap().bundle;
+        assert!(!plain_bundle.handles_anything());
+        assert!(!plain_bundle.is_single_instance());
+
+        let handles = project_with(
+            "si-handles",
+            "[bundle.url_schemes]\nschemes = [\"myapp\"]\n",
+            &[],
+        );
+        let handles_bundle = Manifest::discover(Some(&handles)).unwrap().bundle;
+        assert!(handles_bundle.handles_anything());
+        assert!(handles_bundle.is_single_instance());
+
+        let opted_out = project_with(
+            "si-opt-out",
+            "[bundle]\nsingle_instance = false\n[bundle.url_schemes]\nschemes = [\"myapp\"]\n",
+            &[],
+        );
+        let opted_out_bundle = Manifest::discover(Some(&opted_out)).unwrap().bundle;
+        assert!(opted_out_bundle.handles_anything());
+        assert!(!opted_out_bundle.is_single_instance());
+
+        let opted_in = project_with("si-opt-in", "[bundle]\nsingle_instance = true\n", &[]);
+        assert!(
+            Manifest::discover(Some(&opted_in))
+                .unwrap()
+                .bundle
+                .is_single_instance()
+        );
+
+        let bad = project_with("si-bad", "[bundle]\nsingle_instance = \"yes\"\n", &[]);
+        let err = Manifest::discover(Some(&bad)).err().unwrap().to_string();
+        assert!(err.contains("true or false"), "{err}");
+    }
+
+    #[test]
+    fn the_system_table_lists_the_schemes_open_url_may_open() {
+        let dir = project_with(
+            "system",
+            "[system]\nopen_schemes = [\"MailTo\", \"myapp\"]",
+            &[],
+        );
+        let manifest = Manifest::discover(Some(&dir)).unwrap();
+        assert_eq!(manifest.system.open_schemes, ["mailto", "myapp"]);
+        let none = project_with("no-system", "", &[]);
+        assert_eq!(
+            Manifest::discover(Some(&none)).unwrap().system,
+            SystemConfig::default()
+        );
+        for (bad, what) in [
+            ("[system]\nopen_schemes = [\"a b\"]", "not a URL scheme"),
+            ("[system]\nopen_schemes = \"mailto\"", "list of names"),
+            ("[system]\nopen_scheme = [\"mailto\"]", "unknown key"),
+        ] {
+            let dir = project_with("bad-system", bad, &[]);
+            let err = Manifest::discover(Some(&dir)).err().unwrap().to_string();
+            assert!(err.contains(what), "{bad}: {err}");
+        }
     }
 
     /// The manifest's error for `extra` appended to a valid project, or `None`.

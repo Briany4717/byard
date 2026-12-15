@@ -79,6 +79,7 @@ impl App {
             payload,
             time_ms: self.t,
             mods: KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         }
     }
 
@@ -1118,4 +1119,57 @@ fn a_block_for_disabled_and_hover_is_an_error() {
     // `disabled` with a state a disabled element can have is fine.
     let errors = parse("View Main() { Box #[disabled: true, selected: true] { on disabled+selected { overlay: 0x14FFFFFF } } }").errors;
     assert!(errors.is_empty(), "{}", messages(&errors));
+}
+
+#[test]
+fn button_label_follows_the_buttons_interaction_states() {
+    let mut app = App::new(
+        r#"View Main() {
+        var n = 0
+        let pill = style {
+            bg: 0x333333, color: 0xFFFFFF, width: 120, height: 40
+            on focused { color: 0x0000FF }
+            on hover { color: 0xFF0000 }
+            on pressed { color: 0x00FF00 }
+            on disabled { color: 0xFFFF00 }
+        }
+        Column #[p: 20] {
+            Button("Go") #[..pill] => n++
+            Button("Stop") #[..pill, disabled: true] => n++
+        }
+    }"#,
+    );
+    assert_eq!(app.frame.texts()[1].color, [1., 1., 0., 1.]);
+    app.key("Tab");
+    assert_eq!(app.frame.texts()[0].color, [0., 0., 1., 1.]);
+    let at = centre(&app, 120., 40.);
+    app.hover(at);
+    assert_eq!(app.frame.texts()[0].color, [1., 0., 0., 1.]);
+    app.press(at);
+    assert_eq!(app.frame.texts()[0].color, [0., 1., 0., 1.]);
+}
+
+#[test]
+fn button_label_animates_into_and_out_of_hover() {
+    let mut app = App::new(
+        r#"View Main() {
+        var n = 0
+        let pill = style {
+            bg: 0x333333, color: 0x000000, width: 120, height: 40
+            on hover { color: 0xFFFFFF with anim.linear(1000) }
+        }
+        Column #[p: 20] { Button("Go") #[..pill] => n++ }
+    }"#,
+    );
+    let red = |app: &App| app.frame.texts()[0].color[0];
+    app.hover(centre(&app, 120., 40.));
+    app.wait(500);
+    assert!(red(&app) > 0. && red(&app) < 1.);
+    app.wait(500);
+    assert_eq!(red(&app), 1.);
+    app.hover((0., 0.));
+    app.wait(500);
+    assert!(red(&app) > 0. && red(&app) < 1.);
+    app.wait(500);
+    assert_eq!(red(&app), 0.);
 }

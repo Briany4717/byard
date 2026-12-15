@@ -37,6 +37,7 @@ mod access;
 mod animation;
 pub(crate) use animation::gradient_stop_count;
 mod canvas;
+mod commands;
 mod context;
 mod controller;
 mod controls;
@@ -49,9 +50,11 @@ mod follow;
 mod instance;
 mod layout;
 mod measure;
+mod menus;
 mod navigation;
 mod overlay;
 mod paint;
+mod platform_views;
 mod popups;
 mod props;
 mod radio_tree;
@@ -84,6 +87,9 @@ use super::{bridge, dates, edit, env, events, intrinsics, shape, theme};
 use crate::diagnostics::{CompileError, Span};
 use crate::parser::ast::{Attr, ElementNode, Expr, Member, Param, StateBlock, Type, ViewDecl};
 use crate::symbol::Symbol;
+use byard_core::bridge::HostValue;
+use byard_core::relay::InputSender;
+use byard_core::render::{Placement, PlatformViewId};
 
 /// The source range a list of members covers, as one span, the union of their
 /// own spans. Used to name a `when` branch's extent so its animation state can
@@ -102,6 +108,7 @@ fn members_span(members: &[Member]) -> Span {
             | Member::Match { span, .. }
             | Member::Route { span, .. }
             | Member::Lifecycle { span, .. }
+            | Member::MemoryPressure { span, .. }
             | Member::Timer { span, .. }
             | Member::Shortcut { span, .. }
             | Member::Measure { span, .. }
@@ -338,6 +345,25 @@ pub enum RenderNode {
         /// what lets two calls of one view keep their own animations.
         inst: u32,
     },
+    /// A platform view (RFC-0069 §2): an element whose OS view lives on the
+    /// main thread and which Byard places but never draws.
+    ///
+    /// A leaf like a native view: layout gives it a box, and the paint pass
+    /// records that box as a [`Placement`] instead of emitting instances.
+    Platform {
+        /// The registered name, which is also what `byld` calls it.
+        name: Symbol,
+        /// Styling attributes, including the view's own declared props.
+        attrs: Vec<Attr>,
+        /// `on <state> { … }` blocks (RFC-0016) overlaid at render time.
+        state_blocks: Vec<StateBlock>,
+        /// The instance environment captured at lower time (RFC-0019 §2).
+        env_snapshot: Vec<(Symbol, super::env::Value)>,
+        /// The platform-view table slot this element owns.
+        slot: usize,
+        /// The view instance this node was lowered inside, as on `Native`.
+        inst: u32,
+    },
     /// An MSDF vector glyph, the `VectorIcon` intrinsic (RFC-0009 §1)
     /// routed to the `VectorMSDF` pipeline.
     Vector {
@@ -469,6 +495,7 @@ impl RenderNode {
             | Self::Spacer { inst, .. }
             | Self::Image { inst, .. }
             | Self::Native { inst, .. }
+            | Self::Platform { inst, .. }
             | Self::Vector { inst, .. }
             | Self::Canvas { inst, .. }
             | Self::Overlay { inst, .. } => *inst,
@@ -480,9 +507,16 @@ impl RenderNode {
 /// A lowered reactive computation (see the module docs).
 pub(super) type Lowered = Box<dyn FnMut(&mut ReactiveCtx) -> Value>;
 
-/// One entry of the function table: parameter names, body, whether it is a
-/// callback prop, and, for a callback, the names visible where it was written.
-type FnEntry = (Vec<Symbol>, Expr, bool, Option<env::Captured>);
+/// A named action keeps its structural scope even when a callback in another
+/// instance inlines it. Its source span identifies the branch in that scope.
+#[derive(Clone, Debug)]
+enum FnOrigin {
+    Function,
+    Action { inst: u32, row: u32 },
+    Callback(env::Captured),
+}
+
+type FnEntry = (Vec<Symbol>, Expr, FnOrigin);
 
 /// The per-instance parameter bindings produced by binding a user-view call's
 /// arguments to the callee's declared parameters (RFC-0007 §3). Each entry
@@ -1042,6 +1076,15 @@ pub struct Interpreter {
     /// Live native-view instances (RFC-0039), indexed by a lowered element's
     /// `slot`. `None` once retired so slots stay stable without shifting.
     native_views: Vec<Option<NativeEntry>>,
+    /// The next identity [`mount_native_view`](Self::mount_native_view) hands
+    /// out. The engine scopes a view's persistent textures by it (RFC-0069
+    /// §10a), and it is never reused, so a late notice cannot land in a view
+    /// that took an old slot.
+    next_native_view_id: u64,
+    /// Views that unmounted since the last frame was drawn, whose persistent
+    /// textures the encoder must release (RFC-0069 §10a). Drained into the next
+    /// frame, because an unmount happens outside drawing.
+    pending_texture_releases: Vec<byard_core::render::NativeViewId>,
     /// Shared wake state for [`Wake`](byard_core::Wake) handles handed to
     /// native views in `attach`.
     wake_hub: std::sync::Arc<byard_core::relay::WakeHub>,
@@ -1049,6 +1092,24 @@ pub struct Interpreter {
     wake_state: WakeState,
     /// Native-view slots painted during the current surface's render walk.
     rendered_native_slots: Vec<usize>,
+    /// Live platform-view state (RFC-0069 §2), allocated only when a program
+    /// actually mounts a platform view or receives platform channels.
+    platform: Option<Box<PlatformState>>,
+    /// How many `Overlay`s are being painted. Their content is what is allowed
+    /// above a platform view, so `DrawnUnderPlatformView` does not fire inside them.
+    overlay_paint_depth: u32,
+    /// Snapshots a platform view returned while it was drawn headless, keyed
+    /// by the texture source the frame names them with. `App::shot` uploads
+    /// each before it draws the frame (RFC-0069 §11).
+    pending_snapshots: std::collections::BTreeMap<String, byard_core::render::Image>,
+    /// Platform-view commands raised by actions and not yet dispatched, shared
+    /// with the lowered closures that raise them.
+    pending_platform_commands:
+        std::rc::Rc<std::cell::RefCell<Vec<platform_views::PendingPlatformCommand>>>,
+    /// Attributes of the elements being lowered that an OS view cannot follow
+    /// exactly (RFC-0069 §4), innermost last. A platform view lowered inside
+    /// them is warned about once, at check time.
+    platform_approx: Vec<&'static str>,
     /// Per-slot cursor set by a native view's `on_event` via `cx.set_cursor`
     /// (RFC-0073 §4). Kept in sync with [`native_views`](Self::native_views).
     native_cursors: Vec<Option<byard_core::CursorIcon>>,
@@ -1116,6 +1177,15 @@ pub struct Interpreter {
     /// records where each view ended up, and `dispatch_events` routes the
     /// tick's input against it.
     native_targets: Vec<NativeTarget>,
+    /// What each `as` name's element is, by element identity, so a command
+    /// call (`page.goBack()`) resolves the name to the view it means
+    /// (RFC-0070 §4). Cleared with the tree it describes.
+    command_targets: std::collections::HashMap<u32, commands::CommandTarget>,
+    /// Commands raised by actions and not yet run by
+    /// [`drain_commands`](Interpreter::drain_commands). `Rc`, so it is
+    /// structurally incapable of leaving the logic thread, as the controller
+    /// call queue is.
+    command_queue: std::rc::Rc<std::cell::RefCell<Vec<commands::PendingCommand>>>,
     /// The drag-to-scroll gesture in flight, if any (RFC-0005). Set when a
     /// pointer press lands on inert `ScrollView` content; each move writes the
     /// offset so the content tracks the pointer; cleared on release.
@@ -1215,6 +1285,16 @@ pub struct Interpreter {
     /// shortcut mounts: a program that declares none pays one `Option` test
     /// per key press and nothing else.
     shortcuts: Option<shortcuts::ShortcutTable>,
+    /// The running program's menus (RFC-0071 §3), `None` until one is
+    /// written: a program with no menu pays one `Option` test per frame.
+    menus: Option<menus::Menus>,
+    /// Whether the host draws menus itself (macOS, Windows); `false` draws
+    /// them in the window, as Linux and every shot do.
+    native_menus: bool,
+    /// The surface being drawn, or whose events are being dispatched: what a
+    /// menu change is about, and the window a platform view made then belongs
+    /// to. `MAIN` for the one-window program.
+    current_surface: byard_core::SurfaceId,
     /// RFC-0042: the accessibility tree being built by the paint walk, when
     /// the frame asked for one. Empty, and unallocated, otherwise.
     access: access::AccessScratch,
@@ -1225,6 +1305,17 @@ pub struct Interpreter {
     /// The signals behind the `window` of each `Window` lowered, by the
     /// element's uid. Empty for a program with none.
     window_pairs: Vec<(u32, (SignalId, SignalId))>,
+    /// The four signals behind `window.safe_insets` of each `Window` lowered,
+    /// by the element's uid, in `top, left, bottom, right` order (RFC-0073
+    /// §1). Empty for a program with none.
+    window_insets: Vec<(u32, [SignalId; 4])>,
+    /// The four signals behind `window.safe_insets` of the implicit window
+    /// (RFC-0073 §1): `None` until a program reads one.
+    safe_insets: Option<[SignalId; 4]>,
+    /// The last insets the host sent for the implicit window, kept so a
+    /// program that reads `window.safe_insets` for the first time after a
+    /// resize still sees the current answer.
+    safe_insets_value: byard_core::SafeInsets,
     /// Where each `Window` is written, by source span: its view and its place
     /// among that view's windows (RFC-0068 §2, identity). Rebuilt by
     /// `load_views`, so a reload reads the new program's.
@@ -1245,13 +1336,76 @@ pub struct Interpreter {
     screens_sig: Option<SignalId>,
     /// What a popup is, while one is drawn or looked for (RFC-0068 §7).
     popup: popups::PopupCtx,
+    /// Application-level memory pressure hook installed by `App::on_memory_pressure`
+    /// (RFC-0072 §4).
+    memory_pressure_hook: Option<Box<dyn FnMut(byard_core::MemoryPressure)>>,
 }
 
-/// One mounted native view and the wake slot its [`Wake`](byard_core::Wake)
-/// points to with a `Weak`.
+/// One mounted native view, its persistent-texture identity, and the wake slot
+/// its [`Wake`](byard_core::Wake) points to with a `Weak`.
 pub(super) struct NativeEntry {
     pub(super) view: Box<dyn byard_core::render::NativeView>,
+    /// The view's identity, never reused: the engine scopes its persistent
+    /// textures by it (RFC-0069 §10a), so a late notice cannot land in a view
+    /// that took an old slot.
+    pub(super) id: byard_core::render::NativeViewId,
     pub(super) wake_slot: std::sync::Arc<byard_core::relay::WakeSlot>,
+}
+
+/// Platform-view runtime state on [`Interpreter`], boxed so programs without
+/// platform views pay only a `None` pointer.
+#[derive(Default)]
+pub(super) struct PlatformState {
+    pub(super) views: Vec<Option<PlatformEntry>>,
+    pub(super) next_id: u32,
+    pub(super) tx: Option<byard_core::relay::PlatformChangeSender>,
+    pub(super) input: Option<InputSender>,
+    pub(super) rendered_slots: Vec<usize>,
+    /// Platform views painted so far this frame, by element name and on-screen
+    /// rect, so an element drawn after one can be told it is under it
+    /// (RFC-0069 §6, `DrawnUnderPlatformView`).
+    pub(super) painted: Vec<(String, crate::interp::intrinsics::Rect)>,
+    /// Elements already warned about, by name and layout index: once at run
+    /// time, not once a frame.
+    pub(super) drawn_under_warned: std::collections::HashSet<(String, u32)>,
+}
+
+/// What the logic side keeps about one platform-view element (RFC-0069 §2).
+pub(super) struct PlatformEntry {
+    /// The id the main thread knows its OS view by.
+    pub(super) id: PlatformViewId,
+    /// The registered element name, as `byld` writes it.
+    pub(super) type_name: String,
+    /// The element's `as` name, which a command or a test step addresses it by.
+    pub(super) anchor: Option<Symbol>,
+    /// The surface it is placed in: the one it was last drawn in, which is the
+    /// one its `Create` named.
+    pub(super) surface: byard_core::SurfaceId,
+    /// Whether the main thread has been asked for its OS view.
+    pub(super) created: bool,
+    /// The wake slot behind the [`Wake`](byard_core::Wake) its OS half holds.
+    pub(super) wake_slot: std::sync::Arc<byard_core::relay::WakeSlot>,
+    /// The prop values already sent, so only changes are queued.
+    pub(super) sent: Vec<(Symbol, HostValue)>,
+    /// This frame's lowered handlers, by declared event name.
+    pub(super) handlers: Vec<(String, super::events::Action)>,
+    /// The placement last sent, or `None` before the first paint.
+    pub(super) shown: Option<Placement>,
+    /// The rect last sent, kept to hide with when the element stops drawing.
+    pub(super) rect: Option<byard_core::frame::Rect>,
+    /// The approximated attributes already warned about, so one warning per
+    /// view per attribute, not per frame.
+    pub(super) warned: std::collections::HashSet<String>,
+    /// The element's index in the frame it was last drawn in, once it has
+    /// one: its place in the Tab order, the identity Byard's focus uses, and
+    /// its node in the accessibility tree (RFC-0069 §7, §8).
+    pub(super) elem: Option<u32>,
+    /// Whether the OS view was last told it has focus, so entering and
+    /// leaving is sent once (RFC-0069 §7).
+    pub(super) focused: bool,
+    /// The commands the program sent this view, formatted as `name(args)`, in
+    /// the order they were sent. What `byard test` asserts.
+    pub(super) commands: Vec<String>,
 }
 
 /// Per-tick wake state tracked by [`Interpreter`].
@@ -1356,6 +1510,30 @@ pub enum PerfWarning {
         /// Source offset of the `on measure` declaration.
         span: Span,
     },
+    /// A platform view is inside something the OS view cannot follow exactly
+    /// (RFC-0069 §4): a rotation, a scale or a path clip. Said once per view
+    /// and attribute, naming the attribute and the platform, so nothing
+    /// degrades silently.
+    PlatformViewApproximated {
+        /// The element name.
+        view: String,
+        /// The attribute that cannot be followed.
+        attribute: String,
+        /// The platform it is approximated on.
+        platform: String,
+    },
+    /// An element that is not an `Overlay` is drawn where a platform view
+    /// already is, so the OS view covers it (RFC-0069 §6).
+    ///
+    /// Only an `Overlay` may draw above a platform view, into a promoted child
+    /// surface; anything else that overlaps one is invisible, and this says so
+    /// instead of leaving the silent gap.
+    DrawnUnderPlatformView {
+        /// The element that is drawn.
+        element: String,
+        /// The platform view above it.
+        view: String,
+    },
 }
 
 /// The per-frame delta between two atlas path-counter snapshots (RFC-0032 §R7).
@@ -1410,7 +1588,50 @@ impl Interpreter {
     /// Creates an empty interpreter.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        // Before the program starts any thread (RFC-0072 §4).
+        byard_core::telemetry::limit_heap_arenas();
+        let mut interp = Self::default();
+        let mp = crate::parser::ast::memory_pressure_enum();
+        let mut enums = super::shape::Enums::new();
+        enums.insert(mp.name.clone(), mp);
+        interp.enums = std::rc::Rc::new(enums);
+        interp
+    }
+
+    /// Installs the `App::on_memory_pressure` hook called after mounted
+    /// `on memory_pressure` view effects and before native views' hooks
+    /// (RFC-0072 §4).
+    pub fn set_memory_pressure_hook(
+        &mut self,
+        hook: impl FnMut(byard_core::MemoryPressure) + 'static,
+    ) {
+        self.memory_pressure_hook = Some(Box::new(hook));
+    }
+
+    /// Runs the logic-thread response to a memory pressure event (RFC-0072 §4):
+    /// trims engine logic caches (`TextMeasurer`, and off-screen `VectorJit`
+    /// glyphs on `critical`), runs mounted `on memory_pressure(level)` view
+    /// effects in mount order, calls `App::on_memory_pressure`, and notifies
+    /// mounted native views.
+    pub fn handle_memory_pressure(&mut self, level: byard_core::MemoryPressure) {
+        if let Some(measurer) = self.text_measurer.borrow_mut().as_mut() {
+            measurer.trim_pressure(level);
+        }
+        if level == byard_core::MemoryPressure::Critical {
+            self.vector_jit.evict_offscreen();
+        }
+        self.run_memory_pressure_effects(level);
+        if let Some(mut hook) = self.memory_pressure_hook.take() {
+            hook(level);
+            self.memory_pressure_hook = Some(hook);
+        }
+        for entry in self.native_views.iter_mut().flatten() {
+            entry.view.on_memory_pressure(level);
+        }
+        self.drain_calls();
+        if level == byard_core::MemoryPressure::Critical {
+            byard_core::telemetry::request_heap_trim();
+        }
     }
 
     /// A fresh identity for an element being lowered.
@@ -1488,7 +1709,8 @@ impl Interpreter {
             for decl in first.helpers.iter() {
                 let id = super::env::AstId(u32::try_from(self.fn_table.len()).unwrap_or(u32::MAX));
                 let params = decl.params.iter().map(|p| p.name.clone()).collect();
-                self.fn_table.push((params, decl.body.clone(), false, None));
+                self.fn_table
+                    .push((params, decl.body.clone(), FnOrigin::Function));
                 self.fn_types
                     .insert(id.0, decl.params.iter().map(|p| p.ty.clone()).collect());
                 if let Some(ret) = &decl.ret {
@@ -1544,6 +1766,8 @@ impl Interpreter {
             }
             kept_stores.clear();
             let mut enums = super::shape::Enums::new();
+            let mp = crate::parser::ast::memory_pressure_enum();
+            enums.insert(mp.name.clone(), mp);
             for decl in first.enums.iter() {
                 enums.insert(decl.name.clone(), decl.clone());
             }
@@ -1582,6 +1806,10 @@ impl Interpreter {
 
     /// Runs one tick: begins an epoch and pulls all dirty scopes.
     pub fn tick(&mut self) {
+        // A command raised by an action runs first, on the logic thread
+        // between frames, and its arm's writes are part of this tick's pull
+        // (RFC-0070 §4).
+        self.drain_commands();
         // Anything an action raised since the last tick reaches the pool
         // before the pull, so a call placed by a tap is in flight during the
         // very frame that tap produced (RFC-0028 §5 step 2).
@@ -2095,7 +2323,14 @@ impl Interpreter {
         body: &Expr,
     ) {
         let id = crate::interp::env::AstId(u32::try_from(self.fn_table.len()).unwrap_or(u32::MAX));
-        self.fn_table.push((params, body.clone(), false, None));
+        self.fn_table.push((
+            params,
+            body.clone(),
+            FnOrigin::Action {
+                inst: self.cur_inst,
+                row: self.anim_slot.row,
+            },
+        ));
         self.fn_types.insert(id.0, types);
         self.env.push(name.clone(), Value::Fn(id));
     }
@@ -2139,6 +2374,7 @@ impl Interpreter {
         if self.main_hidden {
             return;
         }
+        self.current_surface = byard_core::SurfaceId::MAIN;
         // Painting lowers the handlers of every interactive element again each
         // frame (they close over the frame's layout), and lowering a call to a
         // `fn` opens a scope for each argument. Those scopes live exactly as
@@ -2165,6 +2401,26 @@ impl Interpreter {
     #[must_use]
     pub fn was_woken(&self) -> bool {
         self.wake_state.last_tick_woken
+    }
+
+    /// Hands evicted persistent textures to the views that owned them
+    /// (RFC-0069 §10a, RFC-0072 section 4).
+    ///
+    /// Called on the logic thread by the runtime that drains the render
+    /// thread's notices. A notice for a view that unmounted in the meantime
+    /// finds no id and is dropped, the same rule a late controller reply
+    /// follows.
+    pub fn on_texture_lost(&mut self, lost: &[byard_core::render::TextureLost]) {
+        for item in lost {
+            if let Some(entry) = self
+                .native_views
+                .iter_mut()
+                .flatten()
+                .find(|entry| entry.id == item.view)
+            {
+                entry.view.on_texture_lost(item.key);
+            }
+        }
     }
 
     /// Hands back the scopes the previous frame's painting opened. Called once
@@ -2209,6 +2465,17 @@ impl Interpreter {
         // that returns before layout.
         self.measure_fired = false;
         self.elem_uids.clear();
+        self.clear_rendered_platform_slots();
+        if let Some(p) = &mut self.platform {
+            p.painted.clear();
+        }
+        self.overlay_paint_depth = 0;
+        // Persistent textures of views that unmounted since the last frame are
+        // released in this one (RFC-0069 §10a). The first surface of a
+        // multi-surface tick carries them; the list is drained either way.
+        for view in self.pending_texture_releases.drain(..) {
+            frame.release_native_textures(view);
+        }
 
         // RFC-0034: the registered families ride every frame, not just the one
         // after registration. The relay keeps only the latest frame, so a pool
@@ -2382,6 +2649,11 @@ impl Interpreter {
                 navs: &nav_pools,
             },
         };
+
+        // RFC-0071 §3: the menus this surface draws, built from the same tree:
+        // a changed menu bar is queued for the host, and an open context menu
+        // is kept up to date. Nothing is walked when the program has no menu.
+        self.sync_menus(tree, pools);
 
         // RFC-0017: collect every mounted `Overlay` (pre-order = declaration =
         // mount order) and build each into the *same* atlas as an absolutely
@@ -2601,6 +2873,10 @@ impl Interpreter {
         // RFC-0066 §1: focus goes into the scopes that opened, back out of the
         // ones that closed, and where a bound `focused:` asks.
         self.settle_focus();
+        // RFC-0069 §7: a platform view is one stop in the Tab order, so the
+        // OS view is told when Byard's focus enters or leaves it, and which
+        // end to enter from.
+        self.sync_platform_focus();
 
         // RFC-0073 §4: resolve the pointer cursor for this frame after all
         // elements and overlays have registered their cursor regions.
@@ -2614,6 +2890,10 @@ impl Interpreter {
         // same pools, and one comparison over the finished frame is both
         // cheaper and harder to get wrong than a per-site bookkeeping scheme.
         self.paint.apply(frame);
+        // RFC-0073 §1: the platform asks the frame, on a press, whether it
+        // landed on a drag region with nothing over it. A program with no
+        // drag region writes nothing.
+        self.router.publish_window_regions(frame);
 
         // RFC-0018/RFC-0026: return the (possibly grown) pools taken out for the
         // read-only build/paint phase.
@@ -2629,6 +2909,10 @@ impl Interpreter {
         // widget that asked for a tile on the frame it mounted has its request
         // in flight rather than waiting a frame for nothing.
         self.dispatch_native_calls(frame);
+        // RFC-0069 §4: a platform view that was not drawn this frame (a
+        // `NavStack` screen underneath, a branch a `when` stopped taking) is
+        // hidden, not destroyed, so it keeps its state.
+        self.finish_platform_frame(frame);
         self.access_end(frame);
         // RFC-0066: what drew this frame is what "was drawn" means for the
         // next one, so an `on enter` plays when an element comes back.
@@ -2814,10 +3098,22 @@ impl Interpreter {
         // moves so a reply still in flight for one of them finds the door
         // closed rather than the next widget to take its slot.
         for mut entry in self.native_views.drain(..).flatten() {
+            // Their persistent textures are the encoder's to free, on the
+            // next frame (RFC-0069 §10a).
+            self.pending_texture_releases.push(entry.id);
             entry.view.on_unmount();
         }
+        // RFC-0069 §2: the platform views of the previous tree are told their
+        // OS views go, in mount order, and the main thread destroys them.
+        self.retire_platform_views();
+        self.clear_rendered_platform_slots();
         self.native_cursors.clear();
         self.native_call_owners.clear();
+        // The names and queued commands of the old tree go with it: a command
+        // still queued would run against a view that no longer exists, and its
+        // `err` arm after a reload is not something the program asked for.
+        self.command_targets.clear();
+        self.command_queue.borrow_mut().clear();
         self.native_generation = self.native_generation.wrapping_add(1);
         // Lowered standalone (by `check`, or as an app's root) nothing calls
         // the view, so nothing binds its parameters. They go into scope as
@@ -2904,6 +3200,7 @@ impl Drop for Interpreter {
         for mut entry in self.native_views.drain(..).flatten() {
             entry.view.on_unmount();
         }
+        self.retire_platform_views();
     }
 }
 

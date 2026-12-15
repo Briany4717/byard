@@ -98,7 +98,7 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
     <div class="sheet">
       <div class="code">
         <div class="file">main.byd <button class="copy" type="button" data-copy="counter"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
-<pre><code id="counter">View Counter() {
+<pre><code class="language-byld" id="counter">View Counter() {
     var count = 0
 
     Column #[gap: 20, p: 32, align: center, bg: 0xF3F1EC] {
@@ -157,7 +157,7 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
           views through messages, and later any runtime that speaks the same protocol. Your
           byld does not change.</p>
       </div>
-      <pre><code>inject Weather as weather
+      <pre><code class="language-byld">inject Weather as weather
 
 Text("{weather.temp}°")
 Button("Refresh") =&gt; weather.fetch(city)</code></pre>
@@ -169,7 +169,8 @@ Button("Refresh") =&gt; weather.fetch(city)</code></pre>
     <div class="head">
       <h2 id="learn-title">Learn byld in four steps</h2>
       <p>One small app, a list of tags, grows a step at a time. Each step is the whole program,
-        with what it adds marked, and the pictures were drawn from it as it is written here.</p>
+        with what it adds marked, and the pictures were drawn from it as it is written here.
+        Each step ends with something to try, and the guide has four courses that go further.</p>
     </div>
 
     <div class="steps" role="tablist" aria-label="Steps">
@@ -182,7 +183,7 @@ Button("Refresh") =&gt; weather.fetch(city)</code></pre>
     <div class="lesson" id="p-views" role="tabpanel" aria-labelledby="t-views" tabindex="0">
       <div class="code">
         <div class="file">main.byd <button class="copy" type="button" data-copy="c-views"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
-<pre><code id="c-views">View Main() {
+<pre><code class="language-byld" id="c-views">View Main() {
     Row #[bg: 0xF3F1EC, p: 24, gap: 8, align: start, grow: 1] {
         Tag("Draft")
         Tag(label: "In review", tint: 0x45474D)
@@ -206,6 +207,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
             <figcaption>byard shot</figcaption>
           </figure>
         </div>
+        <p class="try"><b>Try it</b> Give <code>Tag</code> a lettering colour of its own and add an amber tag that reads Ready. <a href="guide/dev/learn/byld.html#exercise-1-an-amber-tag">Exercise and solution</a></p>
         <a class="more" href="guide/latest/views-and-parameters.html">Views and parameters</a>
       </div>
     </div>
@@ -213,7 +215,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
     <div class="lesson" id="p-state" role="tabpanel" aria-labelledby="t-state" tabindex="0" hidden>
       <div class="code">
         <div class="file">main.byd <button class="copy" type="button" data-copy="c-state"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
-<pre><code id="c-state">View Main() {
+<pre><code class="language-byld" id="c-state">View Main() {
 <mark>    var tags = ["Draft", "In review"]</mark>
 <mark>    var name = ""</mark>
 
@@ -256,6 +258,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
             <figcaption>After adding Ship</figcaption>
           </figure>
         </div>
+        <p class="try"><b>Try it</b> Keep an empty name or one already in the list out of the row. <a href="guide/dev/learn/byld.html#exercise-3-no-empty-tags">Exercise and solution</a></p>
         <a class="more" href="guide/latest/state.html">State and reactivity</a>
       </div>
     </div>
@@ -263,7 +266,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
     <div class="lesson" id="p-styles" role="tabpanel" aria-labelledby="t-styles" tabindex="0" hidden>
       <div class="code">
         <div class="file">main.byd <button class="copy" type="button" data-copy="c-styles"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
-<pre><code id="c-styles">View Main() {
+<pre><code class="language-byld" id="c-styles">View Main() {
     var tags = ["Draft", "In review"]
     var name = ""
 
@@ -306,6 +309,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
             <figcaption>The pointer on Add</figcaption>
           </figure>
         </div>
+        <p class="try"><b>Try it</b> Name the look of a tag once, as a style, and make it sink a little while pressed. <a href="guide/dev/learn/byld.html#exercise-5-a-style-for-the-tags">Exercise and solution</a></p>
         <a class="more" href="guide/latest/styling.html">Styling</a>
       </div>
     </div>
@@ -313,7 +317,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
     <div class="lesson" id="p-motion" role="tabpanel" aria-labelledby="t-motion" tabindex="0" hidden>
       <div class="code">
         <div class="file">main.byd <button class="copy" type="button" data-copy="c-motion"><i class="icon i-copy" aria-hidden="true"></i><span>Copy</span></button></div>
-<pre><code id="c-motion">View Main() {
+<pre><code class="language-byld" id="c-motion">View Main() {
     var tags = ["Draft", "In review"]
     var name = ""
 
@@ -366,8 +370,34 @@ View Tag(label: Str, tint: Int = 0x101114) {
             <figcaption>At 2 s</figcaption>
           </figure>
         </div>
+        <p class="try"><b>Try it</b> Make a removed tag fade out instead of vanishing. <a href="guide/dev/learn/byld.html#exercise-6-a-tag-that-leaves">Exercise and solution</a></p>
         <a class="more" href="guide/latest/motion.html">Motion</a>
       </div>
+    </div>
+
+    <div class="courses" aria-labelledby="courses-title">
+      <h3 id="courses-title">Four courses, each with exercises</h3>
+      <ul class="traits">
+        <li class="bracket">
+          <h4><a href="guide/dev/learn/byld.html">Learning byld</a></h4>
+          <p>The tags app above, step by step, with six exercises and a solution for each.</p>
+        </li>
+        <li class="bracket">
+          <h4><a href="guide/dev/learn/building.html">Building principles</a></h4>
+          <p>Small views with one job, values down and actions up, enums for what a value can
+            be, and the theme in place of literals.</p>
+        </li>
+        <li class="bracket">
+          <h4><a href="guide/dev/learn/development.html">Development</a></h4>
+          <p>A working session from <code>byard new</code> to a check on every push: the
+            reload, the errors, pictures, the formatter and tests.</p>
+        </li>
+        <li class="bracket">
+          <h4><a href="guide/dev/learn/principles.html">The Byard principles</a></h4>
+          <p>Why there is nothing between your views and the GPU, why a view never waits and
+            why an idle app draws nothing.</p>
+        </li>
+      </ul>
     </div>
   </section>
 
@@ -808,6 +838,7 @@ byard dev</code></pre>
 </script>
 <script src="fireflies.js" defer></script>
 <script src="stack.js" defer></script>
+<script src="byld.js" defer></script>
 <script src="versions.js" defer></script>
 </body>
 </html>

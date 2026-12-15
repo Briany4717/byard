@@ -168,12 +168,13 @@ fn inside(member: &Member, out: &mut Vec<CompileError>) {
 }
 
 fn element(el: &ElementNode, out: &mut Vec<CompileError>) {
-    let mut seen: HashSet<(Symbol, Option<Symbol>)> = HashSet::new();
+    let mut seen: HashSet<(Symbol, Option<Symbol>, bool)> = HashSet::new();
     for attr in &el.attrs {
         if matches!(attr.kind, AttrKind::Spread { .. }) {
             continue;
         }
-        if !seen.insert((attr.name.clone(), attr.axis.clone())) {
+        let is_event = matches!(attr.kind, AttrKind::Event { .. });
+        if !seen.insert((attr.name.clone(), attr.axis.clone(), is_event)) {
             let name = match &attr.axis {
                 Some(axis) => format!("{}.{}", attr.name.as_str(), axis.as_str()),
                 None => attr.name.as_str().to_string(),

@@ -1594,6 +1594,9 @@ impl Engine {
         if let Some(r) = self.render.as_mut() {
             r.gpu.trim_memory_pressure(level);
         }
+        if let Some(presenter) = self.platform_presenter.as_mut() {
+            presenter.on_memory_pressure(level);
+        }
         if level == crate::MemoryPressure::Critical {
             crate::telemetry::request_heap_trim();
         }

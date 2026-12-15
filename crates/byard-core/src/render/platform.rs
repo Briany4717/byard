@@ -816,6 +816,12 @@ pub trait PlatformPresenter {
         host: Option<&mut OverlayHost<'_>>,
         present: &mut dyn FnMut(),
     );
+
+    /// Forwards a system memory-pressure notification to every live platform view
+    /// (RFC-0072 §4, RFC-0075 §6).
+    fn on_memory_pressure(&mut self, level: crate::MemoryPressure) {
+        let _ = level;
+    }
 }
 
 /// The GPU bytes the promoted-overlay child surfaces hold (RFC-0072 §1).
@@ -976,6 +982,11 @@ pub trait PlatformView: NativeProps + 'static {
     /// The element unmounted: release the OS view.
     fn destroy(&mut self, host: &mut Host<'_>) {
         let _ = host;
+    }
+
+    /// System memory pressure reached `level` (RFC-0072 §4, RFC-0075 §6).
+    fn on_memory_pressure(&mut self, level: crate::MemoryPressure, host: &mut Host<'_>) {
+        let _ = (level, host);
     }
 }
 

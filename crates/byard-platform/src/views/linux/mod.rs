@@ -729,6 +729,14 @@ mod tests {
         fn destroy(&mut self, _: &mut byard_core::render::Host<'_>) {
             LOG.lock().unwrap().push("destroy".to_string());
         }
+
+        fn on_memory_pressure(
+            &mut self,
+            level: byard_core::MemoryPressure,
+            _: &mut byard_core::render::Host<'_>,
+        ) {
+            LOG.lock().unwrap().push(format!("pressure {level:?}"));
+        }
     }
 
     impl byard_core::render::PlatformViewMeta for HostStub {
@@ -1467,5 +1475,36 @@ mod tests {
         assert!(hosts.backend.context(SurfaceId::MAIN).is_some());
         w.wayland.roundtrip();
         hosts.detach(&main);
+    }
+
+    #[test]
+    fn memory_pressure_reaches_live_platform_views() {
+        use byard_core::render::PlatformPresenter as _;
+        let _guard = test_guard();
+        let Some(mut w) = WaylandWindow::open() else {
+            return;
+        };
+        byard_core::render::platform::register::<HostStub>();
+        let main = WindowContext::new(&w.source, SurfaceId::MAIN, 1.0);
+        let shared = crate::views::PlatformViewsShared::new();
+        let mut views = crate::views::PlatformViews::new(shared.clone());
+        use byard_core::WindowView as _;
+        views.window_attached(&main);
+        let (a, _ra) = create(
+            byard_core::render::PlatformViewId::new(10),
+            "LinuxHostStub",
+            SurfaceId::MAIN,
+        );
+        let mut shared_presenter = shared.clone();
+        shared_presenter.present(SurfaceId::MAIN, &[a], &[], &[], None, &mut || {});
+        LOG.lock().unwrap().clear();
+        shared_presenter.on_memory_pressure(byard_core::MemoryPressure::Moderate);
+        shared_presenter.on_memory_pressure(byard_core::MemoryPressure::Critical);
+        assert_eq!(
+            LOG.lock().unwrap().as_slice(),
+            ["pressure Moderate", "pressure Critical"]
+        );
+        views.window_destroyed(&main);
+        w.wayland.roundtrip();
     }
 }

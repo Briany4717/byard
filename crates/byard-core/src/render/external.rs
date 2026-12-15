@@ -1063,6 +1063,7 @@ pub struct ExternalChainInner {
     buffer_count: usize,
     state: Mutex<ChainSharedState>,
     lost: AtomicBool,
+    released: AtomicBool,
     wake: Mutex<Option<crate::Wake>>,
     on_release: Box<dyn Fn(usize) + Send + Sync>,
     on_rendered: Option<Box<dyn Fn(usize) + Send + Sync>>,
@@ -1121,6 +1122,17 @@ impl ExternalChainInner {
     #[must_use]
     pub fn is_lost(&self) -> bool {
         self.lost.load(Ordering::Acquire)
+    }
+
+    /// Marks the chain released by its producer without treating it as an error.
+    pub fn mark_released(&self) {
+        self.released.store(true, Ordering::Release);
+    }
+
+    /// Whether the producer released the chain.
+    #[must_use]
+    pub fn is_released(&self) -> bool {
+        self.released.load(Ordering::Acquire)
     }
 
     /// Marks the chain lost (e.g. on producer or consumer device loss).
@@ -1201,6 +1213,7 @@ impl ExternalChain {
                     desc: None,
                 }),
                 lost: AtomicBool::new(false),
+                released: AtomicBool::new(false),
                 wake: Mutex::new(None),
                 on_release,
                 on_rendered,
@@ -1305,6 +1318,7 @@ impl ExternalChain {
     /// re-share new buffers after recovering from device loss.
     pub fn clear_lost(&self) {
         self.inner.lost.store(false, Ordering::Release);
+        self.inner.released.store(false, Ordering::Release);
         let mut guard = self.inner.lock_state();
         guard.active_slot = None;
         guard.active_seq = 0;

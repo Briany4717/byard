@@ -1847,7 +1847,7 @@ impl EncoderSubsystem {
             }
             #[cfg(feature = "external-textures")]
             {
-                self.external_textures.poll_pending();
+                self.external_textures.poll_pending(&self.queue);
                 if self.device_lost.load(std::sync::atomic::Ordering::Acquire) {
                     self.external_textures.handle_device_lost();
                 }
@@ -2576,6 +2576,8 @@ impl EncoderSubsystem {
     ///   images, rebuilds the glyph and vector atlases to the last frame's
     ///   working set, and releases off-screen group and backdrop scratch layers.
     pub fn trim_memory_pressure(&mut self, level: crate::MemoryPressure) {
+        #[cfg(feature = "external-textures")]
+        self.external_textures.poll_pending(&self.queue);
         self.texture_cache.trim_pressure(level);
         // The decoders' idle buffers go with the decoded images they held,
         // before the heap trim below returns their pages.

@@ -4,6 +4,8 @@
 //! Skips when the machine has no GPU adapter, which is the only way the
 //! command itself can fail on a valid project.
 
+#[cfg(target_os = "linux")]
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -259,20 +261,91 @@ fn a_longer_hold_has_spread_the_ripple_further() {
 }
 
 #[cfg(target_os = "linux")]
+fn write_shot_package(kit: &Path) {
+    std::fs::create_dir_all(kit.join("src")).unwrap();
+    std::fs::create_dir_all(kit.join("fonts")).unwrap();
+    let fonts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/assets/fonts");
+    let display = "SpaceGrotesk-Variable.ttf";
+    std::fs::copy(fonts.join(display), kit.join("fonts").join(display)).unwrap();
+    std::fs::write(
+        kit.join("byard.toml"),
+        include_str!("../conformance/package_fonts/kit.toml"),
+    )
+    .unwrap();
+    std::fs::write(
+        kit.join("src/lib.byd"),
+        r#"View Title(text: Str) {
+    Text(text) #[font: "kit/Display", size: 34, color: 0x000000]
+}
+"#,
+    )
+    .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_scaled_shot_keeps_the_default_face_with_a_package_font() {
+    let dir = scratch_named("-scaled-package-font");
+    write_shot_package(&dir.join("kit"));
+    let manifest = include_str!("../conformance/package_fonts/byard.toml");
+    let control_manifest = "[project]\nname = \"c\"\nentry = \"src/main.byd\"\n";
+    let render = |name: &str, manifest: &str, source: &str| {
+        let project = dir.join(name);
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::write(project.join("byard.toml"), manifest).unwrap();
+        std::fs::write(project.join("src/main.byd"), source).unwrap();
+        let png = dir.join(format!("{name}.png"));
+        let out = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+            .arg("shot")
+            .arg(project)
+            .arg("-o")
+            .arg(&png)
+            .args(["--size", "440x300", "--scale", "2"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        if error.contains("no GPU adapter") {
+            return None;
+        }
+        assert!(out.status.success(), "{error}");
+        let image = image::open(png).unwrap().to_rgb8();
+        assert_eq!(image.dimensions(), (880, 600));
+        // This ends in the gap immediately after the first line at scale 2.
+        Some(image::imageops::crop_imm(&image, 0, 0, 880, 148).to_image())
+    };
+    let Some(app) = render(
+        "app",
+        manifest,
+        include_str!("../fixtures/package_font_shot/app.byd"),
+    ) else {
+        eprintln!("no GPU adapter, skipping byard shot");
+        return;
+    };
+    let control = render(
+        "control",
+        control_manifest,
+        include_str!("../fixtures/package_font_shot/control.byd"),
+    )
+    .unwrap();
+    assert!(control.pixels().any(|px| px.0 == [0, 0, 0]));
+    let changed = app
+        .pixels()
+        .zip(control.pixels())
+        .filter(|(app, control)| app != control)
+        .count();
+    assert_eq!(changed, 0, "first line differs in {}", dir.display());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn package_font_leaves_unstyled_text_alone() {
     let dir = scratch_named("-package-font");
     let app = dir.join("app");
-    let kit = dir.join("kit");
     let system = dir.join("system");
-    for folder in [
-        app.join("src"),
-        kit.join("src"),
-        kit.join("fonts"),
-        system.clone(),
-    ] {
-        std::fs::create_dir_all(folder).unwrap();
-    }
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::create_dir_all(&system).unwrap();
+    write_shot_package(&dir.join("kit"));
     // Space Mono lacks Ω. Its system fallback, Manrope, must also survive
     // registration of a package face with an exact match for weight 400.
     let fonts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/assets/fonts");
@@ -289,32 +362,8 @@ fn package_font_leaves_unstyled_text_alone() {
         ),
     )
     .unwrap();
-    let display = "SpaceGrotesk-Variable.ttf";
-    std::fs::copy(fonts.join(display), kit.join("fonts").join(display)).unwrap();
-    std::fs::write(
-        kit.join("byard.toml"),
-        include_str!("../conformance/package_fonts/kit.toml"),
-    )
-    .unwrap();
-    std::fs::write(
-        kit.join("src/lib.byd"),
-        r#"View Title(text: Str) {
-    Text(text) #[font: "kit/Display", size: 34, color: 0x000000]
-}
-"#,
-    )
-    .unwrap();
     let manifest = include_str!("../conformance/package_fonts/byard.toml");
-    let source = r#"use kit as k
-
-View Main() {
-    Column #[p: 24, gap: 12, bg: 0xFFFFFF, grow: 1, align: start] {
-        Text("Default 0123 Rag") #[size: 34, color: 0x000000]
-        Text("Quoted 0123 Rag") #[font: "kit/Display", size: 34, color: 0x000000]
-        k.Title(text: "Kit view 0123 Rag")
-    }
-}
-"#;
+    let source = include_str!("../fixtures/package_font_shot/app.byd");
     let render = |manifest: &str, source: &str| {
         std::fs::write(app.join("byard.toml"), manifest).unwrap();
         std::fs::write(app.join("src/main.byd"), source).unwrap();

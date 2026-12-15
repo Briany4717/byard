@@ -1314,6 +1314,17 @@ impl ExternalChain {
         self.inner.mark_lost();
     }
 
+    /// Marks the chain released by its producer without treating it as an error.
+    pub fn mark_released(&self) {
+        self.inner.mark_released();
+    }
+
+    /// Whether the producer released the chain.
+    #[must_use]
+    pub fn is_released(&self) -> bool {
+        self.inner.is_released()
+    }
+
     /// Clears the lost flag and resets pending submissions so the producer can
     /// re-share new buffers after recovering from device loss.
     pub fn clear_lost(&self) {

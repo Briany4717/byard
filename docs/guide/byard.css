@@ -1,7 +1,8 @@
 /* The guide in Byard's identity: warm paper, near-black ink and one amber
    signal, Gantari for headings, Manrope for text and Space Mono for
    code. The light and Rust themes take the paper; Coal, Navy and Ayu take
-   the dark ground. The fonts are in src/byard-fonts/, with their licences. */
+   the dark ground. The fonts are in src/byard-fonts/, with their licences;
+   the logo and the copy icon are in src/byard-brand/, copied from assets/. */
 
 @font-face {
   font-family: "Gantari";
@@ -38,6 +39,11 @@
   --signal-500: #e8a300;
   --signal-600: #8a5a00;
   --cobalt-500: #2a56e0;
+  --ink-300: #64666c;
+  --success-500: #00707a;
+  --warning-500: #b23f0c;
+  --danger-500: #b8174a;
+  --logo: url("byard-brand/byard-logo-light.svg");
 
   --bg: #f3f1ec;
   --fg: #101114;
@@ -68,6 +74,11 @@
   --searchresults-li-bg: #fbfaf7;
   --search-mark-bg: #fcefc9;
   --color-scheme: light;
+  --blockquote-note-color: #2a56e0;
+  --blockquote-tip-color: #00707a;
+  --blockquote-important-color: #8a5a00;
+  --blockquote-warning-color: #b23f0c;
+  --blockquote-caution-color: #b8174a;
 }
 
 .coal, .navy, .ayu {
@@ -79,6 +90,11 @@
   --signal-500: #ffc03a;
   --signal-600: #ffd27a;
   --cobalt-500: #86a2ff;
+  --ink-300: #94928b;
+  --success-500: #4fd1c5;
+  --warning-500: #ff8f5c;
+  --danger-500: #ff7aa2;
+  --logo: url("byard-brand/byard-logo-dark.svg");
 
   --bg: #101114;
   --fg: #f3f1ec;
@@ -109,6 +125,11 @@
   --searchresults-li-bg: #1b1c21;
   --search-mark-bg: #3a2a08;
   --color-scheme: dark;
+  --blockquote-note-color: #86a2ff;
+  --blockquote-tip-color: #4fd1c5;
+  --blockquote-important-color: #ffd27a;
+  --blockquote-warning-color: #ff8f5c;
+  --blockquote-caution-color: #ff7aa2;
 }
 
 html { font-family: var(--font-ui); }
@@ -162,6 +183,136 @@ table {
   border-spacing: 0;
 }
 
-.nav-chapters {
+
+/* The bar: the logo in place of the title, on a ruled line. */
+#mdbook-menu-bar.bordered { border-block-end: 1.5px solid var(--line-100); }
+.menu-title {
+  font-size: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1.2rem;
+}
+.menu-title::before {
+  content: "";
+  width: 97px;
+  height: 28px;
+  background: var(--logo) center / contain no-repeat;
+}
+.menu-title::after {
+  content: "Guide";
+  font-size: 1.8rem;
+  line-height: 1;
+  color: var(--ink-200);
+}
+#mdbook-menu-bar .icon-button { border-radius: 2px; }
+
+/* The open chapter carries a stem, as a selected tab does on the site. */
+.sidebar .chapter li.chapter-item a.active {
+  box-shadow: inset 4px 0 0 var(--signal-500);
+  padding-inline-start: 1rem;
+}
+
+/* Previous and next: square, and lit with the signal's tint. */
+.nav-chapters, .mobile-nav-chapters { border-radius: 0; }
+
+/* The copy button: Byard's copy icon, square, on the code's own ground. */
+pre > .buttons button {
+  border: 0;
   border-radius: 2px;
+  background: var(--paper-200);
+  color: var(--ink-200);
+}
+pre > .buttons :hover { border-color: transparent; background: var(--bg); color: var(--fg); }
+pre > .buttons button.clip-button { padding: 6px; }
+pre > .buttons button.clip-button::before {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  mask: url("byard-brand/copy.svg") center / contain no-repeat;
+  filter: none;
+}
+pre > .buttons button.clip-button:hover::before { filter: none; }
+
+/* Callouts (> [!NOTE] and the others): a stem in the status colour, with a word. */
+.blockquote-tag { border-inline-start-width: 4px; padding-inline-start: 1.6rem; }
+.blockquote-tag-title { font-weight: 500; }
+
+/* The box: a plate between two stems, each with a registration mark at both
+   ends, as on the site. On hover the brackets close in by two steps and print
+   amber, then dry back. Used for cards and exercises. */
+@property --bracket {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #101114;
+}
+.cards ul > li, .exercise {
+  --bracket: var(--fg);
+  position: relative;
+  padding: 1.6rem 2.4rem;
+  background: linear-gradient(var(--paper-000), var(--paper-000)) center / calc(100% - 16px) 100% no-repeat;
+  transition: --bracket 1600ms ease-in;
+}
+.cards ul > li::before, .cards ul > li::after, .exercise::before, .exercise::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  width: 12px;
+  pointer-events: none;
+  background-repeat: no-repeat;
+  background-image: linear-gradient(var(--bracket), var(--bracket)), linear-gradient(var(--bracket), var(--bracket)), linear-gradient(var(--bracket), var(--bracket));
+  background-size: 4px 100%, 12px 2px, 12px 2px;
+  transition: transform 90ms steps(2, jump-none);
+}
+.cards ul > li::before, .exercise::before { left: 0; background-position: left, top left, bottom left; }
+.cards ul > li::after, .exercise::after { right: 0; background-position: right, top right, bottom right; }
+.cards ul > li:is(:hover, :focus-within), .exercise:focus-within { --bracket: var(--signal-500); transition: none; }
+.cards ul > li:is(:hover, :focus-within)::before, .exercise:focus-within::before { transform: translateX(3px); }
+.cards ul > li:is(:hover, :focus-within)::after, .exercise:focus-within::after { transform: translateX(-3px); }
+@media (prefers-reduced-motion: reduce) {
+  .cards ul > li, .cards ul > li::before, .cards ul > li::after,
+  .exercise, .exercise::before, .exercise::after { transition: none; }
+}
+
+.cards ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(24rem, 1fr));
+  gap: 1.6rem;
+  padding: 0;
+  list-style: none;
+}
+.cards ul > li { margin: 0; }
+.cards ul > li > a:first-child { display: block; margin-block-end: 0.4rem; color: var(--fg); text-decoration: none; }
+.cards ul > li > a:first-child::after { content: ""; position: absolute; inset: 0; }
+
+.exercise { margin-block: 2.4rem; }
+.exercise > h3:first-child { margin-block-start: 0; }
+.exercise pre { background: var(--paper-200); }
+details > summary {
+  cursor: pointer;
+  color: var(--links);
+  font-weight: 500;
+}
+details[open] > summary { margin-block-end: 0.8rem; }
+summary:focus-visible { outline: 2.5px solid var(--cobalt-500); outline-offset: 4px; }
+
+/* byld, as byld.js marks it: words of the language in the signal's ink, text
+   and numbers in two status hues, names in ink. A colour literal carries a
+   swatch of itself. */
+.b-k { color: var(--signal-600); }
+.b-s { color: var(--success-500); }
+.b-e, .b-c { color: var(--ink-300); }
+.b-n, .b-l { color: var(--cobalt-500); }
+.b-p { color: var(--ink-200); }
+.b-t, .b-v { color: var(--fg); }
+.b-chip {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-inline-end: 4px;
+  vertical-align: -1px;
+  background: var(--chip);
+  box-shadow: 0 0 0 1px var(--line-100);
 }

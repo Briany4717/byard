@@ -380,9 +380,9 @@ Before a pull request that changes how anything looks:
 |-------|-------|
 | The mark (`assets/brand/`) and the icons (`assets/icons/`) | In the identity |
 | The home page (`site/`) | In the identity, in CSS |
-| The guide (`docs/guide/byard.css`) | In the identity, with a smaller set of tokens |
+| The guide (`docs/guide/byard.css`) | In the identity: the logo in the bar, stems on the open chapter, brackets around cards and exercises, byld highlighted by `byld.js` |
 | `crates/byard-cli/examples/identity` | In the identity, but its buttons still have one stem: square cards, fresh ink on press |
 | The components in [components.md](components.md) | Chosen and shown on the demo page; not built in byld yet |
 | `byard-base`, the engine's default theme | Neutral and close to Material 3, on purpose for now |
 | `byard new`'s template | Blue on dark grey: not yet |
-| The guide's samples and the feature examples | Mostly blue and purple literals: not yet |
+| The guide's samples and the feature examples | Mostly blue and purple literals: not yet, apart from the Learn courses |

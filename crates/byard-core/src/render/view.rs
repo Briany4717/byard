@@ -15,6 +15,12 @@
 //! [`NativeView::on_result`] on the logic thread, so no graphics state ever
 //! goes near another thread.
 //!
+//! Commands (RFC-0070 §4) are the other direction of the same boundary: a
+//! method the language calls on the element by name, run between frames on
+//! the logic thread where the view is idle and owned. A command that needs
+//! another thread uses the view's own async path, a controller call or a
+//! [`Wake`], and returns.
+//!
 //! # Where a view's state lives
 //!
 //! In the view. The engine owns the boxed view for exactly as long as the
@@ -26,6 +32,7 @@
 
 use super::ctx::RenderCtx;
 use crate::Wake;
+use crate::access::{AccessAction, NativeAccessible};
 use crate::bridge::HostValue;
 
 /// What layout knows about a view's box, and what the view answers with.
@@ -141,6 +148,25 @@ pub struct Event {
     pub delta: (f32, f32),
     /// The event's payload, for keys and text.
     pub payload: Option<crate::platform::InputPayload>,
+    /// The modifier keys held when the event happened (RFC-0069 §10c).
+    pub modifiers: crate::platform::KeyModifiers,
+    /// The pointer button a press or release is about, or the one held during
+    /// a move.
+    pub button: Option<crate::platform::PointerButton>,
+    /// Which pointer the event came from.
+    pub pointer: crate::platform::PointerId,
+    /// Consecutive presses of the same gesture: 1 for a press, 2 for a double
+    /// click, and so on.
+    pub clicks: u8,
+    /// Where a wheel or gesture is in its life (RFC-0073 §3), from
+    /// [`InputEvent::gesture`](crate::platform::InputEvent::gesture).
+    pub phase: crate::platform::GesturePhase,
+    /// Whether a wheel's delta is in pixels rather than wheel lines.
+    pub precise: bool,
+    /// The physical key, for a key event.
+    pub physical: crate::platform::PhysicalKey,
+    /// Whether a key event is the platform repeating a held key.
+    pub repeat: bool,
 }
 
 /// Whether a view consumed an event, or whether it should keep routing
@@ -224,6 +250,19 @@ pub trait NativeProps {
     fn set_prop(&mut self, name: &str, value: &HostValue) {
         let _ = (name, value);
     }
+
+    /// Whether this view can take keyboard focus (RFC-0069 §10c).
+    ///
+    /// The interpreter registers a focusable native view in the surface's Tab
+    /// order and on a press, exactly as it does a built-in control, and the
+    /// view then receives `KeyDown`, `KeyUp`, `TextInput` and the
+    /// `Composition*` events through [`NativeView::on_event`]. Defaults to
+    /// `false`; `#[byard::native_view]` generates it from a `bool` prop named
+    /// `focusable` when the view declares one, and a view with no such prop
+    /// overrides this in its `impl NativeProps`.
+    fn focusable(&self) -> bool {
+        false
+    }
 }
 
 /// The context handed to [`NativeView::attach`] once after mount on the
@@ -275,6 +314,10 @@ pub trait NativeView: NativeProps + 'static {
     /// The default declines everything, so a purely visual view is not
     /// obliged to say so. Declining routes the event on to whatever is behind
     /// the view, exactly as an intrinsic without a listener does.
+    ///
+    /// Pointer events arrive by position. Key, text and input-method events
+    /// arrive only while the view has focus, which is what
+    /// [`NativeProps::focusable`] makes possible (RFC-0069 §10c).
     fn on_event(&mut self, event: &Event, layout: Layout, cx: &mut EventCtx) -> Handled {
         let _ = (event, layout, cx);
         Handled::No
@@ -298,6 +341,21 @@ pub trait NativeView: NativeProps + 'static {
     /// forgets to implement this leaks nothing.
     fn on_unmount(&mut self) {}
 
+    /// The engine evicted the persistent texture `key` this view owned, under
+    /// memory pressure (RFC-0069 §10a, RFC-0072 section 4).
+    ///
+    /// The handle the view kept is stale from here: a later
+    /// [`RenderCtx::texture`] with the same key and description makes a new
+    /// one, and the view uploads again when it next has the pixels. The
+    /// default ignores it, which is right for a view that re-asks every frame
+    /// and wrong for one that keeps a handle and never checks, so a view that
+    /// keeps one should implement this.
+    ///
+    /// [`RenderCtx::texture`]: super::RenderCtx::texture
+    fn on_texture_lost(&mut self, key: super::TextureKey) {
+        let _ = key;
+    }
+
     /// Delivers the result of a controller request this view issued.
     ///
     /// On the logic thread, keyed by whatever the view asked with. A view that
@@ -308,6 +366,31 @@ pub trait NativeView: NativeProps + 'static {
         let _ = (key, value);
     }
 
+    /// What this view says about itself to a screen reader, or `None` for
+    /// nothing of its own (RFC-0069 §8).
+    ///
+    /// Asked only while an assistive technology is listening, so a program
+    /// with none never runs it. The engine already describes the element: its
+    /// `a11y_label` when written, the role declared on the view or with
+    /// `a11y_role`, and the actions its handlers allow. What this returns adds
+    /// to that: its role and name where the element wrote neither, its value
+    /// and state, and children with their rectangles, for a chart's bars or a
+    /// map's pins.
+    fn accessibility(&self, layout: Layout) -> Option<NativeAccessible> {
+        let _ = layout;
+        None
+    }
+
+    /// An assistive technology asked this view to act (RFC-0069 §8), for the
+    /// node it described with [`accessibility`](Self::accessibility).
+    ///
+    /// Runs on the logic thread, in the same tick order as a tap. The action
+    /// is the reader's whole request: a press, a focus, a value it set, an
+    /// increment, or a scroll into view.
+    fn on_access_action(&mut self, action: AccessAction) {
+        let _ = action;
+    }
+
     /// Called when the surface holding this view becomes hidden (`false`) or
     /// visible again (`true`) (RFC-0072 §3).
     ///
@@ -316,12 +399,58 @@ pub trait NativeView: NativeProps + 'static {
     fn on_visibility(&mut self, visible: bool) {
         let _ = visible;
     }
+
+    /// The commands this view exposes to `byld` (RFC-0070 §4), empty for a
+    /// view that has none.
+    ///
+    /// `#[byard::commands]` on the `impl NativeView` block writes this from
+    /// the methods marked `#[command]`, and the catalog the compiler checks a
+    /// call against is read from here when the view is registered.
+    #[must_use]
+    fn commands() -> &'static [super::registry::NativeCommand]
+    where
+        Self: Sized,
+    {
+        &[]
+    }
+
+    /// Runs one command on this view, returning its answer or the error the
+    /// call's `err` arm reads.
+    ///
+    /// Called on the logic thread between frames, never inside
+    /// [`render`](NativeView::render), so `&mut self` is the only borrow and
+    /// no lock is needed. The default refuses every name; a view with commands
+    /// gets the dispatch from `#[byard::commands]`.
+    fn invoke_command(&mut self, name: &str, args: Vec<HostValue>) -> Result<HostValue, HostValue> {
+        let _ = args;
+        Err(HostValue::Record(vec![
+            (
+                "kind".to_string(),
+                HostValue::Str("unknown_command".to_string()),
+            ),
+            (
+                "message".to_string(),
+                HostValue::Str(format!("`{name}` is not a command of this view")),
+            ),
+        ]))
+    }
+
+    /// Called when the system reports memory pressure (`moderate` or
+    /// `critical`), after the engine's own caches, mounted `on memory_pressure`
+    /// view blocks, and `App::on_memory_pressure` have run (RFC-0072 §4).
+    ///
+    /// A view that holds rebuildable tiles or decoded buffers can drop what is
+    /// off-screen or non-essential here. The default does nothing.
+    fn on_memory_pressure(&mut self, level: crate::MemoryPressure) {
+        let _ = level;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::platform::EventKind;
+    use crate::render::NativeViewId;
     use crate::render::batch::NativeBatches;
 
     struct Quad {
@@ -392,7 +521,13 @@ mod tests {
         let mut pool = NativeBatches::new();
         let mut textures = Vec::new();
         let mut calls = Vec::new();
-        let mut cx = RenderCtx::new(&mut pool, &mut textures, &mut calls, 0.25);
+        let mut cx = RenderCtx::new(
+            &mut pool,
+            &mut textures,
+            &mut calls,
+            0.25,
+            NativeViewId::new(0),
+        );
         let layout = Layout::new([10.0, 20.0, 100.0, 50.0]);
         view.render(layout, &mut cx);
 
@@ -423,6 +558,14 @@ mod tests {
             local: (25.0, 25.0),
             delta: (0.0, 0.0),
             payload: None,
+            modifiers: crate::platform::KeyModifiers::default(),
+            button: None,
+            pointer: crate::platform::PointerId::MOUSE,
+            clicks: 0,
+            phase: crate::platform::GesturePhase::Changed,
+            precise: false,
+            physical: crate::platform::PhysicalKey::Unidentified,
+            repeat: false,
         };
         let mut cx = EventCtx::new();
         assert_eq!(view.on_event(&hit, layout, &mut cx), Handled::Yes);
@@ -438,6 +581,44 @@ mod tests {
             "a miss must route on, or everything behind a view becomes dead"
         );
         assert_eq!(view.taps, 1);
+    }
+
+    #[test]
+    fn an_event_carries_the_gesture_fields_and_none_of_them_allocates() {
+        fn assert_copy<T: Copy>() {}
+        assert_copy::<crate::platform::KeyModifiers>();
+        assert_copy::<Option<crate::platform::PointerButton>>();
+        assert_copy::<crate::platform::PointerId>();
+        assert_copy::<u8>();
+        assert_copy::<crate::platform::GesturePhase>();
+        assert_copy::<bool>();
+        assert_copy::<crate::platform::PhysicalKey>();
+
+        let event = Event {
+            kind: EventKind::Wheel,
+            local: (1.0, 2.0),
+            delta: (3.0, 4.0),
+            payload: None,
+            modifiers: crate::platform::KeyModifiers {
+                shift: true,
+                ..Default::default()
+            },
+            button: Some(crate::platform::PointerButton::Middle),
+            pointer: crate::platform::PointerId(7),
+            clicks: 2,
+            phase: crate::platform::GesturePhase::Momentum,
+            precise: true,
+            physical: crate::platform::PhysicalKey::Named("KeyA"),
+            repeat: true,
+        };
+        assert!(event.modifiers.shift);
+        assert_eq!(event.button, Some(crate::platform::PointerButton::Middle));
+        assert_eq!(event.pointer, crate::platform::PointerId(7));
+        assert_eq!(event.clicks, 2);
+        assert_eq!(event.phase, crate::platform::GesturePhase::Momentum);
+        assert!(event.precise);
+        assert_eq!(event.physical, crate::platform::PhysicalKey::Named("KeyA"));
+        assert!(event.repeat);
     }
 
     #[test]
@@ -467,6 +648,14 @@ mod tests {
                     local: (1.0, 1.0),
                     delta: (0.0, 0.0),
                     payload: None,
+                    modifiers: crate::platform::KeyModifiers::default(),
+                    button: None,
+                    pointer: crate::platform::PointerId::MOUSE,
+                    clicks: 0,
+                    phase: crate::platform::GesturePhase::Changed,
+                    precise: false,
+                    physical: crate::platform::PhysicalKey::Unidentified,
+                    repeat: false,
                 },
                 layout,
                 &mut cx

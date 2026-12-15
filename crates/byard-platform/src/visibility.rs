@@ -21,13 +21,9 @@
 //!   honoured. On Hyprland 0.57 both signals exist: switching to another
 //!   workspace sends `xdg_toplevel` state `suspended` (xdg-shell v6) and stops
 //!   frame callbacks, and a fully covered window gets no `suspended` configure
-//!   but its frame callbacks stop too. winit's Wayland backend surfaces neither
-//!   (it never emits `Occluded` and does not expose the `suspended` bit), so a
-//!   winit window is detected through the callback stall alone: the host calls
-//!   `Window::pre_present_notify()` before each present, winit requests one
-//!   frame callback and withholds `RedrawRequested` until it returns, and the
-//!   stall is measured between presents. The Shell host, which owns its
-//!   Wayland queue, reads `suspended` directly as well.
+//!   but its frame callbacks stop too. On Linux, Wayland windows run on
+//!   [`crate::ShellHost`], which owns its Wayland queue, tracks frame
+//!   callback stalls and reads `suspended` directly as well.
 
 use std::time::Instant;
 

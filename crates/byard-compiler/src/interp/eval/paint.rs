@@ -149,6 +149,14 @@ impl Interpreter {
         window: Option<WindowSpec>,
         pools: Pools<'_>,
     ) {
+        // RFC-0071 §3: a menu the host draws (and a drawn menu's model) is not
+        // painted. Layout gave it one 0x0 leaf and nothing for its subtree, so
+        // step past that one id and the nodes after it keep their own rects.
+        if matches!(node, RenderNode::Box { name, .. } if self.host_draws_menu(name.as_str())) {
+            debug_assert_eq!(flat_ids.get(*flat_idx), Some(&atlas_node));
+            *flat_idx += 1;
+            return;
+        }
         let mut hit = inherited_transform;
         hit.translate[0] -= scroll_shift.0;
         hit.translate[1] -= scroll_shift.1;
@@ -282,6 +290,37 @@ impl Interpreter {
     ) {
         debug_assert_eq!(flat_ids[*flat_idx], atlas_node);
         *flat_idx += 1;
+
+        // RFC-0069 §6: anything that is not an `Overlay` and is drawn where a
+        // platform view already is ends up under the OS view. Only an overlay
+        // is promoted above it, so this is the one case that is a mistake
+        // rather than the design. Warned once per element.
+        if self.overlay_paint_depth == 0
+            && let Some(p) = &mut self.platform
+            && !p.painted.is_empty()
+        {
+            if let (Some(name), Ok(Some(rect))) =
+                (painted_name(node), self.atlas.resolved_rect(atlas_node))
+            {
+                let rect =
+                    crate::interp::intrinsics::Rect::new(rect.x, rect.y, rect.width, rect.height);
+                let over = p
+                    .painted
+                    .iter()
+                    .find(|(_, r)| rects_overlap(*r, rect))
+                    .map(|(view, _)| view.clone());
+                if let Some(view) = over {
+                    let index = self.atlas.node_index(atlas_node).unwrap_or(u32::MAX);
+                    if p.drawn_under_warned.insert((name.to_string(), index)) {
+                        self.perf_warnings
+                            .push(super::PerfWarning::DrawnUnderPlatformView {
+                                element: name.to_string(),
+                                view,
+                            });
+                    }
+                }
+            }
+        }
 
         match node {
             // Reactive `when`/`for` are expanded to concrete children before the
@@ -920,6 +959,18 @@ impl Interpreter {
                         // and what it offers to drag out.
                         self.register_drag_extras(attrs, idx, hit_rect);
                     }
+                    // RFC-0073 §1: a press on a `drag_region` element that no
+                    // element inside takes moves the window. The element's
+                    // own rect, not the 44 px touch slop around it.
+                    if attrs.iter().any(|a| a.name.as_str() == "drag_region")
+                        && self.eval_bool_prop(paint_attrs, "drag_region") == Some(true)
+                    {
+                        self.router.drag_region(scrolled_hit_rect(
+                            current_rect,
+                            scroll_shift,
+                            cull_clip,
+                        ));
+                    }
 
                     // ── Widget-specific visual lowering & handler registration ──
                     match element_name {
@@ -989,17 +1040,64 @@ impl Interpreter {
                             let has_event_attrs = attrs
                                 .iter()
                                 .any(|a| matches!(a.kind, AttrKind::Event { .. }));
+                            // RFC-0071 §3: a `ContextMenu` child makes its
+                            // parent answer a secondary press by opening it at
+                            // the pointer.
+                            let context_uid = self.menus.as_ref().and_then(|m| {
+                                m.context_parents
+                                    .get(&(self.current_surface, *uid))
+                                    .copied()
+                            });
                             let is_interactive = matches!(element_name, "Button")
                                 || has_event_attrs
-                                || action.is_some();
+                                || action.is_some()
+                                || context_uid.is_some();
 
                             if is_interactive {
-                                self.register_event_attrs(
-                                    attrs,
-                                    hit_rect,
-                                    shifted_rect(current_rect, scroll_shift),
-                                    elem_idx,
-                                );
+                                if context_uid.is_some() {
+                                    let user = attrs
+                                        .iter()
+                                        .find(|a| a.name.as_str() == "secondary")
+                                        .and_then(|attr| match &attr.kind {
+                                            AttrKind::Event { payload, action } => {
+                                                self.lower_action(action, payload.clone()).ok()
+                                            }
+                                            AttrKind::Prop { .. } | AttrKind::Spread { .. } => None,
+                                        });
+                                    if let Some(idx) = elem_idx {
+                                        let mut user = user;
+                                        let owner = *uid;
+                                        self.router.on(
+                                            idx,
+                                            hit_rect,
+                                            crate::interp::events::EventKind::Secondary,
+                                            Box::new(move |ctx, payload| {
+                                                super::menus::set_pending_context(
+                                                    owner,
+                                                    crate::interp::events::CURRENT_EVENT_POS
+                                                        .with(std::cell::Cell::get),
+                                                );
+                                                if let Some(action) = user.as_mut() {
+                                                    action(ctx, payload);
+                                                }
+                                            }),
+                                        );
+                                    }
+                                    self.register_event_attrs_except(
+                                        attrs,
+                                        hit_rect,
+                                        shifted_rect(current_rect, scroll_shift),
+                                        elem_idx,
+                                        &["secondary"],
+                                    );
+                                } else {
+                                    self.register_event_attrs(
+                                        attrs,
+                                        hit_rect,
+                                        shifted_rect(current_rect, scroll_shift),
+                                        elem_idx,
+                                    );
+                                }
 
                                 if let Some(action_expr) = action {
                                     if let Ok(action_closure) = self.lower_action(action_expr, None)
@@ -1014,6 +1112,42 @@ impl Interpreter {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // RFC-0071 §3: the drawn menu's own presses. A title
+                    // toggles its dropdown, an item asks for its effect to run
+                    // after the event (so `enabled:` is checked in one place).
+                    if !self.native_menus {
+                        if element_name == "Menu" {
+                            let toggle =
+                                self.menus.as_ref().and_then(|m| m.titles.get(uid).copied());
+                            if let (Some(sig), Some(idx)) = (toggle, elem_idx) {
+                                self.router.on(
+                                    idx,
+                                    hit_rect,
+                                    crate::interp::events::EventKind::Tap,
+                                    Box::new(move |ctx, _| {
+                                        let on = matches!(
+                                            ctx.peek_signal(sig),
+                                            crate::interp::env::Value::Bool(true)
+                                        );
+                                        ctx.write_signal(sig, crate::interp::env::Value::Bool(!on));
+                                    }),
+                                );
+                            }
+                        } else if element_name == "MenuItem" {
+                            if let Some(idx) = elem_idx {
+                                let uid = *uid;
+                                self.router.on(
+                                    idx,
+                                    hit_rect,
+                                    crate::interp::events::EventKind::Tap,
+                                    Box::new(move |_, _| {
+                                        super::menus::set_pending_activation(uid);
+                                    }),
+                                );
                             }
                         }
                     }
@@ -1531,6 +1665,7 @@ impl Interpreter {
                 let Some(p) = pools.navs.get(*pool) else {
                     return;
                 };
+                p.surface.set(self.current_surface);
                 let nav_rect =
                     crate::interp::intrinsics::Rect::new(rect.x, rect.y, rect.width, rect.height);
                 let elem_idx = self.atlas.node_index(atlas_node);
@@ -1660,9 +1795,9 @@ impl Interpreter {
                 if let Some(nav) = self.nav_elems.get_mut(*pool) {
                     *nav = elem_idx;
                 }
-                if p.swipe_back {
-                    self.nav_targets.push((hit_rect, *pool));
-                }
+                // Every container is a target; each gesture checks its own
+                // switch (`swipe_back`, `gestures`) when it begins.
+                self.nav_targets.push((hit_rect, *pool));
             }
             RenderNode::Image {
                 attrs,
@@ -1767,6 +1902,33 @@ impl Interpreter {
                 }
                 self.env.truncate(env_base);
             }
+            // RFC-0069 §3: the OS view follows this element's box. Props are
+            // re-evaluated every tick like a native view's, the placement is
+            // written into the frame, and the event handlers the view declared
+            // are lowered against this element's scope.
+            RenderNode::Platform {
+                name,
+                attrs,
+                state_blocks,
+                env_snapshot,
+                slot,
+                ..
+            } => {
+                self.paint_platform_node(
+                    frame,
+                    atlas_node,
+                    name,
+                    attrs,
+                    state_blocks,
+                    env_snapshot,
+                    *slot,
+                    parent_rect,
+                    scroll_shift,
+                    cull_clip,
+                    inherited_opacity,
+                    inherited_transform,
+                );
+            }
             // RFC-0039: hand the view its rect and let it draw. Props are
             // re-evaluated every tick through the same `eval_*` chokepoints an
             // intrinsic's are, so a native view animates and reacts for free
@@ -1835,6 +1997,7 @@ impl Interpreter {
                             self.rendered_native_slots.push(*slot);
                         }
                         let outcome = frame.render_native(
+                            entry.id,
                             entry.view.as_mut(),
                             byard_core::render::Layout::new([
                                 rect.x,
@@ -1848,6 +2011,23 @@ impl Interpreter {
                             // cannot see, so it says so once per frame rather
                             // than holding a subscription open (RFC-0032).
                             frame.request_full_redraw();
+                        }
+                        // RFC-0069 §10c: the view's caret, in its own pixels,
+                        // becomes the IME's place for this frame. The last
+                        // view to ask wins, as the last text field's caret
+                        // does, and there is one focus: a view that is not
+                        // focused does not move the IME of the one that is.
+                        if let Some(area) = outcome.ime_area {
+                            if elem_idx.is_some_and(|idx| self.router.is_focused(idx)) {
+                                frame.set_text_input(byard_core::frame::TextInputState {
+                                    caret: byard_core::frame::Rect::new(
+                                        view_rect.x + area[0],
+                                        view_rect.y + area[1],
+                                        area[2],
+                                        area[3],
+                                    ),
+                                });
+                            }
                         }
                         // Whose calls these are is known here and nowhere
                         // else: a view is handed a context, never an identity
@@ -1868,6 +2048,7 @@ impl Interpreter {
                     );
                     self.native_targets.push(NativeTarget {
                         slot: *slot,
+                        elem: elem_idx,
                         rect: hit_rect,
                         drawn_at: self.router.handler_count(),
                     });
@@ -1879,6 +2060,7 @@ impl Interpreter {
                             elem_idx,
                             view_rect,
                             &inherited_transform,
+                            *slot,
                         );
                     }
                     if let Some(idx) = elem_idx {
@@ -1889,6 +2071,26 @@ impl Interpreter {
                         }) {
                             self.router.track_region(idx, hit_rect);
                         }
+                    }
+                    // RFC-0069 §10c: a focusable native view joins the Tab
+                    // order and a click's focus target exactly as a built-in
+                    // control does, so `focus_within` on its ancestors follows
+                    // from the one router state. A view that is not focusable
+                    // can still ask for focus sugar through its attributes.
+                    if let Some(idx) = elem_idx {
+                        let declared = self.declared_role(attrs);
+                        if self
+                            .native_views
+                            .get(*slot)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|entry| entry.view.focusable())
+                        {
+                            let sig = self.focus_signal(attrs);
+                            self.router.focusable(idx, hit_rect, sig);
+                        } else {
+                            self.register_focusable_as(attrs, hit_rect, Some(idx), declared);
+                        }
+                        self.register_focus_extras(attrs, paint_attrs, idx, atlas_node, declared);
                     }
                     let has_events = attrs
                         .iter()
@@ -2525,4 +2727,132 @@ impl Interpreter {
             self.any_active = true;
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn paint_platform_node(
+        &mut self,
+        frame: &mut byard_core::frame::RenderFrame,
+        atlas_node: byard_core::atlas::layout::AtlasNodeId,
+        name: &Symbol,
+        attrs: &[Attr],
+        state_blocks: &[crate::parser::ast::StateBlock],
+        env_snapshot: &[(Symbol, Value)],
+        slot: usize,
+        parent_rect: crate::interp::intrinsics::Rect,
+        scroll_shift: (f32, f32),
+        cull_clip: Option<byard_core::frame::Rect>,
+        inherited_opacity: f32,
+        inherited_transform: byard_core::frame::Transform,
+    ) {
+        let Ok(Some(rect)) = self.atlas.resolved_rect(atlas_node) else {
+            return;
+        };
+        let elem_idx = self.atlas.node_index(atlas_node);
+        let state = elem_idx
+            .map_or_else(crate::interp::events::StyleState::empty, |i| {
+                self.element_style_state(i)
+            })
+            .union(self.prop_style_state(attrs, None, ""))
+            .union(self.motion_state(None, state_blocks));
+        let paint_attrs =
+            resolve_state_attrs(attrs, state_blocks, state, &self.elem_states, &|c| {
+                viewport_holds(c, self.viewport, &self.theme)
+            });
+        let paint_attrs = paint_attrs.as_ref();
+        let env_base = self.env.len();
+        for (k, v) in env_snapshot {
+            self.env.push(k.clone(), v.clone());
+        }
+        self.apply_platform_props(name.as_str(), slot, paint_attrs);
+        let view_rect =
+            crate::interp::intrinsics::Rect::new(rect.x, rect.y, rect.width, rect.height);
+        let opacity = inherited_opacity
+            * self
+                .eval_float_prop(paint_attrs, "opacity")
+                .map_or(1.0, |v| v as f32);
+        let own = self.resolve_transform(paint_attrs, view_rect);
+        let transform = inherited_transform.compose(&own);
+        // Events: the same hit-rect rules an intrinsic follows, so a standard
+        // pointer handler on a platform view works as it does on any element
+        // (RFC-0003 E8 inflation included).
+        let hit_rect = scrolled_hit_rect(
+            crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
+            scroll_shift,
+            cull_clip,
+        );
+        self.paint_platform_view(
+            frame,
+            slot,
+            name.as_str(),
+            paint_attrs,
+            view_rect,
+            hit_rect,
+            elem_idx,
+            opacity,
+            transform,
+        );
+        let hit_rect = scrolled_hit_rect(
+            crate::interp::intrinsics::inflate_hit_rect(view_rect, parent_rect),
+            scroll_shift,
+            cull_clip,
+        );
+        // RFC-0069 §7: a platform view is one stop in the Tab order, at its
+        // place in the tree, and a press on it focuses it like a press on a
+        // button. Its element index is kept so the OS focus it reports can be
+        // matched back.
+        if let Some(idx) = elem_idx {
+            if let Some(entry) = self
+                .platform
+                .as_mut()
+                .and_then(|p| p.views.get_mut(slot))
+                .and_then(Option::as_mut)
+            {
+                entry.elem = Some(idx);
+            }
+            let sig = self.focus_signal(paint_attrs);
+            self.router.focusable(idx, hit_rect, sig);
+            self.register_focus_extras(attrs, paint_attrs, idx, atlas_node, None);
+        }
+        let has_events = attrs
+            .iter()
+            .any(|a| matches!(a.kind, AttrKind::Event { .. }));
+        if has_events {
+            self.register_event_attrs(
+                attrs,
+                hit_rect,
+                shifted_rect(view_rect, scroll_shift),
+                elem_idx,
+            );
+        }
+        if let Some(idx) = elem_idx
+            && state_blocks.iter().any(|sb| {
+                sb.states
+                    .iter()
+                    .any(|st| matches!(st, StyleStateKind::Hover | StyleStateKind::Pressed))
+            })
+        {
+            self.router.track_region(idx, hit_rect);
+        }
+        self.env.truncate(env_base);
+    }
+}
+
+/// The name a painted node is warned about under (RFC-0069 §6), or `None` for
+/// the nodes that draw nothing or are the platform view itself.
+fn painted_name(node: &RenderNode) -> Option<&str> {
+    match node {
+        RenderNode::Box { name, .. } | RenderNode::Native { name, .. } => Some(name.as_str()),
+        RenderNode::Text { .. } => Some("Text"),
+        RenderNode::Image { .. } => Some("Image"),
+        // A platform view is what the others are warned about being under, an
+        // overlay is the one element allowed above it, and the rest draw
+        // nothing of their own.
+        _ => None,
+    }
+}
+
+/// Whether two logical rects share any area.
+fn rects_overlap(a: crate::interp::intrinsics::Rect, b: crate::interp::intrinsics::Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }

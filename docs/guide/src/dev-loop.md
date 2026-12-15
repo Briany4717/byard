@@ -223,6 +223,10 @@ picture. Every test of a screen can pass while the screen is wrong.
 | `--key <KEY>` | none | Press a key before the picture, such as `Left`, `shift+Left` or `mod+a`. Repeatable |
 | `--type <TEXT>` | none | Type text before the picture. Repeatable |
 | `--wait <MS>` | none | Let app time pass before the next input or the picture. Repeatable |
+| `--pinch <SCALE>` | none | Pinch by a scale factor, as a whole gesture. Repeatable |
+| `--rotate <DEGREES>` | none | Rotate, as a whole gesture. Repeatable |
+| `--swipe <DIRECTION>` | none | Swipe `left`, `right`, `up` or `down`, as a whole gesture. Repeatable |
+| `--smart-zoom <X,Y>` | none | Smart zoom at a point. Repeatable |
 | `--a11y <FILE>` | none | Write the accessibility tree as text. See [accessibility](accessibility.md) |
 
 The flags for a program of windows and panels, `--surface`, `--screens` and `--screen`, are in
@@ -243,7 +247,7 @@ byard shot --size 1000x700 --dark --tap 120,840 -o second-tab.png
 
 ### Taps, keys and typing
 
-The inputs, `--tap` to `--wait`, run in the order you write them on the command line, so a
+The inputs, `--tap` to `--smart-zoom`, run in the order you write them on the command line, so a
 picture can be taken after a whole interaction. This taps into a field, types a word with
 a typo in it, steps back three characters and selects two, so the picture shows a
 selection in a text field:
@@ -294,6 +298,14 @@ long as the network is there. `shot` cannot draw an app with a Rust half,
 because it knows nothing of your controllers or native views. An app can draw
 itself the same way from Rust. See [the Rust half](rust-app.md).
 
+A [platform view](rust-platform-views.md) is an OS view, and a shot has no
+window to put one in. It draws a faint placeholder panel at the element's rect
+instead, with the element's name and its `str` props, so the screen still lays
+out and still reads as the screen it is. `--a11y` names it there too:
+`platform view WebView "page"`. From Rust, `App::shot` can do better: if the
+view's type implements `snapshot` and returns a picture, that picture is drawn
+in its place.
+
 ## `byard test`
 
 ```sh
@@ -335,9 +347,30 @@ test that needs an animation to finish has a `{ wait = 400 }` where it matters.
 | `{ key = "mod+a" }` | A key, as `--key` |
 | `{ type = "text" }` | Typed text |
 | `{ wait = 200 }` | Milliseconds of app time pass |
+| `{ pinch = 1.2 }`, `{ rotate = 30 }`, `{ swipe = "right" }`, `{ smart_zoom = [x, y] }` | A trackpad gesture, as its `--` flag: where the pointer is, or the middle before any pointer step |
+| `{ emit = { view = "web", event = "title", value = "Docs" } }` | Raises a platform view's event, as its OS half would. `view` is the element's `as` name (or its type name), `value` is a string, number, bool, list or record |
+| `{ expect_commands = { view = "web", calls = ["goBack()"] } }` | The commands the program has sent that platform view, in order, exactly as listed. Each is `name(args)`, as byld writes it |
 | `{ expect = ... }` | A check (below), on the tree at that point |
 
 Naming a node by its line is better than a point: it keeps working when a padding changes.
+
+A platform view takes no input itself in a test, since it has no OS view, so
+`emit` is how its events arrive and `expect_commands` is how what the program
+sent back is read:
+
+```toml
+[[test]]
+name = "a web view's title arrives and back is sent"
+steps = [
+    { emit = { view = "web", event = "title", value = "Docs" } },
+    { expect = "Docs" },
+    { tap = "Back" },
+    { expect_commands = { view = "web", calls = ["goBack()"] } },
+]
+```
+
+The commands are those sent by `web.goBack()` in the program, where `web` is
+the platform view's `as` name.
 
 A check is any of four keys, each a string or a list of strings, matched against the lines of the
 tree with their indentation removed:

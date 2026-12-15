@@ -35,9 +35,15 @@ use byard_core::bridge::ControllerRegistry;
 /// `http` is the manifest's `[http]` table, applied through the same
 /// `byard-core` function a shipped `App` uses.
 #[must_use]
-pub fn registry(project: &str, http: &byard_project::manifest::HttpConfig) -> ControllerRegistry {
+pub fn registry(
+    project: &str,
+    http: &byard_project::manifest::HttpConfig,
+    system: &byard_project::manifest::SystemConfig,
+    bridge: Option<std::sync::Arc<dyn byard_core::cap::system::SystemBridge>>,
+) -> ControllerRegistry {
     let mut registry = byard_core::cap::default_registry(project);
     byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
+    byard_core::cap::configure_system_with(&mut registry, &system.open_schemes, bridge);
     registry
 }
 
@@ -51,7 +57,14 @@ mod tests {
         // (RFC-0029 §7 reserved names), so the set is asserted rather than
         // assumed: a capability added without a decision would silently take
         // a name out of the app's vocabulary.
-        for name in registry("demo", &byard_project::manifest::HttpConfig::default()).names() {
+        for name in registry(
+            "demo",
+            &byard_project::manifest::HttpConfig::default(),
+            &byard_project::manifest::SystemConfig::default(),
+            None,
+        )
+        .names()
+        {
             assert!(
                 byard_core::cap::is_reserved(name),
                 "`{name}` is offered but not reserved"
@@ -61,9 +74,14 @@ mod tests {
 
     #[test]
     fn the_dev_runner_offers_the_same_set_a_shipped_app_does() {
-        let dev: Vec<&str> = registry("demo", &byard_project::manifest::HttpConfig::default())
-            .names()
-            .collect();
+        let dev: Vec<&str> = registry(
+            "demo",
+            &byard_project::manifest::HttpConfig::default(),
+            &byard_project::manifest::SystemConfig::default(),
+            None,
+        )
+        .names()
+        .collect();
         let shipped: Vec<&str> = byard_core::cap::default_registry("demo").names().collect();
         assert_eq!(dev, shipped);
     }

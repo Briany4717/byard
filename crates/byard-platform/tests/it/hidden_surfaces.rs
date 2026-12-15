@@ -46,6 +46,7 @@ fn visibility_event(surface: SurfaceId, visible: bool) -> InputEvent {
         payload: Some(InputPayload::Bool(visible)),
         time_ms: 0,
         mods: KeyModifiers::default(),
+        ..InputEvent::default()
     }
 }
 
@@ -696,6 +697,7 @@ impl NativeViewMeta for VisibilityProbe {
             layout: false,
         }],
         events: &[],
+        commands: &[],
     };
 
     fn create() -> Box<dyn NativeView> {

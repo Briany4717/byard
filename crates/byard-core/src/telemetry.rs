@@ -899,7 +899,12 @@ macro_rules! profile_scope {
     };
 }
 
+pub mod resident;
 pub mod trace;
+
+pub use resident::{
+    limit_heap_arenas, request_heap_trim, resident_bytes, trim_os_heap, wait_for_heap_trim,
+};
 
 #[cfg(test)]
 mod tests;

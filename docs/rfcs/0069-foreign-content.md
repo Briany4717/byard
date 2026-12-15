@@ -446,7 +446,7 @@ cx.draw_texture(cx.external(&chain), rect, Fit::Fill);
   Tab order, matches `on focused`, and then receives `KeyDown`, `KeyUp`, `TextInput`
   and the `Composition*` events that `TextField` receives today.
 - `Event` gains `modifiers: Modifiers`, `button: Option<MouseButton>`, `pointer: PointerId`,
-  `clicks: u8`, and for `Wheel`, `phase: ScrollPhase` and `precise: bool` (RFC-0073
+  `clicks: u8`, and for `Wheel` and the gestures, `phase: GesturePhase` and `precise: bool` (RFC-0073
   section 3 adds these to the host). `Event` stays a borrowed, fixed-size value: no
   allocation per event.
 - `cx.set_ime_area(rect)` places the IME candidate window (winit's

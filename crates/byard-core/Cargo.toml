@@ -39,6 +39,10 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 # Image decode for the `TextureSampler` pipeline. PNG/JPEG only
 # keeps the dependency tree small; the runner/host owns decode, not the interp.
 image = { workspace = true, features = ["png", "jpeg"] }
+# RFC-0069 §1: the borrowed window and display handles a view or a
+# controller receives. The crate is types and no code; the platform backend is
+# still the only place that makes a raw handle.
+raw-window-handle = { version = "0.6", features = ["std"] }
 # RFC-0029 O3: JSON parse/stringify for the `Json` capability and for `Http`'s
 # `.json` field. `preserve_order` keeps object key order, so a record that
 # round-trips through JSON comes back in the order it was written, matching
@@ -52,6 +56,13 @@ reqwest = { workspace = true, features = ["rustls-tls-webpki-roots", "gzip", "ch
 # Every one of those paths has an exception nobody remembers, so it is resolved
 # by the canonical crate rather than by hand.
 directories = { version = "6", optional = true }
+
+# RFC-0073 §5: the `System` capability's open and save panels. On Linux its
+# default `xdg-portal` backend talks to the desktop portal instead of linking
+# GTK, so a Flatpak app's panels work and nothing pulls in a widget toolkit.
+# Behind `dialogs`, which is off by default: an app that does not use the
+# panels does not carry it.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"], optional = true }
 
 [dev-dependencies]
 # Test-only, and only to *parse* what `telemetry/trace.rs` writes.
@@ -68,6 +79,9 @@ byard-test-gpu = { path = "../byard-test-gpu" }
 # wgpu 29's bundled shader compiler, so a green naga validation predicts a clean
 # `create_shader_module` on the GPU without needing a device.
 naga = { version = "29.0", features = ["wgsl-in"] }
+# Reads the resource budgets in `ci/budgets.toml` (RFC-0046), so the persistent
+# texture test asserts the recorded ceiling instead of a number of its own.
+toml.workspace = true
 
 [features]
 default = ["telemetry", "runtime-io", "json", "net", "storage"]
@@ -90,6 +104,46 @@ net = ["dep:reqwest", "runtime-io", "json"]
 # the blocking pool) and `json` (values are JSON on disk, so a persisted todo
 # list is a file a developer can open).
 storage = ["dep:directories", "runtime-io", "json"]
+# RFC-0073 §5: the native open and save panels of the `System` capability
+# (`rfd`). Opt-in, so an app that never shows a panel links none of it; off,
+# `openFile`, `saveFile` and `pickFolder` answer `err unsupported` and `rfd` is
+# not compiled at all. The `byard` facade turns it on with its `system`
+# feature, and `byard-cli` always does.
+dialogs = ["dep:rfd", "runtime-io"]
+# RFC-0073 §5: the XDG notification portal client of the `System` capability
+# (a small D-Bus client over the session bus, Linux and the BSDs). Opt-in, so
+# an app that never posts a notification links none of it; off, `notify`
+# answers `err unsupported` unless a host hands the capability a bridge of its
+# own. Turned on by the `byard` facade's `system` feature and by `byard-cli`.
+notifications = ["runtime-io"]
+# RFC-0069 §10b: zero-copy external GPU textures (`IOSurface`, `dmabuf`,
+# DXGI shared handle). Opt-in; nothing of it is compiled when off.
+external-textures = [
+    "dep:objc2",
+    "dep:objc2-core-foundation",
+    "dep:objc2-io-surface",
+    "dep:objc2-metal",
+    "dep:ash",
+    "dep:libc",
+    "dep:windows",
+]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6.4", optional = true }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFDictionary", "CFNumber", "CFString", "CFBase"], optional = true }
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "IOSurfaceRef", "IOSurfaceTypes", "bitflags", "objc2", "objc2-core-foundation", "libc"], optional = true }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice", "MTLEvent", "MTLTexture", "MTLPixelFormat", "MTLResource", "MTLTypes", "objc2-io-surface"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = { version = "0.38", optional = true }
+libc = { version = "0.2", default-features = false, features = ["std"], optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common", "Win32_Security"], optional = true }
+
+[[test]]
+name = "external_texture_budget"
+required-features = ["external-textures"]
 
 [lints]
 workspace = true

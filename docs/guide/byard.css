@@ -1,18 +1,18 @@
-/* The guide in Byard's identity: warm paper, near-black ink and one orange
-   signal, Space Grotesk for headings, Manrope for text and Space Mono for
+/* The guide in Byard's identity: warm paper, near-black ink and one amber
+   signal, Gantari for headings, Manrope for text and Space Mono for
    code. The light and Rust themes take the paper; Coal, Navy and Ayu take
    the dark ground. The fonts are in src/byard-fonts/, with their licences. */
 
 @font-face {
-  font-family: "Space Grotesk";
-  src: url("byard-fonts/SpaceGrotesk-Variable.ttf") format("truetype");
-  font-weight: 300 700;
+  font-family: "Gantari";
+  src: url("byard-fonts/Gantari-Variable.ttf") format("truetype");
+  font-weight: 400 500;
   font-display: swap;
 }
 @font-face {
   font-family: "Manrope";
   src: url("byard-fonts/Manrope-Variable.ttf") format("truetype");
-  font-weight: 200 800;
+  font-weight: 400 500;
   font-display: swap;
 }
 @font-face {
@@ -21,20 +21,12 @@
   font-weight: 400;
   font-display: swap;
 }
-@font-face {
-  font-family: "Space Mono";
-  src: url("byard-fonts/SpaceMono-Bold.woff2") format("woff2");
-  font-weight: 700;
-  font-display: swap;
-}
 
 :root {
   --mono-font: "Space Mono", ui-monospace, monospace;
   --code-font-size: 0.86em;
-  --font-display: "Space Grotesk", system-ui, sans-serif;
+  --font-display: "Gantari", system-ui, sans-serif;
   --font-ui: "Manrope", system-ui, sans-serif;
-  --shape-card: 28px 28px 0 28px;
-  --shape-ticket: 16px 16px 0 16px;
 }
 
 .light, .rust, html:not(.js) {
@@ -42,9 +34,9 @@
   --paper-200: #e8e5dd;
   --ink-200: #45474d;
   --line-100: #cfcabd;
-  --signal-100: #fbdccc;
-  --signal-500: #e0531a;
-  --signal-600: #b23f0c;
+  --signal-100: #fcefc9;
+  --signal-500: #e8a300;
+  --signal-600: #8a5a00;
   --cobalt-500: #2a56e0;
 
   --bg: #f3f1ec;
@@ -52,18 +44,18 @@
   --sidebar-bg: #e8e5dd;
   --sidebar-fg: #101114;
   --sidebar-non-existant: #64666c;
-  --sidebar-active: #b23f0c;
+  --sidebar-active: #8a5a00;
   --sidebar-spacer: #cfcabd;
   --scrollbar: #64666c;
   --icons: #45474d;
   --icons-hover: #101114;
-  --links: #b23f0c;
+  --links: #8a5a00;
   --inline-code-color: #101114;
   --theme-popup-bg: #fbfaf7;
   --theme-popup-border: #64666c;
-  --theme-hover: #fbdccc;
+  --theme-hover: #fcefc9;
   --quote-bg: #fbfaf7;
-  --quote-border: #e0531a;
+  --quote-border: #e8a300;
   --table-border-color: #cfcabd;
   --table-header-bg: #e8e5dd;
   --table-alternate-bg: #fbfaf7;
@@ -74,7 +66,7 @@
   --searchresults-header-fg: #45474d;
   --searchresults-border-color: #cfcabd;
   --searchresults-li-bg: #fbfaf7;
-  --search-mark-bg: #fbdccc;
+  --search-mark-bg: #fcefc9;
   --color-scheme: light;
 }
 
@@ -83,9 +75,9 @@
   --paper-200: #08090b;
   --ink-200: #bdbab1;
   --line-100: #33353c;
-  --signal-100: #3d1e10;
-  --signal-500: #ff6a2b;
-  --signal-600: #ff8f5c;
+  --signal-100: #3a2a08;
+  --signal-500: #ffc03a;
+  --signal-600: #ffd27a;
   --cobalt-500: #86a2ff;
 
   --bg: #101114;
@@ -93,18 +85,18 @@
   --sidebar-bg: #08090b;
   --sidebar-fg: #f3f1ec;
   --sidebar-non-existant: #94928b;
-  --sidebar-active: #ff8f5c;
+  --sidebar-active: #ffd27a;
   --sidebar-spacer: #33353c;
   --scrollbar: #94928b;
   --icons: #bdbab1;
   --icons-hover: #f3f1ec;
-  --links: #ff8f5c;
+  --links: #ffd27a;
   --inline-code-color: #f3f1ec;
   --theme-popup-bg: #1b1c21;
   --theme-popup-border: #94928b;
-  --theme-hover: #3d1e10;
+  --theme-hover: #3a2a08;
   --quote-bg: #1b1c21;
-  --quote-border: #ff6a2b;
+  --quote-border: #ffc03a;
   --table-border-color: #33353c;
   --table-header-bg: #1b1c21;
   --table-alternate-bg: #15161a;
@@ -115,7 +107,7 @@
   --searchresults-header-fg: #bdbab1;
   --searchresults-border-color: #33353c;
   --searchresults-li-bg: #1b1c21;
-  --search-mark-bg: #3d1e10;
+  --search-mark-bg: #3a2a08;
   --color-scheme: dark;
 }
 
@@ -124,22 +116,26 @@ body { font-size: 1.6rem; line-height: 1.6; }
 
 .content h1, .content h2, .content h3, .content h4, .menu-title {
   font-family: var(--font-display);
-  letter-spacing: -0.01em;
+  font-weight: 500;
 }
-.content h1 { font-weight: 700; letter-spacing: -0.03em; }
-.content h2, .content h3 { font-weight: 600; }
+.content h1 { letter-spacing: -0.02em; }
+
+/* Two weights: regular for text, medium for headings and emphasis. Space Mono
+   has no bold here, so highlighted code stays at one weight. */
+strong, b, th, dt { font-weight: 500; }
+pre code * { font-weight: 400; }
 
 .content a:focus-visible, .sidebar a:focus-visible, button:focus-visible {
   outline: 2.5px solid var(--cobalt-500);
   outline-offset: 4px;
 }
 
-/* Code blocks: a card on a sunken surface. Inline code: a barely rounded tag. */
+/* Code blocks: a square well on a sunken surface. Inline code: a barely rounded tag. */
 pre, pre > code.hljs, .hljs {
   background: var(--paper-200);
 }
 pre {
-  border-radius: var(--shape-card);
+  border-radius: 0;
   overflow: hidden;
 }
 pre > code { padding: 1.4rem 1.8rem; }
@@ -152,13 +148,13 @@ pre > code { padding: 1.4rem 1.8rem; }
 /* The chapter in the sidebar that is open is marked with the signal. */
 .sidebar .chapter li.chapter-item a.active {
   color: var(--sidebar-active);
-  font-weight: 700;
+  font-weight: 500;
 }
 
 blockquote {
   border-block: none;
   border-inline-start: 3px solid var(--quote-border);
-  border-radius: 0 16px 16px 0;
+  border-radius: 0;
 }
 
 table {
@@ -167,5 +163,5 @@ table {
 }
 
 .nav-chapters {
-  border-radius: var(--shape-ticket);
+  border-radius: 2px;
 }

@@ -1,0 +1,67 @@
+// Menus: the menu elements, what they draw, and what the checker says.
+
+//# covers: menus
+
+//# case: a-menu-bar-draws-its-titles
+//# fragment
+//# text: File | body
+MenuBar { Menu("File") { MenuItem("New") } }
+Text("body")
+
+//# case: a-context-menu-is-not-drawn-until-it-opens
+//# fragment
+//# text: x
+Row #[width: 100, height: 40] { Text("x") ContextMenu { MenuItem("Copy") } }
+
+//# case: a-menu-item-takes-its-attributes
+//# fragment
+//# text: File | View
+var on = true
+MenuBar {
+    Menu("File") {
+        MenuItem("Open") #[enabled: on, checked: true, role: copy] => { }
+    }
+}
+Text("View")
+
+//# case: a-menu-item-shortcut-is-a-binding
+//# fragment
+//# text: File | 0
+var hits = 0
+MenuBar {
+    Menu("File") {
+        MenuItem("New") #[shortcut: "mod+t"] => { hits += 1 }
+    }
+}
+Text("{hits}")
+
+//# case: a-menu-item-outside-a-menu
+//# fragment
+//# error: MenuItemOutsideMenu
+MenuItem("Loose")
+
+//# case: a-separator-outside-a-menu
+//# fragment
+//# error: MenuItemOutsideMenu
+Separator
+
+//# case: a-menu-outside-a-bar
+//# fragment
+//# error: MenuOutsideMenuBar
+Menu("File") { MenuItem("New") }
+
+//# case: a-menu-bar-inside-an-element
+//# fragment
+//# error: MisplacedMenuBar
+Column { MenuBar { Menu("File") } }
+
+//# case: two-menu-bars-in-one-surface
+//# fragment
+//# error: DuplicateMenuBar
+MenuBar { Menu("File") }
+MenuBar { Menu("Edit") }
+
+//# case: a-popup-overlay-anchors-to-something
+//# fragment
+//# error: PopupNeedsAnchor
+Overlay #[popup: true] { Column { Text("x") } }

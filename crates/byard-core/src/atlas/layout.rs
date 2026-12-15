@@ -2307,6 +2307,19 @@ impl LayoutAtlas {
         // incremental (`recompute_dirty`) paths are measured by construction
         //, a future call site cannot forget to wrap it, and the two paths'
         // costs are directly comparable because they carry the same label.
+        struct NoopSizer;
+        impl crate::text::TextSizer for NoopSizer {
+            fn measure(
+                &mut self,
+                _: &str,
+                _: f32,
+                _: Option<f32>,
+                _: u16,
+                _: Option<&str>,
+            ) -> (f32, f32) {
+                (0.0, 0.0)
+            }
+        }
         crate::profile_scope!("layout.taffy");
         if self.text_specs.is_empty() {
             return self
@@ -2315,31 +2328,23 @@ impl LayoutAtlas {
                 .map_err(|e| AtlasError::from_taffy(&e));
         }
         // Split the borrow so the measure closure can read `text_specs` while
-        // Taffy holds `tree` mutably. The sizer is captured as a plain `&mut dyn`
-        // (reborrowed per call), not an `Option<&mut>`, whose invariance would
-        // make the reborrow escape the `FnMut` body.
+        // Taffy holds `tree` mutably. The sizer is unwrapped with a no-op
+        // fallback so Taffy's layout engine is monomorphized once.
+        let has_sizer = sizer.is_some();
+        let mut noop = NoopSizer;
+        let sizer: &mut dyn crate::text::TextSizer = sizer.unwrap_or(&mut noop);
         let tree = &mut self.tree;
         let specs = &self.text_specs;
-        match sizer {
-            Some(sizer) => tree
-                .compute_layout_with_measure(
-                    root,
-                    available,
-                    |known, avail, node_id, _ctx, _style| {
-                        measure_text_node(specs, Some(&mut *sizer), node_id, known, avail)
-                    },
-                )
-                .map_err(|e| AtlasError::from_taffy(&e)),
-            None => tree
-                .compute_layout_with_measure(
-                    root,
-                    available,
-                    |known, avail, node_id, _ctx, _style| {
-                        measure_text_node(specs, None, node_id, known, avail)
-                    },
-                )
-                .map_err(|e| AtlasError::from_taffy(&e)),
-        }
+        tree.compute_layout_with_measure(root, available, |known, avail, node_id, _ctx, _style| {
+            measure_text_node(
+                specs,
+                has_sizer.then_some(&mut *sizer),
+                node_id,
+                known,
+                avail,
+            )
+        })
+        .map_err(|e| AtlasError::from_taffy(&e))
     }
 
     /// Returns the resolved rectangle for `node`.

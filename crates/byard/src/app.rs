@@ -50,13 +50,17 @@ use byard_core::bridge::{Controller, ControllerRegistry};
 use byard_core::frame::{RenderFrame, TargetId};
 use byard_core::relay::IoResult;
 use byard_core::telemetry::trace::TraceWriter;
+use byard_core::window::WindowViews;
 use byard_project::ProjectError;
 
 use crate::report::{ByardErrorExt as _, CompileReport, Fault, FaultHook, FaultLog};
 use byard_core::{
-    ByardError, Engine, InputEvent, LogicRuntime, PlatformHost, PointerButton, PointerState,
-    WindowSize,
+    ByardError, Engine, InputEvent, LogicRuntime, MemoryPressure, PlatformHost, PointerButton,
+    PointerState, WindowSize,
 };
+
+/// Callback registered with [`App::on_memory_pressure`].
+pub(crate) type MemoryPressureHook = Box<dyn FnMut(MemoryPressure) + Send + 'static>;
 
 /// A Byard application: a `.byd` entry view, the controllers it may `inject`,
 /// and the window it runs in.
@@ -109,6 +113,15 @@ pub struct App {
     trace: Option<PathBuf>,
     /// What else to do with a fault: see [`on_fault`](App::on_fault).
     pub(crate) on_fault: Option<FaultHook>,
+    /// What the Rust half frees when memory is short: see
+    /// [`on_memory_pressure`](App::on_memory_pressure).
+    pub(crate) on_memory_pressure: Option<MemoryPressureHook>,
+    /// The views this app tells about its windows (RFC-0069 §1).
+    views: WindowViews,
+    /// The platform-view presenter, once the app registers a platform view
+    /// (RFC-0069 §2). `None` is every app that uses none, and costs nothing:
+    /// `byard_platform::views` is only instantiated inside `platform_view`.
+    platform: Option<Box<dyn byard_core::render::PlatformPresenter>>,
 }
 
 /// The program a running app reloads into, and the watcher that sends it.
@@ -152,6 +165,9 @@ impl App {
             hot_reload: false,
             trace: None,
             on_fault: None,
+            on_memory_pressure: None,
+            views: WindowViews::new(),
+            platform: None,
         }
     }
 
@@ -193,6 +209,26 @@ impl App {
     #[must_use]
     pub fn on_fault(mut self, hook: impl FnMut(&Fault) + Send + 'static) -> Self {
         self.on_fault = Some(Box::new(hook));
+        self
+    }
+
+    /// Registers a Rust callback to run when the operating system reports
+    /// memory pressure (`Moderate` or `Critical`), after the engine trims its
+    /// internal caches and mounted `on memory_pressure` view handlers run.
+    ///
+    /// Use it to evict or shrink Rust-side caches that the view tree does not
+    /// own directly.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), byard::ByardError> {
+    /// byard::App::new(env!("CARGO_MANIFEST_DIR"))
+    ///     .on_memory_pressure(|level| eprintln!("pressure: {level}"))
+    ///     .run()
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn on_memory_pressure(mut self, hook: impl FnMut(MemoryPressure) + Send + 'static) -> Self {
+        self.on_memory_pressure = Some(Box::new(hook));
         self
     }
 
@@ -319,6 +355,82 @@ impl App {
         self
     }
 
+    /// Registers a platform view so `byld` can name it as an element
+    /// (RFC-0069 §2): the Rust half of an OS view Byard places but never
+    /// draws.
+    ///
+    /// Declared in `byard.toml` under `[platform_views]`, with the same keys
+    /// `[native_views]` takes, so `byard check` and the editor know it without
+    /// linking the Rust. Registering two views under one name is refused and
+    /// [`run`](Self::run) says so, as for native views.
+    ///
+    /// ```no_run
+    /// # use byard::render::{Host, PlatformView, PlatformViewError};
+    /// # #[byard::platform_view(name = "WebView")]
+    /// # #[derive(Default)]
+    /// # struct WebView {}
+    /// # impl PlatformView for WebView {
+    /// #     fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
+    /// #         Ok(())
+    /// #     }
+    /// # }
+    /// # fn main() -> Result<(), byard::ByardError> {
+    /// byard::App::new("src/main.byd")
+    ///     .platform_view::<WebView>()
+    ///     .run()
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn platform_view<V: byard_core::render::PlatformViewMeta>(mut self) -> Self {
+        if !byard_core::render::platform::register::<V>() {
+            self.duplicate_views.push(V::INFO.name);
+        }
+        if self.platform.is_none() {
+            let shared = byard_platform::PlatformViewsShared::new();
+            self.views
+                .add(byard_platform::PlatformViews::new(shared.clone()));
+            self.platform = Some(Box::new(shared));
+        }
+        self
+    }
+
+    /// Registers a view that is told about the window it is drawn in
+    /// (RFC-0069 §1).
+    ///
+    /// A view that draws through the engine is told of its window through the
+    /// frame. A view that draws in the window itself (the Rust half of an
+    /// embedded OS view, a video layer, a map SDK) or a controller that wants
+    /// to place something in it needs the window's handle: to share a texture
+    /// with it, anchor a share sheet to it, ask the platform for its own view
+    /// of the world. This registers such a view, which [`run`](App::run) then
+    /// tells, when its window is made, and tells it is going, before the
+    /// window is dropped.
+    ///
+    /// The view is not `Send`: it is told on the thread that owns the window,
+    /// the main thread, which is the thread a [`WindowContext`](byard_core::window::WindowContext)
+    /// is borrowed on. A controller reaches a window by its `as` name with
+    /// [`byard::on_main`](crate::on_main) instead. The view is `Default`, and
+    /// the app makes one when it registers it.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), byard::ByardError> {
+    /// #[derive(Default)]
+    /// struct WebView;
+    /// impl byard::WindowView for WebView {
+    ///     fn window_attached(&mut self, _window: &byard::WindowContext<'_>) {}
+    ///     fn window_destroyed(&mut self, _window: &byard::WindowContext<'_>) {}
+    /// }
+    /// byard::App::new("src/main.byd")
+    ///     .window_view::<WebView>()
+    ///     .run()
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn window_view<V: byard_core::window::WindowView + Default + 'static>(mut self) -> Self {
+        self.views.add(V::default());
+        self
+    }
+
     /// Registers a shader of the app's own, so a native view can draw
     /// through it (RFC-0039).
     ///
@@ -416,16 +528,38 @@ impl App {
     ///   produces; [`ByardError::Platform`] means the window, the surface or
     ///   the event loop failed, and little else.
     pub fn run(self) -> Result<(), ByardError> {
+        // First, before the watcher, the relays or the host start a thread
+        // (RFC-0072 §4).
+        byard_core::telemetry::limit_heap_arenas();
         self.check_registrations()?;
         let Program {
             views,
             theme,
             http,
+            system,
+            opens,
+            click,
             icon,
             bundle_id,
+            single_instance,
             assets,
             source_map,
         } = load_program(&self.entry).map_err(announced)?;
+        let window_id = window_id(bundle_id.as_deref(), executable_name().as_deref());
+        // Only with `system`: an app that did not ask for it forwards nothing,
+        // and a second launch simply starts a second window.
+        #[cfg(feature = "system")]
+        let single_instance_lock = if single_instance {
+            let raw_args: Vec<String> = std::env::args().skip(1).collect();
+            match byard_platform::single_instance::claim(&window_id, &raw_args) {
+                byard_platform::single_instance::Claim::Forwarded => return Ok(()),
+                byard_platform::single_instance::Claim::Primary(lock) => Some(lock),
+            }
+        } else {
+            None
+        };
+        #[cfg(not(feature = "system"))]
+        let _ = single_instance;
         let reloads = if self.hot_reload {
             Some(self.follow_project()?)
         } else {
@@ -433,6 +567,11 @@ impl App {
         };
         let mut registry = self.registry();
         byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
+        byard_core::cap::configure_system(&mut registry, &system.open_schemes);
+        #[cfg(feature = "system")]
+        let open_schemes = system.open_schemes.clone();
+        #[cfg(not(feature = "system"))]
+        let _ = &system.open_schemes;
         let trace = self.trace.as_deref().map(trace_to).transpose()?;
 
         let (width, height) = self.size;
@@ -441,7 +580,6 @@ impl App {
         // controller reply arriving with no input behind it (RFC-0029 §2).
         #[allow(clippy::cast_precision_loss)]
         let (w0, h0) = (width as f32, height as f32);
-        let window_id = window_id(bundle_id.as_deref(), executable_name().as_deref());
         let shape = byard_compiler::surfaces::surface_shape(&views);
         let host = Host {
             engine: None,
@@ -457,32 +595,31 @@ impl App {
                 source_map,
                 hook: self.on_fault,
             },
+            on_memory_pressure: self.on_memory_pressure,
             mods: byard_core::KeyModifiers::default(),
+            clicks: byard_core::ClickCount::default(),
             multi: shape.is_multi(),
             title: self.title.clone(),
             app_id: window_id.clone(),
+            #[cfg(feature = "system")]
+            open_schemes,
+            initial_open: opens,
+            pending_notification_clicks: click.into_iter().collect(),
+            platform: self.platform,
         };
-        if shape.has_panel {
-            // Panels are layer surfaces, which only the Wayland shell backend
-            // makes (RFC-0068 §8): the program says it can't where it can't.
-            // Only `byard`'s own feature reaches the backend. `byard-platform`'s
-            // may be on in the same build because the `byard` command (`cli`)
-            // asked for it, and an app that never enabled panels must not
-            // link it for that (RFC-0068 §10).
-            #[cfg(feature = "wayland-shell")]
-            return byard_platform::ShellHost::new(self.title.clone(), window_id).run(host);
-            #[cfg(not(feature = "wayland-shell"))]
-            {
-                drop(host);
-                return Err(ByardError::Platform(byard_platform::panels_not_built()));
-            }
+        Launch {
+            title: self.title.clone(),
+            window_id,
+            size: (width, height),
+            has_panel: shape.has_panel,
+            icon,
+            // The views this app told about windows, so the host can hand the
+            // window a view is drawn in when its window is made (RFC-0069 §1).
+            views: self.views,
+            #[cfg(feature = "system")]
+            single_instance_lock,
         }
-        let mut window = byard_platform::WinitHost::new(self.title.clone(), width, height)
-            .with_app_id(window_id);
-        if let Some((rgba, w, h)) = icon {
-            window = window.with_icon(rgba, w, h);
-        }
-        window.run(host)
+        .run(host)
     }
 
     /// Starts watching the project, and returns where its re-read program
@@ -516,6 +653,84 @@ pub(crate) fn trace_to(path: &Path) -> Result<TraceWriter, ByardError> {
         path: path.to_path_buf(),
         source,
     })
+}
+
+/// How [`App::run`] starts the window host, once the program is loaded.
+struct Launch {
+    title: String,
+    window_id: String,
+    size: (u32, u32),
+    has_panel: bool,
+    icon: Option<(Vec<u8>, u32, u32)>,
+    views: WindowViews,
+    #[cfg(feature = "system")]
+    single_instance_lock: Option<byard_platform::single_instance::InstanceLock>,
+}
+
+impl Launch {
+    /// Runs `host` on the backend this session gives the program: the Wayland
+    /// shell backend in a Wayland session, winit otherwise (RFC-0068 §8).
+    fn run(self, host: Host) -> Result<(), ByardError> {
+        let (width, height) = self.size;
+        if let byard_platform::Backend::Shell {
+            windows_only,
+            connection,
+        } = byard_platform::choose_backend(self.has_panel)
+        {
+            // On a Wayland session every surface of the program runs on the
+            // Wayland shell backend (RFC-0068 §8): windows are xdg_toplevels,
+            // and a menu of a window is an xdg_popup of it, which winit cannot
+            // make. Without one (X11) the program runs on winit as before.
+            let mut shell = byard_platform::ShellHost::new(self.title, self.window_id)
+                .with_size(width, height)
+                .with_window_views(self.views);
+            if windows_only {
+                shell = shell.windows_only();
+            }
+            if let Some(conn) = connection {
+                shell = shell.with_connection(conn);
+            }
+            // The same `System` the winit host is given below: on a Wayland
+            // session this is the only host the program runs on.
+            #[cfg(feature = "system")]
+            {
+                shell = shell.with_system_bridge();
+                if let Some(lock) = self.single_instance_lock {
+                    shell = shell.with_single_instance(lock);
+                }
+            }
+            return shell.run(host);
+        }
+        if self.has_panel {
+            // A `Panel` needs a Wayland session (RFC-0068 §3). On Linux the
+            // shell backend is always built, so running it says what is
+            // missing the way it always has; elsewhere the build has no shell
+            // backend at all.
+            #[cfg(target_os = "linux")]
+            return byard_platform::ShellHost::new(self.title, self.window_id)
+                .with_window_views(self.views)
+                .run(host);
+            #[cfg(not(target_os = "linux"))]
+            {
+                drop(host);
+                return Err(ByardError::Platform(byard_platform::panels_not_built()));
+            }
+        }
+        let mut window = byard_platform::WinitHost::new(self.title, width, height)
+            .with_app_id(self.window_id)
+            .with_window_views(self.views);
+        #[cfg(feature = "system")]
+        {
+            window = window.with_system_bridge();
+            if let Some(lock) = self.single_instance_lock {
+                window = window.with_single_instance(lock);
+            }
+        }
+        if let Some((rgba, w, h)) = self.icon {
+            window = window.with_icon(rgba, w, h);
+        }
+        window.run(host)
+    }
 }
 
 /// The id the app's window carries, which a Linux desktop matches to the
@@ -560,8 +775,18 @@ pub(crate) struct Program {
     pub(crate) theme: byard_compiler::interp::theme::Theme,
     /// The `[http]` origins, for the built-in `Http` (RFC-0029).
     pub(crate) http: byard_project::manifest::HttpConfig,
+    /// The `[system]` schemes, for the built-in `System` (RFC-0073 §5).
+    pub(crate) system: byard_project::manifest::SystemConfig,
+    /// URLs and files the system started the app with (RFC-0073 §6), when the
+    /// bundle handles any: the arguments of a launch from a link or a file.
+    pub(crate) opens: Vec<byard_core::OpenItem>,
+    /// The id of a notification whose click started the app (RFC-0073 §5),
+    /// from the launch argument Windows gives a toast.
+    pub(crate) click: Option<String>,
     /// `[bundle] id`, the id the app's window carries when it names one.
     pub(crate) bundle_id: Option<String>,
+    /// Whether a second launch forwards its arguments to the running instance.
+    pub(crate) single_instance: bool,
     /// The project's directory, where a relative path to a picture or an icon
     /// is looked for; a lone file's own directory.
     pub(crate) assets: PathBuf,
@@ -608,7 +833,8 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
         return Err(ByardError::compile(declares_no_view(program.source_map)));
     }
     let manifest_path = manifest.project_root.join("byard.toml");
-    check_declared_views(&manifest.native_views, &manifest_path)?;
+    check_declared_views(&manifest.native_views, &manifest_path, false)?;
+    check_declared_views(&manifest.platform_views, &manifest_path, true)?;
     let icon = match &manifest.icon {
         Some(path) => {
             let image = image::open(path)
@@ -634,9 +860,44 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
         theme: manifest.theme,
         assets: manifest.project_root,
         http: manifest.http,
+        system: manifest.system,
+        opens: if manifest.bundle.handles_anything() {
+            open_items_from_arguments()
+        } else {
+            Vec::new()
+        },
+        click: notification_click_from_arguments(),
+        single_instance: manifest.bundle.is_single_instance(),
         bundle_id: manifest.bundle.id,
         source_map: program.source_map,
     })
+}
+
+/// The URLs and files in this process's arguments: a link with a scheme, or an
+/// existing path, which is how a system starts an app for a double-clicked file
+/// or a clicked link on Windows and Linux (RFC-0073 §6). Flags are left alone.
+fn open_items_from_arguments() -> Vec<byard_core::OpenItem> {
+    byard_core::OpenItem::from_args(std::env::args().skip(1))
+}
+
+/// The prefix Windows puts before the id in a toast's launch text (RFC-0073
+/// §5), so a click that starts the app is found again in its arguments.
+const NOTIFICATION_CLICK_PREFIX: &str = "byard-notification:";
+
+/// The id of the notification whose click started this app, if one did.
+fn notification_click_from_arguments() -> Option<String> {
+    notification_click_from_args(std::env::args().skip(1))
+}
+
+/// [`notification_click_from_arguments`] over any arguments, so a test can
+/// say them.
+fn notification_click_from_args(args: impl IntoIterator<Item = String>) -> Option<String> {
+    args.into_iter()
+        .filter(|arg| !arg.starts_with('-'))
+        .find_map(|arg| {
+            arg.strip_prefix(NOTIFICATION_CLICK_PREFIX)
+                .map(str::to_string)
+        })
 }
 
 /// A program with nothing to run, as a diagnostic: it is anchored to the start
@@ -672,9 +933,15 @@ struct Host {
     /// What to do with the program's faults: taken by the logic thread when it
     /// starts.
     faults: FaultLog,
+    /// Optional Rust memory-pressure callback: taken by the logic thread when
+    /// it starts.
+    on_memory_pressure: Option<MemoryPressureHook>,
     /// The modifier keys held now, stamped onto the events this host creates
     /// (RFC-0041 §2).
     mods: byard_core::KeyModifiers,
+    /// Consecutive presses, so every pointer event carries its click count
+    /// (RFC-0069 §10c).
+    clicks: byard_core::ClickCount,
     /// Whether the program writes `Window` (RFC-0068): it opens its windows as
     /// the program asks, each a surface of the engine.
     multi: bool,
@@ -683,6 +950,19 @@ struct Host {
     /// The id the app's windows carry, which is also the namespace of a panel
     /// that names none (RFC-0068 §3).
     app_id: String,
+    /// URLs and files this launch was started with (RFC-0073 §6), delivered
+    /// once the engine is up.
+    initial_open: Vec<byard_core::OpenItem>,
+    /// `[system] open_schemes`, kept so a bridge arriving after the registry
+    /// was configured reconfigures `System` with both.
+    #[cfg(feature = "system")]
+    open_schemes: Vec<String>,
+    /// Notification clicks that arrived before the engine was up (a click
+    /// that relaunched the app, RFC-0073 §5), delivered once it is.
+    pending_notification_clicks: Vec<String>,
+    /// The platform-view presenter, when the app registered a platform view
+    /// (RFC-0069 §2).
+    platform: Option<Box<dyn byard_core::render::PlatformPresenter>>,
 }
 
 impl PlatformHost for Host {
@@ -713,12 +993,14 @@ impl PlatformHost for Host {
             size.width as f32 / size.scale_factor as f32,
             size.height as f32 / size.scale_factor as f32,
         );
-        self.begin(engine, waker, logical)
+        self.begin(engine, waker, logical)?;
+        Ok(())
     }
 
     fn on_start(&mut self, waker: byard_core::relay::FrameWaker) -> Result<(), ByardError> {
         let engine = Engine::without_surface()?;
-        self.begin(engine, waker, (0.0, 0.0))
+        self.begin(engine, waker, (0.0, 0.0))?;
+        Ok(())
     }
 
     fn on_resize(&mut self, surface: byard_core::SurfaceId, size: WindowSize) {
@@ -740,7 +1022,28 @@ impl PlatformHost for Host {
         }
     }
 
+    fn on_safe_insets(&mut self, surface: byard_core::SurfaceId, insets: byard_core::SafeInsets) {
+        self.push_on(
+            surface,
+            byard_core::EventKind::SafeInsets,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Insets(insets)),
+        );
+    }
+
+    fn window_drag_at(&self, surface: byard_core::SurfaceId, x: f32, y: f32) -> bool {
+        self.engine
+            .as_ref()
+            .and_then(|engine| engine.latest_frame_for(surface))
+            .is_some_and(|frame| frame.starts_window_drag(x, y))
+    }
+
     fn on_redraw_round(&mut self, surfaces: &[byard_core::SurfaceId]) -> Result<(), ByardError> {
+        // The first frame has mounted the tree, so its `on open` and
+        // `on notification_click` handlers can take what this launch was
+        // started with.
+        self.deliver_initial_events();
         match self.engine.as_mut() {
             Some(engine) => engine.render_surfaces(surfaces),
             None => Ok(()),
@@ -766,6 +1069,27 @@ impl PlatformHost for Host {
             .as_ref()
             .map(|e| e.drain_surface_changes().collect())
             .unwrap_or_default()
+    }
+
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.engine
+            .as_ref()
+            .map(|e| e.drain_menu_changes().collect())
+            .unwrap_or_default()
+    }
+
+    fn on_menu_command(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        command: byard_core::MenuCommand,
+    ) {
+        self.push_on(
+            surface,
+            byard_core::EventKind::MenuCommand,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Menu(command)),
+        );
     }
 
     fn on_surface_created(
@@ -857,6 +1181,7 @@ impl PlatformHost for Host {
     }
 
     fn on_redraw(&mut self, surface: byard_core::SurfaceId) -> Result<(), ByardError> {
+        self.deliver_initial_events();
         let Some(engine) = self.engine.as_mut() else {
             return Ok(());
         };
@@ -878,6 +1203,7 @@ impl PlatformHost for Host {
         state: PointerState,
         x: f32,
         y: f32,
+        pointer: byard_core::PointerId,
     ) {
         let kind = match state {
             PointerState::Pressed => byard_core::EventKind::PointerDown,
@@ -885,7 +1211,51 @@ impl PlatformHost for Host {
         };
         let payload =
             (button == PointerButton::Right).then_some(byard_core::InputPayload::Bool(true));
-        self.push_on(surface, kind, (x, y), (0.0, 0.0), payload);
+        let time = now_ms();
+        let clicks = match state {
+            PointerState::Pressed => self.clicks.press(time, (x, y)),
+            PointerState::Released => self.clicks.count(),
+        };
+        let mut event = byard_core::InputEvent::new(
+            surface,
+            kind,
+            (x, y),
+            (0.0, 0.0),
+            payload,
+            time,
+            self.mods,
+        );
+        event.button = Some(button);
+        event.pointer = pointer;
+        event.clicks = clicks;
+        self.push_event(event);
+    }
+
+    fn on_open(&mut self, item: byard_core::OpenItem) {
+        self.push_on(
+            byard_core::SurfaceId::MAIN,
+            byard_core::EventKind::Open,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Open(item)),
+        );
+    }
+
+    #[cfg(feature = "system")]
+    fn on_system_bridge(&mut self, bridge: Arc<dyn byard_core::cap::system::SystemBridge>) {
+        byard_core::cap::configure_system_with(
+            &mut self.registry,
+            &self.open_schemes,
+            Some(bridge),
+        );
+    }
+
+    fn on_notification_click(&mut self, id: String) {
+        if self.engine.is_none() {
+            self.pending_notification_clicks.push(id);
+            return;
+        }
+        self.push_notification_click(&id);
     }
 
     fn on_system_scheme(&mut self, dark: bool) {
@@ -921,14 +1291,32 @@ impl PlatformHost for Host {
         );
     }
 
-    fn on_key(&mut self, surface: byard_core::SurfaceId, key: &str, pressed: bool) {
+    fn on_key(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        key: &str,
+        pressed: bool,
+        physical: byard_core::PhysicalKey,
+        repeat: bool,
+    ) {
         let kind = if pressed {
             byard_core::EventKind::KeyDown
         } else {
             byard_core::EventKind::KeyUp
         };
         let payload = Some(byard_core::InputPayload::Key(key.to_string()));
-        self.push_on(surface, kind, (0.0, 0.0), (0.0, 0.0), payload);
+        let mut event = byard_core::InputEvent::new(
+            surface,
+            kind,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            payload,
+            now_ms(),
+            self.mods,
+        );
+        event.physical = physical;
+        event.repeat = repeat;
+        self.push_event(event);
     }
 
     fn on_text(&mut self, surface: byard_core::SurfaceId, text: &str) {
@@ -1008,13 +1396,88 @@ impl PlatformHost for Host {
         );
     }
 
-    fn on_wheel(&mut self, surface: byard_core::SurfaceId, dx: f32, dy: f32, x: f32, y: f32) {
+    fn on_wheel(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        dx: f32,
+        dy: f32,
+        x: f32,
+        y: f32,
+        phase: byard_core::GesturePhase,
+        precise: bool,
+    ) {
         self.push_on(
             surface,
             byard_core::EventKind::Wheel,
             (x, y),
             (dx, dy),
-            None,
+            Some(byard_core::InputPayload::Wheel { phase, precise }),
+        );
+    }
+
+    fn on_pinch(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        scale: f64,
+        phase: byard_core::GesturePhase,
+        x: f32,
+        y: f32,
+    ) {
+        self.push_on(
+            surface,
+            byard_core::EventKind::Pinch,
+            (x, y),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Pinch { scale, phase }),
+        );
+    }
+
+    fn on_rotate(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        angle: f64,
+        phase: byard_core::GesturePhase,
+        x: f32,
+        y: f32,
+    ) {
+        self.push_on(
+            surface,
+            byard_core::EventKind::Rotate,
+            (x, y),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Rotate { angle, phase }),
+        );
+    }
+
+    fn on_swipe(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        direction: byard_core::SwipeDirection,
+        phase: byard_core::GesturePhase,
+        progress: f64,
+        x: f32,
+        y: f32,
+    ) {
+        self.push_on(
+            surface,
+            byard_core::EventKind::Swipe,
+            (x, y),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Swipe {
+                direction,
+                phase,
+                progress,
+            }),
+        );
+    }
+
+    fn on_smart_zoom(&mut self, surface: byard_core::SurfaceId, x: f32, y: f32) {
+        self.push_on(
+            surface,
+            byard_core::EventKind::SmartZoom,
+            (x, y),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::SmartZoom { at: (x, y) }),
         );
     }
 
@@ -1065,6 +1528,12 @@ impl PlatformHost for Host {
     fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
         self.engine.as_ref().and_then(Engine::take_drag_out)
     }
+
+    fn on_memory_pressure(&mut self, level: MemoryPressure) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.on_memory_pressure(level);
+        }
+    }
 }
 
 impl Host {
@@ -1078,6 +1547,13 @@ impl Host {
         logical: (f32, f32),
     ) -> Result<(), ByardError> {
         engine.set_frame_waker(waker);
+        // RFC-0069 §3: the OS views are moved inside the transaction that
+        // presents the frame. Without a platform view there is no presenter
+        // and the engine presents exactly as before.
+        let has_platform = self.platform.is_some();
+        if let Some(presenter) = self.platform.take() {
+            engine.set_platform_presenter(presenter);
+        }
         self.width_bits
             .store(logical.0.to_bits(), Ordering::Relaxed);
         self.height_bits
@@ -1096,9 +1572,22 @@ impl Host {
         let title = self.title.clone();
         let app_id = self.app_id.clone();
         let faults = std::mem::take(&mut self.faults);
+        let on_memory_pressure = self.on_memory_pressure.take();
+
+        let platform_channels =
+            has_platform.then(|| (engine.platform_change_sender(), engine.input_sender()));
 
         engine.start_logic_from_view(move |_arena| {
             let mut interp = Interpreter::new();
+            // macOS has a real menu bar; elsewhere Byard draws it in the
+            // window (RFC-0071 §3).
+            interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
+            if let Some((changes, input)) = platform_channels {
+                interp.set_platform_channels(changes, input);
+            }
+            if let Some(hook) = on_memory_pressure {
+                interp.set_memory_pressure_hook(hook);
+            }
             interp.set_dispatcher(dispatcher);
             interp.set_asset_root(assets);
             // Copy, cut and paste in a `TextField` (RFC-0041 §3). Opens
@@ -1175,6 +1664,28 @@ impl Host {
     }
 
     /// Forwards one OS event of `surface` to the logic thread's queue.
+    /// Hands the engine the URLs, files and notification clicks this launch
+    /// was started with, once it is up (their handlers are mounted by then).
+    fn deliver_initial_events(&mut self) {
+        for item in std::mem::take(&mut self.initial_open) {
+            self.on_open(item);
+        }
+        for id in std::mem::take(&mut self.pending_notification_clicks) {
+            self.push_notification_click(&id);
+        }
+    }
+
+    /// Queues one notification click for the logic thread.
+    fn push_notification_click(&self, id: &str) {
+        self.push_on(
+            byard_core::SurfaceId::MAIN,
+            byard_core::EventKind::NotificationClick,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::NotificationClick(id.to_string())),
+        );
+    }
+
     fn push_on(
         &self,
         surface: byard_core::SurfaceId,
@@ -1192,7 +1703,15 @@ impl Host {
                 payload,
                 time_ms: now_ms(),
                 mods: self.mods,
+                ..byard_core::InputEvent::default()
             });
+        }
+    }
+
+    /// Forwards one already-built event to the logic thread's queue.
+    fn push_event(&self, event: byard_core::InputEvent) {
+        if let Some(engine) = self.engine.as_ref() {
+            engine.push_input(event);
         }
     }
 }
@@ -1324,6 +1843,10 @@ impl LogicRuntime for AppRuntime {
         self.interp.apply_io_results(results)
     }
 
+    fn on_texture_lost(&mut self, lost: &[byard_core::render::TextureLost]) {
+        self.interp.on_texture_lost(lost);
+    }
+
     fn wants_another_frame(&self) -> bool {
         self.interp.needs_another_frame() || self.reloaded.take()
     }
@@ -1334,6 +1857,10 @@ impl LogicRuntime for AppRuntime {
 
     fn multi_surface(&self) -> bool {
         self.interp.has_surfaces()
+    }
+
+    fn take_menu_changes(&mut self) -> Vec<byard_core::MenuChange> {
+        self.interp.take_menu_changes()
     }
 
     fn take_drag_out(&mut self) -> Option<byard_core::DragOutRequest> {
@@ -1368,24 +1895,41 @@ impl LogicRuntime for AppRuntime {
     }
 }
 
-/// Refuses a manifest whose `[native_views]` describes an element differently
-/// from the view the app registered under that name.
+/// Refuses a manifest whose `[native_views]` or `[platform_views]` describes
+/// an element differently from the view the app registered under that name.
 ///
 /// The declaration is what `byard check` and the editor go by, and the
 /// registered view is what runs. If the two disagree, a program that checks
 /// clean can fail in the app, or the other way round, so the app says which
-/// property is off instead of starting.
+/// property is off instead of starting. `platform` picks which registry, and
+/// which table the message names.
 fn check_declared_views(
     declared: &[byard_project::manifest::NativeViewDecl],
     manifest: &Path,
+    platform: bool,
 ) -> Result<(), ByardError> {
     use byard_core::render::registry;
+    let table = if platform {
+        "platform_views"
+    } else {
+        "native_views"
+    };
     for view in declared {
-        let Some(info) = registry::info(&view.name) else {
+        // A platform view has props and events only; commands are a native
+        // view's (RFC-0070 §4).
+        let found: Option<(
+            &[byard_core::render::NativeProp],
+            &[&str],
+            &[registry::NativeCommand],
+        )> = if platform {
+            byard_core::render::platform::info(&view.name).map(|i| (i.props, i.events, &[][..]))
+        } else {
+            registry::info(&view.name).map(|i| (i.props, i.events, i.commands))
+        };
+        let Some((props, events, commands)) = found else {
             continue;
         };
-        let registered: Vec<registry::DeclaredProp> = info
-            .props
+        let registered: Vec<registry::DeclaredProp> = props
             .iter()
             .map(|p| registry::DeclaredProp {
                 name: p.name.to_string(),
@@ -1415,7 +1959,7 @@ fn check_declared_views(
                 line: None,
                 message: format!(
                     "byard.toml declares `{}` with the properties [{}], and the view registered \
-                     under that name has [{}]. `[native_views.{}]` is what `byard check` and the \
+                     under that name has [{}]. `[{table}.{}]` is what `byard check` and the \
                      editor go by, so it has to say what the view takes.",
                     view.name,
                     written.join(", "),
@@ -1424,6 +1968,85 @@ fn check_declared_views(
                 ),
             }));
         }
+        let mut written_events: Vec<&str> = view.events.iter().map(String::as_str).collect();
+        let mut real_events: Vec<&str> = events.to_vec();
+        written_events.sort_unstable();
+        real_events.sort_unstable();
+        if written_events != real_events {
+            return Err(ByardError::project(ProjectError::Manifest {
+                path: manifest.to_path_buf(),
+                line: None,
+                message: format!(
+                    "byard.toml declares `{}` with the events [{}], and the view registered \
+                     under that name raises [{}]. `[{table}.{}]` is what `byard check` and the \
+                     editor go by, so it has to say what the view raises.",
+                    view.name,
+                    written_events.join(", "),
+                    real_events.join(", "),
+                    view.name
+                ),
+            }));
+        }
+        // The commands, checked the same way: a declaration is what the
+        // checker resolves a call against, and the Rust type is what runs it.
+        check_declared_commands(view, commands, manifest, table)?;
+    }
+    Ok(())
+}
+
+/// Checks that the `commands` table byard.toml declares for `view` says what
+/// the registered view's commands are (RFC-0070 §4).
+fn check_declared_commands(
+    view: &byard_project::manifest::NativeViewDecl,
+    commands: &[byard_core::render::registry::NativeCommand],
+    manifest: &Path,
+    table: &str,
+) -> Result<(), ByardError> {
+    use byard_core::render::registry;
+    let registered_commands: Vec<registry::DeclaredCommand> = commands
+        .iter()
+        .map(|c| registry::DeclaredCommand {
+            name: c.name.to_string(),
+            args: c.args.to_vec(),
+            returns: c.returns,
+        })
+        .collect();
+    let describe_commands = |commands: &[registry::DeclaredCommand]| {
+        let mut all: Vec<String> = commands
+            .iter()
+            .map(|c| {
+                let args: Vec<String> = c.args.iter().map(|a| format!("{a:?}")).collect();
+                format!(
+                    "{}({}) -> {}",
+                    c.name,
+                    args.join(", "),
+                    c.returns
+                        .map_or_else(|| "unit".to_string(), |r| format!("{r:?}"))
+                )
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    let (written, real) = (
+        describe_commands(&view.commands),
+        describe_commands(&registered_commands),
+    );
+    if written != real {
+        return Err(ByardError::project(ProjectError::Manifest {
+            path: manifest.to_path_buf(),
+            line: None,
+            message: format!(
+                "byard.toml declares `{}` with the commands [{}], and the view registered \
+                 under that name has [{}]. `[{table}.{}.commands]` is what \
+                 `byard check` and the editor go by, so it has to say what the view \
+                 exposes.",
+                view.name,
+                written.join(", "),
+                real.join(", "),
+                view.name
+            ),
+        }));
     }
     Ok(())
 }
@@ -1743,11 +2366,15 @@ mod tests {
                 ty: NativePropType::Float,
                 layout: false,
             }],
+            &[],
+            &[],
         );
         let declared = |props: Vec<DeclaredProp>| {
             vec![NativeViewDecl {
                 name: "DriftGauge".into(),
                 props,
+                events: Vec::new(),
+                commands: Vec::new(),
             }]
         };
         let prop = |name: &str, ty| DeclaredProp {
@@ -1760,13 +2387,15 @@ mod tests {
         assert!(
             check_declared_views(
                 &declared(vec![prop("value", NativePropType::Float)]),
-                manifest
+                manifest,
+                false
             )
             .is_ok()
         );
         let renamed = check_declared_views(
             &declared(vec![prop("level", NativePropType::Float)]),
             manifest,
+            false,
         )
         .unwrap_err();
         assert!(
@@ -1783,14 +2412,79 @@ mod tests {
         let retyped = check_declared_views(
             &declared(vec![prop("value", NativePropType::Color)]),
             manifest,
+            false,
         );
         assert!(retyped.is_err(), "a different type is a different property");
         // A name nothing registered is not this check's business.
         let other = vec![NativeViewDecl {
             name: "NobodyRegisteredThis".into(),
             props: Vec::new(),
+            events: Vec::new(),
+            commands: Vec::new(),
         }];
-        assert!(check_declared_views(&other, manifest).is_ok());
+        assert!(check_declared_views(&other, manifest, false).is_ok());
+    }
+
+    /// A command declaration that has drifted from the view registered under
+    /// its name stops the app too: `byard check` resolves calls against the
+    /// declaration and the app runs the Rust type.
+    #[test]
+    fn a_command_declaration_that_does_not_match_its_view_is_refused() {
+        use byard_core::render::registry::{self, DeclaredCommand, NativePropType};
+        use byard_project::manifest::NativeViewDecl;
+
+        registry::declare(
+            "DriftCommandGauge",
+            &[],
+            &[],
+            &[DeclaredCommand {
+                name: "reset".into(),
+                args: Vec::new(),
+                returns: Some(NativePropType::Int),
+            }],
+        );
+        let declared = |commands: Vec<DeclaredCommand>| {
+            vec![NativeViewDecl {
+                name: "DriftCommandGauge".into(),
+                props: Vec::new(),
+                events: Vec::new(),
+                commands,
+            }]
+        };
+        let command = |name: &str, returns| DeclaredCommand {
+            name: name.into(),
+            args: Vec::new(),
+            returns,
+        };
+        let manifest = Path::new("byard.toml");
+
+        assert!(
+            check_declared_views(
+                &declared(vec![command("reset", Some(NativePropType::Int))]),
+                manifest,
+                false,
+            )
+            .is_ok()
+        );
+        let unknown = check_declared_views(
+            &declared(vec![command("reload", Some(NativePropType::Int))]),
+            manifest,
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            unknown.contains("DriftCommandGauge")
+                && unknown.contains("reload")
+                && unknown.contains("reset"),
+            "{unknown}"
+        );
+        let retyped = check_declared_views(
+            &declared(vec![command("reset", Some(NativePropType::Str))]),
+            manifest,
+            false,
+        );
+        assert!(retyped.is_err(), "a different type is a different command");
     }
 
     /// A shipped app reads its project as `byard dev` does: the theme's
@@ -1977,6 +2671,110 @@ mod tests {
         let app = App::new("src/main.byd").app_id("dev.example.weather");
         assert_eq!(app.app_id, "dev.example.weather");
         assert!(app.registry().contains("Store"));
+    }
+
+    #[test]
+    fn a_launch_argument_is_an_open_item_when_it_is_a_link_or_a_file() {
+        let dir = std::env::temp_dir().join(format!("byard-open-args-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("note.txt");
+        std::fs::write(&file, "x").unwrap();
+        let items = byard_core::OpenItem::from_args([
+            "--flag".to_string(),
+            "myapp://doc/1".to_string(),
+            file.display().to_string(),
+            "1bad://x".to_string(),
+            "no-scheme".to_string(),
+        ]);
+        assert_eq!(
+            items,
+            [
+                byard_core::OpenItem::url("myapp://doc/1"),
+                byard_core::OpenItem::path(file.display().to_string())
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn system_panels_are_unsupported_without_a_bridge_and_bridge_preserves_open_schemes() {
+        use byard_core::bridge::BoxFuture;
+        use byard_core::cap::system::{
+            Notification, PanelKind, PanelOptions, SystemBridge, SystemError,
+        };
+
+        struct SpyBridge;
+        impl SystemBridge for SpyBridge {
+            fn notify(&self, _: Notification) -> BoxFuture<'static, Result<(), SystemError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn set_badge(&self, _: Option<String>) -> BoxFuture<'static, Result<(), SystemError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn set_progress(&self, _: Option<f64>) -> BoxFuture<'static, Result<(), SystemError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn panel(
+                &self,
+                _: PanelKind,
+                _: PanelOptions,
+            ) -> BoxFuture<'static, Result<Vec<String>, SystemError>> {
+                Box::pin(async { Ok(vec!["/tmp/picked.txt".to_string()]) })
+            }
+        }
+
+        let mut registry = App::new("src/main.byd").registry();
+        let schemes = vec!["myapp".to_string()];
+        byard_core::cap::configure_system(&mut registry, &schemes);
+        let id = registry.id_of("System").expect("System");
+        let err = pollster::block_on(registry.get(id).unwrap().invoke("openFile", vec![]))
+            .expect_err("panels need a bridge");
+        assert_eq!(
+            err.field("kind"),
+            Some(&byard_core::bridge::HostValue::Str("unsupported".into()))
+        );
+
+        byard_core::cap::configure_system_with(&mut registry, &schemes, Some(Arc::new(SpyBridge)));
+        let picked = pollster::block_on(registry.get(id).unwrap().invoke("openFile", vec![]))
+            .expect("bridge answered");
+        assert_eq!(
+            picked,
+            byard_core::bridge::HostValue::List(vec![byard_core::bridge::HostValue::Str(
+                "/tmp/picked.txt".into()
+            )])
+        );
+        // Attaching the bridge preserved `[system] open_schemes`.
+        let refused = pollster::block_on(registry.get(id).unwrap().invoke(
+            "openUrl",
+            vec![byard_core::bridge::HostValue::Str("file:///x".into())],
+        ))
+        .expect_err("file: refused");
+        assert_eq!(
+            refused.field("kind"),
+            Some(&byard_core::bridge::HostValue::Str(
+                "scheme_not_allowed".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_toast_launch_argument_is_a_notification_click() {
+        assert_eq!(
+            notification_click_from_args([
+                "--flag".to_string(),
+                "byard-notification:dl-1".to_string()
+            ]),
+            Some("dl-1".to_string())
+        );
+        assert_eq!(
+            notification_click_from_args(["myapp://doc/1".to_string()]),
+            None
+        );
+        // A flag is never the launch text, even if it looks like one.
+        assert_eq!(
+            notification_click_from_args(["--byard-notification:x".to_string()]),
+            None
+        );
     }
 
     /// A controller the app provides, under a name of its own.

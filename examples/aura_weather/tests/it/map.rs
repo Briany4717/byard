@@ -186,6 +186,7 @@ fn dragging_pans_the_map() {
         payload: None,
         time_ms: t,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     // Press in the middle of the card and pull a tile and a half to the right.
     let (x, y) = (220.0, 400.0);
@@ -234,6 +235,7 @@ fn panning_over_tiles_it_has_writes_and_asks_nothing() {
         payload: None,
         time_ms: t,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
 
     // Small moves back and forth: everything on screen stays among the
@@ -291,6 +293,7 @@ fn system(dark: bool) -> byard_core::InputEvent {
         payload: Some(byard_core::InputPayload::Bool(dark)),
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }
 }
 

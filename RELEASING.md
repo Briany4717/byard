@@ -57,6 +57,14 @@ git push origin :refs/tags/v0.2.0-beta.2
 
   CI runs the same with `--no-verify`.
 
+## Resource budgets
+
+`ci/budgets.toml` holds the ceilings CI enforces (idle wakes, first frame,
+binary size, benchmarks, Stockroom, `byard check`, and `[memory]`). Lowering a
+ceiling needs no ceremony. Raising a ceiling is only done on purpose, in a
+pull request whose description states the old value, the new value, and why the
+regression is worth it, and updates the comment and date in `ci/budgets.toml`.
+
 ## Publish
 
 A version published to crates.io has no suffix. Its tag also runs the `Release` workflow, which

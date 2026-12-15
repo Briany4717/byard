@@ -2064,10 +2064,6 @@ impl Interpreter {
         ) {
             return lowered;
         }
-        // `page.goBack()` on a platform view's `as` name (RFC-0070 §4).
-        if let Some(lowered) = self.lower_platform_command(callee, args, callee.span()) {
-            return lowered;
-        }
         Box::new(|_| Value::Unit)
     }
 

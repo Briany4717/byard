@@ -1443,7 +1443,7 @@ error[NoneNotHandled]: what `.get()` gives may be none. Give it a value for when
 
 ## NotACommandTarget
 
-A command was called through an `as` name that belongs to something which is not a native view, such as a `Box` or a user view.
+A command was called through an `as` name that belongs to something which is not a native or platform view, such as a `Box` or a user view.
 
 ```byld,fails
 View Main() {
@@ -1573,6 +1573,28 @@ View Main() { Canvas #[width: 100, height: 100] {
 
 ```diagnostic
 error[PathStrokeUnsupported]: a `path(d: …)` renders fills only, and no path takes `dash`: write the path as a body (`path(stroke: …) { move(…) … }`) to stroke it, or use `arc`/`line`/`bezier` for a dashed line
+```
+
+## PlatformCommandHasNoReply
+
+`ok` or `err` arms were written on a command call to a platform view. A platform view's command runs on the main thread and answers nothing back, so the arms would never run; raise an event from the view when it needs to report back.
+
+```toml,platform_views
+[platform_views.ErrorPlatformView]
+
+[platform_views.ErrorPlatformView.commands]
+goBack = {}
+```
+
+```byld,fails
+View Main() {
+    ErrorPlatformView as page
+    Button("Back") => page.goBack() ok x => {}
+}
+```
+
+```diagnostic
+error[PlatformCommandHasNoReply]: `ErrorPlatformView.goBack` is a platform view command and answers nothing
 ```
 
 ## PlatformViewApproximated
@@ -2084,7 +2106,7 @@ error[UnknownBreakpoint]: no breakpoint `huge` is declared; add it to `[theme.br
 
 ## UnknownCommand
 
-A command call named a command the native view does not expose. The view's commands are declared in `byard.toml`, and the nearest one is suggested when there is one.
+A command call named a command the native or platform view does not expose. The view's commands are declared in `byard.toml`, and the nearest one is suggested when there is one.
 
 ```byld,fails
 View Main() {

@@ -502,6 +502,7 @@ pub struct TextGlyphPipeline {
     atlas_trims: u64,
     /// glyphon font system, owns the loaded font data and shaped buffers.
     font_system: FontSystem,
+    fallback: crate::text::SystemFallback,
     /// glyphon swash cache, rasterises shaped glyphs on demand.
     swash_cache: SwashCache,
     /// glyphon glyph atlas, GPU texture containing rasterised glyphs.
@@ -613,6 +614,7 @@ impl TextGlyphPipeline {
             defer_atlas_trim: false,
             atlas_trims: 0,
             font_system,
+            fallback: crate::text::SystemFallback::default(),
             swash_cache: SwashCache::new(),
             atlas,
             glyph_cache,
@@ -971,6 +973,7 @@ impl TextGlyphPipeline {
             crate::MemoryPressure::Critical => {
                 self.variation_glyphs.clear();
                 self.swash_cache = SwashCache::new();
+                self.fallback = crate::text::SystemFallback::default();
                 crate::text::reset_font_system_caches(&mut self.font_system);
                 self.cache.clear();
                 self.cache.shrink_to_fit();
@@ -1181,7 +1184,10 @@ impl TextGlyphPipeline {
             entry.shape_key = key;
             self.reshaped += 1;
 
-            shape_line(&mut self.font_system, &mut entry.buffer, line, wrap_w, i);
+            let fonts = self
+                .fallback
+                .for_family(&mut self.font_system, line.family.as_deref());
+            shape_line(fonts, &mut entry.buffer, line, wrap_w, i);
             entry.custom.clear();
             entry.rows.clear();
             entry.text_custom = false;

@@ -94,6 +94,7 @@ impl MeasureKey<'_> {
 /// logic thread.
 pub struct TextMeasurer {
     font_system: FontSystem,
+    fallback: SystemFallback,
     /// The one `cosmic-text` buffer every shaping goes through. A miss used to
     /// build a fresh buffer and drop it; setting its metrics, size and text
     /// again leaves nothing of the last string in it (see
@@ -162,6 +163,7 @@ impl TextMeasurer {
         let scratch = Buffer::new(&mut font_system, Metrics::new(16.0, 19.2));
         Self {
             font_system,
+            fallback: SystemFallback::default(),
             scratch,
             cache: FxHashMap::default(),
             access_clock: 0,
@@ -281,6 +283,7 @@ impl TextMeasurer {
             crate::MemoryPressure::Critical => {
                 self.cache.clear();
                 self.scratch = Buffer::new_empty(Metrics::new(16.0, 20.0));
+                self.fallback = SystemFallback::default();
                 reset_font_system_caches(&mut self.font_system);
             }
         }
@@ -337,14 +340,15 @@ impl TextMeasurer {
         if !is_drawable_size(font_size) {
             return logical;
         }
+        let fonts = self.fallback.for_family(&mut self.font_system, family);
         self.scratch.set_metrics_and_size(
-            &mut self.font_system,
+            fonts,
             Metrics::new(font_size, font_size * 1.2),
             Some(width),
             None,
         );
         self.scratch.set_text(
-            &mut self.font_system,
+            fonts,
             &shapeable(text),
             &Attrs::new()
                 .family(family_of(family))
@@ -352,8 +356,7 @@ impl TextMeasurer {
             Shaping::Advanced,
             None,
         );
-        self.scratch
-            .shape_until_scroll(&mut self.font_system, false);
+        self.scratch.shape_until_scroll(fonts, false);
         // The end of each visual line, per hard line, from its last glyph.
         let mut ends: Vec<Vec<usize>> = vec![Vec::new(); logical.len()];
         for run in self.scratch.layout_runs() {
@@ -366,13 +369,8 @@ impl TextMeasurer {
             }
         }
         if text.len() > SCRATCH_RETAINS_UP_TO {
-            self.scratch.set_text(
-                &mut self.font_system,
-                "",
-                &Attrs::new(),
-                Shaping::Basic,
-                None,
-            );
+            self.scratch
+                .set_text(fonts, "", &Attrs::new(), Shaping::Basic, None);
         }
         let mut out = Vec::with_capacity(logical.len());
         for ((start, end), cuts) in logical.into_iter().zip(ends) {
@@ -407,14 +405,15 @@ impl TextMeasurer {
         }
         let line_height = font_size * 1.2;
         // `None` measures the natural single line; `Some(w)` wraps to `w`.
+        let fonts = self.fallback.for_family(&mut self.font_system, family);
         self.scratch.set_metrics_and_size(
-            &mut self.font_system,
+            fonts,
             Metrics::new(font_size, line_height),
             max_width,
             None,
         );
         self.scratch.set_text(
-            &mut self.font_system,
+            fonts,
             &shapeable(text),
             &Attrs::new()
                 .family(family_of(family))
@@ -422,8 +421,7 @@ impl TextMeasurer {
             Shaping::Advanced,
             None,
         );
-        self.scratch
-            .shape_until_scroll(&mut self.font_system, false);
+        self.scratch.shape_until_scroll(fonts, false);
 
         let (width, lines) = self
             .scratch
@@ -433,13 +431,8 @@ impl TextMeasurer {
             // The buffer keeps the shaped lines of the last string. Keeping a
             // page of text alive for the sake of the next label is the wrong
             // way round, so a long one is cleared out again.
-            self.scratch.set_text(
-                &mut self.font_system,
-                "",
-                &Attrs::new(),
-                Shaping::Basic,
-                None,
-            );
+            self.scratch
+                .set_text(fonts, "", &Attrs::new(), Shaping::Basic, None);
         }
         #[allow(clippy::cast_precision_loss)]
         let height = lines.max(1) as f32 * line_height;
@@ -640,6 +633,27 @@ pub fn ligatures(font: &Arc<[u8]>, candidates: &[String]) -> Vec<(String, u16)> 
 pub fn new_font_system() -> FontSystem {
     let (locale, db) = system_fonts();
     FontSystem::new_with_locale_and_db(locale.clone(), db.clone())
+}
+
+/// Even with a pinned sans family, cosmic-text searches every loaded face
+/// for missing glyphs. Shape unnamed runs against the original database.
+/// Both databases start as clones of the same scan and registration only
+/// appends faces, so the painter can rasterize those IDs in the full one.
+#[derive(Default)]
+pub(crate) struct SystemFallback(Option<Box<FontSystem>>);
+
+impl SystemFallback {
+    /// Only mixed projects need a second shaping cache.
+    pub(crate) fn for_family<'a>(
+        &'a mut self,
+        all: &'a mut FontSystem,
+        family: Option<&str>,
+    ) -> &'a mut FontSystem {
+        if family.is_some() || all.db().len() == system_fonts().1.len() {
+            return all;
+        }
+        self.0.get_or_insert_with(|| Box::new(new_font_system()))
+    }
 }
 
 /// Drops `font_system`'s internal font, match and codepoint caches while

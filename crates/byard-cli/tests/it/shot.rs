@@ -257,3 +257,106 @@ fn a_longer_hold_has_spread_the_ripple_further() {
     let late = ripple_shot("late", &["--at", "240", "--hold", "200,90"]).unwrap();
     assert_ne!(early.as_raw(), late.as_raw());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn package_font_leaves_unstyled_text_alone() {
+    let dir = scratch_named("-package-font");
+    let app = dir.join("app");
+    let kit = dir.join("kit");
+    let system = dir.join("system");
+    for folder in [
+        app.join("src"),
+        kit.join("src"),
+        kit.join("fonts"),
+        system.clone(),
+    ] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    // Space Mono lacks Ω. Its system fallback, Manrope, must also survive
+    // registration of a package face with an exact match for weight 400.
+    let fonts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/assets/fonts");
+    for name in ["SpaceMono-Regular.ttf", "Manrope-Variable.ttf"] {
+        std::fs::copy(fonts.join(name), system.join(name)).unwrap();
+    }
+    let config = dir.join("fonts.conf");
+    std::fs::write(
+        &config,
+        format!(
+            "<fontconfig><dir>{}</dir><alias><family>sans-serif</family>\
+         <prefer><family>Space Mono</family></prefer></alias></fontconfig>",
+            system.display()
+        ),
+    )
+    .unwrap();
+    let display = "SpaceGrotesk-Variable.ttf";
+    std::fs::copy(fonts.join(display), kit.join("fonts").join(display)).unwrap();
+    std::fs::write(
+        kit.join("byard.toml"),
+        include_str!("../conformance/package_fonts/kit.toml"),
+    )
+    .unwrap();
+    std::fs::write(
+        kit.join("src/lib.byd"),
+        r#"View Title(text: Str) {
+    Text(text) #[font: "kit/Display", size: 34, color: 0x000000]
+}
+"#,
+    )
+    .unwrap();
+    let manifest = include_str!("../conformance/package_fonts/byard.toml");
+    let source = r#"use kit as k
+
+View Main() {
+    Column #[p: 24, gap: 12, bg: 0xFFFFFF, grow: 1, align: start] {
+        Text("Default 0123 Rag") #[size: 34, color: 0x000000]
+        Text("Quoted 0123 Rag") #[font: "kit/Display", size: 34, color: 0x000000]
+        k.Title(text: "Kit view 0123 Rag")
+    }
+}
+"#;
+    let render = |manifest: &str, source: &str| {
+        std::fs::write(app.join("byard.toml"), manifest).unwrap();
+        std::fs::write(app.join("src/main.byd"), source).unwrap();
+        let png = dir.join("out.png");
+        let out = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+            .env("FONTCONFIG_FILE", &config)
+            .arg("shot")
+            .arg(&app)
+            .arg("-o")
+            .arg(&png)
+            .args(["--size", "440x260", "--scale", "1"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        if error.contains("no GPU adapter") {
+            return None;
+        }
+        assert!(out.status.success(), "{error}");
+        Some(image::open(png).unwrap().to_rgb8())
+    };
+    let Some(mixed) = render(manifest, source) else {
+        return;
+    };
+    let plain = source
+        .lines()
+        .filter(|s| !s.contains("use kit") && !s.contains("k.Title") && !s.contains("Quoted"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let base = manifest.split_once("[dependencies]").unwrap().0;
+    let first = |img: &image::RgbImage| image::imageops::crop_imm(img, 0, 0, 440, 74).to_image();
+    let default = first(&render(base, &plain).unwrap());
+    assert_eq!(first(&mixed), default);
+    let named = source.replacen("#[size:", "#[font: \"kit/Display\", size:", 1);
+    assert_ne!(first(&render(manifest, &named).unwrap()), default);
+    // Centering makes the measured width observable in the glyph positions.
+    let omega = |s: &str| {
+        s.replace("Default 0123 Rag", "Default 0123 Rag Ω")
+            .replace("align: start", "align: center")
+    };
+    assert_eq!(
+        first(&render(manifest, &omega(source)).unwrap()),
+        first(&render(base, &omega(&plain)).unwrap())
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

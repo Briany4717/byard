@@ -597,9 +597,6 @@ impl HostView {
 }
 
 #[cfg(test)]
-pub(crate) use tests::test_guard;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 

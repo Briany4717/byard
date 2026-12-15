@@ -225,6 +225,45 @@ fn what_a_run_writes_is_what_the_next_run_starts_with() {
     );
 }
 
+const TWO: &str = r#"
+store Settings persist "settings" { dark: Bool = false }
+store Tabs persist "tabs" { open: Int = 1 }
+
+View Main() {
+    inject Settings as s
+    inject Tabs as t
+    Column {
+        Button("both") #[width: 200, height: 40] => {
+            s.dark = true
+            t.open = 3
+        }
+        Text("{s.dark} {t.open}")
+    }
+}
+"#;
+
+#[test]
+fn two_stores_are_each_kept_under_their_own_key() {
+    let dir = Dir::new("two");
+    let mut first = Run::start(TWO, &dir.file());
+    assert!(
+        first.texts().contains(&"false 1".to_string()),
+        "{:?}",
+        first.texts()
+    );
+    first.tap(20.0, 20.0);
+    dir.wait_for("\"open\": 3");
+    dir.wait_for("\"dark\": true");
+    drop(first);
+
+    let second = Run::start(TWO, &dir.file());
+    assert!(
+        second.texts().contains(&"true 3".to_string()),
+        "the second run reads both stores: {:?}",
+        second.texts()
+    );
+}
+
 #[test]
 fn a_field_the_saved_store_lacks_or_holds_as_something_else_keeps_its_default() {
     let dir = Dir::new("older");

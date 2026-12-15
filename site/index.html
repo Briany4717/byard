@@ -90,10 +90,11 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
 
   <section id="byld" class="sample" aria-labelledby="byld-title">
     <div class="head">
-      <h2 id="byld-title">Is Rust too difficult? Use byld.</h2>
-      <p>byld is a small typed language for interfaces, and it comes with Byard. It lets you
-        describe a screen the way SwiftUI or Jetpack Compose do, style it as simply as with
-        CSS, and leave Rust for the parts that need it. This counter is a whole app.</p>
+      <h2 id="byld-title">Screens in byld, logic in Rust</h2>
+      <p>byld is a small typed language for interfaces that comes with Byard. It describes a
+        screen the way SwiftUI or Jetpack Compose do and styles it about as simply as CSS. It
+        is not a general-purpose language: when a view needs more than state, styles and
+        simple data, it asks a controller written in Rust. This counter needs nothing else.</p>
     </div>
     <div class="sheet">
       <div class="code">
@@ -134,8 +135,8 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
       </li>
       <li class="panel">
         <h3><i class="icon i-download" aria-hidden="true"></i>Data without glue</h3>
-        <p>HTTP, JSON, timers and storage are part of the language. A weather app that reads a
-          public API and keeps its settings needs no Rust.</p>
+        <p>HTTP, JSON, timers and storage come with the language, so a screen that reads an
+          API and keeps its settings needs no Rust.</p>
       </li>
     </ul>
 

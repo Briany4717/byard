@@ -17,6 +17,13 @@ type FdSource = unsafe extern "C" fn(c_int, c_uint, Ptr) -> c_int;
 type TimeoutSource = unsafe extern "C" fn(Ptr) -> c_int;
 
 #[repr(C)]
+pub(super) struct Error {
+    pub domain: u32,
+    pub code: c_int,
+    pub message: *const c_char,
+}
+
+#[repr(C)]
 #[derive(Default)]
 pub(super) struct TypeQuery {
     pub gtype: GType,
@@ -50,17 +57,17 @@ pub(super) struct ViewClass {
 }
 
 macro_rules! symbols {
-    ($($name:ident: $ty:ty),+ $(,)?) => {
+    ($($(#[$attr:meta])* $name:ident: $ty:ty),+ $(,)?) => {
         pub(super) struct Api {
             #[cfg_attr(not(test), expect(dead_code, reason = "kept alive for symbol lifetime and read by test_api"))]
             library: Library,
-            $(pub $name: $ty,)+
+            $($(#[$attr])* pub $name: $ty,)+
         }
 
         impl Api {
             unsafe fn symbols(library: Library) -> Result<Self, libloading::Error> {
                 Ok(Self {
-                    $($name: unsafe {
+                    $($(#[$attr])* $name: unsafe {
                         *library.get(concat!(stringify!($name), "\0").as_bytes())?
                     },)+
                     library,
@@ -89,6 +96,8 @@ symbols! {
     g_bytes_new: unsafe extern "C" fn(*const c_void, usize) -> Ptr,
     g_bytes_get_data: unsafe extern "C" fn(Ptr, *mut usize) -> *const u8,
     g_bytes_unref: unsafe extern "C" fn(Ptr),
+    g_get_user_cache_dir: unsafe extern "C" fn() -> *const c_char,
+    g_get_user_special_dir: unsafe extern "C" fn(c_int) -> *const c_char,
     g_timeout_add: unsafe extern "C" fn(c_uint, TimeoutSource, Ptr) -> c_uint,
     g_source_remove: unsafe extern "C" fn(c_uint) -> c_int,
     g_free: unsafe extern "C" fn(Ptr),
@@ -139,6 +148,8 @@ symbols! {
     wpe_buffer_dma_buf_get_fd: unsafe extern "C" fn(Ptr, c_uint) -> c_int,
     wpe_buffer_dma_buf_get_offset: unsafe extern "C" fn(Ptr, c_uint) -> u32,
     wpe_buffer_dma_buf_get_stride: unsafe extern "C" fn(Ptr, c_uint) -> u32,
+    webkit_network_error_quark: unsafe extern "C" fn() -> u32,
+    webkit_policy_error_quark: unsafe extern "C" fn() -> u32,
     webkit_web_context_get_type: unsafe extern "C" fn() -> GType,
     webkit_web_context_set_cache_model: unsafe extern "C" fn(Ptr, c_uint),
     webkit_memory_pressure_settings_new: unsafe extern "C" fn() -> Ptr,
@@ -150,6 +161,8 @@ symbols! {
     webkit_memory_pressure_settings_set_poll_interval: unsafe extern "C" fn(Ptr, c_double),
     webkit_network_session_new_ephemeral: unsafe extern "C" fn() -> Ptr,
     webkit_network_session_set_memory_pressure_settings: unsafe extern "C" fn(Ptr),
+    webkit_network_session_get_website_data_manager: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_website_data_manager_set_favicons_enabled: unsafe extern "C" fn(Ptr, c_int),
     webkit_web_view_get_type: unsafe extern "C" fn() -> GType,
     webkit_web_view_get_wpe_view: unsafe extern "C" fn(Ptr) -> Ptr,
     webkit_web_view_load_uri: unsafe extern "C" fn(Ptr, *const c_char),
@@ -160,6 +173,35 @@ symbols! {
     webkit_web_view_go_forward: unsafe extern "C" fn(Ptr),
     webkit_web_view_reload: unsafe extern "C" fn(Ptr),
     webkit_web_view_stop_loading: unsafe extern "C" fn(Ptr),
+    webkit_web_view_set_zoom_level: unsafe extern "C" fn(Ptr, c_double),
+    webkit_web_view_execute_editing_command: unsafe extern "C" fn(Ptr, *const c_char),
+    webkit_web_view_get_tls_info: unsafe extern "C" fn(Ptr, *mut Ptr, *mut c_uint) -> c_int,
+    webkit_web_view_get_find_controller: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_find_controller_get_web_view: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_find_controller_get_search_text: unsafe extern "C" fn(Ptr) -> *const c_char,
+    webkit_find_controller_search: unsafe extern "C" fn(Ptr, *const c_char, c_uint, c_uint),
+    webkit_find_controller_search_next: unsafe extern "C" fn(Ptr),
+    webkit_find_controller_search_previous: unsafe extern "C" fn(Ptr),
+    webkit_find_controller_search_finish: unsafe extern "C" fn(Ptr),
+    webkit_context_menu_get_position: unsafe extern "C" fn(Ptr, *mut c_int, *mut c_int) -> c_int,
+    webkit_hit_test_result_get_link_uri: unsafe extern "C" fn(Ptr) -> *const c_char,
+    webkit_hit_test_result_get_image_uri: unsafe extern "C" fn(Ptr) -> *const c_char,
+    webkit_hit_test_result_context_is_selection: unsafe extern "C" fn(Ptr) -> c_int,
+    webkit_navigation_action_get_request: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_uri_request_get_uri: unsafe extern "C" fn(Ptr) -> *const c_char,
+    webkit_web_view_get_page_icons: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_image_list_get_length: unsafe extern "C" fn(Ptr) -> usize,
+    webkit_image_list_get: unsafe extern "C" fn(Ptr, usize) -> Ptr,
+    webkit_image_get_width: unsafe extern "C" fn(Ptr) -> c_int,
+    webkit_image_get_height: unsafe extern "C" fn(Ptr) -> c_int,
+    webkit_image_get_stride: unsafe extern "C" fn(Ptr) -> c_uint,
+    webkit_image_as_bytes: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_download_get_request: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_download_get_web_view: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_download_get_estimated_progress: unsafe extern "C" fn(Ptr) -> c_double,
+    webkit_download_set_destination: unsafe extern "C" fn(Ptr, *const c_char),
+    webkit_download_get_destination: unsafe extern "C" fn(Ptr) -> *const c_char,
+    webkit_download_cancel: unsafe extern "C" fn(Ptr),
     webkit_web_view_get_session_state: unsafe extern "C" fn(Ptr) -> Ptr,
     webkit_web_view_restore_session_state: unsafe extern "C" fn(Ptr, Ptr),
     webkit_web_view_session_state_new: unsafe extern "C" fn(Ptr) -> Ptr,
@@ -185,6 +227,10 @@ symbols! {
     webkit_web_view_evaluate_javascript_finish:
         unsafe extern "C" fn(Ptr, Ptr, *mut Ptr) -> Ptr,
     jsc_value_to_string: unsafe extern "C" fn(Ptr) -> *mut c_char,
+    #[cfg(test)]
+    webkit_web_view_get_zoom_level: unsafe extern "C" fn(Ptr) -> c_double,
+    #[cfg(test)]
+    webkit_web_view_get_context: unsafe extern "C" fn(Ptr) -> Ptr,
 }
 
 #[cfg(test)]
@@ -281,10 +327,6 @@ impl Object {
 
     pub fn ptr(&self) -> Ptr {
         self.ptr.as_ptr()
-    }
-
-    pub fn api(&self) -> &'static Api {
-        self.api
     }
 }
 

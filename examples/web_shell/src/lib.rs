@@ -127,14 +127,49 @@ mod tests {
             .collect();
         assert_eq!(
             props,
-            [("session", false), ("url", false), ("awake", false)]
+            [
+                ("session", false),
+                ("url", false),
+                ("awake", false),
+                ("zoom", false),
+            ]
         );
         assert_eq!(
             info.events,
-            ["session", "title", "progress", "navigated", "slept"]
+            [
+                "session",
+                "title",
+                "progress",
+                "navigated",
+                "slept",
+                "open_tab",
+                "context",
+                "found",
+                "favicon",
+                "download_started",
+                "download_progress",
+                "download_finished",
+                "download_failed",
+                "load_failed",
+                "security",
+            ]
         );
         let commands: Vec<_> = info.commands.iter().map(|command| command.name).collect();
-        assert_eq!(commands, ["back", "forward", "reload", "stop"]);
+        assert_eq!(
+            commands,
+            [
+                "back",
+                "forward",
+                "reload",
+                "stop",
+                "copy",
+                "paste",
+                "select_all",
+                "find",
+                "find_clear",
+                "cancel_download",
+            ]
+        );
     }
 
     #[test]

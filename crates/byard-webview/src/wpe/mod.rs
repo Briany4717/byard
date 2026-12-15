@@ -1,7 +1,10 @@
 //! WPE's `GLib` main loop and all its objects live on a dedicated thread.
 
+mod browser;
+mod downloads;
 mod ffi;
 mod frames;
+mod icons;
 mod ime;
 mod platform;
 mod pressure;
@@ -14,7 +17,7 @@ use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -33,6 +36,7 @@ use frames::{FrameEvent, Frames, VIEW_DATA};
 
 const WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER: libc::c_uint = 0;
 const WEBKIT_CACHE_MODEL_WEB_BROWSER: libc::c_uint = 1;
+const WEBKIT_LOAD_COMMITTED: libc::c_uint = 2;
 const WEBKIT_LOAD_FINISHED: libc::c_uint = 3;
 
 const PAGE_EVENTS_DATA: &std::ffi::CStr = c"byard-page-events";
@@ -69,6 +73,7 @@ impl Engine for Platform {
             url: init.url.into(),
             session: (!init.session.is_empty()).then(|| init.session.into()),
             awake: init.awake,
+            zoom: init.zoom,
             size: host.size(),
             scale: host.scale(),
         })
@@ -137,12 +142,6 @@ impl Drop for Page {
     }
 }
 
-struct SendPtr(Ptr);
-
-// SAFETY: only used to pass a GObject pointer from a GLib callback running on
-// the `byard-webview` thread back to `RunLoop::dispatch` on that same thread.
-unsafe impl Send for SendPtr {}
-
 struct NewPage {
     gpu: Arc<DmaBufSupport>,
     texture: PlatformTexture,
@@ -151,11 +150,16 @@ struct NewPage {
     url: String,
     session: Option<String>,
     awake: bool,
+    zoom: f64,
     size: PhysicalSize,
     scale: f64,
 }
 
 enum Request {
+    #[cfg(test)]
+    Inspect(u64, Box<dyn FnOnce(&WebKitPage) + Send>),
+    #[cfg(test)]
+    PendingPopups(Sender<usize>),
     Create(u64, NewPage),
     Load(u64, String),
     RestoreSession(u64, String),
@@ -175,8 +179,6 @@ enum Request {
     SnapshotForHide(u64, Option<String>),
     DestroySnapshot(u64, Option<String>),
     DestroyTimeout(u64),
-    RelatedCreated(u64, SendPtr),
-    RelatedClosed(u64, usize),
     Pressure(MemoryPressure),
     CloseReady(u64),
     CloseTimeout(u64),
@@ -186,8 +188,6 @@ enum Request {
     EvalJs(u64, String, Sender<Result<String, String>>),
     #[cfg(test)]
     IsVisible(u64, Sender<Option<bool>>),
-    #[cfg(test)]
-    RelatedCount(u64, Sender<usize>),
 }
 
 #[derive(Clone)]
@@ -208,6 +208,7 @@ impl Worker {
                         std::io::Error::last_os_error().to_string(),
                     ));
                 }
+                // SAFETY: `fd` is a newly created eventfd owned by this Arc<File>.
                 let event = Arc::new(unsafe { File::from_raw_fd(fd) });
                 let (requests, receive) = crossbeam_channel::unbounded();
                 let worker = Self { requests, event };
@@ -274,6 +275,7 @@ struct SleepingPage {
     url: String,
     size: PhysicalSize,
     scale: f64,
+    zoom: f64,
     last_session: Option<String>,
 }
 
@@ -361,6 +363,16 @@ impl RunLoop {
     #[allow(clippy::too_many_lines)]
     fn dispatch(&mut self, request: Request) {
         match request {
+            #[cfg(test)]
+            Request::Inspect(id, inspect) => {
+                if let Some(PageState::Live(page)) = self.pages.get(&id) {
+                    inspect(page);
+                }
+            }
+            #[cfg(test)]
+            Request::PendingPopups(reply) => {
+                let _ = reply.send(browser::pending_count());
+            }
             Request::Create(id, init) => match self.make_page(id, init) {
                 Ok(page) => {
                     self.pages.insert(id, PageState::Live(Box::new(page)));
@@ -373,9 +385,26 @@ impl RunLoop {
             },
             Request::Destroy(id) => self.begin_destroy(id),
             Request::Load(id, url) => match self.pages.get_mut(&id) {
-                Some(PageState::Live(page)) => {
-                    page.url.clone_from(&url);
-                    page.load(&url);
+                Some(PageState::Live(existing)) => {
+                    if !url.is_empty()
+                        && let Some((child, context)) = browser::take_child(&url)
+                        && let Some(platform) = &self.platform
+                    {
+                        match WebKitPage::adopt(self.api, platform, existing, child, context, &url)
+                        {
+                            Ok(adopted) => {
+                                self.pages.insert(id, PageState::Live(Box::new(adopted)));
+                            }
+                            Err(error) => {
+                                if self.reported.insert(error.to_string()) {
+                                    eprintln!("byard: {error}");
+                                }
+                            }
+                        }
+                    } else {
+                        existing.url.clone_from(&url);
+                        existing.load(&url);
+                    }
                 }
                 Some(PageState::Sleeping(sleeping)) => {
                     sleeping.url = url;
@@ -389,11 +418,27 @@ impl RunLoop {
                 }
                 _ => {}
             },
-            Request::Command(id, command) => {
-                if let Some(PageState::Live(page)) = self.pages.get(&id) {
+            Request::Command(id, command) => match self.pages.get_mut(&id) {
+                Some(PageState::Live(page)) => {
+                    if let PageCommand::Zoom(level) = command
+                        && level.is_finite()
+                        && level > 0.0
+                    {
+                        page.zoom = level;
+                    }
                     page.command(command);
                 }
-            }
+                Some(PageState::Sleeping(sleeping)) => match command {
+                    PageCommand::Zoom(level) if level.is_finite() && level > 0.0 => {
+                        sleeping.zoom = level;
+                    }
+                    PageCommand::CancelDownload(dl_id) => {
+                        downloads::cancel(self.api, dl_id);
+                    }
+                    _ => {}
+                },
+                None => {}
+            },
             Request::Resize(id, size, scale) => match self.pages.get_mut(&id) {
                 Some(PageState::Live(page)) => page.resize(size, scale),
                 Some(PageState::Sleeping(sleeping)) => {
@@ -454,23 +499,6 @@ impl RunLoop {
                 }
                 self.finish_destroy(destroy_id, None);
             }
-            Request::RelatedCreated(opener_id, SendPtr(child_ptr)) => {
-                // SAFETY: `child_ptr` was retained for this RunLoop message on
-                // the WPE thread before being sent.
-                let Some(child) = (unsafe { Object::from_full(self.api, child_ptr) }) else {
-                    return;
-                };
-                if let Some(PageState::Live(opener)) = self.pages.get_mut(&opener_id) {
-                    opener.attach_related(child);
-                }
-            }
-            Request::RelatedClosed(opener_id, child_addr) => {
-                if let Some(PageState::Live(opener)) = self.pages.get_mut(&opener_id) {
-                    opener
-                        .related
-                        .retain(|rel| rel.web.ptr() as usize != child_addr);
-                }
-            }
             Request::Pressure(level) => self.handle_pressure(level),
             Request::CloseReady(close_id) => {
                 self.closing.remove(&close_id);
@@ -508,14 +536,6 @@ impl RunLoop {
                     _ => None,
                 };
                 let _ = reply.send(visible);
-            }
-            #[cfg(test)]
-            Request::RelatedCount(id, reply) => {
-                let count = match self.pages.get(&id) {
-                    Some(PageState::Live(page)) => page.related.len(),
-                    _ => 0,
-                };
-                let _ = reply.send(count);
             }
         }
     }
@@ -610,6 +630,7 @@ impl RunLoop {
                     url: sleeping.url.clone(),
                     session: sleeping.last_session.clone(),
                     awake: true,
+                    zoom: sleeping.zoom,
                     size: sleeping.size,
                     scale: sleeping.scale,
                 };
@@ -699,6 +720,7 @@ impl RunLoop {
             url: page.url.clone(),
             size: page.size,
             scale: page.scale,
+            zoom: page.zoom,
             last_session,
         };
         self.pages.insert(id, PageState::Sleeping(sleeping));
@@ -710,10 +732,8 @@ impl RunLoop {
             return;
         }
 
-        // Only end the web process when no other view shares this context.
-        // Drop `page.related` first so an opener's own child views count only
-        // if another live entry still holds the context.
-        page.related.clear();
+        // Only end the web process when no other view shares this context
+        // (including adopted popups and pending unadopted popups).
         let context_shared = Rc::strong_count(&page.context) > 1;
         if context_shared {
             return;
@@ -826,6 +846,14 @@ impl WebKitPlatform {
                         "WPE WebKit could not create a network session".into(),
                     )
                 })?;
+        downloads::install(api, session.ptr());
+        // SAFETY: `session` is a live ephemeral network session on the WPE thread.
+        unsafe {
+            let manager = (api.webkit_network_session_get_website_data_manager)(session.ptr());
+            if !manager.is_null() {
+                (api.webkit_website_data_manager_set_favicons_enabled)(manager, 1);
+            }
+        }
         Ok(Self {
             gpu,
             display,
@@ -859,48 +887,6 @@ impl WebKitPlatform {
     }
 }
 
-struct RelatedView {
-    web: Object,
-    _context: Rc<Object>,
-    close_signal: libc::c_ulong,
-}
-
-impl Drop for RelatedView {
-    fn drop(&mut self) {
-        // SAFETY: `self.web` is live on the WPE thread.
-        unsafe {
-            if self.close_signal != 0 {
-                (self.web.api().g_signal_handler_disconnect)(self.web.ptr(), self.close_signal);
-            }
-            (self.web.api().g_object_set_data_full)(
-                self.web.ptr(),
-                c"byard-related-close".as_ptr(),
-                NULL,
-                None,
-            );
-        }
-    }
-}
-
-struct RelatedCloseData {
-    worker: Worker,
-    opener_id: u64,
-    child_addr: usize,
-}
-
-unsafe extern "C" fn drop_related_close_data(ptr: Ptr) {
-    // SAFETY: allocated with `Box::into_raw` when connecting `close` on a related view.
-    drop(unsafe { Box::from_raw(ptr.cast::<RelatedCloseData>()) });
-}
-
-unsafe extern "C" fn on_related_close(_web: Ptr, data: Ptr) {
-    // SAFETY: `data` stays valid until `byard-related-close` is cleared or finalized.
-    if let Some(info) = unsafe { data.cast::<RelatedCloseData>().as_ref() } {
-        info.worker
-            .send(Request::RelatedClosed(info.opener_id, info.child_addr));
-    }
-}
-
 struct WebKitPage {
     api: &'static Api,
     id: u64,
@@ -918,12 +904,26 @@ struct WebKitPage {
     url: String,
     size: PhysicalSize,
     scale: f64,
+    zoom: f64,
     emitter: PlatformEmitter,
     wake: Wake,
     gpu: Arc<DmaBufSupport>,
     texture: PlatformTexture,
     signals: Vec<libc::c_ulong>,
-    related: Vec<RelatedView>,
+    find_signals: Vec<libc::c_ulong>,
+}
+
+struct PageAttach {
+    id: u64,
+    worker: Worker,
+    gpu: Arc<DmaBufSupport>,
+    texture: PlatformTexture,
+    emitter: PlatformEmitter,
+    wake: Wake,
+    size: PhysicalSize,
+    scale: f64,
+    awake: bool,
+    zoom: f64,
 }
 
 // WPEEventType and WPEInputSource in WPEEvent.h.
@@ -944,32 +944,113 @@ impl WebKitPage {
         worker: Worker,
         init: NewPage,
     ) -> Result<Self, PlatformViewError> {
-        let context = WebKitPlatform::new_context(api)?;
-        let mut frames = Box::new(Frames::new(
-            id,
-            worker.clone(),
-            init.texture.clone(),
-            init.wake.clone(),
-        ));
-        // SAFETY: this constructs the WebKit view with our live WPEDisplay,
-        // and all GObjects and signal callbacks are confined to the WPE thread.
-        unsafe {
-            let web = Object::from_full(
-                api,
-                (api.g_object_new)(
-                    (api.webkit_web_view_get_type)(),
-                    c"display".as_ptr(),
-                    platform.display.ptr(),
-                    c"web-context".as_ptr(),
-                    context.ptr(),
-                    c"network-session".as_ptr(),
-                    platform.session.ptr(),
-                    NULL,
-                ),
-            )
+        let child = if init.url.is_empty() || init.session.is_some() {
+            None
+        } else {
+            browser::take_child(&init.url)
+        };
+        let (web, context, adopted) = if let Some((child, context)) = child {
+            (child, context, true)
+        } else {
+            let context = WebKitPlatform::new_context(api)?;
+            // SAFETY: constructs the WebKitWebView with our display, context, and session.
+            let web = unsafe {
+                Object::from_full(
+                    api,
+                    (api.g_object_new)(
+                        (api.webkit_web_view_get_type)(),
+                        c"display".as_ptr(),
+                        platform.display.ptr(),
+                        c"web-context".as_ptr(),
+                        context.ptr(),
+                        c"network-session".as_ptr(),
+                        platform.session.ptr(),
+                        NULL,
+                    ),
+                )
+            }
             .ok_or_else(|| {
                 PlatformViewError::Failed("WPE WebKit could not create a page".into())
             })?;
+            (web, context, false)
+        };
+        Self::attach(
+            api,
+            platform,
+            PageAttach {
+                id,
+                worker,
+                gpu: init.gpu,
+                texture: init.texture,
+                emitter: init.emitter,
+                wake: init.wake,
+                size: init.size,
+                scale: init.scale,
+                awake: init.awake,
+                zoom: init.zoom,
+            },
+            web,
+            context,
+            adopted,
+            init.session.as_deref(),
+            &init.url,
+        )
+    }
+
+    fn adopt(
+        api: &'static Api,
+        platform: &WebKitPlatform,
+        existing: &Self,
+        web: Object,
+        context: Rc<Object>,
+        url: &str,
+    ) -> Result<Self, PlatformViewError> {
+        Self::attach(
+            api,
+            platform,
+            PageAttach {
+                id: existing.id,
+                worker: existing.frames.worker(),
+                gpu: Arc::clone(&existing.gpu),
+                texture: existing.texture.clone(),
+                emitter: existing.emitter.clone(),
+                wake: existing.wake.clone(),
+                size: existing.size,
+                scale: existing.scale,
+                awake: existing.visible,
+                zoom: existing.zoom,
+            },
+            web,
+            context,
+            true,
+            None,
+            url,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "constructs and attaches either a fresh or adopted WebKitWebView"
+    )]
+    fn attach(
+        api: &'static Api,
+        platform: &WebKitPlatform,
+        config: PageAttach,
+        web: Object,
+        context: Rc<Object>,
+        adopted: bool,
+        session: Option<&str>,
+        url: &str,
+    ) -> Result<Self, PlatformViewError> {
+        let mut frames = Box::new(Frames::new(
+            config.id,
+            config.worker.clone(),
+            config.texture.clone(),
+            config.wake.clone(),
+        ));
+        // SAFETY: this wires the WebKit view with our live WPEDisplay,
+        // and all GObjects and signal callbacks are confined to the WPE thread.
+        unsafe {
             let view = (api.webkit_web_view_get_wpe_view)(web.ptr());
             if view.is_null() {
                 return Err(PlatformViewError::Failed(
@@ -981,88 +1062,67 @@ impl WebKitPage {
                 web.ptr(),
                 PAGE_EVENTS_DATA.as_ptr(),
                 Box::into_raw(Box::new(PageEvents {
-                    page_id: id,
-                    display: platform.display.ptr(),
-                    worker,
-                    emitter: init.emitter.clone(),
-                    wake: init.wake.clone(),
+                    page_id: config.id,
+                    context: Rc::downgrade(&context),
+                    worker: config.worker,
+                    emitter: config.emitter.clone(),
+                    wake: config.wake.clone(),
                 }))
                 .cast(),
                 Some(drop_emitter),
             );
-            let signals = connect_page_signals(api, web.ptr());
+            let mut signals = connect_page_signals(api, web.ptr());
+            let (browser_signals, find_signals) = browser::install(api, web.ptr());
+            signals.extend(browser_signals);
             ensure_toplevel(api, platform.display.ptr(), view)?;
             let mut page = Self {
                 api,
-                id,
+                id: config.id,
                 context,
                 web,
                 view,
                 frames,
                 visible: false,
-                has_loaded: false,
+                has_loaded: adopted,
                 restored_uri: None,
                 caches_trimmed: false,
                 last_snapshot: None,
                 pending_snapshot: None,
-                last_session: init.session.clone(),
-                url: init.url.clone(),
-                size: init.size,
-                scale: init.scale,
-                emitter: init.emitter,
-                wake: init.wake,
-                gpu: init.gpu,
-                texture: init.texture,
+                last_session: session.map(str::to_owned),
+                url: url.to_owned(),
+                size: config.size,
+                scale: config.scale,
+                zoom: config.zoom,
+                emitter: config.emitter,
+                wake: config.wake,
+                gpu: config.gpu,
+                texture: config.texture,
                 signals,
-                related: Vec::new(),
+                find_signals,
             };
             ime::connect(&page, page.emitter.clone(), page.wake.clone());
-            page.resize(init.size, init.scale);
-            page.apply_visible(init.awake);
-            if let Some(blob) = init.session.as_deref() {
-                page.restore_session(blob);
+            page.resize(page.size, page.scale);
+            page.apply_visible(config.awake);
+            if page.zoom.is_finite() && page.zoom > 0.0 && (page.zoom - 1.0).abs() > f64::EPSILON {
+                page.command(PageCommand::Zoom(page.zoom));
             }
-            page.load(&init.url);
+            if adopted {
+                navigated(page.web.ptr(), NULL, NULL);
+                title(page.web.ptr(), NULL, NULL);
+                progress(page.web.ptr(), NULL, NULL);
+                icons::changed(page.web.ptr(), NULL, NULL);
+                browser::emit_security(page.web.ptr());
+                if (api.webkit_web_view_get_estimated_load_progress)(page.web.ptr()) >= 1.0 {
+                    page.emit_session();
+                }
+            } else {
+                if let Some(blob) = session {
+                    page.restore_session(blob);
+                }
+                page.load(url);
+            }
             Ok(page)
         }
-    }
-
-    fn attach_related(&mut self, child: Object) {
-        // SAFETY: `child` is a live WebKitWebView on the WPE thread.
-        unsafe {
-            let child_view = (self.api.webkit_web_view_get_wpe_view)(child.ptr());
-            if !child_view.is_null() {
-                resize_view(self.api, child_view, self.size, self.scale);
-            }
-            let close_data = Box::into_raw(Box::new(RelatedCloseData {
-                worker: self.frames_worker(),
-                opener_id: self.id,
-                child_addr: child.ptr() as usize,
-            }));
-            (self.api.g_object_set_data_full)(
-                child.ptr(),
-                c"byard-related-close".as_ptr(),
-                close_data.cast(),
-                Some(drop_related_close_data),
-            );
-            let close_signal = (self.api.g_signal_connect_data)(
-                child.ptr(),
-                c"close".as_ptr(),
-                on_related_close as GCallback,
-                close_data.cast(),
-                None,
-                0,
-            );
-            self.related.push(RelatedView {
-                web: child,
-                _context: Rc::clone(&self.context),
-                close_signal,
-            });
-        }
-    }
-
-    fn frames_worker(&self) -> Worker {
-        self.frames.worker()
     }
 
     fn restore_session(&mut self, blob: &str) {
@@ -1104,14 +1164,7 @@ impl WebKitPage {
     }
 
     fn command(&self, command: PageCommand) {
-        let action = match command {
-            PageCommand::Back => self.api.webkit_web_view_go_back,
-            PageCommand::Forward => self.api.webkit_web_view_go_forward,
-            PageCommand::Reload => self.api.webkit_web_view_reload,
-            PageCommand::Stop => self.api.webkit_web_view_stop_loading,
-        };
-        // SAFETY: self owns the live view on the WPE thread.
-        unsafe { action(self.web.ptr()) };
+        browser::command(self.api, self.web.ptr(), command);
     }
 
     fn resize(&mut self, size: PhysicalSize, scale: f64) {
@@ -1317,6 +1370,14 @@ impl WebKitPage {
             // SAFETY: each signal id was connected on `self.web` on this thread.
             unsafe { (self.api.g_signal_handler_disconnect)(self.web.ptr(), handler) };
         }
+        // SAFETY: `self.web` is live on the WPE thread.
+        let find = unsafe { (self.api.webkit_web_view_get_find_controller)(self.web.ptr()) };
+        if !find.is_null() {
+            for handler in self.find_signals.drain(..) {
+                // SAFETY: each signal id was connected on `find` on this thread.
+                unsafe { (self.api.g_signal_handler_disconnect)(find, handler) };
+            }
+        }
         // SAFETY: clears `PAGE_EVENTS_DATA` on this thread so late callbacks do nothing.
         unsafe {
             (self.api.g_object_set_data_full)(
@@ -1332,20 +1393,19 @@ impl WebKitPage {
 impl Drop for WebKitPage {
     fn drop(&mut self) {
         self.disconnect_signals();
-        // SAFETY: remove the borrow of Frames before releasing the WebKit view.
         ime::disconnect(self);
+        // SAFETY: remove the borrow of Frames before releasing the WebKit view.
         unsafe { (self.api.g_object_set_data_full)(self.view, VIEW_DATA.as_ptr(), NULL, None) };
     }
 }
 
 unsafe fn connect_page_signals(api: &Api, web: Ptr) -> Vec<libc::c_ulong> {
-    let mut signals = Vec::with_capacity(6);
+    let mut signals = Vec::with_capacity(5);
     for (signal, callback) in [
         (c"notify::title", title as GCallback),
         (c"notify::estimated-load-progress", progress as GCallback),
         (c"notify::uri", navigated as GCallback),
         (c"load-changed", load_changed as GCallback),
-        (c"create", create_related as GCallback),
         (
             c"web-process-terminated",
             web_process_terminated as GCallback,
@@ -1406,7 +1466,7 @@ fn urls_match(a: &str, b: &str) -> bool {
 
 struct PageEvents {
     page_id: u64,
-    display: Ptr,
+    context: Weak<Object>,
     worker: Worker,
     emitter: PlatformEmitter,
     wake: Wake,
@@ -1469,6 +1529,9 @@ fn page_events(api: &Api, web: Ptr) -> Option<&PageEvents> {
 
 fn emit(web: Ptr, event: &str, value: impl FnOnce(&Api) -> Option<HostValue>) {
     let Ok(api) = api() else { return };
+    if web.is_null() {
+        return;
+    }
     if let Some(events) = page_events(api, web)
         && let Some(value) = value(api)
     {
@@ -1491,12 +1554,14 @@ fn web_string(ptr: *const libc::c_char) -> Option<HostValue> {
 
 unsafe extern "C" fn title(web: Ptr, _spec: Ptr, _data: Ptr) {
     emit(web, "title", |api| {
+        // SAFETY: `web` is a live WebKitWebView on the WPE thread.
         web_string(unsafe { (api.webkit_web_view_get_title)(web) })
     });
 }
 
 unsafe extern "C" fn progress(web: Ptr, _spec: Ptr, _data: Ptr) {
     emit(web, "progress", |api| {
+        // SAFETY: `web` is a live WebKitWebView on the WPE thread.
         Some(HostValue::Float(unsafe {
             (api.webkit_web_view_get_estimated_load_progress)(web)
         }))
@@ -1505,11 +1570,15 @@ unsafe extern "C" fn progress(web: Ptr, _spec: Ptr, _data: Ptr) {
 
 unsafe extern "C" fn navigated(web: Ptr, _spec: Ptr, _data: Ptr) {
     emit(web, "navigated", |api| {
+        // SAFETY: `web` is a live WebKitWebView on the WPE thread.
         web_string(unsafe { (api.webkit_web_view_get_uri)(web) })
     });
 }
 
 unsafe extern "C" fn load_changed(web: Ptr, load_event: libc::c_uint, _data: Ptr) {
+    if load_event == WEBKIT_LOAD_COMMITTED {
+        browser::emit_security(web);
+    }
     if load_event != WEBKIT_LOAD_FINISHED {
         return;
     }
@@ -1518,38 +1587,6 @@ unsafe extern "C" fn load_changed(web: Ptr, load_event: libc::c_uint, _data: Ptr
         return;
     };
     events.worker.send(Request::LoadFinished(events.page_id));
-}
-
-unsafe extern "C" fn create_related(opener: Ptr, _nav_action: Ptr, _data: Ptr) -> Ptr {
-    let Ok(api) = api() else { return NULL };
-    let Some(events) = page_events(api, opener) else {
-        return NULL;
-    };
-    // SAFETY: `events.display` and `opener` are live on the WPE thread.
-    // Constructing with `related-view` inherits the opener's display, web
-    // process, and network session so the two pages can script each other.
-    unsafe {
-        let child = (api.g_object_new)(
-            (api.webkit_web_view_get_type)(),
-            c"related-view".as_ptr(),
-            opener,
-            NULL,
-        );
-        if child.is_null() {
-            return NULL;
-        }
-        (api.g_object_take_ref)(child);
-        let child_view = (api.webkit_web_view_get_wpe_view)(child);
-        if !child_view.is_null() {
-            let _ = ensure_toplevel(api, events.display, child_view);
-            (api.wpe_view_set_visible)(child_view, 1);
-            (api.wpe_view_map)(child_view);
-        }
-        events
-            .worker
-            .send(Request::RelatedCreated(events.page_id, SendPtr(child)));
-        child
-    }
 }
 
 unsafe extern "C" fn web_process_terminated(web: Ptr, _reason: libc::c_uint, _data: Ptr) {

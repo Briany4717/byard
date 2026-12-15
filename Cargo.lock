@@ -756,6 +756,7 @@ dependencies = [
  "byard-platform",
  "byard-test-gpu",
  "crossbeam-channel",
+ "image",
  "libc",
  "libloading",
  "pollster 0.4.0",

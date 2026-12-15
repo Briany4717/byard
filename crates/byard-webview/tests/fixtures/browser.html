@@ -1,0 +1,13 @@
+<!doctype html>
+<link rel="icon" href="/icon.png">
+<title>Browser</title>
+<a target="_blank" rel="opener" href="/child"><img width="48" height="48" src="/icon.png" alt="Next"></a>
+<p>needle needle</p>
+<textarea style="position:fixed;right:0;top:0;width:60px" id="editor"></textarea>
+<script>
+document.addEventListener("copy", () => {
+    document.title = getSelection().toString().includes("needle needle") ? "Copied" : "Empty";
+    setTimeout(() => document.getElementById("editor").focus(), 0);
+});
+document.addEventListener("paste", () => { document.title = "Pasted"; scrollTo(0, 0); });
+</script>

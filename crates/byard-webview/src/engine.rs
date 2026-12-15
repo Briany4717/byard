@@ -1,18 +1,26 @@
 use byard::MemoryPressure;
 use byard::render::{Host, InputEvent, PhysicalSize, PlatformViewError};
 
-#[derive(Clone, Copy)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum PageCommand {
     Back,
     Forward,
     Reload,
     Stop,
+    Copy,
+    Paste,
+    SelectAll,
+    Find(String, bool),
+    FindClear,
+    CancelDownload(i64),
+    Zoom(f64),
 }
 
 pub(crate) struct PageInit<'a> {
     pub url: &'a str,
     pub session: &'a str,
     pub awake: bool,
+    pub zoom: f64,
 }
 
 pub(crate) trait Engine: Sized {
@@ -53,7 +61,7 @@ impl Engine for Platform {
         _host: &mut Host<'_>,
         init: PageInit<'_>,
     ) -> Result<Self::Page, PlatformViewError> {
-        let _ = (init.url, init.session, init.awake);
+        let _ = (init.url, init.session, init.awake, init.zoom);
         Err(PlatformViewError::Unsupported(
             "WebView requires WPE WebKit on Linux".into(),
         ))

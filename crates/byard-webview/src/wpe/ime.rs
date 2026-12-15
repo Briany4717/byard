@@ -104,9 +104,11 @@ pub(super) unsafe fn attach(api: &'static Api, view: Ptr, context: Ptr) {
 
 pub(super) fn connect(page: &WebKitPage, emitter: PlatformEmitter, wake: Wake) {
     // SAFETY: the page owns the view.
-    unsafe { state(page.api, page.view) }
-        .host
-        .replace(Some((emitter, wake)));
+    let s = unsafe { state(page.api, page.view) };
+    s.host.replace(Some((emitter, wake)));
+    if s.active.get() {
+        s.publish();
+    }
 }
 
 pub(super) fn disconnect(page: &WebKitPage) {

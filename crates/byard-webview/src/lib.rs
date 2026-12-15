@@ -20,10 +20,16 @@ use wpe::Platform;
 
 /// A web page that Byard lays out and composites.
 ///
-/// Register it with `App::platform_view::<WebView>()` and give it a `url`,
-/// `awake`, and optional `session` blob. The page emits `title`, `progress`,
-/// `navigated`, `session`, and `slept`. It accepts the `back()`, `forward()`,
-/// `reload()`, and `stop()` commands.
+/// Register it with `App::platform_view::<WebView>()` and give it `session`,
+/// `url`, `awake`, and `zoom` (positive scale, default `1.0`). The page emits
+/// `session`, `title`, `progress`, `navigated`, `slept`, `open_tab`, `context`,
+/// `found`, `favicon`, `download_started`, `download_progress`,
+/// `download_finished`, `download_failed`, `load_failed`, and `security`.
+///
+/// Commands include `back()`, `forward()`, `reload()`, `stop()`, `copy()`,
+/// `paste()`, `select_all()`, `find(text, backwards)`, `find_clear()`, and
+/// `cancel_download(id)`. Handle `open_tab(url)` by mounting or navigating a
+/// `WebView` with `url` so it adopts the related opener view.
 ///
 /// Setting `awake` to `false` hides the view while keeping its last frame as a
 /// texture; unmounting destroys it after emitting its `session` state. Under
@@ -43,6 +49,8 @@ pub struct WebView {
     url: String,
     #[prop]
     awake: bool,
+    #[prop]
+    zoom: f64,
     #[event]
     #[expect(dead_code, reason = "declares the event for the platform view catalog")]
     title: (),
@@ -55,6 +63,36 @@ pub struct WebView {
     #[event]
     #[expect(dead_code, reason = "declares the event for the platform view catalog")]
     slept: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    open_tab: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    context: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    found: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    favicon: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    download_started: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    download_progress: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    download_finished: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    download_failed: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    load_failed: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    security: (),
     host_visible: bool,
     engine: Platform,
     page: Option<<Platform as Engine>::Page>,
@@ -66,10 +104,21 @@ impl Default for WebView {
             session: String::new(),
             url: String::new(),
             awake: true,
+            zoom: 1.0,
             title: (),
             progress: (),
             navigated: (),
             slept: (),
+            open_tab: (),
+            context: (),
+            found: (),
+            favicon: (),
+            download_started: (),
+            download_progress: (),
+            download_finished: (),
+            download_failed: (),
+            load_failed: (),
+            security: (),
             host_visible: false,
             engine: Platform,
             page: None,
@@ -90,6 +139,7 @@ impl PlatformView for WebView {
                 url: &self.url,
                 session: &self.session,
                 awake: self.awake && self.host_visible,
+                zoom: self.zoom,
             },
         )?);
         Ok(())
@@ -119,6 +169,7 @@ impl PlatformView for WebView {
                 }
             }
             "awake" => self.sync_awake(),
+            "zoom" => self.send(PageCommand::Zoom(self.zoom)),
             _ => {}
         }
     }
@@ -171,6 +222,39 @@ impl PlatformView for WebView {
     #[command]
     fn stop(&mut self) {
         self.send(PageCommand::Stop);
+    }
+
+    #[command]
+    fn copy(&mut self) {
+        self.send(PageCommand::Copy);
+    }
+
+    #[command]
+    fn paste(&mut self) {
+        self.send(PageCommand::Paste);
+    }
+
+    #[command]
+    #[byard(rename = "select_all")]
+    fn select_all(&mut self) {
+        self.send(PageCommand::SelectAll);
+    }
+
+    #[command]
+    fn find(&mut self, text: String, backwards: bool) {
+        self.send(PageCommand::Find(text, backwards));
+    }
+
+    #[command]
+    #[byard(rename = "find_clear")]
+    fn find_clear(&mut self) {
+        self.send(PageCommand::FindClear);
+    }
+
+    #[command]
+    #[byard(rename = "cancel_download")]
+    fn cancel_download(&mut self, id: i64) {
+        self.send(PageCommand::CancelDownload(id));
     }
 }
 

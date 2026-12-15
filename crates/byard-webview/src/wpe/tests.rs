@@ -17,6 +17,7 @@ use byard_core::raw_window_handle::{
 use byard_core::relay::{InputSender, Relay, WakeSlot};
 use byard_core::{InputPayload, SurfaceId, WindowContext};
 use crossbeam_channel::unbounded;
+use image::ImageEncoder as _;
 
 use super::*;
 use crate::WebView;
@@ -46,12 +47,27 @@ fn is_wpe_visible(view: &WebView) -> Option<bool> {
     rx.recv_timeout(Duration::from_secs(5)).ok().flatten()
 }
 
-fn related_count(view: &WebView) -> usize {
+fn webkit_context_ptr(view: &WebView) -> usize {
     let page = view.page.as_ref().expect("live page");
     let (tx, rx) = crossbeam_channel::bounded(1);
-    page.worker.send(Request::RelatedCount(page.id, tx));
+    page.worker.send(Request::Inspect(
+        page.id,
+        Box::new(move |live| {
+            // SAFETY: `live.web` is live on the WPE thread.
+            let ctx = unsafe { (live.api.webkit_web_view_get_context)(live.web.ptr()) };
+            let _ = tx.send(ctx as usize);
+        }),
+    ));
     rx.recv_timeout(Duration::from_secs(5))
-        .expect("related count")
+        .expect("webkit context ptr")
+}
+
+fn pending_popups(view: &WebView) -> usize {
+    let page = view.page.as_ref().expect("live page");
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    page.worker.send(Request::PendingPopups(tx));
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("pending popup count")
 }
 
 fn descendant_pids(root: u32) -> Vec<u32> {
@@ -189,7 +205,43 @@ fn serve() -> (SocketAddr, Receiver<String>) {
             let Some(path) = request_path(&stream) else {
                 continue;
             };
+            if path == "/icon.png" || path == "/favicon.ico" {
+                let mut rgba = Vec::with_capacity(16 * 16 * 4);
+                for _ in 0..16 * 16 {
+                    rgba.extend_from_slice(&[0x10, 0x80, 0xf0, 0xff]);
+                }
+                let mut png = Vec::new();
+                image::codecs::png::PngEncoder::new(&mut png)
+                    .write_image(&rgba, 16, 16, image::ExtendedColorType::Rgba8)
+                    .expect("fixture image");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    png.len()
+                );
+                let _ = stream.write_all(&png);
+                continue;
+            }
+            if path == "/file" || path == "/slow" {
+                let len = if path == "/file" { 5 } else { 1_000_000 };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=sample.txt\r\nContent-Length: {len}\r\nConnection: close\r\n\r\nhello"
+                );
+                if path == "/slow" {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(5));
+                        drop(stream);
+                    });
+                }
+                continue;
+            }
             let (extra_headers, body) = match path.as_str() {
+                "/child" => (
+                    "",
+                    "<script>document.title=window.opener ? window.opener.document.title : 'Unrelated'</script>",
+                ),
+                "/browser" => ("", include_str!("../../tests/fixtures/browser.html")),
                 "/form" => ("", include_str!("../../tests/fixtures/form.html")),
                 "/next.html" => ("", include_str!("../../tests/fixtures/next.html")),
                 "/scroll_form.html" => ("", include_str!("../../tests/fixtures/scroll_form.html")),
@@ -411,17 +463,12 @@ impl Presenter {
     }
 }
 
-fn exercise_form(
+fn exercise_form_ime(
     view: &mut WebView,
     host: &mut Host<'_>,
     presenter: &mut Presenter,
     events: &Receiver<byard_core::InputEvent>,
-    server: SocketAddr,
-    blue: [u8; 4],
 ) {
-    view.url = format!("http://{server}/form");
-    view.prop_changed("url", host);
-    presenter.await_page(events, &view.url, "Form", blue);
     view.focus(byard::render::FocusFrom::Start, host);
     for kind in [
         byard_core::EventKind::PointerDown,
@@ -472,6 +519,20 @@ fn exercise_form(
         presenter.draw();
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn exercise_form(
+    view: &mut WebView,
+    host: &mut Host<'_>,
+    presenter: &mut Presenter,
+    events: &Receiver<byard_core::InputEvent>,
+    server: SocketAddr,
+    blue: [u8; 4],
+) {
+    view.url = format!("http://{server}/form");
+    view.prop_changed("url", host);
+    presenter.await_page(events, &view.url, "Form", blue);
+    exercise_form_ime(view, host, presenter, events);
     exercise_keys_and_mouse(view, host, presenter, events);
 }
 
@@ -842,12 +903,17 @@ fn tabs_share_network_session_isolate_web_processes_and_share_related_view() {
     let Some(mut p2) = Presenter::new(adapter) else {
         return;
     };
+    let Some(mut p3) = Presenter::new(adapter) else {
+        return;
+    };
     let (server, _requests) = serve();
     let (mut host1, events1, _r1, _s1) = host(&p1.texture);
     let (mut host2, events2, _r2, _s2) = host(&p2.texture);
+    let (mut host3, events3, _r3, _s3) = host(&p3.texture);
 
     let blue = [0x27, 0x5b, 0x9b, 0xff];
     let teal = [0x1f, 0x4d, 0x4f, 0xff];
+    let terracotta = [0x6b, 0x3b, 0x2b, 0xff];
     let cookie_url = format!("http://{server}/set-cookie");
     let popup_url = format!("http://{server}/popup.html");
 
@@ -874,27 +940,219 @@ fn tabs_share_network_session_isolate_web_processes_and_share_related_view() {
         eval_js(&tab2, "document.cookie")
     );
 
-    // Opening a popup via window.open creates a related-view sharing tab2's
-    // web process so the child scripts window.opener without spawning a 3rd process.
+    // Opening a popup via window.open emits open_tab and is adopted by tab3,
+    // sharing tab2's WebKitWebContext and web process so the child scripts
+    // window.opener without spawning a 3rd process.
     let child_url = format!("http://{server}/popup_child.html");
     let _ = eval_js(&tab2, &format!("window.open('{child_url}'); 'opened'"));
+    let opened = wait_for_event(&events2, "open_tab", Duration::from_secs(5))
+        .expect("open_tab emitted for popup");
+    assert_eq!(opened, HostValue::Str(child_url.clone()));
+
+    let mut tab3 = WebView::default();
+    tab3.url.clone_from(&child_url);
+    tab3.create(&mut host3).expect("mount adopted tab3");
+    tab3.visibility(true, &mut host3);
+    p3.await_page(&events3, &child_url, "Popup Child", terracotta);
+
+    assert_eq!(eval_js(&tab3, "String(window.__childRan)"), "true");
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut msg = String::new();
     while Instant::now() < deadline {
-        if related_count(&tab2) == 1 {
-            msg = eval_js(&tab2, "document.getElementById('msg').textContent");
-            if msg == "from-child" {
-                break;
-            }
+        msg = eval_js(&tab2, "document.getElementById('msg').textContent");
+        if msg == "from-child" {
+            break;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    assert_eq!(related_count(&tab2), 1);
     assert_eq!(msg, "from-child");
     assert_eq!(wpe_processes("WPEWebProcess").len(), 2);
+    assert_eq!(webkit_context_ptr(&tab3), webkit_context_ptr(&tab2));
+    assert_ne!(webkit_context_ptr(&tab3), webkit_context_ptr(&tab1));
 
     tab1.destroy(&mut host1);
     tab2.destroy(&mut host2);
+    tab3.destroy(&mut host3);
+    wait_for_web_process_count(0);
+}
+
+#[test]
+fn adopted_tab_supports_sleep_wake_session_pressure_and_input() {
+    let _lock = wpe_lock();
+    if let Err(error) = api() {
+        eprintln!("skipping WPE test: {error}");
+        return;
+    }
+    let Some((adapter, _turn)) = byard_test_gpu::adapter() else {
+        return;
+    };
+    let Some(mut p1) = Presenter::new(adapter) else {
+        return;
+    };
+    let Some(mut p2) = Presenter::new(adapter) else {
+        return;
+    };
+    let (server, _requests) = serve();
+    let (mut host1, events1, _r1, _s1) = host(&p1.texture);
+    let (mut host2, events2, _r2, _s2) = host(&p2.texture);
+
+    let teal = [0x1f, 0x4d, 0x4f, 0xff];
+    let blue = [0x27, 0x5b, 0x9b, 0xff];
+    let purple = [0x4b, 0x2d, 0x73, 0xff];
+    let popup_url = format!("http://{server}/popup.html");
+    let form_url = format!("http://{server}/form");
+    let scroll_url = format!("http://{server}/scroll_form.html");
+
+    let mut opener = WebView::default();
+    opener.url.clone_from(&popup_url);
+    opener.create(&mut host1).expect("mount opener");
+    opener.visibility(true, &mut host1);
+    p1.await_page(&events1, &popup_url, "Popup Opener", teal);
+
+    let _ = eval_js(&opener, &format!("window.open('{form_url}'); 'opened'"));
+    assert_eq!(
+        wait_for_event(&events1, "open_tab", Duration::from_secs(5)),
+        Some(HostValue::Str(form_url.clone()))
+    );
+
+    let mut adopted = WebView::default();
+    adopted.url.clone_from(&form_url);
+    adopted.create(&mut host2).expect("mount adopted");
+    adopted.visibility(true, &mut host2);
+    p2.await_page(&events2, &form_url, "Form", blue);
+    wait_for_web_process_count(1);
+
+    // Input and IME work on the adopted page.
+    exercise_form_ime(&mut adopted, &mut host2, &mut p2, &events2);
+
+    // Navigate the adopted page, fill form and scroll, then hide and sleep under Critical pressure.
+    adopted.url.clone_from(&scroll_url);
+    adopted.prop_changed("url", &mut host2);
+    p2.await_page(&events2, &scroll_url, "Scroll and Form fixture", purple);
+    let _ = eval_js(
+        &adopted,
+        "document.getElementById('note').value = 'adopted note'; window.scrollTo(0, 600); 'ok'",
+    );
+
+    let _ = drain_events(&events2);
+    adopted.awake = false;
+    adopted.prop_changed("awake", &mut host2);
+    let _ = wait_for_event(&events2, "session", Duration::from_secs(3)).expect("session on hide");
+
+    adopted.on_memory_pressure(MemoryPressure::Critical, &mut host2);
+    assert!(
+        wait_for_event(&events2, "slept", Duration::from_secs(3)).is_some(),
+        "adopted tab must sleep under Critical pressure when hidden"
+    );
+    // Opener stays awake in the shared process.
+    assert_eq!(wpe_processes("WPEWebProcess").len(), 1);
+    assert!(
+        drain_events(&events1)
+            .iter()
+            .all(|(name, _)| name != "slept")
+    );
+
+    // Waking the slept adopted tab restores its session, form input, scroll, and history.
+    adopted.awake = true;
+    adopted.prop_changed("awake", &mut host2);
+    p2.await_page(&events2, &scroll_url, "Scroll and Form fixture", purple);
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut got_note = String::new();
+    let mut got_scroll = 0.0_f64;
+    while Instant::now() < deadline {
+        got_note = eval_js(&adopted, "document.getElementById('note').value");
+        got_scroll = eval_js(&adopted, "String(window.scrollY)")
+            .parse()
+            .unwrap_or(0.0);
+        if got_note == "adopted note" && got_scroll > 100.0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(got_note, "adopted note");
+    assert!(got_scroll > 100.0);
+
+    adopted.back();
+    p2.await_page(&events2, &form_url, "Form", blue);
+
+    adopted.destroy(&mut host2);
+    opener.destroy(&mut host1);
+    wait_for_web_process_count(0);
+}
+
+#[test]
+fn unadopted_popup_is_released_on_close_and_expiry_without_leaking() {
+    struct ResetExpiry;
+    impl Drop for ResetExpiry {
+        fn drop(&mut self) {
+            browser::set_expiry_ms_for_test(10_000);
+        }
+    }
+
+    let _lock = wpe_lock();
+    if let Err(error) = api() {
+        eprintln!("skipping WPE test: {error}");
+        return;
+    }
+    let Some((adapter, _turn)) = byard_test_gpu::adapter() else {
+        return;
+    };
+    let Some(mut presenter) = Presenter::new(adapter) else {
+        return;
+    };
+    let (server, _requests) = serve();
+    let (mut host, events, _relay, _slot) = host(&presenter.texture);
+    let teal = [0x1f, 0x4d, 0x4f, 0xff];
+    let popup_url = format!("http://{server}/popup.html");
+
+    let mut opener = WebView::default();
+    opener.url.clone_from(&popup_url);
+    opener.create(&mut host).expect("mount opener");
+    opener.visibility(true, &mut host);
+    presenter.await_page(&events, &popup_url, "Popup Opener", teal);
+    assert_eq!(pending_popups(&opener), 0);
+
+    // Closing an unadopted popup releases it immediately.
+    let _ = eval_js(
+        &opener,
+        "window.__unadopted = window.open('about:blank'); 'opened'",
+    );
+    assert_eq!(
+        wait_for_event(&events, "open_tab", Duration::from_secs(5)),
+        Some(HostValue::Str("about:blank".into()))
+    );
+    assert_eq!(pending_popups(&opener), 1);
+    let _ = eval_js(&opener, "window.__unadopted.close(); 'closed'");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && pending_popups(&opener) != 0 {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        pending_popups(&opener),
+        0,
+        "close signal should release unadopted popup"
+    );
+
+    // Expiring an unadopted popup releases it when no WebView adopts it.
+    let _reset = ResetExpiry;
+    browser::set_expiry_ms_for_test(200);
+    let _ = eval_js(&opener, "window.open('about:blank'); 'opened'");
+    assert_eq!(
+        wait_for_event(&events, "open_tab", Duration::from_secs(5)),
+        Some(HostValue::Str("about:blank".into()))
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && pending_popups(&opener) != 0 {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        pending_popups(&opener),
+        0,
+        "expiry timer should release unadopted popup"
+    );
+
+    opener.destroy(&mut host);
     wait_for_web_process_count(0);
 }
 
@@ -1006,7 +1264,7 @@ fn killing_a_web_process_sleeps_its_tab_and_waking_restores_it() {
     );
     wait_for_web_process_count(0);
 
-    // Resetting `awake` -> false then true (or toggling awake) wakes it back up.
+    // Resetting `awake` -> false then true wakes it back up.
     view.awake = false;
     view.prop_changed("awake", &mut host);
     view.awake = true;
@@ -1107,4 +1365,294 @@ fn absent_wpe_leaves_a_live_placeholder() {
     }
     assert!(frame.native_textures().is_empty());
     views.window_destroyed(&context);
+}
+
+#[test]
+fn browser_events_on_loopback() {
+    let _lock = wpe_lock();
+    if std::env::var_os("BYARD_BROWSER_FIXTURE").is_none() {
+        isolated_browser_fixture();
+        return;
+    }
+    if let Err(error) = api() {
+        eprintln!("skipping WPE fixture: {error}");
+        return;
+    }
+    let Some((adapter, _turn)) = byard_test_gpu::adapter() else {
+        return;
+    };
+    let Some(presenter) = Presenter::new(adapter) else {
+        return;
+    };
+    let (server, _requests) = serve();
+    let (mut host, events, _relay, _slot) = host(&presenter.texture);
+    let mut view = WebView {
+        url: format!("http://{server}/browser"),
+        ..WebView::default()
+    };
+    view.create(&mut host).expect("mount WPE");
+    view.visibility(true, &mut host);
+    let mut pending = Vec::new();
+    let mut wait = |name: &str| {
+        let pending: &mut Vec<(String, HostValue)> = &mut pending;
+        if let Some(i) = pending.iter().position(|(event, _)| event == name) {
+            return pending.remove(i).1;
+        }
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while let Ok(input) = events.recv_deadline(deadline) {
+            if let Some(InputPayload::Platform { event, value, .. }) = input.payload {
+                eprintln!("{event}: {value:?}");
+                if event == name {
+                    return value;
+                }
+                pending.push((event, value));
+            }
+        }
+        panic!("missing {name}");
+    };
+    assert_eq!(wait("security"), HostValue::Bool(false));
+    assert_eq!(wait("title"), HostValue::Str("Browser".into()));
+    view.find("needle".into(), false);
+    assert_eq!(wait("found"), HostValue::Int(2));
+    view.find("needle".into(), false);
+    assert_eq!(wait("found"), HostValue::Int(2));
+    view.find("needle".into(), true);
+    assert_eq!(wait("found"), HostValue::Int(2));
+    view.find("absent".into(), true);
+    assert_eq!(wait("found"), HostValue::Int(0));
+    view.find_clear();
+    assert_eq!(wait("found"), HostValue::Int(0));
+    check_favicon(&view, &mut wait);
+    view.select_all();
+    view.copy();
+    assert_eq!(wait("title"), HostValue::Str("Copied".into()));
+    view.paste();
+    assert_eq!(wait("title"), HostValue::Str("Pasted".into()));
+    check_zoom_and_popup(&mut view, &mut host, &presenter, server, &mut wait);
+    check_downloads_and_load_failure(&mut view, &mut host, server, &mut wait);
+}
+
+fn check_favicon(view: &WebView, wait: &mut impl FnMut(&str) -> HostValue) {
+    let HostValue::Str(icon) = wait("favicon") else {
+        panic!("icon path")
+    };
+    let cache_root = std::env::var_os("XDG_CACHE_HOME").expect("XDG_CACHE_HOME");
+    assert!(
+        std::path::Path::new(&icon).starts_with(&cache_root),
+        "{icon} not under {cache_root:?}"
+    );
+    assert_eq!(
+        image::image_dimensions(&icon).expect("cached PNG"),
+        (16, 16)
+    );
+    let decoded = image::open(&icon).expect("open cached PNG").to_rgba8();
+    assert_eq!(decoded.get_pixel(0, 0).0, [0x10, 0x80, 0xf0, 0xff]);
+    let icon_mtime = std::fs::metadata(&icon)
+        .expect("stat icon")
+        .modified()
+        .expect("mtime");
+    if let Some(page) = view.page.as_ref() {
+        page.worker.send(Request::Inspect(
+            page.id,
+            Box::new(|page| unsafe {
+                icons::changed(page.web.ptr(), NULL, NULL);
+            }),
+        ));
+    }
+    assert_eq!(wait("favicon"), HostValue::Str(icon.clone()));
+    assert_eq!(
+        std::fs::metadata(&icon)
+            .expect("stat icon")
+            .modified()
+            .expect("mtime"),
+        icon_mtime
+    );
+}
+
+fn check_downloads_and_load_failure(
+    view: &mut WebView,
+    host: &mut Host<'_>,
+    server: SocketAddr,
+    wait: &mut impl FnMut(&str) -> HostValue,
+) {
+    let load = |view: &mut WebView, host: &mut Host<'_>, url: String| {
+        view.url = url;
+        view.prop_changed("url", host);
+    };
+    let file_url = format!("http://{server}/file");
+    load(view, host, file_url.clone());
+    let started = wait("download_started");
+    let HostValue::Record(ref start_fields) = started else {
+        panic!("download_started record")
+    };
+    assert_eq!(start_fields[1].1, HostValue::Str(file_url));
+    assert_eq!(start_fields[2].1, HostValue::Str("sample.txt".into()));
+    let id = download_id(started);
+    assert_eq!(download_id(wait("download_progress")), id);
+    let HostValue::Record(done) = wait("download_finished") else {
+        panic!("download")
+    };
+    let HostValue::Str(path) = &done[1].1 else {
+        panic!("path")
+    };
+    let download_dir =
+        std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME")).join("Downloads");
+    assert!(
+        std::path::Path::new(path).starts_with(&download_dir),
+        "{path} not under {}",
+        download_dir.display()
+    );
+    assert_eq!(std::fs::read(path).expect("download"), b"hello");
+    load(view, host, format!("http://{server}/slow"));
+    let id = download_id(wait("download_started"));
+    view.cancel_download(id);
+    let failed_dl = wait("download_failed");
+    let HostValue::Record(ref failed_fields) = failed_dl else {
+        panic!("download_failed record")
+    };
+    assert_eq!(failed_fields[0].1, HostValue::Int(id));
+    assert!(
+        matches!(&failed_fields[1].1, HostValue::Str(reason) if !reason.is_empty()),
+        "empty download_failed reason: {failed_dl:?}"
+    );
+    load(view, host, "http://missing.invalid/missing".into());
+    let load_err = wait("load_failed");
+    assert!(
+        matches!(
+            &load_err,
+            HostValue::Record(fields)
+                if fields[0].1 == HostValue::Str(view.url.clone())
+                    && matches!(&fields[1].1, HostValue::Str(reason) if !reason.is_empty())
+        ),
+        "unexpected load_failed: {load_err:?}"
+    );
+}
+
+fn download_id(value: HostValue) -> i64 {
+    let HostValue::Record(fields) = value else {
+        panic!("download record")
+    };
+    let HostValue::Int(id) = fields[0].1 else {
+        panic!("download ID")
+    };
+    id
+}
+
+fn isolated_browser_fixture() {
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = TempDir(std::env::temp_dir().join(format!("byard-browser-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir(&root.0).expect("fixture directory");
+    std::fs::write(
+        root.0.join("user-dirs.dirs"),
+        format!("XDG_DOWNLOAD_DIR=\"{}/Downloads\"\n", root.0.display()),
+    )
+    .expect("XDG directories");
+    let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "wpe::tests::browser_events_on_loopback",
+            "--nocapture",
+        ])
+        .env("BYARD_BROWSER_FIXTURE", "1")
+        .env("XDG_CONFIG_HOME", &root.0)
+        .env("XDG_CACHE_HOME", &root.0)
+        .env("HOME", &root.0)
+        .status()
+        .expect("run fixture");
+    assert!(status.success(), "{status}");
+}
+
+fn check_zoom_and_popup(
+    view: &mut WebView,
+    host: &mut Host<'_>,
+    presenter: &Presenter,
+    server: SocketAddr,
+    wait: &mut impl FnMut(&str) -> HostValue,
+) {
+    let inspect = |view: &WebView, f: Box<dyn FnOnce(&WebKitPage) + Send>| {
+        let page = view.page.as_ref().expect("live page");
+        page.worker.send(Request::Inspect(page.id, f));
+    };
+    view.zoom = 1.25;
+    view.prop_changed("zoom", host);
+    let (send, recv) = unbounded();
+    inspect(
+        view,
+        Box::new(move |page| {
+            let _ = send.send(unsafe { (page.api.webkit_web_view_get_zoom_level)(page.web.ptr()) });
+        }),
+    );
+    assert!((recv.recv_timeout(Duration::from_secs(2)).expect("zoom") - 1.25).abs() < f64::EPSILON);
+    let click = |button| {
+        inspect(
+            view,
+            Box::new(move |page| unsafe {
+                let api = page.api;
+                for kind in [1_u32, 2] {
+                    let event = (api.wpe_event_pointer_button_new)(
+                        kind,
+                        page.view,
+                        0,
+                        1,
+                        0,
+                        button,
+                        20.0,
+                        20.0,
+                        u32::from(kind == 1),
+                    );
+                    (api.wpe_view_event)(page.view, event);
+                    (api.wpe_event_unref)(event);
+                }
+            }),
+        );
+    };
+    click(3);
+    assert_eq!(
+        wait("context"),
+        browser::record([
+            ("x", HostValue::Int(20)),
+            ("y", HostValue::Int(20)),
+            ("link", HostValue::Str(format!("http://{server}/child"))),
+            ("image", HostValue::Str(format!("http://{server}/icon.png"))),
+            ("selection", HostValue::Bool(false))
+        ])
+    );
+    click(1);
+    assert_eq!(
+        wait("open_tab"),
+        HostValue::Str(format!("http://{server}/child"))
+    );
+    let (mut child_host, child_events, _child_relay, _child_slot) = self::host(&presenter.texture);
+    let mut child = WebView::default();
+    child.create(&mut child_host).expect("mount child");
+    child.url = format!("http://{server}/child");
+    child.prop_changed("url", &mut child_host);
+    child.visibility(true, &mut child_host);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut saw_title = false;
+    let mut saw_security = false;
+    while !(saw_title && saw_security) {
+        let input = child_events
+            .recv_deadline(deadline)
+            .expect("related page event");
+        if let Some(InputPayload::Platform { event, value, .. }) = input.payload {
+            if event == "title"
+                && let HostValue::Str(ref title) = value
+                && !title.is_empty()
+            {
+                assert_eq!(title, "Pasted");
+                saw_title = true;
+            } else if event == "security" {
+                assert_eq!(value, HostValue::Bool(false));
+                saw_security = true;
+            }
+        }
+    }
+    child.destroy(&mut child_host);
 }

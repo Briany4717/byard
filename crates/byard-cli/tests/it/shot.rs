@@ -257,3 +257,92 @@ fn a_longer_hold_has_spread_the_ripple_further() {
     let late = ripple_shot("late", &["--at", "240", "--hold", "200,90"]).unwrap();
     assert_ne!(early.as_raw(), late.as_raw());
 }
+
+#[test]
+fn selected_tab_changes_its_label_colour() {
+    check_tab_colours(
+        "-tabs",
+        r#"
+View Main() {
+    var tab = "home"
+    let tabButton = style {
+        radius: 20, p: (10, 20), bg: 0xE0E0E0, color: 0x555555
+        on selected { bg: 0x1A237E, color: 0xFFFFFF }
+    }
+    Row #[p: 24, gap: 10] {
+        Button("Home") #[..tabButton, selected: tab == "home"] => tab = "home"
+        Button("Settings") #[..tabButton, selected: tab == "settings"] => tab = "settings"
+    }
+}
+"#,
+        [80, 260],
+        70,
+        [255; 3],
+        [85; 3],
+    );
+}
+
+#[test]
+fn navigation_guide_tab_colours() {
+    // A Windows checkout may turn the chapter's line endings into CRLF.
+    let chapter = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/guide/src/navigation.md"
+    ))
+    .unwrap()
+    .replace("\r\n", "\n");
+    let sample = chapter
+        .split("```byld\n")
+        .skip(1)
+        .filter_map(|block| block.split_once("```"))
+        .find(|(src, _)| src.contains("let tabButton"))
+        .unwrap()
+        .0;
+    check_tab_colours(
+        "-nav-tabs",
+        sample,
+        [290, 470],
+        522,
+        [208, 188, 255],
+        [147, 143, 153],
+    );
+}
+
+fn check_tab_colours(tag: &str, src: &str, xs: [u32; 2], top: u32, active: [u8; 3], base: [u8; 3]) {
+    let dir = scratch_named(tag);
+    std::fs::write(
+        dir.join("byard.toml"),
+        "[project]\nname = \"tabs\"\nentry = \"main.byd\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("main.byd"), src).unwrap();
+    let png = dir.join("tabs.png");
+    for settings in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_byard-cli"));
+        cmd.arg("shot")
+            .arg(&dir)
+            .arg("-o")
+            .arg(&png)
+            .args(["--size", "440x300", "--scale", "2"]);
+        if settings {
+            cmd.arg("--tap")
+                .arg(format!("{},{}", xs[1] / 2 + 25, top / 2 + 10));
+        }
+        let out = cmd.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.contains("no GPU adapter") {
+            return;
+        }
+        assert!(out.status.success(), "{stderr}");
+        let img = image::open(&png).unwrap().to_rgb8();
+        // Sample inside each pill, away from its rounded edges.
+        for (x, selected) in [(xs[0], !settings), (xs[1], settings)] {
+            let ink = if selected { active } else { base };
+            assert!(
+                (top..top + 40).any(|y| (x..x + 100).any(|i| img.get_pixel(i, y).0 == ink)),
+                "expected ink {ink:?} at x={x}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

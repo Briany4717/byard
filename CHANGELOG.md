@@ -74,6 +74,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Theme colours in shadows.** A shadow with `color: t.primary` now draws in the active scheme’s colour, including in a list of layers or a style state. An explicit alpha such as `t.primary.alpha(0.3)` still sets the opacity.
 - **Platform views in a window or panel.** An element's OS view was asked for when the view was lowered, before any surface had been reached, so its `Create` named the program's main surface instead of the window or panel it was drawn in. It is asked for on the first frame the element is drawn now, with the surface it is actually in; a view in a branch that is not shown asks for nothing until it is.
 - **A `NavStack` transition inside a `Window`.** The surface stopped drawing one frame into the animation, leaving the incoming screen half way on and the covered screen's platform view still shown. A structural transition now makes every surface want another frame until it settles.
 - **A persisted store kept a stale value.** Setting a key twice in a row, or changing several fields of a `store … persist` in one action, could leave the file with an earlier value: the writes ran as tasks the pool could start in either order. Controller calls now begin in the order the program made them, and `Store` keeps the last value set for each key.

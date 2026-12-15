@@ -969,7 +969,7 @@ impl Interpreter {
             _ => 0.0,
         };
         let colour = |v: &Value| match v {
-            Value::Int(c) => super::intrinsics::color_to_rgba(*c, true),
+            Value::Int(c) => super::intrinsics::color_rgba_auto(*c),
             _ => super::intrinsics::color_to_rgba(DEFAULT_SHADOW_COLOR, true),
         };
         let named = fields.iter().any(|(n, _)| n.is_some());
@@ -1252,10 +1252,10 @@ impl Interpreter {
         }
     }
 
-    /// Evaluates a shadow `color` field (a `0xAARRGGBB` literal) to RGBA.
+    /// Evaluates a shadow colour, treating RGB values as opaque.
     fn eval_shadow_color(&mut self, e: &Expr) -> [f32; 4] {
         let packed = self.eval_color_expr(e).unwrap_or(DEFAULT_SHADOW_COLOR);
-        super::intrinsics::color_to_rgba(packed, true)
+        super::intrinsics::color_rgba_auto(packed)
     }
 
     pub(super) fn resolve_radii(&mut self, attrs: &[Attr], name: &str) -> [f32; 4] {

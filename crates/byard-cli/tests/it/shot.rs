@@ -20,6 +20,45 @@ fn scratch_named(tag: &str) -> PathBuf {
 }
 
 #[test]
+fn theme_shadow_matches_the_same_literal_colour() {
+    let dir = scratch_named("-shadow");
+    std::fs::write(
+        dir.join("byard.toml"),
+        "[project]\nname = \"shadow\"\nentry = \"main.byd\"\n[theme.color.light]\nprimary = \"#FF0000\"\n",
+    ).unwrap();
+    std::fs::write(dir.join("main.byd"), "View Main() {
+    inject Theme as t
+    Row #[p: 40, gap: 40, bg: 0xFFFFFF] {
+        Box #[bg: 0xFFFFFF, radius: 12, width: 120, height: 80, shadow: (y: 10, blur: 20, spread: 4, color: 0xFFFF0000)] {}
+        Box #[bg: 0xFFFFFF, radius: 12, width: 120, height: 80, shadow: (y: 10, blur: 20, spread: 4, color: t.primary)] {}
+    }
+}
+").unwrap();
+    let png = dir.join("out.png");
+    let out = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+        .arg("shot")
+        .arg(&dir)
+        .arg("-o")
+        .arg(&png)
+        .args(["--size", "440x300", "--scale", "1"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("no GPU adapter") {
+        return;
+    }
+    assert!(out.status.success(), "{stderr}");
+    let img = image::open(png).unwrap().to_rgb8();
+    let literal = img.get_pixel(100, 125);
+    assert!(
+        literal[0] > 250 && literal[1] < 150 && literal[2] < 150,
+        "{literal:?}"
+    );
+    assert_eq!(img.get_pixel(260, 125), literal);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_shot_is_the_project_at_the_asked_size_in_its_own_colours() {
     let dir = scratch();
     std::fs::write(

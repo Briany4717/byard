@@ -262,8 +262,8 @@ jobs:
           changed="$(git diff --name-only "$BASE_SHA" HEAD)"
           printf 'Files this pull request changes:\n%s\n' "$changed"
           # What goes into the binary: the manifests, the toolchain, every
-          # crate, the vendored crates, the app itself, and the budgets.
-          if grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|crates/|third_party/|examples/aura_weather/|ci/|\.github/workflows/ci\.yml)' <<< "$changed"; then
+          # crate, the vendored crates, the apps themselves, and the budgets.
+          if grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|crates/|third_party/|examples/aura_weather/|examples/web_shell/|ci/|\.github/workflows/ci\.yml)' <<< "$changed"; then
             echo "binary=true" >> "$GITHUB_OUTPUT"
           else
             echo "binary=false" >> "$GITHUB_OUTPUT"
@@ -296,26 +296,34 @@ jobs:
 
       # What a user downloads is the stripped binary, so that is what is
       # measured: a copy is stripped and the build's own output is left alone.
-      - name: Build aura-weather (release)
+      - name: Build release binaries
         if: steps.scope.outputs.binary == 'true'
-        run: cargo build --release --locked -p aura-weather
+        run: cargo build --release --locked -p aura-weather -p web-shell
 
       - name: Binary size
         if: steps.scope.outputs.binary == 'true'
         run: |
-          cp target/release/aura-weather aura-weather.stripped
-          strip aura-weather.stripped
-          size="$(stat -c %s aura-weather.stripped)"
-          ceiling="$(python3 -c "import tomllib; print(tomllib.load(open('ci/budgets.toml', 'rb'))['binary']['aura_weather_stripped_bytes'])")"
-          echo "stripped aura-weather: $size bytes, ceiling $ceiling bytes ($(( ceiling - size )) to spare)"
-          {
-            echo "### Binary size"
-            echo "Stripped release \`aura-weather\`: **$size** bytes, ceiling $ceiling bytes."
-          } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$size" -gt "$ceiling" ]; then
-            echo "::error title=Binary size::the stripped release aura-weather is $size bytes, over the ceiling of $ceiling bytes in ci/budgets.toml [binary]. Something made every binary larger: a dependency, a feature turned on, a large table or embedded asset. Find what grew (cargo bloat, or compare with the base). Raise the ceiling only if the growth is worth it, and say so in the PR."
-            exit 1
-          fi
+          check_binary() {
+            local bin="$1"
+            local key="$2"
+            cp "target/release/$bin" "$bin.stripped"
+            strip "$bin.stripped"
+            local size
+            size="$(stat -c %s "$bin.stripped")"
+            local ceiling
+            ceiling="$(python3 -c "import tomllib; print(tomllib.load(open('ci/budgets.toml', 'rb'))['binary']['$key'])")"
+            echo "stripped $bin: $size bytes, ceiling $ceiling bytes ($(( ceiling - size )) to spare)"
+            echo "Stripped release \`$bin\`: **$size** bytes, ceiling $ceiling bytes." >> "$GITHUB_STEP_SUMMARY"
+            if [ "$size" -gt "$ceiling" ]; then
+              echo "::error title=Binary size::the stripped release $bin is $size bytes, over the ceiling of $ceiling bytes in ci/budgets.toml [binary] $key."
+              return 1
+            fi
+          }
+          echo "### Binary size" >> "$GITHUB_STEP_SUMMARY"
+          failed=0
+          check_binary aura-weather aura_weather_stripped_bytes || failed=1
+          check_binary web-shell web_shell_stripped_bytes || failed=1
+          exit "$failed"
 
       # The benchmarks are the repository's own (crates/byard-core/benches for
       # the engine, crates/byard-compiler/benches/language.rs for the language:
@@ -409,6 +417,54 @@ jobs:
           path: editors/vscode/byld.vsix
           if-no-files-found: error
 
+  # WPE WebKit 2.54 runtime and memory budget checks (RFC-0075 section 7).
+  # Arch Linux packages WPE WebKit 2.54+, whereas ubuntu-latest does not.
+  webview:
+    name: WebView (Arch Linux)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    env:
+      # Container runtimes block bubblewrap's user-namespace sandbox inside WPE.
+      WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Arch dependencies and WPE WebKit
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel git pkgconf rustup wpewebkit mesa vulkan-swrast fontconfig ttf-dejavu
+          pacman -Q wpewebkit
+
+      - name: Install the toolchain
+        run: rustup toolchain install --no-self-update
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-all-crates: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: webview
+
+      - name: Run crate tests
+        run: cargo test --locked -p byard-webview --lib
+
+      - name: Run memory budget tests
+        env:
+          BYARD_WEBVIEW_REQUIRE_WPE: "1"
+        run: |
+          set -o pipefail
+          mkdir -p /tmp/xdg-runtime
+          chmod 700 /tmp/xdg-runtime
+          export XDG_RUNTIME_DIR=/tmp/xdg-runtime
+          cargo test --locked -p byard-webview --test memory -- --nocapture --test-threads=1 2>&1 | tee webview-memory.log
+          ran="$(grep -oE 'test result: ok\. [0-9]+ passed' webview-memory.log | awk '{s += $4} END {print s + 0}')"
+          if [ "$ran" -lt 2 ]; then
+            echo "::error title=WebView memory::ran $ran of the 2 webview memory tests"
+            exit 1
+          fi
+
   # One check that is green only when every job above is, for branch
   # protection to require. Requiring the jobs one by one means editing the
   # protection each time a job is added, split or renamed, and a job left off
@@ -416,7 +472,7 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [check, lint, budgets, vscode]
+    needs: [check, lint, budgets, vscode, webview]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed

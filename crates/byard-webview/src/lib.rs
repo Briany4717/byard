@@ -1,9 +1,12 @@
 //! A Byard platform view for web content, backed by WPE `WebKit` on Linux.
 
 mod engine;
+mod memory;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod wpe;
+
+pub use memory::pss_of_tree;
 
 use byard::render::{Host, PhysicalSize, PlatformView, PlatformViewError};
 #[cfg(not(target_os = "linux"))]

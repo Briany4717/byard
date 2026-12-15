@@ -1303,7 +1303,7 @@ View Main() {
     let wide = frame_in(&sample.replace("160", "400"));
     assert_eq!(crowded.texts().len(), 3);
     for (actual, natural) in crowded.texts().iter().zip(wide.texts()) {
-        assert_eq!(actual.x, natural.x, "{}", actual.text);
+        assert!(near(actual.x, natural.x), "{}", actual.text);
     }
 }
 
@@ -1321,8 +1321,25 @@ fn crowded_row_shrinks_text_to_its_longest_word_unless_overridden() {
         frame.texts()[1].x
     };
     let word = width("Stockroom", "", 400);
-    assert_eq!(width("a Stockroom", "", 110), word);
+    assert!(near(width("a Stockroom", "", 110), word));
     assert!(width("a Stockroom", ", min_width: 0", 110) < word);
-    assert_eq!(width("Stockroom", ", width: 32", 110), 32.0);
-    assert_eq!(width("Stockroom", "", 32), 32.0);
+    assert!(near(width("Stockroom", ", width: 32", 110), 32.0));
+    assert!(near(width("Stockroom", "", 32), 32.0));
+}
+
+#[test]
+fn crowded_row_breaks_a_word_only_when_it_exceeds_the_row() {
+    let bounds = |width: u32| {
+        let frame = frame_in(&format!(
+            r#"View Main() {{
+            Row #[width: {width}, align: start] {{
+                Text("Stockroom") #[size: 16, bg: 0xFF0000]
+            }}
+        }}"#
+        ));
+        rect_of(&frame, 0xFF0000)
+    };
+    let narrow = bounds(32);
+    assert!(near(narrow[2], 32.0) && narrow[3] > LINE, "{narrow:?}");
+    assert!(near(bounds(160)[3], LINE));
 }

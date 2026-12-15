@@ -566,6 +566,9 @@ impl HostView {
 }
 
 #[cfg(test)]
+pub(crate) use tests::test_guard;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -574,7 +577,7 @@ mod tests {
     /// other's calls.
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    pub(super) fn test_guard() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn test_guard() -> std::sync::MutexGuard<'static, ()> {
         TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -208,12 +208,20 @@ fn stdin_is_formatted_to_stdout() {
             .stderr(Stdio::piped())
             .spawn()
             .expect("run byard");
-        child
+        let written = child
             .stdin
             .take()
             .expect("a piped stdin")
-            .write_all(input.as_bytes())
-            .expect("write the source");
+            .write_all(input.as_bytes());
+        // A call byard refuses before reading, like a path beside
+        // `--stdin`, may close the pipe first: its status says the rest.
+        if let Err(e) = written {
+            assert_eq!(
+                e.kind(),
+                std::io::ErrorKind::BrokenPipe,
+                "write the source: {e}"
+            );
+        }
         child.wait_with_output().expect("byard's output")
     };
 

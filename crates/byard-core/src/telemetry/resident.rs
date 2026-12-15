@@ -403,13 +403,13 @@ pub fn fix_heap_thresholds() {
     FIXED.call_once(|| {
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         {
-            if heap_set_by_user("MALLOC_MMAP_THRESHOLD_", "glibc.malloc.mmap_threshold") {
-                return;
-            }
             const M_MMAP_THRESHOLD: core::ffi::c_int = -3;
             const MMAP_THRESHOLD: core::ffi::c_int = 128 * 1024;
             unsafe extern "C" {
                 fn mallopt(param: core::ffi::c_int, value: core::ffi::c_int) -> core::ffi::c_int;
+            }
+            if heap_set_by_user("MALLOC_MMAP_THRESHOLD_", "glibc.malloc.mmap_threshold") {
+                return;
             }
             // SAFETY: `mallopt` only sets allocator parameters, under the
             // allocator's own lock; setting `M_MMAP_THRESHOLD` also turns off

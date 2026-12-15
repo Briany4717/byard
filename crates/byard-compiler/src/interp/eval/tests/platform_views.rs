@@ -1560,4 +1560,112 @@ mod routed_input {
         render(&mut interp, &tree);
         assert_eq!(inputs(&rx), []);
     }
+
+    #[test]
+    fn subsurface_view_receives_routed_input_ime_and_respects_overlays() {
+        use byard_core::frame::{Rect, SurroundingText};
+        use byard_core::render::PlatformPresentation;
+
+        byard_core::render::platform::register::<Pane>();
+        let (mut interp, tree, rx) = wired(
+            "View V() {
+                var overlay_hits = 0
+                Column #[gap: 0] {
+                    Box #[width: 300, height: 40, bg: 0x111111] {}
+                    Pane #[width: 200, height: 100]
+                }
+                Overlay #[open: true, modal: false] {
+                    Box #[at: (x: 100, y: 60), width: 60, height: 40, bg: 0x223344, tap => overlay_hits += 1] {}
+                }
+            }",
+        );
+        let _ = render(&mut interp, &tree);
+        let texture = drain(&rx)
+            .into_iter()
+            .find_map(|change| match change {
+                PlatformViewChange::Create { emitter, .. } => emitter.texture().cloned(),
+                _ => None,
+            })
+            .expect("texture presenter");
+        texture.set_subsurface_caps(true, false);
+        texture.set_text_input(Some((
+            Rect::new(12.0, 18.0, 2.0, 16.0),
+            SurroundingText::new("abc", 3, 3).map(std::sync::Arc::new),
+        )));
+
+        let frame = render(&mut interp, &tree);
+        assert_eq!(frame.placements().len(), 1);
+        assert_eq!(
+            frame.placements()[0].presentation,
+            PlatformPresentation::Subsurface
+        );
+        assert!(
+            !frame.promoted().is_empty(),
+            "overlay over subsurface pane must promote"
+        );
+        drain(&rx);
+
+        // Press over the overlay goes to the overlay, not to the subsurface view.
+        interp.dispatch_events(&[
+            press(120.0, 75.0),
+            pointer(byard_core::EventKind::PointerUp, 120.0, 75.0, 20),
+        ]);
+        let _ = render(&mut interp, &tree);
+        let overlay_hits = signal(&mut interp, "overlay_hits");
+        assert_eq!(interp.ctx.read_signal(overlay_hits), Value::Int(1));
+        assert_eq!(inputs(&rx), []);
+
+        // Press, move, wheel, and release over the uncovered subsurface region
+        // arrive in view-local coordinates (offset by (0, 40)), and focus gives
+        // the view IME caret/surrounding forwarding and key/composition events.
+        let mut wheel = pointer(byard_core::EventKind::Wheel, 25.0, 65.0, 30);
+        wheel.delta = (0.0, -12.0);
+        let mut touch_down = pointer(byard_core::EventKind::PointerDown, 50.0, 90.0, 40);
+        touch_down.pointer = byard_core::platform::PointerId(7);
+        interp.dispatch_events(&[
+            press(25.0, 65.0),
+            pointer(byard_core::EventKind::PointerMove, 35.0, 80.0, 25),
+            wheel,
+            pointer(byard_core::EventKind::PointerUp, 35.0, 80.0, 35),
+            touch_down,
+        ]);
+        let frame = render(&mut interp, &tree);
+        assert_eq!(
+            frame.text_input().map(|t| (t.caret.x, t.caret.y)),
+            Some((12.0, 58.0))
+        );
+        assert_eq!(
+            frame.surrounding().as_deref(),
+            SurroundingText::new("abc", 3, 3).as_ref()
+        );
+        assert_eq!(
+            inputs(&rx),
+            [
+                (byard_core::EventKind::PointerDown, (25.0, 25.0), None),
+                (byard_core::EventKind::PointerMove, (35.0, 40.0), None),
+                (byard_core::EventKind::Wheel, (25.0, 25.0), None),
+                (byard_core::EventKind::PointerUp, (35.0, 40.0), None),
+                (byard_core::EventKind::PointerDown, (50.0, 50.0), None),
+            ]
+        );
+
+        interp.dispatch_events(&[
+            key_event(byard_core::EventKind::KeyDown, "x", false),
+            byard_core::ImeEvent::Commit("ok".into())
+                .into_input(50)
+                .unwrap(),
+        ]);
+        let _ = render(&mut interp, &tree);
+        assert_eq!(
+            inputs(&rx),
+            [
+                (byard_core::EventKind::KeyDown, (0.0, 0.0), Some("x".into())),
+                (
+                    byard_core::EventKind::CompositionCommit,
+                    (0.0, 0.0),
+                    Some("ok".into()),
+                ),
+            ]
+        );
+    }
 }

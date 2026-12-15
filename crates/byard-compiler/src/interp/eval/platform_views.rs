@@ -14,6 +14,33 @@ use byard_core::relay::{InputSender, PlatformChangeSender, WakeSlot};
 use byard_core::render::{
     Placement, PlatformClip, PlatformEmitter, PlatformViewChange, PlatformViewId,
 };
+#[cfg(feature = "platform-textures")]
+use byard_core::render::{PlatformPresentation, PresenterConditions, choose_presenter};
+
+#[cfg(feature = "platform-textures")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent visibility and compositing constraints"
+)]
+pub(super) struct PendingTextureView {
+    pub(super) slot: usize,
+    pub(super) view_id: PlatformViewId,
+    pub(super) name: String,
+    pub(super) anchor: Option<Symbol>,
+    pub(super) placeholder_lines: Vec<String>,
+    pub(super) drawn: byard_core::frame::Rect,
+    pub(super) visible_rect: byard_core::frame::Rect,
+    pub(super) clip: Option<PlatformClip>,
+    pub(super) active_clip_shape: Option<byard_core::render::ClipShape>,
+    pub(super) opacity: f32,
+    pub(super) shown: bool,
+    pub(super) headless: bool,
+    pub(super) has_transform: bool,
+    pub(super) has_shaped_clip: bool,
+    pub(super) start_mark: byard_core::frame::LayerMark,
+    pub(super) depth: f32,
+    pub(super) texture: byard_core::render::PlatformTexture,
+}
 
 use super::{Interpreter, Lowered, PlatformEntry, PlatformState, Value};
 use crate::diagnostics::CompileError;
@@ -86,6 +113,12 @@ impl Interpreter {
             #[cfg(feature = "platform-textures")]
             texture: byard_core::render::platform::uses_external_texture(name)
                 .then(byard_core::render::PlatformTexture::default),
+            #[cfg(feature = "platform-textures")]
+            presentation: if byard_core::render::platform::uses_external_texture(name) {
+                PlatformPresentation::ExternalTexture
+            } else {
+                PlatformPresentation::Subsurface
+            },
             sent: Vec::new(),
             handlers: Vec::new(),
             shown: None,
@@ -472,6 +505,11 @@ impl Interpreter {
             radii: c.radii,
         });
         let exact_extras = cfg!(any(target_os = "macos", target_os = "windows"));
+        let has_transform = transform.rotate != 0.0
+            || (transform.scale[0] - 1.0).abs() > f32::EPSILON
+            || (transform.scale[1] - 1.0).abs() > f32::EPSILON;
+        let has_shaped_clip =
+            active.is_some_and(|c| c.mask.is_some() || c.radii.iter().any(|&r| r > 0.0));
         let approximated = if active.is_some_and(|c| c.mask.is_some()) {
             Some("clip(path)")
         } else if transform.rotate != 0.0 {
@@ -487,7 +525,7 @@ impl Interpreter {
         } else {
             None
         };
-        if let Some(attribute) = approximated {
+        if !texture_backed && let Some(attribute) = approximated {
             let already = self
                 .platform
                 .as_ref()
@@ -512,12 +550,191 @@ impl Interpreter {
             }
         }
 
+        let placement_rect = byard_core::frame::Rect::new(drawn.x, drawn.y, drawn.w, drawn.h);
+        let anchor = self
+            .platform
+            .as_ref()
+            .and_then(|p| p.views.get(slot))
+            .and_then(Option::as_ref)
+            .and_then(|e| e.anchor.clone());
+        if self.access.on {
+            self.access_platform(
+                frame,
+                name,
+                attrs,
+                anchor.clone(),
+                elem,
+                rect,
+                &transform,
+                view_id,
+            );
+        }
+        let headless = self
+            .platform
+            .as_ref()
+            .and_then(|p| p.input.as_ref())
+            .is_none();
+
+        #[cfg(feature = "platform-textures")]
+        if self.overlay_paint_depth == 0
+            && let Some(texture) = texture
+        {
+            let probe = Placement {
+                view: view_id,
+                rect: placement_rect,
+                clip,
+                opacity,
+                visible: drawn.w > 0.0 && drawn.h > 0.0,
+                presentation: PlatformPresentation::Subsurface,
+            };
+            let shown = probe.is_shown();
+            if shown {
+                self.publish_platform_text_input(frame, elem, &texture, drawn);
+            }
+            let visible_rect = probe.visible_rect();
+            let placeholder_lines = if shown && (headless || !texture.has_subsurface_frame()) {
+                self.collect_placeholder_lines(name, attrs, anchor.as_ref())
+            } else {
+                Vec::new()
+            };
+            let depth = frame.reserve_depth();
+            let start_mark = frame.current_layer_mark();
+            let active_clip_shape = frame.current_clip_shape();
+            self.platform_mut()
+                .pending_texture_views
+                .push(PendingTextureView {
+                    slot,
+                    view_id,
+                    name: name.to_string(),
+                    anchor,
+                    placeholder_lines,
+                    drawn: placement_rect,
+                    visible_rect,
+                    clip,
+                    active_clip_shape,
+                    opacity,
+                    shown,
+                    headless,
+                    has_transform,
+                    has_shaped_clip,
+                    start_mark,
+                    depth,
+                    texture,
+                });
+        } else {
+            self.paint_non_deferred_platform_view(
+                frame,
+                slot,
+                view_id,
+                elem,
+                name,
+                attrs,
+                anchor.as_ref(),
+                drawn,
+                placement_rect,
+                clip,
+                opacity,
+                headless,
+                texture,
+            );
+        }
+        #[cfg(not(feature = "platform-textures"))]
+        {
+            let _ = (elem, has_transform, has_shaped_clip);
+            self.paint_non_deferred_platform_view(
+                frame,
+                slot,
+                view_id,
+                name,
+                attrs,
+                anchor.as_ref(),
+                drawn,
+                placement_rect,
+                clip,
+                opacity,
+                headless,
+            );
+        }
+
+        // The handlers of the events the view declared, lowered against this
+        // element's scope. Rebuilt every frame, as a native view's are.
+        let mut handlers = Vec::new();
+        for attr in attrs {
+            if !info.events.contains(&attr.name.as_str()) {
+                continue;
+            }
+            let AttrKind::Event { payload, action } = &attr.kind else {
+                continue;
+            };
+            if let Ok(lowered) = self.lower_action(action, payload.clone()) {
+                handlers.push((attr.name.to_string(), lowered));
+            }
+        }
+        if let Some(entry) = self
+            .platform
+            .as_mut()
+            .and_then(|p| p.views.get_mut(slot))
+            .and_then(Option::as_mut)
+        {
+            entry.handlers = handlers;
+        }
+    }
+
+    #[cfg(feature = "platform-textures")]
+    fn publish_platform_text_input(
+        &self,
+        frame: &mut byard_core::frame::RenderFrame,
+        elem: Option<u32>,
+        texture: &byard_core::render::PlatformTexture,
+        drawn: crate::interp::intrinsics::Rect,
+    ) {
+        if elem.is_some()
+            && elem == self.router.focused()
+            && let Some((mut caret, context)) = texture.text_input()
+        {
+            caret.x += drawn.x;
+            caret.y += drawn.y;
+            frame.set_text_input(byard_core::frame::TextInputState { caret });
+            frame.set_surrounding(context);
+        }
+    }
+
+    /// Draws what stands in for an OS view in a run with no window (RFC-0069
+    /// §11): the view's [`snapshot`](byard_core::render::PlatformView::snapshot)
+    /// when it returns one, else a faint panel with the element's name and its
+    /// `str` props, at the element's rect.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_non_deferred_platform_view(
+        &mut self,
+        frame: &mut byard_core::frame::RenderFrame,
+        slot: usize,
+        view_id: PlatformViewId,
+        #[cfg(feature = "platform-textures")] elem: Option<u32>,
+        name: &str,
+        attrs: &[Attr],
+        anchor: Option<&Symbol>,
+        drawn: crate::interp::intrinsics::Rect,
+        placement_rect: byard_core::frame::Rect,
+        clip: Option<PlatformClip>,
+        opacity: f32,
+        headless: bool,
+        #[cfg(feature = "platform-textures")] texture: Option<byard_core::render::PlatformTexture>,
+    ) {
+        #[cfg(feature = "platform-textures")]
+        let texture_backed = texture.is_some();
+        #[cfg(not(feature = "platform-textures"))]
+        let texture_backed = false;
         let placement = Placement {
-            view: view_id,
-            rect: byard_core::frame::Rect::new(drawn.x, drawn.y, drawn.w, drawn.h),
             clip,
             opacity,
             visible: drawn.w > 0.0 && drawn.h > 0.0,
+            #[cfg(feature = "platform-textures")]
+            presentation: if texture_backed {
+                PlatformPresentation::ExternalTexture
+            } else {
+                PlatformPresentation::Subsurface
+            },
+            ..Placement::new(view_id, placement_rect)
         };
         let shown = placement.is_shown();
         let visible_rect = placement.visible_rect();
@@ -546,44 +763,9 @@ impl Interpreter {
             self.platform_mut().painted.push((name.to_string(), drawn));
         }
 
-        let anchor = self
-            .platform
-            .as_ref()
-            .and_then(|p| p.views.get(slot))
-            .and_then(Option::as_ref)
-            .and_then(|e| e.anchor.clone());
-        if self.access.on {
-            self.access_platform(
-                frame,
-                name,
-                attrs,
-                anchor.clone(),
-                elem,
-                rect,
-                &transform,
-                view_id,
-            );
-        }
-        // Headless there is no window, so no OS view can be made (RFC-0069
-        // §11): the element draws a placeholder, or the picture the view's
-        // `snapshot` returns, in its own rect (clipped like the OS view would
-        // be) instead.
-        let headless = self
-            .platform
-            .as_ref()
-            .and_then(|p| p.input.as_ref())
-            .is_none();
         #[cfg(feature = "platform-textures")]
         let placeholder = if shown && let Some(texture) = texture {
-            if elem.is_some()
-                && elem == self.router.focused()
-                && let Some((mut caret, context)) = texture.text_input()
-            {
-                caret.x += drawn.x;
-                caret.y += drawn.y;
-                frame.set_text_input(byard_core::frame::TextInputState { caret });
-                frame.set_surrounding(context);
-            }
+            self.publish_platform_text_input(frame, elem, &texture, drawn);
             let layout = byard_core::render::Layout::new([drawn.x, drawn.y, drawn.w, drawn.h]);
             !frame.render_platform_texture(view_id, &texture, layout)
         } else {
@@ -592,12 +774,12 @@ impl Interpreter {
         #[cfg(not(feature = "platform-textures"))]
         let placeholder = headless;
         if shown && placeholder {
-            self.paint_platform_placeholder(
+            let lines = self.collect_placeholder_lines(name, attrs, anchor);
+            self.paint_platform_placeholder_lines(
                 frame,
-                slot,
+                Some(view_id),
                 name,
-                attrs,
-                anchor,
+                lines,
                 crate::interp::intrinsics::Rect::new(
                     visible_rect.x,
                     visible_rect.y,
@@ -607,70 +789,180 @@ impl Interpreter {
                 opacity,
             );
         }
+    }
 
-        // The handlers of the events the view declared, lowered against this
-        // element's scope. Rebuilt every frame, as a native view's are.
-        let mut handlers = Vec::new();
-        for attr in attrs {
-            if !info.events.contains(&attr.name.as_str()) {
-                continue;
-            }
-            let AttrKind::Event { payload, action } = &attr.kind else {
-                continue;
-            };
-            if let Ok(lowered) = self.lower_action(action, payload.clone()) {
-                handlers.push((attr.name.to_string(), lowered));
-            }
+    #[cfg(feature = "platform-textures")]
+    pub(super) fn resolve_platform_presenters(
+        &mut self,
+        frame: &mut byard_core::frame::RenderFrame,
+    ) {
+        let Some(p) = &mut self.platform else {
+            return;
+        };
+        if p.pending_texture_views.is_empty() {
+            return;
         }
-        if let Some(entry) = self
-            .platform
-            .as_mut()
-            .and_then(|p| p.views.get_mut(slot))
-            .and_then(Option::as_mut)
-        {
-            entry.handlers = handlers;
+        let pending = std::mem::take(&mut p.pending_texture_views);
+        for ptv in pending {
+            frame.sync_platform_texture_support(&ptv.texture);
+            let covered_by_content =
+                ptv.shown && frame.has_content_over(ptv.start_mark, ptv.visible_rect);
+            let mode = choose_presenter(PresenterConditions {
+                host_supports_subsurface: ptv.texture.subsurface_capable(),
+                covered_by_content,
+                has_transform: ptv.has_transform,
+                has_shaped_clip: ptv.has_shaped_clip,
+                needs_alpha_compositing: ptv.opacity < 1.0 - f32::EPSILON
+                    && !ptv.texture.subsurface_supports_alpha(),
+            });
+            let placement = Placement {
+                view: ptv.view_id,
+                rect: ptv.drawn,
+                clip: ptv.clip,
+                opacity: ptv.opacity,
+                visible: ptv.drawn.width > 0.0 && ptv.drawn.height > 0.0,
+                presentation: mode,
+            };
+            let changed = self
+                .platform
+                .as_ref()
+                .and_then(|p| p.views.get(ptv.slot))
+                .and_then(Option::as_ref)
+                .is_none_or(|e| e.shown != Some(placement.clone()));
+            if let Some(entry) = self
+                .platform
+                .as_mut()
+                .and_then(|p| p.views.get_mut(ptv.slot))
+                .and_then(Option::as_mut)
+            {
+                entry.presentation = mode;
+                if changed {
+                    entry.shown = Some(placement.clone());
+                    entry.rect = Some(placement.rect);
+                }
+            }
+            if changed {
+                frame.push_placement(placement);
+            }
+            let prev_mode = ptv.texture.presentation();
+            ptv.texture.set_presentation(mode);
+            match mode {
+                PlatformPresentation::ExternalTexture => {
+                    let layout = byard_core::render::Layout::new([
+                        ptv.drawn.x,
+                        ptv.drawn.y,
+                        ptv.drawn.width,
+                        ptv.drawn.height,
+                    ]);
+                    let drew = ptv.shown
+                        && frame.insert_platform_texture_at(
+                            ptv.start_mark.native as usize,
+                            ptv.depth,
+                            ptv.active_clip_shape,
+                            ptv.view_id,
+                            &ptv.texture,
+                            layout,
+                        );
+                    if ptv.shown && !drew {
+                        let lines = if ptv.placeholder_lines.is_empty() {
+                            default_placeholder_lines(&ptv.name, ptv.anchor.as_ref())
+                        } else {
+                            ptv.placeholder_lines
+                        };
+                        self.paint_platform_placeholder_lines(
+                            frame,
+                            Some(ptv.view_id),
+                            &ptv.name,
+                            lines,
+                            crate::interp::intrinsics::Rect::new(
+                                ptv.visible_rect.x,
+                                ptv.visible_rect.y,
+                                ptv.visible_rect.width,
+                                ptv.visible_rect.height,
+                            ),
+                            ptv.opacity,
+                        );
+                    }
+                }
+                PlatformPresentation::Subsurface => {
+                    if prev_mode == PlatformPresentation::ExternalTexture {
+                        frame.retire_platform_texture(ptv.view_id, &ptv.texture);
+                    }
+                    if ptv.shown
+                        && (ptv.headless
+                            || (!ptv.texture.has_subsurface_frame()
+                                && !ptv.texture.has_pending_handoff()))
+                    {
+                        let lines = if ptv.placeholder_lines.is_empty() {
+                            default_placeholder_lines(&ptv.name, ptv.anchor.as_ref())
+                        } else {
+                            ptv.placeholder_lines
+                        };
+                        self.paint_platform_placeholder_lines(
+                            frame,
+                            Some(ptv.view_id),
+                            &ptv.name,
+                            lines,
+                            crate::interp::intrinsics::Rect::new(
+                                ptv.visible_rect.x,
+                                ptv.visible_rect.y,
+                                ptv.visible_rect.width,
+                                ptv.visible_rect.height,
+                            ),
+                            ptv.opacity,
+                        );
+                    }
+                }
+            }
         }
     }
 
-    /// Draws what stands in for an OS view in a run with no window (RFC-0069
-    /// §11): the view's [`snapshot`](byard_core::render::PlatformView::snapshot)
-    /// when it returns one, else a faint panel with the element's name and its
-    /// `str` props, at the element's rect.
-    #[allow(clippy::too_many_arguments)]
-    fn paint_platform_placeholder(
+    fn collect_placeholder_lines(
         &mut self,
-        frame: &mut byard_core::frame::RenderFrame,
-        slot: usize,
         name: &str,
         attrs: &[Attr],
-        anchor: Option<Symbol>,
+        anchor: Option<&Symbol>,
+    ) -> Vec<String> {
+        let mut lines = default_placeholder_lines(name, anchor);
+        if let Some(info) = byard_core::render::platform::info(name) {
+            for prop in info.props {
+                if prop.ty == byard_core::render::NativePropType::Str
+                    && let Some(value) = self.eval_str_prop(attrs, prop.name)
+                {
+                    lines.push(format!("{}: {value}", prop.name));
+                }
+            }
+        }
+        lines
+    }
+
+    fn paint_platform_placeholder_lines(
+        &mut self,
+        frame: &mut byard_core::frame::RenderFrame,
+        id: Option<PlatformViewId>,
+        name: &str,
+        lines: Vec<String>,
         rect: crate::interp::intrinsics::Rect,
         opacity: f32,
     ) {
-        let id = self
-            .platform
-            .as_ref()
-            .and_then(|p| p.views.get(slot))
-            .and_then(Option::as_ref)
-            .map(|e| e.id);
         // A linked Rust view may know how to draw itself; a stand-in never
         // does. Asking costs one registry lookup per headless frame.
-        if let Some(view) = byard_core::render::platform::create(name) {
-            if let Some(image) = view.snapshot() {
-                let Some(id) = id else { return };
-                let src = format!("platform-snapshot:{}", id.index());
-                frame.push_texture(byard_core::frame::TextureSampler {
-                    rect: [rect.x, rect.y, rect.w, rect.h],
-                    src: src.clone(),
-                    fit: byard_core::frame::ImageFit::Fill,
-                    radii: [0.0; 4],
-                    smooth: 0.0,
-                    opacity,
-                    dirty: true,
-                });
-                self.pending_snapshots.insert(src, image);
-                return;
-            }
+        if let Some(view) = byard_core::render::platform::create(name)
+            && let Some(image) = view.snapshot()
+        {
+            let Some(id) = id else { return };
+            let src = format!("platform-snapshot:{}", id.index());
+            frame.push_texture(byard_core::frame::TextureSampler {
+                rect: [rect.x, rect.y, rect.w, rect.h],
+                src: src.clone(),
+                fit: byard_core::frame::ImageFit::Fill,
+                radii: [0.0; 4],
+                smooth: 0.0,
+                opacity,
+                dirty: true,
+            });
+            self.pending_snapshots.insert(src, image);
+            return;
         }
         frame.push_instance(byard_core::frame::BoxInstance {
             rect: [rect.x, rect.y, rect.w, rect.h],
@@ -679,22 +971,6 @@ impl Interpreter {
             transform: byard_core::frame::Transform::IDENTITY,
             smooth: 0.0,
         });
-        let mut title = name.to_string();
-        if let Some(anchor) = anchor {
-            title.push_str(" \"");
-            title.push_str(anchor.as_str());
-            title.push('"');
-        }
-        let mut lines = vec![title];
-        if let Some(info) = byard_core::render::platform::info(name) {
-            for prop in info.props {
-                if prop.ty == byard_core::render::NativePropType::Str {
-                    if let Some(value) = self.eval_str_prop(attrs, prop.name) {
-                        lines.push(format!("{}: {value}", prop.name));
-                    }
-                }
-            }
-        }
         let mut color = super::intrinsics::color_rgba_auto(self.theme.on_surface());
         color[3] *= 0.6 * opacity;
         let family = self.resolve_family(&[]);
@@ -1095,6 +1371,8 @@ impl Interpreter {
         };
         p.retired_handlers.clear();
         p.captured.clear();
+        #[cfg(feature = "platform-textures")]
+        p.pending_texture_views.clear();
         let gone: Vec<PlatformEntry> = p.views.drain(..).flatten().collect();
         for entry in gone {
             #[cfg(feature = "platform-textures")]
@@ -1125,7 +1403,9 @@ impl Interpreter {
                 continue;
             }
             #[cfg(feature = "platform-textures")]
-            if entry.texture.is_some() {
+            if entry.texture.is_some()
+                && entry.presentation == PlatformPresentation::ExternalTexture
+            {
                 continue;
             }
             let live = frame.placements().iter().rev().find(|p| p.view == entry.id);
@@ -1261,4 +1541,14 @@ fn routed(entry: &PlatformEntry) -> bool {
         let _ = entry;
         false
     }
+}
+
+fn default_placeholder_lines(name: &str, anchor: Option<&Symbol>) -> Vec<String> {
+    let mut title = name.to_string();
+    if let Some(anchor) = anchor {
+        title.push_str(" \"");
+        title.push_str(anchor.as_str());
+        title.push('"');
+    }
+    vec![title]
 }

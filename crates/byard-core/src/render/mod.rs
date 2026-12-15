@@ -54,6 +54,11 @@ pub use ctx::{
     PipelineHandle, RenderCtx, TextureDesc, TextureFormat, TextureHandle, TextureKey, TextureLost,
     TextureRequest, TextureSource,
 };
+#[cfg(all(target_os = "linux", feature = "external-textures"))]
+pub use external::{
+    CompositorDmaBufFeedback, PlatformSubsurface, SubsurfaceBackend, SubsurfaceCallbacks,
+    SubsurfaceCommit,
+};
 #[cfg(feature = "external-textures")]
 pub use external::{
     DmaBufPlane, ExternalBackend, ExternalChain, ExternalFd, ExternalKey, ExternalSource,
@@ -66,6 +71,8 @@ pub use platform::{
     PlatformEmitter, PlatformPresenter, PlatformView, PlatformViewChange, PlatformViewError,
     PlatformViewId, PlatformViewInfo, PlatformViewMeta, PromotedOverlay,
 };
+#[cfg(feature = "platform-textures")]
+pub use platform::{PlatformPresentation, PresenterConditions, choose_presenter};
 #[cfg(feature = "platform-textures")]
 pub use platform_texture::PlatformTexture;
 pub use registry::{

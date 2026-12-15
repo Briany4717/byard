@@ -652,6 +652,157 @@ pub struct DmaBufSupport {
     pub formats: Vec<(u32, u64)>,
 }
 
+/// Formats shared by the compositor and the texture importer, in compositor order.
+#[cfg(all(target_os = "linux", feature = "external-textures"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompositorDmaBufFeedback {
+    /// DRM fourcc and modifier pairs.
+    pub formats: Vec<(u32, u64)>,
+}
+
+/// Completion callbacks delivered by a Wayland subsurface presenter to a producer.
+#[cfg(all(target_os = "linux", feature = "external-textures"))]
+pub trait SubsurfaceCallbacks: Send + Sync + 'static {
+    /// Called when the compositor's `wl_surface.frame` callback fires after
+    /// committing `buffer_id`.
+    fn rendered(&self, buffer_id: u64);
+
+    /// Called once the compositor has finished reading the buffer.
+    fn released(&self, buffer_id: u64);
+}
+
+/// Result of offering a producer frame to a Wayland subsurface presenter.
+#[cfg(all(target_os = "linux", feature = "external-textures"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubsurfaceCommit {
+    /// Attached and committed directly to the subsurface.
+    Committed,
+    /// Staged as the pending handoff buffer for the imminent switch to
+    /// subsurface mode on the main thread.
+    Deferred,
+    /// The view is presenting through the external texture path.
+    UseTexture,
+}
+
+/// Platform-owned Wayland subsurface presenter used by an out-of-process or
+/// external-buffer producer (`byard-webview`) without exposing Wayland crate
+/// types across the `byard` facade boundary.
+#[cfg(all(target_os = "linux", feature = "external-textures"))]
+pub trait SubsurfaceBackend: Send + Sync + 'static {
+    /// Compositor `zwp_linux_dmabuf_v1` format feedback.
+    fn feedback(&self) -> &CompositorDmaBufFeedback;
+
+    /// Whether the subsurface compositor supports `wp_alpha_modifier_v1`.
+    fn supports_alpha(&self) -> bool {
+        false
+    }
+
+    /// Installs completion callbacks for subsurface commits and buffer releases.
+    fn set_callbacks(&self, callbacks: Arc<dyn SubsurfaceCallbacks>);
+
+    /// Imports a ready buffer on first use and commits it to the subsurface.
+    ///
+    /// Returns [`SubsurfaceCommit::Committed`] if the buffer was attached and
+    /// committed to the subsurface, [`SubsurfaceCommit::Deferred`] if the
+    /// subsurface switch is pending on the main thread and the buffer was staged
+    /// for handoff, or [`SubsurfaceCommit::UseTexture`] if the view is
+    /// presenting through the external texture path instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable error if creating or committing the `wl_buffer`
+    /// fails.
+    fn commit_buffer(
+        &self,
+        generation: u64,
+        slot: usize,
+        buffer_id: u64,
+        source: &ExternalSource,
+    ) -> Result<SubsurfaceCommit, String>;
+
+    /// Releases any cached `wl_buffer` and syncobj resources for `buffer_id`.
+    fn drop_buffer(&self, buffer_id: u64);
+
+    /// Detaches any buffer currently held on the subsurface so memory pressure
+    /// can reclaim it.
+    fn clear(&self) {}
+
+    /// Whether the subsurface is currently the active presenter for this view.
+    fn is_active(&self) -> bool;
+}
+
+/// Shared handle to a platform subsurface presenter for a platform view on Linux.
+#[cfg(all(target_os = "linux", feature = "external-textures"))]
+#[derive(Clone)]
+pub struct PlatformSubsurface(Arc<dyn SubsurfaceBackend>);
+
+#[cfg(all(target_os = "linux", feature = "external-textures"))]
+impl fmt::Debug for PlatformSubsurface {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlatformSubsurface")
+            .field("active", &self.0.is_active())
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "external-textures"))]
+impl PlatformSubsurface {
+    /// Wraps a `SubsurfaceBackend` implementation.
+    #[must_use]
+    pub fn new(backend: Arc<dyn SubsurfaceBackend>) -> Self {
+        Self(backend)
+    }
+
+    /// Compositor `zwp_linux_dmabuf_v1` format feedback.
+    #[must_use]
+    pub fn feedback(&self) -> &CompositorDmaBufFeedback {
+        self.0.feedback()
+    }
+
+    /// Whether the subsurface compositor supports `wp_alpha_modifier_v1`.
+    #[must_use]
+    pub fn supports_alpha(&self) -> bool {
+        self.0.supports_alpha()
+    }
+
+    /// Installs completion callbacks for subsurface commits and buffer releases.
+    pub fn set_callbacks(&self, callbacks: Arc<dyn SubsurfaceCallbacks>) {
+        self.0.set_callbacks(callbacks);
+    }
+
+    /// Imports a ready buffer on first use and commits it to the subsurface.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable error if creating or committing the `wl_buffer`
+    /// fails.
+    pub fn commit_buffer(
+        &self,
+        generation: u64,
+        slot: usize,
+        buffer_id: u64,
+        source: &ExternalSource,
+    ) -> Result<SubsurfaceCommit, String> {
+        self.0.commit_buffer(generation, slot, buffer_id, source)
+    }
+
+    /// Releases any cached `wl_buffer` and syncobj resources for `buffer_id`.
+    pub fn drop_buffer(&self, buffer_id: u64) {
+        self.0.drop_buffer(buffer_id);
+    }
+
+    /// Detaches any buffer currently held on the subsurface.
+    pub fn clear(&self) {
+        self.0.clear();
+    }
+
+    /// Whether the subsurface is currently the active presenter for this view.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.0.is_active()
+    }
+}
+
 /// Capabilities of the active GPU device for importing external textures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(
@@ -1273,16 +1424,34 @@ impl ExternalChain {
     /// Marks `slot` as submitted with fence value `fence_value` and wakes the
     /// view if a [`Wake`](crate::Wake) is attached.
     pub fn submit(&self, slot: usize, fence_value: u64) {
-        self.submit_inner(slot, fence_value, None);
+        self.submit_inner(slot, fence_value, None, true);
     }
 
     /// Marks `slot` as submitted with explicit Linux synchronization `sync`
     /// and wakes the view if a [`Wake`](crate::Wake) is attached.
     pub fn submit_sync(&self, slot: usize, fence_value: u64, sync: ExternalSync) {
-        self.submit_inner(slot, fence_value, Some(sync));
+        self.submit_inner(slot, fence_value, Some(sync), true);
     }
 
-    fn submit_inner(&self, slot: usize, fence_value: u64, sync: Option<ExternalSync>) {
+    /// Marks `slot` as submitted without waking the view (for handoff inside an
+    /// already-active frame).
+    pub fn submit_quiet(&self, slot: usize, fence_value: u64) {
+        self.submit_inner(slot, fence_value, None, false);
+    }
+
+    /// Marks `slot` as submitted with explicit Linux synchronization `sync`
+    /// without waking the view.
+    pub fn submit_sync_quiet(&self, slot: usize, fence_value: u64, sync: ExternalSync) {
+        self.submit_inner(slot, fence_value, Some(sync), false);
+    }
+
+    fn submit_inner(
+        &self,
+        slot: usize,
+        fence_value: u64,
+        sync: Option<ExternalSync>,
+        notify_wake: bool,
+    ) {
         {
             let mut guard = self.inner.lock_state();
             if slot >= guard.slots.len() {
@@ -1294,12 +1463,13 @@ impl ExternalChain {
             guard.slots[slot].fence_value = fence_value;
             guard.slots[slot].sync = sync;
         }
-        if let Some(wake) = self
-            .inner
-            .wake
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
+        if notify_wake
+            && let Some(wake) = self
+                .inner
+                .wake
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
         {
             wake.view();
         }

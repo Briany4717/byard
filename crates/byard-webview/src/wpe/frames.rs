@@ -1,10 +1,11 @@
 //! The WPE side of the buffer chain. `GObject` references stay on this thread.
 
+use byard_core::render::{PlatformSubsurface, SubsurfaceCallbacks, SubsurfaceCommit};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::os::fd::BorrowedFd;
-use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Once};
 
 use byard::render::{
     DmaBufPlane, ExternalChain, ExternalFd, ExternalSource, ExternalSync, PlatformTexture,
@@ -21,20 +22,58 @@ const MAX_BUFFERS: usize = 8;
 pub(super) enum FrameEvent {
     Rendered,
     Released,
+    TextureReleased,
+    SurfaceReleased,
 }
 
 struct Slot {
     object: Object,
     busy: bool,
+    rendered: bool,
+    source: ExternalSource,
 }
 
 struct Buffers {
-    chain: ExternalChain,
+    surface: Option<PlatformSubsurface>,
     slots: Vec<Slot>,
     id: u64,
 }
 
+impl Drop for Buffers {
+    fn drop(&mut self) {
+        if let Some(surface) = &self.surface {
+            for index in 0..self.slots.len() {
+                surface.drop_buffer(buffer_id(self.id, index));
+            }
+        }
+    }
+}
+
+fn buffer_id(generation: u64, index: usize) -> u64 {
+    generation * 8 + index as u64
+}
+
+struct Callbacks {
+    worker: Worker,
+    page: u64,
+}
+impl Callbacks {
+    fn send(&self, id: u64, event: FrameEvent) {
+        self.worker
+            .send(Request::Frame(self.page, id / 8, (id % 8) as usize, event));
+    }
+}
+impl SubsurfaceCallbacks for Callbacks {
+    fn rendered(&self, id: u64) {
+        self.send(id, FrameEvent::Rendered);
+    }
+    fn released(&self, id: u64) {
+        self.send(id, FrameEvent::SurfaceReleased);
+    }
+}
+
 pub(super) struct Frames {
+    surface: Option<PlatformSubsurface>,
     page: u64,
     worker: Worker,
     texture: PlatformTexture,
@@ -46,8 +85,21 @@ pub(super) struct Frames {
 }
 
 impl Frames {
-    pub fn new(page: u64, worker: Worker, texture: PlatformTexture, wake: Wake) -> Self {
+    pub fn new(
+        page: u64,
+        worker: Worker,
+        texture: PlatformTexture,
+        wake: Wake,
+        surface: Option<PlatformSubsurface>,
+    ) -> Self {
+        if let Some(surface) = &surface {
+            surface.set_callbacks(Arc::new(Callbacks {
+                worker: worker.clone(),
+                page,
+            }));
+        }
         Self {
+            surface,
             page,
             worker,
             texture,
@@ -62,17 +114,32 @@ impl Frames {
     fn new_buffers(&self) -> Buffers {
         static NEXT_CHAIN: AtomicU64 = AtomicU64::new(1);
         let id = NEXT_CHAIN.fetch_add(1, Ordering::Relaxed);
-        let rendered = self.worker.clone();
-        let released = self.worker.clone();
+        let worker = self.worker.clone();
+        let wake = self.wake.clone();
         let page = self.page;
-        let chain = ExternalChain::retained(
-            MAX_BUFFERS,
-            move |slot| rendered.send(Request::Frame(page, id, slot, FrameEvent::Rendered)),
-            move |slot| released.send(Request::Frame(page, id, slot, FrameEvent::Released)),
+        let factory = Arc::new(move || {
+            let rendered = worker.clone();
+            let released = worker.clone();
+            let chain = ExternalChain::retained(
+                MAX_BUFFERS,
+                move |slot| rendered.send(Request::Frame(page, id, slot, FrameEvent::Rendered)),
+                move |slot| {
+                    released.send(Request::Frame(page, id, slot, FrameEvent::TextureReleased));
+                },
+            );
+            chain.set_wake(wake.clone());
+            chain
+        });
+        let free = self.worker.clone();
+        self.texture.begin_generation(id, factory());
+        self.texture.set_coordination_hooks(
+            factory,
+            Arc::new(move |generation, slot| {
+                free.send(Request::Frame(page, generation, slot, FrameEvent::Released));
+            }),
         );
-        chain.set_wake(self.wake.clone());
         Buffers {
-            chain,
+            surface: self.surface.clone(),
             slots: Vec::new(),
             id,
         }
@@ -98,9 +165,6 @@ impl Frames {
             self.retired.borrow_mut().insert(old.id, old);
         }
         let set = current.get_or_insert_with(|| self.new_buffers());
-        if set.chain.is_lost() {
-            return Err("the GPU lost the WPE buffer chain");
-        }
         let (index, import) = if let Some(index) = set
             .slots
             .iter()
@@ -120,6 +184,8 @@ impl Frames {
             set.slots.push(Slot {
                 object,
                 busy: false,
+                rendered: false,
+                source: source.clone(),
             });
             let format = match source.default_format() {
                 TextureFormat::Rgba8Unorm => TextureFormat::Rgba8Srgb,
@@ -127,12 +193,50 @@ impl Frames {
             };
             (index, Some((source, format)))
         };
-        set.slots[index].busy = true;
-        self.texture.submit(&set.chain, index, import);
+        let id = buffer_id(set.id, index);
+        if let Some((source, format)) = import {
+            self.texture
+                .register_slot(set.id, index, id, source, format);
+        }
+        let slot = &mut set.slots[index];
+        slot.busy = true;
+        slot.rendered = false;
+        if let Some(surface) = &self.surface {
+            match surface.commit_buffer(set.id, index, id, &slot.source) {
+                Ok(SubsurfaceCommit::Committed) => {
+                    self.texture
+                        .record_subsurface_commit(set.id, index, ExternalSync::None);
+                    if self.texture.mark_subsurface_frame() {
+                        self.wake.frame();
+                    }
+                    return Ok(());
+                }
+                Ok(SubsurfaceCommit::Deferred) => {
+                    return Ok(());
+                }
+                Ok(SubsurfaceCommit::UseTexture) => {}
+                Err(error) => {
+                    self.warned
+                        .call_once(|| eprintln!("byard: WebView: {error}"));
+                    self.texture.set_subsurface_caps(false, false);
+                }
+            }
+        }
+        self.texture
+            .submit_texture(set.id, index, ExternalSync::None);
         Ok(())
     }
 
     pub fn complete(&self, api: &'static Api, view: Ptr, id: u64, index: usize, event: FrameEvent) {
+        let event = match event {
+            FrameEvent::TextureReleased if !self.texture.release_texture(id, index) => return,
+            FrameEvent::SurfaceReleased if !self.texture.release_subsurface(id, index) => return,
+            FrameEvent::Rendered => {
+                self.texture.mark_subsurface_rendered(id, index);
+                FrameEvent::Rendered
+            }
+            _ => FrameEvent::Released,
+        };
         let object = {
             let mut current = self.current.borrow_mut();
             let mut retired = self.retired.borrow_mut();
@@ -148,6 +252,10 @@ impl Frames {
             };
             if matches!(event, FrameEvent::Released) {
                 slot.busy = false;
+            } else if slot.rendered {
+                return;
+            } else {
+                slot.rendered = true;
             }
             // SAFETY: the slot owns a reference; keep it alive across signal dispatch.
             let object = unsafe { Object::retain(api, slot.object.ptr()) };
@@ -161,7 +269,7 @@ impl Frames {
             unsafe {
                 match event {
                     FrameEvent::Rendered => (api.wpe_view_buffer_rendered)(view, object.ptr()),
-                    FrameEvent::Released => (api.wpe_view_buffer_released)(view, object.ptr()),
+                    _ => (api.wpe_view_buffer_released)(view, object.ptr()),
                 }
             }
         }
@@ -174,6 +282,9 @@ impl Frames {
             self.retired.borrow_mut().insert(old.id, old);
         }
         self.texture.clear();
+        if let Some(surface) = &self.surface {
+            surface.clear();
+        }
         self.wake.frame();
     }
 

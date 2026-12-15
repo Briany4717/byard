@@ -1379,6 +1379,11 @@ pub(super) struct PlatformState {
     /// wherever the pointer is, until the release (RFC-0075 §4).
     pub(super) captured:
         std::collections::HashMap<(byard_core::SurfaceId, byard_core::platform::PointerId), usize>,
+    /// Texture-capable platform views painted during the main tree walk,
+    /// whose presenter choice (`Subsurface` vs `ExternalTexture`) is resolved
+    /// once the rest of the main tree has emitted over them.
+    #[cfg(feature = "platform-textures")]
+    pending_texture_views: Vec<platform_views::PendingTextureView>,
 }
 
 /// What the logic side keeps about one platform-view element (RFC-0069 §2).
@@ -1399,6 +1404,9 @@ pub(super) struct PlatformEntry {
     /// The prop values already sent, so only changes are queued.
     #[cfg(feature = "platform-textures")]
     pub(super) texture: Option<byard_core::render::PlatformTexture>,
+    /// Which presentation mode this view used on the most recent frame.
+    #[cfg(feature = "platform-textures")]
+    pub(super) presentation: byard_core::render::PlatformPresentation,
     pub(super) sent: Vec<(Symbol, HostValue)>,
     /// This frame's lowered handlers, by declared event name.
     pub(super) handlers: Vec<(String, super::events::Action)>,
@@ -2485,6 +2493,8 @@ impl Interpreter {
         self.clear_rendered_platform_slots();
         if let Some(p) = &mut self.platform {
             p.painted.clear();
+            #[cfg(feature = "platform-textures")]
+            p.pending_texture_views.clear();
         }
         self.overlay_paint_depth = 0;
         // Persistent textures of views that unmounted since the last frame are
@@ -2857,6 +2867,12 @@ impl Interpreter {
         // laid out again. Nothing here can move an anchor, so the second pass
         // settles in one go rather than iterating.
         self.apply_match_widths(&overlay_layouts, width, height);
+
+        // Decide per-view presenter (`Subsurface` vs `ExternalTexture`) once
+        // all non-overlay content of the main tree has been emitted, before
+        // overlays check `overlaps_platform_view`.
+        #[cfg(feature = "platform-textures")]
+        self.resolve_platform_presenters(frame);
 
         // RFC-0017 overlay phase: emit each overlay's children *after* the main
         // tree, so their emission-order depth is nearer and they composite on

@@ -210,9 +210,7 @@ impl Hosts {
         #[cfg(all(feature = "platform-textures", target_os = "linux"))]
         if (old_scale - window.scale_factor()).abs() > f64::EPSILON {
             for live in &mut self.live {
-                if live.surface != window.surface()
-                    || !matches!(live.host, backend::HostView::Texture)
-                {
+                if live.surface != window.surface() || live.emitter.texture().is_none() {
                     continue;
                 }
                 if let Some(placement) = &live.shown {
@@ -235,7 +233,7 @@ impl Hosts {
         emitter: &PlatformEmitter,
     ) -> Option<backend::HostView> {
         #[cfg(all(feature = "platform-textures", target_os = "linux"))]
-        if emitter.texture().is_some() {
+        if emitter.texture().is_some() && !self.backend.wayland_host(surface) {
             return Some(backend::HostView::Texture);
         }
         #[cfg(not(all(feature = "platform-textures", target_os = "linux")))]
@@ -398,24 +396,31 @@ impl Hosts {
                     emitter.clone(),
                     wake.clone(),
                 );
+                #[cfg(all(feature = "platform-textures", target_os = "linux"))]
+                let mut host = host;
+                #[cfg(all(feature = "platform-textures", target_os = "linux"))]
+                if let backend::HostView::Wayland(child) = &mut host
+                    && let Some(texture) = emitter.texture()
+                {
+                    cx = cx.with_subsurface(child.init_presenter(texture));
+                }
                 if let Err(e) = instance.create(&mut cx) {
+                    host.remove();
                     #[cfg(all(feature = "platform-textures", target_os = "linux"))]
                     if emitter.texture().is_some() && !self.texture_errors.insert(e.to_string()) {
                         return;
                     }
                     eprintln!("byard: {e}");
-                    host.remove();
                     return;
                 }
                 // Hidden until a placement shows it: a view mounted inside a
                 // screen that never paints must not flash at the origin.
                 host.place(
                     &Placement {
-                        view: *view,
-                        rect: byard_core::frame::Rect::default(),
                         clip: None,
                         opacity: 0.0,
                         visible: false,
+                        ..Placement::new(*view, byard_core::frame::Rect::default())
                     },
                     self.backend.scale(*surface),
                 );

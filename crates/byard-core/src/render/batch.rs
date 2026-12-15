@@ -240,6 +240,12 @@ impl NativeBatches {
             batch.texture = Some(texture);
         }
     }
+
+    /// Moves the last `count` batches to a reserved position in draw order.
+    #[cfg(feature = "platform-textures")]
+    pub(crate) fn insert_tail(&mut self, at: usize, count: usize) {
+        self.entries[at..self.live].rotate_right(count);
+    }
 }
 
 #[cfg(test)]

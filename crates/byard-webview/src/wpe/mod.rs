@@ -65,7 +65,27 @@ impl Engine for Platform {
             .ok_or_else(|| {
                 PlatformViewError::Unsupported("WebView requires Vulkan DMA-BUF import".into())
             })?;
+        let mut gpu = gpu;
+        let subsurface = host
+            .subsurface()
+            .filter(|surface| {
+                surface.feedback().formats.iter().any(|&(code, _)| {
+                    matches!(
+                        code,
+                        byard::render::drm_fourcc::ARGB8888 | byard::render::drm_fourcc::ABGR8888
+                    )
+                })
+            })
+            .cloned();
+        if let Some(surface) = &subsurface {
+            Arc::make_mut(&mut gpu)
+                .formats
+                .clone_from(&surface.feedback().formats);
+            texture.set_subsurface_caps(true, surface.supports_alpha());
+            host.wake().frame();
+        }
         Worker::start(api)?.create(NewPage {
+            subsurface,
             gpu,
             texture,
             emitter,
@@ -143,6 +163,7 @@ impl Drop for Page {
 }
 
 struct NewPage {
+    subsurface: Option<byard_core::render::PlatformSubsurface>,
     gpu: Arc<DmaBufSupport>,
     texture: PlatformTexture,
     emitter: PlatformEmitter,
@@ -268,6 +289,7 @@ enum PageState {
 }
 
 struct SleepingPage {
+    subsurface: Option<byard_core::render::PlatformSubsurface>,
     gpu: Arc<DmaBufSupport>,
     texture: PlatformTexture,
     emitter: PlatformEmitter,
@@ -623,6 +645,7 @@ impl RunLoop {
                     return;
                 };
                 let init = NewPage {
+                    subsurface: sleeping.subsurface.clone(),
                     gpu: Arc::clone(&sleeping.gpu),
                     texture: sleeping.texture.clone(),
                     emitter: sleeping.emitter.clone(),
@@ -713,6 +736,7 @@ impl RunLoop {
         let emitter = page.emitter.clone();
         let wake = page.wake.clone();
         let sleeping = SleepingPage {
+            subsurface: page.subsurface.clone(),
             gpu: Arc::clone(&page.gpu),
             texture: page.texture.clone(),
             emitter: emitter.clone(),
@@ -798,7 +822,9 @@ impl RunLoop {
         let Some(platform) = &self.platform else {
             return Err(PlatformViewError::Failed("ByardDisplay unavailable".into()));
         };
-        if *platform.gpu != *init.gpu {
+        if platform.gpu.primary_node != init.gpu.primary_node
+            || platform.gpu.render_node != init.gpu.render_node
+        {
             return Err(PlatformViewError::Unsupported(
                 "WebView requires the same Vulkan device for every page".into(),
             ));
@@ -907,6 +933,7 @@ struct WebKitPage {
     zoom: f64,
     emitter: PlatformEmitter,
     wake: Wake,
+    subsurface: Option<byard_core::render::PlatformSubsurface>,
     gpu: Arc<DmaBufSupport>,
     texture: PlatformTexture,
     signals: Vec<libc::c_ulong>,
@@ -916,6 +943,7 @@ struct WebKitPage {
 struct PageAttach {
     id: u64,
     worker: Worker,
+    subsurface: Option<byard_core::render::PlatformSubsurface>,
     gpu: Arc<DmaBufSupport>,
     texture: PlatformTexture,
     emitter: PlatformEmitter,
@@ -980,6 +1008,7 @@ impl WebKitPage {
             PageAttach {
                 id,
                 worker,
+                subsurface: init.subsurface,
                 gpu: init.gpu,
                 texture: init.texture,
                 emitter: init.emitter,
@@ -1011,6 +1040,7 @@ impl WebKitPage {
             PageAttach {
                 id: existing.id,
                 worker: existing.frames.worker(),
+                subsurface: existing.subsurface.clone(),
                 gpu: Arc::clone(&existing.gpu),
                 texture: existing.texture.clone(),
                 emitter: existing.emitter.clone(),
@@ -1047,6 +1077,7 @@ impl WebKitPage {
             config.worker.clone(),
             config.texture.clone(),
             config.wake.clone(),
+            config.subsurface.clone(),
         ));
         // SAFETY: this wires the WebKit view with our live WPEDisplay,
         // and all GObjects and signal callbacks are confined to the WPE thread.
@@ -1095,6 +1126,7 @@ impl WebKitPage {
                 zoom: config.zoom,
                 emitter: config.emitter,
                 wake: config.wake,
+                subsurface: config.subsurface,
                 gpu: config.gpu,
                 texture: config.texture,
                 signals,

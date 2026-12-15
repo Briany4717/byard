@@ -317,11 +317,70 @@ impl HostView {
     }
 }
 
+/// The window surface and logical origin of a live Wayland promoted overlay
+/// subsurface, so the Wayland shell backend routes input over it back to its
+/// window in window coordinates (RFC-0069 §6).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OverlayRoute {
+    pub(crate) surface: byard_core::SurfaceId,
+    pub(crate) origin: (f32, f32),
+}
+
+struct RegisteredOverlay {
+    wl: ObjectId,
+    route: OverlayRoute,
+}
+
+thread_local! {
+    static OVERLAY_ROUTES: RefCell<Vec<RegisteredOverlay>> = const { RefCell::new(Vec::new()) };
+}
+
+fn register_overlay(wl: ObjectId, route: OverlayRoute) {
+    OVERLAY_ROUTES.with(|routes| {
+        let mut routes = routes.borrow_mut();
+        if let Some(entry) = routes.iter_mut().find(|entry| entry.wl == wl) {
+            entry.route = route;
+        } else {
+            routes.push(RegisteredOverlay { wl, route });
+        }
+    });
+}
+
+fn unregister_overlay(wl: &ObjectId) {
+    OVERLAY_ROUTES.with(|routes| {
+        routes.borrow_mut().retain(|entry| &entry.wl != wl);
+    });
+}
+
+/// The owning window surface and logical origin of `wl`, if `wl` is a live
+/// Wayland promoted overlay subsurface.
+pub(crate) fn overlay_route(wl: &WlSurface) -> Option<OverlayRoute> {
+    OVERLAY_ROUTES.with(|routes| {
+        let routes = routes.borrow();
+        if routes.is_empty() {
+            return None;
+        }
+        let id = wl.id();
+        routes
+            .iter()
+            .find(|entry| entry.wl == id)
+            .map(|entry| entry.route)
+    })
+}
+
+/// Whether `wl` is still a live Wayland promoted overlay subsurface.
+pub(crate) fn is_live_overlay(wl: &ObjectId) -> bool {
+    OVERLAY_ROUTES.with(|routes| {
+        let routes = routes.borrow();
+        !routes.is_empty() && routes.iter().any(|entry| &entry.wl == wl)
+    })
+}
+
 impl Wayland {
     /// Makes the child surface of a promoted overlay (RFC-0069 §6): a
     /// subsurface of `parent` in synchronised mode, so its moves land with the
     /// parent's commit that presents the frame under it.
-    pub(super) fn make_overlay(&self, parent: &Surface) -> Overlay {
+    pub(super) fn make_overlay(&self, parent: &Surface, owner: byard_core::SurfaceId) -> Overlay {
         let surface = self.compositor.create_surface(&self.queue, ());
         let subsurface =
             self.subcompositor
@@ -334,6 +393,7 @@ impl Wayland {
         surface.set_input_region(None);
         Overlay {
             conn: self.conn.clone(),
+            owner,
             target: Surface {
                 display: parent.display,
                 surface,
@@ -348,6 +408,7 @@ impl Wayland {
 /// overlay into through a wgpu surface of its own (RFC-0069 §6).
 pub(super) struct Overlay {
     conn: Connection,
+    owner: byard_core::SurfaceId,
     target: Surface,
     subsurface: WlSubsurface,
     viewport: Option<WpViewport>,
@@ -358,12 +419,20 @@ impl Overlay {
     /// it this frame, the top platform view, or the window itself.
     #[allow(
         clippy::cast_possible_truncation,
-        reason = "a logical position and size are far inside i32"
+        clippy::cast_precision_loss,
+        reason = "a logical position and size are far inside i32 and exact in f32"
     )]
     pub(super) fn place(&self, rect: byard_core::frame::Rect, scale: f64, below: &WlSurface) {
+        let (x, y) = (rect.x.round() as i32, rect.y.round() as i32);
         self.subsurface.place_above(below);
-        self.subsurface
-            .set_position(rect.x.round() as i32, rect.y.round() as i32);
+        self.subsurface.set_position(x, y);
+        register_overlay(
+            self.target.surface.id(),
+            OverlayRoute {
+                surface: self.owner,
+                origin: (x as f32, y as f32),
+            },
+        );
         if let Some(viewport) = &self.viewport {
             viewport.set_destination(
                 (rect.width.round() as i32).max(1),
@@ -391,12 +460,19 @@ impl Overlay {
     }
 
     pub(super) fn remove(&self) {
+        unregister_overlay(&self.target.surface.id());
         if let Some(viewport) = &self.viewport {
             viewport.destroy();
         }
         self.subsurface.destroy();
         self.target.surface.destroy();
         let _ = self.conn.flush();
+    }
+}
+
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        unregister_overlay(&self.target.surface.id());
     }
 }
 

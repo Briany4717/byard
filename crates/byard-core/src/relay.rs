@@ -2867,7 +2867,7 @@ mod tests {
 
     /// Runs an `AskingRuntime` until it settles and returns how many times it
     /// woke the renderer.
-    fn wakes_for(frames: usize) -> usize {
+    fn wakes_for(frames: usize, expected: usize) -> usize {
         let relay = Arc::new(Relay::new().unwrap());
         let woke = Arc::new(AtomicUsize::new(0));
         let woke_cb = Arc::clone(&woke);
@@ -2877,9 +2877,14 @@ mod tests {
         let handle =
             Relay::spawn_logic_from_view(&relay, move |_arena| Box::new(AskingRuntime { frames }))
                 .unwrap();
-        // Long enough for every asked-for tick (with no renderer, each waits
-        // out its pace) and then many idle parks: a settled runtime must stay
-        // asleep through them.
+        // Every asked-for tick first (with no renderer, each waits out its
+        // pace, and a loaded machine can take far longer than the paces add
+        // up to), then many idle parks: a settled runtime must stay asleep
+        // through them.
+        let start = Instant::now();
+        while woke.load(Ordering::SeqCst) < expected && start.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(1));
+        }
         thread::sleep(FRAME_PACE + UNSEEN_PACE * 3);
         relay.request_shutdown();
         relay.wake_logic();
@@ -2990,9 +2995,13 @@ mod tests {
         // without this it waited for the next mouse move.
         // One wake per tick that asked for another, and one for the frame
         // in which it stopped asking, which nothing else would draw.
-        assert_eq!(wakes_for(3), 3, "one wake per tick that asked for another");
         assert_eq!(
-            wakes_for(0),
+            wakes_for(3, 3),
+            3,
+            "one wake per tick that asked for another"
+        );
+        assert_eq!(
+            wakes_for(0, 1),
             1,
             "a runtime that never asks is woken for its first frame only"
         );

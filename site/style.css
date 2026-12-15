@@ -60,6 +60,9 @@
   --font-display: "Gantari", system-ui, sans-serif;
   --font-ui: "Manrope", system-ui, sans-serif;
   --font-mono: "Space Mono", ui-monospace, monospace;
+
+  /* One tile of a flat-top hexagon grid, 14 px a side, used as a mask. */
+  --hex-grid: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='42' height='24.249' viewBox='0 0 42 24.249'%3E%3Cpath d='M0 12.1244L7 0H21L28 12.1244L21 24.2487H7ZM28 12.1244H42' fill='none' stroke='black' stroke-width='1'/%3E%3C/svg%3E");
 }
 
 * { box-sizing: border-box; }
@@ -205,51 +208,38 @@ button.button { padding: 0; border: 0; background: none; cursor: pointer; }
   to { inset: calc(-1 * var(--space-1)); }
 }
 
-/* The box: a button grown into a container. A plate sits between two stems,
-   as in the buttons, and each stem carries a registration mark at both ends,
-   so the pair reads as brackets around what the box holds. On hover the
-   brackets close in by steps and print amber, then dry back. */
+/* The panel: a container. A square plate one shade lighter than the page,
+   ruled by a hairline. A grid of hexagons is printed faintly in the top right
+   corner and fades out before it reaches the text, with a little amber where it
+   starts. On hover the rule darkens. */
 
-@property --bracket {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #101114;
-}
-.bracket {
-  --bracket: var(--ink-100);
+.panel {
   --plate: var(--paper-000);
+  --hex-ink: light-dark(rgb(16 17 20 / 0.13), rgb(243 241 236 / 0.1));
+  --hex-glow: light-dark(rgb(232 163 0 / 0.16), rgb(255 192 58 / 0.12));
   position: relative;
-  padding: var(--space-5) calc(var(--space-2) + var(--space-5));
-  background: linear-gradient(var(--plate), var(--plate)) center / calc(100% - 2 * var(--space-2)) 100% no-repeat;
-  transition: --bracket var(--duration-dry) ease-in;
+  isolation: isolate;
+  padding: var(--space-5);
+  background: var(--plate);
+  border: var(--border-hair) solid var(--line-100);
+  transition: border-color var(--duration-quick) linear;
 }
-.bracket::before, .bracket::after {
+.panel::before, .panel::after {
   content: "";
   position: absolute;
-  z-index: 1;
-  inset-block: 0;
-  width: var(--space-3);
+  inset: 0;
+  z-index: -1;
   pointer-events: none;
-  background-repeat: no-repeat;
-  transition: transform var(--duration-snap) steps(2, jump-none);
 }
-.bracket::before {
-  left: 0;
-  background-image: linear-gradient(var(--bracket), var(--bracket)), linear-gradient(var(--bracket), var(--bracket)), linear-gradient(var(--bracket), var(--bracket));
-  background-position: left, top left, bottom left;
-  background-size: var(--space-1) 100%, var(--space-3) 2px, var(--space-3) 2px;
+.panel::before {
+  background: var(--hex-ink);
+  mask: var(--hex-grid) 0 0 / 42px 24.249px repeat, radial-gradient(110% 90% at 100% 0, #000, rgb(0 0 0 / 0.45) 35%, transparent 70%);
+  mask-composite: intersect;
 }
-.bracket::after {
-  right: 0;
-  background-image: linear-gradient(var(--bracket), var(--bracket)), linear-gradient(var(--bracket), var(--bracket)), linear-gradient(var(--bracket), var(--bracket));
-  background-position: right, top right, bottom right;
-  background-size: var(--space-1) 100%, var(--space-3) 2px, var(--space-3) 2px;
-}
-.bracket:is(:hover, :focus-within) { --bracket: var(--signal-500); transition: none; }
-.bracket:is(:hover, :focus-within)::before { transform: translateX(3px); }
-.bracket:is(:hover, :focus-within)::after { transform: translateX(-3px); }
+.panel::after { background: radial-gradient(280px circle at 100% 0, var(--hex-glow), transparent 70%); }
+.panel:is(:hover, :focus-within) { border-color: var(--line-200); }
 @media (prefers-reduced-motion: reduce) {
-  .bracket, .bracket::before, .bracket::after { transition: none; }
+  .panel { transition: none; }
 }
 
 /* The sample: the code and the window it draws, on one sheet. */
@@ -757,7 +747,8 @@ footer {
 
 /* The release: the one card in amber. */
 
-.card.release { --plate: var(--signal-500); grid-column: span 12; }
+.card.release { --plate: var(--signal-500); --hex-ink: rgb(16 17 20 / 0.14); --hex-glow: transparent; grid-column: span 12; border-color: var(--signal-500); }
+.card.release:is(:hover, :focus-within) { border-color: #101114; }
 .card.release, .card.release h3, .card.release p, .card.release a { color: #101114; }
 .card.release h3 { font-size: 32px; line-height: 36px; letter-spacing: -0.02em; }
 .card.release .release-name { display: flex; align-items: center; gap: var(--space-3); }
@@ -855,11 +846,27 @@ footer .cols a:hover { color: var(--signal-600); }
 :root[data-theme=dark] :is(.band, .inverse) .on-dark { display: none; }
 
 /* The cover: the bar and the hero in one band. The hero is centred over a few
-   fireflies drifting in the dark (fireflies.js): the release, the name, one
+   fireflies drifting in the dark (fireflies.js) and the hexagon grid, which
+   fades out from the top: the release, the name, one
    line, the ways to begin, and a row of places to go next. */
 
 .top.band { padding-block: var(--space-5); }
 .hero { position: relative; isolation: isolate; }
+.hero::before, .hero::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto auto calc(50% - 50vw);
+  z-index: -2;
+  width: 100vw;
+  height: 100%;
+  pointer-events: none;
+}
+.hero::before {
+  background: light-dark(rgb(16 17 20 / 0.13), rgb(243 241 236 / 0.1));
+  mask: var(--hex-grid) 0 0 / 42px 24.249px repeat, radial-gradient(60% 80% at 50% 0, #000, rgb(0 0 0 / 0.5) 45%, transparent 80%);
+  mask-composite: intersect;
+}
+.hero::after { background: radial-gradient(520px circle at 50% 0, light-dark(rgb(232 163 0 / 0.16), rgb(255 192 58 / 0.12)), transparent 70%); }
 main > section.hero { padding-block: var(--space-9); }
 .fireflies {
   position: absolute;
@@ -926,14 +933,14 @@ main > section.hero { padding-block: var(--space-9); }
 
 /* Icons in the sections: in the line of the heading, small and quiet. */
 
-.bracket :is(h2, h3) { display: flex; align-items: center; gap: var(--space-3); }
-.bracket :is(h2, h3) > .icon { width: 20px; height: 20px; color: var(--ink-300); }
+.panel :is(h2, h3) { display: flex; align-items: center; gap: var(--space-3); }
+.panel :is(h2, h3) > .icon { width: 20px; height: 20px; color: var(--ink-300); }
 .card.release h3 > .icon { color: inherit; }
 .cli h3 { display: flex; align-items: center; gap: var(--space-2); }
 .cli h3 .icon { width: 20px; height: 20px; }
 .theme .icon { width: 16px; height: 16px; }
 
-/* Where it comes from: a bento of boxes between brackets. The why and the
+/* Where it comes from: a bento of panels. The why and the
    mark on top, the thesis beside the dates, and the two counts under it. The
    mark sits on the one box in the other scheme. */
 
@@ -956,7 +963,7 @@ main > section.hero { padding-block: var(--space-9); }
 .tile .label { margin: 0; color: var(--ink-300); font: 400 12px/16px var(--font-mono); }
 .why { margin: 0; font: 400 24px/34px var(--font-display); letter-spacing: -0.01em; max-width: 34ch; }
 
-.inverse { --plate: var(--ink-100); color: var(--paper-100); }
+.inverse { --plate: var(--ink-100); --hex-ink: light-dark(rgb(243 241 236 / 0.1), rgb(16 17 20 / 0.13)); color: var(--paper-100); border-color: var(--ink-100); }
 .t-mark { align-content: space-between; justify-items: start; min-height: 240px; }
 .t-mark img { width: 96px; height: 96px; }
 .t-mark figcaption { color: inherit; font-size: 15px; line-height: 23px; max-width: 26ch; }

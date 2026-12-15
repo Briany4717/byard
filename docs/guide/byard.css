@@ -459,36 +459,36 @@ blockquote > :last-child { margin-bottom: 0; }
 .blockquote-tag-title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; color: var(--ink-100); font-weight: 500; }
 .blockquote-tag-title svg { width: 16px; height: 16px; fill: var(--tag); }
 
-/* The box: a plate between two stems, each with a registration mark at both
-   ends. On hover the brackets close in by two steps and print amber, then
-   dry back. Cards and exercises use it. */
+/* The panel: a square plate one shade lighter than the page, ruled by a
+   hairline, with a grid of hexagons printed faintly in the top right corner
+   that fades out before the text. On hover the rule darkens. Cards and
+   exercises use it. */
 
-@property --bracket { syntax: "<color>"; inherits: true; initial-value: #101114; }
 .cards ul > li, .exercise {
-  --bracket: var(--line-200);
   position: relative;
-  padding: 20px 28px;
-  background: linear-gradient(var(--paper-000), var(--paper-000)) center / calc(100% - 16px) 100% no-repeat;
-  transition: --bracket var(--dry) ease-in;
+  isolation: isolate;
+  padding: 20px 24px;
+  background: var(--paper-000);
+  border: 1px solid var(--line-100);
+  transition: border-color var(--quick) linear;
 }
 :is(.cards ul > li, .exercise)::before, :is(.cards ul > li, .exercise)::after {
   content: "";
   position: absolute;
-  inset-block: 0;
-  width: 12px;
+  inset: 0;
+  z-index: -1;
   pointer-events: none;
-  background-image: linear-gradient(var(--bracket), var(--bracket)), linear-gradient(var(--bracket), var(--bracket)), linear-gradient(var(--bracket), var(--bracket));
-  background-repeat: no-repeat;
-  background-size: 3px 100%, 12px 2px, 12px 2px;
-  transition: transform var(--snap) steps(2, jump-none);
 }
-:is(.cards ul > li, .exercise)::before { left: 0; background-position: left, top left, bottom left; }
-:is(.cards ul > li, .exercise)::after { right: 0; background-position: right, top right, bottom right; }
-:is(.cards ul > li, .exercise):is(:hover, :focus-within) { --bracket: var(--signal-500); transition: none; }
-:is(.cards ul > li, .exercise):is(:hover, :focus-within)::before { transform: translateX(3px); }
-:is(.cards ul > li, .exercise):is(:hover, :focus-within)::after { transform: translateX(-3px); }
+:is(.cards ul > li, .exercise)::before {
+  background: color-mix(in srgb, var(--ink-100) 12%, transparent);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='42' height='24.249' viewBox='0 0 42 24.249'%3E%3Cpath d='M0 12.1244L7 0H21L28 12.1244L21 24.2487H7ZM28 12.1244H42' fill='none' stroke='black' stroke-width='1'/%3E%3C/svg%3E") 0 0 / 42px 24.249px repeat,
+    radial-gradient(110% 90% at 100% 0, #000, rgb(0 0 0 / 0.45) 35%, transparent 70%);
+  mask-composite: intersect;
+}
+:is(.cards ul > li, .exercise)::after { background: radial-gradient(280px circle at 100% 0, color-mix(in srgb, var(--signal-500) 14%, transparent), transparent 70%); }
+:is(.cards ul > li, .exercise):is(:hover, :focus-within) { border-color: var(--line-200); }
 @media (prefers-reduced-motion: reduce) {
-  :is(.cards ul > li, .exercise), :is(.cards ul > li, .exercise)::before, :is(.cards ul > li, .exercise)::after { transition: none; }
+  :is(.cards ul > li, .exercise) { transition: none; }
 }
 
 .cards ul {
@@ -519,7 +519,7 @@ blockquote > :last-child { margin-bottom: 0; }
 .exercise .done {
   position: absolute;
   top: 20px;
-  right: 28px;
+  right: 24px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -541,7 +541,7 @@ blockquote > :last-child { margin-bottom: 0; }
 }
 .exercise .done[aria-pressed="true"] { color: var(--success-500); border-color: currentColor; }
 .exercise .done[aria-pressed="true"]::before { border: 0; background: currentColor; mask: url("byard-brand/check.svg") center / 14px no-repeat; }
-.exercise.is-done { --bracket: var(--success-500); }
+.exercise.is-done { border-color: var(--success-500); }
 
 details { margin: 0 0 8px; }
 details > summary {

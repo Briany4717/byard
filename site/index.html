@@ -68,19 +68,19 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
   </section>
 
   <section class="whys" aria-label="Why Byard">
-    <div class="bracket">
+    <div class="panel">
       <h2><i class="icon i-chip" aria-hidden="true"></i>Nothing in between</h2>
       <p>Your views, your Rust and the GPU. No web view, no browser engine, no JavaScript and
         no garbage collector. Frames go to Metal, Direct3D 12, Vulkan or OpenGL.</p>
       <a href="guide/latest/introduction.html">Introduction</a>
     </div>
-    <div class="bracket">
+    <div class="panel">
       <h2><i class="icon i-gear" aria-hidden="true"></i>Rust when you need it</h2>
       <p>Controllers and native views are plain Rust. Byard generates the bindings between
         them and your views, so there is no bridge or serializer to write.</p>
       <a href="guide/latest/rust-controllers.html">Controllers</a>
     </div>
-    <div class="bracket">
+    <div class="panel">
       <h2><i class="icon i-tag" aria-hidden="true"></i>Yours to ship</h2>
       <p>MIT or Apache 2.0, whichever you choose. No royalty, no commercial license and no
         copyleft on the apps you make.</p>
@@ -117,22 +117,22 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
     </div>
 
     <ul class="traits">
-      <li class="bracket">
+      <li class="panel">
         <h3><i class="icon i-auto" aria-hidden="true"></i>State that redraws itself</h3>
         <p>A <code>var</code> is state. Whatever reads it changes when it does, with no
           listener to attach and no state object to update.</p>
       </li>
-      <li class="bracket">
+      <li class="panel">
         <h3><i class="icon i-sliders" aria-hidden="true"></i>Styles you already know</h3>
         <p>Padding, gap, colour and radius, with <code>on hover</code>, <code>on pressed</code>
           and <code>on width &gt;= 600</code> for states and window sizes.</p>
       </li>
-      <li class="bracket">
+      <li class="panel">
         <h3><i class="icon i-check" aria-hidden="true"></i>Checked before it runs</h3>
         <p><code>byard check</code> finds type errors in every file before a window opens, and
           gives CI an exit code.</p>
       </li>
-      <li class="bracket">
+      <li class="panel">
         <h3><i class="icon i-download" aria-hidden="true"></i>Data without glue</h3>
         <p>HTTP, JSON, timers and storage are part of the language. A weather app that reads a
           public API and keeps its settings needs no Rust.</p>
@@ -378,21 +378,21 @@ View Tag(label: Str, tint: Int = 0x101114) {
     <div class="courses" aria-labelledby="courses-title">
       <h3 id="courses-title">Four courses, each with exercises</h3>
       <ul class="traits">
-        <li class="bracket">
+        <li class="panel">
           <h4><a href="guide/dev/learn/byld.html">Learning byld</a></h4>
           <p>The tags app above, step by step, with six exercises and a solution for each.</p>
         </li>
-        <li class="bracket">
+        <li class="panel">
           <h4><a href="guide/dev/learn/building.html">Building principles</a></h4>
           <p>Small views with one job, values down and actions up, enums for what a value can
             be, and the theme in place of literals.</p>
         </li>
-        <li class="bracket">
+        <li class="panel">
           <h4><a href="guide/dev/learn/development.html">Development</a></h4>
           <p>A working session from <code>byard new</code> to a check on every push: the
             reload, the errors, pictures, the formatter and tests.</p>
         </li>
-        <li class="bracket">
+        <li class="panel">
           <h4><a href="guide/dev/learn/principles.html">The Byard principles</a></h4>
           <p>Why there is nothing between your views and the GPU, why a view never waits and
             why an idle app draws nothing.</p>
@@ -453,20 +453,20 @@ View Tag(label: Str, tint: Int = 0x101114) {
       <h2 id="origin-title">Where Byard comes from</h2>
     </div>
     <div class="bento plot">
-      <div class="bracket tile t-story">
+      <div class="panel tile t-story">
         <p class="label">Why</p>
         <p class="why">Byard started from wanting to write interfaces the way SwiftUI and Jetpack
           Compose allow, in Rust. The aim grew from there: native apps that are fast, styled with
           something as plain as CSS, and open to other languages through an engine that is still
           being built.</p>
       </div>
-      <figure class="bracket tile inverse t-mark">
+      <figure class="panel tile inverse t-mark">
         <img class="on-light" src="brand/byard-mark-light.svg" alt="" width="96" height="96">
         <img class="on-dark" src="brand/byard-mark-dark.svg" alt="" width="96" height="96">
         <figcaption>A firefly lights up only when it needs to, and Byard draws only when
           something wakes it.</figcaption>
       </figure>
-      <figure class="bracket tile t-thesis thesis">
+      <figure class="panel tile t-thesis thesis">
         <p class="label">The thesis</p>
         <blockquote>
           <p>The ergonomics and readability of React or SwiftUI are achievable with the memory
@@ -475,7 +475,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
         </blockquote>
         <figcaption><i class="icon i-document" aria-hidden="true"></i><a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0001-core-architecture.md">RFC-0001</a>, the first design document</figcaption>
       </figure>
-      <div class="bracket tile t-dates">
+      <div class="panel tile t-dates">
         <p class="label">Dates</p>
         <ol class="dates">
           <li><time datetime="2026-05-03">3 May 2026</time><span>RFC-0001 sets out the engine: four parts and a language of its own.</span></li>
@@ -486,8 +486,8 @@ View Tag(label: Str, tint: Int = 0x101114) {
           <li><time datetime="2026-12-05">5 Dec 2026</time><span>0.2.0-beta.1, a pre-release on GitHub.</span></li>
         </ol>
       </div>
-      <div class="bracket tile t-count t-rfcs"><b class="odo" data-value="67">67</b><span>RFCs, the design documents</span></div>
-      <div class="bracket tile t-count t-examples"><b class="odo" data-value="79">79</b><span>examples you can run</span></div>
+      <div class="panel tile t-count t-rfcs"><b class="odo" data-value="67">67</b><span>RFCs, the design documents</span></div>
+      <div class="panel tile t-count t-examples"><b class="odo" data-value="79">79</b><span>examples you can run</span></div>
     </div>
     <p class="asof">Counts as of 14 December 2026</p>
   </section>
@@ -499,7 +499,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
         every release.</p>
     </div>
     <div class="around">
-      <article class="bracket card release">
+      <article class="panel card release">
         <p class="when"><time datetime="2026-12-05">5 December 2026</time>, pre-release</p>
         <h3 class="release-name"><i class="icon i-tag" aria-hidden="true"></i>0.2.0 <span class="v-pre">beta.1</span></h3>
         <p>Editions, values that may be missing, <code>match</code> and enums that carry values,
@@ -507,7 +507,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
           language reference with a conformance suite.</p>
         <a href="https://github.com/Briany4717/byard/blob/main/CHANGELOG.md">Read the changelog</a>
       </article>
-      <article class="bracket card c1">
+      <article class="panel card c1">
         <h3><i class="icon i-package" aria-hidden="true"></i>Packages</h3>
         <p><code>byard add</code> puts a dependency in <code>byard.toml</code> and locks it. A
           package can come from a folder, a git tag or a registry, and <code>byard publish</code>
@@ -516,7 +516,7 @@ View Tag(label: Str, tint: Int = 0x101114) {
 use material as m</code></pre>
         <p><code>material</code> is byard-material, the first name in the built-in index.</p>
       </article>
-      <article class="bracket card c2">
+      <article class="panel card c2">
         <h3><i class="icon i-editor" aria-hidden="true"></i>Editors</h3>
         <p>The VS Code extension colours <code>.byd</code> files and has a colour picker on hex
           literals. Through <code>byld-lsp</code> it also checks as you type.</p>
@@ -526,13 +526,13 @@ use material as m</code></pre>
         </ul>
         <p>There is a JetBrains plugin in the same folder of the repository.</p>
       </article>
-      <article class="bracket card c3">
+      <article class="panel card c3">
         <h3><i class="icon i-gear" aria-hidden="true"></i>Rust where you need it</h3>
         <p>A database, a device or a library with no byld equivalent goes in a controller: a
           Rust struct a view can call, <code>async</code> when it waits.</p>
         <a href="guide/latest/rust-controllers.html">Controllers</a>
       </article>
-      <article class="bracket card c4">
+      <article class="panel card c4">
         <h3><i class="icon i-book" aria-hidden="true"></i>A guide for each version</h3>
         <p>From getting started to shipping: layout, state, styling, motion, navigation,
           windows, accessibility and the language reference. Each release keeps the guide it
@@ -627,10 +627,10 @@ use material as m</code></pre>
       <span>The frame prints in fresh ink and dries once it reaches the GPU.</span>
     </div>
     <div class="parts">
-      <div class="bracket"><b>Evaluator</b><code>evaluator/</code><p>Reactive state. A change to a value sets dirty flags on what reads it.</p></div>
-      <div class="bracket"><b>Atlas</b><code>atlas/</code><p>Layout through <code>taffy</code>, and a spatial grid that finds what is under the pointer.</p></div>
-      <div class="bracket"><b>Relay</b><code>relay.rs</code><p>The two threads, a double-buffered swap of finished frames, and the pool for async I/O.</p></div>
-      <div class="bracket"><b>Encoder</b><code>encoder/</code><p>Small <code>wgpu</code> pipelines for boxes, text, images, icons and paths, in one pass.</p></div>
+      <div class="panel"><b>Evaluator</b><code>evaluator/</code><p>Reactive state. A change to a value sets dirty flags on what reads it.</p></div>
+      <div class="panel"><b>Atlas</b><code>atlas/</code><p>Layout through <code>taffy</code>, and a spatial grid that finds what is under the pointer.</p></div>
+      <div class="panel"><b>Relay</b><code>relay.rs</code><p>The two threads, a double-buffered swap of finished frames, and the pool for async I/O.</p></div>
+      <div class="panel"><b>Encoder</b><code>encoder/</code><p>Small <code>wgpu</code> pipelines for boxes, text, images, icons and paths, in one pass.</p></div>
     </div>
   </section>
 
@@ -641,17 +641,17 @@ use material as m</code></pre>
         change it.</p>
     </div>
     <div class="involved">
-      <div class="bracket">
+      <div class="panel">
         <h3><i class="icon i-book" aria-hidden="true"></i>Read the guide</h3>
         <p>Try the language on something small, and tell what was hard to follow.</p>
         <a href="guide/latest/">Open the guide</a>
       </div>
-      <div class="bracket">
+      <div class="panel">
         <h3><i class="icon i-document" aria-hidden="true"></i>Propose an RFC</h3>
         <p>Decisions about the design are written down first and argued in the open.</p>
         <a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0000-template.md">The template</a>
       </div>
-      <div class="bracket">
+      <div class="panel">
         <h3><i class="icon i-flag" aria-hidden="true"></i>Open an issue</h3>
         <p>A bug, a missing control or a question. Read how to contribute before a pull request.</p>
         <a href="https://github.com/Briany4717/byard/issues/new/choose">New issue</a>
@@ -664,14 +664,14 @@ use material as m</code></pre>
     <h2 id="install-title">Install</h2>
     <p>Byard is pre-alpha: the language and the Rust APIs will still change before 1.0.</p>
     <div class="ways">
-      <div class="bracket">
+      <div class="panel">
         <h3><i class="icon i-download" aria-hidden="true"></i>Without Rust</h3>
         <p>Download the archive for your computer from the latest
           <a href="https://github.com/Briany4717/byard/releases">release</a>. It holds the
           <code>byard</code> command and the language server, and the release also has the
           editor extension for VS Code.</p>
       </div>
-      <div class="bracket">
+      <div class="panel">
         <h3><i class="icon i-terminal" aria-hidden="true"></i>With Rust</h3>
 <pre><code>cargo install byard
 byard new hello

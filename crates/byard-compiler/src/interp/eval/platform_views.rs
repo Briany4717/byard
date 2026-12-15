@@ -251,15 +251,7 @@ impl Interpreter {
         let pending: Vec<PendingPlatformCommand> =
             std::mem::take(&mut *self.pending_platform_commands.borrow_mut());
         for command in pending {
-            let slot = self.platform.as_ref().and_then(|p| {
-                p.views.iter().position(|e| {
-                    e.as_ref().is_some_and(|e| {
-                        e.anchor.as_ref().is_some_and(|a| a == &command.anchor)
-                            || e.type_name == command.anchor.as_str()
-                    })
-                })
-            });
-            let Some(slot) = slot else {
+            let Some(slot) = self.platform_slot_named(command.anchor.as_str()) else {
                 // The element unmounted between the action and the drain: a
                 // command to a gone view has nowhere to land.
                 continue;
@@ -357,12 +349,24 @@ impl Interpreter {
             .collect()
     }
 
+    fn platform_slot_named(&self, view: &str) -> Option<usize> {
+        let views = &self.platform.as_ref()?.views;
+        let matches = |e: &PlatformEntry| {
+            e.anchor.as_ref().is_some_and(|a| a.as_str() == view) || e.type_name == view
+        };
+        views
+            .iter()
+            .position(|e| {
+                e.as_ref()
+                    .filter(|entry| matches(entry))
+                    .is_some_and(|entry| entry.shown.as_ref().is_some_and(|p| p.visible))
+            })
+            .or_else(|| views.iter().position(|e| e.as_ref().is_some_and(matches)))
+    }
+
     fn platform_entry_named(&self, view: &str) -> Result<&PlatformEntry, String> {
-        self.platform
-            .as_ref()
-            .into_iter()
-            .flat_map(|p| p.views.iter().flatten())
-            .find(|e| e.anchor.as_ref().is_some_and(|a| a.as_str() == view) || e.type_name == view)
+        self.platform_slot_named(view)
+            .and_then(|slot| self.platform.as_ref()?.views.get(slot)?.as_ref())
             .ok_or_else(|| {
                 let names = self.platform_view_names();
                 if names.is_empty() {

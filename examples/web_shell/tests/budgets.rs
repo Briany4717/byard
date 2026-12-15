@@ -54,7 +54,15 @@ struct Shell {
     interp: Interpreter,
     tree: Vec<RenderNode>,
     relay: Relay,
+    changes: byard_core::relay::PlatformChangeSender,
+    store_dir: std::path::PathBuf,
     now: u32,
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.store_dir);
+    }
 }
 
 impl Shell {
@@ -71,13 +79,28 @@ impl Shell {
             byard_project::deps::resolve_project(&manifest).expect("the project resolves");
         assert!(program.errors.is_empty(), "{:?}", program.errors);
 
+        let store_dir =
+            std::env::temp_dir().join(format!("web-shell-budget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&store_dir);
+        std::fs::create_dir_all(&store_dir).expect("temp store dir");
+
         let relay = Relay::new().expect("a relay");
+        let mut registry = byard_core::bridge::ControllerRegistry::new();
+        registry.insert(std::sync::Arc::new(byard_core::cap::Store::at(
+            store_dir.join("store.json"),
+        )));
+        let dispatcher = byard_core::bridge::Dispatcher::new(
+            registry,
+            relay.io_handle(),
+            relay.io_result_sender(),
+        );
         let mut interp = Interpreter::new();
         interp.set_theme(manifest.theme);
+        interp.set_dispatcher(dispatcher);
         interp.load_views(&program.views);
         let changes = byard_core::relay::PlatformChangeSender::new();
         let (input, _input_rx) = crossbeam_channel::unbounded();
-        interp.set_platform_channels(changes, byard_core::relay::InputSender::new(input));
+        interp.set_platform_channels(changes.clone(), byard_core::relay::InputSender::new(input));
         let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
         let root = byard_compiler::parser::ast::root_view(&program.views).expect("a root view");
         let tree = interp.lower_view(root, &known);
@@ -86,6 +109,8 @@ impl Shell {
             interp,
             tree,
             relay,
+            changes,
+            store_dir,
             now: 0,
         };
         shell.step(&[]);
@@ -97,6 +122,14 @@ impl Shell {
         self.interp.set_now_ms(self.now);
         self.interp.dispatch_events(events);
         self.interp.tick();
+        let mut io = Vec::new();
+        while let Some(result) = self.relay.try_recv_io_result() {
+            io.push(result);
+        }
+        if !io.is_empty() {
+            let _ = self.interp.apply_io_results(io);
+            self.interp.tick();
+        }
         let mut frame = RenderFrame::new();
         self.interp.render(&self.tree, &mut frame, W, H);
         self.now += 16;
@@ -190,9 +223,17 @@ fn an_idle_shell_keeps_its_budgets() {
     // Sleep the showing tab: its page is hidden, and waking it places it
     // again. The address survives both, which is the point of keeping a
     // sleeping tab's state in Byard rather than in its engine.
+    let _ = shell.changes.drain();
     shell.tap_text("...");
     let slept = shell.tap_text("Sleep tab");
     let hidden = slept.placements().iter().filter(|p| !p.visible).count();
+    let visible_after = slept.placements().iter().filter(|p| p.visible).count();
+    let destroyed = shell
+        .changes
+        .drain()
+        .iter()
+        .filter(|c| matches!(c, byard_core::render::PlatformViewChange::Destroy { .. }))
+        .count();
     let kept = slept
         .texts()
         .iter()
@@ -200,15 +241,20 @@ fn an_idle_shell_keeps_its_budgets() {
     let woken = shell.tap_text("example.com");
     let shown = woken.placements().iter().filter(|p| p.visible).count();
 
-    let release: u64 = if hidden > 0 { 100 } else { 0 };
+    let release: u64 = if visible_after == 0 && (destroyed > 0 || hidden > 0) {
+        100
+    } else {
+        0
+    };
     let limit = ceiling("web_shell", "hidden_tab_release_percent");
     eprintln!(
-        "web_shell sleeping tab: {hidden} hidden, {shown} shown again, address kept: {kept}; \
-         {release}% released, ceiling {limit}%"
+        "web_shell sleeping tab: {destroyed} destroyed, {hidden} hidden, {shown} shown again, \
+         address kept: {kept}; {release}% released, ceiling {limit}%"
     );
     assert!(kept, "a sleeping tab lost its address");
+    assert!(shown > 0, "waking the tab should show its page again");
     assert!(
         release >= limit,
-        "sleeping the tab hid {hidden} page placements"
+        "sleeping the tab destroyed {destroyed} and hid {hidden} page placements"
     );
 }

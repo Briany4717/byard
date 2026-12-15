@@ -21,6 +21,7 @@ type Tab = {
     at: Int,
     progress: Float,
     sleeping: Bool,
+    session: Str,
 }
 
 // The host of an address, for a page title: "https://a.b/c" is "a.b".
@@ -45,6 +46,9 @@ fn setProgress(tabs: List<Tab>, id: Int, progress: Float) -> List<Tab> =>
 
 fn setSleeping(tabs: List<Tab>, id: Int, sleeping: Bool) -> List<Tab> =>
     tabs.map(t => t.id == id ? { ..t, sleeping: sleeping } : t)
+
+fn keepSession(tabs: List<Tab>, id: Int, session: Str) -> List<Tab> =>
+    tabs.map(t => t.id == id ? { ..t, session: session } : t)
 
 // Awake `id`, asleep everywhere else: a background tab gives its OS view back.
 fn onlyAwake(tabs: List<Tab>, id: Int) -> List<Tab> =>
@@ -80,10 +84,10 @@ fn atHistory(tabs: List<Tab>, id: Int, step: Int) -> List<Tab> =>
             : t,
     )
 
-View Main() {
-    var nextId = 3
-    var active = 1
-    var tabs: List<Tab> = [
+store Shell persist "web_shell" {
+    nextId: Int = 3,
+    active: Int = 1,
+    tabs: List<Tab> = [
         {
             id: 1,
             title: "example.com",
@@ -92,6 +96,7 @@ View Main() {
             at: 0,
             progress: 1.0,
             sleeping: false,
+            session: "",
         },
         {
             id: 2,
@@ -101,15 +106,20 @@ View Main() {
             at: 0,
             progress: 1.0,
             sleeping: true,
+            session: "",
         },
-    ]
+    ],
+}
+
+View Main() {
+    inject Shell as shell
     var address = "https://example.com/"
     var typing = false
     var menu = false
     var dropped = ""
     var pageReady = false
 
-    let current = tabs.find(t => t.id == active) ?? {
+    let current = shell.tabs.find(t => t.id == shell.active) ?? {
         id: 0,
         title: "New tab",
         url: "about:blank",
@@ -117,6 +127,15 @@ View Main() {
         at: 0,
         progress: 1.0,
         sleeping: false,
+        session: "",
+    }
+
+    on change(shell.active) => {
+        if !typing { address = current.url }
+    }
+
+    on change(shell.tabs) => {
+        if !typing && address != current.url { address = current.url }
     }
 
     // What the address field offers: the fixed shelf, narrowed by what is
@@ -127,17 +146,17 @@ View Main() {
 
     let go = (url: Str) => {
         let full = fullUrl(url)
-        tabs = visit(tabs, active, full)
+        shell.tabs = visit(shell.tabs, shell.active, full)
         address = full
         typing = false
     }
 
     let open = (url: Str) => {
         let full = fullUrl(url)
-        let id = nextId
-        nextId = nextId + 1
-        tabs = onlyAwake(
-            tabs.push({
+        let id = shell.nextId
+        shell.nextId = shell.nextId + 1
+        shell.tabs = onlyAwake(
+            shell.tabs.push({
                 id: id,
                 title: titleOf(full),
                 url: full,
@@ -145,52 +164,54 @@ View Main() {
                 at: 0,
                 progress: 0.1,
                 sleeping: false,
+                session: "",
             }),
             id,
         )
-        active = id
+        shell.active = id
         pageReady = false
         address = full
         typing = false
     }
 
     let select = (id: Int) => {
-        if active != id { pageReady = false }
-        active = id
-        tabs = onlyAwake(tabs, id)
-        address = tabs.find(t => t.id == id).url ?? address
+        if shell.active != id { pageReady = false }
+        shell.active = id
+        shell.tabs = onlyAwake(shell.tabs, id)
+        address = shell.tabs.find(t => t.id == id).url ?? address
     }
 
     let close = (id: Int) => {
-        tabs = tabs.filter(t => t.id != id)
-        if tabs.len == 0 {
+        shell.tabs = shell.tabs.filter(t => t.id != id)
+        if shell.tabs.len == 0 {
             open("about:blank")
-        } else if active == id {
-            select(tabs[0].id)
+        } else if shell.active == id {
+            select(shell.tabs[0].id)
         }
     }
 
-    let pageNavigated = (url: Str) => {
-        pageReady = true
-        if url != current.url {
-            if current.at > 0 && current.history[current.at - 1] == url {
-                tabs = atHistory(tabs, active, -1)
-            } else if current.at + 1 < current.history.len
-                && current.history[current.at + 1] == url {
-                    tabs = atHistory(tabs, active, 1)
+    let pageNavigated = (id: Int, url: Str) => {
+        if id == shell.active { pageReady = true }
+        let target = shell.tabs.find(t => t.id == id) ?? current
+        if target.id == id && url != target.url {
+            if target.at > 0 && target.history[target.at - 1] == url {
+                shell.tabs = atHistory(shell.tabs, id, -1)
+            } else if target.at + 1 < target.history.len
+                && target.history[target.at + 1] == url {
+                    shell.tabs = atHistory(shell.tabs, id, 1)
                 } else {
-                    tabs = visit(tabs, active, url)
+                    shell.tabs = visit(shell.tabs, id, url)
                 }
         }
-        if !typing { address = url }
+        if id == shell.active && !typing { address = url }
     }
 
     let back = () => {
         if pageReady {
             page.back()
         } else {
-            tabs = atHistory(tabs, active, -1)
-            address = tabs.find(t => t.id == active).url ?? address
+            shell.tabs = atHistory(shell.tabs, shell.active, -1)
+            address = shell.tabs.find(t => t.id == shell.active).url ?? address
         }
     }
 
@@ -198,14 +219,14 @@ View Main() {
         if pageReady {
             page.forward()
         } else {
-            tabs = atHistory(tabs, active, 1)
-            address = tabs.find(t => t.id == active).url ?? address
+            shell.tabs = atHistory(shell.tabs, shell.active, 1)
+            address = shell.tabs.find(t => t.id == shell.active).url ?? address
         }
     }
 
     let reload = () => {
         if current.sleeping {
-            tabs = setSleeping(tabs, active, false)
+            shell.tabs = setSleeping(shell.tabs, shell.active, false)
         } else {
             page.reload()
         }
@@ -213,13 +234,13 @@ View Main() {
 
     let sleep = () => {
         pageReady = false
-        tabs = setSleeping(tabs, active, true)
+        shell.tabs = setSleeping(shell.tabs, shell.active, true)
     }
 
     Column #[grow: 1, bg: 0x0E1116] {
         // ── The title bar: one chip per tab ──────────────────────────────
         Row #[height: 42, bg: 0x171B22, align: center, gap: 3, pl: 8, pr: 10] {
-            for t in tabs key t.id {
+            for t in shell.tabs key t.id {
                 Box #[
                     height: 30,
                     radius: 8,
@@ -227,13 +248,13 @@ View Main() {
                     pr: 10,
                     gap: 6,
                     align: center,
-                    bg: t.id == active ? 0x232936 : 0x171B22,
+                    bg: t.id == shell.active ? 0x232936 : 0x171B22,
                     tap => select(t.id),
                     a11y_role: tab,
                     a11y_label: t.title,
                 ] {
                     Text(t.sleeping ? "z {t.title}" : t.title)
-                        #[size: 12, color: t.id == active ? 0xE8ECF3 : 0x9AA2B1]
+                        #[size: 12, color: t.id == shell.active ? 0xE8ECF3 : 0x9AA2B1]
                 }
             }
             Box #[
@@ -334,15 +355,22 @@ View Main() {
 
         // ── The page ────────────────────────────────────────────────────
         Column #[grow: 1, bg: 0x141922, secondary => menu = true] {
-            when !current.sleeping {
-                WebView #[
-                    grow: 1,
-                    url: current.url,
-                    title(t) => tabs = setTitle(tabs, active, t),
-                    progress(p) => tabs = setProgress(tabs, active, p),
-                    navigated(u) => pageNavigated(u),
-                ] as page
-            } else {
+            for t in shell.tabs.filter(t => !t.sleeping) key t.id {
+                when t.id == shell.active {
+                    WebView #[
+                        grow: 1,
+                        session: t.session,
+                        url: t.url,
+                        awake: t.id == shell.active,
+                        title(title) => shell.tabs = setTitle(shell.tabs, t.id, title),
+                        progress(p) => shell.tabs = setProgress(shell.tabs, t.id, p),
+                        navigated(u) => pageNavigated(t.id, u),
+                        session(s) => shell.tabs = keepSession(shell.tabs, t.id, s),
+                        slept => shell.tabs = setSleeping(shell.tabs, t.id, true),
+                    ] as page
+                }
+            }
+            when current.sleeping {
                 Column #[grow: 1, bg: 0x141922, align: center, justify: center, gap: 14] {
                     Text("This tab is asleep") #[size: 20, color: 0xE8ECF3]
                     Text(current.url) #[size: 13, color: 0x9AA2B1]
@@ -353,14 +381,14 @@ View Main() {
                             radius: 8,
                             p: (vertical: 8, horizontal: 16),
                         ]
-                            => select(active)
+                            => select(shell.active)
                         Button("Close it") #[
                             bg: 0x252C38,
                             color: 0xE8ECF3,
                             radius: 8,
                             p: (vertical: 8, horizontal: 16),
                         ]
-                            => close(active)
+                            => close(shell.active)
                     }
                 }
             }
@@ -372,7 +400,7 @@ View Main() {
                 #[size: 10, color: 0x9AA2B1]
             Text("{current.title}") #[size: 10, color: 0x6E7686]
             Spacer()
-            Text("{tabs.len} tabs, {tabs.filter(t => t.sleeping).len} asleep")
+            Text("{shell.tabs.len} tabs, {shell.tabs.filter(t => t.sleeping).len} asleep")
                 #[size: 10, color: 0x6E7686]
         }
 
@@ -454,13 +482,16 @@ View Main() {
                         color: 0xE8ECF3,
                         radius: 6,
                         p: (vertical: 7, horizontal: 10),
-                    ] => { close(active) menu = false }
+                    ] => { close(shell.active) menu = false }
                     Button(current.sleeping ? "Wake tab" : "Sleep tab") #[
                         bg: 0x1F2530,
                         color: 0xE8ECF3,
                         radius: 6,
                         p: (vertical: 7, horizontal: 10),
-                    ] => { sleep() menu = false }
+                    ] => {
+                        if current.sleeping { select(shell.active) } else { sleep() }
+                        menu = false
+                    }
                     Button("Reload") #[
                         bg: 0x1F2530,
                         color: 0xE8ECF3,

@@ -1245,3 +1245,77 @@ fn an_event_from_a_retired_platform_view_reaches_its_handler() {
         Value::Str("final-blob".into())
     );
 }
+
+#[test]
+fn commands_and_events_prefer_the_visible_platform_view_sharing_an_anchor() {
+    let (mut interp, tree, rx) = wired(
+        "View V() {
+            var active = 1
+            var noted = \"\"
+            Column {
+                Box #[width: 300, height: 30, tap => page.doThing(7)] {}
+                for id in [1, 2] key id {
+                    when id == active {
+                        Probe #[width: 100, height: 100, session(s) => noted = \"{id}:{s}\", session: \"init\"] as page
+                    }
+                }
+            }
+        }",
+    );
+    interp.tick();
+    render(&mut interp, &tree);
+    let _ = drain(&rx);
+
+    let active = signal(&mut interp, "active");
+    interp.ctx.write_signal(active, Value::Int(2));
+    interp.tick();
+    render(&mut interp, &tree);
+
+    let visible_id = interp
+        .platform
+        .as_ref()
+        .and_then(|p| {
+            p.views
+                .iter()
+                .flatten()
+                .find(|e| e.shown.as_ref().is_some_and(|s| s.visible))
+                .map(|e| e.id)
+        })
+        .expect("second view is visible");
+    let _ = drain(&rx);
+
+    // Commands route to the visible view rather than the hidden first slot.
+    let tap_event = |kind| byard_core::platform::InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind,
+        pos: (10.0, 10.0),
+        ..byard_core::InputEvent::default()
+    };
+    interp.dispatch_events(&[
+        tap_event(byard_core::platform::EventKind::PointerDown),
+        tap_event(byard_core::platform::EventKind::PointerUp),
+    ]);
+    interp.tick();
+    let changes = drain(&rx);
+    assert!(
+        changes
+            .iter()
+            .any(|c| matches!(c, PlatformViewChange::Command { view, name, .. } if *view == visible_id && name == "doThing")),
+        "command should target visible view {visible_id:?}: {changes:?}"
+    );
+    assert_eq!(
+        interp.platform_commands("page").unwrap(),
+        ["doThing(7)"],
+        "platform_commands should inspect the visible view"
+    );
+
+    // Test-harness event emission also targets the visible view.
+    interp
+        .emit_platform_event("page", "session", HostValue::Str("updated".to_string()))
+        .expect("emit on visible page");
+    let noted = signal(&mut interp, "noted");
+    assert_eq!(
+        interp.ctx.read_signal(noted),
+        Value::Str("2:updated".into())
+    );
+}

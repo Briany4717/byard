@@ -68,6 +68,22 @@ pub(super) fn command(api: &'static Api, web: Ptr, command: PageCommand) {
                 found(controller(), 0, NULL);
             }
             PageCommand::CancelDownload(id) => super::downloads::cancel(api, id),
+            PageCommand::Download(url) => {
+                if let Ok(url) = CString::new(url) {
+                    // The session reports it like any other download; WebKit
+                    // keeps it while it runs, so this reference goes now.
+                    drop(Object::from_full(
+                        api,
+                        (api.webkit_web_view_download_uri)(web, url.as_ptr()),
+                    ));
+                }
+            }
+            PageCommand::ErrorPage(webkit) => (api.g_object_set_data_full)(
+                web,
+                OWN_ERROR_PAGE.as_ptr(),
+                if webkit { NULL } else { web },
+                None,
+            ),
         }
     }
 }
@@ -102,6 +118,9 @@ pub(super) fn record<const N: usize>(fields: [(&str, HostValue); N]) -> HostValu
     HostValue::Record(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())
 }
 
+/// Set on a page whose app draws its own page for a failed load.
+const OWN_ERROR_PAGE: &CStr = c"byard-own-error-page";
+
 unsafe extern "C" fn failed(
     web: Ptr,
     _state: i32,
@@ -109,9 +128,9 @@ unsafe extern "C" fn failed(
     error: *const ffi::Error,
     _data: Ptr,
 ) -> i32 {
+    let Ok(api) = api() else { return 0 };
     if let Some(error) = unsafe { error.as_ref() } {
         // Stopping a load and switching to a download are normal navigation.
-        let Ok(api) = api() else { return 0 };
         let cancelled =
             error.code == 302 && error.domain == unsafe { (api.webkit_network_error_quark)() };
         let policy =
@@ -125,7 +144,11 @@ unsafe extern "C" fn failed(
             });
         }
     }
-    0 // Allow WebKit to render its default error page.
+    // Returning TRUE tells WebKit the failure is handled, so it draws no
+    // page of its own; the app draws one from `load_failed`.
+    // SAFETY: `web` is the live view this signal was emitted on.
+    let own = unsafe { (api.g_object_get_data)(web, OWN_ERROR_PAGE.as_ptr()) };
+    i32::from(!own.is_null())
 }
 
 unsafe extern "C" fn context(web: Ptr, menu: Ptr, hit: Ptr, _data: Ptr) -> i32 {

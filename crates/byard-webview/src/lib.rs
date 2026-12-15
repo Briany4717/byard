@@ -15,14 +15,17 @@ use wpe::Platform;
 /// A web page that Byard lays out and composites.
 ///
 /// Register it with `App::platform_view::<WebView>()` and give it a `url`.
-/// Set `zoom` to a positive scale (default `1.0`). The page emits `title`,
+/// Set `zoom` to a positive scale (default `1.0`), and `error_page` to
+/// `false` when the app draws its own page for a failed load instead of
+/// `WebKit`'s (default `true`). The page emits `title`,
 /// `progress`, `navigated`, `open_tab`, `context`, `found`, `favicon`,
 /// `download_started`, `download_progress`, `download_finished`,
 /// `download_failed`, `load_failed`, and `security`.
 ///
 /// Commands include `back()`, `forward()`, `reload()`, `stop()`, `copy()`,
-/// `paste()`, `select_all()`, `find(text, backwards)`, `find_clear()`, and
-/// `cancel_download(id)`. Handle `open_tab(url)` by mounting a new `WebView`
+/// `paste()`, `select_all()`, `find(text, backwards)`, `find_clear()`,
+/// `download(url)`, which downloads through the page's session and reports
+/// it like any other download, and `cancel_download(id)`. Handle `open_tab(url)` by mounting a new `WebView`
 /// with `url` so it adopts the related opener view.
 ///
 /// On Linux, the first mount opens WPE `WebKit` 2.54 at runtime. If WPE or
@@ -33,6 +36,8 @@ pub struct WebView {
     url: String,
     #[prop]
     zoom: f64,
+    #[prop]
+    error_page: bool,
     #[event]
     #[expect(dead_code, reason = "declares the event for the platform view catalog")]
     open_tab: (),
@@ -82,6 +87,7 @@ impl Default for WebView {
         Self {
             url: String::new(),
             zoom: 1.0,
+            error_page: true,
             open_tab: (),
             context: (),
             found: (),
@@ -111,6 +117,7 @@ impl PlatformView for WebView {
     fn create(&mut self, host: &mut Host<'_>) -> Result<(), PlatformViewError> {
         self.page = Some(self.engine.create(host, PageInit { url: &self.url })?);
         self.send(PageCommand::Zoom(self.zoom));
+        self.send(PageCommand::ErrorPage(self.error_page));
         Ok(())
     }
 
@@ -130,6 +137,9 @@ impl PlatformView for WebView {
     fn prop_changed(&mut self, name: &str, _host: &mut Host<'_>) {
         if name == "zoom" {
             self.send(PageCommand::Zoom(self.zoom));
+        }
+        if name == "error_page" {
+            self.send(PageCommand::ErrorPage(self.error_page));
         }
         if name == "url"
             && let Some(page) = &mut self.page
@@ -178,6 +188,10 @@ impl PlatformView for WebView {
     #[byard(rename = "find_clear")]
     fn find_clear(&mut self) {
         self.send(PageCommand::FindClear);
+    }
+    #[command]
+    fn download(&mut self, url: String) {
+        self.send(PageCommand::Download(url));
     }
     #[command]
     #[byard(rename = "cancel_download")]

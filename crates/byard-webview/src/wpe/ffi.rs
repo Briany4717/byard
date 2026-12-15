@@ -86,6 +86,7 @@ symbols! {
     webkit_find_controller_search_previous: unsafe extern "C" fn(Ptr),
     webkit_find_controller_search_finish: unsafe extern "C" fn(Ptr),
     webkit_web_view_set_zoom_level: unsafe extern "C" fn(Ptr, c_double),
+    webkit_web_view_download_uri: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr,
     webkit_web_view_execute_editing_command: unsafe extern "C" fn(Ptr, *const c_char),
     webkit_web_view_get_tls_info: unsafe extern "C" fn(Ptr, *mut Ptr, *mut c_uint) -> c_int,
     webkit_context_menu_get_position: unsafe extern "C" fn(Ptr, *mut c_int, *mut c_int) -> c_int,

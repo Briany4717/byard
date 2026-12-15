@@ -507,8 +507,26 @@ fn browser_events_on_loopback() {
     view.create(&mut host).expect("mount WPE");
     view.visibility(true, &mut host);
     let mut pending = Vec::new();
+    // `wait("?name")` checks that `name` does not come within two seconds:
+    // it answers `Bool(true)` if it does.
     let mut wait = |name: &str| {
         let pending: &mut Vec<(String, HostValue)> = &mut pending;
+        if let Some(name) = name.strip_prefix('?') {
+            if pending.iter().any(|(event, _)| event == name) {
+                return HostValue::Bool(true);
+            }
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while let Ok(input) = events.recv_deadline(deadline) {
+                if let Some(InputPayload::Platform { event, value, .. }) = input.payload {
+                    eprintln!("{event}: {value:?}");
+                    if event == name {
+                        return HostValue::Bool(true);
+                    }
+                    pending.push((event, value));
+                }
+            }
+            return HostValue::Bool(false);
+        }
         if let Some(i) = pending.iter().position(|(event, _)| event == name) {
             return pending.remove(i).1;
         }
@@ -639,7 +657,37 @@ fn check_downloads_and_load_failure(
                     && matches!(&fields[1].1, HostValue::Str(reason) if !reason.is_empty())
         ),
         "unexpected load_failed: {load_err:?}"
+    ); // WebKit then commits its own error page, which reports its security.
+    assert_eq!(wait("security"), HostValue::Bool(false));
+
+    // An app that draws its own error page gets the failure and nothing more.
+    view.error_page = false;
+    view.prop_changed("error_page", host);
+    load(view, host, "http://missing.invalid/other".into());
+    assert!(matches!(wait("load_failed"), HostValue::Record(_)));
+    assert_eq!(
+        wait("?security"),
+        HostValue::Bool(false),
+        "WebKit drew its page"
     );
+    view.error_page = true;
+    view.prop_changed("error_page", host);
+
+    // `download(url)` goes through the session like a link WebKit downloads.
+    let file_url = format!("http://{server}/file");
+    view.download(file_url.clone());
+    let started = wait("download_started");
+    let HostValue::Record(ref fields) = started else {
+        panic!("download_started record")
+    };
+    assert_eq!(fields[1].1, HostValue::Str(file_url));
+    let HostValue::Record(done) = wait("download_finished") else {
+        panic!("download")
+    };
+    let HostValue::Str(path) = &done[1].1 else {
+        panic!("path")
+    };
+    assert_eq!(std::fs::read(path).expect("download"), b"hello");
 }
 
 fn download_id(value: HostValue) -> i64 {

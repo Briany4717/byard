@@ -24,7 +24,10 @@ mod tests {
             .iter()
             .map(|prop| (prop.name, prop.layout))
             .collect();
-        assert_eq!(props, [("url", false), ("zoom", false)]);
+        assert_eq!(
+            props,
+            [("url", false), ("zoom", false), ("error_page", false)]
+        );
         assert_eq!(
             info.events,
             [
@@ -55,6 +58,7 @@ mod tests {
                 "select_all",
                 "find",
                 "find_clear",
+                "download",
                 "cancel_download",
                 "stop"
             ]

@@ -12,6 +12,12 @@ pub(crate) enum PageCommand {
     Find(String, bool),
     FindClear,
     CancelDownload(i64),
+    /// Downloads `url` through the page's session, like a link `WebKit`
+    /// decided to download.
+    Download(String),
+    /// Whether `WebKit` draws its own page for a failed load (`true`), or
+    /// leaves that to the app.
+    ErrorPage(bool),
     Zoom(f64),
 }
 

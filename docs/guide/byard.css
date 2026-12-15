@@ -103,7 +103,8 @@ em, i { font-style: normal; }
 
 .top {
   position: sticky;
-  top: 0;
+  /* book.js moves mdBook's bar out of the way while scrolling down; this one stays. */
+  top: 0 !important;
   z-index: 20;
   display: flex;
   align-items: center;
@@ -314,6 +315,7 @@ html.coal .scheme, html.navy .scheme, html.ayu .scheme { --icon: url("byard-bran
 }
 .outline ol ol a { padding-left: 26px; }
 .outline a:hover { color: var(--ink-100); }
+.outline .chapter-fold-toggle { display: none; }
 .outline a.current-header { color: var(--ink-100); border-left-color: var(--signal-500); }
 
 /* Type. */

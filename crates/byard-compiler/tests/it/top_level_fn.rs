@@ -293,3 +293,30 @@ fn a_helper_can_reduce_with_a_two_parameter_lambda() {
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     assert_eq!(render(&program), ["6"]);
 }
+
+#[test]
+fn a_for_key_that_calls_a_helper_gives_each_item_its_own_key() {
+    // The key is computed for every item from one lowered expression, so a
+    // call in it must be made again for each item, not kept from the first.
+    let program = resolve(&[(
+        "main.byd",
+        r#"
+enum Engine { duck, google, bing }
+fn name(e: Engine) -> Str =>
+    match e {
+        .duck => "duck",
+        .google => "google",
+        .bing => "bing",
+    }
+View Main() {
+    let engines: List<Engine> = [Engine.duck, Engine.google, Engine.bing]
+    Column {
+        for e in engines key name(e) {
+            Text(name(e))
+        }
+    }
+}
+"#,
+    )]);
+    assert_eq!(render(&program), ["duck", "google", "bing"]);
+}

@@ -420,6 +420,11 @@ fn measure_critical_pressure() -> (u64, u64, u64, u64, u64) {
         "background heap trim did not finish within 5s"
     );
 
+    assert_eq!(
+        byard_core::imaging::pool_idle_bytes(),
+        0,
+        "Critical pressure leaves no idle decode buffer pooled"
+    );
     let after_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
     let after_gpu = byard_core::gpu::total_bytes();
     drop(gpu);

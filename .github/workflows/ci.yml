@@ -298,7 +298,14 @@ jobs:
       # measured: a copy is stripped and the build's own output is left alone.
       - name: Build release binaries
         if: steps.scope.outputs.binary == 'true'
-        run: cargo build --release --locked -p aura-weather -p web-shell
+        # One build each: built together, cargo unifies their features, so
+        # aura-weather would carry the web view's platform-texture code and be
+        # measured larger than anyone who builds it gets.
+        run: |
+          cargo build --release --locked -p aura-weather
+          cp target/release/aura-weather aura-weather.built
+          cargo build --release --locked -p web-shell
+          cp target/release/web-shell web-shell.built
 
       - name: Binary size
         if: steps.scope.outputs.binary == 'true'
@@ -306,7 +313,7 @@ jobs:
           check_binary() {
             local bin="$1"
             local key="$2"
-            cp "target/release/$bin" "$bin.stripped"
+            cp "$bin.built" "$bin.stripped"
             strip "$bin.stripped"
             local size
             size="$(stat -c %s "$bin.stripped")"

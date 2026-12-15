@@ -1,5 +1,5 @@
-#![cfg(target_os = "linux")]
 //! `WebView` memory budgets across the three RFC-0075 §7 scenes.
+#![cfg(target_os = "linux")]
 
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};

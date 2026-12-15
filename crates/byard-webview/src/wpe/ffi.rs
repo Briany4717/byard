@@ -39,7 +39,7 @@ pub(super) struct DisplayClass {
     screen: Ptr,
     pub drm_device: unsafe extern "C" fn(Ptr) -> Ptr,
     pub explicit_sync: unsafe extern "C" fn(Ptr) -> c_int,
-    input_method: Ptr,
+    pub input_method: unsafe extern "C" fn(Ptr, Ptr) -> Ptr,
     pub create_toplevel: unsafe extern "C" fn(Ptr, c_uint) -> Ptr,
 }
 
@@ -71,6 +71,12 @@ macro_rules! symbols {
 }
 
 symbols! {
+    g_strdup: unsafe extern "C" fn(*const c_char) -> *mut c_char,
+    g_signal_emit_by_name: unsafe extern "C" fn(Ptr,*const c_char,...),
+    wpe_input_method_context_get_type: unsafe extern "C" fn()->GType,
+    wpe_input_method_context_get_view: unsafe extern "C" fn(Ptr)->Ptr,
+    wpe_input_method_context_get_input_purpose: unsafe extern "C" fn(Ptr)->u32,
+    wpe_input_method_context_get_input_hints: unsafe extern "C" fn(Ptr)->u32,
     g_object_get_type: unsafe extern "C" fn() -> GType,
     g_object_new: unsafe extern "C" fn(GType, *const c_char, ...) -> Ptr,
     g_object_ref: unsafe extern "C" fn(Ptr) -> Ptr,
@@ -108,6 +114,7 @@ symbols! {
     wpe_view_event: unsafe extern "C" fn(Ptr, Ptr),
     wpe_view_focus_in: unsafe extern "C" fn(Ptr),
     wpe_view_focus_out: unsafe extern "C" fn(Ptr),
+    wpe_event_touch_new: unsafe extern "C" fn(c_uint, Ptr, c_uint, u32, c_uint, u32, c_double, c_double) -> Ptr,
     wpe_event_unref: unsafe extern "C" fn(Ptr),
     wpe_event_pointer_button_new: unsafe extern "C" fn(c_uint, Ptr, c_uint, u32, c_uint, c_uint, c_double, c_double, c_uint) -> Ptr,
     wpe_event_pointer_move_new: unsafe extern "C" fn(c_uint, Ptr, c_uint, u32, c_uint, c_double, c_double, c_double, c_double) -> Ptr,

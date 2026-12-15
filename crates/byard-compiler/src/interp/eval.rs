@@ -1377,7 +1377,8 @@ pub(super) struct PlatformState {
         std::collections::VecDeque<(PlatformViewId, Vec<(String, super::events::Action)>)>,
     /// The view a press began on, by slot: its moves and its release go to it
     /// wherever the pointer is, until the release (RFC-0075 §4).
-    pub(super) captured: Option<usize>,
+    pub(super) captured:
+        std::collections::HashMap<(byard_core::SurfaceId, byard_core::platform::PointerId), usize>,
 }
 
 /// What the logic side keeps about one platform-view element (RFC-0069 §2).

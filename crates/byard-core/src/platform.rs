@@ -1638,6 +1638,12 @@ pub trait PlatformHost {
     /// Defaults to a no-op.
     fn on_cursor_moved(&mut self, _surface: crate::SurfaceId, _x: f32, _y: f32) {}
 
+    /// Motion from a specific contact. Hosts that track only the cursor
+    /// receive it through the usual cursor callback.
+    fn on_pointer_moved(&mut self, surface: crate::SurfaceId, x: f32, y: f32, _pointer: PointerId) {
+        self.on_cursor_moved(surface, x, y);
+    }
+
     /// Whether a press at `(x, y)` of `surface` starts a window drag
     /// (RFC-0073 §1): the latest frame says it landed on a `drag_region` with
     /// no element taking the press over it. A host asks this on the press,
@@ -1726,6 +1732,14 @@ pub trait PlatformHost {
     ///
     /// Defaults to `None`: a host that does not opt in never enables the IME.
     fn text_input(&self, _surface: crate::SurfaceId) -> Option<crate::frame::TextInputState> {
+        None
+    }
+
+    /// Text around the focused insertion point, if supplied by the view.
+    fn surrounding_text(
+        &self,
+        _surface: crate::SurfaceId,
+    ) -> Option<std::sync::Arc<crate::frame::SurroundingText>> {
         None
     }
 

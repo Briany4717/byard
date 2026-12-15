@@ -190,6 +190,7 @@ fn serve() -> (SocketAddr, Receiver<String>) {
                 continue;
             };
             let (extra_headers, body) = match path.as_str() {
+                "/form" => ("", include_str!("../../tests/fixtures/form.html")),
                 "/next.html" => ("", include_str!("../../tests/fixtures/next.html")),
                 "/scroll_form.html" => ("", include_str!("../../tests/fixtures/scroll_form.html")),
                 "/popup.html" => ("", include_str!("../../tests/fixtures/popup.html")),
@@ -410,6 +411,144 @@ impl Presenter {
     }
 }
 
+fn exercise_form(
+    view: &mut WebView,
+    host: &mut Host<'_>,
+    presenter: &mut Presenter,
+    events: &Receiver<byard_core::InputEvent>,
+    server: SocketAddr,
+    blue: [u8; 4],
+) {
+    view.url = format!("http://{server}/form");
+    view.prop_changed("url", host);
+    presenter.await_page(events, &view.url, "Form", blue);
+    view.focus(byard::render::FocusFrom::Start, host);
+    for kind in [
+        byard_core::EventKind::PointerDown,
+        byard_core::EventKind::PointerUp,
+    ] {
+        view.input(
+            &byard_core::InputEvent {
+                kind,
+                pos: (18., 16.),
+                ..Default::default()
+            },
+            host,
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !presenter
+        .texture
+        .text_input()
+        .is_some_and(|(caret, _)| caret.height > 0.)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "missing input caret: {:?}",
+            presenter.texture.text_input()
+        );
+        presenter.draw();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for event in [
+        byard_core::ImeEvent::Preedit {
+            text: "に".into(),
+            cursor: Some((3, 3)),
+        },
+        byard_core::ImeEvent::Commit("日本".into()),
+    ] {
+        view.input(&event.into_input(100).unwrap(), host);
+    }
+    await_title(presenter, events, "日本");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !presenter.texture.text_input().is_some_and(|(_, ctx)| {
+        ctx.is_some_and(|t| t.text == "日本" && t.cursor == 6 && t.anchor == 6)
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "wrong context: {:?}",
+            presenter.texture.text_input()
+        );
+        presenter.draw();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    exercise_keys_and_mouse(view, host, presenter, events);
+}
+
+fn await_title(
+    presenter: &mut Presenter,
+    events: &Receiver<byard_core::InputEvent>,
+    expected: &str,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut seen = Vec::new();
+    loop {
+        assert!(Instant::now() < deadline, "wanted {expected}, saw {seen:?}");
+        presenter.draw();
+        for e in events.try_iter() {
+            if let Some(InputPayload::Platform {
+                event,
+                value: HostValue::Str(text),
+                ..
+            }) = e.payload
+                && event == "title"
+            {
+                if text == expected {
+                    return;
+                }
+                seen.push(text);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn exercise_keys_and_mouse(
+    view: &mut WebView,
+    host: &mut Host<'_>,
+    presenter: &mut Presenter,
+    events: &Receiver<byard_core::InputEvent>,
+) {
+    use byard_core::{EventKind as Kind, InputEvent};
+    for key in ["ArrowLeft", "x"] {
+        for kind in [Kind::KeyDown, Kind::KeyUp] {
+            view.input(
+                &InputEvent {
+                    kind,
+                    payload: Some(InputPayload::Key(key.into())),
+                    ..Default::default()
+                },
+                host,
+            );
+        }
+    }
+    await_title(presenter, events, "日x本");
+    let mut mouse = |kind, pos| {
+        view.input(
+            &InputEvent {
+                kind,
+                pos,
+                delta: if kind == Kind::Wheel {
+                    (0., -3.)
+                } else {
+                    (0., 0.)
+                },
+                ..Default::default()
+            },
+            host,
+        );
+    };
+    mouse(Kind::PointerDown, (9., 52.));
+    mouse(Kind::PointerMove, (110., 52.));
+    mouse(Kind::PointerUp, (110., 52.));
+    await_title(presenter, events, "Selected");
+    mouse(Kind::Wheel, (120., 72.));
+    await_title(presenter, events, "Scrolled");
+    mouse(Kind::PointerDown, (18., 92.));
+    mouse(Kind::PointerUp, (18., 92.));
+    await_title(presenter, events, "Second fixture");
+}
+
 #[test]
 fn wpe_loads_and_navigates_local_pages_with_zero_frame_uploads() {
     let _lock = wpe_lock();
@@ -451,6 +590,7 @@ fn wpe_loads_and_navigates_local_pages_with_zero_frame_uploads() {
             .expect("reload request"),
         "/next.html"
     );
+    exercise_form(&mut view, &mut host, &mut presenter, &events, server, blue);
     view.destroy(&mut host);
     assert!(presenter.encoder.external_texture_count() > 0);
     presenter.frame.clear();

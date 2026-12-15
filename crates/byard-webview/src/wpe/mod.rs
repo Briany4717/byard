@@ -2,6 +2,7 @@
 
 mod ffi;
 mod frames;
+mod ime;
 mod platform;
 mod pressure;
 mod session;
@@ -111,7 +112,9 @@ impl Engine for Platform {
     }
 
     fn input(&mut self, page: &mut Page, event: &byard::render::InputEvent) {
-        if let Some(input) = page.pointer.page_input(event) {
+        if let Some(composition) = ime::Composition::from_event(event) {
+            page.worker.send(Request::Compose(page.id, composition));
+        } else if let Some(input) = page.pointer.page_input(event) {
             page.worker.send(Request::Input(page.id, input));
         }
     }
@@ -160,6 +163,7 @@ enum Request {
     Resize(u64, PhysicalSize, f64),
     Visible(u64, bool),
     Input(u64, PageInput),
+    Compose(u64, ime::Composition),
     Focus(u64, bool),
     Frame(u64, u64, usize, FrameEvent),
     #[cfg_attr(
@@ -399,6 +403,11 @@ impl RunLoop {
                 None => {}
             },
             Request::Visible(id, visible) => self.set_visible(id, visible),
+            Request::Compose(id, composition) => {
+                if let Some(PageState::Live(page)) = self.pages.get(&id) {
+                    ime::compose(page, composition);
+                }
+            }
             Request::Input(id, input) => {
                 if let Some(PageState::Live(page)) = self.pages.get(&id) {
                     page.input(input);
@@ -917,6 +926,16 @@ struct WebKitPage {
     related: Vec<RelatedView>,
 }
 
+// WPEEventType and WPEInputSource in WPEEvent.h.
+const POINTER_DOWN: libc::c_uint = 1;
+const POINTER_UP: libc::c_uint = 2;
+const POINTER_MOVE: libc::c_uint = 3;
+const KEY_DOWN: libc::c_uint = 7;
+const KEY_UP: libc::c_uint = 8;
+const MOUSE: libc::c_uint = 0;
+const KEYBOARD: libc::c_uint = 2;
+const TOUCHSCREEN: libc::c_uint = 3;
+
 impl WebKitPage {
     fn new(
         api: &'static Api,
@@ -997,6 +1016,7 @@ impl WebKitPage {
                 signals,
                 related: Vec::new(),
             };
+            ime::connect(&page, page.emitter.clone(), page.wake.clone());
             page.resize(init.size, init.scale);
             page.apply_visible(init.awake);
             if let Some(blob) = init.session.as_deref() {
@@ -1140,20 +1160,44 @@ impl WebKitPage {
 
     /// Gives the page one event, made in WPE's terms (RFC-0075 §4).
     fn input(&self, input: PageInput) {
-        const POINTER_DOWN: libc::c_uint = 1;
-        const POINTER_UP: libc::c_uint = 2;
-        const POINTER_MOVE: libc::c_uint = 3;
-        const KEY_DOWN: libc::c_uint = 7;
-        const KEY_UP: libc::c_uint = 8;
-        const MOUSE: libc::c_uint = 0;
-        const KEYBOARD: libc::c_uint = 2;
         let api = self.api;
         let view = self.view;
         // SAFETY: the view is live on this WPE thread; each constructor
         // returns a new event that `wpe_view_event` does not keep a
         // reference to beyond the call, so it is released here.
         unsafe {
-            let event = match input {
+            let event = self.make_event(input);
+            if event.is_null() {
+                return;
+            }
+            (api.wpe_view_event)(view, event);
+            (api.wpe_event_unref)(event);
+        }
+    }
+
+    fn make_event(&self, input: PageInput) -> Ptr {
+        let api = self.api;
+        let view = self.view;
+        // SAFETY: all constructors borrow the page's live view.
+        unsafe {
+            match input {
+                PageInput::Touch {
+                    phase,
+                    sequence,
+                    x,
+                    y,
+                    modifiers,
+                    time,
+                } => (api.wpe_event_touch_new)(
+                    phase,
+                    view,
+                    TOUCHSCREEN,
+                    time,
+                    modifiers,
+                    sequence,
+                    x,
+                    y,
+                ),
                 PageInput::Button {
                     press,
                     x,
@@ -1223,12 +1267,7 @@ impl WebKitPage {
                     0,
                     keyval,
                 ),
-            };
-            if event.is_null() {
-                return;
             }
-            (api.wpe_view_event)(view, event);
-            (api.wpe_event_unref)(event);
         }
     }
 
@@ -1294,6 +1333,7 @@ impl Drop for WebKitPage {
     fn drop(&mut self) {
         self.disconnect_signals();
         // SAFETY: remove the borrow of Frames before releasing the WebKit view.
+        ime::disconnect(self);
         unsafe { (self.api.g_object_set_data_full)(self.view, VIEW_DATA.as_ptr(), NULL, None) };
     }
 }

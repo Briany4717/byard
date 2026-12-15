@@ -575,6 +575,15 @@ impl Interpreter {
             .is_none();
         #[cfg(feature = "platform-textures")]
         let placeholder = if shown && let Some(texture) = texture {
+            if elem.is_some()
+                && elem == self.router.focused()
+                && let Some((mut caret, context)) = texture.text_input()
+            {
+                caret.x += drawn.x;
+                caret.y += drawn.y;
+                frame.set_text_input(byard_core::frame::TextInputState { caret });
+                frame.set_surrounding(context);
+            }
             let layout = byard_core::render::Layout::new([drawn.x, drawn.y, drawn.w, drawn.h]);
             !frame.render_platform_texture(view_id, &texture, layout)
         } else {
@@ -737,6 +746,7 @@ impl Interpreter {
             }
             // Not in the tree this frame, so neither focus nor the pointer
             // reaches it.
+            p.captured.retain(|_, target| *target != slot);
             entry.elem = None;
             entry.hit = None;
             let Some(shown) = entry.shown.clone() else {
@@ -829,7 +839,11 @@ impl Interpreter {
             if consumed[i] {
                 continue;
             }
-            let captured = self.platform.as_ref().and_then(|p| p.captured);
+            let pointer = (surface, ev.pointer);
+            let captured = self
+                .platform
+                .as_ref()
+                .and_then(|p| p.captured.get(&pointer).copied());
             let target = match ev.kind {
                 Kind::PointerDown
                 | Kind::PointerUp
@@ -844,7 +858,12 @@ impl Interpreter {
                         self.platform_view_at(ev.pos, surface)
                     }
                 }
-                Kind::KeyDown | Kind::KeyUp | Kind::TextInput => {
+                Kind::KeyDown
+                | Kind::KeyUp
+                | Kind::TextInput
+                | Kind::Composition
+                | Kind::CompositionCommit
+                | Kind::CompositionEnd => {
                     let focused = self.router.focused();
                     let slot = self.platform.as_ref().and_then(|p| {
                         p.views.iter().position(|e| {
@@ -914,8 +933,12 @@ impl Interpreter {
             consumed[i] = true;
             if let Some(p) = self.platform.as_mut() {
                 match ev.kind {
-                    Kind::PointerDown => p.captured = Some(slot),
-                    Kind::PointerUp => p.captured = None,
+                    Kind::PointerDown => {
+                        p.captured.insert(pointer, slot);
+                    }
+                    Kind::PointerUp => {
+                        p.captured.remove(&pointer);
+                    }
                     _ => {}
                 }
             }
@@ -1050,13 +1073,14 @@ impl Interpreter {
                 (entry.id, entry.handlers)
             });
         if let Some((view, handlers)) = retired {
-            if !handlers.is_empty()
-                && let Some(p) = self.platform.as_mut()
-            {
-                if p.retired_handlers.len() >= 32 {
-                    p.retired_handlers.pop_front();
+            if let Some(p) = self.platform.as_mut() {
+                p.captured.retain(|_, target| *target != slot);
+                if !handlers.is_empty() {
+                    if p.retired_handlers.len() >= 32 {
+                        p.retired_handlers.pop_front();
+                    }
+                    p.retired_handlers.push_back((view, handlers));
                 }
-                p.retired_handlers.push_back((view, handlers));
             }
             self.send_platform_change(PlatformViewChange::Destroy { view });
         }
@@ -1070,6 +1094,7 @@ impl Interpreter {
             return;
         };
         p.retired_handlers.clear();
+        p.captured.clear();
         let gone: Vec<PlatformEntry> = p.views.drain(..).flatten().collect();
         for entry in gone {
             #[cfg(feature = "platform-textures")]

@@ -477,6 +477,7 @@ impl Interpreter {
                             scan(els, names, true);
                         }
                     }
+                    Member::For { body, .. } => scan(body, names, true),
                     _ => {}
                 }
             }

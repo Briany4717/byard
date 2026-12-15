@@ -167,6 +167,20 @@ impl Frames {
             }
         }
     }
+
+    pub fn drop_last_frame(&self) {
+        if let Some(old) = self.current.borrow_mut().take()
+            && old.slots.iter().any(|slot| slot.busy)
+        {
+            self.retired.borrow_mut().insert(old.id, old);
+        }
+        self.texture.clear();
+        self.wake.frame();
+    }
+
+    pub fn worker(&self) -> Worker {
+        self.worker.clone()
+    }
 }
 
 pub(super) unsafe extern "C" fn buffers_changed(view: Ptr, buffers: *mut Ptr, count: libc::c_uint) {
@@ -199,7 +213,13 @@ pub(super) unsafe extern "C" fn render_buffer(
             .cast::<Frames>()
             .as_ref()
     }) else {
-        return 0;
+        // Related views created inside WebKit do not have a Byard texture
+        // surface; acknowledge the frame so WPE does not treat it as an error.
+        unsafe {
+            (api.wpe_view_buffer_rendered)(view, buffer);
+            (api.wpe_view_buffer_released)(view, buffer);
+        }
+        return 1;
     };
     match frames.rendered_buffer(api, buffer) {
         Ok(()) => 1,

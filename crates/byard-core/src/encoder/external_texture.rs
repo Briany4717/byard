@@ -223,8 +223,8 @@ impl ExternalTextureStore {
         entry.slots[slot] = Some(imported);
     }
 
-    /// Checks pending standalone fences and chain loss flags non-blockingly.
-    pub fn poll_pending(&mut self) {
+    /// Checks pending standalone fences, lost chains, and released chains non-blockingly.
+    pub fn poll_pending(&mut self, queue: &wgpu::Queue) {
         let mut to_remove = Vec::new();
         for (&id, entry) in &mut self.standalone {
             if let Some((slot, target_val)) = entry.pending.take() {
@@ -249,10 +249,17 @@ impl ExternalTextureStore {
         }
 
         let mut lost_chains = Vec::new();
+        let mut released_chains = Vec::new();
         for (&id, entry) in &self.chains {
-            if entry.chain.is_lost() {
+            if entry.chain.is_released() {
+                released_chains.push(id);
+            } else if entry.chain.is_lost() {
                 lost_chains.push(id);
             }
+        }
+        for id in released_chains {
+            self.release(id, queue);
+            self.changed = true;
         }
         for id in lost_chains {
             self.chains.remove(&id);

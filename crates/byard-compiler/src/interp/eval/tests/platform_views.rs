@@ -12,13 +12,16 @@ use byard_core::render::{
 #[derive(Default)]
 struct Probe {
     label: String,
+    session: String,
 }
 
 impl byard_core::render::NativeProps for Probe {
     fn set_prop(&mut self, name: &str, value: &byard_core::bridge::HostValue) {
-        if name == "label" {
-            if let byard_core::bridge::HostValue::Str(s) = value {
-                self.label.clone_from(s);
+        if let byard_core::bridge::HostValue::Str(s) = value {
+            match name {
+                "label" => self.label.clone_from(s),
+                "session" => self.session.clone_from(s),
+                _ => {}
             }
         }
     }
@@ -33,12 +36,19 @@ impl PlatformView for Probe {
 impl PlatformViewMeta for Probe {
     const INFO: PlatformViewInfo = PlatformViewInfo {
         name: "Probe",
-        props: &[NativeProp {
-            name: "label",
-            ty: NativePropType::Str,
-            layout: false,
-        }],
-        events: &["picked"],
+        props: &[
+            NativeProp {
+                name: "label",
+                ty: NativePropType::Str,
+                layout: false,
+            },
+            NativeProp {
+                name: "session",
+                ty: NativePropType::Str,
+                layout: false,
+            },
+        ],
+        events: &["picked", "session"],
         commands: &[byard_core::render::NativeCommand {
             name: "doThing",
             args: &[NativePropType::Int],
@@ -602,6 +612,7 @@ fn an_event_from_the_view_reaches_the_elements_handler() {
             Probe #[picked(v) => count = v]
         }",
     );
+    interp.tick();
     render(&mut interp, &tree);
     let view = interp
         .platform
@@ -1142,5 +1153,169 @@ fn a_platform_view_command_before_its_element_still_reaches_the_view() {
                 if name == "doThing" && *args == HostValue::List(vec![HostValue::Int(7)])
         )),
         "{changes:?}"
+    );
+}
+
+#[test]
+fn a_platform_view_prop_and_event_can_share_a_name() {
+    let (mut interp, tree, rx) = wired(
+        "View V() {
+            var saved = \"\"
+            Probe #[session(s) => saved = s, session: \"init\"]
+        }",
+    );
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    render(&mut interp, &tree);
+    let changes = drain(&rx);
+    assert!(
+        changes.iter().any(|c| matches!(
+            c,
+            PlatformViewChange::Props { name, value, .. }
+                if name == "session" && *value == HostValue::Str("init".to_string())
+        )),
+        "expected session prop change: {changes:?}"
+    );
+    let view = interp
+        .platform
+        .as_ref()
+        .and_then(|p| p.views.iter().flatten().next())
+        .map(|e| e.id)
+        .expect("mounted");
+    interp.dispatch_events(&[byard_core::InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind: byard_core::EventKind::PlatformEvent,
+        payload: Some(byard_core::InputPayload::Platform {
+            view,
+            event: "session".to_string(),
+            value: HostValue::Str("next".to_string()),
+        }),
+        ..byard_core::InputEvent::default()
+    }]);
+    let saved = signal(&mut interp, "saved");
+    assert_eq!(interp.ctx.read_signal(saved), Value::Str("next".into()));
+}
+
+#[test]
+fn an_event_from_a_retired_platform_view_reaches_its_handler() {
+    let (mut interp, tree, rx) = wired(
+        "View V() {
+            var items = [1]
+            var saved = \"\"
+            Column {
+                for i in items key i {
+                    Probe #[session(s) => saved = s, session: \"init\"]
+                }
+            }
+        }",
+    );
+    interp.tick();
+    render(&mut interp, &tree);
+    let view = interp
+        .platform
+        .as_ref()
+        .and_then(|p| p.views.iter().flatten().next())
+        .map(|e| e.id)
+        .expect("mounted");
+    let _ = drain(&rx);
+    let items = signal(&mut interp, "items");
+    interp.ctx.write_signal(items, Value::List(vec![]));
+    interp.tick();
+    render(&mut interp, &tree);
+    let changes = drain(&rx);
+    assert!(
+        changes
+            .iter()
+            .any(|c| matches!(c, PlatformViewChange::Destroy { view: v } if *v == view)),
+        "unmounting should emit Destroy: {changes:?}"
+    );
+    // Simulate a final `session` event emitted by PlatformView::destroy().
+    interp.dispatch_events(&[byard_core::InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind: byard_core::EventKind::PlatformEvent,
+        payload: Some(byard_core::InputPayload::Platform {
+            view,
+            event: "session".to_string(),
+            value: HostValue::Str("final-blob".to_string()),
+        }),
+        ..byard_core::InputEvent::default()
+    }]);
+    let saved = signal(&mut interp, "saved");
+    assert_eq!(
+        interp.ctx.read_signal(saved),
+        Value::Str("final-blob".into())
+    );
+}
+
+#[test]
+fn commands_and_events_prefer_the_visible_platform_view_sharing_an_anchor() {
+    let (mut interp, tree, rx) = wired(
+        "View V() {
+            var active = 1
+            var noted = \"\"
+            Column {
+                Box #[width: 300, height: 30, tap => page.doThing(7)] {}
+                for id in [1, 2] key id {
+                    when id == active {
+                        Probe #[width: 100, height: 100, session(s) => noted = \"{id}:{s}\", session: \"init\"] as page
+                    }
+                }
+            }
+        }",
+    );
+    interp.tick();
+    render(&mut interp, &tree);
+    let _ = drain(&rx);
+
+    let active = signal(&mut interp, "active");
+    interp.ctx.write_signal(active, Value::Int(2));
+    interp.tick();
+    render(&mut interp, &tree);
+
+    let visible_id = interp
+        .platform
+        .as_ref()
+        .and_then(|p| {
+            p.views
+                .iter()
+                .flatten()
+                .find(|e| e.shown.as_ref().is_some_and(|s| s.visible))
+                .map(|e| e.id)
+        })
+        .expect("second view is visible");
+    let _ = drain(&rx);
+
+    // Commands route to the visible view rather than the hidden first slot.
+    let tap_event = |kind| byard_core::platform::InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind,
+        pos: (10.0, 10.0),
+        ..byard_core::InputEvent::default()
+    };
+    interp.dispatch_events(&[
+        tap_event(byard_core::platform::EventKind::PointerDown),
+        tap_event(byard_core::platform::EventKind::PointerUp),
+    ]);
+    interp.tick();
+    let changes = drain(&rx);
+    assert!(
+        changes
+            .iter()
+            .any(|c| matches!(c, PlatformViewChange::Command { view, name, .. } if *view == visible_id && name == "doThing")),
+        "command should target visible view {visible_id:?}: {changes:?}"
+    );
+    assert_eq!(
+        interp.platform_commands("page").unwrap(),
+        ["doThing(7)"],
+        "platform_commands should inspect the visible view"
+    );
+
+    // Test-harness event emission also targets the visible view.
+    interp
+        .emit_platform_event("page", "session", HostValue::Str("updated".to_string()))
+        .expect("emit on visible page");
+    let noted = signal(&mut interp, "noted");
+    assert_eq!(
+        interp.ctx.read_signal(noted),
+        Value::Str("2:updated".into())
     );
 }

@@ -151,7 +151,10 @@ impl Interpreter {
             return;
         };
         for prop in info.props {
-            let Some(attr) = attrs.iter().find(|a| a.name.as_str() == prop.name) else {
+            let Some(attr) = attrs
+                .iter()
+                .find(|a| a.name.as_str() == prop.name && matches!(a.kind, AttrKind::Prop { .. }))
+            else {
                 continue;
             };
             let AttrKind::Prop { value } = &attr.kind else {
@@ -248,15 +251,7 @@ impl Interpreter {
         let pending: Vec<PendingPlatformCommand> =
             std::mem::take(&mut *self.pending_platform_commands.borrow_mut());
         for command in pending {
-            let slot = self.platform.as_ref().and_then(|p| {
-                p.views.iter().position(|e| {
-                    e.as_ref().is_some_and(|e| {
-                        e.anchor.as_ref().is_some_and(|a| a == &command.anchor)
-                            || e.type_name == command.anchor.as_str()
-                    })
-                })
-            });
-            let Some(slot) = slot else {
+            let Some(slot) = self.platform_slot_named(command.anchor.as_str()) else {
                 // The element unmounted between the action and the drain: a
                 // command to a gone view has nowhere to land.
                 continue;
@@ -354,12 +349,24 @@ impl Interpreter {
             .collect()
     }
 
+    fn platform_slot_named(&self, view: &str) -> Option<usize> {
+        let views = &self.platform.as_ref()?.views;
+        let matches = |e: &PlatformEntry| {
+            e.anchor.as_ref().is_some_and(|a| a.as_str() == view) || e.type_name == view
+        };
+        views
+            .iter()
+            .position(|e| {
+                e.as_ref()
+                    .filter(|entry| matches(entry))
+                    .is_some_and(|entry| entry.shown.as_ref().is_some_and(|p| p.visible))
+            })
+            .or_else(|| views.iter().position(|e| e.as_ref().is_some_and(matches)))
+    }
+
     fn platform_entry_named(&self, view: &str) -> Result<&PlatformEntry, String> {
-        self.platform
-            .as_ref()
-            .into_iter()
-            .flat_map(|p| p.views.iter().flatten())
-            .find(|e| e.anchor.as_ref().is_some_and(|a| a.as_str() == view) || e.type_name == view)
+        self.platform_slot_named(view)
+            .and_then(|slot| self.platform.as_ref()?.views.get(slot)?.as_ref())
             .ok_or_else(|| {
                 let names = self.platform_view_names();
                 if names.is_empty() {
@@ -752,9 +759,6 @@ impl Interpreter {
     /// tap, and reaches the element that owns the view by the view's id.
     #[inline(never)]
     pub(super) fn dispatch_platform_event(&mut self, event: &byard_core::InputEvent) {
-        let Some(p) = &self.platform else {
-            return;
-        };
         let Some(byard_core::InputPayload::Platform {
             view,
             event: name,
@@ -763,24 +767,20 @@ impl Interpreter {
         else {
             return;
         };
-        let Some(slot) = p
-            .views
-            .iter()
-            .position(|e| e.as_ref().is_some_and(|e| e.id == *view))
-        else {
-            return;
-        };
         let value = host_to_value(value);
         let Self { platform, ctx, .. } = self;
-        let Some(entry) = platform
-            .as_mut()
-            .and_then(|p| p.views.get_mut(slot))
-            .and_then(Option::as_mut)
-        else {
+        let Some(p) = platform.as_mut() else {
             return;
         };
-        if let Some((_, action)) = entry.handlers.iter_mut().find(|(n, _)| n == name) {
-            action(ctx, Some(&value));
+        if let Some(entry) = p.views.iter_mut().flatten().find(|e| e.id == *view) {
+            if let Some((_, action)) = entry.handlers.iter_mut().find(|(n, _)| n == name) {
+                action(ctx, Some(&value));
+            }
+        } else if let Some((_, handlers)) = p.retired_handlers.iter_mut().find(|(id, _)| id == view)
+        {
+            if let Some((_, action)) = handlers.iter_mut().find(|(n, _)| n == name) {
+                action(ctx, Some(&value));
+            }
         }
     }
 
@@ -873,7 +873,7 @@ impl Interpreter {
     /// view, and the slot is left empty so later slots keep their indices.
     #[inline(never)]
     pub(super) fn retire_platform_view(&mut self, slot: usize) {
-        let id = self
+        let retired = self
             .platform
             .as_mut()
             .and_then(|p| p.views.get_mut(slot))
@@ -884,9 +884,17 @@ impl Interpreter {
                     self.pending_texture_releases
                         .push(entry.id.texture_view_id());
                 }
-                entry.id
+                (entry.id, entry.handlers)
             });
-        if let Some(view) = id {
+        if let Some((view, handlers)) = retired {
+            if !handlers.is_empty()
+                && let Some(p) = self.platform.as_mut()
+            {
+                if p.retired_handlers.len() >= 32 {
+                    p.retired_handlers.pop_front();
+                }
+                p.retired_handlers.push_back((view, handlers));
+            }
             self.send_platform_change(PlatformViewChange::Destroy { view });
         }
     }
@@ -898,6 +906,7 @@ impl Interpreter {
         let Some(p) = &mut self.platform else {
             return;
         };
+        p.retired_handlers.clear();
         let gone: Vec<PlatformEntry> = p.views.drain(..).flatten().collect();
         for entry in gone {
             #[cfg(feature = "platform-textures")]

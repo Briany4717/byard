@@ -106,6 +106,10 @@ impl PlatformPresenter for PlatformViewsShared {
             .borrow_mut()
             .present(surface, changes, placements, overlays, host, present);
     }
+
+    fn on_memory_pressure(&mut self, level: byard_core::MemoryPressure) {
+        self.0.borrow_mut().on_memory_pressure(level);
+    }
 }
 
 #[cfg(all(target_os = "linux", test))]
@@ -301,6 +305,14 @@ impl Hosts {
             }
         }
         self.backend.commit();
+    }
+
+    fn on_memory_pressure(&mut self, level: byard_core::MemoryPressure) {
+        for entry in &mut self.live {
+            if let Some(mut cx) = host_for(&self.backend, entry) {
+                entry.view.on_memory_pressure(level, &mut cx);
+            }
+        }
     }
 
     fn present(

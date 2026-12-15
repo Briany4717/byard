@@ -62,6 +62,17 @@ impl PlatformTexture {
         chain.submit(slot, 0);
     }
 
+    /// Drops the current chain and any pending imports so its last frame is no
+    /// longer held or painted, while notifying the producer when GPU reads end.
+    pub fn clear(&self) {
+        let mut content = self.content();
+        if let Some(old) = content.chain.take() {
+            old.mark_released();
+            content.retired.push(old.draw_key());
+        }
+        content.imports.clear();
+    }
+
     pub(crate) fn paint(&self, cx: &mut RenderCtx<'_>, layout: Layout) -> bool {
         let mut content = self.content();
         for key in content.retired.drain(..) {

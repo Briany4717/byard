@@ -107,3 +107,36 @@ steps = [
     { tap = 'Button "Reload page"' },
     { expect_commands = { view = "page", calls = ["back()", "forward()", "reload()"] } },
 ]
+
+[[test]]
+name = "a slept event puts the active tab to sleep and waking restores it"
+steps = [
+    { emit = { view = "page", event = "session", value = "c2F2ZWQtc2Vzc2lvbg==" } },
+    { emit = { view = "page", event = "slept" } },
+    { expect = [
+        'Label "This tab is asleep"',
+        'Label "asleep"',
+        '2 tabs, 2 asleep',
+    ] },
+    { tap = 'Button "Wake it"' },
+]
+expect = [
+    'TextInput "Address" = "https://example.com/"',
+    '2 tabs, 1 asleep',
+    'Label "ready"',
+]
+
+[[test]]
+name = "wake tab in the menu wakes a sleeping tab"
+steps = [
+    { tap = 'Button "Menu"' },
+    { tap = 'Button "Sleep tab"' },
+    { expect = ['Label "This tab is asleep"', '2 tabs, 2 asleep'] },
+    { tap = 'Button "Menu"' },
+    { tap = 'Button "Wake tab"' },
+]
+expect = [
+    'TextInput "Address" = "https://example.com/"',
+    '2 tabs, 1 asleep',
+    'Label "ready"',
+]

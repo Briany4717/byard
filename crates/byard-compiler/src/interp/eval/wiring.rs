@@ -312,7 +312,10 @@ impl Interpreter {
             return;
         };
         for prop in info.props {
-            let Some(attr) = attrs.iter().find(|a| a.name.as_str() == prop.name) else {
+            let Some(attr) = attrs
+                .iter()
+                .find(|a| a.name.as_str() == prop.name && matches!(a.kind, AttrKind::Prop { .. }))
+            else {
                 continue;
             };
             let AttrKind::Prop { value } = &attr.kind else {

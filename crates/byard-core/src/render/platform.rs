@@ -337,6 +337,59 @@ impl PlatformClip {
     }
 }
 
+/// How a platform view is presented for a given frame (RFC-0075 §4, Q2).
+#[cfg(feature = "platform-textures")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlatformPresentation {
+    /// Attached to the platform view's `wl_subsurface` on Wayland so the
+    /// compositor displays it with zero copies and without waking Byard.
+    #[default]
+    Subsurface,
+    /// Imported as an external texture into Byard's GPU frame (on X11, or
+    /// when non-overlay content, transforms, or shaped clips cover it).
+    ExternalTexture,
+}
+
+/// Inputs to [`choose_presenter`] for a single platform view frame.
+#[cfg(feature = "platform-textures")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent compositing constraints"
+)]
+pub struct PresenterConditions {
+    /// Whether the window host supports zero-copy dmabuf subsurface presentation.
+    pub host_supports_subsurface: bool,
+    /// Whether any non-overlay Byard primitive overlaps the view's visible rect.
+    pub covered_by_content: bool,
+    /// Whether a paint transform (rotation or non-unit scale) applies to the view.
+    pub has_transform: bool,
+    /// Whether a rounded or path clip cuts the view.
+    pub has_shaped_clip: bool,
+    /// Whether partial opacity requires Byard GPU compositing because the
+    /// compositor lacks `wp_alpha_modifier_v1`.
+    pub needs_alpha_compositing: bool,
+}
+
+/// Chooses the per-view presenter for one frame (RFC-0075 §4, Q2).
+///
+/// Uses the Wayland subsurface when the host supports it and nothing requires
+/// Byard to composite the page itself; otherwise selects external textures.
+#[cfg(feature = "platform-textures")]
+#[must_use]
+pub const fn choose_presenter(conditions: PresenterConditions) -> PlatformPresentation {
+    if conditions.host_supports_subsurface
+        && !conditions.covered_by_content
+        && !conditions.has_transform
+        && !conditions.has_shaped_clip
+        && !conditions.needs_alpha_compositing
+    {
+        PlatformPresentation::Subsurface
+    } else {
+        PlatformPresentation::ExternalTexture
+    }
+}
+
 /// Where one platform view goes this frame (RFC-0069 §3).
 ///
 /// Written by the layout/paint pass into the surface's frame for every
@@ -358,6 +411,9 @@ pub struct Placement {
     pub opacity: f32,
     /// Whether the element is shown at all this frame.
     pub visible: bool,
+    /// Which presentation path the main-thread host should use for this view.
+    #[cfg(feature = "platform-textures")]
+    pub presentation: PlatformPresentation,
 }
 
 impl Placement {
@@ -370,6 +426,8 @@ impl Placement {
             clip: None,
             opacity: 1.0,
             visible: true,
+            #[cfg(feature = "platform-textures")]
+            presentation: PlatformPresentation::Subsurface,
         }
     }
 
@@ -721,6 +779,8 @@ pub struct Host<'a> {
     emitter: PlatformEmitter,
     wake: Wake,
     focus_left: Option<FocusDirection>,
+    #[cfg(all(target_os = "linux", feature = "external-textures"))]
+    subsurface: Option<super::PlatformSubsurface>,
 }
 
 impl<'a> Host<'a> {
@@ -740,7 +800,25 @@ impl<'a> Host<'a> {
             emitter,
             wake,
             focus_left: None,
+            #[cfg(all(target_os = "linux", feature = "external-textures"))]
+            subsurface: None,
         }
+    }
+
+    /// Attaches the Wayland subsurface presenter for zero-copy dmabuf commits.
+    #[cfg(all(target_os = "linux", feature = "external-textures"))]
+    #[must_use]
+    pub fn with_subsurface(mut self, subsurface: Option<super::PlatformSubsurface>) -> Self {
+        self.subsurface = subsurface;
+        self
+    }
+
+    /// The Wayland subsurface presenter for this view, when hosted on Wayland
+    /// with dmabuf support.
+    #[cfg(all(target_os = "linux", feature = "external-textures"))]
+    #[must_use]
+    pub const fn subsurface(&self) -> Option<&super::PlatformSubsurface> {
+        self.subsurface.as_ref()
     }
 
     /// The OS view Byard made for this platform view, to attach the real one
@@ -1625,6 +1703,54 @@ mod tests {
         assert_eq!(
             PhysicalSize::from_logical(10.5, 20.5, 2.0),
             PhysicalSize::new(21, 41)
+        );
+    }
+
+    #[cfg(feature = "platform-textures")]
+    #[test]
+    fn choose_presenter_picks_subsurface_only_when_unobstructed_and_untransformed() {
+        let base = PresenterConditions {
+            host_supports_subsurface: true,
+            covered_by_content: false,
+            has_transform: false,
+            has_shaped_clip: false,
+            needs_alpha_compositing: false,
+        };
+        assert_eq!(choose_presenter(base), PlatformPresentation::Subsurface);
+        assert_eq!(
+            choose_presenter(PresenterConditions {
+                host_supports_subsurface: false,
+                ..base
+            }),
+            PlatformPresentation::ExternalTexture
+        );
+        assert_eq!(
+            choose_presenter(PresenterConditions {
+                covered_by_content: true,
+                ..base
+            }),
+            PlatformPresentation::ExternalTexture
+        );
+        assert_eq!(
+            choose_presenter(PresenterConditions {
+                has_transform: true,
+                ..base
+            }),
+            PlatformPresentation::ExternalTexture
+        );
+        assert_eq!(
+            choose_presenter(PresenterConditions {
+                has_shaped_clip: true,
+                ..base
+            }),
+            PlatformPresentation::ExternalTexture
+        );
+        assert_eq!(
+            choose_presenter(PresenterConditions {
+                needs_alpha_compositing: true,
+                ..base
+            }),
+            PlatformPresentation::ExternalTexture
         );
     }
 }

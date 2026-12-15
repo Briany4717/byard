@@ -2867,6 +2867,317 @@ impl RenderFrame {
         }
     }
 
+    /// Publishes the frame's external GPU capabilities to `presenter`.
+    #[cfg(feature = "platform-textures")]
+    pub fn sync_platform_texture_support(&self, presenter: &crate::render::PlatformTexture) {
+        presenter.set_support(self.external_support.as_ref());
+    }
+
+    /// Reserves a draw-order depth slot at the current point in emission order.
+    pub fn reserve_depth(&mut self) -> f32 {
+        self.next_depth()
+    }
+
+    /// The current pool cursor across all drawable pools.
+    #[must_use]
+    pub fn current_layer_mark(&self) -> LayerMark {
+        self.cursor()
+    }
+
+    /// The clip shape currently active on the clip stack, if any.
+    #[must_use]
+    pub fn current_clip_shape(&self) -> Option<crate::render::ClipShape> {
+        self.active_clip_shape()
+    }
+
+    /// Inserts an external-texture platform view batch at `native_index` using
+    /// a previously reserved `depth` and `clip`, shifting subsequent backdrop
+    /// and group cursors so pass splitting remains aligned.
+    #[cfg(feature = "platform-textures")]
+    pub fn insert_platform_texture_at(
+        &mut self,
+        native_index: usize,
+        depth: f32,
+        clip: Option<crate::render::ClipShape>,
+        id: crate::render::PlatformViewId,
+        presenter: &crate::render::PlatformTexture,
+        layout: crate::render::Layout,
+    ) -> bool {
+        presenter.set_support(self.external_support.as_ref());
+        let previous = self.native.len();
+        let mut cx = crate::render::RenderCtx::new(
+            &mut self.native,
+            &mut self.native_textures,
+            &mut self.native_calls,
+            depth,
+            id.texture_view_id(),
+        );
+        cx.set_shared_external_support(self.external_support.as_ref());
+        let drew = match clip {
+            Some(shape) => cx.clip(shape, |cx| presenter.paint(cx, layout)),
+            None => presenter.paint(&mut cx, layout),
+        };
+        let added = self.native.len() - previous;
+        if added > 0 {
+            self.native.insert_tail(native_index.min(previous), added);
+            let added_u32 = u32::try_from(added).unwrap_or(u32::MAX);
+            for (backdrop, mark) in self.backdrops.iter().zip(&mut self.backdrop_marks) {
+                if backdrop.depth < depth {
+                    mark.native = mark.native.saturating_add(added_u32);
+                }
+            }
+            for mark in &mut self.layer_marks {
+                if usize::try_from(mark.native).unwrap_or(usize::MAX) >= native_index {
+                    mark.native = mark.native.saturating_add(added_u32);
+                }
+            }
+            for group in &mut self.groups {
+                if group.depth < depth {
+                    group.start.native = group.start.native.saturating_add(added_u32);
+                    group.end.native = group.end.native.saturating_add(added_u32);
+                } else if usize::try_from(group.end.native).unwrap_or(usize::MAX) >= native_index {
+                    group.end.native = group.end.native.saturating_add(added_u32);
+                }
+            }
+        }
+        drew
+    }
+
+    /// Retires the active GPU texture chain for `presenter` when switching back
+    /// to subsurface presentation, preparing a handoff lease for the main thread.
+    #[cfg(feature = "platform-textures")]
+    pub fn retire_platform_texture(
+        &mut self,
+        id: crate::render::PlatformViewId,
+        presenter: &crate::render::PlatformTexture,
+    ) {
+        let mut cx = crate::render::RenderCtx::new(
+            &mut self.native,
+            &mut self.native_textures,
+            &mut self.native_calls,
+            0.0,
+            id.texture_view_id(),
+        );
+        presenter.prepare_subsurface_handoff(&mut cx);
+    }
+
+    /// Whether any visible non-overlay primitive emitted after `after`
+    /// overlaps `rect` in logical pixels.
+    #[must_use]
+    #[allow(clippy::too_many_lines, reason = "one overlap check per draw pool")]
+    pub fn has_content_over(&self, after: LayerMark, rect: Rect) -> bool {
+        if rect.width <= 0.0 || rect.height <= 0.0 {
+            return false;
+        }
+        let clip_rect = |clip_idx: Option<u16>| -> Option<Rect> {
+            clip_idx.and_then(|idx| self.clips.get(usize::from(idx)).map(|c| c.rect))
+        };
+        let overlaps = |bounds: Rect, clip_idx: Option<u16>| -> bool {
+            let clipped = match clip_rect(clip_idx) {
+                Some(clip) => intersect_rect(bounds, clip),
+                None => bounds,
+            };
+            clipped.width > 0.0
+                && clipped.height > 0.0
+                && clipped.x < rect.x + rect.width
+                && rect.x < clipped.x + clipped.width
+                && clipped.y < rect.y + rect.height
+                && rect.y < clipped.y + clipped.height
+        };
+        let transform_bounds = |r: [f32; 4], t: &Transform| -> Rect {
+            let corners = [
+                [r[0], r[1]],
+                [r[0] + r[2], r[1]],
+                [r[0], r[1] + r[3]],
+                [r[0] + r[2], r[1] + r[3]],
+            ]
+            .map(|p| t.apply_point(p));
+            let (mut x0, mut y0) = (f32::MAX, f32::MAX);
+            let (mut x1, mut y1) = (f32::MIN, f32::MIN);
+            for [x, y] in corners {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+            Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+        };
+
+        let solid_start = (after.solid as usize).min(self.instances.len());
+        for (i, inst) in self.instances[solid_start..].iter().enumerate() {
+            if inst.color[3] <= 0.0 || inst.transform.opacity <= 0.0 {
+                continue;
+            }
+            if inst.rect[2] <= 0.0 || inst.rect[3] <= 0.0 {
+                continue;
+            }
+            let bounds = transform_bounds(inst.rect, &inst.transform);
+            let clip = self.solid_clips.get(solid_start + i).copied().flatten();
+            if overlaps(bounds, clip) {
+                return true;
+            }
+        }
+
+        let dec_start = (after.decorated as usize).min(self.decorated.len());
+        for (i, d) in self.decorated[dec_start..].iter().enumerate() {
+            let has_fill = d.base.color[3] > 0.0 || d.gradient.is_some();
+            let has_border = d.border_width > 0.0 && d.border_color[3] > 0.0;
+            let has_shadow =
+                d.shadow_color[3] > 0.0 && (d.shadow_blur > 0.0 || d.shadow_spread > 0.0);
+            if d.opacity <= 0.0 || (!has_fill && !has_border && !has_shadow) {
+                continue;
+            }
+            let margin = d.border_width.max(0.0)
+                + d.shadow_blur.max(0.0) * 2.0
+                + d.shadow_spread.max(0.0)
+                + d.shadow_dx.abs().max(d.shadow_dy.abs());
+            let r = [
+                d.base.rect[0] - margin,
+                d.base.rect[1] - margin,
+                d.base.rect[2] + margin * 2.0,
+                d.base.rect[3] + margin * 2.0,
+            ];
+            let bounds = transform_bounds(r, &d.base.transform);
+            let clip = self.decorated_clips.get(dec_start + i).copied().flatten();
+            if overlaps(bounds, clip) {
+                return true;
+            }
+        }
+
+        let image_start = (after.texture as usize).min(self.textures.len());
+        for (i, tex) in self.textures[image_start..].iter().enumerate() {
+            if tex.opacity <= 0.0 || tex.rect[2] <= 0.0 || tex.rect[3] <= 0.0 {
+                continue;
+            }
+            let bounds = Rect::new(tex.rect[0], tex.rect[1], tex.rect[2], tex.rect[3]);
+            let clip = self.texture_clips.get(image_start + i).copied().flatten();
+            if overlaps(bounds, clip) {
+                return true;
+            }
+        }
+
+        let text_start = (after.text as usize).min(self.texts.len());
+        for (i, text) in self.texts[text_start..].iter().enumerate() {
+            if text.color[3] <= 0.0 || text.text.is_empty() {
+                continue;
+            }
+            #[allow(clippy::cast_precision_loss)]
+            let w = self
+                .text_wrap
+                .get(text_start + i)
+                .and_then(|w| *w)
+                .unwrap_or_else(|| {
+                    (text.text.chars().count() as f32 * text.font_size).max(text.font_size)
+                });
+            #[allow(clippy::cast_precision_loss)]
+            let h = text.font_size * 1.4 * f32::from(text.max_lines.max(1));
+            let bounds = Rect::new(text.x, text.y, w, h);
+            let clip = self.text_clips.get(text_start + i).copied().flatten();
+            if overlaps(bounds, clip) {
+                return true;
+            }
+        }
+
+        let vec_start = (after.vector as usize).min(self.vector_instances.len());
+        for (i, v) in self.vector_instances[vec_start..].iter().enumerate() {
+            if v.color[3] <= 0.0 || v.screen_rect[2] <= 0.0 || v.screen_rect[3] <= 0.0 {
+                continue;
+            }
+            let bounds = Rect::new(
+                v.screen_rect[0],
+                v.screen_rect[1],
+                v.screen_rect[2],
+                v.screen_rect[3],
+            );
+            let clip = self.vector_clips.get(vec_start + i).copied().flatten();
+            if overlaps(bounds, clip) {
+                return true;
+            }
+        }
+
+        let canvas_start = (after.canvas as usize).min(self.canvas_shapes.len());
+        for (i, shape) in self.canvas_shapes[canvas_start..].iter().enumerate() {
+            if shape.opacity <= 0.0
+                || (shape.fill_color[3] <= 0.0
+                    && shape.stroke_color[3] <= 0.0
+                    && shape.stroke_gradient.is_none())
+            {
+                continue;
+            }
+            let b = shape.bounds();
+            let bounds = transform_bounds([b.x, b.y, b.width, b.height], &shape.transform);
+            let clip = self.canvas_clips.get(canvas_start + i).copied().flatten();
+            if overlaps(bounds, clip) {
+                return true;
+            }
+        }
+
+        let fill_start = (after.fill as usize).min(self.fills.len());
+        for (i, fill) in self.fills[fill_start..].iter().enumerate() {
+            if fill.opacity <= 0.0 || (fill.color[3] <= 0.0 && fill.gradient.is_none()) {
+                continue;
+            }
+            let bounds = transform_bounds(fill.mesh.bounds, &fill.transform);
+            let clip = self.fill_clips.get(fill_start + i).copied().flatten();
+            if overlaps(bounds, clip) {
+                return true;
+            }
+        }
+
+        let ripple_start = (after.ripple as usize).min(self.ripples.len());
+        for (i, ripple) in self.ripples[ripple_start..].iter().enumerate() {
+            if ripple.params[3] <= 0.0 || ripple.color[3] <= 0.0 {
+                continue;
+            }
+            let t = Transform {
+                translate: ripple.t_translate,
+                scale: ripple.t_scale,
+                rotate: ripple.t_rotate,
+                origin: ripple.t_origin,
+                opacity: 1.0,
+            };
+            let bounds = transform_bounds(ripple.rect, &t);
+            let clip = self.ripple_clips.get(ripple_start + i).copied().flatten();
+            if overlaps(bounds, clip) {
+                return true;
+            }
+        }
+
+        let backdrop_start = (after.backdrop as usize).min(self.backdrops.len());
+        for (i, backdrop) in self.backdrops[backdrop_start..].iter().enumerate() {
+            if backdrop.opacity <= 0.0 {
+                continue;
+            }
+            let bounds = transform_bounds(backdrop.rect, &backdrop.transform);
+            let clip = self
+                .backdrop_clips
+                .get(backdrop_start + i)
+                .copied()
+                .flatten();
+            if overlaps(bounds, clip) {
+                return true;
+            }
+        }
+
+        let native_start = (after.native as usize).min(self.native.len());
+        for batch in &self.native.batches()[native_start..] {
+            if batch.count == 0 {
+                continue;
+            }
+            match batch.clip {
+                Some(shape) => {
+                    let b = shape.bounds();
+                    if overlaps(Rect::new(b[0], b[1], b[2], b[3]), None) {
+                        return true;
+                    }
+                }
+                None => return true,
+            }
+        }
+
+        false
+    }
+
     /// Draws one native view into this frame (RFC-0039).
     ///
     /// The engine calls this where it lowers an intrinsic: the view is handed
@@ -5746,5 +6057,77 @@ mod paint_digest_tests {
         let f = digest_frame(&mut d, &[boxed(0.0, RED)], &[line("a")]);
         assert_eq!(f.instances_dirty(), [true]);
         assert!(f.texts()[0].dirty);
+    }
+
+    #[test]
+    fn has_content_over_detects_visible_overlapping_primitives_only_after_mark() {
+        let mut f = RenderFrame::new();
+        let target = Rect::new(100.0, 100.0, 200.0, 200.0);
+        // Box behind the platform view (before mark) does not cover it.
+        f.push_instance(BoxInstance {
+            rect: [0.0, 0.0, 400.0, 400.0],
+            color: RED,
+            ..Default::default()
+        });
+        let mark = f.current_layer_mark();
+        assert!(!f.has_content_over(mark, target));
+
+        // Transparent box after mark does not cover it.
+        f.push_instance(BoxInstance {
+            rect: [120.0, 120.0, 50.0, 50.0],
+            color: [1.0, 0.0, 0.0, 0.0],
+            ..Default::default()
+        });
+        assert!(!f.has_content_over(mark, target));
+
+        // Clipped-away box after mark does not cover it.
+        f.begin_clip(Rect::new(0.0, 0.0, 50.0, 50.0));
+        f.push_instance(BoxInstance {
+            rect: [120.0, 120.0, 50.0, 50.0],
+            color: RED,
+            ..Default::default()
+        });
+        f.end_clip();
+        assert!(!f.has_content_over(mark, target));
+
+        // Non-overlapping box after mark does not cover it.
+        f.push_instance(BoxInstance {
+            rect: [10.0, 10.0, 50.0, 50.0],
+            color: RED,
+            ..Default::default()
+        });
+        assert!(!f.has_content_over(mark, target));
+
+        // Transformed box moved over target covers it.
+        f.push_instance(BoxInstance {
+            rect: [10.0, 10.0, 50.0, 50.0],
+            color: RED,
+            transform: Transform {
+                translate: [110.0, 110.0],
+                ..Transform::IDENTITY
+            },
+            ..Default::default()
+        });
+        assert!(f.has_content_over(mark, target));
+    }
+
+    #[test]
+    fn has_content_over_detects_backdrop_blur_after_mark() {
+        let mut f = RenderFrame::new();
+        let target = Rect::new(50.0, 50.0, 100.0, 100.0);
+        let mark = f.current_layer_mark();
+        f.push_backdrop(BackdropInstance {
+            rect: [80.0, 80.0, 40.0, 40.0],
+            radii: [0.0; 4],
+            blur: 8.0,
+            tint: [0.0; 4],
+            saturation: 1.0,
+            quality: BLUR_QUALITY_AUTO,
+            opacity: 1.0,
+            transform: Transform::IDENTITY,
+            depth: 0.0,
+            smooth: 0.0,
+        });
+        assert!(f.has_content_over(mark, target));
     }
 }

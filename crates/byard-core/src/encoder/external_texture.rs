@@ -340,6 +340,18 @@ impl ExternalTextureStore {
                             BufferCompletion::Released,
                         ));
                     }
+                    // Any candidate older than `seq` was skipped without being
+                    // sampled and can never be chosen once `active_seq` advances.
+                    for &(cand_seq, cand_idx, _) in &candidates[..count] {
+                        if cand_idx != idx && Some(cand_idx) != entry.active_slot && cand_seq < seq
+                        {
+                            pending_completions.push((
+                                Arc::clone(&entry.chain),
+                                cand_idx,
+                                BufferCompletion::Released,
+                            ));
+                        }
+                    }
                     pending_completions.push((
                         Arc::clone(&entry.chain),
                         idx,
@@ -370,12 +382,38 @@ impl ExternalTextureStore {
 
     /// Releases a single texture or chain belonging to `id`.
     pub fn release(&mut self, id: PersistentTextureId, queue: &wgpu::Queue) {
-        self.standalone.remove(&id);
-        if let Some(entry) = self.chains.remove(&id)
-            && entry.chain.retains_active_buffer()
-            && let Some(slot) = entry.active_slot
-        {
-            queue.on_submitted_work_done(move || entry.chain.notify_released(slot));
+        if self.standalone.remove(&id).is_some() {
+            self.changed = true;
+        }
+        if let Some(entry) = self.chains.remove(&id) {
+            self.changed = true;
+            if entry.chain.retains_active_buffer() {
+                let mut to_release = [None; 8];
+                let mut count = 0_usize;
+                if let Some(slot) = entry.active_slot {
+                    to_release[count] = Some(slot);
+                    count += 1;
+                }
+                {
+                    let state = entry.chain.lock_state();
+                    for (idx, sub) in state.slots.iter().enumerate() {
+                        if count >= to_release.len() {
+                            break;
+                        }
+                        if sub.seq > entry.active_seq && Some(idx) != entry.active_slot {
+                            to_release[count] = Some(idx);
+                            count += 1;
+                        }
+                    }
+                }
+                if count > 0 {
+                    queue.on_submitted_work_done(move || {
+                        for slot in to_release.into_iter().take(count).flatten() {
+                            entry.chain.notify_released(slot);
+                        }
+                    });
+                }
+            }
         }
     }
 

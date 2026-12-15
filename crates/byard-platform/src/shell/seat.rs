@@ -799,7 +799,12 @@ impl Shell {
             origin: hit.origin,
             pos: at,
         });
-        self.host.on_cursor_moved(id, at.0, at.1);
+        self.host.on_pointer_moved(
+            id,
+            at.0,
+            at.1,
+            byard_core::PointerId(u64::try_from(finger).unwrap_or_default() + 1),
+        );
         self.host.on_pointer_input(
             id,
             byard_core::PointerButton::Left,
@@ -828,7 +833,12 @@ impl Shell {
         );
         active.pos = at;
         self.seat.touch = Some(active);
-        self.host.on_cursor_moved(active.surface, at.0, at.1);
+        self.host.on_pointer_moved(
+            active.surface,
+            at.0,
+            at.1,
+            byard_core::PointerId(u64::try_from(finger).unwrap_or_default() + 1),
+        );
     }
 
     /// The acting finger came up, or the compositor took the touch away.
@@ -1238,6 +1248,7 @@ mod tests {
 
     #[derive(Clone, Debug, PartialEq)]
     struct RecordedState {
+        contacts: Vec<byard_core::PointerId>,
         moves: Vec<(SurfaceId, f32, f32)>,
         inputs: Vec<(
             SurfaceId,
@@ -1309,6 +1320,17 @@ mod tests {
 
         fn on_redraw(&mut self, _surface: SurfaceId) -> Result<(), byard_core::ByardError> {
             Ok(())
+        }
+
+        fn on_pointer_moved(
+            &mut self,
+            surface: SurfaceId,
+            x: f32,
+            y: f32,
+            pointer: byard_core::PointerId,
+        ) {
+            self.state.borrow_mut().contacts.push(pointer);
+            self.on_cursor_moved(surface, x, y);
         }
 
         fn on_cursor_moved(&mut self, surface: SurfaceId, x: f32, y: f32) {
@@ -1498,6 +1520,7 @@ mod tests {
 
         let shared = crate::PlatformViewsShared::new();
         let state = std::rc::Rc::new(std::cell::RefCell::new(RecordedState {
+            contacts: Vec::new(),
             moves: Vec::new(),
             inputs: Vec::new(),
             wheels: Vec::new(),
@@ -1738,6 +1761,7 @@ mod tests {
 
         let shared = crate::PlatformViewsShared::new();
         let state = std::rc::Rc::new(std::cell::RefCell::new(RecordedState {
+            contacts: Vec::new(),
             moves: Vec::new(),
             inputs: Vec::new(),
             wheels: Vec::new(),
@@ -1983,6 +2007,7 @@ mod tests {
         let _guard = crate::views::test_guard();
         let shared = crate::PlatformViewsShared::new();
         let state = std::rc::Rc::new(std::cell::RefCell::new(RecordedState {
+            contacts: Vec::new(),
             moves: Vec::new(),
             inputs: Vec::new(),
             wheels: Vec::new(),
@@ -2049,6 +2074,7 @@ mod tests {
             .touch_down_at(None, 1, &overlay_wl, 0, (12.0, 18.0));
         session.test.shell.touch_motion(0, (20.0, 24.0));
         session.test.shell.touch_up(Some(0));
+        assert_eq!(state.borrow().contacts, [byard_core::PointerId(1); 2]);
         assert_eq!(
             state.borrow().moves,
             vec![

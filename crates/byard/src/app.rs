@@ -1267,6 +1267,26 @@ impl PlatformHost for Host {
         );
     }
 
+    fn on_pointer_moved(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        x: f32,
+        y: f32,
+        pointer: byard_core::PointerId,
+    ) {
+        let mut event = byard_core::InputEvent::new(
+            surface,
+            byard_core::EventKind::PointerMove,
+            (x, y),
+            (0., 0.),
+            None,
+            now_ms(),
+            self.mods,
+        );
+        event.pointer = pointer;
+        self.push_event(event);
+    }
+
     fn on_cursor_moved(&mut self, surface: byard_core::SurfaceId, x: f32, y: f32) {
         self.push_on(
             surface,

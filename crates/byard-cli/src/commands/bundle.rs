@@ -38,7 +38,8 @@
 //! and `byard.lock`. Dependencies are carried too. Each resolved package is
 //! copied under the copy's `.byard/deps/` and every manifest that names it is
 //! rewritten to that path, so the bundle needs neither `~/.byard/cache` nor
-//! the `../` a path dependency named on the building machine.
+//! the `../` a path dependency named on the building machine. An icon named
+//! from outside the project is carried the same way, under `.byard/icon/`.
 //!
 //! The bundle is then resolved as the app will resolve it, and a bundle that
 //! does not is an error here rather than a blank window on someone else's
@@ -300,6 +301,9 @@ fn write_bundle(
     rewrite_dependencies(&project.join("byard.toml"), |name| {
         format!(".byard/deps/{name}")
     })?;
+    if let Some(icon) = &manifest.icon {
+        carry_icon(icon, &manifest.project_root, &project)?;
+    }
     for (name, dep_root) in deps {
         let to = project.join(".byard/deps").join(name);
         copy_project(dep_root, &to)?;
@@ -562,6 +566,33 @@ fn copy_project(from: &Path, to: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Brings an icon that lives outside the project into the copy, under
+/// `.byard/icon/`, and points the copy's `[project] icon` at it. The icon is
+/// the one file the manifest names that a project shares with others (a
+/// family of apps wearing one icon), and it is read when the app starts, so
+/// a bundle that left it behind would not load. One inside the project was
+/// copied with it already.
+fn carry_icon(icon: &Path, root: &Path, project: &Path) -> Result<(), String> {
+    let real = |path: &Path| std::fs::canonicalize(path).map_err(|e| io(path, &e));
+    if real(icon)?.starts_with(real(root)?) {
+        return Ok(());
+    }
+    let name = icon
+        .file_name()
+        .ok_or_else(|| format!("{}: the icon is not a file", icon.display()))?;
+    let dir = project.join(".byard/icon");
+    std::fs::create_dir_all(&dir).map_err(|e| io(&dir, &e))?;
+    std::fs::copy(icon, dir.join(name)).map_err(|e| io(icon, &e))?;
+
+    let manifest = project.join("byard.toml");
+    let text = std::fs::read_to_string(&manifest).map_err(|e| io(&manifest, &e))?;
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e| format!("{}: {e}", manifest.display()))?;
+    doc["project"]["icon"] = toml_edit::value(format!(".byard/icon/{}", name.to_string_lossy()));
+    std::fs::write(&manifest, doc.to_string()).map_err(|e| io(&manifest, &e))
 }
 
 /// Points every `[dependencies]` entry of the manifest at `path_of(name)`.

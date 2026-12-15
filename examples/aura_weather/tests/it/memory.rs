@@ -78,6 +78,32 @@ fn render_to_gpu(app: &App, gpu: &mut Option<GpuContext>) {
     }
 }
 
+/// Injects Critical memory pressure into both the logic interpreter and the
+/// GPU encoder, matching `Engine::inject_memory_pressure`, and waits for the
+/// background heap trim it requests.
+fn inject_critical(app: &mut App, gpu: &mut Option<GpuContext>) {
+    if let Some((device, _, _, enc, _)) = gpu.as_mut() {
+        enc.trim_memory_pressure(byard_core::MemoryPressure::Critical);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+    app.step(&[byard_core::InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind: byard_core::EventKind::MemoryPressure,
+        pos: (0.0, 0.0),
+        delta: (0.0, 0.0),
+        payload: Some(byard_core::InputPayload::MemoryPressure(
+            byard_core::MemoryPressure::Critical,
+        )),
+        time_ms: 0,
+        mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
+    }]);
+    assert!(
+        byard_core::telemetry::wait_for_heap_trim(Duration::from_secs(5)),
+        "background heap trim did not finish within 5s"
+    );
+}
+
 fn run_tour(app: &mut App, gpu: &mut Option<GpuContext>, full_settle: bool) {
     for tab in TABS {
         app.tap(tab);
@@ -391,34 +417,20 @@ fn measure_critical_pressure() -> (u64, u64, u64, u64, u64) {
     app.step(&[]);
     render_to_gpu(&app, &mut gpu);
 
+    // Visit every screen once and trim before taking the baseline. Each tab
+    // keeps its state when it is left, and that state is what the app is, not
+    // a cache: measured from a cold start it is most of the growth once large
+    // buffers go back to the system as they are freed, and no trim should
+    // drop it. From a warmed baseline the growth is the tour's caches.
+    run_tour(&mut app, &mut gpu, true);
+    inject_critical(&mut app, &mut gpu);
     let baseline_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
 
     run_tour(&mut app, &mut gpu, true);
     let before_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
     let before_gpu = byard_core::gpu::total_bytes();
 
-    // Inject Critical memory pressure into both the logic interpreter and the
-    // GPU encoder, matching Engine::inject_memory_pressure.
-    if let Some((device, _, _, enc, _)) = gpu.as_mut() {
-        enc.trim_memory_pressure(byard_core::MemoryPressure::Critical);
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    }
-    app.step(&[byard_core::InputEvent {
-        surface: byard_core::SurfaceId::MAIN,
-        kind: byard_core::EventKind::MemoryPressure,
-        pos: (0.0, 0.0),
-        delta: (0.0, 0.0),
-        payload: Some(byard_core::InputPayload::MemoryPressure(
-            byard_core::MemoryPressure::Critical,
-        )),
-        time_ms: 0,
-        mods: byard_core::KeyModifiers::default(),
-        ..byard_core::InputEvent::default()
-    }]);
-    assert!(
-        byard_core::telemetry::wait_for_heap_trim(Duration::from_secs(5)),
-        "background heap trim did not finish within 5s"
-    );
+    inject_critical(&mut app, &mut gpu);
 
     let after_rss = byard_core::telemetry::resident_bytes().expect("resident_bytes supported");
     let after_gpu = byard_core::gpu::total_bytes();

@@ -39,7 +39,8 @@
   }
 
   function picker(data) {
-    var bar = document.querySelector(".menu-bar .right-buttons");
+    // The guide's own bar has a place for it; guides from before it had mdBook's.
+    var bar = document.querySelector(".version-slot") || document.querySelector(".menu-bar .right-buttons");
     var current = location.pathname.match(/\/guide\/([^/]+)\//);
     if (!bar || !current) return;
 

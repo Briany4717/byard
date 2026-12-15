@@ -6,6 +6,7 @@ every version tag that has one, the guide as that version shipped it.
 
 OUT/index.html            the home page (site/)
 OUT/versions.json         the versions the home page and the guide's picker list
+OUT/byld.js               the byld highlighter, the same file the guide loads
 OUT/guide/dev/            the guide at the checked-out commit
 OUT/guide/<version>/      the guide at tag v<version>
 OUT/guide/latest/         a copy of the newest release's guide
@@ -24,6 +25,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -87,8 +89,12 @@ def build(rev, out):
                 (tree / path).parent.mkdir(parents=True, exist_ok=True)
                 (tree / path).write_bytes(git("show", f"{rev}:{path.as_posix()}"))
 
+        # The variable replaces the book's own additional-js, so the list is
+        # what the book asks for plus the version picker.
         shutil.copy(ROOT / "site" / "versions.js", book / "versions.js")
-        env = dict(os.environ, **{"MDBOOK_OUTPUT__HTML__ADDITIONAL_JS": '["versions.js"]'})
+        html = tomllib.loads((book / "book.toml").read_text()).get("output", {}).get("html", {})
+        scripts = [*html.get("additional-js", []), "versions.js"]
+        env = dict(os.environ, **{"MDBOOK_OUTPUT__HTML__ADDITIONAL_JS": json.dumps(scripts)})
         done = subprocess.run(
             ["mdbook", "build", str(book), "-d", str(out)],
             env=env,
@@ -115,6 +121,8 @@ def main():
     if out.exists():
         sys.exit(f"{out} exists already; give a folder that does not")
     shutil.copytree(ROOT / "site", out)
+    # The page highlights its byld with the guide's highlighter.
+    shutil.copy(ROOT / "docs" / "guide" / "byld.js", out / "byld.js")
     shutil.copytree(ROOT / "assets" / "brand", out / "brand")
     shutil.copytree(ROOT / "assets" / "icons", out / "icons", ignore=shutil.ignore_patterns("*.py"))
     for icon in ("favicon.svg", "favicon.png"):

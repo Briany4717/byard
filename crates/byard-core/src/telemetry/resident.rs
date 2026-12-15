@@ -644,6 +644,34 @@ mod tests {
         }
         /// glibc's chunk header flag for a block that has its own mapping.
         const IS_MMAPPED: usize = 0x2;
+        const PROBE: &str = "BYARD_HEAP_THRESHOLD_PROBE";
+        // The allocator is shared by every test in this binary, and one that
+        // freed a large block before the threshold was fixed leaves free arena
+        // chunks a 512 KiB request can be served from. Measure in a process of
+        // its own that runs nothing else.
+        if std::env::var_os(PROBE).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "telemetry::resident::tests::a_freed_large_block_does_not_raise_the_mmap_threshold",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env(PROBE, "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+                "the probe did not run"
+            );
+            return;
+        }
         // SAFETY: glibc keeps each block's size and flags in the word just
         // before the pointer it returns, which is 16-byte aligned; both blocks
         // are freed exactly once.

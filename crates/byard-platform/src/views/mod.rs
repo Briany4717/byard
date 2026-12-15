@@ -370,6 +370,71 @@ impl Hosts {
         self.trace.push("commit");
     }
 
+    fn create_view(
+        &mut self,
+        view: PlatformViewId,
+        name: &str,
+        surface: byard_core::SurfaceId,
+        wake: &byard_core::Wake,
+        emitter: &PlatformEmitter,
+    ) {
+        let Some(mut instance) = byard_core::render::platform::create(name) else {
+            return;
+        };
+        let Some(host) = self.make_view_host(surface, emitter) else {
+            return;
+        };
+        let Some(window) = self.backend.context(surface) else {
+            host.remove();
+            return;
+        };
+        let mut cx = Host::new(
+            host.parent(),
+            window,
+            PhysicalSize::default(),
+            emitter.clone(),
+            wake.clone(),
+        );
+        #[cfg(all(feature = "platform-textures", target_os = "linux"))]
+        let mut host = host;
+        #[cfg(all(feature = "platform-textures", target_os = "linux"))]
+        if let backend::HostView::Wayland(child) = &mut host
+            && let Some(texture) = emitter.texture()
+        {
+            cx = cx.with_subsurface(child.init_presenter(texture));
+        }
+        if let Err(e) = instance.create(&mut cx) {
+            host.remove();
+            #[cfg(all(feature = "platform-textures", target_os = "linux"))]
+            if emitter.texture().is_some() && !self.texture_errors.insert(e.to_string()) {
+                return;
+            }
+            eprintln!("byard: {e}");
+            return;
+        }
+        // Hidden until a placement shows it: a view mounted inside a
+        // screen that never paints must not flash at the origin.
+        host.place(
+            &Placement {
+                clip: None,
+                opacity: 0.0,
+                visible: false,
+                ..Placement::new(view, byard_core::frame::Rect::default())
+            },
+            self.backend.scale(surface),
+        );
+        self.live.push(Live {
+            id: view,
+            surface,
+            host,
+            view: instance,
+            emitter: emitter.clone(),
+            wake: wake.clone(),
+            shown: None,
+            size: PhysicalSize::default(),
+        });
+    }
+
     fn apply(&mut self, change: &PlatformViewChange) {
         match change {
             PlatformViewChange::Create {
@@ -378,63 +443,7 @@ impl Hosts {
                 surface,
                 wake,
                 emitter,
-            } => {
-                let Some(mut instance) = byard_core::render::platform::create(name) else {
-                    return;
-                };
-                let Some(host) = self.make_view_host(*surface, emitter) else {
-                    return;
-                };
-                let Some(window) = self.backend.context(*surface) else {
-                    host.remove();
-                    return;
-                };
-                let mut cx = Host::new(
-                    host.parent(),
-                    window,
-                    PhysicalSize::default(),
-                    emitter.clone(),
-                    wake.clone(),
-                );
-                #[cfg(all(feature = "platform-textures", target_os = "linux"))]
-                let mut host = host;
-                #[cfg(all(feature = "platform-textures", target_os = "linux"))]
-                if let backend::HostView::Wayland(child) = &mut host
-                    && let Some(texture) = emitter.texture()
-                {
-                    cx = cx.with_subsurface(child.init_presenter(texture));
-                }
-                if let Err(e) = instance.create(&mut cx) {
-                    host.remove();
-                    #[cfg(all(feature = "platform-textures", target_os = "linux"))]
-                    if emitter.texture().is_some() && !self.texture_errors.insert(e.to_string()) {
-                        return;
-                    }
-                    eprintln!("byard: {e}");
-                    return;
-                }
-                // Hidden until a placement shows it: a view mounted inside a
-                // screen that never paints must not flash at the origin.
-                host.place(
-                    &Placement {
-                        clip: None,
-                        opacity: 0.0,
-                        visible: false,
-                        ..Placement::new(*view, byard_core::frame::Rect::default())
-                    },
-                    self.backend.scale(*surface),
-                );
-                self.live.push(Live {
-                    id: *view,
-                    surface: *surface,
-                    host,
-                    view: instance,
-                    emitter: emitter.clone(),
-                    wake: wake.clone(),
-                    shown: None,
-                    size: PhysicalSize::default(),
-                });
-            }
+            } => self.create_view(*view, name, *surface, wake, emitter),
             PlatformViewChange::Props { view, name, value } => {
                 let Some(at) = self.live.iter().position(|l| l.id == *view) else {
                     return;

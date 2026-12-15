@@ -1959,46 +1959,112 @@ fn compositor_feedback_capabilities_drive_subsurface_caps() {
     wait_for_web_process_count(0);
 }
 
+struct LifecycleSubsurface {
+    feedback: byard_core::render::CompositorDmaBufFeedback,
+    callbacks: Mutex<Option<Arc<dyn byard_core::render::SubsurfaceCallbacks>>>,
+    frames: crossbeam_channel::Sender<u64>,
+    clears: std::sync::atomic::AtomicUsize,
+}
+
+impl LifecycleSubsurface {
+    fn new(
+        formats: Vec<(u32, u64)>,
+    ) -> (
+        Arc<Self>,
+        crossbeam_channel::Receiver<u64>,
+        byard_core::render::PlatformSubsurface,
+    ) {
+        let (frames, receive) = unbounded();
+        let surface = Arc::new(Self {
+            feedback: byard_core::render::CompositorDmaBufFeedback { formats },
+            callbacks: Mutex::new(None),
+            frames,
+            clears: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let handle = byard_core::render::PlatformSubsurface::new(surface.clone());
+        (surface, receive, handle)
+    }
+
+    fn complete(&self, id: u64) {
+        if let Some(cb) = self.callbacks.lock().unwrap().as_ref() {
+            cb.rendered(id);
+            cb.released(id);
+        }
+    }
+}
+
+impl byard_core::render::SubsurfaceBackend for LifecycleSubsurface {
+    fn feedback(&self) -> &byard_core::render::CompositorDmaBufFeedback {
+        &self.feedback
+    }
+    fn set_callbacks(&self, callbacks: Arc<dyn byard_core::render::SubsurfaceCallbacks>) {
+        *self.callbacks.lock().unwrap() = Some(callbacks);
+    }
+    fn commit_buffer(
+        &self,
+        _generation: u64,
+        _slot: usize,
+        id: u64,
+        _source: &byard_core::render::ExternalSource,
+    ) -> Result<byard_core::render::SubsurfaceCommit, String> {
+        let _ = self.frames.send(id);
+        Ok(byard_core::render::SubsurfaceCommit::Committed)
+    }
+    fn drop_buffer(&self, _: u64) {}
+    fn clear(&self) {
+        self.clears
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn is_active(&self) -> bool {
+        true
+    }
+}
+
+fn assert_adopted_popup_subsurface(
+    opener: &WebView,
+    opener_events: &crossbeam_channel::Receiver<byard_core::InputEvent>,
+    popup_presenter: &mut Presenter,
+    formats: Vec<(u32, u64)>,
+    form_url: &str,
+    min_chain: u64,
+) {
+    use byard_core::render::PlatformPresentation;
+
+    let (popup_surface, popup_rx, popup_sub) = LifecycleSubsurface::new(formats);
+    let _ = eval_js(opener, &format!("window.open('{form_url}'); 'opened'"));
+    assert_eq!(
+        wait_for_event(opener_events, "open_tab", Duration::from_secs(5)),
+        Some(HostValue::Str(form_url.to_string()))
+    );
+
+    let (popup_base_host, popup_events, _popup_relay, _popup_slot) = host(&popup_presenter.texture);
+    let mut popup_host = popup_base_host.with_subsurface(Some(popup_sub));
+    let mut adopted = WebView {
+        url: form_url.to_string(),
+        ..WebView::default()
+    };
+    adopted
+        .create(&mut popup_host)
+        .expect("mount adopted subsurface view");
+    adopted.visibility(true, &mut popup_host);
+
+    let adopted_id = popup_rx
+        .recv_timeout(Duration::from_secs(8))
+        .expect("adopted popup subsurface frame");
+    assert!(adopted_id / 8 > min_chain);
+    popup_surface.complete(adopted_id);
+    let _ = wait_for_event(&popup_events, "session", Duration::from_secs(5));
+    popup_presenter
+        .texture
+        .set_presentation(PlatformPresentation::ExternalTexture);
+    assert!(popup_presenter.draw());
+    adopted.destroy(&mut popup_host);
+}
+
 #[test]
 fn subsurface_pressure_sleep_wake_and_popup_adoption_keep_unique_chains() {
-    use byard_core::render::{
-        CompositorDmaBufFeedback, ExternalSource, PlatformPresentation, PlatformSubsurface,
-        SubsurfaceBackend, SubsurfaceCallbacks, SubsurfaceCommit,
-    };
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct LifecycleSubsurface {
-        feedback: CompositorDmaBufFeedback,
-        callbacks: Mutex<Option<Arc<dyn SubsurfaceCallbacks>>>,
-        frames: crossbeam_channel::Sender<u64>,
-        clears: AtomicUsize,
-    }
-
-    impl SubsurfaceBackend for LifecycleSubsurface {
-        fn feedback(&self) -> &CompositorDmaBufFeedback {
-            &self.feedback
-        }
-        fn set_callbacks(&self, callbacks: Arc<dyn SubsurfaceCallbacks>) {
-            *self.callbacks.lock().unwrap() = Some(callbacks);
-        }
-        fn commit_buffer(
-            &self,
-            _generation: u64,
-            _slot: usize,
-            id: u64,
-            _source: &ExternalSource,
-        ) -> Result<SubsurfaceCommit, String> {
-            let _ = self.frames.send(id);
-            Ok(SubsurfaceCommit::Committed)
-        }
-        fn drop_buffer(&self, _: u64) {}
-        fn clear(&self) {
-            self.clears.fetch_add(1, Ordering::Relaxed);
-        }
-        fn is_active(&self) -> bool {
-            true
-        }
-    }
+    use byard_core::render::PlatformPresentation;
+    use std::sync::atomic::Ordering;
 
     let _lock = wpe_lock();
     if let Err(error) = api() {
@@ -2026,18 +2092,9 @@ fn subsurface_pressure_sleep_wake_and_popup_adoption_keep_unique_chains() {
         .formats
         .clone();
 
-    let (frames_tx, frames_rx) = unbounded();
-    let surface = Arc::new(LifecycleSubsurface {
-        feedback: CompositorDmaBufFeedback {
-            formats: formats.clone(),
-        },
-        callbacks: Mutex::new(None),
-        frames: frames_tx,
-        clears: AtomicUsize::new(0),
-    });
-
+    let (surface, frames_rx, subsurface) = LifecycleSubsurface::new(formats.clone());
     let (base_host, events, _relay, _slot) = host(&presenter.texture);
-    let mut sub_host = base_host.with_subsurface(Some(PlatformSubsurface::new(surface.clone())));
+    let mut sub_host = base_host.with_subsurface(Some(subsurface));
     let mut view = WebView::default();
     view.url.clone_from(&popup_url);
     view.create(&mut sub_host).expect("mount subsurface view");
@@ -2046,15 +2103,11 @@ fn subsurface_pressure_sleep_wake_and_popup_adoption_keep_unique_chains() {
     let first_id = frames_rx
         .recv_timeout(Duration::from_secs(8))
         .expect("initial subsurface frame");
-    if let Some(cb) = surface.callbacks.lock().unwrap().as_ref() {
-        cb.rendered(first_id);
-        cb.released(first_id);
-    }
+    surface.complete(first_id);
     let _ = wait_for_event(&events, "session", Duration::from_secs(5)).expect("session on load");
     assert!(presenter.texture.has_subsurface_frame());
 
-    // Hiding keeps the last frame available until Moderate pressure clears both
-    // the texture presenter and the subsurface.
+    // Hiding keeps the last frame available until Moderate pressure clears both.
     view.awake = false;
     view.prop_changed("awake", &mut sub_host);
     let _ = wait_for_event(&events, "session", Duration::from_secs(3)).expect("session on hide");
@@ -2068,21 +2121,15 @@ fn subsurface_pressure_sleep_wake_and_popup_adoption_keep_unique_chains() {
     {
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(
-        surface.clears.load(Ordering::Relaxed) > clears_before,
-        "Moderate pressure must clear the hidden subsurface"
-    );
+    assert!(surface.clears.load(Ordering::Relaxed) > clears_before);
     assert!(!presenter.texture.has_subsurface_frame());
     assert!(!presenter.draw());
 
-    // Critical pressure puts the hidden subsurface page to sleep, and waking
-    // restores it onto the same subsurface with a fresh, strictly higher chain id.
+    // Critical pressure sleeps the hidden subsurface page, and waking restores it
+    // with a fresh, strictly higher chain id.
     let _ = drain_events(&events);
     view.on_memory_pressure(MemoryPressure::Critical, &mut sub_host);
-    assert!(
-        wait_for_event(&events, "slept", Duration::from_secs(3)).is_some(),
-        "Critical pressure must sleep the hidden subsurface page"
-    );
+    assert!(wait_for_event(&events, "slept", Duration::from_secs(3)).is_some());
     while frames_rx.try_recv().is_ok() {}
 
     view.awake = true;
@@ -2090,72 +2137,26 @@ fn subsurface_pressure_sleep_wake_and_popup_adoption_keep_unique_chains() {
     let woken_id = frames_rx
         .recv_timeout(Duration::from_secs(8))
         .expect("woken subsurface frame");
-    assert!(
-        woken_id / 8 > first_id / 8,
-        "woken page must allocate a fresh unique chain id ({woken_id} vs {first_id})"
-    );
-    if let Some(cb) = surface.callbacks.lock().unwrap().as_ref() {
-        cb.rendered(woken_id);
-        cb.released(woken_id);
-    }
+    assert!(woken_id / 8 > first_id / 8);
+    surface.complete(woken_id);
     presenter
         .texture
         .set_presentation(PlatformPresentation::ExternalTexture);
-    assert!(
-        presenter.draw(),
-        "woken subsurface page must also switch to ExternalTexture"
-    );
+    assert!(presenter.draw());
     presenter
         .texture
         .set_presentation(PlatformPresentation::Subsurface);
     let _ = wait_for_event(&events, "session", Duration::from_secs(5));
 
-    // A popup adopted as a new tab with its own subsurface gets unique chain
-    // ids and can present on both paths.
-    let (popup_tx, popup_rx) = unbounded();
-    let popup_surface = Arc::new(LifecycleSubsurface {
-        feedback: CompositorDmaBufFeedback { formats },
-        callbacks: Mutex::new(None),
-        frames: popup_tx,
-        clears: AtomicUsize::new(0),
-    });
-    let _ = eval_js(&view, &format!("window.open('{form_url}'); 'opened'"));
-    assert_eq!(
-        wait_for_event(&events, "open_tab", Duration::from_secs(5)),
-        Some(HostValue::Str(form_url.clone()))
+    assert_adopted_popup_subsurface(
+        &view,
+        &events,
+        &mut popup_presenter,
+        formats,
+        &form_url,
+        woken_id / 8,
     );
 
-    let (popup_base_host, popup_events, _popup_relay, _popup_slot) = host(&popup_presenter.texture);
-    let mut popup_host =
-        popup_base_host.with_subsurface(Some(PlatformSubsurface::new(popup_surface.clone())));
-    let mut adopted = WebView::default();
-    adopted.url.clone_from(&form_url);
-    adopted
-        .create(&mut popup_host)
-        .expect("mount adopted subsurface view");
-    adopted.visibility(true, &mut popup_host);
-
-    let adopted_id = popup_rx
-        .recv_timeout(Duration::from_secs(8))
-        .expect("adopted popup subsurface frame");
-    assert!(
-        adopted_id / 8 > woken_id / 8,
-        "adopted popup must get a globally unique chain id ({adopted_id} vs {woken_id})"
-    );
-    if let Some(cb) = popup_surface.callbacks.lock().unwrap().as_ref() {
-        cb.rendered(adopted_id);
-        cb.released(adopted_id);
-    }
-    let _ = wait_for_event(&popup_events, "session", Duration::from_secs(5));
-    popup_presenter
-        .texture
-        .set_presentation(PlatformPresentation::ExternalTexture);
-    assert!(
-        popup_presenter.draw(),
-        "adopted popup on subsurface must also switch to ExternalTexture"
-    );
-
-    adopted.destroy(&mut popup_host);
     view.destroy(&mut sub_host);
     wait_for_web_process_count(0);
 }

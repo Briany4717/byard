@@ -1424,7 +1424,7 @@ impl Interpreter {
     fn is_builtin_window(&self, name: &Symbol, payload_name: Option<&Symbol>) -> bool {
         name.as_str() == "window"
             && payload_name != Some(name)
-            && !self.lambda_params.contains(name)
+            && !self.is_local_param(name)
             && self.env.lookup(name).is_none()
             && !self.consts.contains_key(name)
     }
@@ -1540,7 +1540,7 @@ impl Interpreter {
             Expr::Ident(n, span)
                 if !matches!(n.as_str(), "true" | "false" | "none")
                     && payload_name != Some(n)
-                    && !this.lambda_params.contains(n)
+                    && !this.is_local_param(n)
                     && this.env.lookup(n).is_none()
                     && !this.consts.contains_key(n) =>
             {
@@ -1624,7 +1624,7 @@ impl Interpreter {
         };
         let decl = self.enums.get(name)?;
         if payload_name == Some(name)
-            || self.lambda_params.contains(name)
+            || self.is_local_param(name)
             || self.env.lookup(name).is_some()
         {
             return None;
@@ -1784,7 +1784,7 @@ impl Interpreter {
         };
         let value = match other {
             Expr::Ident(name, _) => {
-                if self.lambda_params.contains(name) {
+                if self.is_local_param(name) {
                     return None;
                 }
                 self.env.lookup(name)?.clone()
@@ -1811,7 +1811,7 @@ impl Interpreter {
     pub(super) fn is_none_word(&self, expr: &Expr) -> bool {
         matches!(expr, Expr::Ident(n, _) if n.as_str() == "none")
             && self.env.lookup(&Symbol::intern("none")).is_none()
-            && !self.lambda_params.contains(&Symbol::intern("none"))
+            && !self.is_local_param(&Symbol::intern("none"))
             && !self.consts.contains_key(&Symbol::intern("none"))
     }
 
@@ -1846,6 +1846,9 @@ impl Interpreter {
                         .map_or(Value::Unit, |(_, v)| v.clone())
                 })
             });
+        }
+        if let Some(slot) = self.fn_params.iter().rposition(|p| p == name) {
+            return Box::new(move |_| super::fn_cache::read_arg(slot));
         }
         match name.as_str() {
             "true" => return Box::new(|_| Value::Bool(true)),
@@ -1964,7 +1967,7 @@ impl Interpreter {
         if let Expr::Ident(name, _) = callee {
             if name.as_str() == "Set"
                 && self.env.lookup(name).is_none()
-                && !self.lambda_params.contains(name)
+                && !self.is_local_param(name)
             {
                 let mut list = args
                     .first()
@@ -2071,9 +2074,9 @@ impl Interpreter {
         Box::new(|_| Value::Unit)
     }
 
-    /// Inlines a call to the callback or `fn` `id` (RFC-0019 §3): its body is
-    /// lowered where it was written, with the arguments bound as it runs.
-    /// `None` when `id` names nothing.
+    /// Lowers a call to the callback or `fn` `id` (RFC-0019 §3): shares one
+    /// compiled body per `fn_table` entry when it does not depend on the call
+    /// site, and inlines otherwise. `None` when `id` names nothing.
     fn inline_fn_call(
         &mut self,
         id: crate::interp::env::AstId,
@@ -2082,126 +2085,317 @@ impl Interpreter {
         args: &[crate::parser::ast::Arg],
         payload_name: Option<&Symbol>,
     ) -> Option<Lowered> {
-        if (id.0 as usize) < self.fn_table.len() {
-            let (params, body, origin) = self.fn_table[id.0 as usize].clone();
-            let is_callback = matches!(origin, super::FnOrigin::Callback(_));
-            // A callback invoked with the wrong arity is a hard error
-            // (RFC-0019 §4); a plain `fn` keeps the historical lenient
-            // zip (extra args ignored, missing bound to nothing).
-            if is_callback && params.len() != args.len() {
-                self.errors.push(CompileError::CallbackArityMismatch {
-                    span: callee_span,
-                    name: name.as_str().to_string(),
-                    expected: params.len(),
-                    found: args.len(),
-                });
-            }
-            // Each argument is evaluated once, when the call runs, and
-            // its value bound to the parameter: a write the body makes
-            // must not change what a later read of the parameter
-            // sees (`on_x(items[0])` then `items = ...`). The argument
-            // is lowered here, in the caller's names, whatever the
-            // body is lowered among.
-            let defaults = self.fn_defaults.get(&id.0).cloned().unwrap_or_default();
-            let default_of = |i: usize| defaults.get(i).cloned().flatten();
-            let ordered = in_parameter_order(&params, args);
-            let missing = ordered
-                .iter()
-                .enumerate()
-                .any(|(i, a)| a.is_none() && default_of(i).is_none());
-            if !is_callback && (args.len() > params.len() || missing) {
-                self.errors.push(CompileError::ArityMismatch {
-                    span: callee_span,
-                    name: name.as_str().to_string(),
-                    expected: params.len(),
-                    found: args.len(),
-                });
-            }
-            let mut arg_cs: Vec<(Symbol, Lowered)> = Vec::with_capacity(params.len());
-            // The arguments in the order of the parameters: the positional
-            // ones first, and each one written by name in the place of the
-            // parameter it names.
-            let mut unfilled: Vec<usize> = Vec::new();
-            for (i, (param, arg)) in params.iter().zip(ordered).enumerate() {
-                let Some(arg) = arg else {
-                    unfilled.push(i);
-                    continue;
-                };
+        if (id.0 as usize) >= self.fn_table.len() {
+            return None;
+        }
+        let (params, body, origin) = self.fn_table[id.0 as usize].clone();
+        let is_callback = matches!(origin, super::FnOrigin::Callback(_));
+        if self.inlining_ids.contains(&id.0) {
+            self.errors.push(CompileError::RecursiveFunction {
+                span: callee_span,
+                name: name.as_str().to_string(),
+            });
+            return Some(Box::new(|_| Value::Unit));
+        }
+        // A callback invoked with the wrong arity is a hard error
+        // (RFC-0019 §4); a plain `fn` keeps the historical lenient
+        // zip (extra args ignored, missing bound to nothing).
+        let mut arity_error = false;
+        if is_callback && params.len() != args.len() {
+            arity_error = true;
+            self.errors.push(CompileError::CallbackArityMismatch {
+                span: callee_span,
+                name: name.as_str().to_string(),
+                expected: params.len(),
+                found: args.len(),
+            });
+        }
+        // Each argument is evaluated once, when the call runs, and
+        // its value bound to the parameter: a write the body makes
+        // must not change what a later read of the parameter
+        // sees (`on_x(items[0])` then `items = ...`). The argument
+        // is lowered here, in the caller's names, whatever the
+        // body is lowered among.
+        let defaults = self.fn_defaults.get(&id.0).cloned().unwrap_or_default();
+        let default_of = |i: usize| defaults.get(i).cloned().flatten();
+        let ordered = in_parameter_order(&params, args);
+        let missing = ordered
+            .iter()
+            .enumerate()
+            .any(|(i, a)| a.is_none() && default_of(i).is_none());
+        if !is_callback && (args.len() > params.len() || missing) {
+            arity_error = true;
+            self.errors.push(CompileError::ArityMismatch {
+                span: callee_span,
+                name: name.as_str().to_string(),
+                expected: params.len(),
+                found: args.len(),
+            });
+        }
+        let mut arg_cs: Vec<Option<Lowered>> = Vec::with_capacity(params.len());
+        for (i, arg) in ordered.into_iter().enumerate() {
+            arg_cs.push(arg.map(|arg| {
                 let lowered = self.lower_value(&arg.value, payload_name);
-                let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
-                arg_cs.push((param.clone(), lowered));
-            }
-            // A callback's body is lowered where it was written, among
-            // the names visible there: its own parameters, the
-            // caller's `var`s and `let`s, and nothing the view that
-            // runs it declares. The names of the lambdas this call
-            // sits in are the running view's too.
-            // A `fn`'s body is pure whatever calls it (RFC-0049 §3).
-            let pure = self.pure_fns.contains(&id.0);
-            self.pure_depth += u32::from(pure);
-            // A parameter the call leaves out takes its default, lowered where
-            // the body is, among the parameters, and worked out after the
-            // arguments the call gives.
-            let mut filled: Vec<(Symbol, Lowered)> = Vec::new();
-            let body_lowered = if let super::FnOrigin::Callback(captured) = origin {
-                let frame = self.env.enter_closure(captured);
-                let outer_params = std::mem::take(&mut self.lambda_params);
-                let outer_inlined = std::mem::take(&mut self.inlined_params);
-                self.lambda_params.extend(params.iter().cloned());
-                for &i in &unfilled {
-                    if let Some(default) = default_of(i) {
-                        let lowered = self.lower_value(&default, None);
-                        let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
-                        filled.push((params[i].clone(), lowered));
-                    }
-                }
-                let lowered = self.lower_value(&body, None);
-                self.inlined_params = outer_inlined;
-                self.lambda_params = outer_params;
-                self.env.leave_closure(frame);
-                lowered
-            } else {
-                let mark = self.lambda_params.len();
-                self.lambda_params.extend(params.iter().cloned());
-                let own = payload_name.filter(|n| !params.contains(n));
-                for &i in &unfilled {
-                    if let Some(default) = default_of(i) {
-                        let lowered = self.lower_value(&default, own);
-                        let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
-                        filled.push((params[i].clone(), lowered));
-                    }
-                }
-                // Arguments belong to the caller. Only the action body starts
-                // calls in the instance and row where the action was defined.
-                let caller = (self.cur_inst, self.anim_slot.row);
-                if let super::FnOrigin::Action { inst, row } = origin {
-                    (self.cur_inst, self.anim_slot.row) = (inst, row);
-                }
-                let lowered = self.lower_value(&body, own);
-                (self.cur_inst, self.anim_slot.row) = caller;
-                self.lambda_params.truncate(mark);
-                lowered
-            };
-            self.pure_depth -= u32::from(pure);
-            let mut body_lowered = super::coerced_value(body_lowered, self.fn_rets.get(&id.0));
-            return Some(Box::new(move |ctx| {
-                let values: Vec<(Symbol, Value)> = arg_cs
-                    .iter_mut()
-                    .map(|(name, c)| (name.clone(), c(ctx)))
-                    .collect();
-                let base = LAMBDA_ARGS.with(|args| args.borrow().len());
-                LAMBDA_ARGS.with(|args| args.borrow_mut().extend(values));
-                for (name, c) in &mut filled {
-                    let v = c(ctx);
-                    LAMBDA_ARGS.with(|args| args.borrow_mut().push((name.clone(), v)));
-                }
-                let result = body_lowered(ctx);
-                LAMBDA_ARGS.with(|args| args.borrow_mut().truncate(base));
-                result
+                super::coerced_arg(self.fn_types.get(&id.0), i, lowered)
             }));
         }
 
-        None
+        // A `fn`'s body is pure whatever calls it (RFC-0049 §3).
+        let pure = self.pure_fns.contains(&id.0);
+        // Keep inlining when:
+        // - `arity_error` (malformed call; preserve historical fallback),
+        // - `self.probing > 0` (`??` / `== none` suppresses runtime faults via
+        //   `fault_sink()`, which differs from normal call sites),
+        // - `!pure && self.pure_depth > 0` (a named action called inside a pure
+        //   `fn`, where `pure_depth` suppresses clock reads),
+        // - body/defaults contain call-site-dependent forms (`ControllerCall`,
+        //   `window`/`screens`, or non-pure clock reads).
+        let shareable = !arity_error
+            && self.probing == 0
+            && (pure || self.pure_depth == 0)
+            && super::fn_cache::is_shareable(&body, &params, pure)
+            && defaults.iter().enumerate().all(|(i, d)| {
+                d.as_ref()
+                    .is_none_or(|e| super::fn_cache::is_shareable(e, &params[..i], pure))
+            });
+        if shareable {
+            let action_flag = (super::fn_cache::has_action_check(&body)
+                || defaults
+                    .iter()
+                    .flatten()
+                    .any(super::fn_cache::has_action_check))
+            .then_some(self.bridge.action_depth > 0);
+            if let Some(shared) = self.fn_cache.get(id.0) {
+                let matches_site = {
+                    let s = shared.borrow();
+                    s.in_action == action_flag
+                        && (is_callback
+                            || s.free_env.iter().all(|(n, expected)| {
+                                payload_name != Some(n)
+                                    && !self.is_local_param(n)
+                                    && self.env.lookup(n) == expected.as_ref()
+                            }))
+                };
+                if matches_site {
+                    return Some(super::fn_cache::call_shared(shared, arg_cs));
+                }
+            } else {
+                let mut free_names = Vec::new();
+                for (i, d) in defaults.iter().enumerate() {
+                    if let Some(expr) = d {
+                        let mut bound = params[..i].to_vec();
+                        super::fn_cache::collect_free_names(expr, &mut bound, &mut free_names);
+                    }
+                }
+                let mut bound = params.clone();
+                super::fn_cache::collect_free_names(&body, &mut bound, &mut free_names);
+                if let Some(free_env) =
+                    self.resolve_shareable_free_env(&origin, &free_names, payload_name)
+                {
+                    let shared = self.lower_shared_fn_call(
+                        id,
+                        &params,
+                        &defaults,
+                        &body,
+                        &origin,
+                        free_env,
+                        pure,
+                        action_flag,
+                    );
+                    return Some(super::fn_cache::call_shared(shared, arg_cs));
+                }
+            }
+        }
+
+        let mut arg_pairs: Vec<(Symbol, Lowered)> = Vec::with_capacity(params.len());
+        let mut unfilled: Vec<usize> = Vec::new();
+        for (i, (param, arg)) in params.iter().zip(arg_cs).enumerate() {
+            match arg {
+                Some(lowered) => arg_pairs.push((param.clone(), lowered)),
+                None => unfilled.push(i),
+            }
+        }
+        // A callback's body is lowered where it was written, among
+        // the names visible there: its own parameters, the
+        // caller's `var`s and `let`s, and nothing the view that
+        // runs it declares. The names of the lambdas this call
+        // sits in are the running view's too.
+        self.pure_depth += u32::from(pure);
+        self.inlining_ids.push(id.0);
+        // A parameter the call leaves out takes its default, lowered where
+        // the body is, among the parameters, and worked out after the
+        // arguments the call gives.
+        let mut filled: Vec<(Symbol, Lowered)> = Vec::new();
+        let body_lowered = if let super::FnOrigin::Callback(captured) = origin {
+            let frame = self.env.enter_closure(captured);
+            let outer_params = std::mem::take(&mut self.lambda_params);
+            let outer_inlined = std::mem::take(&mut self.inlined_params);
+            self.lambda_params.extend(params.iter().cloned());
+            for &i in &unfilled {
+                if let Some(default) = default_of(i) {
+                    let lowered = self.lower_value(&default, None);
+                    let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
+                    filled.push((params[i].clone(), lowered));
+                }
+            }
+            let lowered = self.lower_value(&body, None);
+            self.inlined_params = outer_inlined;
+            self.lambda_params = outer_params;
+            self.env.leave_closure(frame);
+            lowered
+        } else {
+            let mark = self.lambda_params.len();
+            self.lambda_params.extend(params.iter().cloned());
+            let own = payload_name.filter(|n| !params.contains(n));
+            for &i in &unfilled {
+                if let Some(default) = default_of(i) {
+                    let lowered = self.lower_value(&default, own);
+                    let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
+                    filled.push((params[i].clone(), lowered));
+                }
+            }
+            // Arguments belong to the caller. Only the action body starts
+            // calls in the instance and row where the action was defined.
+            let caller = (self.cur_inst, self.anim_slot.row);
+            if let super::FnOrigin::Action { inst, row } = origin {
+                (self.cur_inst, self.anim_slot.row) = (inst, row);
+            }
+            let lowered = self.lower_value(&body, own);
+            (self.cur_inst, self.anim_slot.row) = caller;
+            self.lambda_params.truncate(mark);
+            lowered
+        };
+        self.inlining_ids.pop();
+        self.pure_depth -= u32::from(pure);
+        self.fn_cache.note_lowered();
+        let mut body_lowered = super::coerced_value(body_lowered, self.fn_rets.get(&id.0));
+        Some(Box::new(move |ctx| {
+            let values: Vec<(Symbol, Value)> = arg_pairs
+                .iter_mut()
+                .map(|(name, c)| (name.clone(), c(ctx)))
+                .collect();
+            let base = LAMBDA_ARGS.with(|args| args.borrow().len());
+            LAMBDA_ARGS.with(|args| args.borrow_mut().extend(values));
+            for (name, c) in &mut filled {
+                let v = c(ctx);
+                LAMBDA_ARGS.with(|args| args.borrow_mut().push((name.clone(), v)));
+            }
+            let result = body_lowered(ctx);
+            LAMBDA_ARGS.with(|args| args.borrow_mut().truncate(base));
+            result
+        }))
+    }
+
+    /// Checks whether a `FnOrigin::Action` or `FnOrigin::Callback` body's free
+    /// names allow sharing at the current call site, returning the resolved
+    /// `free_env` snapshot to match against future call sites (`Vec::new()` for
+    /// `Callback`). Returns `None` when a free name is shadowed by a runtime
+    /// lambda binding, names a controller handle, or names a command target.
+    fn resolve_shareable_free_env(
+        &mut self,
+        origin: &super::FnOrigin,
+        free_names: &[Symbol],
+        payload_name: Option<&Symbol>,
+    ) -> Option<Vec<(Symbol, Option<Value>)>> {
+        match origin {
+            super::FnOrigin::Callback(captured) => {
+                let frame = self.env.enter_closure(captured.clone());
+                let ok = free_names.iter().all(|n| {
+                    let v = self.env.lookup(n);
+                    !(matches!(v, Some(Value::Controller(_)))
+                        || (n.as_str().starts_with('@') && v.is_some()))
+                });
+                self.env.leave_closure(frame);
+                ok.then(Vec::new)
+            }
+            super::FnOrigin::Action { .. } => {
+                let mut resolved = Vec::with_capacity(free_names.len());
+                for n in free_names {
+                    if payload_name == Some(n) || self.is_local_param(n) {
+                        return None;
+                    }
+                    let v = self.env.lookup(n).cloned();
+                    if matches!(v, Some(Value::Controller(_)))
+                        || (n.as_str().starts_with('@') && v.is_some())
+                    {
+                        return None;
+                    }
+                    resolved.push((n.clone(), v));
+                }
+                Some(resolved)
+            }
+            super::FnOrigin::Function => Some(Vec::new()),
+        }
+    }
+
+    /// Lowers a `FnOrigin::Action` or `FnOrigin::Callback` body once using
+    /// runtime parameter slots, caching it if lowering produced no errors,
+    /// diagnostics, or reactive edits.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_shared_fn_call(
+        &mut self,
+        id: super::env::AstId,
+        params: &[Symbol],
+        defaults: &[Option<Expr>],
+        body: &Expr,
+        origin: &super::FnOrigin,
+        free_env: Vec<(Symbol, Option<Value>)>,
+        pure: bool,
+        in_action: Option<bool>,
+    ) -> std::rc::Rc<std::cell::RefCell<super::fn_cache::SharedFn>> {
+        let closure_frame = if let super::FnOrigin::Callback(captured) = origin {
+            Some(self.env.enter_closure(captured.clone()))
+        } else {
+            None
+        };
+        let outer_lambda = std::mem::take(&mut self.lambda_params);
+        let outer_inlined = std::mem::take(&mut self.inlined_params);
+        let outer_fn_params = std::mem::take(&mut self.fn_params);
+        let caller_inst = (self.cur_inst, self.anim_slot.row);
+        if let super::FnOrigin::Action { inst, row } = origin {
+            (self.cur_inst, self.anim_slot.row) = (*inst, *row);
+        }
+        self.inlining_ids.push(id.0);
+        self.pure_depth += u32::from(pure);
+
+        let (errors_before, diags_before, edits_before) = (
+            self.errors.len(),
+            self.bridge.diagnostics.borrow().len(),
+            self.ctx.edits(),
+        );
+        let mut lowered_defaults = Vec::with_capacity(params.len());
+        for (i, param) in params.iter().enumerate() {
+            let def = defaults.get(i).and_then(|d| d.as_ref()).map(|expr| {
+                let lowered = self.lower_value(expr, None);
+                super::coerced_arg(self.fn_types.get(&id.0), i, lowered)
+            });
+            lowered_defaults.push(def);
+            self.fn_params.push(param.clone());
+        }
+        let body_lowered = self.lower_value(body, None);
+        let body_lowered = super::coerced_value(body_lowered, self.fn_rets.get(&id.0));
+        let clean = self.errors.len() == errors_before
+            && self.bridge.diagnostics.borrow().len() == diags_before
+            && self.ctx.edits() == edits_before;
+
+        self.pure_depth -= u32::from(pure);
+        self.inlining_ids.pop();
+        (self.cur_inst, self.anim_slot.row) = caller_inst;
+        self.fn_params = outer_fn_params;
+        self.inlined_params = outer_inlined;
+        self.lambda_params = outer_lambda;
+        if let Some(frame) = closure_frame {
+            self.env.leave_closure(frame);
+        }
+
+        self.fn_cache.note_lowered();
+        let shared =
+            super::fn_cache::SharedFn::new(lowered_defaults, body_lowered, free_env, in_action);
+        if clean {
+            self.fn_cache.insert(id.0, shared)
+        } else {
+            std::rc::Rc::new(std::cell::RefCell::new(shared))
+        }
     }
 
     /// Lowers the body of a one-parameter list lambda. At the top (no event
@@ -2230,7 +2424,7 @@ impl Interpreter {
     /// so its arguments must be evaluated at each call: a memo would keep the
     /// first item's value.
     fn per_call(&self, payload_name: Option<&Symbol>) -> bool {
-        payload_name.is_some() || !self.lambda_params.is_empty()
+        payload_name.is_some() || !self.lambda_params.is_empty() || !self.fn_params.is_empty()
     }
 
     /// Wraps a function body so its parameters are read from the
@@ -2314,10 +2508,10 @@ impl Interpreter {
         }
     }
 
-    /// Inlines a call to a top-level function. Its arguments are lowered in
-    /// the caller's environment; its body in an environment holding only its
-    /// parameters, so it reads nothing of the view that calls it (a function
-    /// shared by every view cannot depend on which one called it).
+    /// Lowers a call to a top-level function. Its arguments are lowered in
+    /// the caller's environment; its body is lowered once per function into a
+    /// shared compiled form with runtime parameter slots (except when
+    /// probing or call-site-dependent, where it keeps inlining).
     fn inline_top_fn(
         &mut self,
         name: &Symbol,
@@ -2354,21 +2548,56 @@ impl Interpreter {
             });
             return Box::new(|_| Value::Unit);
         }
+        let mut arg_cs: Vec<Option<Lowered>> = Vec::with_capacity(params.len());
+        for (i, arg) in ordered.iter().enumerate() {
+            arg_cs.push(arg.map(|arg| {
+                let lowered = self.lower_value(&arg.value, payload_name);
+                super::coerced_arg(self.fn_types.get(&id.0), i, lowered)
+            }));
+        }
+
+        // Keep inlining when probing (`??` / `== none` suppresses runtime
+        // faults via `fault_sink()`) or when the body uses call-site-dependent
+        // forms (`window`/`screens`, `ControllerCall`).
+        let shareable = self.probing == 0
+            && super::fn_cache::is_shareable(&body, &params, true)
+            && defaults.iter().enumerate().all(|(i, d)| {
+                d.as_ref()
+                    .is_none_or(|e| super::fn_cache::is_shareable(e, &params[..i], true))
+            });
+        if shareable {
+            let action_flag = (super::fn_cache::has_action_check(&body)
+                || defaults
+                    .iter()
+                    .flatten()
+                    .any(super::fn_cache::has_action_check))
+            .then_some(self.bridge.action_depth > 0);
+            if let Some(shared) = self.fn_cache.get(id.0) {
+                if shared.borrow().in_action == action_flag {
+                    return super::fn_cache::call_shared(shared, arg_cs);
+                }
+            } else {
+                let shared =
+                    self.lower_shared_top_fn(name, id, &params, &defaults, &body, action_flag);
+                return super::fn_cache::call_shared(shared, arg_cs);
+            }
+        }
+
         if !params.is_empty() && self.per_call(payload_name) {
             // Called inside a lambda or an event handler: the arguments depend
             // on the item, so they are evaluated at each call, not memoised.
             let mut given: Vec<Lowered> = Vec::new();
             let mut names: Vec<Symbol> = Vec::new();
-            for (i, (param, arg)) in params.iter().zip(&ordered).enumerate() {
-                if let Some(arg) = arg {
-                    let lowered = self.lower_value(&arg.value, payload_name);
-                    given.push(super::coerced_arg(self.fn_types.get(&id.0), i, lowered));
+            for (param, arg) in params.iter().zip(arg_cs) {
+                if let Some(lowered) = arg {
+                    given.push(lowered);
                     names.push(param.clone());
                 }
             }
             let caller = std::mem::replace(&mut self.env, Env::new());
             let outer = std::mem::replace(&mut self.lambda_params, params.clone());
             self.inlining.push(name.clone());
+            self.inlining_ids.push(id.0);
             self.pure_depth += 1;
             // A default is the function's: it reads the parameters before it,
             // and is worked out after every argument the call gives.
@@ -2386,23 +2615,21 @@ impl Interpreter {
             }
             let body_lowered = self.lower_value(&body, None);
             self.pure_depth -= 1;
+            self.inlining_ids.pop();
             self.inlining.pop();
             self.lambda_params = outer;
             self.env = caller;
+            self.fn_cache.note_lowered();
             let body_lowered = super::coerced_value(body_lowered, self.fn_rets.get(&id.0));
             return Self::call_with_args(given, names, filled, body_lowered);
         }
-        let mut given: Vec<Option<crate::interp::reactive::ScopeId>> =
-            Vec::with_capacity(params.len());
-        for (i, arg) in ordered.iter().enumerate() {
-            given.push(arg.map(|arg| {
-                let arg_lowered = self.lower_value(&arg.value, payload_name);
-                let arg_lowered = super::coerced_arg(self.fn_types.get(&id.0), i, arg_lowered);
-                self.ctx.open_memo(arg_lowered)
-            }));
-        }
+        let given: Vec<Option<crate::interp::reactive::ScopeId>> = arg_cs
+            .into_iter()
+            .map(|arg| arg.map(|c| self.ctx.open_memo(c)))
+            .collect();
         let caller = std::mem::replace(&mut self.env, Env::new());
         self.inlining.push(name.clone());
+        self.inlining_ids.push(id.0);
         self.pure_depth += 1;
         for (i, (param, scope)) in params.iter().zip(given).enumerate() {
             // One the call leaves out is its default, lowered among the
@@ -2417,9 +2644,69 @@ impl Interpreter {
         }
         let body_lowered = self.lower_value(&body, None);
         self.pure_depth -= 1;
+        self.inlining_ids.pop();
         self.inlining.pop();
         self.env = caller;
+        self.fn_cache.note_lowered();
         super::coerced_value(body_lowered, self.fn_rets.get(&id.0))
+    }
+
+    /// Lowers a top-level `fn` body once using runtime parameter slots,
+    /// caching it when lowering produced no errors, diagnostics, or reactive
+    /// edits (so recursive and erroneous bodies keep lowering per call).
+    fn lower_shared_top_fn(
+        &mut self,
+        name: &Symbol,
+        id: super::env::AstId,
+        params: &[Symbol],
+        defaults: &[Option<Expr>],
+        body: &Expr,
+        in_action: Option<bool>,
+    ) -> std::rc::Rc<std::cell::RefCell<super::fn_cache::SharedFn>> {
+        let caller = std::mem::replace(&mut self.env, Env::new());
+        let outer_lambda = std::mem::take(&mut self.lambda_params);
+        let outer_inlined = std::mem::take(&mut self.inlined_params);
+        let outer_fn_params = std::mem::take(&mut self.fn_params);
+        self.inlining.push(name.clone());
+        self.inlining_ids.push(id.0);
+        self.pure_depth += 1;
+
+        let (errors_before, diags_before, edits_before) = (
+            self.errors.len(),
+            self.bridge.diagnostics.borrow().len(),
+            self.ctx.edits(),
+        );
+        let mut lowered_defaults = Vec::with_capacity(params.len());
+        for (i, param) in params.iter().enumerate() {
+            let def = defaults.get(i).and_then(|d| d.as_ref()).map(|expr| {
+                let lowered = self.lower_value(expr, None);
+                super::coerced_arg(self.fn_types.get(&id.0), i, lowered)
+            });
+            lowered_defaults.push(def);
+            self.fn_params.push(param.clone());
+        }
+        let body_lowered = self.lower_value(body, None);
+        let body_lowered = super::coerced_value(body_lowered, self.fn_rets.get(&id.0));
+        let clean = self.errors.len() == errors_before
+            && self.bridge.diagnostics.borrow().len() == diags_before
+            && self.ctx.edits() == edits_before;
+
+        self.pure_depth -= 1;
+        self.inlining_ids.pop();
+        self.inlining.pop();
+        self.fn_params = outer_fn_params;
+        self.inlined_params = outer_inlined;
+        self.lambda_params = outer_lambda;
+        self.env = caller;
+
+        self.fn_cache.note_lowered();
+        let shared =
+            super::fn_cache::SharedFn::new(lowered_defaults, body_lowered, Vec::new(), in_action);
+        if clean {
+            self.fn_cache.insert(id.0, shared)
+        } else {
+            std::rc::Rc::new(std::cell::RefCell::new(shared))
+        }
     }
 
     /// Lowers a collection method call (RFC-0027 §4). Returns `None` for a

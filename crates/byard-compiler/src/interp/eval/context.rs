@@ -194,7 +194,7 @@ impl Interpreter {
         let Expr::Ident(name, _) = base else {
             return None;
         };
-        if self.lambda_params.contains(name) {
+        if self.is_local_param(name) {
             return None;
         }
         let Value::Record(fields) = self.env.lookup(name)? else {
@@ -215,7 +215,7 @@ impl Interpreter {
         let Expr::Ident(name, _) = base else {
             return None;
         };
-        if self.lambda_params.contains(name) {
+        if self.is_local_param(name) {
             return None;
         }
         let Value::Record(fields) = self.env.lookup(name)? else {

@@ -107,3 +107,27 @@ steps = [
     { tap = 'Button "Reload page"' },
     { expect_commands = { view = "page", calls = ["back()", "forward()", "reload()"] } },
 ]
+
+[[test]]
+name = "a page opens its target in a new tab"
+steps = [
+    { emit = { view = "page", event = "open_tab", value = "https://example.com/child" } },
+]
+expect = ['TextInput "Address" = "https://example.com/child"', '3 tabs, 2 asleep']
+
+[[test]]
+name = "the context menu opens the link in a new tab"
+steps = [
+    { emit = { view = "page", event = "context", value = { x = 12, y = 24, link = "https://example.com/link", image = "", selection = false } } },
+    { tap = 'Button "Open link in new tab"' },
+]
+expect = ['TextInput "Address" = "https://example.com/link"', '3 tabs, 2 asleep']
+
+[[test]]
+name = "downloads report completion in the status bar"
+steps = [
+    { emit = { view = "page", event = "download_started", value = { id = 5, url = "http://localhost/file", suggested_name = "sample.txt" } } },
+    { expect = ['Label "Downloading sample.txt"'] },
+    { emit = { view = "page", event = "download_finished", value = { id = 5, path = "/Downloads/sample.txt" } } },
+]
+expect = ['Label "Saved /Downloads/sample.txt"']

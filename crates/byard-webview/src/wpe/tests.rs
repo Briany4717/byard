@@ -74,7 +74,9 @@ fn serve() -> (SocketAddr, Receiver<String>) {
             let Some(path) = request_path(&stream) else {
                 continue;
             };
-            let body = if path == "/next.html" {
+            let body = if path == "/browser" {
+                include_str!("../../tests/fixtures/browser.html")
+            } else if path == "/next.html" {
                 include_str!("../../tests/fixtures/next.html")
             } else {
                 include_str!("../../tests/fixtures/index.html")
@@ -444,4 +446,39 @@ fn absent_wpe_leaves_a_live_placeholder() {
     }
     assert!(frame.native_textures().is_empty());
     views.window_destroyed(&context);
+}
+
+#[test]
+fn browser_events_on_loopback() {
+    if let Err(error) = api() {
+        eprintln!("skipping WPE fixture: {error}");
+        return;
+    }
+    let Some((adapter, _turn)) = byard_test_gpu::adapter() else {
+        return;
+    };
+    let Some(presenter) = Presenter::new(adapter) else {
+        return;
+    };
+    let (server, _requests) = serve();
+    let (mut host, events, _relay, _slot) = host(&presenter.texture);
+    let mut view = WebView {
+        url: format!("http://{server}/browser"),
+        ..WebView::default()
+    };
+    view.create(&mut host).expect("mount WPE");
+    view.visibility(true, &mut host);
+    let wait = |name: &str| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while let Ok(input) = events.recv_deadline(deadline) {
+            if let Some(InputPayload::Platform { event, value, .. }) = input.payload {
+                eprintln!("{event}: {value:?}");
+                if event == name {
+                    return value;
+                }
+            }
+        }
+        panic!("missing {name}");
+    };
+    assert_eq!(wait("security"), HostValue::Bool(false));
 }

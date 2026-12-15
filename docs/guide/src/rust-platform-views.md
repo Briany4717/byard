@@ -105,6 +105,85 @@ is the complete picture: one `Probe` view placed plain, inside a scrolling clip,
 `NavStack` push, beside a spring, and in a layer-shell `Panel`. Its README says what to
 look at and how to force the external-texture fallback.
 
+## Commands
+
+A platform view can expose commands to byld just as a native view does, with
+`#[byard::commands]` on its `impl PlatformView` block and `#[command]` on each method:
+
+```rust,ignore
+#[byard::platform_view(name = "BrowserView")]
+#[derive(Default)]
+struct BrowserView {
+    #[prop]
+    url: String,
+}
+
+#[byard::commands]
+impl PlatformView for BrowserView {
+    fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
+        Ok(())
+    }
+
+    #[command]
+    fn go_back(&mut self) {
+        // Navigate back on the main thread.
+    }
+
+    #[command]
+    fn find(&mut self, query: String, host: &mut Host<'_>) {
+        let _ = (query, host);
+    }
+}
+```
+
+A platform view's command runs on the main thread when the relay delivers it and answers
+nothing back (`()`), optionally taking a trailing `&mut Host<'_>`; raise an event through
+`host.emitter()` if the view needs to report a result.
+
+Declare its commands beside its props in `byard.toml`:
+
+```toml,platform_views
+[platform_views.BrowserView]
+url = "str"
+
+[platform_views.BrowserView.commands]
+goBack = {}
+find = { args = ["str"] }
+```
+
+Then call them through the element's `as` name. `byard check` validates the command name,
+argument count and argument types, and refuses `ok`/`err` arms because nothing answers:
+
+```byld
+View Main() {
+    BrowserView #[url: "https://example.com"] as page
+    Button("Back") => page.goBack()
+    Button("Find") => page.find("rust")
+}
+```
+
+```byld,fails
+View Main() {
+    BrowserView #[url: "https://example.com"] as page
+    Button("Back") => page.goBak()
+}
+```
+
+```diagnostic
+error[UnknownCommand]: `BrowserView` has no command `goBak`
+```
+
+```byld,fails
+View Main() {
+    BrowserView #[url: "https://example.com"] as page
+    Button("Back") => page.goBack() ok x => {}
+}
+```
+
+```diagnostic
+error[PlatformCommandHasNoReply]: `BrowserView.goBack` is a platform view command and answers nothing
+```
+
 ## What follows the element
 
 Byard places the OS view at the element's laid-out rectangle, after scroll and layout

@@ -385,3 +385,80 @@ fn check_tab_colours(tag: &str, src: &str, xs: [u32; 2], top: u32, active: [u8; 
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn checkbox_marks_follow_the_fill_theme_and_style() {
+    let dir = scratch_named("-checkbox");
+    std::fs::write(
+        dir.join("byard.toml"),
+        r##"[project]
+name = "ticks"
+entry = "main.byd"
+[theme.color.light]
+on_primary = "#11FF22"
+[theme.color.dark]
+on_primary = "#330044"
+"##,
+    )
+    .unwrap();
+    let png = dir.join("ticks.png");
+    let render = |scheme: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+            .arg("shot")
+            .arg(&dir)
+            .arg("-o")
+            .arg(&png)
+            .args(["--size", "440x300", "--scale", "2", scheme])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.contains("no GPU adapter") {
+            return None;
+        }
+        assert!(out.status.success(), "{stderr}");
+        Some(image::open(&png).unwrap().to_rgb8())
+    };
+    std::fs::write(
+        dir.join("main.byd"),
+        r"View Main() {
+    var on = true
+    Row #[p: 24, gap: 16] {
+        Checkbox #[bind: on, width: 32, height: 32]
+        Checkbox #[bind: on, width: 32, height: 32, bg: 0xFFEB3B]
+    }
+}",
+    )
+    .unwrap();
+    // Sample the long stroke near its midpoint, away from antialiased edges.
+    for (scheme, ink) in [("--light", [17, 255, 34]), ("--dark", [51, 0, 68])] {
+        let Some(img) = render(scheme) else { return };
+        assert_eq!(img.get_pixel(181, 80).0, [0, 0, 0], "black on yellow");
+        assert_eq!(img.get_pixel(85, 80).0, ink, "{scheme} on_primary");
+    }
+    std::fs::write(
+        dir.join("main.byd"),
+        r"View Main() {
+    var on = true
+    let mark = style { color: 0xFF0000 on checked { color: 0x00FF00 } }
+    Row #[p: 24, gap: 16] {
+        Checkbox #[bind: on, width: 32, height: 32, color: 0xFF0000]
+        Checkbox #[indeterminate: true, width: 32, height: 32, color: 0x0000FF]
+        Checkbox #[..mark, bind: on, width: 32, height: 32]
+        Checkbox #[bind: on, width: 32, height: 32, bg: 0x111111]
+    }
+}",
+    )
+    .unwrap();
+    let check = Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+        .arg("check")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{check:?}");
+    let img = render("--dark").unwrap();
+    assert_eq!(img.get_pixel(85, 80).0, [255, 0, 0]);
+    assert_eq!(img.get_pixel(176, 80).0, [0, 0, 255]);
+    assert_eq!(img.get_pixel(277, 80).0, [0, 255, 0]);
+    assert_eq!(img.get_pixel(373, 80).0, [255, 255, 255]);
+    let _ = std::fs::remove_dir_all(dir);
+}

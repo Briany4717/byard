@@ -292,6 +292,44 @@ fn a_fixed_clock_starts_from_the_app_time_it_was_set_at() {
 }
 
 #[test]
+fn a_fn_given_the_clock_in_an_action_reads_it_each_time_the_action_runs() {
+    // A call outside a handler's own payload used to keep its arguments in
+    // a memo, and the clock is no signal, so `wrap(now())` answered the
+    // first run's time on every run after it.
+    for (place, body) in [
+        (
+            "on change",
+            "var n = 0\n    on change(n) => t = wrap(now())\n    \
+             Button(\"go\") #[width: 100, height: 40] => n = n + 1",
+        ),
+        (
+            "a named action",
+            "let stamp = () => { t = wrap(now()) }\n    \
+             Button(\"go\") #[width: 100, height: 40] => stamp()",
+        ),
+    ] {
+        let src = format!(
+            "fn wrap(s: Str) -> Str => \"[\" + s + \"]\"\n{}",
+            view(&format!("    {body}\n    Text(t)"))
+        );
+        let mut run = Run::with(&src, |i| {
+            i.set_wall_clock("2026-11-05T14:03:12").unwrap();
+        });
+        assert!(
+            run.interp.errors().is_empty(),
+            "{place}: {:?}",
+            run.interp.errors()
+        );
+        run.interp.set_now_ms(0);
+        run.tap(0);
+        assert_eq!(run.var("t"), "[2026-11-05T14:03:12]", "{place}");
+        run.interp.set_now_ms(5000);
+        run.tap(5000);
+        assert_eq!(run.var("t"), "[2026-11-05T14:03:17]", "{place}");
+    }
+}
+
+#[test]
 fn a_clock_that_is_not_a_date_is_refused() {
     let mut interp = Interpreter::new();
     for bad in ["", "soon", "2026-13-01T00:00:00", "2026-11-05T25:00:00"] {

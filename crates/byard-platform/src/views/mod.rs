@@ -446,6 +446,15 @@ impl Hosts {
                     entry.view.command(name, args, &mut cx);
                 }
             }
+            PlatformViewChange::Input { view, event } => {
+                let Some(at) = self.live.iter().position(|l| l.id == *view) else {
+                    return;
+                };
+                let entry = &mut self.live[at];
+                if let Some(mut cx) = host_for(&self.backend, entry) {
+                    entry.view.input(event, &mut cx);
+                }
+            }
             PlatformViewChange::Destroy { view } => {
                 let Some(at) = self.live.iter().position(|l| l.id == *view) else {
                     return;
@@ -489,6 +498,10 @@ impl Hosts {
         };
         let surface = self.live[at].surface;
         self.backend.focus(surface, None);
+        let entry = &mut self.live[at];
+        if let Some(mut cx) = host_for(&self.backend, entry) {
+            entry.view.blur(&mut cx);
+        }
     }
 
     fn place(&mut self, placement: &Placement) {

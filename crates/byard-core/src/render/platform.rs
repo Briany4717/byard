@@ -930,9 +930,31 @@ pub trait PlatformView: NativeProps + 'static {
         false
     }
 
+    /// Byard's focus left the view (RFC-0069 §7). An OS view loses first
+    /// responder without being told; a view that draws into Byard and takes
+    /// its keys from it, such as a web page, is told here so its own focus
+    /// (a caret, a focused field) goes too.
+    fn blur(&mut self, host: &mut Host<'_>) {
+        let _ = host;
+    }
+
     /// A command from the program reached the view (RFC-0070 §4).
     fn command(&mut self, name: &str, args: &HostValue, host: &mut Host<'_>) {
         let _ = (name, args, host);
+    }
+
+    /// An event Byard routed to the view (RFC-0069 §5, RFC-0075 §4).
+    ///
+    /// A view whose pixels are on Byard's surfaces, a texture or a subsurface
+    /// of Byard's connection, has no input of its own: the OS gives every
+    /// event over it to Byard. Byard hit-tests as usual, overlays first, and
+    /// gives the view what lands on it: a pointer event with `pos` in the
+    /// view's own logical pixels, the moves and release of a press that began
+    /// on it wherever they are, and, while its element has focus, the keys no
+    /// shortcut took. An OS view that gets its input from the OS never sees
+    /// one, and the default ignores it.
+    fn input(&mut self, event: &crate::platform::InputEvent, host: &mut Host<'_>) {
+        let _ = (event, host);
     }
 
     /// The commands this view exposes to `byld` (RFC-0070 §4), empty for a
@@ -1189,6 +1211,15 @@ pub enum PlatformViewChange {
         /// Which view.
         view: PlatformViewId,
     },
+    /// An event over the view, or a key while it has focus, for its
+    /// [`PlatformView::input`] (RFC-0075 §4). Positions are in the view's own
+    /// logical pixels.
+    Input {
+        /// Which view.
+        view: PlatformViewId,
+        /// The event, boxed: it is much larger than the other changes.
+        event: Box<crate::platform::InputEvent>,
+    },
     /// The program sent a command to the view (RFC-0070 §4).
     Command {
         /// Which view.
@@ -1215,6 +1246,7 @@ impl PlatformViewChange {
             | Self::Focus { view, .. }
             | Self::Blur { view }
             | Self::Command { view, .. }
+            | Self::Input { view, .. }
             | Self::Destroy { view } => *view,
         }
     }

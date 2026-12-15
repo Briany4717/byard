@@ -2,10 +2,12 @@
 
 mod engine;
 #[cfg(target_os = "linux")]
+mod input;
+#[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod wpe;
 
-use byard::render::{Host, PhysicalSize, PlatformView, PlatformViewError};
+use byard::render::{FocusFrom, Host, InputEvent, PhysicalSize, PlatformView, PlatformViewError};
 #[cfg(not(target_os = "linux"))]
 use engine::Platform;
 use engine::{Engine, PageCommand, PageInit};
@@ -83,6 +85,28 @@ impl PlatformView for WebView {
 
     fn destroy(&mut self, _host: &mut Host<'_>) {
         self.page = None;
+    }
+
+    // RFC-0075 §4: the page's pixels are Byard's, so Byard routes the input
+    // that lands on it, and focus enters and leaves it as its element's does.
+    fn input(&mut self, event: &InputEvent, _host: &mut Host<'_>) {
+        if let Some(page) = &mut self.page {
+            self.engine.input(page, event);
+        }
+    }
+
+    fn focus(&mut self, _from: FocusFrom, _host: &mut Host<'_>) -> bool {
+        let Some(page) = &mut self.page else {
+            return false;
+        };
+        self.engine.focus(page, true);
+        true
+    }
+
+    fn blur(&mut self, _host: &mut Host<'_>) {
+        if let Some(page) = &mut self.page {
+            self.engine.focus(page, false);
+        }
     }
 
     #[command]

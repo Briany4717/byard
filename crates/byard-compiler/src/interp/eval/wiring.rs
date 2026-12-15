@@ -1032,6 +1032,9 @@ impl Interpreter {
             }
         }
         let mut consumed = self.dispatch_to_native_views(events);
+        // RFC-0075 §4: what lands on a platform view whose pixels are on
+        // Byard's surfaces, and the keys it has while focused, are its own.
+        self.dispatch_to_platform_views(events, &mut consumed);
         // RFC-0069 §10c: a press a native view took is still a click on an
         // element in the Tab order, so it focuses the view under it. The view
         // handled the press itself; this only moves focus.

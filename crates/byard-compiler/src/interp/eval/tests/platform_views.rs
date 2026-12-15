@@ -1144,3 +1144,189 @@ fn a_platform_view_command_before_its_element_still_reaches_the_view() {
         "{changes:?}"
     );
 }
+
+/// Input routed to a view that draws into Byard's surfaces (RFC-0075 §4).
+#[cfg(feature = "platform-textures")]
+mod routed_input {
+    use super::*;
+
+    /// A view whose pixels Byard draws, as a web page's are.
+    #[derive(Default)]
+    struct Pane;
+
+    impl byard_core::render::NativeProps for Pane {
+        fn set_prop(&mut self, _name: &str, _value: &byard_core::bridge::HostValue) {}
+    }
+
+    impl PlatformView for Pane {
+        fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
+            Ok(())
+        }
+
+        fn uses_external_texture() -> bool {
+            true
+        }
+    }
+
+    impl PlatformViewMeta for Pane {
+        const INFO: PlatformViewInfo = PlatformViewInfo {
+            name: "Pane",
+            props: &[],
+            events: &[],
+            commands: &[],
+        };
+
+        fn create() -> Box<dyn PlatformView> {
+            Box::new(Self)
+        }
+    }
+
+    /// A page of a pane at (0, 0), 200 by 100, a button under it, and a
+    /// shortcut that counts its presses.
+    const PAGE: &str = "View V() {
+        var hits = 0
+        shortcut \"mod+t\" => hits += 1
+        Column #[gap: 0] {
+            Pane #[width: 200, height: 100]
+            Button(\"b\") #[width: 50, height: 30] => {}
+        }
+    }";
+
+    fn wired_pane(
+        src: &str,
+    ) -> (
+        Interpreter,
+        Vec<RenderNode>,
+        byard_core::relay::PlatformChangeSender,
+    ) {
+        byard_core::render::platform::register::<Pane>();
+        let (mut interp, tree, rx) = wired(src);
+        render(&mut interp, &tree);
+        drain(&rx);
+        (interp, tree, rx)
+    }
+
+    /// What the pane was given, as (kind, position, key).
+    fn inputs(
+        rx: &byard_core::relay::PlatformChangeSender,
+    ) -> Vec<(byard_core::EventKind, (f32, f32), Option<String>)> {
+        drain(rx)
+            .into_iter()
+            .filter_map(|c| match c {
+                PlatformViewChange::Input { event, .. } => {
+                    let key = match &event.payload {
+                        Some(byard_core::InputPayload::Key(k)) => Some(k.clone()),
+                        _ => None,
+                    };
+                    Some((event.kind, event.pos, key))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn ctrl_key(name: &str) -> byard_core::InputEvent {
+        let mut ev = key_event(byard_core::EventKind::KeyDown, name, false);
+        ev.mods.ctrl = true;
+        ev
+    }
+
+    #[test]
+    fn a_press_on_the_view_is_its_own_in_its_own_coordinates_until_the_release() {
+        let (mut interp, tree, rx) = wired_pane(PAGE);
+        interp.dispatch_events(&[press(30.0, 40.0)]);
+        render(&mut interp, &tree);
+        assert_eq!(
+            inputs(&rx),
+            [(byard_core::EventKind::PointerDown, (30.0, 40.0), None)]
+        );
+        // Dragged out of the view, the press is still the view's.
+        interp.dispatch_events(&[
+            pointer(byard_core::EventKind::PointerMove, 250.0, 150.0, 20),
+            pointer(byard_core::EventKind::PointerUp, 250.0, 150.0, 30),
+        ]);
+        render(&mut interp, &tree);
+        assert_eq!(
+            inputs(&rx),
+            [
+                (byard_core::EventKind::PointerMove, (250.0, 150.0), None),
+                (byard_core::EventKind::PointerUp, (250.0, 150.0), None),
+            ]
+        );
+        // Released, a move outside it is not.
+        interp.dispatch_events(&[pointer(
+            byard_core::EventKind::PointerMove,
+            250.0,
+            150.0,
+            40,
+        )]);
+        render(&mut interp, &tree);
+        assert_eq!(inputs(&rx), []);
+    }
+
+    #[test]
+    fn a_press_on_the_view_gives_it_focus_and_then_its_keys() {
+        let (mut interp, tree, rx) = wired_pane(PAGE);
+        interp.dispatch_events(&[press(30.0, 40.0)]);
+        render(&mut interp, &tree);
+        let (_, elem) = probe(&interp);
+        assert_eq!(interp.router.focused(), Some(elem));
+        drain(&rx);
+
+        interp.dispatch_events(&[
+            key_event(byard_core::EventKind::KeyDown, "a", false),
+            key_event(byard_core::EventKind::KeyUp, "a", false),
+        ]);
+        render(&mut interp, &tree);
+        assert_eq!(
+            inputs(&rx),
+            [
+                (byard_core::EventKind::KeyDown, (0.0, 0.0), Some("a".into())),
+                (byard_core::EventKind::KeyUp, (0.0, 0.0), Some("a".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_programs_shortcut_comes_before_the_view_and_a_chord_it_lacks_goes_on() {
+        let (mut interp, tree, rx) = wired_pane(PAGE);
+        interp.dispatch_events(&[press(30.0, 40.0)]);
+        render(&mut interp, &tree);
+        drain(&rx);
+
+        interp.dispatch_events(&[ctrl_key("t")]);
+        render(&mut interp, &tree);
+        let hits = signal(&mut interp, "hits");
+        assert_eq!(interp.ctx.read_signal(hits), Value::Int(1));
+        assert_eq!(inputs(&rx), [], "the shortcut took it");
+
+        // Ctrl+C is the page's: copying its selection.
+        interp.dispatch_events(&[ctrl_key("c")]);
+        render(&mut interp, &tree);
+        assert_eq!(
+            inputs(&rx),
+            [(byard_core::EventKind::KeyDown, (0.0, 0.0), Some("c".into()))]
+        );
+    }
+
+    #[test]
+    fn tab_moves_byards_focus_out_of_the_view() {
+        let (mut interp, tree, rx) = wired_pane(PAGE);
+        interp.dispatch_events(&[press(30.0, 40.0)]);
+        render(&mut interp, &tree);
+        let (_, elem) = probe(&interp);
+        drain(&rx);
+        interp.dispatch_events(&[key_event(byard_core::EventKind::KeyDown, "Tab", false)]);
+        render(&mut interp, &tree);
+        assert_ne!(interp.router.focused(), Some(elem));
+        assert_eq!(inputs(&rx), []);
+    }
+
+    #[test]
+    fn a_press_beside_the_view_is_not_its_own() {
+        let (mut interp, tree, rx) = wired_pane(PAGE);
+        interp.dispatch_events(&[press(25.0, 115.0)]);
+        render(&mut interp, &tree);
+        assert_eq!(inputs(&rx), []);
+    }
+}

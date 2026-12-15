@@ -19,6 +19,21 @@ pub fn levenshtein(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// The candidate `name` is a typo of: at most two edits away, the slips of a
+/// hand (a letter dropped, doubled, swapped or wrong). Where a near name is
+/// taken as a mistake and not only offered as a hint, [`closest_match`]'s
+/// reach of half the name is too far: it read the controller `BrowserMemory`
+/// as a misspelt `BrowserData`.
+#[must_use]
+pub fn typo_of<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    candidates
+        .into_iter()
+        .map(|c| (levenshtein(name, c), c))
+        .filter(|(d, _)| *d <= 2)
+        .min_by_key(|(d, c)| (*d, *c))
+        .map(|(_, c)| c)
+}
+
 /// Returns the candidate closest to `name` (by edit distance), if one is within
 /// a small threshold scaled to the name length, otherwise `None`, so an
 /// unrelated typo does not produce a misleading suggestion.

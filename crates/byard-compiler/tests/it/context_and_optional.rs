@@ -298,6 +298,23 @@ fn a_view_without_context_is_untouched_by_a_provider_elsewhere() {
 }
 
 #[test]
+fn a_controller_named_like_a_store_is_not_taken_for_a_misspelling_of_it() {
+    // `BrowserMemory` is a controller the Rust half provides; a store named
+    // `BrowserData` beside it is six edits away, no typo of it.
+    let e = checked(
+        "store BrowserData { n: Int = 1 }\n\
+         View Main() { inject BrowserMemory as memory\n inject BrowserData as data\n Text(\"x\") }",
+    );
+    assert!(!has(&e, "UnknownContext"), "{e:?}");
+    // One letter short of the store is the store, misspelt.
+    let e = checked(
+        "store BrowserData { n: Int = 1 }\n\
+         View Main() { inject BrowserDat as data\n Text(\"x\") }",
+    );
+    assert!(has(&e, "UnknownContext"), "{e:?}");
+}
+
+#[test]
 fn context_diagnostics() {
     let base = "context C { n: Int = 1\n s: Str = \"a\" }\n";
     let e = checked(&format!(

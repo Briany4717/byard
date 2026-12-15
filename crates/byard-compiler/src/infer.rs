@@ -3061,12 +3061,17 @@ impl Checker<'_> {
             }
             Member::Inject { ty, name, span } => {
                 let resolved = self.resolve_type(ty);
-                // A name that is no context but is nearly one is a misspelt
+                // A name that is no context but is a typo of one is a misspelt
                 // one. (A capability, a controller or `Theme` is resolved when
-                // the view runs.)
+                // the view runs, so a name only somewhat like a context may well
+                // be a controller.)
                 if let Type::Named { name: ctx, .. } = ty {
                     if !self.contexts.contains_key(ctx) && ctx.as_str() != "Theme" {
-                        let hint = self.context_hint(ctx);
+                        let hint = crate::util::typo_of(
+                            ctx.as_str(),
+                            self.contexts.keys().map(Symbol::as_str),
+                        )
+                        .map(str::to_string);
                         if hint.is_some() {
                             self.errors.push(CompileError::UnknownContext {
                                 span: *span,

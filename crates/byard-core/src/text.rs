@@ -655,12 +655,11 @@ pub fn reset_font_system_caches(font_system: &mut FontSystem) {
 fn system_fonts() -> &'static (String, glyphon::fontdb::Database) {
     static FONTS: std::sync::OnceLock<(String, glyphon::fontdb::Database)> =
         std::sync::OnceLock::new();
-    FONTS.get_or_init(|| scan_system_fonts().into_locale_and_db())
+    FONTS.get_or_init(|| prepare_system_fonts(FontSystem::new()).into_locale_and_db())
 }
 
-/// Reads every system font and declares the system face's axis weights.
-fn scan_system_fonts() -> FontSystem {
-    let mut fs = FontSystem::new();
+/// Pins the system sans-serif family and declares its axis weights.
+fn prepare_system_fonts(mut fs: FontSystem) -> FontSystem {
     let mut probe = Buffer::new(&mut fs, Metrics::new(16.0, 20.0));
     probe.set_text(
         &mut fs,
@@ -675,6 +674,14 @@ fn scan_system_fonts() -> FontSystem {
         .next()
         .and_then(|run| run.glyphs.first().map(|g| g.font_id));
     if let Some(id) = face {
+        // The configured sans may be missing. Keep the face the system
+        // actually chose before a project font can satisfy that name.
+        if let Some((family, _)) = fs.db().face(id).and_then(|face| face.families.first())
+            && family != fs.db().family_name(&Family::SansSerif)
+        {
+            let family = family.clone();
+            fs.db_mut().set_sans_serif_family(family);
+        }
         declare_axis_weights(fs.db_mut(), id);
     }
     fs
@@ -1152,6 +1159,36 @@ mod tests {
             before,
             "nor in the cached scan a later system starts from"
         );
+    }
+
+    #[test]
+    fn package_font_leaves_the_default_face_alone() {
+        let mut db = glyphon::fontdb::Database::new();
+        let body = register_into(&mut db, &Arc::from(BODY)).unwrap();
+        // The configured sans is absent until the package registers it.
+        db.set_sans_serif_family("Space Grotesk");
+        let mut fs = prepare_system_fonts(FontSystem::new_with_locale_and_db("en-US".into(), db));
+        let display = register_into(fs.db_mut(), &Arc::from(DISPLAY)).unwrap();
+        for (text, family, expected) in [
+            ("Default 0123 Rag", None, &body),
+            ("Quoted 0123 Rag", Some(display.as_str()), &display),
+        ] {
+            let mut buffer = Buffer::new(&mut fs, Metrics::new(34.0, 41.0));
+            buffer.set_text(
+                &mut fs,
+                text,
+                &Attrs::new().family(family_of(family)),
+                Shaping::Advanced,
+                None,
+            );
+            buffer.shape_until_scroll(&mut fs, false);
+            for glyph in buffer.layout_runs().next().unwrap().glyphs {
+                assert_eq!(
+                    &fs.db().face(glyph.font_id).unwrap().families[0].0,
+                    expected
+                );
+            }
+        }
     }
 
     #[test]

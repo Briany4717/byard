@@ -284,11 +284,13 @@ View Main() {
 
 #[test]
 fn navigation_guide_tab_colours() {
+    // A Windows checkout may turn the chapter's line endings into CRLF.
     let chapter = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/guide/src/navigation.md"
     ))
-    .unwrap();
+    .unwrap()
+    .replace("\r\n", "\n");
     let sample = chapter
         .split("```byld\n")
         .skip(1)

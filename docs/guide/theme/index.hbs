@@ -1,0 +1,202 @@
+<!DOCTYPE HTML>
+<html lang="{{ language }}" class="{{ default_theme }}" dir="{{ text_direction }}">
+    <head>
+        <meta charset="UTF-8">
+        <title>{{ title }}</title>
+        {{#if is_print }}
+        <meta name="robots" content="noindex">
+        {{/if}}
+        {{#if base_url}}
+        <base href="{{ base_url }}">
+        {{/if}}
+        {{> head}}
+        <meta name="description" content="{{ description }}">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#f3f1ec">
+        {{#if favicon_svg}}
+        <link rel="icon" href="{{ resource "favicon.svg" }}">
+        {{/if}}
+        {{#if favicon_png}}
+        <link rel="shortcut icon" href="{{ resource "favicon.png" }}">
+        {{/if}}
+        <!-- mdBook's scripts switch these on and off with the theme; the guide
+             colours code itself, so they stay empty. -->
+        <style id="mdbook-highlight-css"></style>
+        <style id="mdbook-tomorrow-night-css"></style>
+        <style id="mdbook-ayu-highlight-css"></style>
+        {{#each additional_css}}
+        <link rel="stylesheet" href="{{ resource this }}">
+        {{/each}}
+        <script>
+            const path_to_root = "{{ path_to_root }}";
+            const default_light_theme = "{{ default_theme }}";
+            const default_dark_theme = "{{ preferred_dark_theme }}";
+        {{#if search_js}}
+            window.path_to_searchindex_js = "{{ resource "searchindex.js" }}";
+        {{/if}}
+        </script>
+        <script src="{{ resource "toc.js" }}"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keys</h2>
+            <dl>
+                <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Previous and next chapter</dd>
+                {{#if search_enabled}}
+                <dt><kbd>/</kbd></dt><dd>Search the guide</dd>
+                {{/if}}
+                <dt><kbd>T</kbd></dt><dd>Light or dark</dd>
+                <dt><kbd>?</kbd></dt><dd>These keys</dd>
+                <dt><kbd>Esc</kbd></dt><dd>Close</dd>
+            </dl>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <script>
+            // Older visits may have kept one of mdBook's own themes; the guide has two.
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch (e) { }
+            if (theme && theme.startsWith('"')) theme = theme.slice(1, -1);
+            if (theme === 'rust') theme = 'light';
+            if (theme === 'navy' || theme === 'ayu') theme = 'coal';
+            if (theme !== 'light' && theme !== 'coal') theme = default_theme;
+            const html = document.documentElement;
+            html.classList.remove('{{ default_theme }}');
+            html.classList.add(theme);
+            html.classList.add('js');
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+        <script>
+            // Wide windows always show the chapters; narrow ones open them as a drawer.
+            const sidebar = window.matchMedia('(min-width: 1080px)').matches ? 'visible' : 'hidden';
+            document.getElementById('mdbook-sidebar-toggle-anchor').checked = sidebar === 'visible';
+            if (sidebar === 'visible') html.classList.add('sidebar-visible');
+        </script>
+
+        <header id="mdbook-menu-bar" class="top">
+            <label id="mdbook-sidebar-toggle" class="icon-button menu" for="mdbook-sidebar-toggle-anchor" title="Chapters" aria-label="Chapters" aria-controls="mdbook-sidebar"><i aria-hidden="true"></i></label>
+            <a class="brand" href="{{ path_to_root }}../../" aria-label="Byard home"></a>
+            <a class="menu-title" href="{{ path_to_root }}index.html">Guide</a>
+            <span class="version-slot right-buttons"></span>
+            <nav class="site" aria-label="Byard">
+                <a href="{{ path_to_root }}learn/index.html">Learn</a>
+                <a href="{{ path_to_root }}language-reference.html">Reference</a>
+                <a href="{{ path_to_root }}../../#examples">Examples</a>
+                <a href="{{git_repository_url}}">GitHub</a>
+            </nav>
+            {{#if search_enabled}}
+            <button id="mdbook-search-toggle" class="search-button" type="button" title="Search" aria-label="Search the guide" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar"><span>Search</span><kbd>/</kbd></button>
+            {{/if}}
+            <button id="mdbook-theme-toggle" class="icon-button scheme" type="button" title="Light or dark" aria-label="Light or dark" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list"><i aria-hidden="true"></i></button>
+            <ul id="mdbook-theme-list" class="theme-popup" aria-label="Scheme" role="menu">
+                <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Same as the system</button></li>
+                <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Dark</button></li>
+            </ul>
+        </header>
+
+        {{#if search_enabled}}
+        <div id="mdbook-search-wrapper" class="hidden">
+            <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search the guide" aria-controls="mdbook-searchresults-outer" aria-describedby="mdbook-searchresults-header">
+            </form>
+            <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                <ul id="mdbook-searchresults"></ul>
+            </div>
+        </div>
+        {{/if}}
+
+        <div class="shell">
+            <nav id="mdbook-sidebar" class="sidebar" aria-label="Chapters">
+                <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+                <noscript>
+                    <iframe class="sidebar-iframe-outer" src="{{ path_to_root }}toc.html"></iframe>
+                </noscript>
+                <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle" hidden></div>
+            </nav>
+
+            <div id="mdbook-content" class="content">
+                <main>
+                    {{{ content }}}
+                </main>
+
+                <nav class="pager" aria-label="Chapters around this one">
+                    {{#if previous}}
+                    <a rel="prev" href="{{ path_to_root }}{{previous.link}}" class="nav-chapters previous" aria-keyshortcuts="Left"><small>Previous</small><span></span></a>
+                    {{/if}}
+                    {{#if next}}
+                    <a rel="next prefetch" href="{{ path_to_root }}{{next.link}}" class="nav-chapters next" aria-keyshortcuts="Right"><small>Next</small><span></span></a>
+                    {{/if}}
+                </nav>
+
+                <footer class="foot">
+                    {{#if git_repository_edit_url}}
+                    <a href="{{git_repository_edit_url}}" rel="edit"><i class="i-pen" aria-hidden="true"></i>Edit this page</a>
+                    {{/if}}
+                    <span>Byard is free software under the MIT or Apache 2.0 license.</span>
+                </footer>
+            </div>
+
+            <aside class="outline" aria-label="On this page"></aside>
+        </div>
+
+        <template id=fa-eye>{{fa "solid" "eye"}}</template>
+        <template id=fa-eye-slash>{{fa "solid" "eye-slash"}}</template>
+        <template id=fa-copy>{{fa "regular" "copy"}}</template>
+        <template id=fa-play>{{fa "solid" "play"}}</template>
+        <template id=fa-clock-rotate-left>{{fa "solid" "clock-rotate-left"}}</template>
+
+        {{#if live_reload_endpoint}}
+        <script>
+            const wsProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const wsAddress = wsProtocol + "//" + location.host + "/" + "{{{live_reload_endpoint}}}";
+            const socket = new WebSocket(wsAddress);
+            socket.onmessage = function (event) {
+                if (event.data === "reload") {
+                    socket.close();
+                    location.reload();
+                }
+            };
+            window.onbeforeunload = function () { socket.close(); };
+        </script>
+        {{/if}}
+
+        {{#if search_js}}
+        <script src="{{ resource "elasticlunr.min.js" }}"></script>
+        <script src="{{ resource "mark.min.js" }}"></script>
+        <script src="{{ resource "searcher.js" }}"></script>
+        {{/if}}
+
+        <script src="{{ resource "clipboard.min.js" }}"></script>
+        <script src="{{ resource "highlight.js" }}"></script>
+        <script src="{{ resource "book.js" }}"></script>
+
+        {{#each additional_js}}
+        <script src="{{ resource this}}"></script>
+        {{/each}}
+
+        {{#if is_print}}
+        <script>
+        window.addEventListener('load', function () { window.setTimeout(window.print, 100); });
+        </script>
+        {{/if}}
+
+        {{#if fragment_map}}
+        <script>
+            document.addEventListener('DOMContentLoaded', function () {
+                const fragmentMap = {{{fragment_map}}};
+                const target = fragmentMap[window.location.hash];
+                if (target) {
+                    let url = new URL(target, window.location.href);
+                    window.location.replace(url.href);
+                }
+            });
+        </script>
+        {{/if}}
+    </div>
+    </body>
+</html>

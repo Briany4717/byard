@@ -3,12 +3,17 @@
 The guide is an [mdBook](https://rust-lang.github.io/mdBook/). Its pages are in
 `src/`, its table of contents is `src/SUMMARY.md`, and `book.toml` configures it.
 
-Its look is Byard's own: `byard.css` sets the colours, the type and the components, the
-fonts are in `src/byard-fonts/` with their licences, the logo and the copy icon are copied
-from `assets/` into `src/byard-brand/`, and `theme/` holds only the favicon. `byld.js`
-highlights every `byld` block; the home page loads the same file, so a change to it shows in
-both. In a page, `<div class="cards">` around a list makes cards, and `<div class="exercise">`
-boxes an exercise, with its solution in a `<details>`.
+Its look is Byard's own. `theme/index.hbs` replaces mdBook's page: the site's bar on
+top, the chapters on the left, the page's outline on the right, and the chapters around
+it at the bottom. `byard.css` sets the colours, the type and the components; the fonts are
+in `src/byard-fonts/` with their licences, and the logo and icons are copied from
+`assets/` into `src/byard-brand/`. `byld.js` highlights every `byld` block; the home page
+loads the same file, so a change to it shows in both. `guide.js` moves the outline beside
+the page, names the chapters around it, and keeps the exercises a reader marks done, in
+their browser only.
+
+In a page, `<div class="cards">` around a list makes cards, and `<div class="exercise">`
+boxes an exercise that starts with a `###` heading, with its solution in a `<details>`.
 
 To read it as a book:
 

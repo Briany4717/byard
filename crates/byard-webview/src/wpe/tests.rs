@@ -75,9 +75,7 @@ fn serve() -> (SocketAddr, Receiver<String>) {
                 continue;
             };
             let body = if path == "/form" {
-                r#"<!doctype html><meta charset=utf-8><title>Form</title>
-                <body style="background:#275b9b">
-                <input oninput="document.title=this.value">"#
+                include_str!("../../tests/fixtures/form.html")
             } else if path == "/next.html" {
                 include_str!("../../tests/fixtures/next.html")
             } else {
@@ -341,23 +339,8 @@ fn exercise_form(
     ] {
         view.input(&event.into_input(100).unwrap(), host);
     }
+    await_title(presenter, events, "日本");
     let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        assert!(
-            Instant::now() < deadline,
-            "the field did not receive the composition"
-        );
-        presenter.draw();
-        if events.try_iter().any(|e| {
-            matches!(e.payload, Some(InputPayload::Platform {
-                event, value:HostValue::Str(text), ..
-            }) if event=="title" && text=="日本")
-        }) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-
     while !presenter.texture.text_input().is_some_and(|(_, ctx)| {
         ctx.is_some_and(|t| t.text == "日本" && t.cursor == 6 && t.anchor == 6)
     }) {
@@ -369,6 +352,81 @@ fn exercise_form(
         presenter.draw();
         std::thread::sleep(Duration::from_millis(10));
     }
+    exercise_keys_and_mouse(view, host, presenter, events);
+}
+
+fn await_title(
+    presenter: &mut Presenter,
+    events: &Receiver<byard_core::InputEvent>,
+    expected: &str,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut seen = Vec::new();
+    loop {
+        assert!(Instant::now() < deadline, "wanted {expected}, saw {seen:?}");
+        presenter.draw();
+        for e in events.try_iter() {
+            if let Some(InputPayload::Platform {
+                event,
+                value: HostValue::Str(text),
+                ..
+            }) = e.payload
+                && event == "title"
+            {
+                if text == expected {
+                    return;
+                }
+                seen.push(text);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn exercise_keys_and_mouse(
+    view: &mut WebView,
+    host: &mut Host<'_>,
+    presenter: &mut Presenter,
+    events: &Receiver<byard_core::InputEvent>,
+) {
+    use byard_core::{EventKind as Kind, InputEvent};
+    for key in ["ArrowLeft", "x"] {
+        for kind in [Kind::KeyDown, Kind::KeyUp] {
+            view.input(
+                &InputEvent {
+                    kind,
+                    payload: Some(InputPayload::Key(key.into())),
+                    ..Default::default()
+                },
+                host,
+            );
+        }
+    }
+    await_title(presenter, events, "日x本");
+    let mut mouse = |kind, pos| {
+        view.input(
+            &InputEvent {
+                kind,
+                pos,
+                delta: if kind == Kind::Wheel {
+                    (0., -3.)
+                } else {
+                    (0., 0.)
+                },
+                ..Default::default()
+            },
+            host,
+        )
+    };
+    mouse(Kind::PointerDown, (9., 52.));
+    mouse(Kind::PointerMove, (110., 52.));
+    mouse(Kind::PointerUp, (110., 52.));
+    await_title(presenter, events, "Selected");
+    mouse(Kind::Wheel, (120., 72.));
+    await_title(presenter, events, "Scrolled");
+    mouse(Kind::PointerDown, (18., 92.));
+    mouse(Kind::PointerUp, (18., 92.));
+    await_title(presenter, events, "Second fixture");
 }
 
 #[test]

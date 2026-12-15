@@ -5,14 +5,14 @@
 //! the interpreter:
 //!
 //! ```text
-//! inject Store as __byard_store
+//! inject Store as __byard_store_Settings
 //! inject Settings as __byard_Settings
 //! on mount => {
-//!     __byard_store.get("settings", {}) ok saved => { __byard_Settings.dark = saved.dark as Bool } err e => {}
+//!     __byard_store_Settings.get("settings", {}) ok saved => { __byard_Settings.dark = saved.dark as Bool } err e => {}
 //!     …one for each field…
 //! }
 //! on change(__byard_Settings.dark, …) => {
-//!     __byard_store.set("settings", { dark: __byard_Settings.dark, … })
+//!     __byard_store_Settings.set("settings", { dark: __byard_Settings.dark, … })
 //! }
 //! ```
 //!
@@ -69,13 +69,16 @@ fn source_of(decl: &RecordDecl, key: &str) -> String {
     use std::fmt::Write as _;
     let store = decl.name.as_str();
     let handle = format!("__byard_{}", store.replace('.', "_"));
+    // The capability under a name of this store's own: every kept store adds
+    // its body to the same root view, where two injects of one name collide.
+    let cap = format!("__byard_store_{}", store.replace('.', "_"));
     let key = key
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('{', "\\{");
     let mut s = String::new();
     let _ = writeln!(s, "View __ByardPersist() {{");
-    let _ = writeln!(s, "    inject Store as __byard_store");
+    let _ = writeln!(s, "    inject Store as {cap}");
     let _ = writeln!(s, "    inject {store} as {handle}");
     let _ = writeln!(s, "    on mount => {{");
     for field in &decl.fields {
@@ -83,7 +86,7 @@ fn source_of(decl: &RecordDecl, key: &str) -> String {
         let ty = spell(&field.ty);
         let _ = writeln!(
             s,
-            "        __byard_store.get(\"{key}\", {{}}) ok saved => {{ {handle}.{name} = saved.{name} as {ty} }} err e => {{ }}"
+            "        {cap}.get(\"{key}\", {{}}) ok saved => {{ {handle}.{name} = saved.{name} as {ty} }} err e => {{ }}"
         );
     }
     let _ = writeln!(s, "    }}");
@@ -105,7 +108,7 @@ fn source_of(decl: &RecordDecl, key: &str) -> String {
         .join(", ");
     let _ = writeln!(
         s,
-        "    on change({watched}) => {{ __byard_store.set(\"{key}\", {{ {record} }}) }}"
+        "    on change({watched}) => {{ {cap}.set(\"{key}\", {{ {record} }}) }}"
     );
     let _ = writeln!(s, "}}");
     s

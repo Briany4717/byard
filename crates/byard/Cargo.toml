@@ -67,7 +67,7 @@ wayland-shell = []
 system = ["byard-platform/system"]
 # RFC-0069 §10b: zero-copy external GPU textures (`IOSurface`, `dmabuf`,
 # DXGI shared handle). Opt-in; nothing of it is compiled when off.
-external-textures = ["byard-core/external-textures"]
+external-textures = ["byard-core/external-textures", "byard-platform/external-textures"]
 # External textures placed and composited as platform views.
 platform-textures = ["external-textures", "byard-compiler/platform-textures", "byard-platform/platform-textures"]
 

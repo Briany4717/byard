@@ -700,6 +700,7 @@ dependencies = [
  "byard-test-gpu",
  "crossbeam-channel",
  "image",
+ "libc",
  "objc2 0.5.2",
  "objc2 0.6.4",
  "objc2-app-kit 0.2.2",

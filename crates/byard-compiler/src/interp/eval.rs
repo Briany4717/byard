@@ -34,6 +34,7 @@
 //!   self-measurement and the accessibility tree.
 
 mod access;
+mod action_cache;
 mod animation;
 pub(crate) use animation::gradient_stop_count;
 mod canvas;
@@ -1025,6 +1026,9 @@ pub struct Interpreter {
     /// The user-view call path the lowering walk is inside right now, stamped
     /// on every node it creates (`RenderNode::inst`). `0` at the root.
     cur_inst: u32,
+    /// Handlers lowered on an earlier frame, handed out again while nothing
+    /// they were lowered from has changed.
+    action_cache: action_cache::ActionCache,
     /// Every call path seen so far, interned: what keeps an instance's id the
     /// same through a hot reload.
     instances: Instances,
@@ -1686,6 +1690,7 @@ impl Interpreter {
     /// unguarded-cycle `RecursiveView` (RFC-0007 §4), which are also
     /// recorded in [`Interpreter::errors`].
     pub fn load_views(&mut self, views: &[ViewDecl]) -> Vec<CompileError> {
+        self.action_cache.clear();
         self.faults.clear();
         self.faults.follow(&mut self.ctx);
         // Every view carries the same program-wide function table; register
@@ -2357,6 +2362,15 @@ impl Interpreter {
         self.ctx.read_memo(scope)
     }
 
+    /// How many handlers have been lowered and kept so far. Each one is
+    /// lowered when it is first drawn, or drawn among names that hold
+    /// something new; a frame that changed nothing a handler was lowered
+    /// among adds none.
+    #[must_use]
+    pub fn actions_lowered(&self) -> u64 {
+        self.action_cache.lowered()
+    }
+
     /// Walks a render tree, projecting it into a `byard-core`
     /// [`RenderFrame`](byard_core::frame::RenderFrame) using Taffy layout via
     /// `byard-core`'s [`LayoutAtlas`](byard_core::atlas::layout::LayoutAtlas).
@@ -2371,6 +2385,7 @@ impl Interpreter {
         self.wake_state.pending_frame |= fw;
         self.wake_state.pending_view |= vw;
         self.wake_state.last_tick_woken = false;
+        self.action_cache.next_frame();
         if self.main_hidden {
             return;
         }
@@ -3061,6 +3076,7 @@ impl Interpreter {
     /// names), then lowers its top-level elements into a render tree, handling
     /// `when`/`for` structural members.
     pub fn lower_view(&mut self, view: &ViewDecl, known_views: &[&str]) -> Vec<RenderNode> {
+        self.action_cache.clear();
         // RFC-0032 §R4: another view is another tree, and last frame's build
         // order says nothing about it. The same view lowered again (the HUD's
         // periodic refresh) keeps its eligibility: its structure is compared

@@ -288,6 +288,9 @@ pub struct ReactiveCtx {
     /// Told when what a scope computed last no longer stands: it is about to
     /// compute again, is set aside as hidden, or is gone.
     superseded: Option<Box<dyn FnMut(ScopeId)>>,
+    /// Moves on every signal or scope made and every signal written, so a
+    /// caller can tell whether what it ran changed the reactive graph.
+    edits: u64,
 }
 
 impl ReactiveCtx {
@@ -295,6 +298,13 @@ impl ReactiveCtx {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// How many signals and scopes have been made and signals written so far.
+    /// Two equal readings mean nothing in between changed the reactive graph.
+    #[must_use]
+    pub fn edits(&self) -> u64 {
+        self.edits
     }
 
     // ── construction ────────────────────────────────────────────────────
@@ -314,6 +324,7 @@ impl ReactiveCtx {
 
     /// Allocates a reactive source with `initial` value.
     pub fn create_signal(&mut self, initial: Value) -> SignalId {
+        self.edits += 1;
         let id = SignalId(self.signals.len() as u32);
         self.signals.push(SignalCell {
             value: initial,
@@ -329,6 +340,7 @@ impl ReactiveCtx {
         compute: Option<Compute>,
         mount: Option<Mount>,
     ) -> ScopeId {
+        self.edits += 1;
         let id = if let Some(index) = self.free_scopes.pop() {
             let slot = index as usize;
             let scope = &mut self.scopes[slot];
@@ -606,6 +618,7 @@ impl ReactiveCtx {
     /// Writes a new value to a signal and runs the synchronous mark cascade
     /// (the mutation entry point).
     pub fn write_signal(&mut self, sig: SignalId, value: Value) {
+        self.edits += 1;
         if let Some(log) = &mut self.write_log {
             log.push(sig);
         }

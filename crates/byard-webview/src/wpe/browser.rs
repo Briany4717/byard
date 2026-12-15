@@ -89,6 +89,22 @@ pub(super) fn command(api: &'static Api, web: Ptr, command: PageCommand) {
                 found(controller(), 0, NULL);
             }
             PageCommand::CancelDownload(id) => super::downloads::cancel(api, id),
+            PageCommand::Download(url) => {
+                if let Ok(url) = CString::new(url) {
+                    // The session reports it like any other download; WebKit
+                    // keeps it while it runs, so this reference goes now.
+                    drop(Object::from_full(
+                        api,
+                        (api.webkit_web_view_download_uri)(web, url.as_ptr()),
+                    ));
+                }
+            }
+            PageCommand::ErrorPage(webkit) => (api.g_object_set_data_full)(
+                web,
+                OWN_ERROR_PAGE.as_ptr(),
+                if webkit { NULL } else { web },
+                None,
+            ),
         }
     }
 }
@@ -120,6 +136,15 @@ pub(super) fn record<const N: usize>(fields: [(&str, HostValue); N]) -> HostValu
     HostValue::Record(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())
 }
 
+/// Set on a page whose app draws its own page for a failed load.
+const OWN_ERROR_PAGE: &CStr = c"byard-own-error-page";
+
+/// Whether `WebKit` draws its page when a load on `web` fails.
+pub(super) fn webkit_error_page(api: &Api, web: Ptr) -> bool {
+    // SAFETY: `web` is a live view on the WPE thread.
+    unsafe { (api.g_object_get_data)(web, OWN_ERROR_PAGE.as_ptr()) }.is_null()
+}
+
 unsafe extern "C" fn failed(
     web: Ptr,
     _state: i32,
@@ -127,10 +152,10 @@ unsafe extern "C" fn failed(
     error: *const ffi::Error,
     _data: Ptr,
 ) -> i32 {
+    let Ok(api) = api() else { return 0 };
     // SAFETY: WebKit passes a valid GError pointer for the `load-failed` callback.
     if let Some(error) = unsafe { error.as_ref() } {
         // Stopping a load and switching to a download are normal navigation.
-        let Ok(api) = api() else { return 0 };
         // SAFETY: quark getters are thread-safe GLib accessors.
         let (net_quark, policy_quark) = unsafe {
             (
@@ -149,7 +174,11 @@ unsafe extern "C" fn failed(
             });
         }
     }
-    0 // Allow WebKit to render its default error page.
+    // Returning TRUE tells WebKit the failure is handled, so it draws no
+    // page of its own; the app draws one from `load_failed`.
+    // SAFETY: `web` is the live view this signal was emitted on.
+    let own = unsafe { (api.g_object_get_data)(web, OWN_ERROR_PAGE.as_ptr()) };
+    i32::from(!own.is_null())
 }
 
 unsafe extern "C" fn context(web: Ptr, menu: Ptr, hit: Ptr, _data: Ptr) -> i32 {
@@ -291,6 +320,8 @@ unsafe extern "C" fn create(web: Ptr, action: Ptr, _data: Ptr) -> Ptr {
             });
         });
 
+        // WebKit takes the reference `owned` already holds; one more kept
+        // the child, and its web process, alive after it closed.
         child
     }
 }

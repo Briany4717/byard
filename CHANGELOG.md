@@ -12,7 +12,7 @@ Byard uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Browser controls for WebView.** Open related tabs, show a context menu, search and zoom the page, display favicons, track downloads and report failed loads and TLS state. See `examples/web_shell`.
+- **Browser controls for WebView.** Open related tabs, show a context menu, search and zoom the page, display favicons, track and start downloads, report failed loads and TLS state, and draw the app's own page for a failed load with `error_page: false`. See `examples/web_shell`.
 - **WebView input on Linux.** Click, select, scroll, type and compose text in web pages. Each touch stays with the page where it began.
 - **WebView on Linux.** Register `byard_webview::WebView` to display a page with WPE WebKit 2.54. The engine loads at runtime and Byard samples its DMA-BUF frames on Wayland and X11. The page reports its title, progress and navigation, and accepts back, forward, reload and stop commands. See `examples/web_shell` (RFC-0075).
 - **WebView process-tree memory measurement and CI budgets.** Added `byard_webview::pss_of_tree(pid)` to sum `Pss` from `/proc/<pid>/smaps_rollup` across a process and its descendants, a reference page fixture and three-scene memory test (`blank_tab_pss`, `reference_page_pss`, `ten_tabs_one_awake_pss`) backed by `[webview]` and `[binary] web_shell_stripped_bytes` ceilings in `ci/budgets.toml`, and an Arch Linux `webview` CI job with WPE WebKit 2.54 (RFC-0075 section 7).

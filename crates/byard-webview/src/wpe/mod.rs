@@ -74,6 +74,7 @@ impl Engine for Platform {
             session: (!init.session.is_empty()).then(|| init.session.into()),
             awake: init.awake,
             zoom: init.zoom,
+            error_page: init.error_page,
             size: host.size(),
             scale: host.scale(),
         })
@@ -151,6 +152,7 @@ struct NewPage {
     session: Option<String>,
     awake: bool,
     zoom: f64,
+    error_page: bool,
     size: PhysicalSize,
     scale: f64,
 }
@@ -276,6 +278,7 @@ struct SleepingPage {
     size: PhysicalSize,
     scale: f64,
     zoom: f64,
+    error_page: bool,
     last_session: Option<String>,
 }
 
@@ -432,6 +435,7 @@ impl RunLoop {
                     PageCommand::Zoom(level) if level.is_finite() && level > 0.0 => {
                         sleeping.zoom = level;
                     }
+                    PageCommand::ErrorPage(webkit) => sleeping.error_page = webkit,
                     PageCommand::CancelDownload(dl_id) => {
                         downloads::cancel(self.api, dl_id);
                     }
@@ -631,6 +635,7 @@ impl RunLoop {
                     session: sleeping.last_session.clone(),
                     awake: true,
                     zoom: sleeping.zoom,
+                    error_page: sleeping.error_page,
                     size: sleeping.size,
                     scale: sleeping.scale,
                 };
@@ -721,6 +726,7 @@ impl RunLoop {
             size: page.size,
             scale: page.scale,
             zoom: page.zoom,
+            error_page: page.webkit_error_page(),
             last_session,
         };
         self.pages.insert(id, PageState::Sleeping(sleeping));
@@ -924,6 +930,7 @@ struct PageAttach {
     scale: f64,
     awake: bool,
     zoom: f64,
+    error_page: bool,
 }
 
 // WPEEventType and WPEInputSource in WPEEvent.h.
@@ -937,6 +944,10 @@ const KEYBOARD: libc::c_uint = 2;
 const TOUCHSCREEN: libc::c_uint = 3;
 
 impl WebKitPage {
+    fn webkit_error_page(&self) -> bool {
+        browser::webkit_error_page(self.api, self.web.ptr())
+    }
+
     fn new(
         api: &'static Api,
         platform: &WebKitPlatform,
@@ -988,6 +999,7 @@ impl WebKitPage {
                 scale: init.scale,
                 awake: init.awake,
                 zoom: init.zoom,
+                error_page: init.error_page,
             },
             web,
             context,
@@ -1019,6 +1031,7 @@ impl WebKitPage {
                 scale: existing.scale,
                 awake: existing.visible,
                 zoom: existing.zoom,
+                error_page: existing.webkit_error_page(),
             },
             web,
             context,
@@ -1106,6 +1119,7 @@ impl WebKitPage {
             if page.zoom.is_finite() && page.zoom > 0.0 && (page.zoom - 1.0).abs() > f64::EPSILON {
                 page.command(PageCommand::Zoom(page.zoom));
             }
+            page.command(PageCommand::ErrorPage(config.error_page));
             if adopted {
                 navigated(page.web.ptr(), NULL, NULL);
                 title(page.web.ptr(), NULL, NULL);

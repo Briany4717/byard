@@ -174,6 +174,7 @@ symbols! {
     webkit_web_view_reload: unsafe extern "C" fn(Ptr),
     webkit_web_view_stop_loading: unsafe extern "C" fn(Ptr),
     webkit_web_view_set_zoom_level: unsafe extern "C" fn(Ptr, c_double),
+    webkit_web_view_download_uri: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr,
     webkit_web_view_execute_editing_command: unsafe extern "C" fn(Ptr, *const c_char),
     webkit_web_view_get_tls_info: unsafe extern "C" fn(Ptr, *mut Ptr, *mut c_uint) -> c_int,
     webkit_web_view_get_find_controller: unsafe extern "C" fn(Ptr) -> Ptr,

@@ -258,18 +258,26 @@ The `builtin_names` example has the package and an app that uses both.
 
 ### Fonts and themes from a package
 
-A package's fonts are named `package/Family`, whatever the app calls the dependency:
+Use the quoted name `"package/Family"` in both the app and the package's own views.
+For example, if `kit` declares `Display` in `[assets.fonts]`, write `font: "kit/Display"`.
+The import alias only names the package's views. With `font: Display`, the checker
+suggests `"kit/Display"` when the app has no family of its own named `Display`.
 
 ```byld,ignore
-// Needs a `brand` package that ships a font named Display.
-use brand as b
+// Checked with the kit font in the package distribution tests.
+use kit as k
 
 View Main() {
-    Text("headline") #[font: "brand/Display", size: 34]
+    Column #[p: 24, gap: 12] {
+        Text("Default 0123 Rag") #[size: 34]
+        Text("Quoted 0123 Rag") #[font: "kit/Display", size: 34]
+    }
 }
 ```
 
-and an app takes a package's whole theme with `extends`:
+The first line keeps the default face. Only the second uses Space Grotesk.
+
+An app takes a package's whole theme with `extends`:
 
 ```toml
 [dependencies]

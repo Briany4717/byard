@@ -1,0 +1,1 @@
+View Badge() { Text("kit") #[font: Display] }

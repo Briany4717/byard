@@ -2924,6 +2924,13 @@ impl CompileError {
                  `{family}` font; use a string literal, or list the names in `byard.toml` under \
                  `[assets.fonts] {family} = {{ icons_include = [..] }}`"
             ),
+            Self::UnknownFontFamily {
+                name,
+                hint: Some(family),
+                ..
+            } if family.contains('/') => {
+                format!("no font family `{name}` is declared; did you mean \"{family}\"?")
+            }
             Self::UnknownFontFamily { name, hint, .. } => with_hint(
                 format!(
                     "no font family `{name}` is declared; add it to \

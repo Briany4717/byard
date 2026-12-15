@@ -94,6 +94,7 @@ impl MeasureKey<'_> {
 /// logic thread.
 pub struct TextMeasurer {
     font_system: FontSystem,
+    fallback: SystemFallback,
     /// The one `cosmic-text` buffer every shaping goes through. A miss used to
     /// build a fresh buffer and drop it; setting its metrics, size and text
     /// again leaves nothing of the last string in it (see
@@ -194,6 +195,7 @@ impl TextMeasurer {
         let scratch = Buffer::new(&mut font_system, Metrics::new(16.0, 19.2));
         Self {
             font_system,
+            fallback: SystemFallback::default(),
             scratch,
             cache: FxHashMap::default(),
             access_clock: 0,
@@ -323,6 +325,7 @@ impl TextMeasurer {
             crate::MemoryPressure::Critical => {
                 self.cache.clear();
                 self.scratch = Buffer::new_empty(Metrics::new(16.0, 20.0));
+                self.fallback = SystemFallback::default();
                 reset_font_system_caches(&mut self.font_system);
             }
         }
@@ -379,14 +382,15 @@ impl TextMeasurer {
         if !is_drawable_size(font_size) {
             return logical;
         }
+        let fonts = self.fallback.for_family(&mut self.font_system, family);
         self.scratch.set_metrics_and_size(
-            &mut self.font_system,
+            fonts,
             Metrics::new(font_size, font_size * 1.2),
             Some(width),
             None,
         );
         self.scratch.set_text(
-            &mut self.font_system,
+            fonts,
             &shapeable(text),
             &Attrs::new()
                 .family(family_of(family))
@@ -394,8 +398,7 @@ impl TextMeasurer {
             Shaping::Advanced,
             None,
         );
-        self.scratch
-            .shape_until_scroll(&mut self.font_system, false);
+        self.scratch.shape_until_scroll(fonts, false);
         // The end of each visual line, per hard line, from its last glyph.
         let mut ends: Vec<Vec<usize>> = vec![Vec::new(); logical.len()];
         for run in self.scratch.layout_runs() {
@@ -408,13 +411,8 @@ impl TextMeasurer {
             }
         }
         if text.len() > SCRATCH_RETAINS_UP_TO {
-            self.scratch.set_text(
-                &mut self.font_system,
-                "",
-                &Attrs::new(),
-                Shaping::Basic,
-                None,
-            );
+            self.scratch
+                .set_text(fonts, "", &Attrs::new(), Shaping::Basic, None);
         }
         let mut out = Vec::with_capacity(logical.len());
         for ((start, end), cuts) in logical.into_iter().zip(ends) {
@@ -449,14 +447,15 @@ impl TextMeasurer {
         }
         let line_height = font_size * 1.2;
         // `None` measures the natural single line; `Some(w)` wraps to `w`.
+        let fonts = self.fallback.for_family(&mut self.font_system, family);
         self.scratch.set_metrics_and_size(
-            &mut self.font_system,
+            fonts,
             Metrics::new(font_size, line_height),
             max_width,
             None,
         );
         self.scratch.set_text(
-            &mut self.font_system,
+            fonts,
             &shapeable(text),
             &Attrs::new()
                 .family(family_of(family))
@@ -464,8 +463,7 @@ impl TextMeasurer {
             Shaping::Advanced,
             None,
         );
-        self.scratch
-            .shape_until_scroll(&mut self.font_system, false);
+        self.scratch.shape_until_scroll(fonts, false);
 
         let (width, lines) = self
             .scratch
@@ -475,13 +473,8 @@ impl TextMeasurer {
             // The buffer keeps the shaped lines of the last string. Keeping a
             // page of text alive for the sake of the next label is the wrong
             // way round, so a long one is cleared out again.
-            self.scratch.set_text(
-                &mut self.font_system,
-                "",
-                &Attrs::new(),
-                Shaping::Basic,
-                None,
-            );
+            self.scratch
+                .set_text(fonts, "", &Attrs::new(), Shaping::Basic, None);
         }
         #[allow(clippy::cast_precision_loss)]
         let height = lines.max(1) as f32 * line_height;
@@ -684,6 +677,27 @@ pub fn new_font_system() -> FontSystem {
     FontSystem::new_with_locale_and_db(locale.clone(), db.clone())
 }
 
+/// Even with a pinned sans family, cosmic-text searches every loaded face
+/// for missing glyphs. Shape unnamed runs against the original database.
+/// Both databases start as clones of the same scan and registration only
+/// appends faces, so the painter can rasterize those IDs in the full one.
+#[derive(Default)]
+pub(crate) struct SystemFallback(Option<Box<FontSystem>>);
+
+impl SystemFallback {
+    /// Only mixed projects need a second shaping cache.
+    pub(crate) fn for_family<'a>(
+        &'a mut self,
+        all: &'a mut FontSystem,
+        family: Option<&str>,
+    ) -> &'a mut FontSystem {
+        if family.is_some() || all.db().len() == system_fonts().1.len() {
+            return all;
+        }
+        self.0.get_or_insert_with(|| Box::new(new_font_system()))
+    }
+}
+
 /// Drops `font_system`'s internal font, match and codepoint caches while
 /// preserving its locale and registered font database.
 pub fn reset_font_system_caches(font_system: &mut FontSystem) {
@@ -697,12 +711,11 @@ pub fn reset_font_system_caches(font_system: &mut FontSystem) {
 fn system_fonts() -> &'static (String, glyphon::fontdb::Database) {
     static FONTS: std::sync::OnceLock<(String, glyphon::fontdb::Database)> =
         std::sync::OnceLock::new();
-    FONTS.get_or_init(|| scan_system_fonts().into_locale_and_db())
+    FONTS.get_or_init(|| prepare_system_fonts(FontSystem::new()).into_locale_and_db())
 }
 
-/// Reads every system font and declares the system face's axis weights.
-fn scan_system_fonts() -> FontSystem {
-    let mut fs = FontSystem::new();
+/// Pins the system sans-serif family and declares its axis weights.
+fn prepare_system_fonts(mut fs: FontSystem) -> FontSystem {
     let mut probe = Buffer::new(&mut fs, Metrics::new(16.0, 20.0));
     probe.set_text(
         &mut fs,
@@ -717,6 +730,14 @@ fn scan_system_fonts() -> FontSystem {
         .next()
         .and_then(|run| run.glyphs.first().map(|g| g.font_id));
     if let Some(id) = face {
+        // The configured sans may be missing. Keep the face the system
+        // actually chose before a project font can satisfy that name.
+        if let Some((family, _)) = fs.db().face(id).and_then(|face| face.families.first())
+            && family != fs.db().family_name(&Family::SansSerif)
+        {
+            let family = family.clone();
+            fs.db_mut().set_sans_serif_family(family);
+        }
         declare_axis_weights(fs.db_mut(), id);
     }
     fs
@@ -1194,6 +1215,36 @@ mod tests {
             before,
             "nor in the cached scan a later system starts from"
         );
+    }
+
+    #[test]
+    fn package_font_leaves_the_default_face_alone() {
+        let mut db = glyphon::fontdb::Database::new();
+        let body = register_into(&mut db, &Arc::from(BODY)).unwrap();
+        // The configured sans is absent until the package registers it.
+        db.set_sans_serif_family("Space Grotesk");
+        let mut fs = prepare_system_fonts(FontSystem::new_with_locale_and_db("en-US".into(), db));
+        let display = register_into(fs.db_mut(), &Arc::from(DISPLAY)).unwrap();
+        for (text, family, expected) in [
+            ("Default 0123 Rag", None, &body),
+            ("Quoted 0123 Rag", Some(display.as_str()), &display),
+        ] {
+            let mut buffer = Buffer::new(&mut fs, Metrics::new(34.0, 41.0));
+            buffer.set_text(
+                &mut fs,
+                text,
+                &Attrs::new().family(family_of(family)),
+                Shaping::Advanced,
+                None,
+            );
+            buffer.shape_until_scroll(&mut fs, false);
+            for glyph in buffer.layout_runs().next().unwrap().glyphs {
+                assert_eq!(
+                    &fs.db().face(glyph.font_id).unwrap().families[0].0,
+                    expected
+                );
+            }
+        }
     }
 
     #[test]

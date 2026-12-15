@@ -52,11 +52,14 @@ fn the_example_draws_what_its_header_says() {
     assert_eq!(
         labels,
         [
-            "RFC-0048",
+            // The masthead's tag: the title above it is a heading.
+            "number_input",
             "Quantity",
             // 1234567 doubled, grouped by thousands.
             "doubled: 2,469,134",
             "Unit price",
+            // The note under the price field, which is invalid.
+            "Not a number",
             // "12,50" is not a number (the decimal mark is a point): nothing,
             // so the default 0.0 is what multiplies.
             "total: 0.00",
@@ -94,7 +97,8 @@ fn typing_a_number_clears_the_invalid_field() {
         let _ = std::fs::remove_file(&out);
         dump
     };
-    let typed = shot(&["--tap", "200,227", "--key", "mod+a", "--type", "12.5"]);
+    let typed = shot(&["--tap", "200,251", "--key", "mod+a", "--type", "12.5"]);
     assert!(typed.contains("= \"12.5\""), "{typed}");
     assert!(typed.contains("Label \"total: 15,432,087.50\""), "{typed}");
+    assert!(!typed.contains("Not a number"), "{typed}");
 }

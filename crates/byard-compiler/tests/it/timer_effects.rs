@@ -8,6 +8,7 @@
 
 use byard_compiler::interp::env::Value;
 use byard_compiler::interp::eval::Interpreter;
+use byard_compiler::parser::ast::{ViewDecl, root_view};
 use byard_compiler::parser::parse;
 use byard_compiler::symbol::Symbol;
 use byard_core::bridge::{ControllerRegistry, Dispatcher};
@@ -34,6 +35,25 @@ impl Harness {
         parsed: &byard_compiler::parser::ParsedFile,
         setup: impl FnOnce(&mut Interpreter),
     ) -> Self {
+        Self::start(&parsed.views, &parsed.views[0], |interp| {
+            setup(interp);
+            interp.load_views(&parsed.views);
+        })
+    }
+
+    /// A shipped example, loaded with its `byard.toml`, its packages and its
+    /// theme, as `byard dev` would.
+    fn example(path: &str) -> Self {
+        let (manifest, program) = crate::example::load(path);
+        let root = root_view(&program.views).expect("a root view").clone();
+        Self::start(&program.views, &root, |interp| {
+            crate::example::prepare(interp, &manifest, &program);
+        })
+    }
+
+    /// Lowers `root` against `views` on an interpreter with a live dispatcher,
+    /// after `setup` has loaded what it needs, and draws the first frame.
+    fn start(views: &[ViewDecl], root: &ViewDecl, setup: impl FnOnce(&mut Interpreter)) -> Self {
         let relay = Relay::new().expect("relay");
         let dispatcher = Dispatcher::new(
             ControllerRegistry::new(),
@@ -43,9 +63,8 @@ impl Harness {
         let mut interp = Interpreter::new();
         interp.set_dispatcher(dispatcher);
         setup(&mut interp);
-        interp.load_views(&parsed.views);
-        let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
-        let tree = interp.lower_view(&parsed.views[0], &known);
+        let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
+        let tree = interp.lower_view(root, &known);
         interp.tick();
         let mut harness = Self {
             interp,
@@ -386,8 +405,7 @@ View Main() {
 
 #[test]
 fn the_timers_example_arms_its_timers_on_mount() {
-    const TIMERS: &str = include_str!("../../../byard-cli/examples/timers/src/main.byd");
-    let mut harness = Harness::new(TIMERS);
+    let mut harness = Harness::example("crates/byard-cli/examples/timers");
     let hard: Vec<&byard_compiler::CompileError> = harness
         .interp
         .errors()

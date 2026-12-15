@@ -60,7 +60,7 @@ fn only_the_item_given_on_tap_is_a_button_and_slots_are_drawn() {
 
 #[test]
 fn a_tap_on_the_switch_in_the_trailing_slot_turns_it_off() {
-    let tree = dump("tap", &["--tap", "378,88"]);
+    let tree = dump("tap", &["--tap", "367,157"]);
     assert!(tree.contains("Switch (unnamed) = off"), "{tree}");
 }
 

@@ -52,6 +52,9 @@ telemetry = ["byard-core/telemetry"]
 [dev-dependencies]
 proptest = "1"
 byard-core = { path = "../byard-core" }
+# The tests that run a shipped example read it as `byard dev` does, with its
+# packages and theme: the examples dress themselves from the `kit` package.
+byard-project = { path = "../byard-project" }
 image = { workspace = true, features = ["png"] }
 
 [lints]

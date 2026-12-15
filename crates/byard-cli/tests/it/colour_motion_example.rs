@@ -39,7 +39,7 @@ fn a_tap_is_drawn_part_way_between_the_two_colours() {
             "shot",
             example_dir().to_str().unwrap(),
             "--tap",
-            "60,70",
+            "120,185",
             "--at",
             at,
             "--size",

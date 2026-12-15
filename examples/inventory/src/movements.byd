@@ -17,9 +17,9 @@ View MovementLog(products: List<Product>, movements: List<Movement>) {
         m => (kind == "" || m.kind == kind) && (q == "" || named.contains(m.productId)),
     )
 
-    Column #[p: (vertical: 24, horizontal: 28), gap: 16, grow: 1] {
+    Column #[p: 32, gap: 16, grow: 1] {
         Heading(title: "Movements") {
-            Text("{shown.len} of {movements.len}") #[typo: t.caption, color: t.onSurfaceVariant]
+            Text("{shown.len} of {movements.len}") #[typo: t.monoSm, color: t.ink200]
         }
         Row #[gap: 10, align: center] {
             TextField #[
@@ -27,30 +27,30 @@ View MovementLog(products: List<Product>, movements: List<Movement>) {
                 placeholder: "Product name or SKU",
                 width: 300,
                 height: 38,
-                bg: t.surfaceContainer,
-                color: t.onSurface,
-                radius: 10,
+                bg: t.paper000,
+                color: t.ink100,
+                radius: t.radius0,
                 p: (horizontal: 14),
-                typo: t.body,
-                border: t.outlineVariant,
-                border_width: 1,
+                typo: t.bodyMd,
+                border: t.line200,
+                border_width: 1.5,
             ]
             Chip(label: "All", on: kind == "", on_tap: { kind = "" })
             Chip(label: "Received", on: kind == "in", on_tap: { kind = "in" })
             Chip(label: "Shipped", on: kind == "out", on_tap: { kind = "out" })
             Chip(label: "Adjusted", on: kind == "adjust", on_tap: { kind = "adjust" })
         }
-        Column #[bg: t.surfaceContainer, radius: 14, grow: 1] {
+        Column #[bg: t.paper000, border: t.line100, border_width: 1, radius: t.radius0, grow: 1] {
             Row #[p: (vertical: 10, horizontal: 16), gap: 12] {
-                Text("Qty") #[typo: t.label, color: t.onSurfaceVariant, width: 56]
-                Text("Kind") #[typo: t.label, color: t.onSurfaceVariant, width: 90]
-                Text("Product") #[typo: t.label, color: t.onSurfaceVariant, grow: 1, basis: 0]
-                Text("Note") #[typo: t.label, color: t.onSurfaceVariant, grow: 1, basis: 0]
-                Text("When") #[typo: t.label, color: t.onSurfaceVariant, width: 150]
+                Text("Qty") #[typo: t.labelMd, color: t.ink200, width: 56]
+                Text("Kind") #[typo: t.labelMd, color: t.ink200, width: 90]
+                Text("Product") #[typo: t.labelMd, color: t.ink200, grow: 1, basis: 0]
+                Text("Note") #[typo: t.labelMd, color: t.ink200, grow: 1, basis: 0]
+                Text("When") #[typo: t.labelMd, color: t.ink200, width: 150]
             }
-            Box #[height: 1, bg: t.outlineVariant] {}
+            Box #[height: 1, bg: t.line100] {}
             when shown.len == 0 {
-                Text("No movement matches") #[typo: t.body, color: t.onSurfaceVariant, m: 24]
+                Text("No movement matches") #[typo: t.bodyMd, color: t.ink200, m: 24]
             }
             ScrollView #[grow: 1, windowed: true, row_height: 40] {
                 Column {
@@ -68,20 +68,20 @@ View MovementRow(m: Movement, products: List<Product>) {
     let product = products.find(p => p.id == m.productId)
     Row #[height: 40, p: (horizontal: 16), gap: 12, align: center] {
         Text(signed(m.kind, m.qty)) #[
-            typo: t.label,
-            color: m.kind == "out" ? t.secondary : m.kind == "in" ? t.tertiary : t.onSurfaceVariant,
+            typo: t.monoSm,
+            color: m.kind == "out" ? t.warning500 : m.kind == "in" ? t.success500 : t.ink200,
             width: 56,
             wrap: false,
         ]
-        Text(kindLabel(m.kind)) #[typo: t.body, color: t.onSurface, width: 90, wrap: false]
+        Text(kindLabel(m.kind)) #[typo: t.bodyMd, color: t.ink100, width: 90, wrap: false]
         Text(product.name ?? "Deleted product #{m.productId}") #[
-            typo: t.body,
-            color: (product.id ?? 0) == 0 ? t.onSurfaceVariant : t.onSurface,
+            typo: t.bodyMd,
+            color: (product.id ?? 0) == 0 ? t.ink300 : t.ink100,
             grow: 1,
             basis: 0,
             wrap: false,
         ]
-        Text(m.note) #[typo: t.caption, color: t.onSurfaceVariant, grow: 1, basis: 0, wrap: false]
-        Text(stamp(m.at)) #[typo: t.caption, color: t.onSurfaceVariant, width: 150, wrap: false]
+        Text(m.note) #[typo: t.bodyMd, color: t.ink200, grow: 1, basis: 0, wrap: false]
+        Text(stamp(m.at)) #[typo: t.monoLabel, color: t.ink200, width: 150, wrap: false]
     }
 }

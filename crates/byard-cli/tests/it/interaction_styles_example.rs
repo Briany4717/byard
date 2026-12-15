@@ -109,10 +109,10 @@ fn rest_hover_hold_and_tab_are_four_different_pictures() {
         eprintln!("no GPU adapter, skipping the pictures");
         return;
     };
-    let hover = png("hover", &["--hover", "80,100"]).unwrap();
-    let hold = png("hold", &["--hold", "80,100", "--at", "120"]).unwrap();
+    let hover = png("hover", &["--hover", "80,155"]).unwrap();
+    let hold = png("hold", &["--hold", "80,155", "--at", "120"]).unwrap();
     let tab = png("tab", &["--key", "Tab"]).unwrap();
-    let tap = png("tap", &["--tap", "80,100"]).unwrap();
+    let tap = png("tap", &["--tap", "80,155"]).unwrap();
     for (name, picture) in [("hover", &hover), ("hold", &hold), ("tab", &tab)] {
         assert_ne!(&rest, picture, "{name} draws something");
     }

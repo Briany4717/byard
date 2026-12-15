@@ -1,19 +1,27 @@
 // RFC-0009 §3, live hot-reload of a vector icon.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/hot_reload_icon
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/hot_reload_icon
 //
-// Then edit `src/icon.svg`, change the path data or the fill, and save.
-// The icon re-generates and repaints in place: no restart, no flicker, and
-// the atlas cell is reused so an in-flight size animation would stay crisp.
+// What to look for:
+//   1. The check mark is drawn from `src/icon.svg`, tinted with the theme's
+//      ink.
+//   2. Edit `src/icon.svg`, change the path data or the fill, and save. The
+//      icon re-generates and repaints in place: no restart, no flicker.
+//   3. The atlas cell is reused, so an in-flight size animation would stay
+//      crisp.
+use kit as k
+
 View Main() {
-    Column #[bg: 0x14141C, p: 32, gap: 20, grow: 1] {
-        Text("Hot-reload me") #[color: 0xE8E9EC, size: 22, weight: medium]
-        VectorIcon("src/icon.svg") #[size: 128, color: 0x8AB4F8]
-        Text("Edit src/icon.svg and save, and the icon updates in place") #[
-            color: 0x9AA0AA,
-            size: 14,
-        ]
+    inject Theme as t
+
+    k.Page(title: "Hot reload of a vector icon", name: "hot_reload_icon") {
+        Column #[p: 32, gap: 24, grow: 1] {
+            Text("Edit src/icon.svg and save, and the icon updates in place")
+                #[typo: t.bodyMd, color: t.ink200, max_width: 640]
+            Box #[bg: t.paper000, p: 24, align_self: start] {
+                VectorIcon("src/icon.svg") #[size: 128, color: t.ink100]
+            }
+        }
     }
 }

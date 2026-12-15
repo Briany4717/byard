@@ -1,8 +1,7 @@
 // RFC-0031 §S1–S3, superelliptical (continuous-curvature) corners.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/corner_smoothing
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/corner_smoothing
 //
 // `smooth` is the corner *profile* `radius` is measured with. `0` is the
 // circular arc every box drew before this property existed and is still the
@@ -18,75 +17,89 @@
 //   3. Tap the card: `smooth` animates. It is a paint property, so the spring
 //      runs entirely in the shader's exponent, nothing relaid out.
 //   4. The `Canvas` row: the `rect` shape kind takes the same scalar.
+//
+// The corners are the subject here, so the shapes keep their own radii. The
+// frame around them is square.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var squircled = false
 
-    // Every shape is the same blue, so the only thing that differs between
-    // them is the corner.
-    Column #[bg: 0x14161C, p: 32, gap: 12, grow: 1] {
-        Text("smooth, the corner profile radius is measured with")
-            #[color: 0xF2F3F5, size: 20, weight: medium]
+    let caption = style { typo: t.bodySm, color: t.ink200 }
+    // A bare token as a shadow's colour draws no shadow, so it goes through
+    // `alpha` to become a plain colour.
+    let hard = t.ink100.alpha(1.0)
 
-        // ── 1. The ramp ──────────────────────────────────────────────────
-        Text("radius: 28, smooth 0 → 1") #[color: 0x8A90A0, size: 13, mt: 12]
-        Row #[gap: 12] {
-            Box #[bg: 0x5B8DEF, radius: 28, smooth: 0.0, width: 92, height: 92] {}
-            Box #[bg: 0x5B8DEF, radius: 28, smooth: 0.2, width: 92, height: 92] {}
-            Box #[bg: 0x5B8DEF, radius: 28, smooth: 0.4, width: 92, height: 92] {}
-            Box #[bg: 0x5B8DEF, radius: 28, smooth: 0.6, width: 92, height: 92] {}
-            Box #[bg: 0x5B8DEF, radius: 28, smooth: 0.8, width: 92, height: 92] {}
-            Box #[bg: 0x5B8DEF, radius: 28, smooth: 1.0, width: 92, height: 92] {}
-        }
+    k.Page(title: "Corner smoothing", name: "corner_smoothing") {
+        ScrollView #[grow: 1] {
+            // Every shape is the same ink, so the only thing that differs
+            // between them is the corner.
+            Column #[p: 32, gap: 8] {
+                Text("smooth is the corner profile that radius is measured with")
+                    #[typo: t.bodyMd, color: t.ink100, max_width: 640]
 
-        // ── 2. Shadow and border take the same profile (§Q2) ─────────────
-        Text("the shadow and the border share the caster's profile")
-            #[color: 0x8A90A0, size: 13, mt: 12]
-        Row #[gap: 20] {
-            Box #[
-                bg: 0xFFFFFF,
-                radius: 32,
-                smooth: 0.0,
-                width: 140,
-                height: 100,
-                shadow: (y: 10, blur: 24, color: 0x66000000),
-            ] {}
-            Box #[
-                bg: 0xFFFFFF,
-                radius: 32,
-                smooth: 1.0,
-                width: 140,
-                height: 100,
-                shadow: (y: 10, blur: 24, color: 0x66000000),
-            ] {}
-            Box #[
-                bg: 0x00000000,
-                radius: 32,
-                smooth: 1.0,
-                width: 140,
-                height: 100,
-                border: 0x5B8DEF,
-                border_width: 3,
-            ] {}
-        }
+                // 1. The ramp.
+                Text("radius: 28, smooth from 0 to 1") #[..caption, mt: 16]
+                Row #[gap: 8] {
+                    for s in [0.0, 0.2, 0.4, 0.6, 0.8, 1.0] {
+                        Column #[gap: 4, align: center] {
+                            Box #[bg: t.ink100, radius: 28, smooth: s, width: 68, height: 68] {}
+                            Text("{s:.1}") #[typo: t.monoSm, color: t.ink200]
+                        }
+                    }
+                }
 
-        // ── 3. It animates (paint-class, RFC-0010) ───────────────────────
-        Text("tap the card, smooth is animatable, and moves no layout")
-            #[color: 0x8A90A0, size: 13, mt: 12]
-        Box #[
-            bg: 0x5B8DEF,
-            radius: 44,
-            width: 220,
-            height: 120,
-            smooth: squircled ? 1.0 : 0.0 with anim.spring(stiffness: 180, damping: 0.7),
-        ]
-            => squircled = !squircled
+                // 2. Shadow and border take the same profile (§Q2).
+                Text("The shadow and the border share the caster's profile") #[..caption, mt: 16]
+                Row #[gap: 16] {
+                    Box #[
+                        bg: t.paper000,
+                        radius: 32,
+                        smooth: 0.0,
+                        width: 128,
+                        height: 92,
+                        shadow: (x: 6, y: 6, blur: 0, color: hard),
+                    ] {}
+                    Box #[
+                        bg: t.paper000,
+                        radius: 32,
+                        smooth: 1.0,
+                        width: 128,
+                        height: 92,
+                        shadow: (x: 6, y: 6, blur: 0, color: hard),
+                    ] {}
+                    Box #[
+                        radius: 32,
+                        smooth: 1.0,
+                        width: 128,
+                        height: 92,
+                        border: t.ink100,
+                        border_width: 3,
+                    ] {}
+                }
 
-        // ── 4. The Canvas `rect` kind takes the same scalar (§S3) ────────
-        Text("Canvas rect(…, smooth:)") #[color: 0x8A90A0, size: 13, mt: 12]
-        Canvas #[width: 320, height: 112, bg: 0x1C1F27] {
-            rect(x: 16, y: 16, w: 80, h: 80, radius: 34, smooth: 0.0, fill: 0x5B8DEF)
-            rect(x: 120, y: 16, w: 80, h: 80, radius: 34, smooth: 0.6, fill: 0x5B8DEF)
-            rect(x: 224, y: 16, w: 80, h: 80, radius: 34, smooth: 1.0, fill: 0x5B8DEF)
+                // 3. It animates (paint-class, RFC-0010).
+                Text("Tap the card: smooth animates, and moves no layout") #[..caption, mt: 16]
+                Box #[
+                    bg: t.ink100,
+                    radius: 44,
+                    width: 220,
+                    height: 120,
+                    smooth: squircled ? 1.0 : 0.0 with t.springSettle,
+                    a11y_role: button,
+                    a11y_label: "Toggle the squircle",
+                ]
+                    => squircled = !squircled
+
+                // 4. The Canvas `rect` kind takes the same scalar (§S3).
+                Text("Canvas rect(smooth:)") #[..caption, mt: 16]
+                Canvas #[width: 320, height: 112, bg: t.paper000] {
+                    rect(x: 16, y: 16, w: 80, h: 80, radius: 34, smooth: 0.0, fill: t.ink100)
+                    rect(x: 120, y: 16, w: 80, h: 80, radius: 34, smooth: 0.6, fill: t.ink100)
+                    rect(x: 224, y: 16, w: 80, h: 80, radius: 34, smooth: 1.0, fill: t.ink100)
+                }
+            }
         }
     }
 }

@@ -9,13 +9,25 @@
 // window keeps responding while the controller takes its half second.
 //
 // The answer comes back on the logic thread and runs one of the two arms:
+// `ok reply => ...` binds the returned record, and `err e => ...` binds the
+// error record. Both are ordinary actions. They write a `var`, and everything
+// after that is the reactive path this framework already had.
 //
-//   • `ok reply => …` binds the returned record;
-//   • `err e   => …` binds the error record.
-//
-// Both are ordinary actions. They write a `var`, and everything after that is
-// the reactive path this framework already had.
+// What to look for:
+//   1. The status reads "ready" as soon as the screen appears: `on mount`
+//      ran with no input.
+//   2. Press Greet: the status says "waiting" for half a second, the window
+//      keeps responding, and the answer arrives in the bracket below.
+//   3. Clear the field and press Greet: the controller answers with an error,
+//      and the `err` arm is what runs.
+//   4. Press Count down: a stream, one value every 150 ms, then "liftoff".
+use kit as k
+
+// What `greet` answers with: the greeting, and how long the name was.
+type Greeting = { text: Str, length: Int }
+
 View Main() {
+    inject Theme as t
     inject Greeter as greeter
     inject Notes as notes
 
@@ -28,76 +40,68 @@ View Main() {
     // input needed, which is exactly what a data-backed screen wants.
     on mount => { status = "ready" }
 
-    // One graphite ramp and one blue: the answer card is the only thing on
-    // the screen that is not chrome.
     let field = style {
-        bg: 0x1D1E24, color: 0xE8E9EC, radius: 8, height: 40, p: (horizontal: 12)
-        border: 0x2C2E36, border_width: 1
-        on focused { border: 0x5B8CF0 }
-    }
-    let button = style {
-        radius: 8, height: 40, p: (horizontal: 16)
-        on hover { overlay: 0x14FFFFFF }
-        on pressed { overlay: 0x24FFFFFF }
+        bg: t.paper000, color: t.ink100, typo: t.bodyMd, radius: t.radius0, height: 44
+        p: (horizontal: 12), border: t.line200, border_width: 1.5
+        on focused { border: t.ink100 }
     }
 
-    Column #[bg: 0x131418, p: 32, gap: 16, grow: 1] {
-        Column #[gap: 4] {
-            Text("A view calling Rust") #[color: 0xE8E9EC, size: 22, weight: medium]
-            Text("status: {status}") #[color: 0x8B8E98, size: 13]
-        }
+    k.Page(title: "A view calling Rust", name: "controller_demo") {
+        Column #[p: 32, gap: 16, grow: 1] {
+            k.Readout(value: "status: {status}")
 
-        Row #[gap: 8, max_width: 560] {
-            TextField #[..field, bind: name, placeholder: "Name to greet", grow: 1]
-            Button("Greet") #[..button, bg: 0x3D6FE0, color: 0xFFFFFF]
-                => {
+            Row #[gap: 8, max_width: 560, align: center] {
+                TextField #[..field, bind: name, placeholder: "Name to greet", grow: 1]
+                k.Button(label: "Greet", primary: true, on_tap: {
                     status = "waiting"
                     answer = ""
                     detail = ""
                     greeter.greet(name)
                         ok reply => {
+                            let greeting = reply as Greeting
                             status = "ok"
-                            answer = reply.text
-                            detail = "the controller counted {reply.length} characters"
+                            answer = greeting.text
+                            detail = "the controller counted {greeting.length} characters"
                         }
                         err e => {
                             status = "error"
                             answer = e.message
                             detail = "kind: {e.kind}"
                         }
-                }
-        }
-
-        // `save_note` in Rust is `saveNote` here. The file lands beside the
-        // app's Store, in the directory `byard::data_dir` names.
-        Button("Save the answer") #[..button, bg: 0x24262D, color: 0xE8E9EC, align_self: start]
-            => notes.saveNote(answer)
-            ok path => { detail = "saved to {path}" }
-            err e => { detail = "could not save: {e}" }
-
-        // A stream: the Rust method keeps producing values after it returns.
-        // `each` runs once per value, `done` when the stream ends, `err` if it
-        // fails. The subscription ends with the block it is written in.
-        Button("Count down") #[
-            bg: 0x477A96,
-            radius: 10,
-            color: 0xFFFFFF,
-            p: (vertical: 10, horizontal: 18),
-        ]
-            => {
-                status = "counting"
-                greeter.countdown(5)
-                each n => { status = "countdown {n}" }
-                done => { status = "liftoff" }
-                    err e => { status = "error: {e.message}" }
+                })
             }
 
-        // Clear the field and press Greet: the controller answers with an
-        // error, and the `err` arm is what runs.
-        when answer != "" {
-            Column #[bg: 0x1D1E24, radius: 12, p: 20, gap: 4, max_width: 560] {
-                Text("{answer}") #[color: 0xE8E9EC, size: 20]
-                Text("{detail}") #[color: 0x8B8E98, size: 13]
+            Row #[gap: 16, align: center] {
+                // `save_note` in Rust is `saveNote` here. The file lands beside
+                // the app's Store, in the directory `byard::data_dir` names.
+                k.Button(label: "Save the answer", on_tap: {
+                    notes.saveNote(answer)
+                        ok path => { detail = "saved to {path}" }
+                        err e => { detail = "could not save: {e}" }
+                })
+
+                // A stream: the Rust method keeps producing values after it
+                // returns. `each` runs once per value, `done` when the stream
+                // ends, `err` if it fails. The subscription ends with the
+                // block it is written in.
+                k.Button(label: "Count down", on_tap: {
+                    status = "counting"
+                    greeter.countdown(5)
+                    each n => { status = "countdown {n}" }
+                    done => { status = "liftoff" }
+                        err e => { status = "error: {e.message}" }
+                })
+            }
+
+            // Clear the field and press Greet: the controller answers with an
+            // error, and the `err` arm is what runs.
+            when answer != "" {
+                Box #[max_width: 560] {
+                    k.Bracket {
+                        Text("{answer}") #[typo: t.headlineSm, color: t.ink100]
+                        Text("{detail}") #[typo: t.bodySm, color: t.ink200]
+                    }
+                }
             }
         }
     }

@@ -46,22 +46,25 @@ fn font_families_example_checks_clean() {
 /// checked against the families that project really declares.
 #[test]
 fn a_misspelt_family_in_the_example_is_a_diagnostic() {
-    // The scratch project mirrors the example's layout, `<root>/font_families`
-    // beside `<root>/assets/fonts`, so the manifest is copied **unmodified**.
-    // An earlier version rewrote the font paths to absolute ones, which on
-    // Windows put `\\?\D:\…` inside a TOML basic string and failed as an
-    // invalid escape: the test was exercising the path splice, not the
-    // diagnostic.
+    // The scratch project mirrors the example's layout, so the manifest is
+    // copied **unmodified**: `<root>/a/b/examples/font_families` beside the
+    // `kit` package in `<root>/a/b/examples/assets` (whose fonts the manifest
+    // also names), with the icon at `<root>/logo.png`, four levels up as in
+    // the repository. An earlier version rewrote the font paths to absolute
+    // ones, which on Windows put `\\?\D:\…` inside a TOML basic string and
+    // failed as an invalid escape: the test was exercising the path splice,
+    // not the diagnostic.
     let root = std::env::temp_dir().join("byard_font_families_typo");
     let _ = std::fs::remove_dir_all(&root);
-    let tmp = root.join("font_families");
+    let examples = root.join("a").join("b").join("examples");
+    let tmp = examples.join("font_families");
     std::fs::create_dir_all(tmp.join("src")).expect("scratch project");
-    let fonts = root.join("assets").join("fonts");
-    std::fs::create_dir_all(&fonts).expect("scratch fonts");
-    for entry in std::fs::read_dir(example_dir().join("../assets/fonts")).unwrap() {
-        let entry = entry.unwrap();
-        std::fs::copy(entry.path(), fonts.join(entry.file_name())).unwrap();
-    }
+    copy_dir(&example_dir().join("../assets"), &examples.join("assets"));
+    std::fs::copy(
+        example_dir().join("../../../../logo.png"),
+        root.join("logo.png"),
+    )
+    .unwrap();
     std::fs::copy(example_dir().join("byard.toml"), tmp.join("byard.toml")).unwrap();
     let src = std::fs::read_to_string(example_dir().join("src/main.byd")).unwrap();
     std::fs::write(
@@ -82,4 +85,18 @@ fn a_misspelt_family_in_the_example_is_a_diagnostic() {
         "the nearest declared family must be offered:\n{text}"
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Copies the directory `from` into `to`, the files under it at any depth.
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
 }

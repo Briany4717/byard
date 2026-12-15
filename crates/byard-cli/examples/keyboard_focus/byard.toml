@@ -1,7 +1,10 @@
 [project]
 name = "keyboard_focus"
 entry = "src/main.byd"
+icon = "../../../../logo.png"
 
-# Text in a declared font so the picture is the same on every machine.
-[assets.fonts]
-body = "../assets/fonts/Manrope-Variable.ttf"
+[dependencies]
+kit = { path = "../assets" }
+
+[theme]
+extends = "kit"

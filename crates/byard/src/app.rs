@@ -1448,8 +1448,8 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/aura_weather");
         let program = load_program(&dir).unwrap();
         let (rgba, w, h) = program.icon.expect("Aura Weather names an icon");
-        assert_eq!((w, h), (256, 256));
-        assert_eq!(rgba.len(), 256 * 256 * 4);
+        assert_eq!((w, h), (512, 512));
+        assert_eq!(rgba.len(), 512 * 512 * 4);
     }
 
     /// A built app run where its sources are not finds the project

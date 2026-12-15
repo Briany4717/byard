@@ -1,0 +1,10 @@
+[project]
+name = "controller_demo"
+entry = "src/main.byd"
+icon = "../../logo.png"
+
+[dependencies]
+kit = { path = "../../crates/byard-cli/examples/assets" }
+
+[theme]
+extends = "kit"

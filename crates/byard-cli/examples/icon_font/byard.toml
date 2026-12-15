@@ -1,6 +1,13 @@
 [project]
 name = "icon_font"
 entry = "src/main.byd"
+icon = "../../../../logo.png"
+
+[dependencies]
+kit = { path = "../assets" }
+
+[theme]
+extends = "kit"
 
 # RFC-0054. `icons = true` declares an icon font: its glyphs are ligature
 # names, `Text("favorite")` draws the heart, and `byard bundle` keeps only the

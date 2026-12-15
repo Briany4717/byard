@@ -26,6 +26,7 @@ mod diagnostics_shape;
 mod drag_step;
 mod drop_step;
 mod error_overlay_example;
+mod example;
 mod example_roots;
 mod fmt;
 mod font_families_example;

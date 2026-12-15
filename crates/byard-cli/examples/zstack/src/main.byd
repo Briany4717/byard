@@ -1,42 +1,56 @@
 // RFC-0018, the `ZStack` intrinsic (overlapping children in the layout tree).
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/zstack
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/zstack
 //
 // What to verify visually:
 //   1. In each stack the children occupy the SAME rect and overlap, the later
 //      a child is declared, the higher it paints (last on top).
-//   2. The first stack uses the default `center` alignment: the lavender chip
-//      sits centered over the purple thumbnail.
-//   3. The second stack uses `alignment: bottom_end`: the pink badge is pinned
+//   2. The first stack uses the default `center` alignment: the amber disc
+//      sits centered over the paper thumbnail.
+//   3. The second stack uses `alignment: bottom_end`: the ink badge is pinned
 //      to the bottom-right corner (with an 8px margin inset).
 //   4. Each stack sizes to its largest child (the thumbnail); the small children
 //      keep their own size rather than stretching to fill.
+use kit as k
+
 View Main() {
-    Column #[bg: 0x14141C, grow: 1] {
-        Column #[p: 32, gap: 20, width: 340] {
-            Text("ZStack") #[color: 0xE6E1E5, size: 20, weight: medium]
+    inject Theme as t
 
-            // Centered overlay (default alignment).
-            ZStack #[width: 260, height: 150] {
-                Box #[bg: 0x2B2930, radius: 16, width: 260, height: 150] {}
-                Box #[bg: 0xD0BCFF, radius: 28, width: 56, height: 56] {}
+    k.Page(title: "Overlapping children", name: "zstack") {
+        Column #[p: 32, gap: 16, grow: 1] {
+            Row #[gap: 16] {
+                // Centered overlay (default alignment).
+                ZStack #[width: 200, height: 150] {
+                    Box #[
+                        bg: t.paper000,
+                        border: t.line100,
+                        border_width: 1,
+                        radius: t.radius0,
+                        width: 200,
+                        height: 150,
+                    ] {}
+                    Box #[bg: t.signal500, radius: t.radiusFull, width: 56, height: 56] {}
+                }
+
+                // Corner overlay via alignment.
+                ZStack #[width: 200, height: 150, alignment: bottom_end] {
+                    Box #[
+                        bg: t.paper000,
+                        border: t.line100,
+                        border_width: 1,
+                        radius: t.radius0,
+                        width: 200,
+                        height: 150,
+                    ] {}
+                    Box #[bg: t.ink100, radius: t.radius1, width: 44, height: 26, m: 8] {}
+                }
             }
 
-            // Corner overlay via alignment.
-            ZStack #[width: 260, height: 150, alignment: bottom_end] {
-                Box #[bg: 0x2B2930, radius: 16, width: 260, height: 150] {}
-                Box #[bg: 0xF2B8B5, radius: 12, width: 44, height: 26, m: 8] {}
-            }
-
-            // The Column is 340 wide with 32px padding → 276px of content width;
-            // wrap the caption to it (text wrap is opt-in with an explicit width in
-            // the current leaf-measured layout model).
             Text(
                 "Children share one rect and the last is on top; alignment places the smaller ones",
             )
-                #[color: 0x938F99, size: 12, wrap: true, width: 276]
+                #[typo: t.bodySm, color: t.ink200, max_width: 416]
         }
     }
 }

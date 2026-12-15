@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use byard_compiler::interp::eval::Interpreter;
+use byard_compiler::parser::ast::{ViewDecl, root_view};
 use byard_compiler::parser::parse;
 use byard_core::bridge::{ControllerRegistry, Dispatcher};
 use byard_core::cap::Store;
@@ -54,6 +55,29 @@ impl Harness {
     fn new(source: &str, path: &std::path::Path) -> Self {
         let parsed = parse(source);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        Self::start(&parsed.views, &parsed.views[0], path, |interp| {
+            interp.load_views(&parsed.views);
+        })
+    }
+
+    /// A shipped example, loaded with its `byard.toml`, its packages and its
+    /// theme, as `byard dev` would, with its `Store` writing to `path`.
+    fn example(dir: &str, path: &std::path::Path) -> Self {
+        let (manifest, program) = crate::example::load(dir);
+        let root = root_view(&program.views).expect("a root view").clone();
+        Self::start(&program.views, &root, path, |interp| {
+            crate::example::prepare(interp, &manifest, &program);
+        })
+    }
+
+    /// Lowers `root` against `views` once `load` has given the interpreter
+    /// its views, and draws the first frame.
+    fn start(
+        views: &[ViewDecl],
+        root: &ViewDecl,
+        path: &std::path::Path,
+        load: impl FnOnce(&mut Interpreter),
+    ) -> Self {
         let relay = Relay::new().expect("relay");
         let mut registry = ControllerRegistry::new();
         registry.insert(Arc::new(Store::at(path)));
@@ -61,9 +85,9 @@ impl Harness {
 
         let mut interp = Interpreter::new();
         interp.set_dispatcher(dispatcher);
-        interp.load_views(&parsed.views);
-        let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
-        let tree = interp.lower_view(&parsed.views[0], &known);
+        load(&mut interp);
+        let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
+        let tree = interp.lower_view(root, &known);
         interp.tick();
         let mut harness = Self {
             interp,
@@ -242,9 +266,8 @@ View Main() {
 
 #[test]
 fn the_persistent_todo_example_loads_on_mount() {
-    const EXAMPLE: &str = include_str!("../../../byard-cli/examples/persistent_todo/src/main.byd");
     let dir = TempDir::new("example");
-    let mut harness = Harness::new(EXAMPLE, &dir.file());
+    let mut harness = Harness::example("crates/byard-cli/examples/persistent_todo", &dir.file());
     let hard: Vec<&byard_compiler::CompileError> = harness
         .interp
         .errors()

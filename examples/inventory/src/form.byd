@@ -61,7 +61,7 @@ View ProductForm(
     }
 
     ScrollView #[grow: 1] {
-        Column #[p: (vertical: 24, horizontal: 28), gap: 16, width: 600] {
+        Column #[p: 32, gap: 16, width: 600] {
             Heading(title: isNew ? "New product" : "Edit product") {}
 
             FormField(
@@ -107,12 +107,12 @@ View ProductForm(
                         Box #[
                             height: 40,
                             width: 170,
-                            bg: t.surfaceContainer,
-                            radius: 10,
+                            bg: t.paper200,
+                            radius: t.radius0,
                             p: (horizontal: 12),
                             justify: center,
                         ] {
-                            Text("{current.qty}") #[typo: t.body, color: t.onSurfaceVariant]
+                            Text("{current.qty}") #[typo: t.bodyMd, color: t.ink200]
                         }
                     }
                 }
@@ -147,7 +147,7 @@ View ProductForm(
                 Text(
                     "The quantity changes through Receive, Ship and Adjust, so the log stays true.",
                 )
-                    #[typo: t.caption, color: t.onSurfaceVariant]
+                    #[typo: t.bodySm, color: t.ink200]
             }
             Row #[gap: 10, m: (top: 6)] {
                 Action(label: "Cancel", tone: "tonal", on_tap: { on_cancel() })

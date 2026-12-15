@@ -14,13 +14,10 @@ use std::process::Command;
 use byard_compiler::Symbol;
 use byard_compiler::interp::env::Value;
 use byard_compiler::interp::eval::{Interpreter, RenderNode};
-use byard_compiler::parser::parse;
 use byard_core::frame::RenderFrame;
 
-const SRC: &str = include_str!("../../examples/view_animations/src/main.byd");
-
 fn example_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/view_animations")
+    crate::example::dir("view_animations")
 }
 
 #[test]
@@ -36,13 +33,7 @@ fn view_animations_example_checks_clean() {
 }
 
 fn load() -> (Interpreter, Vec<RenderNode>) {
-    let parsed = parse(SRC);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let mut interp = Interpreter::new();
-    interp.load_views(&parsed.views);
-    let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
-    let main = parsed.views.iter().find(|v| v.name.as_str() == "Main");
-    let tree = interp.lower_view(main.expect("Main"), &known);
+    let (interp, tree) = crate::example::start("view_animations");
     assert!(interp.errors().is_empty(), "{:?}", interp.errors());
     (interp, tree)
 }

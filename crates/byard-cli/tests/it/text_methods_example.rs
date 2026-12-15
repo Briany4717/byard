@@ -52,7 +52,8 @@ fn the_example_draws_what_its_header_says() {
     assert_eq!(
         labels,
         [
-            "RFC-0047",
+            // The masthead's tag: the title above it is a heading.
+            "text_methods",
             "matches: Ada Lovelace",
             "words: not or be to",
             "a+b+c 2 5",

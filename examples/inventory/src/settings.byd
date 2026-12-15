@@ -34,28 +34,28 @@ View Settings(
     }
 
     ScrollView #[grow: 1] {
-        Column #[p: (vertical: 24, horizontal: 28), gap: 16, width: 640] {
+        Column #[p: 32, gap: 16, width: 640] {
             Heading(title: "Settings") {}
 
             Card {
-                Text("Export") #[typo: t.title, color: t.onSurface]
+                Text("Export") #[typo: t.headlineSm, color: t.ink100]
                 Text("Writes every product to a CSV file in the app's data folder.") #[
-                    typo: t.body,
-                    color: t.onSurfaceVariant,
+                    typo: t.bodyMd,
+                    color: t.ink200,
                 ]
                 Row #[gap: 12, align: center] {
                     Action(label: "Export to CSV", on_tap: { export() })
                 }
                 when exported != "" {
-                    Text(exported) #[typo: t.caption, color: t.tertiary]
+                    Text(exported) #[typo: t.bodySm, color: t.success500]
                 }
                 when exportError != "" {
-                    Text(exportError) #[typo: t.caption, color: t.error]
+                    Text(exportError) #[typo: t.bodySm, color: t.danger500]
                 }
             }
 
             Card {
-                Text("New products") #[typo: t.title, color: t.onSurface]
+                Text("New products") #[typo: t.headlineSm, color: t.ink100]
                 Label(
                     text: "Default minimum stock for new products",
                     error: minValid ? "" : "A whole number, 0 or more",
@@ -65,25 +65,30 @@ View Settings(
                         bind: minText,
                         width: 120,
                         height: 40,
-                        bg: t.surfaceContainerHigh,
-                        color: t.onSurface,
-                        radius: 10,
+                        bg: t.paper000,
+                        color: t.ink100,
+                        radius: t.radius0,
                         p: (horizontal: 12),
-                        typo: t.body,
+                        typo: t.monoMd,
                         invalid: !minValid,
-                        border: t.outlineVariant,
-                        border_width: 1,
+                        border: !minValid ? t.danger500 : t.line200,
+                        border_width: 1.5,
                         submit => on_min(minParsed),
                     ]
-                    Action(label: "Save", off: !minChanged, on_tap: { on_min(minParsed) })
+                    Action(
+                        label: "Save",
+                        tone: "tonal",
+                        off: !minChanged,
+                        on_tap: { on_min(minParsed) },
+                    )
                 }
             }
 
             Card {
-                Text("Sample data") #[typo: t.title, color: t.onSurface]
+                Text("Sample data") #[typo: t.headlineSm, color: t.ink100]
                 Text("Replaces every product and movement with the sample catalogue.") #[
-                    typo: t.body,
-                    color: t.onSurfaceVariant,
+                    typo: t.bodyMd,
+                    color: t.ink200,
                 ]
                 Row {
                     Action(
@@ -99,7 +104,7 @@ View Settings(
     when confirming {
         Dialog(title: "Reset to the sample data?", on_close: { confirming = false }) {
             Text("This removes {products.len} products and their movements, and cannot be undone.")
-                #[typo: t.body, color: t.onSurfaceVariant]
+                #[typo: t.bodyMd, color: t.ink200]
             Row #[gap: 10, justify: end] {
                 Action(label: "Cancel", tone: "tonal", on_tap: { confirming = false })
                 Action(label: "Reset", tone: "danger", on_tap: {

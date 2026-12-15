@@ -11,9 +11,9 @@
 //
 //   1. The slider at rest, 40 percent:
 //        cargo run -p byard-cli -- shot crates/byard-cli/examples/composed_slider -o rest.png
-//   2. A press at 100,80 jumps there, and the drag moves the thumb with the pointer:
+//   2. A press at 100,147 jumps there, and the drag moves the thumb with the pointer:
 //        cargo run -p byard-cli -- shot crates/byard-cli/examples/composed_slider \
-//            --hold 100,80 --hover 200,80 --release 200,80 -o drag.png
+//            --hold 100,147 --hover 200,147 --release 200,147 -o drag.png
 //   3. Tab, then End: the ring the keyboard draws, and the value at 100:
 //        cargo run -p byard-cli -- shot crates/byard-cli/examples/composed_slider \
 //            --key Tab --key End -o end.png
@@ -22,44 +22,64 @@
 //            --key Tab --a11y tree.txt
 //
 // `byard test crates/byard-cli/examples/composed_slider` runs tests/slider.toml.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var value = 0.4
 
-    Column #[bg: 0x14141C, p: 24, gap: 16, grow: 1] {
-        Text("Volume {(value * 100).round()}") #[font: body, color: 0xE6E1E5, size: 18, width: 312]
+    k.Page(title: "A slider made of boxes", name: "composed_slider") {
+        Column #[p: 32, gap: 16, grow: 1] {
+            Row #[gap: 12, align: center, width: 312] {
+                Text("Volume") #[typo: t.labelLg, color: t.ink100]
+                k.Readout(value: "{(value * 100).round()}")
+            }
 
-        Row #[
-            a11y_role: slider,
-            a11y_label: "Volume",
-            a11y_value: "{(value * 100).round()} percent",
-            a11y_description: "Drag, or use the arrow keys, Home and End",
-            width: 312,
-            height: 40,
-            align: center,
-            focus => {},
-            pointer_down(e) => value = (e.x / e.width).max(0).min(1),
-            drag(e) => value = (e.x / e.width).max(0).min(1),
-            key_down(k) => {
-                if k == "ArrowRight" { value = (value + 0.05).min(1) }
-                if k == "ArrowUp" { value = (value + 0.05).min(1) }
-                if k == "ArrowLeft" { value = (value - 0.05).max(0) }
-                if k == "ArrowDown" { value = (value - 0.05).max(0) }
-                if k == "Home" { value = 0 }
-                if k == "End" { value = 1 }
-            },
-        ] {
-            on focus_visible { outline: 0xD0BCFF, outline_width: 3, outline_offset: 2, radius: 4 }
+            Row #[
+                a11y_role: slider,
+                a11y_label: "Volume",
+                a11y_value: "{(value * 100).round()} percent",
+                a11y_description: "Drag, or use the arrow keys, Home and End",
+                width: 312,
+                height: 40,
+                align: center,
+                focus => {},
+                pointer_down(e) => value = (e.x / e.width).max(0).min(1),
+                drag(e) => value = (e.x / e.width).max(0).min(1),
+                key_down(key) => {
+                    if key == "ArrowRight" { value = (value + 0.05).min(1) }
+                    if key == "ArrowUp" { value = (value + 0.05).min(1) }
+                    if key == "ArrowLeft" { value = (value - 0.05).max(0) }
+                    if key == "ArrowDown" { value = (value - 0.05).max(0) }
+                    if key == "Home" { value = 0 }
+                    if key == "End" { value = 1 }
+                },
+            ] {
+                on focus_visible {
+                    outline: t.cobalt500,
+                    outline_width: 2,
+                    outline_offset: 4,
+                    radius: t.radius1,
+                }
 
-            Box #[width: 8 + value * 280, height: 6, radius: 3, bg: 0xD0BCFF]
-            Box #[width: 24, height: 24, radius: 12, bg: 0xD0BCFF]
-            Box #[grow: 1, height: 6, radius: 3, bg: 0x49454F]
+                // An ink fill on a sunken track, and a round thumb between them.
+                Box #[width: 8 + value * 280, height: 6, radius: t.radius0, bg: t.ink100]
+                Box #[
+                    width: 24,
+                    height: 24,
+                    radius: t.radiusFull,
+                    bg: t.signal500,
+                    border: t.ink100,
+                    border_width: 1.5,
+                ]
+                Box #[grow: 1, height: 6, radius: t.radius0, bg: t.paper200]
+            }
+
+            Text("Press, drag and release on the track. Tab, then Home, End or an arrow.") #[
+                typo: t.bodySm,
+                color: t.ink200,
+                width: 312,
+            ]
         }
-
-        Text("Press, drag and release on the track. Tab, then Home, End or an arrow.") #[
-            font: body,
-            color: 0xCAC4D0,
-            size: 14,
-            width: 312,
-        ]
     }
 }

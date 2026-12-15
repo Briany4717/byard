@@ -24,64 +24,48 @@
 //      Ctrl+Shift+Z or Ctrl+Y puts it back. A paste is one step.
 //   7. Press the button: the value is written from outside, so the caret goes
 //      to the end and undo starts over.
-//   8. The third field paints its selection in its own colour (`selection:`).
+//   8. The third field paints its selection in its own colour (`selection:`),
+//      the amber signal at 40%.
 //
 // To see a selection without a window:
 //   cargo run -p byard-cli -- shot crates/byard-cli/examples/text_editing \
-//     --tap 200,120 --type "hello wrold" --key Left --key Left --key Left \
+//     --tap 200,150 --type "hello wrold" --key Left --key Left --key Left \
 //     --key shift+Left --key shift+Left -o editing.png
+use kit as k
+
 View Main() {
+    inject Theme as t
     var query = ""
     var narrow = ""
     var note = "the selection has a colour of its own"
     var edits = 0
 
-    Column #[bg: 0x14161C, p: 32, gap: 16, grow: 1] {
-        Text("Text editing") #[color: 0xF2F3F5, size: 20, weight: medium]
-        Text("Click in the field, then type and edit") #[color: 0x8A90A0, size: 14]
+    let field = style {
+        bg: t.paper000, radius: t.radius0, p: (horizontal: 12), height: 44, color: t.ink100
+        typo: t.bodyLg, border: t.line200, border_width: 1.5
+        on focused { border: t.ink100 }
+    }
 
-        TextField #[
-            bind: query,
-            placeholder: "Search",
-            bg: 0x1F222B,
-            color: 0xF2F3F5,
-            p: (horizontal: 12),
-            width: 360,
-            height: 44,
-            size: 18,
-            input => edits++,
-        ]
-        Text("query = \"{query}\"") #[color: 0x8A90A0, size: 14]
-        Text("{edits} edits") #[color: 0x8A90A0, size: 14]
+    k.Page(title: "Text editing", name: "text_editing") {
+        Column #[p: 32, gap: 16, grow: 1] {
+            Text("Click in the field, then type and edit") #[typo: t.bodyMd, color: t.ink200]
 
-        Button("Write it from outside") #[
-            bg: 0x2B3142,
-            color: 0xF2F3F5,
-            p: (vertical: 8, horizontal: 16),
-            align_self: start,
-            radius: 8,
-        ]
-            => query = "written from an action"
+            Column #[gap: 8] {
+                TextField #[
+                    ..field,
+                    bind: query,
+                    placeholder: "Search",
+                    width: 360,
+                    input => edits++,
+                ]
+                Text("query = \"{query}\"") #[typo: t.monoSm, color: t.ink200]
+                Text("{edits} edits") #[typo: t.monoSm, color: t.ink200]
+            }
 
-        TextField #[
-            bind: narrow,
-            placeholder: "Narrow",
-            bg: 0x1F222B,
-            color: 0xF2F3F5,
-            p: (horizontal: 12),
-            width: 160,
-            height: 44,
-            size: 18,
-        ]
-        TextField #[
-            bind: note,
-            bg: 0x1F222B,
-            color: 0xF2F3F5,
-            p: (horizontal: 12),
-            width: 360,
-            height: 44,
-            size: 18,
-            selection: 0x66E4A11B,
-        ]
+            k.Button(label: "Write it from outside", on_tap: { query = "written from an action" })
+
+            TextField #[..field, bind: narrow, placeholder: "Narrow", width: 160]
+            TextField #[..field, bind: note, width: 360, selection: t.signal500.alpha(0.4)]
+        }
     }
 }

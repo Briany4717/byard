@@ -2,41 +2,55 @@
 // write the caller's `var`s as their own: there is no value and callback pair,
 // no copy inside the view, and no frame in which the two disagree.
 //
-//   byard shot crates/byard-cli/examples/bindable_params --size 380x420 \
-//       --tap 105,41 --tap 100,158 --key End --key Backspace --key Backspace \
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/bindable_params
+//
+// What to look for:
+//   1. Tap the "Wi-Fi" label, in `Switch`: the switch flips, and the line at
+//      the bottom, in `Main`, shows it in the same frame.
+//   2. Edit the name, in `FormField`: it writes two of `Main`'s vars, `text`
+//      through the control and `valid` from the control's `input` event. Under
+//      three letters the note under the field appears.
+//   3. "Turn all off", in `Main`, writes the vars, and both switches follow.
+//
+// Or draw the same without a window:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/bindable_params --size 520x480 \
+//       --tap 120,109 --tap 100,231 --key End --key Backspace --key Backspace \
 //       -o bindable.png
-//
-// The first tap flips the Wi-Fi switch, in `Switch`; the line at the bottom,
-// in `Main`, shows it in the same frame. The rest edits the name in
-// `FormField`, which writes two of `Main`'s vars: `text` through the control and
-// `valid` from the control's `input` event. This one is the "Turn all off"
-// button, in `Main`, and both switches follow it:
-//
-//   byard shot crates/byard-cli/examples/bindable_params --size 380x420 \
-//       --tap 190,226 -o bindable-off.png
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/bindable_params --size 520x480 \
+//       --tap 97,310 -o bindable-off.png
+use kit as k
 
 View Switch(bind on: Bool, label: Str = "") {
+    inject Theme as t
+
     Row #[gap: 12, align: center] {
-        Toggle #[bind: on, bg: 0x3B82F6, width: 52, height: 30]
-        Button(label) #[bg: 0x00000000, color: 0xE8E9EC, p: 6] => on = !on
+        Toggle #[bind: on, width: 52, height: 30]
+        Button(label) #[bg: t.paper100, color: t.ink100, typo: t.labelLg, p: 6] => on = !on
     }
 }
 
 // Two bindings: the text, and whether it is long enough. `valid` is written in
 // an event of the control, `text` by the control itself.
 View FormField(label: Str, bind text: Str, bind valid: Bool) {
+    inject Theme as t
+
     Column #[gap: 4] {
-        Text(label) #[color: 0x9A9DA6, size: 13]
+        Text(label) #[typo: t.labelMd, color: t.ink200]
         TextField #[
             bind: text,
-            input(t) => valid = t.len > 2,
-            width: 320,
-            height: 36,
-            bg: 0x1E1E2A,
-            color: 0xE8E9EC,
-            radius: 8,
+            input(typed) => valid = typed.len > 2,
+            width: 300,
+            height: 44,
+            p: (horizontal: 12),
+            bg: t.paper000,
+            color: t.ink100,
+            typo: t.bodyMd,
+            border: t.line200,
+            border_width: 1.5,
+            radius: t.radius0,
         ]
-        Text(valid ? "" : "At least three letters") #[color: 0xF2A7A0, size: 12]
+        Text(valid ? "" : "At least three letters") #[typo: t.bodySm, color: t.danger500]
     }
 }
 
@@ -49,19 +63,24 @@ View Group(bind first: Bool, bind second: Bool) {
 }
 
 View Main() {
+    inject Theme as t
     var wifi = false
     var bluetooth = true
     var name = "Ada"
     var ok = true
 
-    Column #[bg: 0x14141C, p: 20, gap: 14, grow: 1] {
-        Group(bind first: wifi, bind second: bluetooth)
-        FormField(label: "Name", bind text: name, bind valid: ok)
-        Button("Turn all off") #[bg: 0x3B82F6, color: 0xFFFFFF, radius: 8, height: 36] => {
-            wifi = false
-            bluetooth = false
+    k.Page(title: "Bound parameters", name: "bindable_params") {
+        Column #[p: 32, gap: 16, grow: 1, align: start] {
+            Group(bind first: wifi, bind second: bluetooth)
+            FormField(label: "Name", bind text: name, bind valid: ok)
+            k.Button(label: "Turn all off", primary: true, on_tap: {
+                wifi = false
+                bluetooth = false
+            })
+            Column #[gap: 4] {
+                Text("wifi={wifi}, bluetooth={bluetooth}") #[typo: t.monoSm, color: t.ink200]
+                Text("name={name}, valid={ok}") #[typo: t.monoSm, color: t.ink200]
+            }
         }
-        Text("wifi={wifi}, bluetooth={bluetooth}") #[color: 0x9A9DA6, size: 13]
-        Text("name={name}, valid={ok}") #[color: 0x9A9DA6, size: 13]
     }
 }

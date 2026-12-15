@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use byard_core::frame::CANVAS_SHAPE_LINE;
+use byard_core::frame::{CANVAS_SHAPE_LINE, CanvasFill};
 use common::{App, Server};
 
 const FORECAST: &str = include_str!("../fixtures/forecast.json");
@@ -26,9 +26,29 @@ fn on_trends(week: &'static str) -> (App, Server) {
     (app, server)
 }
 
+/// The top bar: 56 px and its hairline. The firefly in it is filled paths of
+/// its own, so a fill of the chart is one that starts below it.
+const BAR: f32 = 57.0;
+
+/// The filled areas the screen draws, the firefly's left out.
+fn areas(app: &App) -> Vec<&CanvasFill> {
+    app.frame
+        .fills()
+        .iter()
+        .filter(|f| f.mesh.bounds[1] >= BAR)
+        .collect()
+}
+
+/// The chart's one filled area.
+fn area(app: &App) -> &CanvasFill {
+    let areas = areas(app);
+    assert_eq!(areas.len(), 1, "one filled area under the bar");
+    areas[0]
+}
+
 /// The chart's card: the box the area's fill sits inside.
 fn card(app: &App) -> [f32; 4] {
-    let fill = app.frame.fills()[0].mesh.bounds;
+    let fill = area(app).mesh.bounds;
     app.frame
         .instances()
         .iter()
@@ -61,7 +81,7 @@ fn the_week_arrives_as_one_filled_curve_and_two_lines() {
     }
     // One area under the highs. The two lines are six curves each, and a
     // curve is drawn as at least eight short segments.
-    assert_eq!(app.frame.fills().len(), 1, "one filled area");
+    assert_eq!(areas(&app).len(), 1, "one filled area");
     let segments = app
         .frame
         .canvas_shapes()
@@ -84,7 +104,7 @@ fn the_week_arrives_as_one_filled_curve_and_two_lines() {
 fn the_curve_is_the_data() {
     let (warm, _s1) = on_trends(TRENDS);
     let (cold, _s2) = on_trends(include_str!("../fixtures/trends_colder.json"));
-    let (a, b) = (&warm.frame.fills()[0].mesh, &cold.frame.fills()[0].mesh);
+    let (a, b) = (&area(&warm).mesh, &area(&cold).mesh);
     assert!((a.bounds[2] - b.bounds[2]).abs() < 0.5, "same width");
     assert_ne!(a.vertices.len(), 0);
     assert!(
@@ -104,7 +124,7 @@ fn the_chart_spans_its_card_at_every_width() {
     let mut widths = Vec::new();
     for window in [440.0, 320.0, 900.0] {
         app.resize(window);
-        let fill = app.frame.fills()[0].mesh.bounds;
+        let fill = area(&app).mesh.bounds;
         let card = card(&app);
         // The card pads 20 a side and the plot insets 16 more.
         let (left, right) = (fill[0] - card[0], card[0] + card[2] - (fill[0] + fill[2]));

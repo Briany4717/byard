@@ -108,8 +108,10 @@ impl Notes {
     }
 }
 
-fn main() -> Result<(), byard::ByardError> {
-    byard::App::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.byd"))
+/// The app: the project in this directory (its `byard.toml` brings the kit
+/// the view is dressed in) and the two controllers it asks.
+fn app() -> byard::App {
+    byard::App::new(env!("CARGO_MANIFEST_DIR"))
         .title("Byard, controller demo")
         // Where this app's persistent state would live (RFC-0029 O5). Set
         // explicitly rather than left to the executable's name, because that
@@ -120,5 +122,30 @@ fn main() -> Result<(), byard::ByardError> {
             prefix: "Hello".to_string(),
         })
         .provide(Notes)
-        .run()
+}
+
+fn main() -> Result<(), byard::ByardError> {
+    app().run()
+}
+
+#[cfg(test)]
+mod tests {
+    /// The whole app, controllers included, drawn without a window: the
+    /// project and the kit it depends on are found, the view compiles against
+    /// the controllers it injects, and the first frames are drawn.
+    #[test]
+    fn the_app_starts_and_draws() {
+        let out = std::env::temp_dir().join(format!("controller-demo-{}.png", std::process::id()));
+        match super::app().shot(&out, &byard::Shot::after(100)) {
+            Ok(()) => {}
+            Err(e) if e.to_string().contains("no GPU") => {
+                eprintln!("no GPU adapter, skipping: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        }
+        let drawn = std::fs::metadata(&out).map_or(0, |m| m.len());
+        let _ = std::fs::remove_file(&out);
+        assert!(drawn > 0, "a picture was written");
+    }
 }

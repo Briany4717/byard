@@ -1,169 +1,179 @@
-// RFC-0031 §S9–§S10, `ngon` and sequence morphing.
+// RFC-0031 §S9 to §S11, `ngon` and sequence morphing.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/shape_morph
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/shape_morph
 //
 // `ngon(n, r, corner, inner, rotate)` is one parametric shape kind that covers
 // the n-fold symmetric half of the Material 3 Expressive vocabulary: `inner: 1`
 // is a convex polygon, lower values pull the notches in towards the centre to
 // give scallops and bursts, and `corner` rounds every point and every notch.
 //
-// `morph: <scalar>` reinterprets a Canvas's shapes as a *sequence*. The scalar
-// indexes it, `floor(phase)` and `floor(phase) + 1` blended by `fract(phase)`
-//, and it wraps, so a value sweeping 0 → N returns to the first shape with no
-// discontinuity. Because it is an ordinary animatable scalar, every RFC-0010 /
-// RFC-0025 modifier applies with no new surface.
+// `morph: <scalar>` reads a Canvas's shapes as a sequence. The scalar indexes
+// it, `floor(phase)` and `floor(phase) + 1` blended by `fract(phase)`, and it
+// wraps, so a value sweeping from 0 to N comes back to the first shape with no
+// jump. Because it is an ordinary animatable scalar, every RFC-0010 and
+// RFC-0025 modifier applies with nothing new to learn.
 //
 // What to look for:
-//   1. The vocabulary row: one kind, five shapes, no asset pipeline.
-//   2. The loader: seven shapes, 650 ms each, one linear infinite curve. This
-//      is Material 3 Expressive's morphing loading indicator, reproduced with
-//      machinery that already shipped.
-//   3. Tap the card: a spring between two shapes, the interaction-state case.
-//      Two members and a phase in [0, 1] is the same code path as the loader.
-//   4. Circle → 7-point star: the fields are interpolated, not the vertices, so
-//      a morph between two *different kinds* is continuous.
-//   5. Tap play: two *paths* morph command by command, the icon case. The
+//   1. The top strip: one kind, five shapes, no asset pipeline.
+//   2. The loader: seven shapes, 650 ms each, on one linear curve that repeats.
+//      This is Material 3 Expressive's morphing loading indicator, made from
+//      machinery that already shipped. It is the one thing here that is live,
+//      so it is the amber one.
+//   3. Circle into a seven-point star: the fields are interpolated, not the
+//      vertices, so a morph between two different kinds is continuous, and
+//      the colour rides the same scalar.
+//   4. Press play: two paths morph command by command, the icon case. The
 //      triangle folds into two bars and the colour rides the same spring.
+//   5. Press the square: a spring between two shapes, the interaction state
+//      case. Two members and a phase from 0 to 1 is the same code path as the
+//      loader.
 //   6. The heart and the star: two paths drawn nothing alike, cubics against
 //      straight lines, with different command counts. `morph_mode: resample`
 //      flattens both outlines, spaces the same number of points round each,
-//      and lines their starts up so the shape turns into the other rather
+//      and lines their starts up so one shape turns into the other rather
 //      than twisting through itself. Without it, `byard check` refuses the
 //      pair and says so.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var selected = false
     var playing = false
 
-    Column #[bg: 0x14161C, p: 32, gap: 12, grow: 1] {
-        Text("ngon and morph: one shape kind and one animated scalar")
-            #[color: 0xF2F3F5, size: 20, weight: medium]
+    let well = style { bg: t.paper200 }
+    let caption = style { typo: t.bodySm, color: t.ink200, wrap: false }
 
-        Row #[gap: 24, mt: 12] {
-            Column #[gap: 12] {
-                // ── 1. The vocabulary ────────────────────────────────────────────
-                Text("one kind: polygon, squircle, scallop, burst, star")
-                    #[color: 0x8A90A0, size: 13]
-                Canvas #[width: 620, height: 130, bg: 0x1C1F27] {
-                    ngon(cx: 65, cy: 65, r: 46, n: 6, corner: 6, fill: 0x5B8DEF)
-                    ngon(cx: 190, cy: 65, r: 46, n: 4, corner: 26, fill: 0x5B8DEF)
-                    ngon(cx: 315, cy: 65, r: 46, n: 8, corner: 5, inner: 0.82, fill: 0x5B8DEF)
-                    ngon(cx: 440, cy: 65, r: 46, n: 5, corner: 4, inner: 0.42, fill: 0x5B8DEF)
-                    ngon(cx: 555, cy: 65, r: 46, n: 7, corner: 3, inner: 0.55, rotate: 12deg,
-                        fill: 0x5B8DEF)
+    k.Page(title: "Shapes that morph", name: "shape_morph") {
+        Column #[p: 32, gap: 24, grow: 1] {
+            // 1. The vocabulary.
+            Column #[gap: 8] {
+                Text("One kind: polygon, squircle, scallop, burst, star") #[..caption]
+                Canvas #[..well, width: 456, height: 100] {
+                    ngon(cx: 50, cy: 50, r: 36, n: 6, corner: 5, fill: t.ink100)
+                    ngon(cx: 139, cy: 50, r: 36, n: 4, corner: 20, fill: t.ink100)
+                    ngon(cx: 228, cy: 50, r: 36, n: 8, corner: 4, inner: 0.82, fill: t.ink100)
+                    ngon(cx: 317, cy: 50, r: 36, n: 5, corner: 3, inner: 0.42, fill: t.ink100)
+                    ngon(cx: 406, cy: 50, r: 36, n: 7, corner: 2, inner: 0.55, rotate: 12deg,
+                        fill: t.ink100)
                 }
             }
-            Column #[gap: 12] {
-                // ── 2. The Material 3 Expressive loading indicator ───────────────
-                Text("the loader: 7 members, anim.linear(4550ms, repeat: infinite)")
-                    #[color: 0x8A90A0, size: 13]
-                Row #[gap: 24] {
-                    // The loader: 7 shapes × 650 ms = 4550 ms per revolution, from one
-                    // animated scalar on the `morph:` attribute.
+
+            Row #[gap: 48] {
+                // 2. The Material 3 Expressive loading indicator: seven shapes
+                //    of 650 ms each make 4550 ms a turn, from one animated
+                //    scalar on `morph:`.
+                Column #[gap: 8, width: 120] {
+                    Text("The loader") #[..caption]
                     Canvas #[
+                        ..well,
                         width: 120,
                         height: 120,
-                        bg: 0x1C1F27,
                         morph: 7.0 with anim.linear(4550ms, from: 0.0, repeat: infinite),
                     ] {
-                        ngon(cx: 60, cy: 60, r: 44, n: 4, corner: 10, fill: 0x5B8DEF)
-                        ngon(cx: 60, cy: 60, r: 44, n: 6, corner: 7, inner: 0.9, fill: 0x5B8DEF)
-                        ngon(cx: 60, cy: 60, r: 44, n: 8, corner: 5, inner: 0.8, fill: 0x5B8DEF)
-                        ngon(cx: 60, cy: 60, r: 44, n: 5, corner: 4, inner: 0.6, fill: 0x5B8DEF)
-                        ngon(cx: 60, cy: 60, r: 44, n: 7, corner: 3, inner: 0.7, fill: 0x5B8DEF)
-                        ngon(cx: 60, cy: 60, r: 44, n: 3, corner: 12, fill: 0x5B8DEF)
-                        ngon(cx: 60, cy: 60, r: 44, n: 12, corner: 3, inner: 0.9, fill: 0x5B8DEF)
+                        ngon(cx: 60, cy: 60, r: 44, n: 4, corner: 10, fill: t.signal500)
+                        ngon(cx: 60, cy: 60, r: 44, n: 6, corner: 7, inner: 0.9, fill: t.signal500)
+                        ngon(cx: 60, cy: 60, r: 44, n: 8, corner: 5, inner: 0.8, fill: t.signal500)
+                        ngon(cx: 60, cy: 60, r: 44, n: 5, corner: 4, inner: 0.6, fill: t.signal500)
+                        ngon(cx: 60, cy: 60, r: 44, n: 7, corner: 3, inner: 0.7, fill: t.signal500)
+                        ngon(cx: 60, cy: 60, r: 44, n: 3, corner: 12, fill: t.signal500)
+                        ngon(cx: 60, cy: 60, r: 44, n: 12, corner: 3, inner: 0.9, fill: t.signal500)
                     }
+                }
 
-                    // ── 4. Two different kinds, and a colour that rides the same
-                    //       scalar, one animation rather than two that can drift.
+                // 3. Two different kinds, and a colour that rides the same
+                //    scalar: one animation rather than two that can drift.
+                Column #[gap: 8, width: 120] {
+                    Text("Circle into star") #[..caption]
                     Canvas #[
+                        ..well,
                         width: 120,
                         height: 120,
-                        bg: 0x1C1F27,
                         morph: 2.0 with anim.linear(1300ms, from: 0.0, repeat: infinite),
                     ] {
-                        circle(cx: 60, cy: 60, r: 44, fill: 0x4CC38A)
-                        ngon(cx: 60, cy: 60, r: 44, n: 7, corner: 3, inner: 0.5, fill: 0xE8734A)
+                        circle(cx: 60, cy: 60, r: 44, fill: t.ink100)
+                        ngon(cx: 60, cy: 60, r: 44, n: 7, corner: 3, inner: 0.5, fill: t.cobalt500)
                     }
                 }
-            }
-        }
 
-        Row #[gap: 24, mt: 12] {
-            // ── 3. The interaction-state case ────────────────────────────────
-            Column #[gap: 12, width: 240] {
-                Text("tap the square: the same code path, two members and a spring")
-                    #[color: 0x8A90A0, size: 13]
-                Canvas #[
-                    width: 120,
-                    height: 120,
-                    bg: 0x1C1F27,
-                    morph: selected ? 1.0 : 0.0 with anim.spring(stiffness: 200, damping: 0.6),
-                    tap => selected = !selected,
-                ] {
-                    ngon(cx: 60, cy: 60, r: 44, n: 4, corner: 8, fill: 0xE8B54A)
-                    circle(cx: 60, cy: 60, r: 44, fill: 0xE8B54A)
-                }
-            }
-            // 5. Two paths, morphed command by command (RFC-0031 §S11).
-            //    Play and pause are both two four-point subpaths: the triangle is
-            //    split down the middle, so each half lines up with one bar. Same
-            //    commands in the same order is the whole rule; give one path a
-            //    `cubic` where the other has a `line` and `byard check` names it.
-            Column #[gap: 12, width: 240] {
-                Text("tap: play and pause, two paths with the same commands")
-                    #[color: 0x8A90A0, size: 13]
-                Canvas #[
-                    width: 120,
-                    height: 120,
-                    bg: 0x1C1F27,
-                    morph: playing ? 1.0 : 0.0 with anim.spring(stiffness: 260, damping: 0.8),
-                    tap => playing = !playing,
-                ] {
-                    path(fill: 0x4CC38A) {
-                        move(30, 20) line(60, 40) line(60, 80) line(30, 100) close()
-                        move(60, 40) line(92, 60) line(92, 60) line(60, 80) close()
-                    }
-                    path(fill: 0xF2F3F5) {
-                        move(30, 20) line(52, 20) line(52, 100) line(30, 100) close()
-                        move(68, 20) line(90, 20) line(90, 100) line(68, 100) close()
+                // 4. Two paths, morphed command by command (RFC-0031 §S11).
+                //    Play and pause are both two four-point subpaths: the
+                //    triangle is split down the middle, so each half lines up
+                //    with one bar. Same commands in the same order is the whole
+                //    rule; give one path a `cubic` where the other has a `line`
+                //    and `byard check` names it.
+                Column #[gap: 8, width: 120] {
+                    Text("Press: play, pause") #[..caption]
+                    Canvas #[
+                        ..well,
+                        width: 120,
+                        height: 120,
+                        morph: playing ? 1.0 : 0.0 with t.springSettle,
+                        tap => playing = !playing,
+                    ] {
+                        path(fill: t.ink100) {
+                            move(30, 20) line(60, 40) line(60, 80) line(30, 100) close()
+                            move(60, 40) line(92, 60) line(92, 60) line(60, 80) close()
+                        }
+                        path(fill: t.cobalt500) {
+                            move(30, 20) line(52, 20) line(52, 100) line(30, 100) close()
+                            move(68, 20) line(90, 20) line(90, 100) line(68, 100) close()
+                        }
                     }
                 }
             }
-        }
 
-        // 6. Two paths of any structure (RFC-0031 §S11, `morph_mode: resample`).
-        //    The heart is four cubics, the star ten lines.
-        //    It stays below the play and pause pair: the test tells the two
-        //    path morphs apart by which one is higher.
-        Column #[gap: 12, mt: 12] {
-            Text("heart into star: morph_mode: resample, no shared structure")
-                #[color: 0x8A90A0, size: 13]
-            Canvas #[
-                width: 120,
-                height: 120,
-                bg: 0x1C1F27,
-                morph_mode: resample,
-                morph: 1.0 with anim.easeInOut(900ms, from: 0.0, repeat: infinite, reverse: true),
-            ] {
-                path(fill: 0xE8546A) {
-                    move(60, 100) cubic(20, 72, 12, 40, 36, 30) cubic(48, 25, 58, 32, 60, 42)
-                    cubic(62, 32, 72, 25, 84, 30) cubic(108, 40, 100, 72, 60, 100) close()
+            Row #[gap: 48] {
+                // 5. The interaction state case.
+                Column #[gap: 8, width: 120] {
+                    Text("Press: a spring") #[..caption]
+                    Canvas #[
+                        ..well,
+                        width: 120,
+                        height: 120,
+                        morph: selected ? 1.0 : 0.0 with t.springSettle,
+                        tap => selected = !selected,
+                    ] {
+                        ngon(cx: 60, cy: 60, r: 44, n: 4, corner: 8, fill: t.ink100)
+                        circle(cx: 60, cy: 60, r: 44, fill: t.ink100)
+                    }
                 }
-                path(fill: 0xE8B54A) {
-                    move(60, 18)
-                    line(71.2, 46.6)
-                    line(101.8, 48.4)
-                    line(78.1, 67.9)
-                    line(85.9, 97.6)
-                    line(60, 81)
-                    line(34.1, 97.6)
-                    line(41.9, 67.9)
-                    line(18.2, 48.4)
-                    line(48.8, 46.6)
-                    close()
+
+                // 6. Two paths of any structure (RFC-0031 §S11,
+                //    `morph_mode: resample`). The heart is four cubics, the
+                //    star ten lines. It stays below the play and pause pair:
+                //    the test tells the two path morphs apart by which one is
+                //    higher.
+                Column #[gap: 8, width: 288] {
+                    Text("Heart into star, morph_mode: resample") #[..caption]
+                    Canvas #[
+                        ..well,
+                        width: 120,
+                        height: 120,
+                        morph_mode: resample,
+                        morph: 1.0
+                            with anim.easeInOut(900ms, from: 0.0, repeat: infinite, reverse: true),
+                    ] {
+                        path(fill: t.cobalt500) {
+                            move(60, 100)
+                            cubic(20, 72, 12, 40, 36, 30)
+                            cubic(48, 25, 58, 32, 60, 42)
+                            cubic(62, 32, 72, 25, 84, 30) cubic(108, 40, 100, 72, 60, 100) close()
+                        }
+                        path(fill: t.ink100) {
+                            move(60, 18)
+                            line(71.2, 46.6)
+                            line(101.8, 48.4)
+                            line(78.1, 67.9)
+                            line(85.9, 97.6)
+                            line(60, 81)
+                            line(34.1, 97.6)
+                            line(41.9, 67.9)
+                            line(18.2, 48.4)
+                            line(48.8, 46.6)
+                            close()
+                        }
+                    }
                 }
             }
         }

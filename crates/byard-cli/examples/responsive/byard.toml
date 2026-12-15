@@ -1,6 +1,13 @@
 [project]
 name = "responsive"
 entry = "src/main.byd"
+icon = "../../../../logo.png"
+
+[dependencies]
+kit = { path = "../assets" }
+
+[theme]
+extends = "kit"
 
 # RFC-0016 responsive variants: a design system's breakpoints are part of the
 # design system, so they are declared here rather than baked into the language

@@ -50,7 +50,8 @@ fn copy_tree(from: &Path, to: &Path) {
 
 /// A copy of the project in this directory whose `[http]` origins are all
 /// `origin`, so that a start asks the fixture server and never the network.
-/// Deleted when dropped.
+/// What the manifest names outside the project (the icon, the kit) is
+/// still found where it is. Deleted when dropped.
 struct LocalProject(PathBuf);
 
 impl LocalProject {
@@ -74,6 +75,28 @@ impl LocalProject {
                 *host = origin.into();
             }
         }
+        // The icon and the kit package live outside the project, named by
+        // paths relative to it; the copy names the same files by where they
+        // are.
+        let outside = |path: &mut toml::Value| {
+            if let Some(relative) = path.as_str() {
+                *path = source.join(relative).display().to_string().into();
+            }
+        };
+        if let Some(icon) = manifest.get_mut("project").and_then(|p| p.get_mut("icon")) {
+            outside(icon);
+        }
+        if let Some(deps) = manifest
+            .get_mut("dependencies")
+            .and_then(toml::Value::as_table_mut)
+        {
+            for (_, dep) in deps.iter_mut() {
+                if let Some(path) = dep.get_mut("path") {
+                    outside(path);
+                }
+            }
+        }
+
         let manifest = toml::to_string(&manifest).expect("write the manifest");
         assert!(
             !manifest.contains("open-meteo"),

@@ -1,23 +1,29 @@
 // A table, laid out with nothing but `Text` and a windowed `ScrollView`.
 //
-// Check it headlessly (from the repo root):
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/table_layout
+//
+// Or draw it without a window:
 //   cargo run -p byard-cli -- shot crates/byard-cli/examples/table_layout \
 //     --size 480x520 -o table.png
 //
-// What to verify:
+// What to look for:
 //   1. The columns line up under their headers. Every cell is a
 //      `Text #[width: N, wrap: false]`, so a cell is exactly N wide whatever
 //      its text, and a long SKU is clipped at its cell's edge instead of
 //      pushing the next column along.
 //   2. The title row has a `Text #[grow: 1]` that takes what is left, so the
 //      count sits at the right edge. A `Text` takes the layout attributes an
-//      element in a `Row` or `Column` needs: `grow`, `width`,
-//      `height`, `p` and the margins.
+//      element in a `Row` or `Column` needs: `grow`, `width`, `height`, `p` and
+//      the margins.
 //   3. The list is windowed with `grow: 1` and no `height`. It fills the space
 //      under the header (about a dozen rows here, out of 500), and scrolling
 //      moves through all of them.
 //   4. The note under the table starts with spaces, and they are kept.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var y: Float = 0.0
     let rows = [
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
@@ -49,47 +55,47 @@ View Main() {
         491, 492, 493, 494, 495, 496, 497, 498, 499,
     ]
 
-    Column #[bg: 0x14141C, p: 20, gap: 12, grow: 1] {
-        Row #[gap: 8] {
-            Text("Stock") #[color: 0xE6E1E5, size: 20, weight: medium, grow: 1]
-            Text("500 rows") #[color: 0x938F99, size: 13, p: (vertical: 4, horizontal: 8)]
-        }
+    let cell = style { typo: t.bodySm, color: t.ink100, wrap: false }
+    let head = style { typo: t.labelMd, color: t.ink200 }
 
-        Row #[bg: 0x262636, radius: 8, p: (10, 12), gap: 8] {
-            Text("SKU") #[width: 110, color: 0x938F99, size: 13, weight: medium]
-            Text("Name") #[width: 150, color: 0x938F99, size: 13, weight: medium]
-            Text("Qty") #[width: 50, color: 0x938F99, size: 13, weight: medium]
-        }
+    k.Page(title: "A table made of text", name: "table_layout") {
+        Column #[p: 32, gap: 8, grow: 1] {
+            Row #[gap: 8, align: center] {
+                Text("Stock") #[typo: t.headlineSm, color: t.ink100, grow: 1]
+                Text("500 rows") #[
+                    typo: t.monoSm,
+                    color: t.ink200,
+                    bg: t.paper200,
+                    p: (vertical: 4, horizontal: 8),
+                ]
+            }
 
-        ScrollView #[
-            grow: 1,
-            windowed: true,
-            row_height: 36,
-            offset: (0, y),
-            bg: 0x1E1E2A,
-            radius: 8,
-        ] {
-            Column {
-                for i in rows {
-                    Row #[p: (10, 12), gap: 8, height: 36] {
-                        Text("SKU-{i}-A-LONG-CODE") #[
-                            width: 110,
-                            wrap: false,
-                            color: 0xE6E1E5,
-                            size: 13,
-                        ]
-                        Text("Item number {i}, with a long name") #[
-                            width: 150,
-                            wrap: false,
-                            color: 0xE6E1E5,
-                            size: 13,
-                        ]
-                        Text("{i * 3 % 97}") #[width: 50, wrap: false, color: 0xB8C4E0, size: 13]
+            Row #[bg: t.paper200, p: (10, 12), gap: 8] {
+                Text("SKU") #[..head, width: 110]
+                Text("Name") #[..head, width: 150]
+                Text("Qty") #[..head, width: 50]
+            }
+
+            ScrollView #[
+                grow: 1,
+                windowed: true,
+                row_height: 36,
+                offset: (0, y),
+                bg: t.paper000,
+                radius: t.radius0,
+            ] {
+                Column {
+                    for i in rows {
+                        Row #[p: (8, 12), gap: 8, height: 36, align: center] {
+                            Text("SKU-{i}-A-LONG-CODE") #[..cell, typo: t.monoSm, width: 110]
+                            Text("Item number {i}, with a long name") #[..cell, width: 150]
+                            Text("{i * 3 % 97}") #[..cell, typo: t.monoSm, width: 50]
+                        }
                     }
                 }
             }
-        }
 
-        Text("   Scroll to see the rest") #[color: 0x6A6A78, size: 12]
+            Text("   Scroll to see the rest") #[typo: t.bodySm, color: t.ink300]
+        }
     }
 }

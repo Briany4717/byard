@@ -649,6 +649,7 @@ name = "byard-compiler"
 version = "0.2.0-beta.1"
 dependencies = [
  "byard-core",
+ "byard-project",
  "bymsdfgen-core",
  "chrono",
  "crossbeam-channel",
@@ -711,6 +712,7 @@ dependencies = [
  "arboard",
  "byard-compiler",
  "byard-core",
+ "byard-project",
  "byard-test-gpu",
  "image",
  "objc2 0.6.4",

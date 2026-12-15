@@ -7,9 +7,8 @@
 //! test and were visibly wrong. So this one draws the example and reads back
 //! which family each line ended up in.
 //!
-//! The theme here mirrors the example's `byard.toml` rather than parsing it:
-//! the manifest reader lives in the CLI, which is a binary and cannot be
-//! imported. The `check` gate covers the manifest; this covers the screen.
+//! The example is loaded with its own `byard.toml`, so the families and the
+//! type tokens drawn here are the ones the manifest declares.
 //!
 //! `BYARD_DUMP_PNG=1` also writes the frame out, which is how the two
 //! typefaces get *looked* at rather than only counted.
@@ -18,28 +17,12 @@
     clippy::too_many_lines,
     clippy::items_after_statements
 )]
-use byard_compiler::interp::theme::{DeclaredFont, Theme, TypoToken};
 use byard_core::encoder::EncoderSubsystem;
 use byard_core::frame::{RenderFrame, Viewport};
 use std::sync::Arc;
 
 const W: u32 = 620;
 const H: u32 = 720;
-
-fn face(file: &str) -> DeclaredFont {
-    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../byard-cli/examples/assets/fonts")
-        .join(file);
-    let bytes: Arc<[u8]> = Arc::from(std::fs::read(p).unwrap());
-    let resolved = byard_core::text::family_name(&bytes).unwrap();
-    DeclaredFont {
-        path: file.into(),
-        resolved: Arc::from(resolved),
-        bytes,
-        icons: false,
-        icons_include: Vec::new(),
-    }
-}
 
 #[test]
 fn the_shipped_example_renders_two_families_through_the_interpreter() {
@@ -48,44 +31,9 @@ fn the_shipped_example_renders_two_families_through_the_interpreter() {
         return;
     };
 
-    let mut theme = Theme::byard_base();
-    theme.add_font("display", face("SpaceGrotesk-Variable.ttf"));
-    theme.add_font("body", face("Manrope-Variable.ttf"));
-    theme.set_typo(
-        "hero",
-        TypoToken {
-            family: Some("display".into()),
-            ..TypoToken::plain(44.0)
-        },
-    );
-    theme.set_typo(
-        "label",
-        TypoToken {
-            family: Some("body".into()),
-            ..TypoToken::plain(12.0)
-        },
-    );
-    theme.set_typo(
-        "body",
-        TypoToken {
-            family: Some("body".into()),
-            ..TypoToken::plain(16.0)
-        },
-    );
-
-    const SRC: &str = include_str!("../../../byard-cli/examples/font_families/src/main.byd");
-    let parsed = byard_compiler::parser::parse(SRC);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let mut interp = byard_compiler::interp::eval::Interpreter::new();
-    interp.set_theme(theme);
-    let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
-    interp.load_views(&parsed.views);
-    let main = parsed
-        .views
-        .iter()
-        .find(|v| v.name.as_str() == "Main")
-        .unwrap();
-    let tree = interp.lower_view(main, &known);
+    // The example's own manifest: its two declared families and the type
+    // tokens that name them, over the kit's theme.
+    let (mut interp, tree) = crate::example::start("font_families");
     assert!(interp.errors().is_empty(), "{:?}", interp.errors());
     interp.tick();
     let mut frame = RenderFrame::new();

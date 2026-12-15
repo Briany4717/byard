@@ -1,6 +1,10 @@
 [project]
 name = "font_families"
 entry = "src/main.byd"
+icon = "../../../../logo.png"
+
+[dependencies]
+kit = { path = "../assets" }
 
 # RFC-0034: a family declared here is loaded once and registered into *both*
 # font systems, the one layout measures with and the one the GPU paints with.
@@ -12,6 +16,9 @@ body = "../assets/fonts/Manrope-Variable.ttf"
 
 # A token can name a family, which is the point of having a type scale: a
 # screen says `typo: hero` and gets the face, the size and the weight together.
+[theme]
+extends = "kit"
+
 [theme.typography]
 hero = { size = 44, family = "display", weight = "bold" }
 label = { size = 12, family = "body", weight = "medium" }

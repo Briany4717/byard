@@ -356,19 +356,7 @@ fn the_shipped_example_renders_through_the_interpreter() {
         return;
     };
 
-    const SRC: &str = include_str!("../../../byard-cli/examples/clip_mask/src/main.byd");
-    let parsed = byard_compiler::parser::parse(SRC);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-
-    let mut interp = byard_compiler::interp::eval::Interpreter::new();
-    let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
-    interp.load_views(&parsed.views);
-    let main = parsed
-        .views
-        .iter()
-        .find(|v| v.name.as_str() == "Main")
-        .expect("the example declares Main");
-    let tree = interp.lower_view(main, &known);
+    let (mut interp, tree) = crate::example::start("clip_mask");
     assert!(interp.errors().is_empty(), "{:?}", interp.errors());
     interp.tick();
 

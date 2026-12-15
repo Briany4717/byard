@@ -1,62 +1,64 @@
 // RFC-0068 §4b, `for … key`: an item keeps what it made while its key is in the list.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/keyed_list
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/keyed_list
 //
-// Each row is a `Counter`, with a `var` of its own. Press "+" on a few rows to
-// give them different counts, then press "Add at the front". The new row goes
-// first, and every other row keeps its own count, because the `for` says what
-// identifies an item: `key name`. Take `key name` out and the counts stay
-// where they are in the list instead, so they belong to a different name
-// after each insert.
-//
-// "Remove first" takes the first row away and "Reverse" turns the list round;
-// the counts follow their names through both.
+// What to look for:
+//   1. Each row is a `Counter`, with a `var` of its own. Press "+" on a few rows
+//      to give them different counts.
+//   2. Press "Add at the front". The new row goes first, and every other row
+//      keeps its own count, because the `for` says what identifies an item:
+//      `key name`.
+//   3. Take `key name` out and the counts stay where they are in the list
+//      instead, so they belong to a different name after each insert.
+//   4. "Remove first" takes the first row away and "Reverse" turns the list
+//      round; the counts follow their names through both.
+use kit as k
+
 View Main() {
     var names = ["Ada", "Grace", "Linus"]
     var next = 1
 
-    let action = style {
-        bg: 0xE8DEF8, color: 0x1D1B20, radius: 8, height: 36, p: (horizontal: 16)
-        on hover { overlay: 0x0F1D1B20 }
-    }
-
-    Column #[p: 24, gap: 16, grow: 1, bg: 0xFFFBFE] {
-        Row #[gap: 8] {
-            Button("Add at the front") #[..action] => {
-                names = names.reverse().push("Row {next}").reverse()
-                next += 1
+    k.Page(title: "Keyed lists", name: "keyed_list") {
+        Column #[p: 32, gap: 24, grow: 1] {
+            Row #[gap: 8] {
+                k.Button(label: "Add at the front", primary: true, on_tap: {
+                    names = names.reverse().push("Row {next}").reverse()
+                    next += 1
+                })
+                k.Button(label: "Remove first", on_tap: { names = names.slice(1, names.len) })
+                k.Button(label: "Reverse", on_tap: { names = names.reverse() })
             }
-            Button("Remove first") #[..action] => names = names.slice(1, names.len)
-            Button("Reverse") #[..action] => names = names.reverse()
-        }
-        Column #[gap: 4] {
-            for name in names key name {
-                Counter(name)
+            Column #[gap: 4] {
+                for name in names key name {
+                    Counter(name)
+                }
             }
         }
     }
 }
 
 View Counter(name: Str) {
+    inject Theme as t
     var count = 0
     Row #[
         gap: 12,
         align: center,
         p: (vertical: 4, horizontal: 16),
-        bg: 0xF3EDF7,
-        radius: 8,
+        bg: t.paper000,
+        radius: t.radius0,
         width: 280,
     ] {
-        Text(name) #[color: 0x1D1B20, size: 15, grow: 1]
-        Text("{count}") #[color: 0x49454F, size: 15, width: 32, align: end]
+        Text(name) #[typo: t.bodyMd, color: t.ink100, grow: 1]
+        Text("{count}") #[typo: t.monoSm, color: t.ink200, width: 32, align: end]
         Button("+") #[
-            bg: 0x00000000,
-            color: 0x6750A4,
-            radius: 8,
+            typo: t.labelLg,
+            bg: t.paper000,
+            color: t.ink200,
+            radius: t.radius1,
             width: 36,
             height: 36,
+            a11y_label: "Add one to {name}",
         ] => count += 1
     }
 }

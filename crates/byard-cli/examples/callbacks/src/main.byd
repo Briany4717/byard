@@ -13,84 +13,84 @@
 // point of callback props: the same visual component can drive any action the
 // call site defines.
 //
-// Click the buttons: the count changes, the label re-renders reactively, and
-// each button runs the distinct block its call site gave it (increment, reset,
-// decrement, or set-to-a-value). Hover a button and it tints to its `hover`
-// colour; press it and it shrinks, the `on hover`/`on pressed` style states
-// light up straight from the engine's live interaction state, giving visual
-// proof the forwarded event is landing.
+// What to look for:
+//   1. Click the buttons: the count changes and the figure re-renders. Each
+//      button runs the distinct block its call site gave it (increment, reset,
+//      decrement, or set-to-a-value).
+//   2. Hover a button and it darkens to its `on hover` fill; press it and it
+//      sinks 2 px. The `on hover`/`on pressed` style states light up straight
+//      from the engine's live interaction state, which shows the forwarded
+//      event is landing.
+//   3. "Down" and "Up" sit in a `Stepper`, which passes its own callbacks on
+//      to two ActionButtons: the tap crosses two views back to `count`.
+//   4. "Remove red" and the rest change `Main`'s `tags`, though `TagList` has a
+//      parameter of the same name.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var count = 0
     var tags = ["red", "green", "blue"]
 
-    Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1, align: start] {
-        Column #[gap: 4] {
-            Text("Callback props") #[color: 0xE8E9EC, size: 22, weight: medium]
+    k.Page(title: "Callback props", name: "callbacks") {
+        Column #[p: 32, gap: 16, grow: 1, align: start] {
             Text("Reusable wrappers forward their tap to the caller's action")
-                #[color: 0x9AA0AC, size: 14]
+                #[typo: t.bodyMd, color: t.ink200, max_width: 640]
+
+            // A big reactive readout of the caller-owned state.
+            Text("count = {count}") #[typo: t.monoNumeral, color: t.ink100]
+
+            // Each ActionButton is the *same* component with a *different*
+            // action. The one that counts up is the primary one.
+            Row #[gap: 8, wrap: true, row_gap: 8] {
+                ActionButton(label: "Decrement", on_tap: { count-- })
+                ActionButton(label: "Increment", primary: true, on_tap: { count++ })
+                ActionButton(label: "Reset", on_tap: { count = 0 })
+                ActionButton(label: "Set to 100", on_tap: { count = 100 })
+            }
+
+            // A second wrapper shape (`Stepper`) proving the pattern composes:
+            // it wraps ActionButtons and forwards *their* callbacks outward, so
+            // the tap travels two views deep back to this caller's `count`.
+            Text("A composed wrapper, forwarding a callback it received")
+                #[typo: t.bodySm, color: t.ink200, mt: 8]
+            Stepper(on_up: { count++ }, on_down: { count-- })
+
+            // A callback reads and writes the names visible where it was
+            // written, whatever the view that runs it calls its own. `TagList`
+            // has a parameter named `tags` too; the braces below still change
+            // Main's.
+            Text("tags: {tags.join(\", \")}") #[typo: t.monoSm, color: t.ink200, mt: 8]
+            TagList(tags: tags, on_remove: {|tag| tags = tags.filter(x => x != tag) })
         }
-
-        // A big reactive readout of the caller-owned state.
-        Box #[bg: 0x1E1E28, radius: 16, p: (vertical: 16, horizontal: 24), mt: 8] {
-            Text("count = {count}") #[color: 0xE8E9EC, size: 32, weight: medium]
-        }
-
-        // Each ActionButton is the *same* component with a *different* action.
-        // The neutral ones share a colour; the one that counts up is the accent.
-        Row #[gap: 8] {
-            ActionButton(label: "Decrement", accent: 0x2A2A36, hover: 0x363644, on_tap: { count-- })
-            ActionButton(label: "Increment", accent: 0x3D63C9, hover: 0x4A71D6, on_tap: { count++ })
-            ActionButton(label: "Reset", accent: 0x2A2A36, hover: 0x363644, on_tap: { count = 0 })
-            ActionButton(
-                label: "Set to 100",
-                accent: 0x2A2A36,
-                hover: 0x363644,
-                on_tap: { count = 100 },
-            )
-        }
-
-        // A second wrapper shape (`Stepper`) proving the pattern composes: it
-        // wraps ActionButtons and forwards *their* callbacks outward, so the tap
-        // travels two views deep back to this caller's `count`.
-        Text("A composed wrapper, forwarding a callback it received")
-            #[color: 0x9AA0AC, size: 13, mt: 16]
-        Stepper(on_up: { count++ }, on_down: { count-- })
-
-        // A callback reads and writes the names visible where it was written,
-        // whatever the view that runs it calls its own. `TagList` has a
-        // parameter named `tags` too; the braces below still change Main's.
-        Text("tags: {tags.join(\", \")}") #[color: 0x9AA0AC, size: 13, mt: 16]
-        TagList(tags: tags, on_remove: {|tag| tags = tags.filter(t => t != tag) })
     }
 }
 
 // Its own `tags` is a copy of the caller's list. The callback it is given does
 // not see it: `tags = ...` in the caller's braces is the caller's `tags`.
 View TagList(tags: List<Str>, on_remove: Fn(Str) = {|_| }) {
-    Row #[gap: 8] {
+    Row #[gap: 8, wrap: true, row_gap: 8] {
         for tag in tags {
-            ActionButton(
-                label: "Remove {tag}",
-                accent: 0x2A2A36,
-                hover: 0x363644,
-                on_tap: { on_remove(tag) },
-            )
+            ActionButton(label: "Remove {tag}", on_tap: { on_remove(tag) })
         }
     }
 }
 
 // A reusable tappable button. `on_tap: Fn()` is the callback prop; the inner
-// Box forwards its `tap` to it. `accent`/`hover` colour it, and the `on hover`/
+// Box forwards its `tap` to it. `primary` fills it with ink, and the `on hover`/
 // `on pressed` state blocks react to the engine's live interaction state, so
-// the button tints on hover and shrinks on press with no `var` and no handler.
-View ActionButton(label: Str, accent: Int, hover: Int, on_tap: Fn() = {}) {
+// the button darkens on hover and sinks on press with no `var` and no handler.
+View ActionButton(label: Str, primary: Bool = false, on_tap: Fn() = {}) {
+    inject Theme as t
+
     let look = style {
-        bg: accent, radius: 8, p: (vertical: 10, horizontal: 16)
-        on hover { bg: hover }
-        on pressed { bg: accent, scale: 0.97 }
+        bg: primary ? t.ink100 : t.paper100, border: t.ink100, border_width: 1.5
+        radius: t.radius1, p: (vertical: 10, horizontal: 16)
+        on hover { bg: primary ? t.ink200 : t.paper200 }
+        on pressed { translate: (0, 2) with t.springPress }
     }
     Box #[..look, tap => on_tap()] {
-        Text(label) #[color: 0xE8E9EC, size: 14, weight: medium]
+        Text(label) #[typo: t.labelLg, color: primary ? t.paper100 : t.ink100]
     }
 }
 
@@ -98,8 +98,10 @@ View ActionButton(label: Str, accent: Int, hover: Int, on_tap: Fn() = {}) {
 // ActionButton, which in turn forwards its own `on_tap` to the inner Box. The
 // tap crosses two view boundaries back to the caller (RFC-0019 forwarding).
 View Stepper(on_up: Fn() = {}, on_down: Fn() = {}) {
-    Row #[bg: 0x1E1E28, radius: 12, p: 4, gap: 4] {
-        ActionButton(label: "Down", accent: 0x1E1E28, hover: 0x2A2A36, on_tap: on_down)
-        ActionButton(label: "Up", accent: 0x1E1E28, hover: 0x2A2A36, on_tap: on_up)
+    inject Theme as t
+
+    Row #[bg: t.paper200, radius: t.radius1, p: 4, gap: 4] {
+        ActionButton(label: "Down", on_tap: on_down)
+        ActionButton(label: "Up", on_tap: on_up)
     }
 }

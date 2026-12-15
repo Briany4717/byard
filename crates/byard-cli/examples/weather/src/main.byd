@@ -1,8 +1,7 @@
 // RFC-0029, HTTP and JSON: a real weather app, with no `.rs` at all.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/weather
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/weather
 //
 // It fetches live data from open-meteo.com, which needs no API key, so this
 // runs as written. Pick a city and the panel repaints when the answer lands.
@@ -18,6 +17,16 @@
 // `inject` any app controller uses, and answering through the same `ok`/`err`
 // arms. The whole app is the three states a request has, and a JSON response
 // that reads like a record because it *is* one (RFC-0027 §6).
+//
+// What to look for:
+//   1. At rest nothing has been asked yet: only the four cities show.
+//   2. Press a city: a spinner turns while the request is in flight, and the
+//      window stays live.
+//   3. The answer lands and the panel shows the temperature, the day's high
+//      and low, the wind and the air quality from the second host.
+//   4. Every 30 seconds the forecast is asked for again, and the count of
+//      refreshes under it goes up.
+//   5. With no network, the `err` arm runs and the panel names the failure.
 // What the two hosts send back, so a field the app misspells is an error here.
 type Now = { temperature_2m: Float, wind_speed_10m: Float }
 type Day = { temperature_2m_max: List<Float>, temperature_2m_min: List<Float> }
@@ -25,10 +34,13 @@ type Forecast = { current: Now, daily: Day }
 type AirNow = { us_aqi: Int }
 type AirReply = { current: AirNow }
 
+use kit as k
+
 View Main() {
     inject Http as http
+    inject Theme as t
 
-    // "idle" · "loading" · "ok" · "error"
+    // "idle", "loading", "ok" or "error"
     var state: Str = "idle"
     var city: Str = "Tokyo"
     var temp: Float = 0.0
@@ -73,18 +85,16 @@ View Main() {
             }
     }
 
-    Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1] {
-        Text("Live weather over HTTP") #[color: 0xE8E9EC, size: 24, weight: medium]
-        Text("open-meteo.com · no API key · no Rust in this app")
-            #[color: 0x9AA0AC, size: 13]
+    k.Page(title: "Live weather over HTTP", name: "weather") {
+        Column #[p: 32, gap: 24, grow: 1] {
+            Text("From open-meteo.com, with no API key and no Rust in this app")
+                #[typo: t.bodyMd, color: t.ink200, max_width: 640]
 
-        Row #[gap: 8, mt: 8] {
-            for place in places {
-                // Each button is one request. The action sets the loading
-                // state and returns; the arms run when the answer arrives.
-                Button(place.name)
-                    #[bg: 0x262636, radius: 8, color: 0xE8E9EC, height: 36, p: (horizontal: 16)]
-                    => {
+            Row #[wrap: true, gap: 8, row_gap: 8] {
+                for place in places {
+                    // Each button is one request. The action sets the loading
+                    // state and returns; the arms run when the answer arrives.
+                    k.Button(label: place.name, on_tap: {
                         state = "loading"
                         city = place.name
                         lat = place.lat
@@ -109,43 +119,44 @@ View Main() {
                                 state = "error"
                                 message = e.message
                             }
+                    })
+                }
+            }
+
+            when state == "loading" {
+                Row #[bg: t.paper000, p: 24, gap: 12, align: center, max_width: 560] {
+                    // A plain spinner: the request is in flight and the window is
+                    // not blocked, which is the thing worth seeing.
+                    Canvas #[width: 22, height: 22] {
+                        arc(cx: 11, cy: 11, r: 9, start: 0deg,
+                            sweep: 300deg with anim.linear(900ms, repeat: infinite),
+                            stroke: t.signal500, stroke_width: 3)
                     }
-            }
-        }
-
-        when state == "loading" {
-            Row #[bg: 0x1E1E2A, radius: 12, p: 24, gap: 12, align: center, max_width: 560] {
-                // A plain spinner: the request is in flight and the window is
-                // not blocked, which is the thing worth seeing.
-                Canvas #[width: 22, height: 22] {
-                    arc(cx: 11, cy: 11, r: 9, start: 0deg,
-                        sweep: 300deg with anim.linear(900ms, repeat: infinite),
-                        stroke: 0x7FA7C9, stroke_width: 3)
+                    Text("Asking about {city}") #[typo: t.bodyMd, color: t.ink200]
                 }
-                Text("Asking about {city}") #[color: 0x9AA0AC, size: 16]
             }
-        }
 
-        when state == "ok" {
-            Column #[bg: 0x1E1E2A, radius: 12, p: 24, gap: 8, max_width: 560] {
-                Text("{city}") #[color: 0x9AA0AC, size: 14]
-                Text("{temp}°C") #[color: 0xE8E9EC, size: 44, weight: medium]
-                Row #[gap: 20] {
-                    Text("High {day_high}°") #[color: 0x9AA0AC, size: 14]
-                    Text("Low {day_low}°") #[color: 0x9AA0AC, size: 14]
-                    Text("Wind {wind} km/h") #[color: 0x9AA0AC, size: 14]
-                    Text("US AQI {aqi}") #[color: 0x9AA0AC, size: 14]
+            when state == "ok" {
+                Column #[bg: t.paper000, p: 24, gap: 8, max_width: 560] {
+                    Text("{city}") #[typo: t.labelMd, color: t.ink200]
+                    Text("{temp}°C") #[typo: t.monoNumeral, color: t.ink100]
+                    Row #[wrap: true, gap: 20, row_gap: 4] {
+                        Text("High {day_high}°") #[typo: t.monoSm, color: t.ink200]
+                        Text("Low {day_low}°") #[typo: t.monoSm, color: t.ink200]
+                        Text("Wind {wind} km/h") #[typo: t.monoSm, color: t.ink200]
+                        Text("US AQI {aqi}") #[typo: t.monoSm, color: t.ink200]
+                    }
+                    Text("Refreshed {refreshes} times") #[typo: t.bodySm, color: t.ink300]
                 }
-                Text("Refreshed {refreshes} times") #[color: 0x6A7080, size: 12]
             }
-        }
 
-        // Turn the wifi off and press a city: the `err` arm runs, and the
-        // failure is named rather than being a spinner that never stops.
-        when state == "error" {
-            Column #[bg: 0x1E1E2A, radius: 12, p: 24, gap: 8, max_width: 560] {
-                Text("Could not reach the forecast") #[color: 0xE8E9EC, size: 18]
-                Text("{message}") #[color: 0xC08080, size: 13]
+            // Turn the wifi off and press a city: the `err` arm runs, and the
+            // failure is named rather than being a spinner that never stops.
+            when state == "error" {
+                Column #[bg: t.paper000, p: 24, gap: 8, max_width: 560] {
+                    Text("Could not reach the forecast") #[typo: t.headlineSm, color: t.ink100]
+                    Text("{message}") #[typo: t.bodySm, color: t.danger500]
+                }
             }
         }
     }

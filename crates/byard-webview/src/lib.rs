@@ -5,6 +5,7 @@ mod engine;
 #[allow(unsafe_code)]
 mod wpe;
 
+use byard::MemoryPressure;
 use byard::render::{Host, PhysicalSize, PlatformView, PlatformViewError};
 #[cfg(not(target_os = "linux"))]
 use engine::Platform;
@@ -14,16 +15,29 @@ use wpe::Platform;
 
 /// A web page that Byard lays out and composites.
 ///
-/// Register it with `App::platform_view::<WebView>()` and give it a `url`.
-/// The page emits `title`, `progress` and `navigated`. It accepts the
-/// `back()`, `forward()`, `reload()` and `stop()` commands.
+/// Register it with `App::platform_view::<WebView>()` and give it a `url`,
+/// `awake`, and optional `session` blob. The page emits `title`, `progress`,
+/// `navigated`, `session`, and `slept`. It accepts the `back()`, `forward()`,
+/// `reload()`, and `stop()` commands.
+///
+/// Setting `awake` to `false` hides the view while keeping its last frame as a
+/// texture; unmounting destroys it after emitting its `session` state. Under
+/// critical memory pressure, hidden pages emit `session` and `slept`, drop
+/// their frames, and end their web processes.
 ///
 /// On Linux, the first mount opens WPE `WebKit` 2.54 at runtime. If WPE or
 /// GPU dma-buf import is unavailable, the page area draws a placeholder.
 #[byard::platform_view(name = "WebView")]
 pub struct WebView {
+    // Declared before `url` so a mounted element's initial `session` prop is
+    // restored before `url` triggers a load.
+    #[prop]
+    #[event]
+    session: String,
     #[prop]
     url: String,
+    #[prop]
+    awake: bool,
     #[event]
     #[expect(dead_code, reason = "declares the event for the platform view catalog")]
     title: (),
@@ -33,6 +47,10 @@ pub struct WebView {
     #[event]
     #[expect(dead_code, reason = "declares the event for the platform view catalog")]
     navigated: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    slept: (),
+    host_visible: bool,
     engine: Platform,
     page: Option<<Platform as Engine>::Page>,
 }
@@ -40,10 +58,14 @@ pub struct WebView {
 impl Default for WebView {
     fn default() -> Self {
         Self {
+            session: String::new(),
             url: String::new(),
+            awake: true,
             title: (),
             progress: (),
             navigated: (),
+            slept: (),
+            host_visible: false,
             engine: Platform,
             page: None,
         }
@@ -57,7 +79,14 @@ impl PlatformView for WebView {
     }
 
     fn create(&mut self, host: &mut Host<'_>) -> Result<(), PlatformViewError> {
-        self.page = Some(self.engine.create(host, PageInit { url: &self.url })?);
+        self.page = Some(self.engine.create(
+            host,
+            PageInit {
+                url: &self.url,
+                session: &self.session,
+                awake: self.awake && self.host_visible,
+            },
+        )?);
         Ok(())
     }
 
@@ -68,17 +97,29 @@ impl PlatformView for WebView {
     }
 
     fn visibility(&mut self, visible: bool, _host: &mut Host<'_>) {
-        if let Some(page) = &mut self.page {
-            self.engine.set_awake(page, visible);
-        }
+        self.host_visible = visible;
+        self.sync_awake();
     }
 
     fn prop_changed(&mut self, name: &str, _host: &mut Host<'_>) {
-        if name == "url"
-            && let Some(page) = &mut self.page
-        {
-            self.engine.load(page, &self.url);
+        match name {
+            "session" => {
+                if let Some(page) = &mut self.page {
+                    self.engine.restore_session(page, &self.session);
+                }
+            }
+            "url" => {
+                if let Some(page) = &mut self.page {
+                    self.engine.load(page, &self.url);
+                }
+            }
+            "awake" => self.sync_awake(),
+            _ => {}
         }
+    }
+
+    fn on_memory_pressure(&mut self, level: MemoryPressure, _host: &mut Host<'_>) {
+        self.engine.pressure(level);
     }
 
     fn destroy(&mut self, _host: &mut Host<'_>) {
@@ -107,6 +148,13 @@ impl PlatformView for WebView {
 }
 
 impl WebView {
+    fn sync_awake(&mut self) {
+        let awake = self.awake && self.host_visible;
+        if let Some(page) = &mut self.page {
+            self.engine.set_awake(page, awake);
+        }
+    }
+
     fn send(&mut self, command: PageCommand) {
         if let Some(page) = &mut self.page {
             self.engine.command(page, command);

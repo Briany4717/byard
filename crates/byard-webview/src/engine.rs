@@ -1,3 +1,4 @@
+use byard::MemoryPressure;
 use byard::render::{Host, PhysicalSize, PlatformViewError};
 
 #[derive(Clone, Copy)]
@@ -10,6 +11,8 @@ pub(crate) enum PageCommand {
 
 pub(crate) struct PageInit<'a> {
     pub url: &'a str,
+    pub session: &'a str,
+    pub awake: bool,
 }
 
 pub(crate) trait Engine: Sized {
@@ -21,9 +24,16 @@ pub(crate) trait Engine: Sized {
         init: PageInit<'_>,
     ) -> Result<Self::Page, PlatformViewError>;
     fn load(&mut self, page: &mut Self::Page, url: &str);
+    fn restore_session(&mut self, page: &mut Self::Page, session: &str);
     fn command(&mut self, page: &mut Self::Page, command: PageCommand);
     fn resize(&mut self, page: &mut Self::Page, size: PhysicalSize, scale: f64);
     fn set_awake(&mut self, page: &mut Self::Page, awake: bool);
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Engine trait surface exercised in tests")
+    )]
+    fn session(&mut self, page: &Self::Page) -> Option<String>;
+    fn pressure(&mut self, level: MemoryPressure);
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -39,14 +49,19 @@ impl Engine for Platform {
         _host: &mut Host<'_>,
         init: PageInit<'_>,
     ) -> Result<Self::Page, PlatformViewError> {
-        let _ = init.url;
+        let _ = (init.url, init.session, init.awake);
         Err(PlatformViewError::Unsupported(
             "WebView requires WPE WebKit on Linux".into(),
         ))
     }
 
     fn load(&mut self, _page: &mut Self::Page, _url: &str) {}
+    fn restore_session(&mut self, _page: &mut Self::Page, _session: &str) {}
     fn command(&mut self, _page: &mut Self::Page, _command: PageCommand) {}
     fn resize(&mut self, _page: &mut Self::Page, _size: PhysicalSize, _scale: f64) {}
     fn set_awake(&mut self, _page: &mut Self::Page, _awake: bool) {}
+    fn session(&mut self, _page: &Self::Page) -> Option<String> {
+        None
+    }
+    fn pressure(&mut self, _level: MemoryPressure) {}
 }

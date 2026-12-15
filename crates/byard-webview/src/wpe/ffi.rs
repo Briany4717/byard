@@ -10,10 +10,11 @@ use libloading::Library;
 
 pub(super) type Ptr = *mut c_void;
 pub(super) type GType = usize;
+pub(super) type GCallback = *const c_void;
 type ClassInit = unsafe extern "C" fn(Ptr, Ptr);
 type Destroy = unsafe extern "C" fn(Ptr);
-type Notify = unsafe extern "C" fn(Ptr, Ptr, Ptr);
 type FdSource = unsafe extern "C" fn(c_int, c_uint, Ptr) -> c_int;
+type TimeoutSource = unsafe extern "C" fn(Ptr) -> c_int;
 
 #[repr(C)]
 #[derive(Default)]
@@ -51,7 +52,8 @@ pub(super) struct ViewClass {
 macro_rules! symbols {
     ($($name:ident: $ty:ty),+ $(,)?) => {
         pub(super) struct Api {
-            _library: Library,
+            #[cfg_attr(not(test), expect(dead_code, reason = "kept alive for symbol lifetime and read by test_api"))]
+            library: Library,
             $(pub $name: $ty,)+
         }
 
@@ -61,7 +63,7 @@ macro_rules! symbols {
                     $($name: unsafe {
                         *library.get(concat!(stringify!($name), "\0").as_bytes())?
                     },)+
-                    _library: library,
+                    library,
                 })
             }
         }
@@ -76,7 +78,14 @@ symbols! {
     g_object_take_ref: unsafe extern "C" fn(Ptr) -> Ptr,
     g_object_set_data_full: unsafe extern "C" fn(Ptr, *const c_char, Ptr, Option<Destroy>),
     g_object_get_data: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr,
-    g_signal_connect_data: unsafe extern "C" fn(Ptr, *const c_char, Notify, Ptr, Ptr, c_uint) -> libc::c_ulong,
+    g_signal_connect_data: unsafe extern "C" fn(Ptr, *const c_char, GCallback, Ptr, Option<Destroy>, c_uint) -> libc::c_ulong,
+    g_signal_handler_disconnect: unsafe extern "C" fn(Ptr, libc::c_ulong),
+    g_bytes_new: unsafe extern "C" fn(*const c_void, usize) -> Ptr,
+    g_bytes_get_data: unsafe extern "C" fn(Ptr, *mut usize) -> *const u8,
+    g_bytes_unref: unsafe extern "C" fn(Ptr),
+    g_timeout_add: unsafe extern "C" fn(c_uint, TimeoutSource, Ptr) -> c_uint,
+    g_source_remove: unsafe extern "C" fn(c_uint) -> c_int,
+    g_free: unsafe extern "C" fn(Ptr),
     g_type_query: unsafe extern "C" fn(GType, *mut TypeQuery),
     g_type_register_static_simple: unsafe extern "C" fn(GType, *const c_char, c_uint, Option<ClassInit>, c_uint, Ptr, c_uint) -> GType,
     g_type_check_instance_is_a: unsafe extern "C" fn(Ptr, GType) -> c_int,
@@ -115,8 +124,17 @@ symbols! {
     wpe_buffer_dma_buf_get_fd: unsafe extern "C" fn(Ptr, c_uint) -> c_int,
     wpe_buffer_dma_buf_get_offset: unsafe extern "C" fn(Ptr, c_uint) -> u32,
     wpe_buffer_dma_buf_get_stride: unsafe extern "C" fn(Ptr, c_uint) -> u32,
-    webkit_web_context_new: unsafe extern "C" fn() -> Ptr,
+    webkit_web_context_get_type: unsafe extern "C" fn() -> GType,
+    webkit_web_context_set_cache_model: unsafe extern "C" fn(Ptr, c_uint),
+    webkit_memory_pressure_settings_new: unsafe extern "C" fn() -> Ptr,
+    webkit_memory_pressure_settings_free: unsafe extern "C" fn(Ptr),
+    webkit_memory_pressure_settings_set_memory_limit: unsafe extern "C" fn(Ptr, c_uint),
+    webkit_memory_pressure_settings_set_conservative_threshold: unsafe extern "C" fn(Ptr, c_double),
+    webkit_memory_pressure_settings_set_strict_threshold: unsafe extern "C" fn(Ptr, c_double),
+    webkit_memory_pressure_settings_set_kill_threshold: unsafe extern "C" fn(Ptr, c_double),
+    webkit_memory_pressure_settings_set_poll_interval: unsafe extern "C" fn(Ptr, c_double),
     webkit_network_session_new_ephemeral: unsafe extern "C" fn() -> Ptr,
+    webkit_network_session_set_memory_pressure_settings: unsafe extern "C" fn(Ptr),
     webkit_web_view_get_type: unsafe extern "C" fn() -> GType,
     webkit_web_view_get_wpe_view: unsafe extern "C" fn(Ptr) -> Ptr,
     webkit_web_view_load_uri: unsafe extern "C" fn(Ptr, *const c_char),
@@ -127,6 +145,58 @@ symbols! {
     webkit_web_view_go_forward: unsafe extern "C" fn(Ptr),
     webkit_web_view_reload: unsafe extern "C" fn(Ptr),
     webkit_web_view_stop_loading: unsafe extern "C" fn(Ptr),
+    webkit_web_view_get_session_state: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_web_view_restore_session_state: unsafe extern "C" fn(Ptr, Ptr),
+    webkit_web_view_session_state_new: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_web_view_session_state_serialize: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_web_view_session_state_unref: unsafe extern "C" fn(Ptr),
+    webkit_web_view_get_back_forward_list: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_back_forward_list_get_length: unsafe extern "C" fn(Ptr) -> c_uint,
+    webkit_back_forward_list_get_current_item: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_back_forward_list_item_get_uri: unsafe extern "C" fn(Ptr) -> *const c_char,
+    webkit_web_view_go_to_back_forward_list_item: unsafe extern "C" fn(Ptr, Ptr),
+    webkit_web_view_terminate_web_process: unsafe extern "C" fn(Ptr),
+    webkit_web_view_try_close: unsafe extern "C" fn(Ptr),
+    webkit_web_view_evaluate_javascript: unsafe extern "C" fn(
+        Ptr,
+        *const c_char,
+        libc::ssize_t,
+        *const c_char,
+        *const c_char,
+        Ptr,
+        GCallback,
+        Ptr,
+    ),
+    webkit_web_view_evaluate_javascript_finish:
+        unsafe extern "C" fn(Ptr, Ptr, *mut Ptr) -> Ptr,
+    jsc_value_to_string: unsafe extern "C" fn(Ptr) -> *mut c_char,
+}
+
+#[cfg(test)]
+pub(super) struct TestApi {
+    pub wpe_view_get_visible: unsafe extern "C" fn(Ptr) -> c_int,
+    pub webkit_memory_pressure_settings_get_memory_limit: unsafe extern "C" fn(Ptr) -> c_uint,
+    pub webkit_memory_pressure_settings_get_kill_threshold: unsafe extern "C" fn(Ptr) -> c_double,
+}
+
+#[cfg(test)]
+pub(super) fn test_api(api: &Api) -> TestApi {
+    unsafe fn get<T: Copy>(lib: &Library, name: &[u8]) -> T {
+        *unsafe { lib.get::<T>(name) }.expect("test WPE symbol")
+    }
+    unsafe {
+        TestApi {
+            wpe_view_get_visible: get(&api.library, b"wpe_view_get_visible\0"),
+            webkit_memory_pressure_settings_get_memory_limit: get(
+                &api.library,
+                b"webkit_memory_pressure_settings_get_memory_limit\0",
+            ),
+            webkit_memory_pressure_settings_get_kill_threshold: get(
+                &api.library,
+                b"webkit_memory_pressure_settings_get_kill_threshold\0",
+            ),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -196,6 +266,10 @@ impl Object {
 
     pub fn ptr(&self) -> Ptr {
         self.ptr.as_ptr()
+    }
+
+    pub fn api(&self) -> &'static Api {
+        self.api
     }
 }
 

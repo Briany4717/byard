@@ -747,6 +747,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "byard-webview"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard",
+ "byard-compiler",
+ "byard-core",
+ "byard-platform",
+ "byard-test-gpu",
+ "crossbeam-channel",
+ "libc",
+ "libloading",
+ "pollster 0.4.0",
+ "toml",
+ "wgpu",
+]
+
+[[package]]
 name = "byld-lsp"
 version = "0.2.0-beta.1"
 dependencies = [
@@ -4922,6 +4939,7 @@ dependencies = [
  "byard-compiler",
  "byard-core",
  "byard-project",
+ "byard-webview",
  "crossbeam-channel",
  "toml",
 ]

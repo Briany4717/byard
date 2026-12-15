@@ -61,7 +61,7 @@ impl Shell {
     fn start() -> Self {
         // The app's own element, registered as the app registers it.
         assert!(
-            byard_core::render::platform::register::<web_shell::webview::WebView>(),
+            byard_core::render::platform::register::<byard_webview::WebView>(),
             "WebView was registered already in this process"
         );
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -193,8 +193,11 @@ fn an_idle_shell_keeps_its_budgets() {
     shell.tap_text("...");
     let slept = shell.tap_text("Sleep tab");
     let hidden = slept.placements().iter().filter(|p| !p.visible).count();
-    let kept = slept.texts().iter().any(|t| t.text == "https://byard.dev");
-    let woken = shell.tap_text("byard.dev");
+    let kept = slept
+        .texts()
+        .iter()
+        .any(|t| t.text == "https://example.com/");
+    let woken = shell.tap_text("example.com");
     let shown = woken.placements().iter().filter(|p| p.visible).count();
 
     let release: u64 = if hidden > 0 { 100 } else { 0 };

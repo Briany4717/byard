@@ -11,13 +11,15 @@ summary = "A browser shell whose chrome is Byard and whose page is a platform vi
 license = "MIT OR Apache-2.0"
 homepage = "https://github.com/Briany4717/byard/tree/main/examples/web_shell"
 
-# The page is an OS view, so the tools know its element without linking Rust.
-# These are the props the Rust half takes; a typo in one is an ordinary error,
-# and the app refuses to start if this table and the registered type disagree.
 [platform_views.WebView]
 url = "str"
-title = "str"
-progress = "float"
+events = ["title", "progress", "navigated"]
+
+[platform_views.WebView.commands]
+back = {}
+forward = {}
+reload = {}
+stop = {}
 
 [theme]
 name = "web-shell"

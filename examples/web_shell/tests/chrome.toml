@@ -10,9 +10,9 @@ size = "1100x760"
 name = "the shell opens on the first tab, with the second asleep"
 steps = [
     { expect = [
-        'Tab "byard.dev"',
+        'Tab "example.com"',
         'Tab "docs.rs/byard"',
-        'TextInput "Address" = "https://byard.dev"',
+        'TextInput "Address" = "https://example.com/"',
         '2 tabs, 1 asleep',
     ] },
 ]
@@ -73,11 +73,11 @@ name = "back walks the history of the active tab"
 steps = [
     { tap = 'TextInput "Address"' },
     { key = "mod+a" },
-    { type = "example.com" },
+    { type = "wikipedia.org" },
     { key = "Enter" },
     { tap = 'Button "Back"' },
 ]
-expect = ['TextInput "Address" = "https://byard.dev"']
+expect = ['TextInput "Address" = "https://example.com/"']
 
 [[test]]
 name = "sleeping the active tab from the menu keeps its address"
@@ -88,5 +88,22 @@ steps = [
 expect = [
     'Label "This tab is asleep"',
     '2 tabs, 2 asleep',
-    'TextInput "Address" = "https://byard.dev"',
+    'TextInput "Address" = "https://example.com/"',
+]
+
+[[test]]
+name = "the live page updates the chrome and takes navigation commands"
+steps = [
+    { emit = { view = "page", event = "navigated", value = "https://example.com/loaded" } },
+    { emit = { view = "page", event = "title", value = "Loaded page" } },
+    { emit = { view = "page", event = "progress", value = 1.0 } },
+    { expect = [
+        'Tab "Loaded page"',
+        'TextInput "Address" = "https://example.com/loaded"',
+        'Label "ready"',
+    ] },
+    { tap = 'Button "Back"' },
+    { tap = 'Button "Forward"' },
+    { tap = 'Button "Reload page"' },
+    { expect_commands = { view = "page", calls = ["back()", "forward()", "reload()"] } },
 ]

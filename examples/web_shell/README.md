@@ -28,18 +28,15 @@ cargo run -p web-shell -- --shot shell.png
   it opens in a new tab.
 - **Sleeping tabs.** A hidden tab's page is hidden and its state stays in Byard;
   the address and history are there when it wakes.
-- **A loading bar**, driven by two `after` timers that are armed by a visit and
-  stop when the page has arrived.
+- **A loading bar**, driven by the page's load progress.
 
 ## The page
 
-`src/webview.rs` is the platform view: `WebView`, declared in `byard.toml` for the
-tools and registered by the app. Byard lays the element out and places the OS
-view; the engine inside it is the platform's own (`WKWebView`, `WebView2`, `WPE
-WebKit`). This example links no engine, so the page area draws a Byard page
-under the host: in a window the OS view covers it when a host exists, and a
-shot or a test shows it. The Rust half keeps the props and the host's size, and
-releases the host when the tab sleeps or unmounts.
+On Linux, `byard_webview::WebView` opens WPE WebKit 2.54 at runtime. The
+page's DMA-BUFs are sampled by Byard's Vulkan renderer on Wayland and X11.
+You can use the chrome and see the placeholder when WPE or DMA-BUF import
+is unavailable. Set `BYARD_WPE_LIBRARY` to a library path to override
+the default search for `libWPEWebKit-2.0.so.1`.
 
 ## Tests
 

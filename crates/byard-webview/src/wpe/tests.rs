@@ -1,0 +1,447 @@
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::ptr::NonNull;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use byard::render::{
+    HostKind, HostParent, Layout, OwnedTextureSource, PlatformView, PlatformViewId,
+};
+use byard_core::encoder::EncoderSubsystem;
+use byard_core::frame::RenderFrame;
+use byard_core::frame::Viewport;
+use byard_core::raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
+};
+use byard_core::relay::{InputSender, Relay, WakeSlot};
+use byard_core::{InputPayload, SurfaceId, WindowContext};
+use crossbeam_channel::unbounded;
+
+use super::*;
+use crate::WebView;
+
+const ID: PlatformViewId = PlatformViewId::new(1);
+const WIDTH: u32 = 256;
+const HEIGHT: u32 = 128;
+const LAYOUT: Layout = Layout::new([0.0, 0.0, 256.0, 128.0]);
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+struct Offscreen;
+
+impl HasWindowHandle for Offscreen {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        Err(HandleError::Unavailable)
+    }
+}
+
+impl HasDisplayHandle for Offscreen {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        Err(HandleError::Unavailable)
+    }
+}
+
+fn host(
+    texture: &PlatformTexture,
+) -> (
+    Host<'static>,
+    Receiver<byard_core::InputEvent>,
+    Relay,
+    Arc<WakeSlot>,
+) {
+    let relay = Relay::new().expect("relay");
+    let slot = Arc::new(WakeSlot::new());
+    let (tx, rx) = unbounded();
+    let host = Host::new(
+        HostParent::new(NonNull::dangling(), HostKind::ExternalTexture),
+        WindowContext::new(&Offscreen, SurfaceId::MAIN, 1.0),
+        PhysicalSize {
+            width: WIDTH,
+            height: HEIGHT,
+        },
+        PlatformEmitter::new(ID, SurfaceId::MAIN, InputSender::new(tx))
+            .with_texture(Some(texture.clone())),
+        relay.wake_hub().wake_for(&slot),
+    );
+    (host, rx, relay, slot)
+}
+
+fn serve() -> (SocketAddr, Receiver<String>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind fixture server");
+    let addr = listener.local_addr().expect("fixture server address");
+    let (sent, received) = unbounded();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().map_while(Result::ok) {
+            let Some(path) = request_path(&stream) else {
+                continue;
+            };
+            let body = if path == "/next.html" {
+                include_str!("../../tests/fixtures/next.html")
+            } else {
+                include_str!("../../tests/fixtures/index.html")
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            );
+            if sent.send(path).is_err() {
+                break;
+            }
+        }
+    });
+    (addr, received)
+}
+
+fn request_path(stream: &TcpStream) -> Option<String> {
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let path = line.split_whitespace().nth(1)?.to_owned();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 || line == "\r\n" {
+            return Some(path);
+        }
+    }
+}
+
+struct Presenter {
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    encoder: EncoderSubsystem,
+    texture: PlatformTexture,
+    support: Arc<byard::render::ExternalSupport>,
+    target: wgpu::Texture,
+    frame: RenderFrame,
+}
+
+impl Presenter {
+    fn new(adapter: &wgpu::Adapter) -> Option<Self> {
+        let (device, queue) =
+            pollster::block_on(byard_core::engine::request_device_with_external_textures(
+                adapter,
+                &wgpu::DeviceDescriptor {
+                    required_limits: byard_core::engine::device_limits(adapter),
+                    ..Default::default()
+                },
+            ))
+            .expect("Vulkan device");
+        let support = Arc::new(byard::render::ExternalSupport::from_adapter_and_device(
+            adapter, &device,
+        ));
+        support.dma_buf_support.as_ref()?;
+        let (device, queue) = (Arc::new(device), Arc::new(queue));
+        let mut encoder = pollster::block_on(EncoderSubsystem::init(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            FORMAT,
+            1.0,
+            WIDTH,
+            HEIGHT,
+        ))
+        .expect("encoder");
+        encoder.update_viewport(Viewport::new(256.0, 128.0), WIDTH, HEIGHT, 1.0);
+        encoder.set_external_support((*support).clone());
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("WebView fixture target"),
+            size: wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let texture = PlatformTexture::default();
+        let mut frame = RenderFrame::new();
+        frame.set_external_support(Some(Arc::clone(&support)));
+        assert!(!frame.render_platform_texture(ID, &texture, LAYOUT));
+        Some(Self {
+            device,
+            queue,
+            encoder,
+            texture,
+            support,
+            target,
+            frame,
+        })
+    }
+
+    fn draw(&mut self) -> bool {
+        self.frame.clear();
+        self.frame
+            .set_external_support(Some(Arc::clone(&self.support)));
+        if !self
+            .frame
+            .render_platform_texture(ID, &self.texture, LAYOUT)
+        {
+            return false;
+        }
+        assert!(self.frame.native_textures().iter().all(|request| matches!(
+            request.source,
+            OwnedTextureSource::ImportChainSlot { .. }
+                | OwnedTextureSource::ResolveChain { .. }
+                | OwnedTextureSource::Touch { .. }
+                | OwnedTextureSource::Release { .. }
+        )));
+        let commands = self
+            .encoder
+            .encode_frame_from_relay(&self.target, &self.frame)
+            .expect("encode WPE frame");
+        self.encoder.submit(commands);
+        true
+    }
+
+    fn pixel(&self) -> [u8; 4] {
+        // Read one pixel of the test target to check that it contains the
+        // HTML background. The WebView itself never reads back its buffers.
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("WebView fixture pixel"),
+            size: 4,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut commands = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        commands.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.target,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 4, y: 4, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout::default(),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let submission = self.queue.submit([commands.finish()]);
+        let (send, receive) = unbounded();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = send.send(result);
+            });
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(Duration::from_secs(3)),
+            })
+            .expect("fixture pixel completed");
+        receive
+            .recv_timeout(Duration::from_secs(1))
+            .expect("map completed")
+            .expect("map succeeded");
+        buffer
+            .slice(..)
+            .get_mapped_range()
+            .as_ref()
+            .try_into()
+            .expect("one pixel")
+    }
+
+    fn await_page(
+        &mut self,
+        events: &Receiver<byard_core::InputEvent>,
+        url: &str,
+        title: &str,
+        color: [u8; 4],
+    ) {
+        let mut observed = Vec::new();
+        let mut pixel = None;
+        let end = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < end {
+            observed.extend(events.try_iter().filter_map(|event| match event.payload {
+                Some(InputPayload::Platform { event, value, .. }) => Some((event, value)),
+                _ => None,
+            }));
+            if self.draw() {
+                pixel = Some(self.pixel());
+            }
+            let saw = |name: &str, value: &HostValue| {
+                observed
+                    .iter()
+                    .any(|(event, got)| event == name && got == value)
+            };
+            if saw("navigated", &HostValue::Str(url.into()))
+                && saw("title", &HostValue::Str(title.into()))
+                && saw("progress", &HostValue::Float(1.0))
+                && pixel == Some(color)
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("wanted {title} at {url}, pixel {color:?}; got {observed:?}, pixel {pixel:?}");
+    }
+}
+
+#[test]
+fn wpe_loads_and_navigates_local_pages_with_zero_frame_uploads() {
+    if let Err(error) = api() {
+        eprintln!("skipping the WPE fixture: {error}");
+        return;
+    }
+    let Some((adapter, _turn)) = byard_test_gpu::adapter() else {
+        eprintln!("skipping the WPE fixture: no GPU");
+        return;
+    };
+    let Some(mut presenter) = Presenter::new(adapter) else {
+        eprintln!("skipping the WPE fixture: no GPU DMA-BUF import");
+        return;
+    };
+    let (server, requests) = serve();
+    let (mut host, events, _relay, _slot) = host(&presenter.texture);
+    let first = format!("http://{server}/");
+    let second = format!("http://{server}/next.html");
+    let mut view = WebView::default();
+    view.url.clone_from(&first);
+    view.create(&mut host).expect("mount WPE");
+    view.visibility(true, &mut host);
+    let blue = [0x27, 0x5b, 0x9b, 0xff];
+    let green = [0x37, 0x60, 0x27, 0xff];
+    presenter.await_page(&events, &first, "WebView fixture", blue);
+    view.url.clone_from(&second);
+    view.prop_changed("url", &mut host);
+    presenter.await_page(&events, &second, "Second fixture", green);
+    view.back();
+    presenter.await_page(&events, &first, "WebView fixture", blue);
+    view.forward();
+    presenter.await_page(&events, &second, "Second fixture", green);
+    let _ = requests.try_iter().count();
+    view.reload();
+    assert_eq!(
+        requests
+            .recv_timeout(Duration::from_secs(5))
+            .expect("reload request"),
+        "/next.html"
+    );
+    view.destroy(&mut host);
+    assert!(presenter.encoder.external_texture_count() > 0);
+    presenter.frame.clear();
+    presenter
+        .frame
+        .release_native_textures(ID.texture_view_id());
+    let commands = presenter
+        .encoder
+        .encode_frame_from_relay(&presenter.target, &presenter.frame)
+        .expect("release command buffer");
+    presenter.encoder.submit(commands);
+    assert_eq!(presenter.encoder.external_texture_count(), 0);
+    let budgets: toml::Table = include_str!("../../../../ci/budgets.toml")
+        .parse()
+        .expect("budgets");
+    let ceiling = budgets["external_texture"]["readback_bytes"]
+        .as_integer()
+        .expect("readback ceiling");
+    assert_eq!(ceiling, 0);
+    assert_eq!(presenter.encoder.persistent_texture_uploads(), 0);
+    drop(requests);
+    if let Ok(mut connection) = TcpStream::connect(server) {
+        let _ = connection.write_all(b"GET / HTTP/1.0\r\n\r\n");
+    }
+}
+
+#[test]
+fn absent_wpe_leaves_a_live_placeholder() {
+    use byard::render::PlatformPresenter as _;
+    use byard_core::WindowView as _;
+
+    if std::env::var_os("BYARD_WEBVIEW_ABSENT_TEST").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+            .args([
+                "--exact",
+                "wpe::tests::absent_wpe_leaves_a_live_placeholder",
+                "--nocapture",
+            ])
+            .env("BYARD_WEBVIEW_ABSENT_TEST", "1")
+            .env("BYARD_WPE_LIBRARY", "/dev/null/libWPEWebKit-2.0.so.1")
+            .output()
+            .expect("run without WPE");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stderr
+                .lines()
+                .filter(|line| line.contains("WebView needs WPE WebKit"))
+                .count(),
+            1,
+            "{stderr}"
+        );
+        return;
+    }
+
+    assert!(byard_core::render::platform::register::<WebView>());
+    assert!(!ffi::has_opened(), "registering must leave WPE unopened");
+    let parsed = byard_compiler::parser::parse(
+        r#"
+        View Main() {
+            Column #[grow: 1] {
+                Text("Web Shell")
+                WebView #[url: "https://example.com/a", grow: 1] as first
+                WebView #[url: "https://example.com/b", grow: 1] as second
+            }
+        }
+    "#,
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = byard_compiler::interp::eval::Interpreter::new();
+    let changes = byard_core::relay::PlatformChangeSender::new();
+    let (input, _events) = unbounded();
+    interp.set_platform_channels(changes.clone(), InputSender::new(input));
+    interp.load_views(&parsed.views);
+    let tree = interp.lower_view(&parsed.views[0], &["Main"]);
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+
+    // A live presenter with no native child, as for an external texture.
+    // The test does not need a compositor or a graphics adapter.
+    let mut presenter = byard_platform::PlatformViewsShared::new();
+    let mut views = byard_platform::PlatformViews::new(presenter.clone());
+    let context = WindowContext::new(&Offscreen, SurfaceId::MAIN, 1.0);
+    views.window_attached(&context);
+    let mut frame = RenderFrame::new();
+    let mut presents = 0;
+    for _ in 0..2 {
+        frame.clear();
+        interp.tick();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+        presenter.present(
+            SurfaceId::MAIN,
+            &changes.drain(),
+            frame.placements(),
+            &[],
+            None,
+            &mut || presents += 1,
+        );
+    }
+    assert_eq!(presents, 2);
+    assert!(
+        ffi::has_opened(),
+        "mounting must try the configured WPE library"
+    );
+    for text in ["Web Shell", "WebView \"first\"", "WebView \"second\""] {
+        assert!(
+            frame.texts().iter().any(|line| line.text == text),
+            "missing {text}"
+        );
+    }
+    assert!(frame.native_textures().is_empty());
+    views.window_destroyed(&context);
+}

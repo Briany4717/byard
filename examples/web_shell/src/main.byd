@@ -3,12 +3,8 @@
 // Run it from the repository root:
 //   cargo run -p web-shell
 //
-// The page is a platform view (`WebView` in src/webview.rs): Byard lays it out
-// and the OS composites it. This file is the chrome around it: the tab strip,
-// the address field with its suggestions, the toolbar, the context menu and
-// the status line. Everything a tab keeps (its address, its history, whether
-// it is asleep) lives here, so sleeping a tab only throws away its page view.
-//
+// Byard draws the browser chrome and places WebView where the page goes.
+// A sleeping tab keeps its address, title and history in the shell.
 // Try it:
 //   - type in the address field, and pick a suggestion;
 //   - press the menu, or right-click the page, for back, forward, reload,
@@ -90,9 +86,9 @@ View Main() {
     var tabs: List<Tab> = [
         {
             id: 1,
-            title: "byard.dev",
-            url: "https://byard.dev",
-            history: ["https://byard.dev"],
+            title: "example.com",
+            url: "https://example.com/",
+            history: ["https://example.com/"],
             at: 0,
             progress: 1.0,
             sleeping: false,
@@ -107,10 +103,11 @@ View Main() {
             sleeping: true,
         },
     ]
-    var address = "https://byard.dev"
+    var address = "https://example.com/"
     var typing = false
     var menu = false
     var dropped = ""
+    var pageReady = false
 
     let current = tabs.find(t => t.id == active) ?? {
         id: 0,
@@ -152,11 +149,13 @@ View Main() {
             id,
         )
         active = id
+        pageReady = false
         address = full
         typing = false
     }
 
     let select = (id: Int) => {
+        if active != id { pageReady = false }
         active = id
         tabs = onlyAwake(tabs, id)
         address = tabs.find(t => t.id == id).url ?? address
@@ -171,34 +170,49 @@ View Main() {
         }
     }
 
+    let pageNavigated = (url: Str) => {
+        pageReady = true
+        if url != current.url {
+            if current.at > 0 && current.history[current.at - 1] == url {
+                tabs = atHistory(tabs, active, -1)
+            } else if current.at + 1 < current.history.len && current.history[current.at + 1] == url {
+                tabs = atHistory(tabs, active, 1)
+            } else {
+                tabs = visit(tabs, active, url)
+            }
+        }
+        if !typing { address = url }
+    }
+
     let back = () => {
-        tabs = atHistory(tabs, active, -1)
-        address = tabs.find(t => t.id == active).url ?? address
+        if pageReady {
+            page.back()
+        } else {
+            tabs = atHistory(tabs, active, -1)
+            address = tabs.find(t => t.id == active).url ?? address
+        }
     }
 
     let forward = () => {
-        tabs = atHistory(tabs, active, 1)
-        address = tabs.find(t => t.id == active).url ?? address
+        if pageReady {
+            page.forward()
+        } else {
+            tabs = atHistory(tabs, active, 1)
+            address = tabs.find(t => t.id == active).url ?? address
+        }
     }
 
     let reload = () => {
-        tabs = tabs.map(t => t.id == active ? { ..t, progress: 0.1, sleeping: false } : t)
+        if current.sleeping {
+            tabs = setSleeping(tabs, active, false)
+        } else {
+            page.reload()
+        }
     }
 
-    let sleep = () => tabs = setSleeping(tabs, active, true)
-
-    // A page that is loading finishes in two steps. The timers live in the
-    // branches, so they are armed again by the next visit and stop when the
-    // page has arrived.
-    when current.progress > 0.0 && current.progress < 0.5 {
-        after 250ms => tabs = tabs.map(
-            t => t.progress > 0.0 && t.progress < 0.5 ? { ..t, progress: 0.6 } : t,
-        )
-    }
-    when current.progress >= 0.5 && current.progress < 1.0 {
-        after 350ms => tabs = tabs.map(
-            t => t.progress >= 0.5 && t.progress < 1.0 ? { ..t, progress: 1.0 } : t,
-        )
+    let sleep = () => {
+        pageReady = false
+        tabs = setSleeping(tabs, active, true)
     }
 
     Column #[grow: 1, bg: 0x0E1116] {
@@ -318,45 +332,19 @@ View Main() {
         }
 
         // ── The page ────────────────────────────────────────────────────
-        Box #[grow: 1, secondary => menu = true] as page {
-            // What Byard draws under the OS view: in a window the page covers
-            // it, and headless (a shot, a test) it is what you see.
-            Column #[grow: 1, bg: 0xF6F7F9] {
-                Row #[height: 40, bg: 0xE9EDF2, align: center, pl: 16, gap: 8] {
-                    Text("o") #[size: 11, color: 0x3C7D4C]
-                    Text(current.url) #[size: 12, color: 0x525A66]
-                }
-                Column #[p: 32, gap: 16] {
-                    Text(hostOf(current.url) == "" ? "A new tab" : hostOf(current.url))
-                        #[size: 30, weight: bold, color: 0x1E2430]
-                    Text("This page is drawn by Byard. In a window, the page above it is an OS view: a platform view byld places, and the OS composites.")
-                        #[size: 14, color: 0x525A66, width: 620]
-                    Row #[gap: 12] {
-                        Column #[width: 220, height: 110, bg: 0xFFFFFF, radius: 10, p: 14, gap: 6] {
-                            Text("Platform view") #[size: 13, weight: bold, color: 0x1E2430]
-                            Text("The web engine keeps its own process and pixels; Byard never sees them.")
-                                #[size: 11, color: 0x6A7280]
-                        }
-                        Column #[width: 220, height: 110, bg: 0xFFFFFF, radius: 10, p: 14, gap: 6] {
-                            Text("External texture") #[size: 13, weight: bold, color: 0x1E2430]
-                            Text("The producer's frames arrive as GPU memory Byard draws like any quad.")
-                                #[size: 11, color: 0x6A7280]
-                        }
-                    }
-                    Text("Tabs here sleep: a hidden tab's OS view is destroyed, and its address and history stay in Byard's state.")
-                        #[size: 13, color: 0x525A66, width: 620]
-                }
-            }
-
-            // The page itself. `when` unmounts it, which destroys the OS view;
-            // waking the tab mounts a fresh one from the state kept above.
+        Column #[grow: 1, bg: 0x141922, secondary => menu = true] {
             when !current.sleeping {
-                WebView #[url: current.url, title: current.title, progress: current.progress]
+                WebView #[
+                    grow: 1,
+                    url: current.url,
+                    title(t) => tabs = setTitle(tabs, active, t),
+                    progress(p) => tabs = setProgress(tabs, active, p),
+                    navigated(u) => pageNavigated(u),
+                ] as page
             } else {
                 Column #[grow: 1, bg: 0x141922, align: center, justify: center, gap: 14] {
                     Text("This tab is asleep") #[size: 20, color: 0xE8ECF3]
-                    Text("Its page view is gone; the address, the title and the history are kept.")
-                        #[size: 13, color: 0x9AA2B1]
+                    Text(current.url) #[size: 13, color: 0x9AA2B1]
                     Row #[gap: 10] {
                         Button("Wake it") #[
                             bg: 0x5B8DEF,

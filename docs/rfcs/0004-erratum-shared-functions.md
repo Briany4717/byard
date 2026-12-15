@@ -35,6 +35,7 @@ Not every call site can share one lowering without changing semantics or diagnos
 - **Action-position mismatch.** A body containing `Assign`, `Postfix`, or `Return` records whether `action_depth > 0` when lowered; a call site with the opposite `action_depth` status falls back to inlining so `EffectInPureContext` fires where expected.
 - **Errors, diagnostics, reactive edits, or recursion.** If lowering a body produces any `CompileError`, closure diagnostic, or `ReactiveCtx` edit (including `RecursiveFunction` via `inlining` / `inlining_ids`), the lowering is not cached in `FnCache`, so subsequent calls or reloads still report every error at its body span and never bypass recursion detection.
 - **Arity mismatches.** Malformed calls (`ArityMismatch`, `CallbackArityMismatch`) keep the historical inlining fallback.
+- **Function-typed parameters (`Fn(...)`) and function arguments (`FnOrigin::Argument`).** A callee with a `Fn(...)` parameter binds a callable (`Value::Fn` or `Value::Memo`) in `self.env` while its body is lowered, and a lambda or view `fn` passed as an argument (`FnOrigin::Argument`) captures its caller's lexical `env` and stack-bound parameters (`LAMBDA_ARGS`, `CURRENT_PAYLOAD`, and `FN_ARGS` slots) per call site. Both the call to the function-taking callee and calls to `FnOrigin::Argument` keep inlining, while callers of those functions (for example a shared `fn` calling `apply(x => x + k, v)`) still share their own bodies.
 
 ## 3. Summary
 

@@ -598,3 +598,107 @@ View Main() {
     interp.render(&tree, &mut frame, 400.0, 400.0);
     assert_eq!(frame.texts()[0].text, "first -> [first]");
 }
+
+#[test]
+fn apply_lambda_sample_called_from_many_sites_with_different_k() {
+    let mut calls = String::new();
+    for k in 0..30 {
+        let v = k + 1;
+        let _ = writeln!(calls, "        Text(\"s{k}={{apply(x => x + {k}, {v})}}\")");
+    }
+    let src = format!(
+        r#"
+fn apply(f: Fn(Int) -> Int, k: Int) -> Int => f(k)
+
+View Main() {{
+    var base = 10
+    var act_out = 0
+    fn add_base(x: Int) -> Int => x + base
+    let run = (k: Int) => {{ act_out = apply(x => x + k, 2) }}
+    Column {{
+{calls}        Text("named={{apply(add_base, 7)}}")
+        Text("act={{act_out}}")
+        Button("go") #[width: 100, height: 30] => {{
+            base = 25
+            run(40)
+        }}
+    }}
+}}
+"#
+    );
+    let mut app = App::start(&src);
+    let texts = app.texts();
+    assert_eq!(texts.len(), 33);
+    for k in 0..30 {
+        assert_eq!(texts[k], format!("s{k}={}", k + (k + 1)));
+    }
+    assert_eq!(texts[30], "named=17");
+    assert_eq!(texts[31], "act=0");
+    assert_eq!(texts[32], "go");
+
+    app.tap("go");
+    let texts = app.texts();
+    assert_eq!(texts[30], "named=32");
+    assert_eq!(texts[31], "act=42");
+}
+
+#[test]
+fn a_shared_function_that_calls_a_function_taking_a_lambda() {
+    let mut calls = String::new();
+    for i in 1..=25 {
+        let k = i * 100;
+        let v = i;
+        let _ = writeln!(calls, "        Text(\"c{i}={{plus({k}, {v})}}\")");
+    }
+    let src = format!(
+        r#"
+fn apply(f: Fn(Int) -> Int, k: Int) -> Int => f(k)
+fn plus(k: Int, v: Int) -> Int => apply(x => x + k, v)
+
+View Main() {{
+    Column {{
+{calls}    }}
+}}
+"#
+    );
+    let app = App::start(&src);
+    let texts = app.texts();
+    assert_eq!(texts.len(), 25);
+    for i in 1..=25 {
+        assert_eq!(texts[i - 1], format!("c{i}={}", i * 100 + i));
+    }
+    // `plus` is shared and lowered once across all 25 call sites (alongside
+    // the one inlined lowering of `apply` and its lambda body inside `plus`).
+    assert_eq!(app.interp.functions_lowered(), 3);
+}
+
+#[test]
+fn a_lambda_argument_read_inside_a_keyed_for() {
+    let src = r#"
+type Row = { id: Int, k: Int }
+
+fn apply(f: Fn(Int) -> Int, k: Int) -> Int => f(k)
+fn plus(k: Int, v: Int) -> Int => apply(x => x + k, v)
+
+View Main() {
+    var rows: List<Row> = [
+        { id: 1, k: 10 },
+        { id: 2, k: 20 },
+    ]
+    let bump = (id: Int) => {
+        rows = rows.map(r => r.id == id ? { ..r, k: r.k + 5 } : r)
+    }
+    Column {
+        for row in rows key row.id {
+            Box #[height: 30, width: 250, tap => bump(row.id)] {
+                Text("direct={apply(x => x + row.k, 2)} shared={plus(row.k, 3)}")
+            }
+        }
+    }
+}
+"#;
+    let mut app = App::start(src);
+    assert_eq!(app.texts(), ["direct=12 shared=13", "direct=22 shared=23"]);
+    app.tap("direct=12 shared=13");
+    assert_eq!(app.texts(), ["direct=17 shared=18", "direct=22 shared=23"]);
+}

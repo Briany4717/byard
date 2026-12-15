@@ -190,7 +190,9 @@ fn collect_name_spans_in_members(members: &[Member], target_name: &str, out: &mu
                 collect_name_spans_in_expr(dur, target_name, out);
                 collect_name_spans_in_expr(action, target_name, out);
             }
-            Member::Lifecycle { action, .. } | Member::Measure { action, .. } => {
+            Member::Lifecycle { action, .. }
+            | Member::Measure { action, .. }
+            | Member::MemoryPressure { action, .. } => {
                 collect_name_spans_in_expr(action, target_name, out);
             }
             Member::Change {

@@ -1,0 +1,15 @@
+# The title bar's tabs are ordinary buttons inside a drag region (RFC-0073 §1).
+
+[[test]]
+name = "the title bar shows its tabs"
+expect = ['Window "Custom title bar"', 'Button "Docs"', 'Button "Search"', 'Button "+"']
+
+[[test]]
+name = "a tab press switches the page"
+steps = [{ tap = 'Button "Search"' }]
+expect = ['Label "Search"']
+
+[[test]]
+name = "the plus adds a tab"
+steps = [{ tap = 'Button "+"' }]
+expect = ['Button "Tab 2"']

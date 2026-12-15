@@ -420,6 +420,52 @@ fn a_steady_state_frame_creates_no_gpu_buffers() {
 }
 
 #[test]
+fn idle_gpu_memory_stays_within_budget() {
+    let _w = skip_without_gpu!(warm_up());
+    let snap = byard_core::gpu::snapshot();
+    let total = snap.total();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/budgets.toml");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let budgets: toml::Table = text
+        .parse()
+        .unwrap_or_else(|e| panic!("{} is not valid TOML: {e}", path.display()));
+    let ceiling = budgets
+        .get("memory")
+        .and_then(|s| s.get("gpu_idle_bytes"))
+        .and_then(toml::Value::as_integer)
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or_else(|| {
+            panic!(
+                "{} has no non-negative integer `gpu_idle_bytes` under [memory]",
+                path.display()
+            )
+        });
+
+    eprintln!(
+        "idle GPU memory (frame_budget): {total} bytes \
+         (redraw_target={}, instance_arena={}, glyph_atlas={}, vector_atlas={}, \
+         image_cache={}, layers={}, textures={}, staging={}, package={}), \
+         ceiling {ceiling} bytes",
+        snap.redraw_target,
+        snap.instance_arena,
+        snap.glyph_atlas,
+        snap.vector_atlas,
+        snap.image_cache,
+        snap.layers,
+        snap.textures,
+        snap.staging,
+        snap.package,
+    );
+    assert!(
+        total <= ceiling,
+        "tracked GPU memory for the idle reference scene is {total} bytes, over the ceiling of \
+         {ceiling} bytes in ci/budgets.toml [memory] gpu_idle_bytes. Raise the ceiling only on \
+         purpose (see RELEASING.md), stating the old value, the new one, and why."
+    );
+}
+
+#[test]
 fn a_steady_state_frame_never_rebuilds_the_layout_tree() {
     let mut w = skip_without_gpu!(warm_up());
 
@@ -695,6 +741,7 @@ impl FieldApp {
             payload: None,
             time_ms: 10,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         self.draw(&[
             at(byard_core::EventKind::PointerDown),
@@ -784,6 +831,133 @@ fn a_scene_with_no_text_field_keeps_no_editing_state_and_arms_nothing() {
     assert!(
         frame.text_input().is_none(),
         "and the platform is told there is no text input"
+    );
+}
+
+/// A steady frame that draws a persistent texture allocates no more than one
+/// that draws a solid box (RFC-0069 §10a).
+///
+/// The absolute per-frame allocation count belongs to wgpu and the font stack
+/// (see [`MAX_ALLOCATIONS_PER_FRAME`]); what this can isolate is the engine's
+/// own addition. The two frames below do the same amount of engine work, one
+/// native view, one batch, one draw, and differ only in that the second draws
+/// a persistent texture through `texture_quad` instead of a box through
+/// `solid_box`. If keeping, touching or binding a persistent texture
+/// allocated anything per frame, the second count would be the larger one.
+#[test]
+fn a_steady_frame_drawing_a_persistent_texture_allocates_no_more_than_a_plain_one() {
+    use byard_core::frame::{BoxInstance, ImageFit, Transform};
+    use byard_core::render::{
+        Layout, NativeProps, NativeView, NativeViewId, RenderCtx, TextureDesc, TextureFormat,
+        TextureKey,
+    };
+
+    /// One solid box, the baseline's whole emission.
+    struct Solid;
+
+    impl NativeProps for Solid {}
+
+    impl NativeView for Solid {
+        fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
+            let pipeline = cx.pipeline::<byard_core::encoder::SolidBoxPipeline>();
+            cx.emit(
+                pipeline,
+                &[BoxInstance {
+                    rect: layout.rect,
+                    color: [0.2, 0.4, 0.8, 1.0],
+                    radii: [0.0; 4],
+                    transform: Transform::IDENTITY,
+                    smooth: 0.0,
+                }],
+            );
+        }
+    }
+
+    /// One persistent texture, written once and drawn every frame.
+    struct Textured {
+        desc: TextureDesc,
+        wrote: bool,
+    }
+
+    impl NativeProps for Textured {}
+
+    impl NativeView for Textured {
+        fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
+            let texture = cx.texture(TextureKey::new(1), self.desc);
+            if !self.wrote {
+                cx.write_texture(texture.key(), (0, 0, 8, 8), vec![0x33u8; 8 * 8 * 4]);
+                self.wrote = true;
+            }
+            cx.draw_texture(texture, layout, ImageFit::Fill);
+        }
+    }
+
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping the persistent texture budget case");
+        return;
+    };
+    let mut enc = pollster::block_on(EncoderSubsystem::init(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        1.0,
+        PHYS_W,
+        PHYS_H,
+    ))
+    .expect("encoder init");
+    enc.update_viewport(Viewport::new(W, H), PHYS_W, PHYS_H, 1.0);
+    let target = make_target(&device);
+    let layout = Layout::new([8.0, 8.0, 48.0, 48.0]);
+
+    let solid_id = NativeViewId::new(1);
+    let textured_id = NativeViewId::new(2);
+    let mut solid = Solid;
+    let mut textured = Textured {
+        desc: TextureDesc::new((8, 8), TextureFormat::Rgba8Srgb),
+        wrote: false,
+    };
+    let mut frame = RenderFrame::new();
+
+    // Warm both paths: the first frames create the texture, the bind group and
+    // the arena's buffers, which no steady frame after them pays again.
+    for i in 0..4 {
+        frame.clear();
+        if i % 2 == 0 {
+            frame.render_native(solid_id, &mut solid, layout);
+        } else {
+            frame.render_native(textured_id, &mut textured, layout);
+        }
+        frame.request_full_redraw();
+        let cmd = enc
+            .encode_frame_from_relay(&target, &frame)
+            .expect("encode");
+        queue.submit(std::iter::once(cmd));
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    let measure = |enc: &mut EncoderSubsystem,
+                   frame: &mut RenderFrame,
+                   view: &mut dyn NativeView,
+                   id: NativeViewId|
+     -> usize {
+        frame.clear();
+        frame.render_native(id, view, layout);
+        frame.request_full_redraw();
+        count_allocations(|| {
+            let cmd = enc.encode_frame_from_relay(&target, frame).expect("encode");
+            queue.submit(std::iter::once(cmd));
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        })
+        .1
+    };
+
+    let plain = measure(&mut enc, &mut frame, &mut solid, solid_id);
+    let persistent = measure(&mut enc, &mut frame, &mut textured, textured_id);
+    eprintln!("persistent texture frame: {persistent} allocations, plain: {plain}");
+    assert!(
+        persistent <= plain,
+        "a steady frame drawing a persistent texture performed {persistent} \
+         allocations against {plain} for a plain box: the texture path must add none"
     );
 }
 

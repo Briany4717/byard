@@ -900,6 +900,61 @@ impl Theme {
     }
 }
 
+/// A colour role of the theme that Byard itself paints with, where no program
+/// wrote one: the menus it builds (RFC-0071). Each names a token of the base
+/// scheme, so a role cannot be misspelt into a lookup that finds nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// `surface`: a menu bar.
+    Surface,
+    /// `surfaceContainer`: an open menu.
+    SurfaceContainer,
+    /// `onSurface`: an item's label.
+    OnSurface,
+    /// `onSurfaceVariant`: an item's shortcut.
+    OnSurfaceVariant,
+    /// `outlineVariant`: a separator.
+    OutlineVariant,
+}
+
+impl Role {
+    /// Every role, for the test that each one is in the base scheme.
+    pub const ALL: [Self; 5] = [
+        Self::Surface,
+        Self::SurfaceContainer,
+        Self::OnSurface,
+        Self::OnSurfaceVariant,
+        Self::OutlineVariant,
+    ];
+
+    /// The token the role is looked up by.
+    #[must_use]
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::Surface => "surface",
+            Self::SurfaceContainer => "surfaceContainer",
+            Self::OnSurface => "onSurface",
+            Self::OnSurfaceVariant => "onSurfaceVariant",
+            Self::OutlineVariant => "outlineVariant",
+        }
+    }
+}
+
+impl Theme {
+    /// The colour of `role`: the theme's own, else Byard's base scheme's, so a
+    /// theme that leaves a token out still gets a readable colour for it.
+    #[must_use]
+    pub fn role_color(&self, role: Role, dark: bool) -> i64 {
+        let token = role.token();
+        self.color(token, dark).unwrap_or_else(|| {
+            let base = if dark { BASE_DARK } else { BASE_LIGHT };
+            base.iter()
+                .find(|(k, _)| *k == token)
+                .map_or(0, |(_, v)| *v)
+        })
+    }
+}
+
 impl Default for Theme {
     fn default() -> Self {
         Self::byard_base()
@@ -1012,5 +1067,30 @@ mod tests {
         assert_eq!(FontWeight::parse("700"), Some(FontWeight::Bold));
         assert_eq!(FontWeight::parse("nope"), None);
         assert_eq!(FontWeight::Medium.axis(), 500);
+    }
+
+    #[test]
+    fn every_role_byard_paints_with_is_in_both_base_schemes() {
+        // A role missing here would fall back to black: the menus were drawn
+        // black on black when they asked for `surface_container`.
+        for role in Role::ALL {
+            for (base, name) in [(BASE_LIGHT, "light"), (BASE_DARK, "dark")] {
+                assert!(
+                    base.iter().any(|(k, _)| *k == role.token()),
+                    "{role:?} ({}) is not in the {name} base scheme",
+                    role.token()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_theme_without_a_role_falls_back_to_the_base_scheme() {
+        let mut t = Theme::byard_base();
+        for scheme in t.schemes.values_mut() {
+            scheme.remove("surfaceContainer");
+        }
+        assert_eq!(t.role_color(Role::SurfaceContainer, false), 0x00F1_ECF4);
+        assert_eq!(t.role_color(Role::SurfaceContainer, true), 0x001E_2022);
     }
 }

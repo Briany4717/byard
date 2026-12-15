@@ -1,5 +1,5 @@
 // Byard's own identity, built from the theme in byard.toml: paper, ink and one
-// orange signal, three typefaces, and shapes from print and drafting. The rules
+// amber signal, three typefaces, and shapes from print and drafting. The rules
 // are in docs/design/identity.md and docs/design/components.md.
 //
 // Run it (from the repo root):
@@ -8,8 +8,8 @@
 // What to look for:
 //   1. The buttons are a stem and a body: two boxes, 4 px apart, whose outer
 //      corners are round (`[theme.shape] shape_stem = [4, 2, 2, 4]`).
-//   2. Press one: its stem turns orange at once and the button sinks 2 px on
-//      the critically damped `press` spring. Let go and the orange dries back
+//   2. Press one: its stem turns amber at once and the button sinks 2 px on
+//      the critically damped `press` spring. Let go and the amber dries back
 //      to ink over 1.6 s, like fresh ink.
 //   3. The count sits in a square ink tag in Space Mono, because it is a figure.
 //   4. The cards are square. Nothing lifts, bounces or loops.
@@ -58,7 +58,7 @@ View Main() {
 }
 
 // A button in the identity: a stem and a body. The primary one is solid ink;
-// the other is outlined. The stem carries the state: it turns orange while the
+// the other is outlined. The stem carries the state: it turns amber while the
 // button is pressed and dries back to ink when it is let go.
 View Action(label: Str, primary: Bool = false, on_tap: Fn() = {}) {
     inject Theme as t

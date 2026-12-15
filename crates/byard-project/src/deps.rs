@@ -1365,7 +1365,21 @@ pub fn project_source_files(manifest: &Manifest) -> Result<Vec<SourceFile>, Proj
 /// alone, so a second call is harmless.
 pub fn declare_native_views(manifest: &Manifest) {
     for view in &manifest.native_views {
-        byard_core::render::registry::declare(&view.name, &view.props);
+        byard_core::render::registry::declare(
+            &view.name,
+            &view.props,
+            &view.events,
+            &view.commands,
+        );
+    }
+}
+
+/// Declares the elements `manifest`'s `[platform_views]` names (RFC-0069 §2):
+/// the OS views the app hosts. As `declare_native_views`, an app that
+/// registered the real ones is left alone, and a tool gets a stand-in.
+pub fn declare_platform_views(manifest: &Manifest) {
+    for view in &manifest.platform_views {
+        byard_core::render::platform::declare(&view.name, &view.props, &view.events);
     }
 }
 
@@ -1379,6 +1393,7 @@ pub fn resolve_project(
     let mut provider = FsProvider::new(manifest, lock);
     let files = project_source_files(manifest)?;
     declare_native_views(manifest);
+    declare_platform_views(manifest);
     let program = if manifest.library {
         byard_compiler::resolve::resolve_library_in(
             &manifest.name,
@@ -1458,8 +1473,10 @@ mod tests {
             theme: byard_compiler::interp::theme::Theme::byard_base(),
             dev: crate::manifest::DevConfig::default(),
             http: crate::manifest::HttpConfig::default(),
+            system: crate::manifest::SystemConfig::default(),
             watch_files: Vec::new(),
             native_views: Vec::new(),
+            platform_views: Vec::new(),
             icon: None,
             bundle: crate::manifest::BundleConfig::default(),
             edition: byard_compiler::edition::Edition::BASELINE,

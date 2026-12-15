@@ -27,7 +27,9 @@ use byard_compiler::resolve::{
     PackageProvider, SourceFile, resolve_library_in, resolve_program, resolve_program_in,
 };
 use byard_project::check::check_views_where;
-use byard_project::deps::{FsProvider, Lockfile, declare_native_views, project_source_paths};
+use byard_project::deps::{
+    FsProvider, Lockfile, declare_native_views, declare_platform_views, project_source_paths,
+};
 use byard_project::manifest::Manifest;
 
 use super::document::{Document, DocumentStore};
@@ -152,6 +154,7 @@ impl Project {
                 // A tool that cannot link the app's Rust still knows the
                 // elements it draws.
                 declare_native_views(&manifest);
+                declare_platform_views(&manifest);
                 Arc::new(manifest)
             }
         };

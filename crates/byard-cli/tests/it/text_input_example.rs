@@ -59,6 +59,7 @@ fn a_composition_shows_but_only_the_commit_reaches_the_echo() {
         payload: None,
         time_ms: t,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     let _ = step(
         &mut interp,
@@ -130,6 +131,7 @@ fn the_third_field_keeps_focus_as_its_message_appears_above_it() {
         payload,
         time_ms: t,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     step(&mut interp, vec![]);
     // `--tap 200,450`, then `--type a --type b --type c`: a frame each.

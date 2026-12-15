@@ -85,6 +85,10 @@ drives the stack.
 `swipe_back: true` lets the user drag from the left edge to pop. The screen follows
 the finger, completes if it passes halfway, and springs back if not. What is under
 the finger is the real previous screen, already there, not a picture of it.
+`gestures: true` is the same transition for a two-finger trackpad swipe: a rightward
+swipe pops, the screen follows the swipe's progress, and releasing under halfway
+cancels it. Forward is not a stack operation; handle the other direction with a
+`swipe` handler if the app has somewhere to go.
 `max_depth` limits how deep a stack may grow (10 by default, `0` for no limit), which
 catches a screen that keeps pushing itself.
 

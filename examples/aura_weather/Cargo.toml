@@ -25,5 +25,8 @@ image = { workspace = true, features = ["png"] }
 byard-project  = { path = "../../crates/byard-project" }
 byard-compiler = { path = "../../crates/byard-compiler" }
 byard-core     = { path = "../../crates/byard-core" }
+byard-test-gpu = { path = "../../crates/byard-test-gpu" }
+pollster       = { workspace = true }
+wgpu           = { workspace = true }
 # The budget tests read their ceilings from ci/budgets.toml.
 toml           = { workspace = true }

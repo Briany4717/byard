@@ -42,6 +42,22 @@ impl byard_core::render::NativeView for MissingNativeView {
     }
 }
 
+/// A gesture event's record, from its field names and values (RFC-0073 §3):
+/// the same shape as any other byld record, so `e.phase` is an ordinary field.
+fn gesture_record(fields: &[(&str, Value)]) -> Value {
+    Value::Record(
+        fields
+            .iter()
+            .map(|(name, value)| (crate::symbol::Symbol::intern(name), value.clone()))
+            .collect(),
+    )
+}
+
+/// A gesture phase as the text a handler compares with `.began` and the rest.
+fn phase_name(phase: byard_core::GesturePhase) -> Value {
+    Value::Str(phase.as_str().to_string())
+}
+
 /// One outstanding controller request a native view issued (RFC-0039).
 #[derive(Clone, Copy)]
 pub(super) struct NativeRequest {
@@ -65,6 +81,9 @@ pub(super) struct NativeRequest {
 pub(super) struct NativeTarget {
     /// Which live view, by slot.
     pub(super) slot: usize,
+    /// The element index the view was lowered as, when it has one, so a
+    /// keyboard event addressed to focus can find it (RFC-0069 §10c).
+    pub(super) elem: Option<u32>,
     /// Its on-screen rect in logical pixels.
     pub(super) rect: crate::interp::intrinsics::Rect,
     /// How many event handlers had been registered when the view was drawn.
@@ -135,8 +154,65 @@ impl Interpreter {
             return consumed;
         }
         let targets = self.native_targets.clone();
+        // RFC-0069 §10c: the event a native view sees carries what the engine
+        // knows about the gesture, not just where it was. All of it is `Copy`,
+        // so adding it allocates nothing per event.
+        let view_event = |ev: &byard_core::InputEvent, local: (f32, f32)| {
+            let (phase, precise) = ev.gesture();
+            ViewEvent {
+                kind: ev.kind,
+                local,
+                delta: ev.delta,
+                payload: ev.payload.clone(),
+                modifiers: ev.mods,
+                button: ev.button,
+                pointer: ev.pointer,
+                clicks: ev.clicks,
+                phase,
+                precise,
+                physical: ev.physical,
+                repeat: ev.repeat,
+            }
+        };
         for (i, ev) in events.iter().enumerate() {
             if !ev.kind.is_positional() {
+                // Keys, text and composition have no position: they go to the
+                // focused element, and to a native view only when that element
+                // is the view (RFC-0069 §10c).
+                if !matches!(
+                    ev.kind,
+                    byard_core::EventKind::KeyDown
+                        | byard_core::EventKind::KeyUp
+                        | byard_core::EventKind::TextInput
+                        | byard_core::EventKind::Composition
+                        | byard_core::EventKind::CompositionCommit
+                        | byard_core::EventKind::CompositionEnd
+                ) {
+                    continue;
+                }
+                let Some(focused) = self.router.focused() else {
+                    continue;
+                };
+                let Some(target) = targets.iter().find(|t| t.elem == Some(focused)) else {
+                    continue;
+                };
+                let r = target.rect;
+                let Some(entry) = self
+                    .native_views
+                    .get_mut(target.slot)
+                    .and_then(Option::as_mut)
+                else {
+                    continue;
+                };
+                let mut cx = byard_core::render::EventCtx::new();
+                if entry.view.on_event(
+                    &view_event(ev, (0.0, 0.0)),
+                    Layout::new([r.x, r.y, r.w, r.h]),
+                    &mut cx,
+                ) == Handled::Yes
+                {
+                    consumed[i] = true;
+                }
                 continue;
             }
             let (px, py) = ev.pos;
@@ -159,16 +235,10 @@ impl Interpreter {
                 };
                 let layout = Layout::new([r.x, r.y, r.w, r.h]);
                 let mut cx = byard_core::render::EventCtx::new();
-                let handled = entry.view.on_event(
-                    &ViewEvent {
-                        kind: ev.kind,
-                        local: layout.local((px, py)),
-                        delta: ev.delta,
-                        payload: ev.payload.clone(),
-                    },
-                    layout,
-                    &mut cx,
-                );
+                let handled =
+                    entry
+                        .view
+                        .on_event(&view_event(ev, layout.local((px, py))), layout, &mut cx);
                 if let Some(icon) = cx.cursor()
                     && let Some(slot_cursor) = self.native_cursors.get_mut(target.slot)
                 {
@@ -197,13 +267,18 @@ impl Interpreter {
         span: crate::diagnostics::Span,
     ) -> usize {
         let slot = self.native_views.len();
+        let id = byard_core::render::NativeViewId::new(self.next_native_view_id);
+        self.next_native_view_id = self.next_native_view_id.wrapping_add(1);
         if let Some(mut view) = byard_core::render::registry::create(name) {
             let wake_slot = std::sync::Arc::new(byard_core::relay::WakeSlot::new());
             let wake = self.wake_hub.wake_for(&wake_slot);
             let cx = byard_core::render::AttachCtx::new(&wake);
             view.attach(&cx);
-            self.native_views
-                .push(Some(NativeEntry { view, wake_slot }));
+            self.native_views.push(Some(NativeEntry {
+                view,
+                id,
+                wake_slot,
+            }));
         } else {
             // The catalog answered for this name a moment ago, so failing here
             // means the registry changed underneath the lowering, which is not
@@ -217,6 +292,7 @@ impl Interpreter {
             let wake_slot = std::sync::Arc::new(byard_core::relay::WakeSlot::new());
             self.native_views.push(Some(NativeEntry {
                 view: Box::new(MissingNativeView),
+                id,
                 wake_slot,
             }));
         }
@@ -364,6 +440,11 @@ impl Interpreter {
                     "pointer_move" => super::events::EventKind::PointerMove,
                     "scroll" => super::events::EventKind::Scroll,
                     "wheel" => super::events::EventKind::Wheel,
+                    // RFC-0073 §3: the trackpad gestures.
+                    "pinch" => super::events::EventKind::Pinch,
+                    "rotate" => super::events::EventKind::Rotate,
+                    "swipe" => super::events::EventKind::Swipe,
+                    "smart_zoom" => super::events::EventKind::SmartZoom,
                     // RFC-0021 advanced scroll behaviours (engine-fired).
                     "end_reached" => super::events::EventKind::EndReached,
                     "page_change" => super::events::EventKind::PageChange,
@@ -951,6 +1032,15 @@ impl Interpreter {
             }
         }
         let mut consumed = self.dispatch_to_native_views(events);
+        // RFC-0069 §10c: a press a native view took is still a click on an
+        // element in the Tab order, so it focuses the view under it. The view
+        // handled the press itself; this only moves focus.
+        for (i, ev) in events.iter().enumerate() {
+            if consumed[i] && ev.kind == CoreKind::PointerDown {
+                self.router
+                    .focus_at(&mut self.ctx, Some(&self.atlas), ev.pos);
+            }
+        }
         // RFC-0040: composition is engine state, applied here rather than
         // routed to an app handler, and never offered to anything else.
         self.apply_composition(events, &mut consumed);
@@ -980,6 +1070,18 @@ impl Interpreter {
                         if self.theme_is_dark() != *dark {
                             self.set_theme_dark(*dark);
                         }
+                    }
+                }
+                CoreKind::Open => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Open(item)) = ev.payload.as_ref() {
+                        self.apply_open(item.url.as_deref(), item.path.as_deref());
+                    }
+                }
+                CoreKind::NotificationClick => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::NotificationClick(id)) = ev.payload.as_ref() {
+                        self.apply_notification_click(id);
                     }
                 }
                 CoreKind::AccessFocus => {
@@ -1018,6 +1120,22 @@ impl Interpreter {
                         }
                     }
                 }
+                // The platform's menu chose something (RFC-0071 §3): the
+                // item's action, or an Edit command for the focused field.
+                CoreKind::MenuCommand => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Menu(command)) = ev.payload.as_ref() {
+                        self.apply_menu_command(command);
+                    }
+                }
+                // RFC-0069 §8: an action on a node a view described goes to
+                // the view, whole, rather than becoming the tap it resembles.
+                CoreKind::AccessAction => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Access { element, action }) = ev.payload.clone() {
+                        self.run_access_action(element, action);
+                    }
+                }
                 CoreKind::SurfaceVisibility => {
                     consumed[i] = true;
                     if let Some(InputPayload::Bool(visible)) = ev.payload.as_ref() {
@@ -1037,6 +1155,14 @@ impl Interpreter {
                         }
                     }
                 }
+                // Where the platform's window buttons are (RFC-0073 §1): the
+                // signals behind `window.safe_insets`, nothing to route.
+                CoreKind::SafeInsets => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::Insets(insets)) = ev.payload {
+                        self.set_safe_insets(ev.surface, insets);
+                    }
+                }
                 // A surface's close request is the program's, not an
                 // element's (RFC-0068 §2).
                 CoreKind::CloseRequest
@@ -1045,11 +1171,32 @@ impl Interpreter {
                 | CoreKind::PopupDone => {
                     consumed[i] = true;
                 }
+                // A platform view's event belongs to the element that owns
+                // the view, not to the pointer router (RFC-0069 §2).
+                CoreKind::PlatformEvent => {
+                    consumed[i] = true;
+                    self.dispatch_platform_event(ev);
+                }
+                // The OS view's focus (a click on it or away from it) or a
+                // Tab it let go is Byard's focus to follow (RFC-0069 §7).
+                CoreKind::PlatformFocus => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::PlatformFocus { view, change }) = ev.payload.as_ref()
+                    {
+                        self.apply_platform_focus(*view, *change);
+                    }
+                }
                 // RFC-0073 §2: where the window is, for a drag that ends
                 // outside and reports a screen point.
                 CoreKind::WindowPosition => {
                     consumed[i] = true;
                     self.router.set_window_origin(ev.pos);
+                }
+                CoreKind::MemoryPressure => {
+                    consumed[i] = true;
+                    if let Some(InputPayload::MemoryPressure(level)) = ev.payload.as_ref() {
+                        self.handle_memory_pressure(*level);
+                    }
                 }
                 _ => {}
             }
@@ -1077,6 +1224,10 @@ impl Interpreter {
                     CoreKind::LongPress => CompKind::LongPress,
                     CoreKind::DoubleTap => CompKind::DoubleTap,
                     CoreKind::Secondary => CompKind::Secondary,
+                    CoreKind::Pinch => CompKind::Pinch,
+                    CoreKind::Rotate => CompKind::Rotate,
+                    CoreKind::Swipe => CompKind::Swipe,
+                    CoreKind::SmartZoom => CompKind::SmartZoom,
                     // RFC-0073 §2: dropping onto an element.
                     CoreKind::DragOver => CompKind::DragOver,
                     CoreKind::DragLeave => CompKind::DragLeave,
@@ -1092,12 +1243,20 @@ impl Interpreter {
                     | CoreKind::AccessSelect
                     | CoreKind::CloseRequest
                     | CoreKind::SurfaceResized
+                    | CoreKind::SafeInsets
                     | CoreKind::Screens
                     | CoreKind::PopupDone
+                    | CoreKind::MenuCommand
+                    | CoreKind::Open
+                    | CoreKind::NotificationClick
+                    | CoreKind::PlatformFocus
+                    | CoreKind::PlatformEvent
+                    | CoreKind::AccessAction
                     | CoreKind::SurfaceVisibility
-                    | CoreKind::WindowPosition => {
+                    | CoreKind::WindowPosition
+                    | CoreKind::MemoryPressure => {
                         unreachable!(
-                            "composition, window focus, scheme and accessibility events are consumed before routing"
+                            "composition, window focus, scheme, accessibility, popup and menu events are consumed before routing"
                         )
                     }
                 };
@@ -1112,11 +1271,55 @@ impl Interpreter {
                     InputPayload::Key(k) => Value::Str(k.clone()),
                     // Only a `Composition` carries one, and those are consumed.
                     InputPayload::Preedit { text, .. } => Value::Str(text.clone()),
-                    // Only `Screens` carries one, and it is consumed.
-                    InputPayload::Screens(_) => Value::Str(String::new()),
+                    // Only `Screens`, `Open`, `MenuCommand`, `SafeInsets`, a
+                    // notification click, `PlatformEvent`, `PlatformFocus` and
+                    // `Access` carry one, and each is consumed before routing.
+                    InputPayload::Screens(_)
+                    | InputPayload::Open(_)
+                    | InputPayload::Menu(_)
+                    | InputPayload::Insets(_)
+                    | InputPayload::NotificationClick(_)
+                    | InputPayload::Platform { .. }
+                    | InputPayload::PlatformFocus { .. }
+                    | InputPayload::Access { .. } => {
+                        Value::Str(String::new())
+                    }
+                    // RFC-0073 §3: the gesture records a handler reads as
+                    // `e.phase`, `e.scale`, `e.direction`, ...
+                    InputPayload::Wheel { phase, precise } => gesture_record(&[
+                        ("dx", Value::Float(f64::from(ev.delta.0))),
+                        ("dy", Value::Float(f64::from(ev.delta.1))),
+                        ("phase", phase_name(*phase)),
+                        ("precise", Value::Bool(*precise)),
+                    ]),
+                    InputPayload::Pinch { scale, phase } => gesture_record(&[
+                        ("scale", Value::Float(*scale)),
+                        ("phase", phase_name(*phase)),
+                    ]),
+                    InputPayload::Rotate { angle, phase } => gesture_record(&[
+                        ("angle", Value::Float(*angle)),
+                        ("phase", phase_name(*phase)),
+                    ]),
+                    InputPayload::Swipe {
+                        direction,
+                        phase,
+                        progress,
+                    } => gesture_record(&[
+                        ("direction", Value::Str(direction.as_str().to_string())),
+                        ("phase", phase_name(*phase)),
+                        ("progress", Value::Float(*progress)),
+                    ]),
+                    InputPayload::SmartZoom { at } => gesture_record(&[(
+                        "at",
+                        gesture_record(&[
+                            ("x", Value::Float(f64::from(at.0))),
+                            ("y", Value::Float(f64::from(at.1))),
+                        ]),
+                    )]),
                     // RFC-0073 §2: what a drop delivered, as the record a
                     // `drop`/`drag_over` handler reads.
                     InputPayload::Drop(data) => drop_record(data),
+                    InputPayload::MemoryPressure(level) => Value::Str(level.as_str().to_string()),
                 });
                 CompEvent {
                     kind,
@@ -1135,6 +1338,14 @@ impl Interpreter {
         // per-line step); trackpad `Scroll` deltas are already pixels. Done here,
         // before the render, so the same tick paints the new offset (paint-time
         // translate, no relayout).
+        // A precise wheel arrives as a `wheel` and, for the apps that still
+        // listen to the older event, as a `scroll` too (RFC-0012 §A). The view
+        // must move once, so the `scroll` copies are skipped when the wheel
+        // that stands for them is in the same batch (RFC-0073 §3).
+        let precise_wheel = events.iter().any(|e| {
+            e.kind == CoreKind::Wheel
+                && matches!(e.payload, Some(InputPayload::Wheel { precise: true, .. }))
+        });
         for (i, ev) in events.iter().enumerate() {
             if consumed[i] {
                 // A native view took this wheel event (a chart panning its own
@@ -1142,7 +1353,16 @@ impl Interpreter {
                 // scroll on it.
                 continue;
             }
+            if ev.kind == CoreKind::Scroll && precise_wheel {
+                continue;
+            }
+            // A precise wheel is already in pixels; a line wheel is not.
+            let (phase, precise) = match ev.payload {
+                Some(InputPayload::Wheel { phase, precise }) => (Some(phase), precise),
+                _ => (None, false),
+            };
             let step = match ev.kind {
+                CoreKind::Wheel if precise => 1.0,
                 CoreKind::Wheel => WHEEL_LINE_PX,
                 CoreKind::Scroll => 1.0,
                 _ => continue,
@@ -1197,10 +1417,66 @@ impl Interpreter {
             if let Some(elem) = t.elem {
                 self.scroll_quiet.insert(elem, self.frame_seq);
                 self.snap_anims.remove(&elem);
-                if let Some((axis, _)) = Self::scrollable_axis(&t) {
+                if phase == Some(byard_core::GesturePhase::Momentum) {
+                    // The platform's inertia is the deltas themselves
+                    // (RFC-0073 §3): measuring them as velocity would fling
+                    // the view a second time when the settle runs.
+                    self.scroll_vel.remove(&elem);
+                    self.scroll_vel_last.remove(&elem);
+                } else if let Some((axis, _)) = Self::scrollable_axis(&t) {
                     let off = self.peek_scroll(axis.sig);
                     self.record_scroll_velocity(elem, off, ev.time_ms);
                 }
+                // A precise scroll that ended where the view cannot move any
+                // further has nowhere to glide: stop now, not after the
+                // settle's quiet frames.
+                if phase == Some(byard_core::GesturePhase::Ended)
+                    && precise
+                    && !self.can_nudge(&t, dx, dy)
+                {
+                    self.snap_anims.remove(&elem);
+                    self.scroll_vel.remove(&elem);
+                    self.scroll_vel_last.remove(&elem);
+                }
+            }
+        }
+
+        // RFC-0073 §3: a two-finger swipe on a `NavStack` with `gestures: true`
+        // drives the same interactive pop the edge swipe does, the transition
+        // following the gesture's progress and cancelling under halfway when
+        // it is released.
+        for (i, ev) in events.iter().enumerate() {
+            if consumed[i] || ev.kind != CoreKind::Swipe {
+                continue;
+            }
+            let Some(InputPayload::Swipe {
+                direction,
+                phase,
+                progress,
+            }) = ev.payload
+            else {
+                continue;
+            };
+            match phase {
+                byard_core::GesturePhase::Began => {
+                    if direction == byard_core::SwipeDirection::Right {
+                        self.begin_nav_gesture(ev.pos);
+                    }
+                }
+                byard_core::GesturePhase::Changed => self.drive_nav_gesture(progress),
+                byard_core::GesturePhase::Ended => {
+                    if self.nav_swipe.is_some() {
+                        self.drive_nav_gesture(progress);
+                        self.release_nav_swipe();
+                    }
+                }
+                byard_core::GesturePhase::Cancelled => {
+                    if self.nav_swipe.is_some() {
+                        self.drive_nav_gesture(0.0);
+                        self.release_nav_swipe();
+                    }
+                }
+                byard_core::GesturePhase::Momentum => {}
             }
         }
 
@@ -1350,6 +1626,26 @@ impl Interpreter {
                 let _ = self.fire_shortcut(ev.mods, key);
             }
         }
+        // RFC-0069 §7: a press on unfocusable Byard content still takes focus
+        // back from an OS view.
+        if events.iter().enumerate().any(|(i, ev)| {
+            !consumed[i]
+                && ev.kind == CoreKind::PointerDown
+                && self
+                    .router
+                    .focusable_at(Some(&self.atlas), ev.pos)
+                    .is_none()
+        }) && self.router.focused().is_some_and(|f| {
+            self.platform
+                .as_ref()
+                .is_some_and(|p| p.views.iter().flatten().any(|e| e.elem == Some(f)))
+        }) {
+            self.router.move_focus(&mut self.ctx, None, false);
+        }
+        // A secondary press on an element with a `ContextMenu` recorded where
+        // it happened; the menu is built now that the tree is settled.
+        self.take_pending_context_menu();
+        self.take_pending_menu_activation();
         self.router.forget_address();
         self.reveal_focus(focused);
         // RFC-0040 §6: routing may have moved focus away from a composition.

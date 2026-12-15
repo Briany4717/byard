@@ -12,15 +12,15 @@ engine's built-in `byard-base` theme stays a neutral starting point.
 
 ## The idea in one line
 
-A drafting table that moves: warm paper, near-black ink, one orange signal, and
+A drafting table that moves: warm paper, near-black ink, one amber signal, and
 shapes taken from the tools of print and technical drawing. Crop marks frame
-what has focus, a dimension tag carries a measured value, fresh ink is orange
+what has focus, a dimension tag carries a measured value, fresh ink is amber
 and dries to black, and things move in visible steps, like a plotter.
 
 ## Five principles
 
 1. **Paper, ink, one signal.** Most of a screen is paper, the text is ink, and
-   orange appears once or twice: the action that matters, or ink that is still
+   amber appears once or twice: the action that matters, or ink that is still
    wet. Colour is a decision, not decoration.
 2. **Every shape is a tool with a job.** A shape comes from print or drafting
    and says something: crop marks mean focus, a dog-ear means unsaved changes, a
@@ -31,32 +31,57 @@ and dries to black, and things move in visible steps, like a plotter.
    held or is measured: a disc, a washer, the D of a protractor, the outer ends
    of a stem and body. A 6 px radius on everything is a shape with no opinion.
 4. **Motion is a mechanism.** Things change in a few visible steps, like an
-   odometer or a plotter's pen, and never overshoot. New ink prints in orange
+   odometer or a plotter's pen, and never overshoot. New ink prints in amber
    and dries. Nothing loops unless work is running.
 5. **Print, not glass.** Shadows are hard offsets with no blur, like ink a
-   little off register. Borders come from the mark's line weights. No
+   little off register. Borders use drafting line weights. No
    gradients, glass or glow on identity surfaces.
 
 ## The mark
 
-The mark is a lowercase **b** built from two blocks, a straight stem and a
-squared bowl, inside a thin registration frame. Three hollow corner markers sit
-on the frame; the fourth corner is a solid orange square.
+The mark is a firefly seen from above: a head, two open wings and one amber
+light between them. A firefly lights up only when it needs to, and Byard draws
+only when something wakes it. The wings are the two halves of an app, byld and
+Rust. Head and wings are ink (paper on a dark ground) and the light is
+`signal-500`, flat, with no glow.
 
 | File | Use |
 |------|-----|
 | `assets/brand/byard-mark-light.svg` | Light grounds |
 | `assets/brand/byard-mark-dark.svg` | Dark grounds |
-| `assets/brand/byard-icon.svg`, `logo.png` at the root | App icon and favicon: always the dark tile, whatever the page theme |
+| `assets/brand/byard-logo-light.svg`, `byard-logo-dark.svg` | The mark beside the name, for light and dark grounds |
+| `assets/brand/byard-mark-mono.svg` | One colour, taken from the text around it: stamps, engraving, one-ink print |
+| `assets/brand/byard-icon.svg`, `logo.png` at the root | App icon: always the dark tile, whatever the page theme |
+| `docs/guide/theme/favicon.svg`, `favicon.png` | Favicon: a drawing of its own, with a bigger light and wider gaps |
 | `assets/brand/byld-icon.svg`, `byld-file-*.svg` | The byld language and its files |
 
 - Use the files as they are. Do not recolour, outline, rotate, animate or
-  redraw the mark, and never separate the orange square from the b. The motion
+  redraw the mark, and never separate the light from the wings. The motion
   language is for the interface, never for the logo.
-- Keep clear space of one corner-marker width (about 8% of the mark) around it.
-- The full mark from 48 px up; below that, the icon. The icon from 24 px.
+- The name in the logo is drawn, not set in a typeface. Use the logo files, and
+  do not set the name in Gantari beside the mark.
+- Keep clear space of the light's width (about a quarter of the mark) around it.
+- The mark and the icon from 24 px; below that, the favicon drawing.
 - Swap the light and dark marks with `prefers-color-scheme` (a `<picture>` on
   the web) wherever the theme can change.
+
+## Icons
+
+Byard's icons are in `assets/icons`, one SVG each, drawn by
+`assets/icons/draw.py` from the centre lines of their strokes.
+
+- A 24 px grid, with 3 px kept clear at the edges.
+- Strokes 1.5 px, the line weight of a control's border, with square ends and
+  mitred corners. An arrow has a solid head, like a dimension line.
+- Filled paths only, painted with `currentColor`, so `VectorIcon` reads them
+  and the icon takes the colour of the text beside it: ink, or paper on ink.
+- Separate strokes never overlap. Where two meet, one stops flat on the other's
+  edge, because overlapping outlines leave marks in the engine's atlas.
+- An icon carries the same meaning as the shape it is drawn from: the tag is a
+  dimension tag and holds a value, the crop marks mean focus. There is no
+  dog-ear on the document icon, because a dog-ear means unsaved.
+- Add an icon to `ICONS` in `draw.py` and run it; do not edit the SVG files by
+  hand.
 
 ## Colour
 
@@ -73,30 +98,32 @@ and dark, under the same names (`paper_100` there is `t.paper100` in byld).
 | `ink-300` | `#64666C` | `#94928B` | Tertiary and disabled text |
 | `line-100` | `#CFCABD` | `#33353C` | Decorative dividers only |
 | `line-200` | `#64666C` | `#94928B` | The border of a control |
-| `signal-500` | `#E0531A` | `#FF6A2B` | The action colour: a fill or a shape |
-| `signal-600` | `#B23F0C` | `#FF8F5C` | Signal as text or a link on paper |
-| `signal-100` | `#FBDCCC` | `#3D1E10` | A selected or highlighted surface |
+| `signal-500` | `#E8A300` | `#FFC03A` | The action colour: a fill or a shape |
+| `signal-600` | `#8A5A00` | `#FFD27A` | Signal as text or a link on paper |
+| `signal-100` | `#FCEFC9` | `#3A2A08` | A selected or highlighted surface |
 | `on-signal` | `#101114` | `#101114` | Text on `signal-500`: ink, never white |
 | `cobalt-500` | `#2A56E0` | `#86A2FF` | Focus rings, links in running text, info |
 | `success-500` | `#00707A` | `#4FD1C5` | Done and success, with a word or icon |
-| `warning-500` | `#8F5300` | `#F2B65A` | Warnings, with a word or icon |
+| `warning-500` | `#B23F0C` | `#FF8F5C` | Warnings, with a word or icon |
 | `danger-500` | `#B8174A` | `#FF7AA2` | Errors and destructive actions, with a word or icon |
 
 Rules:
 
 - **Proportion.** Roughly 80% paper, 15% ink, 5% signal. One `signal-500` fill
-  per region of a screen: if two buttons are orange, neither is primary.
+  per region of a screen: if two buttons are amber, neither is primary.
 - **Text contrast.** Every `ink-*`, `signal-600`, `cobalt-500` and status
   token holds 4.5:1 or more on every paper step, in both schemes.
-  `signal-500` is 3.1:1 to 3.7:1 on light paper: a fill, a shape or text of
-  24 px and up, never body text.
-- **On orange, ink.** White on `signal-500` fails contrast. Text and icons on
+  `signal-500` is 1.7:1 to 2.1:1 on light paper: a fill or a shape, never
+  text, whatever its size. Signal as text on paper is `signal-600`. On dark
+  paper `signal-500` is 10:1 and up and can carry text.
+- **On amber, ink.** White on `signal-500` fails contrast. Text and icons on
   it are `on-signal`.
 - **Cobalt is the counterpoint, not a second brand colour.** It is for focus
-  and information, and never sits beside orange as its equal.
-- **Status never rides on hue alone.** `danger-500` is a crimson, 36° away from
-  the signal's orange, but it still carries a word or an icon, and a danger
-  fill never sits next to a signal fill.
+  and information, and never sits beside amber as its equal.
+- **Status never rides on hue alone.** `danger-500` is a crimson, about 60°
+  away from the signal's amber, and `warning-500` is an orange between them,
+  so none is read as the signal. Each still carries a word or an icon, and a
+  danger or warning fill never sits next to a signal fill.
 - **`line-100` is never the only edge of a control.** It is about 1.5:1, below
   the 3:1 a control's border needs; use `line-200` there.
 - **byard-base roles.** The identity theme also maps the built-in roles
@@ -108,12 +135,12 @@ Rules:
 
 | Family | Token family | Use |
 |--------|--------------|-----|
-| Space Grotesk (variable, used at 400 and 500) | `display` | Display and headline styles: names, headings, big numbers |
+| Gantari (variable, used at 400 and 500) | `display` | Display and headline styles: names, headings, big numbers |
 | Manrope (variable, used at 400 and 500) | `ui` | Body and label styles: all interface and running text |
 | Space Mono (400) | `mono` | Code, technical labels, version tags, figures |
 
-Space Grotesk was drawn from Space Mono, so the two read as one family with two
-voices. All three are SIL OFL 1.1; the files and licences are in
+Gantari is wide and geometric and Manrope narrower and humanist, so at the same
+weight a heading never reads as larger body text. All three are SIL OFL 1.1; the files and licences are in
 `crates/byard-cli/examples/assets/fonts/`.
 
 | Style | Size / line | Weight | Use |
@@ -139,7 +166,7 @@ Rules:
 
 - Two weights: regular (400) for text, medium (500) for headings, labels and
   emphasis. Nothing is semibold or bold.
-- Display sizes track tight so the face reads as solid blocks, like the mark.
+- Display sizes track tight so the face reads as solid blocks.
   Text under 20 px is never tracked.
 - Sentence case everywhere, labels included. No style is set in capitals.
 - No italics: none of the three faces ships one here. Emphasis is medium
@@ -156,7 +183,8 @@ and each one has a meaning. Use a shape for its meaning, never as ornament.
 | Shape | Drawn as | Means | Where |
 |-------|----------|-------|-------|
 | Crop marks | Four L marks, 12 px long and 2 px thick, in ink, just outside a box's corners | Focus: "this is the thing" | Focus on every control, the island |
-| Stem and body | An 8 px stem beside the main block, the same height, 4 px apart, like the b's stem | The stem carries state: ink at rest, orange when pressed or busy | Button, floating button, list rows, snackbar |
+| Stem and body | An 8 px stem beside the main block, the same height, 4 px apart. A button has one at each end | The stem carries state: ink at rest, amber when pressed or busy | Button, floating button, list rows, snackbar |
+| Brackets | A plate between two 4 px stems, 4 px apart, each stem with a 12 px by 2 px arm at both ends that reaches over the plate's edge | A container: "these belong together". On hover the brackets close in 3 px in two steps and print amber, then dry | Cards and feature boxes on the site |
 | Crease | A fold line that a surface opens from | Where a surface comes from | Menus and sheets |
 | Dog-ear | The top right corner folded over | Changed and not saved | Text field, documents |
 | Dimension tag (cota) | A tag with pointed ends and a mono label | A measured value: a time, a size, a name | Tooltips, durations, the active nav tab, timers |
@@ -177,7 +205,9 @@ How each is built in byld:
   are round and the corners that face each other are `radius_1`, so together
   they read as one form split in two: the stem `(4, 2, 2, 4)`, the body
   `(2, 12, 12, 2)`. The theme names them `shape_stem` and `shape_body`, and
-  the two halves of a D `shape_d_start` and `shape_d_end`.
+  the two halves of a D `shape_d_start` and `shape_d_end`. A button has a stem
+  at each end, so its body is `radius_1` all round and the second stem is the
+  first one turned round, `(2, 4, 4, 2)`.
 - **The dimension tag, set square, dog-ear, registration mark and crease** are
   `Canvas` paths (RFC-0031), drawn from the box's real width and height so a
   tag's points stay about 40% of its height at any length. Never stretch a
@@ -196,7 +226,7 @@ Rules:
   its look.
 - **Anchored surfaces open from their crease.** A menu or popover unfolds from
   the edge nearest the thing that opened it.
-- **One orange shape per region.** Orange is the action or wet ink, not a
+- **One amber shape per region.** Amber is the action or wet ink, not a
   shape's colour by default.
 - **Shapes change by steps.** When one shape becomes another (the floating
   button's stem becoming a panel, a loader cycling through the vocabulary), the
@@ -249,7 +279,7 @@ change you can count is a change you can follow.
 | `durationBase` | 260 ms | A shape morph (5 steps) and the scheme change |
 | `durationSlow` | 420 ms | A menu unfolding, the floating button opening |
 | `durationAmbient` | 900 ms | A tone strip's pulse while work runs |
-| `durationDry` | 1600 ms, ease in | Fresh ink drying from orange to ink |
+| `durationDry` | 1600 ms, ease in | Fresh ink drying from amber to ink |
 
 No spring overshoots. A spring with a damping ratio under 0.85 bounces, so it
 is off identity; the sample theme has none.
@@ -270,6 +300,10 @@ The motion ideas, each with its job:
   value, and it goes away when you let go.
 - **Detent (retén).** A slider or dial clicks into named stops; the thumb jumps
   to them by steps.
+- **Fireflies.** Behind the home page's hero a few points of light drift with
+  a breeze and blink. It is the one motion that is smooth and keeps going,
+  because it belongs to the mark and not to the interface. It holds still when
+  the system asks for less motion and stops while the hero is off screen.
 
 In byld today:
 
@@ -288,7 +322,7 @@ What each state does to an interactive element:
 | Hover | Unchanged | `paper-200` behind quiet controls; tooltips appear as dimension tags |
 | Pressed | Sinks 2 px, or onto its hard shadow | The stem turns `signal-500` |
 | Focus visible | Unchanged | Crop marks close in from 8 px to 4 px outside it |
-| Busy | Unchanged | The stem stays orange, the plotter or tone strip runs |
+| Busy | Unchanged | The stem stays amber, the plotter or tone strip runs |
 | Selected | Set-square handles, or solid ink in a tone strip | Fresh ink on the change |
 | Changed, not saved | Dog-ear | |
 | Error | Unchanged | A note in the margin in `danger-500`, with a word |
@@ -344,10 +378,10 @@ Before a pull request that changes how anything looks:
 
 | Place | State |
 |-------|-------|
-| The mark and icons (`assets/brand/`) | In the identity |
+| The mark (`assets/brand/`) and the icons (`assets/icons/`) | In the identity |
 | The home page (`site/`) | In the identity, in CSS |
 | The guide (`docs/guide/byard.css`) | In the identity, with a smaller set of tokens |
-| `crates/byard-cli/examples/identity` | In the identity: stem and body buttons, square cards, fresh ink on press |
+| `crates/byard-cli/examples/identity` | In the identity, but its buttons still have one stem: square cards, fresh ink on press |
 | The components in [components.md](components.md) | Chosen and shown on the demo page; not built in byld yet |
 | `byard-base`, the engine's default theme | Neutral and close to Material 3, on purpose for now |
 | `byard new`'s template | Blue on dark grey: not yet |

@@ -44,7 +44,7 @@ use crate::atlas::{LayoutAtlas, LeafSize};
 use crate::encoder::{EncoderSubsystem, TargetKey};
 use crate::evaluator::{EvaluatorTick, Signal, ViewArena};
 use crate::frame::{BoxInstance, TargetId, TargetKind, TextLine, Viewport};
-use crate::platform::{EventKind, InputPayload, KeyModifiers};
+use crate::platform::{EventKind, InputPayload};
 use crate::relay::Relay;
 use crate::surface::{HIDDEN_GRACE, SurfaceId, SurfaceVisibility};
 
@@ -221,6 +221,12 @@ impl Gpu {
         self.encoder.target_count()
     }
 
+    /// Makes `key`'s next frame redraw everything (see
+    /// [`EncoderSubsystem::force_full_redraw`]).
+    pub fn force_full_redraw(&mut self, key: TargetKey) -> bool {
+        self.encoder.force_full_redraw(key)
+    }
+
     /// Opens a round (see the type's docs).
     pub fn begin_round(&mut self) {
         self.encoder.begin_round();
@@ -230,6 +236,12 @@ impl Gpu {
     /// evicts once, after every surface that drew in it.
     pub fn end_round(&mut self) {
         self.encoder.end_round();
+    }
+
+    /// Trims shared GPU and CPU encoder caches under memory pressure
+    /// (RFC-0072 §4).
+    pub fn trim_memory_pressure(&mut self, level: crate::MemoryPressure) {
+        self.encoder.trim_memory_pressure(level);
     }
 
     /// Encodes `frame` for `key` into `texture` (the surface's current texture,
@@ -293,6 +305,8 @@ pub struct SurfaceTarget {
     swapchain_shrunk: bool,
     /// Physical size to restore when a shrunk swapchain becomes visible again.
     saved_size: (u32, u32),
+    /// Estimated swapchain allocation tracked under [`crate::gpu::Kind::Swapchain`].
+    swapchain: crate::gpu::Tracked<()>,
 }
 
 impl SurfaceTarget {
@@ -304,18 +318,32 @@ impl SurfaceTarget {
         key: TargetKey,
     ) -> Self {
         let saved_size = (config.width, config.height);
+        let swapchain = crate::gpu::Tracked::estimate(
+            crate::gpu::Kind::Swapchain,
+            crate::gpu::swapchain_bytes(&config),
+        );
         Self {
             id,
             surface,
             config,
             scale_factor,
             key,
+            swapchain,
             visibility: SurfaceVisibility::Visible,
             hidden_since: None,
             redraw_released: false,
             swapchain_shrunk: false,
             saved_size,
         }
+    }
+
+    /// Configures the surface with its current `config`, and counts the
+    /// swapchain at that size (RFC-0071): a minimised window's 1x1 swapchain
+    /// is counted as what it is.
+    fn reconfigure(&mut self, device: &wgpu::Device) {
+        self.surface.configure(device, &self.config);
+        self.swapchain
+            .resize(crate::gpu::swapchain_bytes(&self.config));
     }
 
     /// The surface this is the target of.
@@ -376,9 +404,17 @@ impl SurfaceTarget {
 /// Made when the first surface exists, because the adapter is chosen to be
 /// compatible with it and its format decides the pipelines'.
 struct Render {
+    /// The child surfaces promoted overlays draw into (RFC-0069 §6), by
+    /// overlay. Empty, and unallocated, until one is promoted.
+    overlays: Vec<OverlayTarget>,
+    /// The GPU bytes those surfaces hold (RFC-0072 §1).
+    overlay_memory: crate::render::OverlayMemory,
     gpu: Gpu,
     /// The adapter, kept to configure the surfaces added later.
     adapter: wgpu::Adapter,
+    /// The graphics instance the window's surfaces were made on, kept to make
+    /// a promoted overlay's child surface from an OS view.
+    instance: wgpu::Instance,
     /// The first surface, inline: a single-surface program has this and
     /// nothing else (RFC-0068 §10). [`SurfaceId::MAIN`] in one; the id of the
     /// first window in a program of several. Another surface takes its place
@@ -389,6 +425,20 @@ struct Render {
     others: Vec<SurfaceTarget>,
 }
 
+/// One promoted overlay's child surface (RFC-0069 §6): the swapchain the
+/// overlay is composited through above the platform views, and the target in
+/// the shared [`Gpu`] that draws into it.
+struct OverlayTarget {
+    id: crate::render::OverlayId,
+    /// The window surface the overlay is drawn in, so a target is only kept
+    /// by that surface's presents.
+    window: SurfaceId,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    key: TargetKey,
+    scale: f64,
+}
+
 impl Render {
     fn target(&self, id: SurfaceId) -> Option<&SurfaceTarget> {
         if self.main.id == id {
@@ -396,6 +446,215 @@ impl Render {
         } else {
             self.others.iter().find(|t| t.id == id)
         }
+    }
+}
+
+/// Draws one promoted overlay into its child surface, making the surface and
+/// its GPU target the first time it is shown (RFC-0069 §6).
+///
+/// A free function rather than a method so the caller can lend it the fields of
+/// [`Render`] one by one: it runs inside the platform presenter, while the
+/// presenter is borrowed from the same engine.
+fn show_overlay(
+    gpu: &mut Gpu,
+    adapter: &wgpu::Adapter,
+    overlays: &mut Vec<OverlayTarget>,
+    memory: &mut crate::render::OverlayMemory,
+    window: SurfaceId,
+    show: crate::render::OverlayShow,
+    overlay: &crate::render::PromotedOverlay,
+) -> Result<(), ByardError> {
+    let size =
+        crate::render::PhysicalSize::from_logical(show.rect.width, show.rect.height, show.scale);
+    if size.width == 0 || size.height == 0 {
+        return Ok(());
+    }
+    if let Some(at) = overlays.iter().position(|t| t.id == show.id) {
+        let target = &mut overlays[at];
+        if target.config.width != size.width || target.config.height != size.height {
+            target.config = configure_surface(
+                &target.surface,
+                adapter,
+                gpu.encoder.device(),
+                size.width,
+                size.height,
+                true,
+            );
+            gpu.resize_target(target.key, size.width, size.height, show.scale);
+            target.scale = show.scale;
+            memory.add(show.id, crate::render::OverlayMemory::swapchain_bytes(size));
+        } else if (target.scale - show.scale).abs() > f64::EPSILON {
+            gpu.resize_target(target.key, size.width, size.height, show.scale);
+            target.scale = show.scale;
+        }
+    } else {
+        let Some(surface) = show.surface else {
+            return Ok(());
+        };
+        let config = configure_surface(
+            &surface,
+            adapter,
+            gpu.encoder.device(),
+            size.width,
+            size.height,
+            true,
+        );
+        let format = config
+            .view_formats
+            .first()
+            .copied()
+            .unwrap_or(config.format);
+        if format != gpu.encoder.target_format() {
+            return Err(ByardError::RenderSurface(format!(
+                "an overlay surface draws in {format:?} but the program's pipelines \
+                 are built for {:?}",
+                gpu.encoder.target_format()
+            )));
+        }
+        let key = gpu.add_target(size.width, size.height, show.scale);
+        memory.add(show.id, crate::render::OverlayMemory::swapchain_bytes(size));
+        overlays.push(OverlayTarget {
+            id: show.id,
+            window,
+            surface,
+            config,
+            key,
+            scale: show.scale,
+        });
+    }
+    let Some(target) = overlays.iter_mut().find(|t| t.id == show.id) else {
+        return Ok(());
+    };
+    let texture = match target.surface.get_current_texture() {
+        wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+        wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+            target
+                .surface
+                .configure(gpu.encoder.device(), &target.config);
+            return Ok(());
+        }
+        wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+            return Ok(());
+        }
+        wgpu::CurrentSurfaceTexture::Validation => {
+            return Err(ByardError::RenderSurface(
+                "GPU validation error acquiring an overlay surface".to_string(),
+            ));
+        }
+    };
+    gpu.force_full_redraw(target.key);
+    let result = gpu.render_target(target.key, &texture.texture, &overlay.frame);
+    if result.is_ok() {
+        texture.present();
+    }
+    result
+}
+
+/// Presents one surface's frame through the platform presenter, which moves
+/// the OS views and draws the promoted overlays in the same platform
+/// transaction (RFC-0069 §3, §6).
+#[allow(clippy::too_many_arguments)]
+fn present_frame(
+    id: SurfaceId,
+    frame: wgpu::SurfaceTexture,
+    relay: &crate::relay::Relay,
+    relay_frame: &crate::frame::RenderFrame,
+    gpu: &mut Gpu,
+    adapter: &wgpu::Adapter,
+    instance: &wgpu::Instance,
+    overlays: &mut Vec<OverlayTarget>,
+    overlay_memory: &mut crate::render::OverlayMemory,
+    presenter: &mut dyn crate::render::PlatformPresenter,
+) -> Result<(), ByardError> {
+    let changes = relay.drain_platform_changes();
+    let promoted = relay_frame.promoted();
+    // `present` consumes the texture, so the `FnMut` the presenter calls
+    // takes it out of the slot: a presenter that forgot to call it would
+    // leave the texture to drop unpresented, which is the same outcome as
+    // never acquiring it.
+    let mut texture = Some(frame);
+    let mut present = || {
+        if let Some(texture) = texture.take() {
+            texture.present();
+        }
+    };
+    // The child surfaces are made by the presenter, inside its platform
+    // transaction, and drawn here, one at a time, so the overlay's present is
+    // in the same transaction as the window's (RFC-0069 §6).
+    let device = gpu.encoder.device().clone();
+    let format = gpu.encoder.target_format();
+    let mut seen: Vec<crate::render::OverlayId> = Vec::new();
+    let mut first_error = None;
+    {
+        let mut render_overlay = |show: crate::render::OverlayShow| {
+            let overlay_id = show.id;
+            let Some(overlay) = promoted.iter().find(|o| o.id == overlay_id) else {
+                return;
+            };
+            seen.push(overlay_id);
+            if let Err(e) = show_overlay(gpu, adapter, overlays, overlay_memory, id, show, overlay)
+            {
+                first_error.get_or_insert(e);
+            }
+        };
+        let mut host = crate::render::OverlayHost::new(
+            instance,
+            adapter,
+            &device,
+            format,
+            &mut render_overlay,
+        );
+        presenter.present(
+            id,
+            &changes,
+            relay_frame.placements(),
+            promoted,
+            Some(&mut host),
+            &mut present,
+        );
+    }
+    retain_overlays(gpu, overlays, overlay_memory, id, &seen);
+    first_error.map_or(Ok(()), Err)
+}
+
+/// Releases the child surfaces of overlays that are no longer shown this
+/// frame, and the GPU memory they held (RFC-0069 §6, RFC-0072 §1).
+fn retain_overlays(
+    gpu: &mut Gpu,
+    overlays: &mut Vec<OverlayTarget>,
+    memory: &mut crate::render::OverlayMemory,
+    window: SurfaceId,
+    seen: &[crate::render::OverlayId],
+) {
+    let mut at = 0;
+    while at < overlays.len() {
+        // Another window's presents do not decide this window's overlays.
+        if overlays[at].window != window || seen.contains(&overlays[at].id) {
+            at += 1;
+            continue;
+        }
+        let target = overlays.swap_remove(at);
+        memory.remove(target.id);
+        gpu.drop_target(target.key);
+    }
+}
+
+/// Releases every promoted overlay of a window that is going away.
+fn drop_window_overlays(
+    gpu: &mut Gpu,
+    overlays: &mut Vec<OverlayTarget>,
+    memory: &mut crate::render::OverlayMemory,
+    window: SurfaceId,
+) {
+    let mut at = 0;
+    while at < overlays.len() {
+        if overlays[at].window != window {
+            at += 1;
+            continue;
+        }
+        let target = overlays.swap_remove(at);
+        memory.remove(target.id);
+        gpu.drop_target(target.key);
     }
 }
 
@@ -445,6 +704,11 @@ pub struct Engine {
     /// ([`take_presented`](Engine::take_presented)): replaced each round, so
     /// it never grows past the number of surfaces.
     presented: Vec<SurfaceId>,
+    /// Applies a frame's platform-view changes and placements around the
+    /// present (RFC-0069 §3), when the app hosts one. `None` is every app
+    /// without a platform view: the present path is then the one that was
+    /// always there.
+    platform_presenter: Option<Box<dyn crate::render::PlatformPresenter>>,
 }
 
 /// Backing state for [`Engine`]'s one Signal-driven text label.
@@ -750,7 +1014,29 @@ impl Engine {
             label_rx: Some(label_rx),
             logic_handle: None,
             presented: Vec::new(),
+            platform_presenter: None,
         })
+    }
+
+    /// The relay handle that queues platform-view changes, for the interpreter
+    /// running on the logic thread (RFC-0069 §2).
+    #[must_use]
+    pub fn platform_change_sender(&self) -> crate::relay::PlatformChangeSender {
+        self.relay.platform_sender()
+    }
+
+    /// The relay handle a platform view raises its events with (RFC-0069 §2).
+    #[must_use]
+    pub fn input_sender(&self) -> crate::relay::InputSender {
+        self.relay.input_sender()
+    }
+
+    /// Installs the main thread's platform-view presenter (RFC-0069 §3), so a
+    /// frame that moves an OS view is presented inside the same platform
+    /// transaction that moves it. A host with no platform view never calls
+    /// this, and the present path stays as it was.
+    pub fn set_platform_presenter(&mut self, presenter: Box<dyn crate::render::PlatformPresenter>) {
+        self.platform_presenter = Some(presenter);
     }
 
     /// The surfaces whose latest frame was presented (committed to the
@@ -828,14 +1114,14 @@ impl Engine {
         // when the backend allows it; `GpuTimer::new` checks the resulting
         // `device.features()` and degrades to unavailable otherwise (P5).
         let optional_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("ByardCore - Engine Device"),
-                required_features: optional_features,
-                required_limits: device_limits(&adapter),
-                memory_hints: wgpu::MemoryHints::Performance,
-                ..Default::default()
-            })
+        let desc = wgpu::DeviceDescriptor {
+            label: Some("ByardCore - Engine Device"),
+            required_features: optional_features,
+            required_limits: device_limits(&adapter),
+            memory_hints: wgpu::MemoryHints::Performance,
+            ..Default::default()
+        };
+        let (device, queue) = request_device_with_external_textures(&adapter, &desc)
             .await
             .map_err(|_| ByardError::UnsupportedBackend)?;
 
@@ -883,12 +1169,28 @@ impl Engine {
                 self.relay.renderer_wake(),
             ),
         );
+        // Evicted persistent textures come back to the logic thread on this
+        // channel, to the views that owned them (RFC-0069 §10a).
+        gpu.encoder
+            .set_texture_lost_sender(self.relay.texture_lost_sender());
+        #[cfg(feature = "external-textures")]
+        {
+            let support = crate::render::ExternalSupport::from_adapter_and_device(
+                &adapter,
+                gpu.encoder.device(),
+            );
+            gpu.encoder.set_external_support(support.clone());
+            self.relay.set_external_support(support);
+        }
         if let Some(tx) = self.pending_ack.take() {
             gpu.encoder.set_vector_ack_sender(tx);
         }
         self.render = Some(Render {
+            overlays: Vec::new(),
+            overlay_memory: crate::render::OverlayMemory::new(),
             gpu,
             adapter,
+            instance: instance.clone(),
             main: SurfaceTarget::new(id, surface, config, scale_factor, key),
             others: Vec::new(),
         });
@@ -899,6 +1201,14 @@ impl Engine {
     #[must_use]
     pub fn gpu(&self) -> Option<&Gpu> {
         self.render.as_ref().map(|r| &r.gpu)
+    }
+
+    /// The GPU bytes the promoted-overlay child surfaces hold now (RFC-0072
+    /// §1): zero when no overlay is open above a platform view, and back to
+    /// zero when the last one closes. `None` before the engine has a surface.
+    #[must_use]
+    pub fn overlay_memory(&self) -> Option<&crate::render::OverlayMemory> {
+        self.render.as_ref().map(|r| &r.overlay_memory)
     }
 
     /// Adds a surface to the program: a second window, a panel (RFC-0068).
@@ -982,6 +1292,9 @@ impl Engine {
             let target = r.others.swap_remove(index);
             r.gpu.drop_target(target.key);
         }
+        // The window's promoted overlays go with it, and their GPU memory is
+        // released now rather than at the next present of another window.
+        drop_window_overlays(&mut r.gpu, &mut r.overlays, &mut r.overlay_memory, id);
         self.relay.remove_surface(id);
         true
     }
@@ -1100,9 +1413,7 @@ impl Engine {
         if !target.swapchain_shrunk {
             target.config.width = width;
             target.config.height = height;
-            target
-                .surface
-                .configure(gpu.encoder.device(), &target.config);
+            target.reconfigure(gpu.encoder.device());
         }
         gpu.resize_target(target.key, width, height, scale_factor)
     }
@@ -1158,9 +1469,7 @@ impl Engine {
                     let (w, h) = target.saved_size;
                     target.config.width = w.max(1);
                     target.config.height = h.max(1);
-                    target
-                        .surface
-                        .configure(gpu.encoder.device(), &target.config);
+                    target.reconfigure(gpu.encoder.device());
                     target.swapchain_shrunk = false;
                 }
             }
@@ -1174,9 +1483,7 @@ impl Engine {
                     let (w, h) = target.saved_size;
                     target.config.width = w.max(1);
                     target.config.height = h.max(1);
-                    target
-                        .surface
-                        .configure(gpu.encoder.device(), &target.config);
+                    target.reconfigure(gpu.encoder.device());
                     target.swapchain_shrunk = false;
                 }
             }
@@ -1188,9 +1495,7 @@ impl Engine {
                     // Grace period already elapsed while occluded: shrink now.
                     target.config.width = 1;
                     target.config.height = 1;
-                    target
-                        .surface
-                        .configure(gpu.encoder.device(), &target.config);
+                    target.reconfigure(gpu.encoder.device());
                     target.swapchain_shrunk = true;
                 }
             }
@@ -1203,8 +1508,7 @@ impl Engine {
                 pos: (0.0, 0.0),
                 delta: (0.0, 0.0),
                 payload: Some(InputPayload::Bool(visibility.is_visible())),
-                time_ms: 0,
-                mods: KeyModifiers::default(),
+                ..InputEvent::default()
             });
             self.relay.wake_logic();
         }
@@ -1231,6 +1535,17 @@ impl Engine {
     ///
     /// Returns the number of surfaces that released resources in this call.
     pub fn release_hidden_surfaces(&mut self, now: Instant) -> usize {
+        self.release_hidden_matching(|since| now.saturating_duration_since(since) >= HIDDEN_GRACE)
+    }
+
+    /// Immediately releases GPU targets of every currently hidden or minimised
+    /// surface without waiting for [`HIDDEN_GRACE`] (used on critical memory
+    /// pressure, RFC-0072 §4).
+    pub fn release_hidden_surfaces_now(&mut self) -> usize {
+        self.release_hidden_matching(|_| true)
+    }
+
+    fn release_hidden_matching(&mut self, mut due: impl FnMut(Instant) -> bool) -> usize {
         let Some(Render {
             gpu, main, others, ..
         }) = self.render.as_mut()
@@ -1242,7 +1557,7 @@ impl Engine {
             let Some(since) = target.hidden_since else {
                 continue;
             };
-            if now.saturating_duration_since(since) < HIDDEN_GRACE {
+            if !due(since) {
                 continue;
             }
             let mut did_release = false;
@@ -1254,9 +1569,7 @@ impl Engine {
             if target.visibility.is_minimised() && !target.swapchain_shrunk {
                 target.config.width = 1;
                 target.config.height = 1;
-                target
-                    .surface
-                    .configure(gpu.encoder.device(), &target.config);
+                target.reconfigure(gpu.encoder.device());
                 target.swapchain_shrunk = true;
                 did_release = true;
             }
@@ -1265,6 +1578,39 @@ impl Engine {
             }
         }
         released
+    }
+
+    /// Responds to system memory pressure (RFC-0072 §4):
+    ///
+    /// 1. On the render thread, trims encoder caches (and on `Critical`,
+    ///    rebuilds atlases to the last frame's working set and releases hidden
+    ///    surfaces' incremental redraw targets immediately).
+    /// 2. Delivers [`EventKind::MemoryPressure`] to the logic thread and wakes
+    ///    it so logic caches trim and mounted `on memory_pressure` handlers,
+    ///    `App::on_memory_pressure`, and native view hooks run.
+    pub fn on_memory_pressure(&mut self, level: crate::MemoryPressure) {
+        if level == crate::MemoryPressure::Critical {
+            self.release_hidden_surfaces_now();
+        }
+        if let Some(r) = self.render.as_mut() {
+            r.gpu.trim_memory_pressure(level);
+        }
+        if level == crate::MemoryPressure::Critical {
+            crate::telemetry::request_heap_trim();
+        }
+        self.relay.push_input(InputEvent {
+            kind: EventKind::MemoryPressure,
+            payload: Some(InputPayload::MemoryPressure(level)),
+            time_ms: 0,
+            ..InputEvent::default()
+        });
+        self.relay.wake_logic();
+    }
+
+    /// Test seam to inject a synthetic memory pressure level into the engine
+    /// (RFC-0072 §4). Behaves identically to an OS pressure notification.
+    pub fn inject_memory_pressure(&mut self, level: crate::MemoryPressure) {
+        self.on_memory_pressure(level);
     }
 
     /// The current visibility state of surface `id`, if it exists.
@@ -1459,6 +1805,14 @@ impl Engine {
         self.relay.drain_surface_changes()
     }
 
+    /// Takes the menu changes the logic thread queued, in order (RFC-0071 §3).
+    /// The host installs, updates or clears the native menu bar and opens,
+    /// updates or closes a context menu to match. Empty for a program with no
+    /// menu.
+    pub fn drain_menu_changes(&self) -> impl Iterator<Item = crate::menu::MenuChange> + '_ {
+        self.relay.drain_menu_changes()
+    }
+
     /// Takes the next pending OS drag-out request queued by the logic thread
     /// (RFC-0073 §2), if any.
     #[must_use]
@@ -1584,10 +1938,18 @@ impl Engine {
             relay,
             image_reload_rx,
             presented,
+            platform_presenter,
             ..
         } = self;
         let Some(Render {
-            gpu, main, others, ..
+            gpu,
+            main,
+            others,
+            overlays,
+            overlay_memory,
+            adapter,
+            instance,
+            ..
         }) = render.as_mut()
         else {
             return Ok(());
@@ -1632,9 +1994,7 @@ impl Engine {
                 wgpu::CurrentSurfaceTexture::Success(f)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
                 wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                    target
-                        .surface
-                        .configure(gpu.encoder.device(), &target.config);
+                    target.reconfigure(gpu.encoder.device());
                     return Ok(());
                 }
                 wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
@@ -1677,13 +2037,43 @@ impl Engine {
         // likely published a newer frame during the encode above, and this must
         // not be read as a claim about that one.
         relay.mark_rendered_for(id, relay_frame.version());
+        // RFC-0030 §I1: the swapchain commit. Cheap on a healthy frame and
+        // the second place a compositor can charge the engine for pacing,
+        // so it is measured rather than assumed, the pair
+        // (`present.acquire`, `present.submit`) is what distinguishes "the
+        // frame was slow" from "the frame was on time and waited".
+        crate::profile_scope!("present.submit");
+        // RFC-0069 §3: a frame that moves an OS view, or a change to one,
+        // is applied and presented in one platform transaction by the
+        // main thread. A frame with neither takes the path it always did.
+        let changes = relay.drain_platform_changes();
+        let promoted = relay_frame.promoted();
+        // A child surface from last frame is released through the presenter
+        // even when this frame carries nothing, or closing an overlay that was
+        // the only thing moving would leave its swapchain alive.
+        if changes.is_empty()
+            && !relay_frame.has_placements()
+            && promoted.is_empty()
+            && overlays.is_empty()
         {
-            // RFC-0030 §I1: the swapchain commit. Cheap on a healthy frame and
-            // the second place a compositor can charge the engine for pacing,
-            // so it is measured rather than assumed, the pair
-            // (`present.acquire`, `present.submit`) is what distinguishes "the
-            // frame was slow" from "the frame was on time and waited".
-            crate::profile_scope!("present.submit");
+            frame.present();
+        } else if let Some(presenter) = platform_presenter.as_mut() {
+            present_frame(
+                id,
+                frame,
+                relay,
+                &relay_frame,
+                gpu,
+                adapter,
+                instance,
+                overlays,
+                overlay_memory,
+                presenter.as_mut(),
+            )?;
+        } else {
+            // No presenter: nothing can host the OS view, so the changes
+            // are dropped with the frame rather than applied nowhere.
+            retain_overlays(gpu, overlays, overlay_memory, id, &[]);
             frame.present();
         }
         presented.push(id);
@@ -1782,6 +2172,75 @@ impl Drop for Engine {
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 fn logical_viewport(phys_w: u32, phys_h: u32, scale: f64) -> Viewport {
     Viewport::new(phys_w as f32 / scale as f32, phys_h as f32 / scale as f32)
+}
+
+/// Requests a `wgpu::Device` and `wgpu::Queue`, enabling the Vulkan `dmabuf`
+/// modifier and external-semaphore extensions on Linux when the `external-textures`
+/// feature is enabled and the adapter supports them (RFC-0069 §10b).
+///
+/// # Errors
+///
+/// Returns `wgpu::RequestDeviceError` if device creation fails.
+pub async fn request_device_with_external_textures(
+    adapter: &wgpu::Adapter,
+    desc: &wgpu::DeviceDescriptor<'_>,
+) -> Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError> {
+    #[cfg(all(feature = "external-textures", target_os = "linux"))]
+    {
+        if let Some(res) = vulkan_device::try_open_with_external_extensions(adapter, desc) {
+            return res;
+        }
+    }
+    adapter.request_device(desc).await
+}
+
+#[cfg(all(feature = "external-textures", target_os = "linux"))]
+#[allow(unsafe_code)]
+mod vulkan_device {
+    pub(super) fn try_open_with_external_extensions(
+        adapter: &wgpu::Adapter,
+        desc: &wgpu::DeviceDescriptor<'_>,
+    ) -> Option<Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError>> {
+        // SAFETY: `adapter.as_hal` borrows the underlying Vulkan physical
+        // device adapter without destroying or transferring ownership.
+        let hal_adapter = unsafe { adapter.as_hal::<wgpu::hal::api::Vulkan>() }?;
+        let caps = hal_adapter.physical_device_capabilities();
+        let has_mod = caps.supports_extension(ash::ext::image_drm_format_modifier::NAME);
+        let has_sem = caps.supports_extension(ash::khr::external_semaphore_fd::NAME);
+        if !has_mod && !has_sem {
+            return None;
+        }
+        let open_res = unsafe {
+            hal_adapter.open_with_callback(
+                desc.required_features,
+                &desc.required_limits,
+                &desc.memory_hints,
+                Some(Box::new(move |args| {
+                    if has_mod
+                        && !args
+                            .extensions
+                            .contains(&ash::ext::image_drm_format_modifier::NAME)
+                    {
+                        args.extensions
+                            .push(ash::ext::image_drm_format_modifier::NAME);
+                    }
+                    if has_sem
+                        && !args
+                            .extensions
+                            .contains(&ash::khr::external_semaphore_fd::NAME)
+                    {
+                        args.extensions.push(ash::khr::external_semaphore_fd::NAME);
+                    }
+                })),
+            )
+        };
+        let Ok(open) = open_res else {
+            return None;
+        };
+        // SAFETY: `open` was produced by `hal_adapter.open_with_callback` with
+        // `desc.required_features` and `desc.required_limits`.
+        Some(unsafe { adapter.create_device_from_hal::<wgpu::hal::api::Vulkan>(open, desc) })
+    }
 }
 
 #[cfg(test)]

@@ -51,6 +51,19 @@ impl NativeView for Divider {
     fn render(&mut self, _layout: Layout, _cx: &mut RenderCtx<'_>) {}
 }
 
+/// A widget that declares focusability as a prop, so the macro can generate
+/// the trait method from it (RFC-0069 §10c).
+#[byard::native_view]
+#[derive(Default)]
+struct Focusable {
+    #[prop]
+    focusable: bool,
+}
+
+impl NativeView for Focusable {
+    fn render(&mut self, _layout: Layout, _cx: &mut RenderCtx<'_>) {}
+}
+
 #[test]
 fn the_struct_comes_out_the_other_side_unchanged() {
     let chart = Chart {
@@ -109,6 +122,16 @@ fn a_view_with_no_props_declares_none() {
     assert_eq!(info.name, "Divider", "the name defaults to the type's");
     assert!(info.props.is_empty());
     assert!(info.events.is_empty(), "{:?}", info.events);
+}
+
+#[test]
+fn a_focusable_prop_makes_the_view_focusable() {
+    let mut view = Focusable::default();
+    assert!(!view.focusable(), "a bool prop starts false");
+    view.set_prop("focusable", &HostValue::Bool(true));
+    assert!(view.focusable(), "the macro reads the prop as focusability");
+    view.set_prop("focusable", &HostValue::Bool(false));
+    assert!(!view.focusable());
 }
 
 #[test]

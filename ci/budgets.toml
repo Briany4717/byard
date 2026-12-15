@@ -32,8 +32,39 @@ first_frame_ms = 3000
 # Raised from 24_700_000 for drag and drop: routing an X11 file drop at the
 # pointer links x11rb for one QueryPointer, and the drop data and events add
 # the rest (24_720_816 on CI). The new ceiling leaves about 1%.
+# Raised from 24_700_000 at #587: shortcuts, native menus and popup overlays
+# brought the stripped binary to 24_847_144 bytes locally (24_850_864 on CI)
+# from 24_413_776 at #526, for the menu checker, lowering, relay queue and
+# popup positioning code and unwind tables. The new ceiling leaves about 1%.
+# Raised from 25_100_000 at #587 again: on Linux the Wayland shell backend is
+# now always built and reached from `App::run` at run time (WAYLAND_DISPLAY
+# decides, so an X11 program still runs on winit), which makes the linker keep
+# it in every app instead of dropping it as unreachable: the stripped binary is
+# 25_304_872 bytes locally, from 24_855_264 before the change. The new ceiling
+# is that measured size plus 1%, rounded up.
+# Raised from 25_560_000 when main, with drag and drop, was merged into the
+# menus and Wayland shell branch: the two growths add up, and the stripped
+# binary is 25_718_840 bytes locally. The new ceiling is that size plus 1%,
+# rounded up.
+# Lowered from 25_980_000: on Linux winit now builds without its Wayland
+# backend (`rwh_06` and `x11` only, dropping `sctk-adwaita`, `ab_glyph` and
+# winit's Wayland stack), so Wayland is linked once through Byard's shell
+# backend. The stripped binary drops from 25_718_840 to 24_488_192 bytes
+# locally (398_968 bytes below main's 24_887_160). The new ceiling is that
+# measured size plus 1%, rounded up.
+# Raised from 24_740_000 for the 0.2.0 features that landed after the
+# menus: element commands, memory budgets and pressure, the custom title bar,
+# trackpad gestures, opening URLs and files and URL schemes, notifications,
+# the window handle, platform views (overlays, input, focus, accessibility,
+# the Linux host, headless drawing) and persistent and external textures. The
+# stripped binary went from 24_489_472 to 25_017_168 bytes locally. The
+# growth is Byard's own code and its generic instantiations, spread across
+# those changes, the largest being opening and URL schemes (about 112 KB) and
+# platform views (about 110 KB); no new dependency reaches the binary, and the
+# opt-in panels and notifications are still dropped by the linker. The new
+# ceiling is that measured size plus 1%, rounded up.
 # Read by the `budgets` job in .github/workflows/ci.yml.
-aura_weather_stripped_bytes = 24_970_000
+aura_weather_stripped_bytes = 25_270_000
 
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of
@@ -74,3 +105,102 @@ search_keystroke_ms = 400
 # `budgets` step in ci.yml).
 calls_1000_ms = 500
 calls_1000_over_10_percent = 500
+
+[memory]
+# Resident memory and tracked GPU memory (RFC-0072 sections 1 and 2).
+# Ceilings that depend on the OS allocator or graphics driver are per OS, set
+# at the measured value plus 10%, rounded up. Relative leak percentages and the
+# engine's own tracked GPU counts hold on every platform.
+#
+# Aura Weather (examples/aura_weather) after its first frame and data, settled
+# for one second, and after visiting all five screens and returning to the
+# first. Measured on macOS on 2026-12-07: idle up to 50_774_736 bytes (33.2 to
+# 50.8 MB across runs depending on when unified-memory GPU pages fault), after
+# tour up to 57_164_520 bytes, plus 10%, rounded up.
+# Read by examples/aura_weather/tests/it/memory.rs.
+# Measured on Linux CI (ubuntu-latest, software renderer) on 2026-12-08: idle
+# 98_099_200 bytes, after tour up to 99_725_312 bytes, plus 10%, rounded up.
+# Local discrete-VRAM Linux (NVIDIA RTX 4060 Ti) measured 49.8 to 69.4 MB idle
+# and 58.5 to 78.8 MB after tour.
+# Measured on Windows CI (windows-latest, WARP software renderer) on
+# 2026-12-09: idle up to 467_402_752 bytes, after tour up to 477_138_944
+# bytes, plus 10%, rounded up. WARP keeps its rasterizer's memory in the
+# process, which is most of this.
+idle_rss_bytes.macos = 56_000_000
+idle_rss_bytes.linux = 108_000_000
+idle_rss_bytes.windows = 515_000_000
+after_tour_rss_bytes.macos = 63_000_000
+after_tour_rss_bytes.linux = 110_000_000
+after_tour_rss_bytes.windows = 525_000_000
+
+# Resident memory added by opening a second window (640x480 over an 800x600
+# first window). Measured on macOS on 2026-12-07: 4_308_992 bytes once warm,
+# plus 10%, rounded up.
+# On Linux and Windows a second window's surface lands outside the private
+# memory measured here (in VRAM, or in pools llvmpipe and WARP already hold):
+# measured 0 to 1_228_800 bytes on CI and 0 on an NVIDIA RTX 4060 Ti on
+# 2026-12-09, too close to the noise to scale by 10%. They carry the macOS
+# ceiling, so a window that starts costing real memory still fails there.
+# Read by crates/byard-platform/tests/it/memory.rs.
+per_window_bytes.macos = 4_800_000
+per_window_bytes.linux = 4_800_000
+per_window_bytes.windows = 4_800_000
+
+# Opening and closing a second window 50 times leaves RSS within this percent
+# of where it started.
+# Read by crates/byard-platform/tests/it/memory.rs.
+window_return_percent = 2
+
+# Navigating every screen of Aura Weather 50 times, and opening/closing a
+# second window 50 times, leaves RSS within this percent of after the first
+# tour / start.
+# Read by examples/aura_weather/tests/it/memory.rs and
+# crates/byard-platform/tests/it/memory.rs.
+leak_percent = 2
+
+# Tracked GPU memory (byard_core::gpu::total_bytes()) for the frame_budget
+# reference scene (640x480), idle: measured 36_409_397 bytes on 2026-12-07
+# (redraw_target 2_457_600, instance_arena 65_536, glyph_atlas 327_680,
+# vector_atlas 33_554_432, layers 5, staging 4_144), plus 10%, rounded up.
+# Read by crates/byard-platform/tests/it/frame_budget.rs.
+gpu_idle_bytes = 40_100_000
+
+# Tracked GPU memory for Aura Weather idle, Aura Weather after tour, and a
+# second 640x480 window. Measured on 2026-12-07: idle 49_533_749 bytes, after
+# tour 49_533_749 bytes, per window 4_915_200 bytes (swapchain 2_457_600 plus
+# redraw_target 2_457_600), each plus 10%, rounded up.
+# Read by examples/aura_weather/tests/it/memory.rs and
+# crates/byard-platform/tests/it/memory.rs.
+gpu_bytes.idle = 54_500_000
+gpu_bytes.after_tour = 54_500_000
+gpu_bytes.per_window = 5_500_000
+
+[external_texture]
+# Steady-state allocations on a frame drawing an unchanged external texture
+# chain (RFC-0069 §10b, §12). Read by crates/byard-core/tests/external_texture_budget.rs.
+steady_frame_allocations = 0
+# CPU readback/upload bytes on a 4K external texture frame (RFC-0069 §10b, §12).
+readback_bytes = 0
+
+[web_shell]
+# Wakes of the logic thread per second in examples/web_shell with its two
+# starting tabs settled (one showing, one asleep): an idle shell sleeps.
+# Read by examples/web_shell/tests/budgets.rs.
+idle_logic_wakes_per_second = 0
+# Resident set of the process running that shell with one page element
+# mounted, the Byard side only: the chrome, the interpreter and one tab. A web
+# engine's own memory is its process's, not Byard's. Read by the same test.
+idle_rss_bytes = 64000000
+# How much of a sleeping tab's memory is released. On a real engine that is
+# its web content process, measured on macOS; here it is the page view the
+# shell owns, hidden when the tab sleeps and placed again when it wakes, with
+# the tab's address and history kept in Byard. Read by the same test.
+hidden_tab_release_percent = 90
+
+[texture]
+# Bytes uploaded again for a persistent texture that did not change: the 60
+# frames after the first one of an unchanged 1024x1024 texture (RFC-0069
+# section 10a). Zero, because the engine keeps it: a view showing one image for
+# a minute uploads it once. Read by
+# crates/byard-core/tests/it/persistent_texture.rs.
+persistent_reupload_bytes = 0

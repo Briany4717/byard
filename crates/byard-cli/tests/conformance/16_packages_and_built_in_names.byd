@@ -220,3 +220,16 @@ View Show() {
     inject Prefs as prefs
     Text("{prefs.wait}")
 }
+
+//# case: system-is-a-built-in-capability
+//# text: open | none
+View Main() {
+    inject System as system
+    var shown = "none"
+    on open(item) => { shown = item.path ?? "none" }
+    Button("open") => {
+        system.openFile({ multiple: true })
+            ok paths => { shown = paths.join(",") }
+    }
+    Text("{shown}")
+}

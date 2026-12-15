@@ -121,6 +121,7 @@ impl Shot {
             payload: None,
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         let steps = frames.max(1);
         #[allow(clippy::cast_precision_loss)]
@@ -172,6 +173,7 @@ impl Shot {
             payload: Some(byard_core::platform::InputPayload::Key(name.to_string())),
             time_ms: 0,
             mods,
+            ..byard_core::InputEvent::default()
         };
         self.gestures
             .push(vec![at(EventKind::KeyDown), at(EventKind::KeyUp)]);
@@ -192,6 +194,7 @@ impl Shot {
                 payload: Some(byard_core::platform::InputPayload::Key(c.to_string())),
                 time_ms: 0,
                 mods: byard_core::KeyModifiers::default(),
+                ..byard_core::InputEvent::default()
             })
             .collect();
         self.gestures.push(events);
@@ -211,6 +214,7 @@ impl Shot {
             payload: None,
             time_ms: 0,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         self.gestures
             .push(vec![at(EventKind::PointerDown), at(EventKind::PointerUp)]);
@@ -249,7 +253,8 @@ impl App {
         let (w, h) = (width as f32, height as f32);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
-        let mut target = Target::new(pw, ph, scale, (w, h))?;
+        let mut target = Target::new(pw, ph, scale, (w, h), &relay)?;
+        let mut lost = Vec::new();
 
         if let Some(dark) = plan.system_dark {
             announce_scheme(&mut interp, dark);
@@ -263,6 +268,11 @@ impl App {
         let mut still = 0_u32;
         let mut gestures = plan.gestures.iter();
         loop {
+            lost.clear();
+            relay.drain_texture_lost(&mut lost);
+            if !lost.is_empty() {
+                interp.on_texture_lost(&lost);
+            }
             let (fw, vw) = relay.take_wakes();
             if fw || vw {
                 interp.on_wake(fw, vw);
@@ -296,10 +306,16 @@ impl App {
                 }
             }
             interp.tick();
-            let mut frame = RenderFrame::new();
+            let mut frame = relay.acquire_recycled();
             frame.request_full_redraw();
             frame.set_access_wanted(plan.access.is_some());
             interp.render(&tree, &mut frame, w, h);
+            // A platform view's picture comes from its Rust type, not a file:
+            // upload it before the frame that names it is encoded (RFC-0069
+            // §11).
+            for (src, image) in interp.take_snapshots() {
+                target.upload_snapshot(src, image);
+            }
             faults.tell(interp.take_faults());
             // Every frame is drawn, not only the last: a layer a view wrote on
             // an earlier frame has to reach the texture it lives in.
@@ -338,12 +354,14 @@ impl App {
             views,
             theme,
             http,
+            system,
             assets,
             source_map,
             ..
         } = load_program(&self.entry).map_err(announced)?;
         let mut registry = self.registry();
         byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
+        byard_core::cap::configure_system(&mut registry, &system.open_schemes);
 
         let relay = Relay::new()?;
         let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
@@ -401,6 +419,7 @@ fn announce_scheme(interp: &mut Interpreter, dark: bool) {
         payload: Some(byard_core::platform::InputPayload::Bool(dark)),
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
 }
 
@@ -429,15 +448,22 @@ struct Target {
     _turn: byard_test_gpu::Turn,
 }
 
+/// What the shot device's adapter says it can import (RFC-0069 §10b),
+/// probed while the adapter is at hand; nothing without external textures.
+#[cfg(all(not(test), feature = "external-textures"))]
+type Probe = byard_core::render::ExternalSupport;
+#[cfg(all(not(test), not(feature = "external-textures")))]
+type Probe = ();
+
 /// A device of the shot's own, dropped with it.
 #[cfg(not(test))]
-fn shot_device() -> Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>), ByardError> {
+fn shot_device() -> Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>, Probe), ByardError> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .map_err(|e| gpu("no GPU adapter", e))?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let desc = wgpu::DeviceDescriptor {
         label: Some("byard shot"),
         // Asked for where the GPU has it, so a traced shot times its
         // passes; nothing else depends on it.
@@ -445,15 +471,30 @@ fn shot_device() -> Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>), ByardError> {
         required_limits: byard_core::engine::device_limits(&adapter),
         memory_hints: wgpu::MemoryHints::Performance,
         ..Default::default()
-    }))
+    };
+    let (device, queue) = pollster::block_on(
+        byard_core::engine::request_device_with_external_textures(&adapter, &desc),
+    )
     .map_err(|e| gpu("no GPU device", e))?;
-    Ok((Arc::new(device), Arc::new(queue)))
+    #[cfg(feature = "external-textures")]
+    let probe = byard_core::render::ExternalSupport::from_adapter_and_device(&adapter, &device);
+    #[cfg(not(feature = "external-textures"))]
+    let probe = ();
+    Ok((Arc::new(device), Arc::new(queue), probe))
 }
 
 impl Target {
-    fn new(pw: u32, ph: u32, scale: f32, logical: (f32, f32)) -> Result<Self, ByardError> {
+    fn new(
+        pw: u32,
+        ph: u32,
+        scale: f32,
+        logical: (f32, f32),
+        relay: &Relay,
+    ) -> Result<Self, ByardError> {
         #[cfg(not(test))]
-        let (device, queue) = shot_device()?;
+        let (device, queue, probe) = shot_device()?;
+        #[cfg(all(not(test), not(feature = "external-textures")))]
+        let () = probe;
         // Tests share one device and take turns on it: a device made and
         // destroyed by each test, while others submit on theirs, deadlocks
         // in some Vulkan drivers.
@@ -469,6 +510,18 @@ impl Target {
             pw,
             ph,
         ))?;
+        encoder.set_texture_lost_sender(relay.texture_lost_sender());
+        #[cfg(feature = "external-textures")]
+        {
+            // The shared test device has no adapter at hand; what it can
+            // import is read from the device alone.
+            #[cfg(not(test))]
+            let support = probe;
+            #[cfg(test)]
+            let support = byard_core::render::ExternalSupport::from_device(&device);
+            encoder.set_external_support(support.clone());
+            relay.set_external_support(support);
+        }
         encoder.update_viewport(
             Viewport {
                 width: logical.0,
@@ -510,6 +563,21 @@ impl Target {
         // Through the encoder, which also asks for the frame's GPU timings.
         self.encoder.submit(commands);
         Ok(())
+    }
+
+    /// Uploads one platform view snapshot under the source its frame names it
+    /// by, so the encoder draws it instead of decoding a file.
+    fn upload_snapshot(&mut self, src: String, image: byard_core::render::Image) {
+        let decoded = byard_core::encoder::DecodedImage {
+            src,
+            result: Ok(byard_core::encoder::texture_sampler::DecodedRgba {
+                width: image.width(),
+                height: image.height(),
+                // The snapshot's own buffer, handed over without a copy.
+                bytes: image.into_rgba().into(),
+            }),
+        };
+        self.encoder.apply_decoded(decoded);
     }
 
     /// The picture, as tightly packed opaque RGBA8 rows.
@@ -569,6 +637,11 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Serializes tests that create a `wgpu::Instance` and `Device` in this
+    /// process so concurrent device creation and teardown cannot contend or
+    /// stall in the driver.
+    static GPU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// A drag is a press, one move a frame, a release, ending where it was
     /// told to; a wait is that many frames of nothing.
@@ -664,6 +737,9 @@ mod tests {
     /// GPU, so that half is skipped where there is none.
     #[test]
     fn a_shot_can_fix_the_wall_clock() {
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("byard-shot-clock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -701,6 +777,9 @@ mod tests {
     /// way the picture is the one `every_frame` draws.
     #[test]
     fn skipping_idle_frames_draws_the_same_picture() {
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("byard-shot-idle-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -738,6 +817,9 @@ mod tests {
 
     #[test]
     fn a_traced_shot_writes_every_frame() {
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("byard-shot-trace-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -764,10 +846,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A platform view's `snapshot` is drawn in its place: the headless shot
+    /// has no OS view, so the picture is what the Rust type returns (RFC-0069
+    /// §11). Skipped where there is no GPU.
+    #[test]
+    fn a_shot_draws_a_platform_views_snapshot() {
+        use byard_core::render::{
+            Host, Image, NativeProps, PlatformView, PlatformViewError, PlatformViewInfo,
+            PlatformViewMeta,
+        };
+
+        #[derive(Default)]
+        struct Solid;
+
+        impl NativeProps for Solid {}
+
+        impl PlatformView for Solid {
+            fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
+                Ok(())
+            }
+
+            fn snapshot(&self) -> Option<Image> {
+                Some(Image::solid(2, 2, [255, 0, 0, 255]))
+            }
+        }
+
+        impl PlatformViewMeta for Solid {
+            const INFO: PlatformViewInfo = PlatformViewInfo {
+                name: "ShotSolidProbe",
+                props: &[],
+                events: &[],
+            };
+
+            fn create() -> Box<dyn PlatformView> {
+                Box::new(Self)
+            }
+        }
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("byard-shot-snapshot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("main.byd"),
+            "View Main() { ShotSolidProbe #[width: 40, height: 20] }\n",
+        )
+        .unwrap();
+        let png = dir.join("shot.png");
+        let result = App::new(dir.join("main.byd"))
+            .size(100, 50)
+            .platform_view::<Solid>()
+            .shot(&png, &Shot::after(0));
+        if let Err(ByardError::Platform(message)) = &result {
+            if message.starts_with("no GPU") {
+                return;
+            }
+        }
+        result.unwrap();
+        let image = image::open(&png).unwrap().to_rgba8();
+        // The element is 40x20 at the top left, the shot is 2 device pixels
+        // per logical pixel: its middle is red, the picture's corner outside
+        // it is not.
+        assert_eq!(image.get_pixel(40, 20).0, [255, 0, 0, 255]);
+        assert_ne!(image.get_pixel(180, 80).0, [255, 0, 0, 255]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A shot asked for the accessibility tree writes it, as text, from the
     /// last frame. Skipped where there is no GPU to draw the picture with.
     #[test]
     fn a_shot_can_write_the_accessibility_tree() {
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("byard-shot-access-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

@@ -118,6 +118,7 @@ fn role(role: AccessRole) -> Role {
         AccessRole::Group => Role::Group,
         AccessRole::RadioGroup => Role::RadioGroup,
         AccessRole::MenuItem => Role::MenuItem,
+        AccessRole::MenuBar => Role::MenuBar,
         AccessRole::Menu => Role::Menu,
         AccessRole::Link => Role::Link,
         AccessRole::ProgressBar => Role::ProgressIndicator,
@@ -525,6 +526,7 @@ mod tests {
             actions: AccessActions::empty(),
             live: AccessLive::Off,
             described_by: None,
+            foreign: None,
         }
     }
 
@@ -569,6 +571,7 @@ mod tests {
             (R::ToggleButton, Role::Button),
             (R::RadioGroup, Role::RadioGroup),
             (R::MenuItem, Role::MenuItem),
+            (R::MenuBar, Role::MenuBar),
             (R::Menu, Role::Menu),
             (R::Link, Role::Link),
             (R::ProgressBar, Role::ProgressIndicator),

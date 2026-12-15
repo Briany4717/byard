@@ -112,6 +112,7 @@ fn derived_readouts_are_correct_and_reactive() {
             payload: None,
             time_ms: t,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         }]);
         interp.tick();
         let _ = texts(&mut interp, &tree);
@@ -123,6 +124,7 @@ fn derived_readouts_are_correct_and_reactive() {
             payload: None,
             time_ms: t + 30,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         }]);
         interp.tick();
         let _ = texts(&mut interp, &tree);

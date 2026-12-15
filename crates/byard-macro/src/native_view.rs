@@ -34,6 +34,20 @@ struct Prop {
 }
 
 pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
+    expand_impl(attr, item, false)
+}
+
+/// `#[byard::platform_view(name = "…")]`: the declaration half of RFC-0069
+/// §2. The same struct, props and catalog entry as a native view; the meta
+/// trait it implements makes a [`PlatformView`](byard_core::render::PlatformView)
+/// instead of a [`NativeView`](byard_core::render::NativeView), because the OS
+/// view it fills lives on the main thread.
+pub fn expand_platform(attr: TokenStream, item: TokenStream) -> TokenStream {
+    expand_impl(attr, item, true)
+}
+
+#[allow(clippy::too_many_lines)]
+fn expand_impl(attr: TokenStream, item: TokenStream, platform: bool) -> TokenStream {
     let input = parse_macro_input!(item as ItemStruct);
     let (name, role) = match view_args(attr.into(), &input) {
         Ok(args) => args,
@@ -41,13 +55,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
     };
     // RFC-0042 §2: what a screen reader calls the view. Unwritten, the trait's
     // own default (a group) stands.
-    let role_const = role.map(|variant| {
-        quote! {
-            const ACCESS_ROLE: ::byard::access::AccessRole =
-                ::byard::access::AccessRole::#variant;
-        }
-    });
-
+    let role_const = role_const(role);
     let mut props = Vec::new();
     let mut events: Vec<String> = Vec::new();
     let mut stripped = input.clone();
@@ -94,7 +102,6 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
                 .retain(|a| !(a.path().is_ident("prop") || a.path().is_ident("event")));
         }
     }
-
     let ident = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
@@ -105,47 +112,101 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
         .collect();
     let prop_layout: Vec<bool> = props.iter().map(|p| p.layout).collect();
     let prop_idents: Vec<&syn::Ident> = props.iter().map(|p| &p.ident).collect();
+    let focusable_fn = focusable_impl(&props);
+
+    let meta = if platform {
+        quote! {
+            impl #impl_generics ::byard::render::PlatformViewMeta for #ident #ty_generics #where_clause {
+                const INFO: ::byard::render::PlatformViewInfo = ::byard::render::PlatformViewInfo {
+                    name: #name,
+                    props: &[
+                        #(
+                            ::byard::render::NativeProp {
+                                name: #prop_names,
+                                ty: ::byard::render::NativePropType::#prop_types,
+                                layout: #prop_layout,
+                            }
+                        ),*
+                    ],
+                    events: &[ #( #events ),* ],
+                };
+
+                fn create() -> ::std::boxed::Box<dyn ::byard::render::PlatformView> {
+                    ::std::boxed::Box::new(<Self as ::core::default::Default>::default())
+                }
+            }
+        }
+    } else {
+        quote! {
+            impl #impl_generics ::byard::render::NativeViewMeta for #ident #ty_generics #where_clause {
+                #role_const
+
+                const INFO: ::byard::render::NativeViewInfo = ::byard::render::NativeViewInfo {
+                    name: #name,
+                    props: &[
+                        #(
+                            ::byard::render::NativeProp {
+                                name: #prop_names,
+                                ty: ::byard::render::NativePropType::#prop_types,
+                                layout: #prop_layout,
+                            }
+                        ),*
+                    ],
+                    events: &[ #( #events ),* ],
+                    // Filled from `NativeView::commands()` at registration.
+                    commands: &[],
+                };
+
+                fn create() -> ::std::boxed::Box<dyn ::byard::render::NativeView> {
+                    ::std::boxed::Box::new(<Self as ::core::default::Default>::default())
+                }
+            }
+        }
+    };
 
     let expanded = quote! {
         #stripped
 
-        impl #impl_generics ::byard::render::NativeViewMeta for #ident #ty_generics #where_clause {
-            #role_const
-
-            const INFO: ::byard::render::NativeViewInfo = ::byard::render::NativeViewInfo {
-                name: #name,
-                props: &[
-                    #(
-                        ::byard::render::NativeProp {
-                            name: #prop_names,
-                            ty: ::byard::render::NativePropType::#prop_types,
-                            layout: #prop_layout,
-                        }
-                    ),*
-                ],
-                events: &[ #( #events ),* ],
-            };
-
-            fn create() -> ::std::boxed::Box<dyn ::byard::render::NativeView> {
-                ::std::boxed::Box::new(<Self as ::core::default::Default>::default())
-            }
-        }
+        #meta
 
         impl #impl_generics ::byard::render::NativeProps for #ident #ty_generics #where_clause {
             fn set_prop(&mut self, __name: &str, __value: &::byard::bridge::HostValue) {
                 match __name {
                     #(
-                        #prop_names => {
-                            self.#prop_idents =
-                                ::byard::bridge::FromHostValue::from_host(__value.clone());
-                        }
+                        #prop_names => self.#prop_idents =
+                            ::byard::bridge::FromHostValue::from_host(__value.clone()),
                     )*
                     _ => {}
                 }
             }
+
+            #focusable_fn
         }
     };
     TokenStream::from(expanded)
+}
+
+/// The `ACCESS_ROLE` constant a `role = "…"` names (RFC-0042 §2), or nothing.
+fn role_const(role: Option<syn::Ident>) -> Option<proc_macro2::TokenStream> {
+    let variant = role?;
+    Some(quote! {
+        const ACCESS_ROLE: ::byard::access::AccessRole =
+            ::byard::access::AccessRole::#variant;
+    })
+}
+
+/// The `focusable` method a `focusable` bool prop generates (RFC-0069 §10c),
+/// or nothing when the view declares no such prop.
+fn focusable_impl(props: &[Prop]) -> Option<proc_macro2::TokenStream> {
+    let prop = props
+        .iter()
+        .find(|p| p.ident == "focusable" && p.ty == "Bool")?;
+    let field = &prop.ident;
+    Some(quote! {
+        fn focusable(&self) -> bool {
+            self.#field
+        }
+    })
 }
 
 /// The roles `role = "…"` accepts, as the accessibility role each names
@@ -216,7 +277,7 @@ fn view_args(
 /// A closed set, because a prop is written in `byld` and `byld` has a closed
 /// set of things to write. A field of any other type is a compile error at the
 /// declaration rather than a prop nobody can set.
-fn prop_type(ty: &Type) -> Option<&'static str> {
+pub(crate) fn prop_type(ty: &Type) -> Option<&'static str> {
     if let Type::Tuple(tuple) = ty {
         // `(f32, f32)` is a Vec2; any other tuple is not something `byld` can
         // hand over.

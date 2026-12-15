@@ -93,7 +93,7 @@
   function pagerNames() {
     var links = document.querySelectorAll("#mdbook-sidebar a[href]");
     document.querySelectorAll(".pager a").forEach(function (link) {
-      var name = link.querySelector("span");
+      var name = link.querySelector(".name");
       if (!name || name.textContent) return;
       for (var i = 0; i < links.length; i++) {
         if (links[i].href !== link.href) continue;

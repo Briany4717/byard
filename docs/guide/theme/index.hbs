@@ -126,10 +126,10 @@
 
                 <nav class="pager" aria-label="Chapters around this one">
                     {{#if previous}}
-                    <a rel="prev" href="{{ path_to_root }}{{previous.link}}" class="nav-chapters previous" aria-keyshortcuts="Left"><small>Previous</small><span></span></a>
+                    <a rel="prev" href="{{ path_to_root }}{{previous.link}}" class="button nav-chapters previous" aria-keyshortcuts="Left"><span><small>Previous</small><span class="name"></span></span></a>
                     {{/if}}
                     {{#if next}}
-                    <a rel="next prefetch" href="{{ path_to_root }}{{next.link}}" class="nav-chapters next" aria-keyshortcuts="Right"><small>Next</small><span></span></a>
+                    <a rel="next prefetch" href="{{ path_to_root }}{{next.link}}" class="button primary nav-chapters next" aria-keyshortcuts="Right"><span><small>Next</small><span class="name"></span></span></a>
                     {{/if}}
                 </nav>
 

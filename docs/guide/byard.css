@@ -461,17 +461,17 @@ blockquote > :last-child { margin-bottom: 0; }
 
 /* The box: a plate between two stems, each with a registration mark at both
    ends. On hover the brackets close in by two steps and print amber, then
-   dry back. Cards, exercises and the chapter pager use it. */
+   dry back. Cards and exercises use it. */
 
 @property --bracket { syntax: "<color>"; inherits: true; initial-value: #101114; }
-.cards ul > li, .exercise, .pager a {
+.cards ul > li, .exercise {
   --bracket: var(--line-200);
   position: relative;
   padding: 20px 28px;
   background: linear-gradient(var(--paper-000), var(--paper-000)) center / calc(100% - 16px) 100% no-repeat;
   transition: --bracket var(--dry) ease-in;
 }
-:is(.cards ul > li, .exercise, .pager a)::before, :is(.cards ul > li, .exercise, .pager a)::after {
+:is(.cards ul > li, .exercise)::before, :is(.cards ul > li, .exercise)::after {
   content: "";
   position: absolute;
   inset-block: 0;
@@ -482,13 +482,13 @@ blockquote > :last-child { margin-bottom: 0; }
   background-size: 3px 100%, 12px 2px, 12px 2px;
   transition: transform var(--snap) steps(2, jump-none);
 }
-:is(.cards ul > li, .exercise, .pager a)::before { left: 0; background-position: left, top left, bottom left; }
-:is(.cards ul > li, .exercise, .pager a)::after { right: 0; background-position: right, top right, bottom right; }
-:is(.cards ul > li, .pager a, .exercise):is(:hover, :focus-within) { --bracket: var(--signal-500); transition: none; }
-:is(.cards ul > li, .pager a, .exercise):is(:hover, :focus-within)::before { transform: translateX(3px); }
-:is(.cards ul > li, .pager a, .exercise):is(:hover, :focus-within)::after { transform: translateX(-3px); }
+:is(.cards ul > li, .exercise)::before { left: 0; background-position: left, top left, bottom left; }
+:is(.cards ul > li, .exercise)::after { right: 0; background-position: right, top right, bottom right; }
+:is(.cards ul > li, .exercise):is(:hover, :focus-within) { --bracket: var(--signal-500); transition: none; }
+:is(.cards ul > li, .exercise):is(:hover, :focus-within)::before { transform: translateX(3px); }
+:is(.cards ul > li, .exercise):is(:hover, :focus-within)::after { transform: translateX(-3px); }
 @media (prefers-reduced-motion: reduce) {
-  :is(.cards ul > li, .exercise, .pager a), :is(.cards ul > li, .exercise, .pager a)::before, :is(.cards ul > li, .exercise, .pager a)::after { transition: none; }
+  :is(.cards ul > li, .exercise), :is(.cards ul > li, .exercise)::before, :is(.cards ul > li, .exercise)::after { transition: none; }
 }
 
 .cards ul {
@@ -583,16 +583,92 @@ details[open] > summary { margin-bottom: 12px; }
 /* Previous and next, with where they go. */
 
 .pager {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
   gap: 16px;
   max-width: var(--read);
   margin: 72px auto 0;
 }
-.pager a { display: grid; gap: 2px; color: var(--ink-100); text-decoration: none; }
-.pager a small { color: var(--ink-300); font: 400 12px/18px var(--font-mono); }
-.pager a span { font: 500 17px/24px var(--font-display); }
-.pager .next { grid-column: 2; text-align: right; }
+
+/* The chapters around this one are the site's buttons: a body between two
+   stems. The next chapter is the primary one, solid ink. The stems print amber
+   while pressed and dry back to ink, and focus closes crop marks in. */
+
+.pager .button {
+  position: relative;
+  display: inline-flex;
+  gap: 4px;
+  max-width: 100%;
+  color: var(--ink-100);
+  text-decoration: none;
+}
+.pager .next { margin-left: auto; text-align: right; }
+.pager .button::before, .pager .button::after {
+  content: "";
+  flex: none;
+  width: 8px;
+  box-shadow: inset 0 0 0 1.5px var(--ink-100);
+  transition: background-color var(--dry) ease-in;
+}
+.pager .button::before { border-radius: 4px 2px 2px 4px; }
+.pager .button::after { border-radius: 2px 4px 4px 2px; }
+.pager .button > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 12px 24px;
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1.5px var(--ink-100);
+  transition: background-color var(--quick) linear;
+}
+.pager .button small { color: var(--ink-300); font: 400 12px/16px var(--font-mono); }
+.pager .button .name { font: 500 15px/20px var(--font-ui); }
+.pager .button:hover > span { background: var(--paper-200); }
+.pager .button.primary::before, .pager .button.primary::after, .pager .button.primary > span {
+  background: var(--ink-100);
+  box-shadow: none;
+}
+.pager .button.primary { color: var(--paper-100); }
+.pager .button.primary small { color: var(--paper-200); }
+.pager .button.primary:hover > span { background: var(--ink-200); }
+.pager .button:active { transform: translateY(2px); }
+.pager .button:active::before, .pager .button:active::after {
+  background: var(--signal-500);
+  box-shadow: none;
+  transition: none;
+}
+.pager .button:focus-visible { outline: none; }
+.pager .button > span::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  pointer-events: none;
+  visibility: hidden;
+  background:
+    linear-gradient(var(--ink-100), var(--ink-100)) top left / 12px 2px,
+    linear-gradient(var(--ink-100), var(--ink-100)) top left / 2px 12px,
+    linear-gradient(var(--ink-100), var(--ink-100)) top right / 12px 2px,
+    linear-gradient(var(--ink-100), var(--ink-100)) top right / 2px 12px,
+    linear-gradient(var(--ink-100), var(--ink-100)) bottom left / 12px 2px,
+    linear-gradient(var(--ink-100), var(--ink-100)) bottom left / 2px 12px,
+    linear-gradient(var(--ink-100), var(--ink-100)) bottom right / 12px 2px,
+    linear-gradient(var(--ink-100), var(--ink-100)) bottom right / 2px 12px;
+  background-repeat: no-repeat;
+}
+.pager .button:focus-visible > span::after {
+  visibility: visible;
+  animation: close-in var(--snap) steps(2, jump-none) forwards;
+}
+@keyframes close-in {
+  from { inset: -8px; }
+  to { inset: -4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pager .button::before, .pager .button::after, .pager .button > span { transition: none; }
+  .pager .button:active { transform: none; }
+  .pager .button:focus-visible > span::after { animation: none; inset: -4px; }
+}
 
 .foot {
   display: flex;
@@ -707,8 +783,9 @@ details[open] > summary { margin-bottom: 12px; }
   .search-button { gap: 0; width: 36px; padding: 0; justify-content: center; }
   .search-button span { display: none; }
   main h1 { font-size: 34px; line-height: 42px; }
-  .cards ul, .pager { grid-template-columns: 1fr; }
-  .pager .next { grid-column: 1; }
+  .cards ul { grid-template-columns: 1fr; }
+  .pager .button { flex: 1 1 100%; }
+  .pager .button > span { flex: 1; }
 }
 
 @media print {

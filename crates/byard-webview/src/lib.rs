@@ -21,7 +21,6 @@ use wpe::Platform;
 /// On Linux, the first mount opens WPE `WebKit` 2.54 at runtime. If WPE or
 /// GPU dma-buf import is unavailable, the page area draws a placeholder.
 #[byard::platform_view(name = "WebView")]
-#[derive(Default)]
 pub struct WebView {
     #[prop]
     url: String,
@@ -36,6 +35,19 @@ pub struct WebView {
     navigated: (),
     engine: Platform,
     page: Option<<Platform as Engine>::Page>,
+}
+
+impl Default for WebView {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            title: (),
+            progress: (),
+            navigated: (),
+            engine: Platform,
+            page: None,
+        }
+    }
 }
 
 #[byard::commands]

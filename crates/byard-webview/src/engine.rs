@@ -29,8 +29,8 @@ pub(crate) trait Engine: Sized {
     fn resize(&mut self, page: &mut Self::Page, size: PhysicalSize, scale: f64);
     fn set_awake(&mut self, page: &mut Self::Page, awake: bool);
     #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Engine trait surface exercised in tests")
+        any(not(test), not(target_os = "linux")),
+        expect(dead_code, reason = "only the WPE engine's tests read a session back")
     )]
     fn session(&mut self, page: &Self::Page) -> Option<String>;
     fn pressure(&mut self, level: MemoryPressure);

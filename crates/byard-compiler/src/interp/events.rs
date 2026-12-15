@@ -2083,9 +2083,12 @@ impl EventRouter {
             // Keyboard events are routed to the focused element.
             EventKind::KeyDown => {
                 self.key_modality = true;
-                // Tab key cycles focus.
+                // Tab and Shift+Tab cycle focus. With Ctrl, Alt or the
+                // platform key held it is a chord (Ctrl+Tab switches tabs in
+                // every browser), so it goes on to the focused element and the
+                // shortcut table like any other key.
                 if let Some(Value::Str(key)) = &ev.value {
-                    if key == "Tab" {
+                    if key == "Tab" && !(ev.mods.ctrl || ev.mods.alt || ev.mods.meta) {
                         self.tab_focus(ctx, ev.mods.shift);
                         return;
                     }

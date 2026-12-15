@@ -175,11 +175,12 @@ View Main() {
         if url != current.url {
             if current.at > 0 && current.history[current.at - 1] == url {
                 tabs = atHistory(tabs, active, -1)
-            } else if current.at + 1 < current.history.len && current.history[current.at + 1] == url {
-                tabs = atHistory(tabs, active, 1)
-            } else {
-                tabs = visit(tabs, active, url)
-            }
+            } else if current.at + 1 < current.history.len
+                && current.history[current.at + 1] == url {
+                    tabs = atHistory(tabs, active, 1)
+                } else {
+                    tabs = visit(tabs, active, url)
+                }
         }
         if !typing { address = url }
     }

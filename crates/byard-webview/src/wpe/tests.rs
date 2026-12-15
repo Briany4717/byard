@@ -416,7 +416,7 @@ fn exercise_keys_and_mouse(
                 ..Default::default()
             },
             host,
-        )
+        );
     };
     mouse(Kind::PointerDown, (9., 52.));
     mouse(Kind::PointerMove, (110., 52.));

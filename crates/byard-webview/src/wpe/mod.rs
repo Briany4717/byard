@@ -353,6 +353,16 @@ struct WebKitPage {
     frames: Box<Frames>,
 }
 
+// WPEEventType and WPEInputSource in WPEEvent.h.
+const POINTER_DOWN: libc::c_uint = 1;
+const POINTER_UP: libc::c_uint = 2;
+const POINTER_MOVE: libc::c_uint = 3;
+const KEY_DOWN: libc::c_uint = 7;
+const KEY_UP: libc::c_uint = 8;
+const MOUSE: libc::c_uint = 0;
+const KEYBOARD: libc::c_uint = 2;
+const TOUCHSCREEN: libc::c_uint = 3;
+
 impl WebKitPage {
     fn new(
         api: &'static Api,
@@ -496,13 +506,6 @@ impl WebKitPage {
     }
 
     fn make_event(&self, input: PageInput) -> Ptr {
-        const POINTER_DOWN: libc::c_uint = 1;
-        const POINTER_UP: libc::c_uint = 2;
-        const POINTER_MOVE: libc::c_uint = 3;
-        const KEY_DOWN: libc::c_uint = 7;
-        const KEY_UP: libc::c_uint = 8;
-        const MOUSE: libc::c_uint = 0;
-        const KEYBOARD: libc::c_uint = 2;
         let api = self.api;
         let view = self.view;
         // SAFETY: all constructors borrow the page's live view.
@@ -515,19 +518,16 @@ impl WebKitPage {
                     y,
                     modifiers,
                     time,
-                } => {
-                    const TOUCHSCREEN: u32 = 3;
-                    (api.wpe_event_touch_new)(
-                        phase,
-                        view,
-                        TOUCHSCREEN,
-                        time,
-                        modifiers,
-                        sequence,
-                        x,
-                        y,
-                    )
-                }
+                } => (api.wpe_event_touch_new)(
+                    phase,
+                    view,
+                    TOUCHSCREEN,
+                    time,
+                    modifiers,
+                    sequence,
+                    x,
+                    y,
+                ),
                 PageInput::Button {
                     press,
                     x,

@@ -1246,7 +1246,7 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Debug, PartialEq)]
+    #[derive(Clone, Debug, Default, PartialEq)]
     struct RecordedState {
         contacts: Vec<byard_core::PointerId>,
         moves: Vec<(SurfaceId, f32, f32)>,
@@ -1520,12 +1520,8 @@ mod tests {
 
         let shared = crate::PlatformViewsShared::new();
         let state = std::rc::Rc::new(std::cell::RefCell::new(RecordedState {
-            contacts: Vec::new(),
-            moves: Vec::new(),
-            inputs: Vec::new(),
-            wheels: Vec::new(),
-            scrolls: Vec::new(),
             cursor: initial_cursor,
+            ..RecordedState::default()
         }));
         let host = RecordingHost::with_interp(
             std::rc::Rc::clone(&state),
@@ -1761,12 +1757,8 @@ mod tests {
 
         let shared = crate::PlatformViewsShared::new();
         let state = std::rc::Rc::new(std::cell::RefCell::new(RecordedState {
-            contacts: Vec::new(),
-            moves: Vec::new(),
-            inputs: Vec::new(),
-            wheels: Vec::new(),
-            scrolls: Vec::new(),
             cursor: frame.pointer_cursor(),
+            ..RecordedState::default()
         }));
         let initial_promoted_copy = byard_core::render::PromotedOverlay {
             id: overlay_id,
@@ -2007,12 +1999,8 @@ mod tests {
         let _guard = crate::views::test_guard();
         let shared = crate::PlatformViewsShared::new();
         let state = std::rc::Rc::new(std::cell::RefCell::new(RecordedState {
-            contacts: Vec::new(),
-            moves: Vec::new(),
-            inputs: Vec::new(),
-            wheels: Vec::new(),
-            scrolls: Vec::new(),
             cursor: CursorIcon::Default,
+            ..RecordedState::default()
         }));
         let host = RecordingHost::recording_only(std::rc::Rc::clone(&state));
         let Some(mut session) = TestSession::open(Box::new(host), shared) else {

@@ -660,13 +660,8 @@ html:not(.js) .ex-strip, html:not(.js) .ex-scheme { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .ex-frame { animation: none; }
   .ex-frame, .ex-frame img, .ex-caption, .ex-body, .ex-code pre, .ex-strip img, .ex-mark, .ex-toggle .icon { transition: none; }
+  .track::after, .track li::before, .track time, .track span { transition: none; }
 }
-
-/* Counters roll to their value like an odometer, a digit at a time. */
-
-.odo { display: inline-flex; height: 56px; overflow: hidden; }
-.odo i { display: flex; flex-direction: column; font-style: normal; transition: transform 900ms steps(var(--n, 1), jump-none); }
-.odo i em { font-style: normal; height: 56px; }
 
 /* Around the framework: cards of different weights, not a grid of equals. */
 
@@ -759,7 +754,6 @@ html:not(.js) .ex-strip, html:not(.js) .ex-scheme { display: none; }
   .js .plot rect, .js .plot.in rect, .js .diagram.plot .wire { animation: none; stroke-dashoffset: 0; }
   .js .plot img, .js .plot.in img { animation: none; opacity: 1; }
   .js .cli.plot dl div { animation: none; opacity: 1; }
-  .odo i { transition: none; }
   .diagram.run .token { animation: none; }
 }
 
@@ -970,14 +964,14 @@ footer .cols a:hover { color: var(--signal-600); }
 /* Inside a band the ground is the other scheme, so the logo files swap the
    other way round. */
 
-.band .on-light, .inverse .on-light { display: none; }
-.band .on-dark, .inverse .on-dark { display: block; }
+.band .on-light { display: none; }
+.band .on-dark { display: block; }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme=light]) :is(.band, .inverse) .on-light { display: block; }
-  :root:not([data-theme=light]) :is(.band, .inverse) .on-dark { display: none; }
+  :root:not([data-theme=light]) .band .on-light { display: block; }
+  :root:not([data-theme=light]) .band .on-dark { display: none; }
 }
-:root[data-theme=dark] :is(.band, .inverse) .on-light { display: block; }
-:root[data-theme=dark] :is(.band, .inverse) .on-dark { display: none; }
+:root[data-theme=dark] .band .on-light { display: block; }
+:root[data-theme=dark] .band .on-dark { display: none; }
 
 /* The cover: the bar and the hero in one band. The hero is centred over a few
    fireflies drifting in the dark (fireflies.js) and the hexagon grid, which
@@ -1074,77 +1068,88 @@ main > section.hero { padding-block: var(--space-9); }
 .cli h3 .icon { width: 20px; height: 20px; }
 .theme .icon { width: 16px; height: 16px; }
 
-/* Where it comes from: a bento of panels. The why and the
-   mark on top, the thesis beside the dates, and the two counts under it. The
-   mark sits on the one box in the other scheme. */
+/* Where it comes from: the why and the thesis, then a line of dates that
+   inks itself from the first to the last. The ink moves smoothly and is
+   fresh where it stops, then dries. */
 
-.bento {
-  display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  grid-template-areas:
-    "story story story story story story story story mark mark mark mark"
-    "thesis thesis thesis thesis thesis thesis dates dates dates dates dates dates"
-    "rfcs rfcs rfcs examples examples examples dates dates dates dates dates dates";
-  gap: var(--space-4);
-}
-.tile { display: grid; gap: var(--space-4); align-content: start; margin: 0; }
-.t-story { grid-area: story; align-content: space-between; }
-.t-mark { grid-area: mark; }
-.t-thesis { grid-area: thesis; }
-.t-dates { grid-area: dates; }
-.t-rfcs { grid-area: rfcs; }
-.t-examples { grid-area: examples; }
-.tile .label { margin: 0; color: var(--ink-300); font: 400 12px/16px var(--font-mono); }
-.why { margin: 0; font: 400 24px/34px var(--font-display); letter-spacing: -0.01em; max-width: 34ch; }
-
-.inverse { --plate: var(--ink-100); --hex-ink: light-dark(rgb(243 241 236 / 0.1), rgb(16 17 20 / 0.13)); color: var(--paper-100); border-color: var(--ink-100); }
-.t-mark { align-content: space-between; justify-items: start; min-height: 240px; }
-.t-mark img { width: 96px; height: 96px; }
-.t-mark figcaption { color: inherit; font-size: 15px; line-height: 23px; max-width: 26ch; }
-
+.origin { display: grid; grid-template-columns: 1.1fr 1fr; gap: var(--space-7); align-items: start; }
+.why { margin: 0; font: 400 24px/34px var(--font-display); letter-spacing: -0.01em; }
+.thesis { margin: 0; padding-left: var(--space-5); border-left: 2px solid var(--signal-500); }
 .thesis blockquote { margin: 0; }
 .thesis blockquote p { margin: 0; color: var(--ink-200); font-size: 17px; line-height: 27px; }
-.thesis figcaption { display: flex; align-items: center; gap: var(--space-2); color: var(--ink-300); font: 400 13px/20px var(--font-mono); }
-.thesis figcaption .icon { width: 16px; height: 16px; }
+.thesis figcaption { margin-top: var(--space-3); color: var(--ink-300); font-size: 13px; line-height: 20px; }
 
-.t-count { align-content: end; gap: var(--space-2); }
-.t-count b { font: 500 56px/56px var(--font-display); letter-spacing: -0.03em; }
-.t-count span { color: var(--ink-200); font-size: 14px; }
-.asof { margin: var(--space-4) 0 0; color: var(--ink-300); font: 400 12px/16px var(--font-mono); }
-
-.dates { margin: 0; padding: 0; list-style: none; }
-.dates li { position: relative; display: grid; gap: 2px; padding: 0 0 var(--space-5) var(--space-6); }
-.dates li:last-child { padding-bottom: 0; }
-.dates li::before {
+.track {
+  --ease: cubic-bezier(0.22, 0.8, 0.24, 1);
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr 1fr 1.6fr 1fr 1fr;
+  margin: var(--space-8) 0 0;
+  padding: var(--space-6) 0 0;
+  list-style: none;
+}
+.track::before, .track::after {
   content: "";
   position: absolute;
   left: 0;
-  top: 4px;
-  width: 12px;
-  height: 12px;
-  border: var(--border-line) solid var(--ink-100);
-  background: var(--paper-000);
+  top: calc(var(--space-6) - 1px);
+  height: 2px;
 }
-.dates li::after {
+.track::before { right: 0; background: var(--line-100); }
+@property --tip { syntax: "<color>"; inherits: false; initial-value: transparent; }
+.track::after {
+  --tip: var(--ink-100);
+  width: var(--x, 0px);
+  background: linear-gradient(90deg, var(--ink-100) calc(100% - 72px), var(--tip));
+  transition: width 900ms var(--ease), --tip var(--duration-dry) ease-in;
+}
+.track.wet::after { --tip: var(--signal-500); transition: width 900ms var(--ease), --tip 0s; }
+.track li { position: relative; display: grid; align-content: start; gap: 6px; padding: var(--space-5) var(--space-3) 0 0; cursor: default; }
+.track li::before {
   content: "";
   position: absolute;
-  left: 5.25px;
-  top: 16px;
-  bottom: -4px;
-  border-left: var(--border-line) solid var(--ink-100);
+  z-index: 1;
+  top: -6px;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--line-200);
+  background: var(--paper-100);
+  transition: background-color 300ms, border-color 300ms;
 }
-.dates li:last-child::after { display: none; }
-.dates li:last-child::before { border-color: var(--signal-500); background: var(--signal-500); }
-.dates time { color: var(--ink-300); font: 400 12px/18px var(--font-mono); }
-.dates span { font-size: 14px; line-height: 22px; }
+.track time { color: var(--ink-300); font-size: 13px; font-weight: 500; transition: color 300ms; }
+.track span { color: var(--ink-300); font-size: 14px; line-height: 21px; transition: color 300ms; }
+.track li.past::before { border-color: var(--ink-100); background: var(--ink-100); }
+.track li.here::before { border-color: var(--signal-500); background: var(--signal-500); }
+.track li:is(.past, .here) time, .track li.here span { color: var(--ink-100); }
+.track li.past span { color: var(--ink-200); }
+.track li:not(.gap):hover span { color: var(--ink-100); }
+.track .gap { z-index: 1; justify-items: center; padding-right: 0; color: var(--ink-300); font-size: 13px; font-style: italic; }
+.track .gap::before {
+  top: -2px;
+  right: 0;
+  width: auto;
+  height: 4px;
+  border: 0;
+  background: repeating-linear-gradient(90deg, var(--paper-100) 0 4px, transparent 4px 10px);
+}
+html:not(.js) .track li::before { border-color: var(--ink-100); background: var(--ink-100); }
+html:not(.js) .track time { color: var(--ink-100); }
+
+.sign { display: flex; align-items: center; gap: var(--space-4); margin: var(--space-8) 0 0; padding-top: var(--space-5); border-top: var(--border-hair) solid var(--line-100); color: var(--ink-200); }
+.sign img { width: 40px; height: 40px; }
 @media (max-width: 960px) {
-  .bento {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-areas: "story story" "mark thesis" "dates dates" "rfcs examples";
-  }
+  .origin { grid-template-columns: 1fr; gap: var(--space-6); }
 }
 @media (max-width: 760px) {
-  .bento { grid-template-areas: "story story" "mark mark" "thesis thesis" "dates dates" "rfcs examples"; }
+  .track { grid-template-columns: 1fr; margin-top: var(--space-7); padding: 0 0 0 28px; }
+  .track::before, .track::after { top: 0; left: 4px; width: 2px; height: auto; }
+  .track::before { bottom: 0; right: auto; }
+  .track::after { height: var(--y, 0px); background: var(--ink-100); transition: height 900ms var(--ease); }
+  .track li { padding: 0 0 var(--space-5); }
+  .track li::before { top: 6px; left: -29px; }
+  .track .gap { justify-items: start; }
+  .track .gap::before { display: none; }
   main > section.hero { padding-block: var(--space-8); }
   .ways-in { flex-direction: column; align-items: center; }
   .ways-in a + a { border-left: 0; }

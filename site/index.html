@@ -1041,44 +1041,34 @@ View Feature(title: Str, body: Str) {
     <div class="head">
       <h2 id="origin-title">Where Byard comes from</h2>
     </div>
-    <div class="bento plot">
-      <div class="panel tile t-story">
-        <p class="label">Why</p>
-        <p class="why">Byard started from wanting to write interfaces the way SwiftUI and Jetpack
-          Compose allow, in Rust. The aim grew from there: native apps that are fast, styled with
-          something as plain as CSS, and open to other languages through an engine that is still
-          being built.</p>
-      </div>
-      <figure class="panel tile inverse t-mark">
-        <img class="on-light" src="brand/byard-mark-light.svg" alt="" width="96" height="96">
-        <img class="on-dark" src="brand/byard-mark-dark.svg" alt="" width="96" height="96">
-        <figcaption>A firefly lights up only when it needs to, and Byard draws only when
-          something wakes it.</figcaption>
-      </figure>
-      <figure class="panel tile t-thesis thesis">
-        <p class="label">The thesis</p>
+    <div class="origin">
+      <p class="why">Byard started from wanting to write interfaces the way SwiftUI and Jetpack
+        Compose allow, in Rust. The aim grew from there: native apps that are fast, styled with
+        something as plain as CSS, and open to other languages through an engine that is still
+        being built.</p>
+      <figure class="thesis">
         <blockquote>
           <p>The ergonomics and readability of React or SwiftUI are achievable with the memory
             safety, concurrency, and low-level control of Rust, provided the declarative and the
             systems layers are strictly separated.</p>
         </blockquote>
-        <figcaption><i class="icon i-document" aria-hidden="true"></i><a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0001-core-architecture.md">RFC-0001</a>, the first design document</figcaption>
+        <figcaption>The thesis of <a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0001-core-architecture.md">RFC-0001</a>, the first design document</figcaption>
       </figure>
-      <div class="panel tile t-dates">
-        <p class="label">Dates</p>
-        <ol class="dates">
-          <li><time datetime="2026-05-03">3 May 2026</time><span>RFC-0001 sets out the engine: four parts and a language of its own.</span></li>
-          <li><time datetime="2026-05-14">14 May 2026</time><span>First commit.</span></li>
-          <li><time datetime="2026-06-17">17 Jun 2026</time><span>The language takes the name byld, and its files the <code>.byd</code> extension.</span></li>
-          <li><time datetime="2026-06-20">20 Jun 2026</time><span>RFC-0002 defines byld, its compiler and its reactivity.</span></li>
-          <li><time datetime="2026-11-15">15 Nov 2026</time><span>0.1.0, the first release, on crates.io.</span></li>
-          <li><time datetime="2026-12-05">5 Dec 2026</time><span>0.2.0-beta.1, a pre-release on GitHub.</span></li>
-        </ol>
-      </div>
-      <div class="panel tile t-count t-rfcs"><b class="odo" data-value="67">67</b><span>RFCs, the design documents</span></div>
-      <div class="panel tile t-count t-examples"><b class="odo" data-value="79">79</b><span>examples you can run</span></div>
     </div>
-    <p class="asof">Counts as of 14 December 2026</p>
+    <ol class="track" aria-label="Dates">
+      <li><time datetime="2026-05-03">3 May 2026</time><span>RFC-0001 sets out the engine: four parts and a language of its own.</span></li>
+      <li><time datetime="2026-05-14">14 May 2026</time><span>First commit.</span></li>
+      <li><time datetime="2026-06-17">17 Jun 2026</time><span>The language takes the name byld, and its files the <code>.byd</code> extension.</span></li>
+      <li><time datetime="2026-06-20">20 Jun 2026</time><span>RFC-0002 defines byld, its compiler and its reactivity.</span></li>
+      <li class="gap" aria-hidden="true">Months of building</li>
+      <li><time datetime="2026-11-15">15 Nov 2026</time><span>0.1.0, the first release, on crates.io.</span></li>
+      <li><time datetime="2026-12-05">5 Dec 2026</time><span>0.2.0-beta.1, a pre-release on GitHub.</span></li>
+    </ol>
+    <p class="sign">
+      <img class="on-light" src="brand/byard-mark-light.svg" alt="" width="40" height="40">
+      <img class="on-dark" src="brand/byard-mark-dark.svg" alt="" width="40" height="40">
+      A firefly lights up only when it needs to, and Byard draws only when something wakes it.
+    </p>
   </section>
 
   <section aria-labelledby="around-title">
@@ -1333,39 +1323,15 @@ byard dev</code></pre>
     });
   }
 
-  // Odometer: each digit becomes a column of 0 to 9 that rolls to its value.
-  for (const el of document.querySelectorAll(".odo")) {
-    el.setAttribute("aria-label", el.dataset.value);
-    el.textContent = "";
-    for (const d of el.dataset.value) {
-      const col = document.createElement("i");
-      col.setAttribute("aria-hidden", "true");
-      col.dataset.d = d;
-      col.style.setProperty("--n", Math.max(1, Number(d)));
-      for (let k = 0; k <= 9; k++) {
-        const e = document.createElement("em");
-        e.textContent = k;
-        col.append(e);
-      }
-      el.append(col);
-    }
-  }
-  const roll = (box) => {
-    for (const col of box.querySelectorAll(".odo i")) {
-      col.style.transform = `translateY(-${col.dataset.d * 56}px)`;
-    }
-  };
-
   // Plotting: draw each frame once, when it first comes into view.
   const marks = document.querySelectorAll(".plot");
   if (reduce || !("IntersectionObserver" in window)) {
-    for (const m of marks) { m.classList.add("in"); roll(m); }
+    for (const m of marks) m.classList.add("in");
   } else {
     const seen = new IntersectionObserver((entries) => {
       for (const e of entries) {
         if (!e.isIntersecting) continue;
         e.target.classList.add("in");
-        roll(e.target);
         seen.unobserve(e.target);
       }
     }, { threshold: 0.35 });
@@ -1505,6 +1471,45 @@ byard dev</code></pre>
   fit();
   underline();
   addEventListener("resize", () => { fit(); underline(); });
+
+  // Where it comes from: the line inks itself from date to date, once, when
+  // it comes into view. Pointing at a date moves the ink there.
+  const track = document.querySelector(".track");
+  const stops = [...track.querySelectorAll("li:not(.gap)")];
+  let reached = -1, run = null, dry = null;
+  const reach = (i) => {
+    reached = i;
+    const t = track.getBoundingClientRect(), d = stops[i].getBoundingClientRect();
+    track.style.setProperty("--x", `${d.left - t.left + 7}px`);
+    track.style.setProperty("--y", `${d.top - t.top + 13}px`);
+    track.classList.add("wet");
+    clearTimeout(dry);
+    dry = setTimeout(() => track.classList.remove("wet"), 900);
+    stops.forEach((s, k) => {
+      s.classList.toggle("past", k < i);
+      s.classList.toggle("here", k === i);
+    });
+  };
+  const pick = (i) => { clearInterval(run); reach(i); };
+  stops.forEach((s, i) => s.addEventListener("pointerenter", () => pick(i)));
+  const ink = () => {
+    if (reduce) { reach(stops.length - 1); return; }
+    let i = 0;
+    reach(0);
+    run = setInterval(() => {
+      if (++i >= stops.length) { clearInterval(run); return; }
+      reach(i);
+    }, 950);
+  };
+  if ("IntersectionObserver" in window) {
+    const once = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      once.disconnect();
+      ink();
+    }, { threshold: 0.5 });
+    once.observe(track);
+  } else ink();
+  addEventListener("resize", () => { if (reached >= 0) reach(reached); });
 
   // Theme: auto follows the system; light and dark are kept in localStorage.
   const root = document.documentElement;

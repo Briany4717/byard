@@ -15,3 +15,15 @@ pub fn app() -> byard::App {
         .size(1100, 760)
         .platform_view::<webview::WebView>()
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_shell_registers_web_navigation() {
+        let _app = super::app();
+        let info = byard_core::render::platform::info("WebView").expect("WebView is registered");
+        assert_eq!(info.events, ["title", "progress", "navigated"]);
+        let commands: Vec<_> = info.commands.iter().map(|command| command.name).collect();
+        assert_eq!(commands, ["back", "forward", "reload", "stop"]);
+    }
+}

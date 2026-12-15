@@ -6,18 +6,19 @@ changes with state, and which identity ideas it uses. The demo page these were
 chosen from is where to see them move; this page is the rule.
 
 Colours, type and spacing follow [identity.md](identity.md). "Ink" is
-`ink-100`, "orange" is `signal-500`, "paper" is `paper-100`.
+`ink-100`, "amber" is `signal-500`, "paper" is `paper-100`.
 
 ## Button
 
-A stem and body. The stem is 8 px wide, the body holds the label, both 44 px
+A body between two stems, one at each end, so the button is the same from
+either side. The stems are 8 px wide, the body holds the label, all three 44 px
 tall, 4 px apart.
 
-- **Primary:** stem and body in ink, label in paper.
-- **Secondary:** both outlined in ink, 1.5 px.
+- **Primary:** stems and body in ink, label in paper.
+- **Secondary:** all three outlined in ink, 1.5 px.
 - **Quiet:** no fill, the label underlined 4 px below its baseline.
-- **Pressed and busy:** the stem turns orange. When the work ends the stem dries
-  back to ink.
+- **Pressed and busy:** the stems turn amber. When the work ends they dry back
+  to ink.
 - **Focus:** crop marks.
 - **Disabled:** a dashed outline in `line-200`, label in `ink-300`.
 
@@ -28,7 +29,7 @@ Uses: stem and body, crop marks, fresh ink, dashed outline.
 A row of options in one frame. The chosen option is solid ink; its neighbours
 fade toward paper by distance: 34%, 18%, then 9% of ink mixed into the ground.
 
-- **Choosing:** the new option prints orange, then dries to ink, and the tones
+- **Choosing:** the new option prints amber, then dries to ink, and the tones
   of the others move by steps.
 - **Several choices:** each chosen option is solid ink, with no tones.
 
@@ -94,7 +95,7 @@ Uses: stem and body, correction marks, fresh ink, steps.
 
 ## Progress
 
-- **Bar:** a control bar of squares. Each new square prints orange and dries;
+- **Bar:** a control bar of squares. Each new square prints amber and dries;
   while work runs the squares' tones pulse; when it is done the bar is solid
   ink.
 - **Ring:** a washer that fills with the same squares and tones.
@@ -112,7 +113,7 @@ Uses: crease, shortcut types, dashed outline.
 
 ## List
 
-Rows with a stem that carries the row's state (ink, orange while busy, dashed
+Rows with a stem that carries the row's state (ink, amber while busy, dashed
 when not ready). Durations and sizes sit at the right as dimension tags, in
 Space Mono. A list that adds up ends in a double rule and the total.
 

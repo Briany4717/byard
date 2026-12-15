@@ -201,22 +201,24 @@ byard dev crates/byard-cli/examples/simple_bar
 
 A program with a `Panel` runs on the Wayland shell backend, in `byard dev` with hot reload
 and in a built app (`byard::App::run`) the same way. The backend is chosen when the program
-starts, from whether it has a `Panel` anywhere: an edit under `byard dev` that adds the first
-panel (or takes the last away) says it needs a restart and keeps the program that is running.
-A program without panels runs as it always did, on every platform.
+starts, from whether the session is a Wayland one and whether the program has a `Panel`
+anywhere: an edit under `byard dev` that adds the first panel (or takes the last away) says it
+needs a restart and keeps the program that is running. A program without panels runs on the
+same shell backend in a Wayland session, and on winit elsewhere (X11 on Linux, macOS and
+Windows), falling back to X11 when `WAYLAND_DISPLAY` cannot connect and `DISPLAY` is set.
 
-**Which builds include the backend.** `byard dev`, `byard shot` and `byard test` from this
-repository (`byard-cli`) include it on Linux. An app of your own does not, because a program
-with no panel would carry it for nothing: add the feature in its `Cargo.toml`,
+**Which builds include the backend.** Every Linux build includes it, whether from this
+repository (`byard dev`, `byard shot`, `byard test`) or from an app of your own: the shell
+code is compiled on Linux whatever the program does. The `wayland-shell` feature is kept as
+an empty compatibility switch for `Cargo.toml`s that name it,
 
 ```toml
 byard = { version = "0.1", features = ["wayland-shell"] }
 ```
 
-and without it `App::run` on a program with a `Panel` stops with `PanelsUnsupported`, saying
-so. `byard build` only bakes assets and does not compile the app, so it prints this line
-when the program has a `Panel`. The `byard` command itself, from `cargo install byard`,
-runs panels as it is.
+On another platform, `App::run` on a program with a `Panel` stops with `PanelsUnsupported`,
+saying so. `byard build` only bakes assets and does not compile the app, so it prints this
+line when the program has a `Panel`.
 
 It works on compositors that offer `zwlr_layer_shell_v1`: Hyprland, Sway, river, niri,
 labwc, Wayfire, KDE Plasma and the other wlroots-style ones. It does not work on GNOME,
@@ -243,6 +245,11 @@ What it does for you:
   grab takes it with the press that opened it, and the compositor's `popup_done` runs its
   `dismiss`. When its anchor moves it is placed again, on a compositor whose `xdg_wm_base` is
   version 3 or later; on an older one it stays where it opened.
+- A text field in a panel or a `Window` takes an input method through `zwp_text_input_v3`:
+  the candidate window follows the caret, and preedit and committed text reach the field.
+- The app's appearance follows the desktop's light or dark setting, read from the
+  freedesktop portal at startup and watched for changes over D-Bus, so `scheme = "system"`
+  tracks it live.
 - With the `a11y` feature, each panel and window is a window under the program's AT-SPI
   root.
 
@@ -250,10 +257,3 @@ One known limit: text edges. The text renderer (glyphon) blends glyphs with a fi
 blend whose alpha dips at anti-aliased edges, so on a panel over an opaque background the
 edge pixels of letters can be up to 25% see-through (alpha 0.75 at half coverage). Boxes,
 shapes, images and everything else Byard draws keep full alpha there.
-
-What it does not do yet: **a text field in a panel takes the keys the keymap gives it, but not
-an input method** (no IME, no dead-key composition), so typing Japanese or an accent by
-compose key does not work there; a text field in a `Window` of the same program has the same
-limit on this backend. The app's appearance does not follow the desktop's light or dark
-setting on this backend (reading it needs a D-Bus client Byard does not carry): `scheme =
-"system"` uses the theme's own scheme, and the terminal says so once at startup.

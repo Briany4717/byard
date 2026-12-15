@@ -200,6 +200,39 @@ pub enum CompileError {
         /// Where the first one is.
         first: Span,
     },
+    /// A `MenuBar` written where it is not at the surface level (RFC-0071 §3):
+    /// the top of a single-window program, or inside a `Window`.
+    MisplacedMenuBar {
+        /// Source range of the misplaced `MenuBar`.
+        span: Span,
+    },
+    /// Two `MenuBar`s in one surface (RFC-0071 §3): a window has one bar.
+    DuplicateMenuBar {
+        /// Source range of the second `MenuBar`.
+        span: Span,
+        /// Where the first one is.
+        first: Span,
+    },
+    /// A `Menu` outside a `MenuBar`, another `Menu` or a `ContextMenu`
+    /// (RFC-0071 §3): nothing would show it.
+    MenuOutsideMenuBar {
+        /// Source range of the misplaced `Menu`.
+        span: Span,
+    },
+    /// A `MenuItem` or `Separator` outside a `Menu` or `ContextMenu`
+    /// (RFC-0071 §3): there is no menu for it to be an item of.
+    MenuItemOutsideMenu {
+        /// Source range of the misplaced element.
+        span: Span,
+        /// The element name, `MenuItem` or `Separator`.
+        element: String,
+    },
+    /// `popup: true` on an `Overlay` whose content anchors to nothing
+    /// (RFC-0071 §4): a popup is placed against its anchor.
+    PopupNeedsAnchor {
+        /// Source range of the `popup` attribute.
+        span: Span,
+    },
     /// A `shortcut` on a chord a focused `TextField` keeps for editing
     /// (RFC-0071 §Q1), so it never fires while the field has focus.
     ShortcutShadowedByTextEditing {
@@ -1062,6 +1095,13 @@ pub enum CompileError {
         /// The name.
         name: String,
     },
+    /// A declaration tried to use a built-in reserved type name (`MemoryPressure`).
+    ReservedTypeName {
+        /// Source range of the declaration.
+        span: Span,
+        /// The reserved name.
+        name: String,
+    },
     /// A name was used from another package that the package keeps private
     /// (`private View`, `private fn`, `private let`, `private enum`,
     /// `private type`; RFC-0055).
@@ -1284,6 +1324,50 @@ pub enum CompileError {
         span: Span,
         /// The controller method being called.
         method: String,
+    },
+    /// A command call named a command the native view does not expose
+    /// (RFC-0070 §4). Checked against the view's declaration, `byard.toml` in
+    /// the tools and the Rust type in the app, so it is known before a run.
+    UnknownCommand {
+        /// Source range of the method name.
+        span: Span,
+        /// The native view's element name.
+        view: String,
+        /// The command as written.
+        name: String,
+        /// The closest declared command, if any.
+        hint: Option<String>,
+    },
+    /// A command was called through an `as` name that is not a native view
+    /// (RFC-0070 §4): an intrinsic, or a user view.
+    NotACommandTarget {
+        /// Source range of the call.
+        span: Span,
+        /// The `as` name written as the receiver.
+        name: String,
+        /// The element the name belongs to.
+        element: String,
+    },
+    /// An argument of a command call does not have the type the command
+    /// declares (RFC-0070 §4).
+    CommandArgumentTypeMismatch {
+        /// Source range of the argument.
+        span: Span,
+        /// The native view's element name.
+        view: String,
+        /// The command called.
+        command: String,
+        /// What the command takes there.
+        expected: String,
+    },
+    /// A command was passed something with no data form, a `Signal`, a memo,
+    /// a callback, a theme or a controller handle (RFC-0070 §4), the same rule
+    /// a controller call follows.
+    NonDataCommandArg {
+        /// Source range of the offending argument.
+        span: Span,
+        /// The command being called.
+        command: String,
     },
     /// A `path { … }` body's first command is not a `move` (RFC-0037).
     ///
@@ -1655,6 +1739,20 @@ pub enum CompileError {
         /// `namespace` or `screen`.
         attr: String,
     },
+    /// A platform view is inside something the OS view cannot follow exactly
+    /// (RFC-0069 §4): a rotation, a scale, a path clip, or on a platform that
+    /// cannot set them, a rounded clip or a partial opacity. A warning: the
+    /// view is placed by the transformed bounds and the attribute is named.
+    PlatformViewApproximated {
+        /// Source range of the element.
+        span: Span,
+        /// The platform view's element name.
+        view: String,
+        /// The attribute that cannot be followed.
+        attribute: String,
+        /// The platform it is approximated on.
+        platform: String,
+    },
     /// Two `on enter` (or two `on leave`) blocks on one element (RFC-0066 §3):
     /// an element has one way of arriving and one of going.
     DuplicateStateBlock {
@@ -1833,6 +1931,11 @@ impl CompileError {
         match self {
             Self::UnexpectedChar { span }
             | Self::DuplicateShortcut { span, .. }
+            | Self::MisplacedMenuBar { span }
+            | Self::DuplicateMenuBar { span, .. }
+            | Self::MenuOutsideMenuBar { span }
+            | Self::MenuItemOutsideMenu { span, .. }
+            | Self::PopupNeedsAnchor { span }
             | Self::UnexpectedToken { span, .. }
             | Self::StringNestingTooDeep { span }
             | Self::NestingTooDeep { span }
@@ -1847,6 +1950,10 @@ impl CompileError {
             | Self::NotAStream { span, .. }
             | Self::StreamNeedsEach { span, .. }
             | Self::NonDataControllerArg { span, .. }
+            | Self::UnknownCommand { span, .. }
+            | Self::NotACommandTarget { span, .. }
+            | Self::CommandArgumentTypeMismatch { span, .. }
+            | Self::NonDataCommandArg { span, .. }
             | Self::NonDataViewProp { span, .. }
             | Self::PathMustStartWithMove { span }
             | Self::EffectInPureContext { span, .. }
@@ -1876,6 +1983,7 @@ impl CompileError {
             | Self::ExclusiveNeedsEdge { span, .. }
             | Self::SizeOnStretchedAxis { span, .. }
             | Self::PanelTakesNoKeys { span, .. }
+            | Self::PlatformViewApproximated { span, .. }
             | Self::RecreatesSurface { span, .. }
             | Self::DuplicateForKey { span, .. }
             | Self::EventHasNoValue { span, .. }
@@ -1981,6 +2089,7 @@ impl CompileError {
             | Self::MethodNotCalled { span, .. }
             | Self::UnknownName { span, .. }
             | Self::DuplicateRecordType { span, .. }
+            | Self::ReservedTypeName { span, .. }
             | Self::TypeArgumentCount { span, .. }
             | Self::PrivateName { span, .. }
             | Self::DuplicateConstant { span, .. }
@@ -2011,7 +2120,8 @@ impl CompileError {
     #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
     pub fn shift_span(&mut self, delta: i64) {
         match self {
-            Self::DuplicateShortcut { span, first, .. } => {
+            Self::DuplicateShortcut { span, first, .. }
+            | Self::DuplicateMenuBar { span, first } => {
                 for s in [span, first] {
                     s.start = (i64::from(s.start) + delta).max(0) as u32;
                     s.end = (i64::from(s.end) + delta).max(0) as u32;
@@ -2032,6 +2142,10 @@ impl CompileError {
             | Self::NotAStream { span, .. }
             | Self::StreamNeedsEach { span, .. }
             | Self::NonDataControllerArg { span, .. }
+            | Self::UnknownCommand { span, .. }
+            | Self::NotACommandTarget { span, .. }
+            | Self::CommandArgumentTypeMismatch { span, .. }
+            | Self::NonDataCommandArg { span, .. }
             | Self::NonDataViewProp { span, .. }
             | Self::PathMustStartWithMove { span }
             | Self::EffectInPureContext { span, .. }
@@ -2061,6 +2175,7 @@ impl CompileError {
             | Self::ExclusiveNeedsEdge { span, .. }
             | Self::SizeOnStretchedAxis { span, .. }
             | Self::PanelTakesNoKeys { span, .. }
+            | Self::PlatformViewApproximated { span, .. }
             | Self::RecreatesSurface { span, .. }
             | Self::DuplicateForKey { span, .. }
             | Self::EventHasNoValue { span, .. }
@@ -2166,6 +2281,7 @@ impl CompileError {
             | Self::MethodNotCalled { span, .. }
             | Self::UnknownName { span, .. }
             | Self::DuplicateRecordType { span, .. }
+            | Self::ReservedTypeName { span, .. }
             | Self::TypeArgumentCount { span, .. }
             | Self::PrivateName { span, .. }
             | Self::DuplicateConstant { span, .. }
@@ -2186,7 +2302,11 @@ impl CompileError {
             | Self::UnusedParam { span, .. }
             | Self::UnusedView { span, .. }
             | Self::UntypedReply { span, .. }
-            | Self::ShapeMismatch { span, .. } => {
+            | Self::ShapeMismatch { span, .. }
+            | Self::MisplacedMenuBar { span }
+            | Self::MenuOutsideMenuBar { span }
+            | Self::MenuItemOutsideMenu { span, .. }
+            | Self::PopupNeedsAnchor { span } => {
                 span.start = (i64::from(span.start) + delta).max(0) as u32;
                 span.end = (i64::from(span.end) + delta).max(0) as u32;
             }
@@ -2219,6 +2339,10 @@ impl CompileError {
             Self::NotAStream { .. } => "NotAStream",
             Self::StreamNeedsEach { .. } => "StreamNeedsEach",
             Self::NonDataControllerArg { .. } => "NonDataControllerArg",
+            Self::UnknownCommand { .. } => "UnknownCommand",
+            Self::NotACommandTarget { .. } => "NotACommandTarget",
+            Self::CommandArgumentTypeMismatch { .. } => "CommandArgumentTypeMismatch",
+            Self::NonDataCommandArg { .. } => "NonDataCommandArg",
             Self::NonDataViewProp { .. } => "NonDataViewProp",
             Self::PathMustStartWithMove { .. } => "PathMustStartWithMove",
             Self::EffectInPureContext { .. } => "EffectInPureContext",
@@ -2234,6 +2358,11 @@ impl CompileError {
             Self::ReservedShortcut { .. } => "ReservedShortcut",
             Self::DuplicateShortcut { .. } => "DuplicateShortcut",
             Self::ShortcutShadowedByTextEditing { .. } => "ShortcutShadowedByTextEditing",
+            Self::MisplacedMenuBar { .. } => "MisplacedMenuBar",
+            Self::DuplicateMenuBar { .. } => "DuplicateMenuBar",
+            Self::MenuOutsideMenuBar { .. } => "MenuOutsideMenuBar",
+            Self::MenuItemOutsideMenu { .. } => "MenuItemOutsideMenu",
+            Self::PopupNeedsAnchor { .. } => "PopupNeedsAnchor",
             Self::KeyNeedsFocus { .. } => "KeyNeedsFocus",
             Self::A11yNeedsRole { .. } => "A11yNeedsRole",
             Self::AutofocusNeedsFocus { .. } => "AutofocusNeedsFocus",
@@ -2251,6 +2380,7 @@ impl CompileError {
             Self::SizeOnStretchedAxis { .. } => "SizeOnStretchedAxis",
             Self::PanelTakesNoKeys { .. } => "PanelTakesNoKeys",
             Self::RecreatesSurface { .. } => "RecreatesSurface",
+            Self::PlatformViewApproximated { .. } => "PlatformViewApproximated",
             Self::EventHasNoValue { .. } => "EventHasNoValue",
             Self::WrongAttributeSeparator { .. } => "WrongAttributeSeparator",
             Self::ArityMismatch { .. } => "ArityMismatch",
@@ -2355,6 +2485,7 @@ impl CompileError {
             Self::MethodNotCalled { .. } => "MethodNotCalled",
             Self::UnknownName { .. } => "UnknownName",
             Self::DuplicateRecordType { .. } => "DuplicateRecordType",
+            Self::ReservedTypeName { .. } => "ReservedTypeName",
             Self::TypeArgumentCount { .. } => "TypeArgumentCount",
             Self::PrivateName { .. } => "PrivateName",
             Self::DuplicateConstant { .. } => "DuplicateConstant",
@@ -2401,6 +2532,7 @@ impl CompileError {
                 | Self::OpeningSizeIsStatic { .. }
                 | Self::SurfaceForNeedsKey { .. }
                 | Self::PanelTakesNoKeys { .. }
+                | Self::PlatformViewApproximated { .. }
                 | Self::SizeOnStretchedAxis { .. }
                 | Self::RecreatesSurface { .. }
                 | Self::DuplicateShortcut { .. }
@@ -2463,6 +2595,25 @@ impl CompileError {
             Self::NonDataControllerArg { method, .. } => format!(
                 "`{method}` was passed a value with no data form; only data \
                  (numbers, strings, lists, records) crosses the controller boundary"
+            ),
+            Self::UnknownCommand {
+                view, name, hint, ..
+            } => with_hint(format!("`{view}` has no command `{name}`"), hint.as_deref()),
+            Self::NotACommandTarget { name, element, .. } => format!(
+                "`{name}` names a `{element}`, which is not a native view: only a native \
+                 view has commands"
+            ),
+            Self::CommandArgumentTypeMismatch {
+                view,
+                command,
+                expected,
+                ..
+            } => {
+                format!("`{view}.{command}`: {expected}")
+            }
+            Self::NonDataCommandArg { command, .. } => format!(
+                "`{command}` was passed a value with no data form; a command takes data \
+                 (numbers, strings, lists, records)"
             ),
             Self::PathMustStartWithMove { .. } => {
                 "a `path` body starts with `move(x, y)`: the first command says where the \
@@ -2541,6 +2692,24 @@ impl CompileError {
                 "`{chord}` is what a focused `TextField` does for {what}; \
                  the shortcut does not fire while the field has focus"
             ),
+            Self::MisplacedMenuBar { .. } => "a `MenuBar` goes at the surface level: the top of \
+                 a single-window program, or inside a `Window`; it is the bar of a window, not \
+                 content drawn inside one"
+                .to_string(),
+            Self::DuplicateMenuBar { .. } => "another `MenuBar` is already in this surface; a \
+                 window has one menu bar, and two would draw over each other"
+                .to_string(),
+            Self::MenuOutsideMenuBar { .. } => "a `Menu` is shown by a `MenuBar` (or is a \
+                 submenu of another `Menu`, or inside a `ContextMenu`); outside one nothing \
+                 would ever show it"
+                .to_string(),
+            Self::MenuItemOutsideMenu { element, .. } => format!(
+                "a `{element}` is an entry of a menu: put it inside a `Menu` or a `ContextMenu`"
+            ),
+            Self::PopupNeedsAnchor { .. } => "`popup: true` makes an `Overlay` a surface of its \
+                 own, placed against the element its content anchors to; add `anchor_to:` to \
+                 the content, or drop `popup` and draw it inside the window"
+                .to_string(),
             Self::KeyNeedsFocus { element, name, .. } => format!(
                 "`{name}` needs an element the keyboard can reach, and a `{element}` written \
                  like this is not one; give it a `focus => …` handler, or an `a11y_role` that \
@@ -2607,6 +2776,15 @@ impl CompileError {
             Self::RecreatesSurface { attr, .. } => format!(
                 "`{attr}` is fixed when a panel is made, so when this value changes the panel is \
                  destroyed and made again, with its state: that is rarely meant"
+            ),
+            Self::PlatformViewApproximated {
+                view,
+                attribute,
+                platform,
+                ..
+            } => format!(
+                "`{view}` is inside `{attribute}`, which an OS view cannot follow exactly on \
+                 {platform}: it is placed by the transformed bounds instead"
             ),
             Self::SurfaceForNeedsKey { .. } => {
                 "this `for` makes a window per item and has no `key`, so every change to its \
@@ -3420,6 +3598,9 @@ impl CompileError {
             } => format!("the value written into `{var}` is not a `{expected}`: {problem}"),
             Self::DuplicateRecordType { name, .. } => {
                 format!("the type `{name}` is declared twice in this program")
+            }
+            Self::ReservedTypeName { name, .. } => {
+                format!("`{name}` is a built-in type name and cannot be declared")
             }
             Self::TypeArgumentCount {
                 name,

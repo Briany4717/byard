@@ -117,12 +117,18 @@ library package.
 | `--key <KEY>` | | Presses a key before the picture, such as `Left`, `shift+Left` or `mod+a`. Repeat it to press more. |
 | `--type <TEXT>` | | Types text before the picture. Repeat it to type more. |
 | `--wait <MS>` | | Lets this many milliseconds of app time pass before the next input or the picture. Repeatable. |
+| `--pinch <SCALE>` | | Pinches by a scale factor, as a whole gesture. Repeatable. |
+| `--rotate <DEGREES>` | | Rotates, as a whole gesture. Repeatable. |
+| `--swipe <DIRECTION>` | | Swipes `left`, `right`, `up` or `down`, as a whole gesture. Repeatable. |
+| `--smart-zoom <X,Y>` | | Smart zooms at a logical point. Repeatable. |
 | `--screens <SCREENS>` | one `screen-1` of `--size` | The screens a program of windows and panels is drawn on, `NAME:WxH[@SCALE][+X+Y]` separated by commas, like `"DP-1:2560x1440@1.5, HDMI-A-1:1920x1080"`. `WxH` is the mode in device pixels, so the logical size is that divided by the scale (1707 by 960 for the first); a screen with no `+X+Y` sits right of the one before it. They are what `screens` lists. A program with no `Window` or `Panel` refuses it. |
 | `--screen <NAME>` | | The screen to draw alone, or, with `--surface`, the one whose instance of a surface made once per screen is meant. |
 | `--surface <NAME>` | | In a program of windows and panels, the surface to draw alone: its `as` name, else its namespace (a panel) or its title (a window). It is drawn at its own size, `--size` is not used, and the taps and keys are for it, in its own coordinates. A surface made once per screen needs `--screen` too. A program with no `Window` or `Panel` refuses it. |
 | `--a11y <FILE>` | | Writes the accessibility tree to a text file, one node a line. A control a screen reader could not name is marked `(unnamed)`. In a program of windows and panels, each surface starts with a `Window "title"`, `Panel "namespace" @ DP-1` or `Popup "name" @ DP-1` line and its tree is indented below it. |
 
-`--tap`, `--hold`, `--release`, `--hover`, `--drag`, `--key`, `--type` and `--wait` run in the order they are written on the command line. A key is a single
+`--tap`, `--hold`, `--release`, `--hover`, `--drag`, `--key`, `--type`, `--wait`, `--pinch`, `--rotate`, `--swipe` and `--smart-zoom` run in the order they are written on the command line. A pinch, a
+rotation or a swipe happens where the pointer is, as under a real cursor: where the last `--tap`,
+`--hold`, `--release`, `--hover` or `--drag` left it, or the middle of the picture before any. A key is a single
 character or one of `Left`, `Right`, `Up`, `Down`, `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `Backspace`, `Delete`, `Enter`,
 `Tab`, `Escape` and `Space`, with any of `shift`, `ctrl`, `alt`, `meta` and `mod` before it, joined
 by `+`. `mod` is Command on macOS and Control elsewhere. With `--a11y`, the picture is drawn only if

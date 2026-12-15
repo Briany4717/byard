@@ -109,6 +109,8 @@ impl NativeView for Sparkline {
 - **`on_mount`** and **`on_unmount`** mark the element appearing and going.
 - **`attach`** runs once after mount on the logic thread and hands over an `AttachCtx` with
   a [`Wake`](https://docs.rs/byard/latest/byard/struct.Wake.html) handle.
+- **`on_memory_pressure`** runs after the engine trim, `.byd` handlers, and
+  `App::on_memory_pressure` so the view can drop its own off-screen or expendable caches.
 - **`on_result`** receives the answer to a controller call the view made.
 
 The context hands out no device, no queue and no texture to keep. A view that needs a frame
@@ -121,6 +123,164 @@ the pipeline. The `Glow` view in the example does this. The shader's `fs_main` r
 linear colour with straight alpha, as the engine's own do; the engine encodes it to sRGB on
 the way out, so it blends like everything else. An error in the WGSL names `fs_main` and the
 line you wrote.
+
+## Focus, keys and the input method
+
+A native view that shows something interactive can take keyboard focus. Say so with a
+`focusable` bool prop, or by overriding `focusable` in your `impl NativeProps`:
+
+```rust,ignore
+#[byard::native_view(name = "Terminal")]
+#[derive(Default)]
+struct Terminal {
+    /// Whether the view can take focus. Declared in `byard.toml` as a bool.
+    #[prop]
+    focusable: bool,
+    // ...
+}
+```
+
+A focusable view joins the Tab order and takes focus on a click, like a button. While
+focused it receives `KeyDown`, `KeyUp`, `TextInput` and the input method's `Composition`,
+`CompositionCommit` and `CompositionEnd` events in `on_event`, beside the pointer events
+every view gets.
+
+`Event` carries the whole gesture: `modifiers`, `button`, `pointer`, `clicks`, `phase` and
+`precise` for a wheel, and `physical` and `repeat` for a key. Each is a small `Copy` value,
+so the added fields allocate nothing per event.
+
+While focused, a view places the input method's candidate window with
+`cx.set_ime_area([x, y, width, height])` in `render`, in its own coordinates, the same
+space as `Event::local`. The engine adds the view's origin and hands the result to the
+window. A view that does not call it leaves the IME where it was.
+
+## What a screen reader reads
+
+A native view is in the accessibility tree like any element: `a11y_label` names it and
+`a11y_role` says what it is. A view that has more to say describes itself with
+`accessibility`, and hears what a reader asks of it with `on_access_action`:
+
+```rust,ignore,excerpt
+fn accessibility(&self, layout: Layout) -> Option<byard::access::NativeAccessible> {
+    use byard::access::{AccessRole, NativeAccessible};
+    let mut chart = NativeAccessible::new(AccessRole::Image)
+        .with_label(format!("Sparkline of {} bars", self.data.len()));
+    if self.data.is_empty() {
+        return Some(chart.with_description("no data"));
+    }
+    let peak = self.peak();
+    for (i, value) in self.data.iter().enumerate() {
+        let [x, y, w, h] = self.bar_rect(layout, i, peak);
+        chart = chart.with_child(
+            byard::access::Rect::new(x, y, w, h),
+            NativeAccessible::new(AccessRole::Image)
+                .with_label(format!("bar {}: {value}", i + 1)),
+        );
+    }
+    Some(chart)
+}
+```
+
+`NativeAccessible` is a small builder: a role, a label, a description, a value (a text, a
+number with its range, a toggle, a scroll position), state flags, the actions a reader may
+take, and children, each with the rectangle it is drawn at. `Layout` is the box the view was
+laid out in, so a child's rectangle is the one the view computes for what it draws, in the
+same logical pixels.
+
+`a11y_label` on the element still wins over the view's own label: it is the author's name
+for this use, where the view's is its default. The engine merges what the view returns with
+what the element declared, and `a11y_role`, `a11y_value` and the rest of the `a11y_`
+attributes apply on top.
+
+`on_access_action` receives the reader's whole request for a node the view described:
+`Press`, `Focus`, `SetText`, `SetNumber`, `Increment`, `Decrement`, `ScrollIntoView` or
+`SetSelection`. It runs on the logic thread, in the same tick order as a tap.
+
+The tree is only built while an assistive technology is connected, so a program with no
+screen reader never calls either method: the cost is one flag per frame.
+
+## Keeping a texture across frames
+
+`cx.upload_texture` is for a picture shown once: it is uploaded again every frame it is
+asked for, and the handle cannot outlive the frame. A favicon, a tab thumbnail, a decoded
+frame or a map tile is shown for many frames, so it is a *persistent* texture instead.
+
+```rust,ignore
+// A sketch: `Thumbnail` is a native view holding one texture between frames.
+struct Thumbnail {
+    key: TextureKey,
+    size: (u32, u32),
+    pixels_to_write: Option<Vec<u8>>,
+    kept: Option<PersistentTexture>,
+}
+
+impl NativeView for Thumbnail {
+    fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
+        let desc = TextureDesc::new(self.size, TextureFormat::Rgba8Srgb);
+        let texture = cx.texture(self.key, desc);
+        if let Some(pixels) = self.pixels_to_write.take() {
+            // Only this rectangle is uploaded, not the whole texture.
+            cx.write_texture(self.key, (0, 0, self.size.0, self.size.1), pixels);
+        }
+        cx.draw_texture(texture, layout, ImageFit::Contain);
+        self.kept = Some(texture);
+    }
+}
+```
+
+- `cx.texture(key, desc)` makes the texture the first time and keeps it after that. Asking
+  again with the same key and description is free. The key is yours, so use a different one
+  for each picture; two views may use the same number, they are separate textures.
+- `cx.write_texture(key, rect, pixels)` uploads only `rect`, so a blinking cursor or one
+  changed tile costs a fraction of a full upload. `pixels` is tightly packed RGBA.
+- `cx.draw_texture(texture, rect, fit)` draws it. `fit` is `Fill`, `Contain`, `Cover` or
+  `None`.
+- `cx.drop_texture(key)` frees it while the view stays mounted. Unmounting the view frees
+  everything it kept, so there is nothing to remember at the end.
+- When the engine is short of memory it may evict a texture of a view that is not on screen.
+  `NativeView::on_texture_lost` is told which key went, and the view uploads it again the
+  next time it has the pixels. The engine budgets them per view, so one view with many
+  pictures does not spend every other view's share.
+
+## Sharing GPU memory without a copy (`external-textures`)
+
+When another renderer (a web engine, a video decoder, a camera, or a separate GPU
+device) already produces frames on the GPU, copying pixels through the CPU wastes
+memory and bandwidth. Enable the opt-in `external-textures` feature on `byard` (apps that
+do not enable it compile none of this code) and hand the shared GPU handle to
+`RenderCtx::import_texture`, `RenderCtx::import`, or a double/triple-buffered
+`ExternalChain`:
+
+```rust,ignore
+use byard::render::{ExternalChain, ImageFit, Layout, NativeView, RenderCtx};
+
+struct SharedVideo {
+    chain: ExternalChain,
+}
+
+impl NativeView for SharedVideo {
+    fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
+        if let Some(frame) = cx.external(&self.chain) {
+            cx.draw_texture(frame, layout, ImageFit::Fill);
+        }
+    }
+}
+```
+
+- **Backends.** macOS imports `IOSurface` with `MTLSharedEvent` fences; Linux imports
+  `dmabuf` with DRM format modifiers via `VK_EXT_external_memory_dma_buf` and `sync_file`
+  or timeline semaphore fences; Windows imports DXGI shared NT handles with
+  `ID3D12Fence`.
+- **No blocking.** On the render thread, Byard checks the producer's fence without
+  waiting and draws the newest completed buffer in the chain (or the previous complete
+  frame if the producer stalls). When Byard's GPU work finishes reading a buffer
+  (`Queue::on_submitted_work_done`), the chain notifies the producer's release callback so
+  the slot can be reused safely.
+- **Device loss and fallback.** If either side loses its GPU device, the view receives
+  `NativeView::on_texture_lost`, draws a placeholder, and re-imports when the producer
+  re-shares. When external import is unavailable (wrong backend, missing Vulkan
+  extension, or a software adapter), `import_texture` and `import` return `ImportError`
+  naming why; fall back to `RenderCtx::texture` and `write_texture`.
 
 ## Asking for data
 
@@ -181,6 +341,66 @@ again in the next frame; `wake.frame()` asks for a frame across the whole progra
 between two frames are coalesced into one frame, and a wake after the view unmounts or
 after the app exits is a no-op with no panic and no leak. An app that never wakes keeps
 zero idle work.
+
+## Commands
+
+A prop is state pushed into the view and an event is state reported out. Some things are neither: go back, reload, find this text, seek to 1:20. Those are methods on the view, and a *command* is how byld calls one by name.
+
+Declare the commands on the view's `impl NativeView` block, with `#[byard::commands]` around it and `#[command]` on each method:
+
+```rust,ignore,excerpt
+#[byard::commands]
+impl NativeView for Sparkline {
+    #[command]
+    fn peak_value(&mut self) -> f32 {
+        self.peak()
+    }
+}
+```
+
+A command takes `&mut self` and runs on the logic thread between frames, never inside `render`, so it may change the view and read its state without a lock. It may return a value byld can read, `()` or a `Result`: an `Ok` reaches the `ok` arm and an `Err` the `err` arm. A `String` error arrives as a record with `kind` and `message`, and so do the engine's own errors: a command on an element that is not mounted answers `kind: "not_mounted"` rather than failing. A command that has to wait does it through the view's own async path, a controller call or a thread that wakes the view, and returns.
+
+The Rust name is camelCase in byld, as a controller method is (`peak_value` is `peakValue`); `#[byard(rename = "…")]` overrides it.
+
+Tell the tools as well, beside the props:
+
+```toml,native_views
+[native_views.WebView]
+url = "str"
+
+[native_views.WebView.commands]
+goBack = { returns = "bool" }
+find = { args = ["str"], returns = "int" }
+```
+
+The argument and return types are the prop types above, plus `unit` for a command that returns nothing.
+
+Then it is called through the element's `as` name, the same tag `anchor_to` uses. The call is an ordinary action with `ok` and `err` arms, like a controller call; a command whose answer nobody reads is called without them:
+
+```byld
+View Main() {
+    var matches = 0
+    WebView #[url: "https://example.com"] as page
+    Button("Back") => page.goBack()
+    Button("Find") => page.find("rust") ok n => { matches = n } err e => { matches = 0 }
+    Text("matches: {matches}")
+}
+```
+
+`byard check` checks a command's name, how many arguments it is given and their types, suggests the nearest name when one is misspelt, and says when an `as` name belongs to something that is not a native view:
+
+```byld,fails
+View Main() {
+    WebView as page
+    Button("Find") => page.fnd("rust")
+}
+```
+
+```diagnostic
+error[UnknownCommand]: `WebView` has no command `fnd`
+```
+
+The app refuses to start when a declaration stops matching the Rust view, as it does for props.
 
 ## Registering it
 

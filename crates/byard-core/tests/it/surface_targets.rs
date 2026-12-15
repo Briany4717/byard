@@ -385,3 +385,40 @@ fn both_surfaces_of_a_round_show_their_text() {
         assert!(lit, "the {who} surface drew its text");
     }
 }
+
+#[test]
+fn gpu_accounting_tracks_targets_and_returns_to_zero_on_drop() {
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping");
+        return;
+    };
+    let baseline = byard_core::gpu::total_bytes();
+    let mut gpu = gpu(&device, &queue, 64);
+    let after_first = byard_core::gpu::snapshot();
+    assert!(after_first.redraw_target >= 64 * 64 * 8);
+    assert!(after_first.instance_arena > 0);
+    assert!(after_first.glyph_atlas > 0);
+    assert!(after_first.vector_atlas > 0);
+
+    let b = gpu.add_target(32, 32, 1.0);
+    let with_second = byard_core::gpu::snapshot();
+    assert_eq!(
+        with_second.redraw_target - after_first.redraw_target,
+        32 * 32 * 8,
+        "second target adds colour + depth redraw_target bytes"
+    );
+
+    assert!(gpu.drop_target(b));
+    assert_eq!(
+        byard_core::gpu::snapshot().redraw_target,
+        after_first.redraw_target,
+        "dropping the second target releases its redraw_target bytes"
+    );
+
+    drop(gpu);
+    assert_eq!(
+        byard_core::gpu::total_bytes(),
+        baseline,
+        "dropping Gpu returns all tracked GPU bytes to baseline"
+    );
+}

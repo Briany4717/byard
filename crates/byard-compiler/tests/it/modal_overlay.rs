@@ -49,6 +49,7 @@ fn ev(kind: EventKind, pos: (f32, f32), t: u64, payload: Option<InputPayload>) -
         payload,
         time_ms: t,
         mods: KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }
 }
 

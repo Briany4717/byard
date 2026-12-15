@@ -54,6 +54,7 @@ fn tap(interp: &mut Interpreter, x: f32, y: f32) {
         payload: None,
         time_ms,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     };
     interp.dispatch_events(&[
         event(EventKind::PointerDown, 0),

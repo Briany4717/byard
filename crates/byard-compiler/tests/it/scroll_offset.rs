@@ -37,6 +37,7 @@ fn wheeled(offset: &str) -> (f64, f64) {
         payload: None,
         time_ms: 16,
         mods: KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp.tick();
     let read = |name: &str| {

@@ -209,12 +209,15 @@ fn two_families_paint_different_pixels() {
     }
 }
 
-/// A family the frame never registered falls back, and that fallback is
-/// visibly not the registered face.
+/// A family nobody registered falls back, and that fallback is visibly not
+/// the registered face.
 ///
 /// This is the control for the test above: it is what makes "they differ"
 /// evidence that the *family* is doing the work rather than some incidental
-/// difference between two frames.
+/// difference between two frames. The name is one no system has, not the
+/// registered one: a machine with that font installed (as a developer's may
+/// be) would fall back to the very face under test and pass for the wrong
+/// reason.
 #[test]
 fn an_unregistered_family_does_not_paint_as_the_registered_one() {
     // Text the icon face actually covers, so the registered side paints real
@@ -252,6 +255,9 @@ fn an_unregistered_family_does_not_paint_as_the_registered_one() {
         &frame_in_text(&fonts, Some(&family), TEXT),
     );
     let mut b = encoder(&device, &queue);
+    // A family no system can have: asking for the real one with no table
+    // would still find it if it happened to be installed, and the control
+    // would pass for the wrong reason.
     let without = render(
         &mut b,
         &device,

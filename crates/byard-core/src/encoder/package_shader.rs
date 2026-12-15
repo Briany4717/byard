@@ -122,14 +122,15 @@ pub trait Shader: 'static {
 /// names when it emits.
 pub struct ShaderPipeline<S: Shader> {
     pipeline: wgpu::RenderPipeline,
-    layers: Option<LayerStore>,
+    layers: std::sync::Mutex<Option<LayerStore>>,
+    layer_config: Option<(wgpu::Device, wgpu::BindGroupLayout, Layers)>,
+    used_this_frame: std::sync::atomic::AtomicBool,
     _shader: PhantomData<fn() -> S>,
 }
 
 /// The array texture of a layered shader and the binding that samples it.
 struct LayerStore {
-    spec: Layers,
-    texture: wgpu::Texture,
+    texture: crate::gpu::Tracked<wgpu::Texture>,
     bind_group: wgpu::BindGroup,
 }
 
@@ -424,7 +425,7 @@ fn lanes_size<S: Shader>() -> u64 {
     S::lanes().iter().map(|lane| lane.size()).sum()
 }
 
-fn depth_layout() -> wgpu::VertexBufferLayout<'static> {
+pub(crate) fn depth_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRS: &[wgpu::VertexAttribute] = &[wgpu::VertexAttribute {
         offset: 0,
         shader_location: DEPTH_LOCATION,
@@ -437,7 +438,7 @@ fn depth_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-fn quad_layout() -> wgpu::VertexBufferLayout<'static> {
+pub(crate) fn quad_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRS: &[wgpu::VertexAttribute] = &[wgpu::VertexAttribute {
         offset: 0,
         shader_location: 0,
@@ -565,10 +566,13 @@ impl<S: Shader> ShaderPipeline<S> {
                 cache: None,
             });
 
-        let layers = match (S::LAYERS, layer_layout) {
-            (Some(spec), Some(layout)) => Some(LayerStore::new(cx.device, &layout, spec, S::NAME)),
+        let layer_config = match (S::LAYERS, layer_layout) {
+            (Some(spec), Some(layout)) => Some((cx.device.clone(), layout, spec)),
             _ => None,
         };
+        let layers = layer_config
+            .as_ref()
+            .map(|(device, layout, spec)| LayerStore::new(device, layout, *spec, S::NAME));
 
         if let Some(error) = scope.pop().await {
             // The package wrote `fs_main`; the engine renamed it.
@@ -578,7 +582,9 @@ impl<S: Shader> ShaderPipeline<S> {
         }
         Ok(Self {
             pipeline,
-            layers,
+            layers: std::sync::Mutex::new(layers),
+            layer_config,
+            used_this_frame: std::sync::atomic::AtomicBool::new(false),
             _shader: PhantomData,
         })
     }
@@ -591,23 +597,27 @@ impl LayerStore {
         spec: Layers,
         name: &str,
     ) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(name),
-            size: wgpu::Extent3d {
-                width: spec.width,
-                height: spec.height,
-                // A one-layer array is still an array to the shader, and some
-                // backends only agree when it has at least two (the MSDF atlas
-                // found this first).
-                depth_or_array_layers: spec.count.max(2),
+        let texture = crate::gpu::Tracked::texture(
+            device,
+            crate::gpu::Kind::Package,
+            &wgpu::TextureDescriptor {
+                label: Some(name),
+                size: wgpu::Extent3d {
+                    width: spec.width,
+                    height: spec.height,
+                    // A one-layer array is still an array to the shader, and some
+                    // backends only agree when it has at least two (the MSDF atlas
+                    // found this first).
+                    depth_or_array_layers: spec.count.max(2),
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        );
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..wgpu::TextureViewDescriptor::default()
@@ -635,7 +645,6 @@ impl LayerStore {
             ],
         });
         Self {
-            spec,
             texture,
             bind_group,
         }
@@ -662,10 +671,23 @@ impl<S: Shader> RenderPipeline for ShaderPipeline<S> {
         if cx.count == 0 {
             return;
         }
+        self.used_this_frame
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, cx.viewport_bind_group, &[super::clip_offset(None)]);
-        if let Some(layers) = &self.layers {
-            pass.set_bind_group(1, &layers.bind_group, &[]);
+        if self.layer_config.is_some() {
+            let mut guard = self
+                .layers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.is_none()
+                && let Some((device, layout, spec)) = &self.layer_config
+            {
+                *guard = Some(LayerStore::new(device, layout, *spec, S::NAME));
+            }
+            if let Some(layers) = guard.as_ref() {
+                pass.set_bind_group(1, &layers.bind_group, &[]);
+            }
         }
         pass.set_vertex_buffer(0, cx.quad_buffer.slice(..));
         pass.set_vertex_buffer(1, cx.arena.slice(cx.instances));
@@ -674,14 +696,20 @@ impl<S: Shader> RenderPipeline for ShaderPipeline<S> {
     }
 
     fn write_layer(&self, queue: &wgpu::Queue, layer: u32, pixels: &[u8]) -> bool {
-        let Some(store) = &self.layers else {
+        let Some((device, layout, spec)) = &self.layer_config else {
             return false;
         };
-        let spec = store.spec;
         let expected = u64::from(spec.width) * u64::from(spec.height) * 4;
         if layer >= spec.count || pixels.len() as u64 != expected {
             return false;
         }
+        self.used_this_frame
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut guard = self
+            .layers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let store = guard.get_or_insert_with(|| LayerStore::new(device, layout, *spec, S::NAME));
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &store.texture,
@@ -706,6 +734,24 @@ impl<S: Shader> RenderPipeline for ShaderPipeline<S> {
             },
         );
         true
+    }
+
+    fn begin_frame_usage(&self) {
+        self.used_this_frame
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn trim_pipeline_pressure(&self, level: crate::MemoryPressure) {
+        if level == crate::MemoryPressure::Critical
+            && !self
+                .used_this_frame
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            *self
+                .layers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
     }
 }
 

@@ -12,11 +12,11 @@ use super::animation::mix_hex_oklab;
 use super::fault::Faults;
 use super::{CURRENT_PAYLOAD, IN_ARM, Interpreter, LAMBDA_ARGS, Lowered, RETURNING, SHAPE_FAILURE};
 use crate::diagnostics::{CompileError, Span};
-use crate::interp::env::{Env, SignalId, Value};
+use crate::interp::env::{AstId, Env, SignalId, Value};
 use crate::interp::events::Action;
 use crate::interp::reactive::untrack;
 use crate::parser::ast::{
-    AssignOp, BinOp, CHANGE_ITEM, Expr, NumFormat, PUT_ITEM, PostfixOp, StrPart, UnOp,
+    AssignOp, BinOp, CHANGE_ITEM, Expr, NumFormat, PUT_ITEM, PostfixOp, StrPart, Type, UnOp,
 };
 use crate::symbol::Symbol;
 use unicode_segmentation::UnicodeSegmentation;
@@ -1825,6 +1825,18 @@ impl Interpreter {
         self.lower_expr(expr, payload_name)
     }
 
+    fn stack_argument(name: Symbol) -> Lowered {
+        Box::new(move |_| {
+            LAMBDA_ARGS.with(|args| {
+                args.borrow()
+                    .iter()
+                    .rev()
+                    .find(|(n, _)| *n == name)
+                    .map_or(Value::Unit, |(_, v)| v.clone())
+            })
+        })
+    }
+
     fn lower_ident(&self, name: &Symbol, payload_name: Option<&Symbol>) -> Lowered {
         if let Some(pname) = payload_name {
             if pname == name {
@@ -1836,16 +1848,7 @@ impl Interpreter {
         // After the single-parameter slot, so a nested `map(x => …)` inside a
         // `reduce(…, (acc, x) => …)` reads its own `x`, the innermost binding.
         if self.lambda_params.contains(name) {
-            let name = name.clone();
-            return Box::new(move |_| {
-                LAMBDA_ARGS.with(|args| {
-                    args.borrow()
-                        .iter()
-                        .rev()
-                        .find(|(n, _)| *n == name)
-                        .map_or(Value::Unit, |(_, v)| v.clone())
-                })
-            });
+            return Self::stack_argument(name.clone());
         }
         match name.as_str() {
             "true" => return Box::new(|_| Value::Bool(true)),
@@ -2071,6 +2074,62 @@ impl Interpreter {
         Box::new(|_| Value::Unit)
     }
 
+    /// Keep a function argument as an AST and its lexical bindings. A stack
+    /// parameter needs a private slot too: the callee may reuse its name.
+    fn function_argument(
+        &mut self,
+        expr: &Expr,
+        callee: AstId,
+        index: usize,
+        payload: Option<&Symbol>,
+        given: &mut Vec<(Symbol, Lowered)>,
+    ) -> Option<Value> {
+        let Type::Function {
+            params: types, ret, ..
+        } = self.fn_types.get(&callee.0)?.get(index)?.as_ref()?
+        else {
+            return None;
+        };
+        let (params, body) = match expr {
+            Expr::Lambda { params, body, .. } => (params.clone(), body.as_ref().clone()),
+            Expr::Ident(name, _) => match self.env.lookup(name) {
+                Some(Value::Fn(id)) => {
+                    let (params, body, origin) = self.fn_table.get(id.0 as usize)?;
+                    // Forwarding a closure keeps its original captures.
+                    if !matches!(origin, super::FnOrigin::Action { .. }) {
+                        return Some(Value::Fn(*id));
+                    }
+                    (params.clone(), body.clone())
+                }
+                Some(Value::Memo(scope)) => return Some(Value::Memo(*scope)),
+                None => return self.top_fns.get(name).copied().map(Value::Fn),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let id = AstId(u32::try_from(self.fn_table.len()).unwrap_or(u32::MAX));
+        let mut slots = Vec::new();
+        if matches!(expr, Expr::Lambda { .. }) {
+            for name in self.lambda_params.iter().chain(payload) {
+                if params.contains(name) || slots.iter().any(|(n, _)| n == name) {
+                    continue;
+                }
+                let slot = Symbol::intern(&format!("$capture{}.{}", id.0, name.as_str()));
+                given.push((slot.clone(), self.lower_ident(name, payload)));
+                slots.push((name.clone(), slot));
+            }
+        }
+        let captured = self.env.capture(self.env.len());
+        self.fn_table
+            .push((params, body, super::FnOrigin::Argument(captured, slots)));
+        if let Some(ret) = ret {
+            self.fn_rets.insert(id.0, ret.as_ref().clone());
+        }
+        self.fn_types
+            .insert(id.0, types.iter().cloned().map(Some).collect());
+        Some(Value::Fn(id))
+    }
+
     /// Inlines a call to the callback or `fn` `id` (RFC-0019 §3): its body is
     /// lowered where it was written, with the arguments bound as it runs.
     /// `None` when `id` names nothing.
@@ -2121,12 +2180,19 @@ impl Interpreter {
             // The arguments in the order of the parameters: the positional
             // ones first, and each one written by name in the place of the
             // parameter it names.
+            let mut functions = Vec::new();
             let mut unfilled: Vec<usize> = Vec::new();
             for (i, (param, arg)) in params.iter().zip(ordered).enumerate() {
                 let Some(arg) = arg else {
                     unfilled.push(i);
                     continue;
                 };
+                if let Some(value) =
+                    self.function_argument(&arg.value, id, i, payload_name, &mut arg_cs)
+                {
+                    functions.push((param.clone(), value));
+                    continue;
+                }
                 let lowered = self.lower_value(&arg.value, payload_name);
                 let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
                 arg_cs.push((param.clone(), lowered));
@@ -2143,45 +2209,59 @@ impl Interpreter {
             // the body is, among the parameters, and worked out after the
             // arguments the call gives.
             let mut filled: Vec<(Symbol, Lowered)> = Vec::new();
-            let body_lowered = if let super::FnOrigin::Callback(captured) = origin {
-                let frame = self.env.enter_closure(captured);
-                let outer_params = std::mem::take(&mut self.lambda_params);
-                let outer_inlined = std::mem::take(&mut self.inlined_params);
-                self.lambda_params.extend(params.iter().cloned());
-                for &i in &unfilled {
-                    if let Some(default) = default_of(i) {
-                        let lowered = self.lower_value(&default, None);
-                        let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
-                        filled.push((params[i].clone(), lowered));
-                    }
+            let captured = match &origin {
+                super::FnOrigin::Function => {
+                    self.inlining.push(name.clone());
+                    Some(super::env::Captured::from([]))
                 }
-                let lowered = self.lower_value(&body, None);
+                super::FnOrigin::Callback(env) | super::FnOrigin::Argument(env, _) => {
+                    Some(env.clone())
+                }
+                super::FnOrigin::Action { .. } => None,
+            };
+            let frame = captured.map(|env| {
+                (
+                    self.env.enter_closure(env),
+                    std::mem::take(&mut self.lambda_params),
+                    std::mem::take(&mut self.inlined_params),
+                )
+            });
+            let mark = self.lambda_params.len();
+            let base = self.env.len();
+            for (param, value) in functions {
+                self.env.push(param, value);
+            }
+            if let super::FnOrigin::Argument(_, slots) = &origin {
+                for (name, slot) in slots {
+                    arg_cs.push((name.clone(), Self::stack_argument(slot.clone())));
+                    self.lambda_params.push(name.clone());
+                }
+            }
+            self.lambda_params.extend(params.iter().cloned());
+            let own = payload_name.filter(|n| frame.is_none() && !params.contains(n));
+            for &i in &unfilled {
+                if let Some(default) = default_of(i) {
+                    let lowered = self.lower_value(&default, own);
+                    let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
+                    filled.push((params[i].clone(), lowered));
+                }
+            }
+            let caller = (self.cur_inst, self.anim_slot.row);
+            if let super::FnOrigin::Action { inst, row } = origin {
+                (self.cur_inst, self.anim_slot.row) = (inst, row);
+            }
+            let body_lowered = self.lower_value(&body, own);
+            (self.cur_inst, self.anim_slot.row) = caller;
+            self.lambda_params.truncate(mark);
+            self.env.truncate(base);
+            if let Some((frame, outer_params, outer_inlined)) = frame {
                 self.inlined_params = outer_inlined;
                 self.lambda_params = outer_params;
                 self.env.leave_closure(frame);
-                lowered
-            } else {
-                let mark = self.lambda_params.len();
-                self.lambda_params.extend(params.iter().cloned());
-                let own = payload_name.filter(|n| !params.contains(n));
-                for &i in &unfilled {
-                    if let Some(default) = default_of(i) {
-                        let lowered = self.lower_value(&default, own);
-                        let lowered = super::coerced_arg(self.fn_types.get(&id.0), i, lowered);
-                        filled.push((params[i].clone(), lowered));
-                    }
-                }
-                // Arguments belong to the caller. Only the action body starts
-                // calls in the instance and row where the action was defined.
-                let caller = (self.cur_inst, self.anim_slot.row);
-                if let super::FnOrigin::Action { inst, row } = origin {
-                    (self.cur_inst, self.anim_slot.row) = (inst, row);
-                }
-                let lowered = self.lower_value(&body, own);
-                (self.cur_inst, self.anim_slot.row) = caller;
-                self.lambda_params.truncate(mark);
-                lowered
-            };
+            }
+            if matches!(origin, super::FnOrigin::Function) {
+                self.inlining.pop();
+            }
             self.pure_depth -= u32::from(pure);
             let mut body_lowered = super::coerced_value(body_lowered, self.fn_rets.get(&id.0));
             return Some(Box::new(move |ctx| {
@@ -2332,6 +2412,17 @@ impl Interpreter {
                 name: name.as_str().to_string(),
             });
             return Box::new(|_| Value::Unit);
+        }
+        // A callable must be in scope while lowering the body. Use the
+        // same argument binding as a view function, even outside a handler.
+        if self.fn_types.get(&id.0).is_some_and(|types| {
+            types
+                .iter()
+                .any(|ty| matches!(ty, Some(Type::Function { .. })))
+        }) {
+            if let Some(call) = self.inline_fn_call(id, name, span, args, payload_name) {
+                return call;
+            }
         }
         let (params, body, _) = self.fn_table[id.0 as usize].clone();
         let defaults = self.fn_defaults.get(&id.0).cloned().unwrap_or_default();

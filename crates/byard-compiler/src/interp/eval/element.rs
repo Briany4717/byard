@@ -843,7 +843,9 @@ impl Interpreter {
                     let key_item = self.ctx.create_signal(Value::Unit);
                     let base = self.env.len();
                     self.env.push(var.clone(), Value::Signal(key_item));
+                    self.key_depth += 1;
                     let key_fn = self.lower_expr(key, None);
+                    self.key_depth -= 1;
                     self.env.truncate(base);
                     Box::new(super::layout::KeyedFor {
                         key_item,

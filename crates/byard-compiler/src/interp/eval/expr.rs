@@ -2226,11 +2226,11 @@ impl Interpreter {
         }
     }
 
-    /// Whether a call made here runs once per item of a lambda (or per event),
-    /// so its arguments must be evaluated at each call: a memo would keep the
-    /// first item's value.
+    /// Whether a call made here runs once per item of a lambda or of a `for`
+    /// key (or per event), so its arguments must be evaluated at each call: a
+    /// memo would keep the first item's value.
     fn per_call(&self, payload_name: Option<&Symbol>) -> bool {
-        payload_name.is_some() || !self.lambda_params.is_empty()
+        payload_name.is_some() || !self.lambda_params.is_empty() || self.key_depth > 0
     }
 
     /// Wraps a function body so its parameters are read from the

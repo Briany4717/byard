@@ -1006,6 +1006,9 @@ pub struct Interpreter {
     /// Names bound as parameters of a multi-parameter lambda while its body is
     /// being lowered; `lower_ident` reads them from [`LAMBDA_ARGS`].
     lambda_params: Vec<Symbol>,
+    /// How many keys of a keyed `for` are being lowered right now. A key is
+    /// one expression run once per item, so a call in it is made per item.
+    key_depth: u32,
     /// The parameters of the functions being inlined right now, each with the
     /// memo of the argument it was called with. A controller call written
     /// inside one reads them when it is placed, so its arms see what the

@@ -2104,7 +2104,13 @@ fn subsurface_pressure_sleep_wake_and_popup_adoption_keep_unique_chains() {
         .recv_timeout(Duration::from_secs(8))
         .expect("initial subsurface frame");
     surface.complete(first_id);
+    while let Ok(id) = frames_rx.try_recv() {
+        surface.complete(id);
+    }
     let _ = wait_for_event(&events, "session", Duration::from_secs(5)).expect("session on load");
+    while let Ok(id) = frames_rx.try_recv() {
+        surface.complete(id);
+    }
     assert!(presenter.texture.has_subsurface_frame());
 
     // Hiding keeps the last frame available until Moderate pressure clears both.

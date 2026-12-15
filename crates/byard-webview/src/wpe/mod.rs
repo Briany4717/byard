@@ -1230,15 +1230,18 @@ impl WebKitPage {
                     worker.send(Request::SnapshotForHide(id, snap));
                 });
             }
-        } else if !self.visible && visible && self.caches_trimmed {
-            // SAFETY: `self.context` is live on the WPE thread.
-            unsafe {
-                (self.api.webkit_web_context_set_cache_model)(
-                    self.context.ptr(),
-                    WEBKIT_CACHE_MODEL_WEB_BROWSER,
-                );
+        } else if !self.visible && visible {
+            self.frames.allow_frames();
+            if self.caches_trimmed {
+                // SAFETY: `self.context` is live on the WPE thread.
+                unsafe {
+                    (self.api.webkit_web_context_set_cache_model)(
+                        self.context.ptr(),
+                        WEBKIT_CACHE_MODEL_WEB_BROWSER,
+                    );
+                }
+                self.caches_trimmed = false;
             }
-            self.caches_trimmed = false;
         }
         self.apply_visible(visible);
     }

@@ -81,6 +81,7 @@ pub(super) struct Frames {
     current: RefCell<Option<Buffers>>,
     retired: RefCell<HashMap<u64, Buffers>>,
     replace: Cell<bool>,
+    dropped_while_hidden: Cell<bool>,
     warned: Once,
 }
 
@@ -107,6 +108,7 @@ impl Frames {
             current: RefCell::default(),
             retired: RefCell::default(),
             replace: Cell::new(false),
+            dropped_while_hidden: Cell::new(false),
             warned: Once::new(),
         }
     }
@@ -275,7 +277,12 @@ impl Frames {
         }
     }
 
+    pub fn allow_frames(&self) {
+        self.dropped_while_hidden.set(false);
+    }
+
     pub fn drop_last_frame(&self) {
+        self.dropped_while_hidden.set(true);
         if let Some(old) = self.current.borrow_mut().take()
             && old.slots.iter().any(|slot| slot.busy)
         {
@@ -331,6 +338,15 @@ pub(super) unsafe extern "C" fn render_buffer(
         }
         return 1;
     };
+    if frames.dropped_while_hidden.get() {
+        // Ignore in-flight buffers produced before `set_visible(false)` took
+        // effect once a hidden view has dropped its frame.
+        unsafe {
+            (api.wpe_view_buffer_rendered)(view, buffer);
+            (api.wpe_view_buffer_released)(view, buffer);
+        }
+        return 1;
+    }
     match frames.rendered_buffer(api, buffer) {
         Ok(()) => 1,
         Err(error) => {

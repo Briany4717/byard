@@ -26,6 +26,7 @@ use byard_core::render::external::DmaBufSupport;
 use crossbeam_channel::{Receiver, Sender};
 
 use crate::engine::{Engine, PageCommand, PageInit};
+use crate::input::{PageInput, Pointer};
 use ffi::{Api, GCallback, NULL, Object, Ptr, api};
 use frames::{FrameEvent, Frames, VIEW_DATA};
 
@@ -108,11 +109,23 @@ impl Engine for Platform {
             worker.send(Request::Pressure(level));
         }
     }
+
+    fn input(&mut self, page: &mut Page, event: &byard::render::InputEvent) {
+        if let Some(input) = page.pointer.page_input(event) {
+            page.worker.send(Request::Input(page.id, input));
+        }
+    }
+
+    fn focus(&mut self, page: &mut Page, focused: bool) {
+        page.worker.send(Request::Focus(page.id, focused));
+    }
 }
 
 pub(crate) struct Page {
     id: u64,
     worker: Worker,
+    /// The buttons held over the page, which its moves carry.
+    pointer: Pointer,
 }
 
 impl Drop for Page {
@@ -146,6 +159,8 @@ enum Request {
     Command(u64, PageCommand),
     Resize(u64, PhysicalSize, f64),
     Visible(u64, bool),
+    Input(u64, PageInput),
+    Focus(u64, bool),
     Frame(u64, u64, usize, FrameEvent),
     #[cfg_attr(
         not(test),
@@ -213,6 +228,7 @@ impl Worker {
         Ok(Page {
             id,
             worker: self.clone(),
+            pointer: Pointer::default(),
         })
     }
 
@@ -383,6 +399,16 @@ impl RunLoop {
                 None => {}
             },
             Request::Visible(id, visible) => self.set_visible(id, visible),
+            Request::Input(id, input) => {
+                if let Some(PageState::Live(page)) = self.pages.get(&id) {
+                    page.input(input);
+                }
+            }
+            Request::Focus(id, focused) => {
+                if let Some(PageState::Live(page)) = self.pages.get(&id) {
+                    page.focus(focused);
+                }
+            }
             Request::Frame(id, chain, slot, event) => {
                 if let Some(PageState::Live(page)) = self.pages.get(&id) {
                     page.frames
@@ -1110,6 +1136,111 @@ impl WebKitPage {
             self.caches_trimmed = false;
         }
         self.apply_visible(visible);
+    }
+
+    /// Gives the page one event, made in WPE's terms (RFC-0075 §4).
+    fn input(&self, input: PageInput) {
+        const POINTER_DOWN: libc::c_uint = 1;
+        const POINTER_UP: libc::c_uint = 2;
+        const POINTER_MOVE: libc::c_uint = 3;
+        const KEY_DOWN: libc::c_uint = 7;
+        const KEY_UP: libc::c_uint = 8;
+        const MOUSE: libc::c_uint = 0;
+        const KEYBOARD: libc::c_uint = 2;
+        let api = self.api;
+        let view = self.view;
+        // SAFETY: the view is live on this WPE thread; each constructor
+        // returns a new event that `wpe_view_event` does not keep a
+        // reference to beyond the call, so it is released here.
+        unsafe {
+            let event = match input {
+                PageInput::Button {
+                    press,
+                    x,
+                    y,
+                    button,
+                    clicks,
+                    modifiers,
+                    time,
+                } => (api.wpe_event_pointer_button_new)(
+                    if press { POINTER_DOWN } else { POINTER_UP },
+                    view,
+                    MOUSE,
+                    time,
+                    modifiers,
+                    button,
+                    x,
+                    y,
+                    clicks,
+                ),
+                PageInput::Move {
+                    x,
+                    y,
+                    modifiers,
+                    time,
+                } => (api.wpe_event_pointer_move_new)(
+                    POINTER_MOVE,
+                    view,
+                    MOUSE,
+                    time,
+                    modifiers,
+                    x,
+                    y,
+                    0.0,
+                    0.0,
+                ),
+                PageInput::Scroll {
+                    x,
+                    y,
+                    dx,
+                    dy,
+                    precise,
+                    modifiers,
+                    time,
+                } => (api.wpe_event_scroll_new)(
+                    view,
+                    MOUSE,
+                    time,
+                    modifiers,
+                    dx,
+                    dy,
+                    libc::c_int::from(precise),
+                    0,
+                    x,
+                    y,
+                ),
+                PageInput::Key {
+                    press,
+                    keyval,
+                    modifiers,
+                    time,
+                } => (api.wpe_event_keyboard_new)(
+                    if press { KEY_DOWN } else { KEY_UP },
+                    view,
+                    KEYBOARD,
+                    time,
+                    modifiers,
+                    0,
+                    keyval,
+                ),
+            };
+            if event.is_null() {
+                return;
+            }
+            (api.wpe_view_event)(view, event);
+            (api.wpe_event_unref)(event);
+        }
+    }
+
+    fn focus(&self, focused: bool) {
+        // SAFETY: the view is live on this WPE thread.
+        unsafe {
+            if focused {
+                (self.api.wpe_view_focus_in)(self.view);
+            } else {
+                (self.api.wpe_view_focus_out)(self.view);
+            }
+        }
     }
 
     fn apply_visible(&mut self, visible: bool) {

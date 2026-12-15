@@ -1,5 +1,5 @@
 use byard::MemoryPressure;
-use byard::render::{Host, PhysicalSize, PlatformViewError};
+use byard::render::{Host, InputEvent, PhysicalSize, PlatformViewError};
 
 #[derive(Clone, Copy)]
 pub(crate) enum PageCommand {
@@ -34,6 +34,10 @@ pub(crate) trait Engine: Sized {
     )]
     fn session(&mut self, page: &Self::Page) -> Option<String>;
     fn pressure(&mut self, level: MemoryPressure);
+    /// An event Byard routed to the page, in its own logical pixels.
+    fn input(&mut self, page: &mut Self::Page, event: &InputEvent);
+    /// Byard's focus entered (`true`) or left the page.
+    fn focus(&mut self, page: &mut Self::Page, focused: bool);
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -64,4 +68,6 @@ impl Engine for Platform {
         None
     }
     fn pressure(&mut self, _level: MemoryPressure) {}
+    fn input(&mut self, _page: &mut Self::Page, _event: &InputEvent) {}
+    fn focus(&mut self, _page: &mut Self::Page, _focused: bool) {}
 }

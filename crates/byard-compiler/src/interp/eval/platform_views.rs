@@ -94,6 +94,7 @@ impl Interpreter {
             elem: None,
             focused: false,
             commands: Vec::new(),
+            hit: None,
         }));
         slot
     }
@@ -405,10 +406,14 @@ impl Interpreter {
         opacity: f32,
         transform: byard_core::frame::Transform,
     ) {
+        let drawn_at = self.router.handler_count();
         let Some(p) = &mut self.platform else {
             return;
         };
         p.rendered_slots.push(slot);
+        if let Some(entry) = p.views.get_mut(slot).and_then(Option::as_mut) {
+            entry.hit = Some((hit_rect, drawn_at));
+        }
         let Some(info) = byard_core::render::platform::info(name) else {
             return;
         };
@@ -730,8 +735,10 @@ impl Interpreter {
             if entry.surface != self.current_surface || drawn {
                 continue;
             }
-            // Not in the tree this frame, so focus does not reach it.
+            // Not in the tree this frame, so neither focus nor the pointer
+            // reaches it.
             entry.elem = None;
+            entry.hit = None;
             let Some(shown) = entry.shown.clone() else {
                 continue;
             };
@@ -782,6 +789,162 @@ impl Interpreter {
                 action(ctx, Some(&value));
             }
         }
+    }
+
+    /// Gives each platform view the events that are its own (RFC-0069 §5,
+    /// RFC-0075 §4), and marks them in `consumed` so nothing behind it gets
+    /// them too.
+    ///
+    /// A press over a view, unless something drawn over it takes presses
+    /// there, goes to the view in its own coordinates, and so do the moves
+    /// and the release that follow it, wherever the pointer goes. A move or a
+    /// scroll over a view, with no press held elsewhere, is the view's as
+    /// well. While the view's element has focus, its keys but Tab go to it
+    /// too, but a
+    /// chord with Ctrl, Alt or Meta, or a function key, is offered to the
+    /// program's shortcuts first: the app's own commands, such as a new tab,
+    /// come before the page's.
+    #[inline(never)]
+    pub(super) fn dispatch_to_platform_views(
+        &mut self,
+        events: &[byard_core::InputEvent],
+        consumed: &mut [bool],
+    ) {
+        use byard_core::EventKind as Kind;
+        use byard_core::platform::InputPayload;
+
+        let Some(p) = &self.platform else {
+            return;
+        };
+        if !p
+            .views
+            .iter()
+            .flatten()
+            .any(|e| e.hit.is_some() && routed(e))
+        {
+            return;
+        }
+        let surface = self.current_surface;
+        for (i, ev) in events.iter().enumerate() {
+            if consumed[i] {
+                continue;
+            }
+            let captured = self.platform.as_ref().and_then(|p| p.captured);
+            let target = match ev.kind {
+                Kind::PointerDown
+                | Kind::PointerUp
+                | Kind::PointerMove
+                | Kind::Wheel
+                | Kind::Scroll => {
+                    if let Some(slot) = captured {
+                        Some(slot)
+                    } else if ev.kind == Kind::PointerUp {
+                        None
+                    } else {
+                        self.platform_view_at(ev.pos, surface)
+                    }
+                }
+                Kind::KeyDown | Kind::KeyUp | Kind::TextInput => {
+                    let focused = self.router.focused();
+                    let slot = self.platform.as_ref().and_then(|p| {
+                        p.views.iter().position(|e| {
+                            e.as_ref().is_some_and(|e| {
+                                e.surface == surface
+                                    && e.hit.is_some()
+                                    && routed(e)
+                                    && e.elem.is_some()
+                                    && e.elem == focused
+                            })
+                        })
+                    });
+                    match (slot, ev.kind, ev.payload.as_ref()) {
+                        (Some(_), Kind::KeyDown, Some(InputPayload::Key(key)))
+                            if (ev.mods.ctrl
+                                || ev.mods.alt
+                                || ev.mods.meta
+                                || is_function_key(key))
+                                && self.fire_shortcut(ev.mods, key) =>
+                        {
+                            consumed[i] = true;
+                            None
+                        }
+                        // Tab moves Byard's focus, in and out of the view
+                        // (RFC-0069 §7): a view that draws into Byard cannot
+                        // say when Tab leaves its last control.
+                        (Some(_), Kind::KeyDown | Kind::KeyUp, Some(InputPayload::Key(key)))
+                            if key == "Tab" =>
+                        {
+                            None
+                        }
+                        (Some(_), Kind::KeyUp, Some(InputPayload::Key(key))) => {
+                            // The router never sees this release, so the
+                            // chord is made fresh here.
+                            self.shortcut_key_up(key);
+                            slot
+                        }
+                        // The page makes its own text from the keys it gets.
+                        (Some(_), Kind::TextInput, _) => {
+                            consumed[i] = true;
+                            None
+                        }
+                        _ => slot,
+                    }
+                }
+                _ => None,
+            };
+            let Some(slot) = target else {
+                continue;
+            };
+            let Some(entry) = self
+                .platform
+                .as_mut()
+                .and_then(|p| p.views.get_mut(slot))
+                .and_then(Option::as_mut)
+            else {
+                continue;
+            };
+            let Some((rect, _)) = entry.hit else {
+                continue;
+            };
+            let view = entry.id;
+            let mut event = ev.clone();
+            if ev.kind.is_positional() {
+                event.pos = (ev.pos.0 - rect.x, ev.pos.1 - rect.y);
+            }
+            consumed[i] = true;
+            if let Some(p) = self.platform.as_mut() {
+                match ev.kind {
+                    Kind::PointerDown => p.captured = Some(slot),
+                    Kind::PointerUp => p.captured = None,
+                    _ => {}
+                }
+            }
+            self.send_platform_change(PlatformViewChange::Input {
+                view,
+                event: Box::new(event),
+            });
+        }
+    }
+
+    /// The platform view drawn at `pos` on `surface`, by slot, unless an
+    /// element drawn over it takes presses there.
+    fn platform_view_at(&self, pos: (f32, f32), surface: byard_core::SurfaceId) -> Option<usize> {
+        let platform = self.platform.as_ref()?;
+        let (px, py) = pos;
+        platform
+            .views
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, e)| {
+                let e = e.as_ref()?;
+                let (r, drawn_at) = e.hit?;
+                let inside = px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h;
+                (e.surface == surface && inside && routed(e)).then_some((slot, drawn_at))
+            })
+            // The one drawn last is on top.
+            .max_by_key(|&(_, drawn_at)| drawn_at)
+            .filter(|&(_, drawn_at)| !self.router.claims_pointer_from(pos, drawn_at))
+            .map(|(slot, _)| slot)
     }
 
     /// Follows focus into and out of platform views (RFC-0069 §7): the OS
@@ -1048,5 +1211,29 @@ fn host_text(value: &HostValue) -> String {
             format!("{{{}}}", fields.join(", "))
         }
         HostValue::Bytes(bytes) => format!("bytes({})", bytes.len()),
+    }
+}
+
+/// Whether `key` names a function key, `F1` to `F24`, which a page does not
+/// get before the program's shortcuts.
+fn is_function_key(key: &str) -> bool {
+    key.strip_prefix('F')
+        .and_then(|n| n.parse::<u8>().ok())
+        .is_some_and(|n| (1..=24).contains(&n))
+}
+
+/// Whether Byard routes input to this view (RFC-0075 §4): one that draws into
+/// Byard's surfaces. An OS view gets its input from the OS, and offers back
+/// the keys it does not take (RFC-0069 §10c), so routing those to it again
+/// would loop.
+fn routed(entry: &PlatformEntry) -> bool {
+    #[cfg(feature = "platform-textures")]
+    {
+        entry.texture.is_some()
+    }
+    #[cfg(not(feature = "platform-textures"))]
+    {
+        let _ = entry;
+        false
     }
 }

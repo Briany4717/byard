@@ -1375,6 +1375,9 @@ pub(super) struct PlatformState {
     /// event emitted during `PlatformView::destroy` (like `session`) still runs.
     pub(super) retired_handlers:
         std::collections::VecDeque<(PlatformViewId, Vec<(String, super::events::Action)>)>,
+    /// The view a press began on, by slot: its moves and its release go to it
+    /// wherever the pointer is, until the release (RFC-0075 §4).
+    pub(super) captured: Option<usize>,
 }
 
 /// What the logic side keeps about one platform-view element (RFC-0069 §2).
@@ -1415,6 +1418,10 @@ pub(super) struct PlatformEntry {
     /// The commands the program sent this view, formatted as `name(args)`, in
     /// the order they were sent. What `byard test` asserts.
     pub(super) commands: Vec<String>,
+    /// Where the view takes input this frame, and how many event handlers
+    /// had been registered when it was drawn, so one drawn over it is hit
+    /// first (RFC-0069 §5, §6). `None` while it is not drawn.
+    pub(super) hit: Option<(crate::interp::intrinsics::Rect, usize)>,
 }
 
 /// Per-tick wake state tracked by [`Interpreter`].

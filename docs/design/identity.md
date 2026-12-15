@@ -34,8 +34,13 @@ and dries to black, and things move in visible steps, like a plotter.
    odometer or a plotter's pen, and never overshoot. New ink prints in amber
    and dries. Nothing loops unless work is running.
 5. **Print, not glass.** Shadows are hard offsets with no blur, like ink a
-   little off register. Borders use drafting line weights. No
-   gradients, glass or glow on identity surfaces.
+   little off register. Borders use drafting line weights. No glass. The one
+   gradient is the hexagon grid behind a panel or the cover, which fades out
+   from where it starts with a little amber there. No other gradient or glow.
+   The examples on the home page are the one exception to this rule and the
+   one before it: a picture of an app floats over the grid with a soft
+   shadow, and changes with a fade, because it shows an app and is not part
+   of the page's interface.
 
 ## The mark
 
@@ -184,7 +189,7 @@ and each one has a meaning. Use a shape for its meaning, never as ornament.
 |-------|----------|-------|-------|
 | Crop marks | Four L marks, 12 px long and 2 px thick, in ink, just outside a box's corners | Focus: "this is the thing" | Focus on every control, the island |
 | Stem and body | An 8 px stem beside the main block, the same height, 4 px apart. A button has one at each end | The stem carries state: ink at rest, amber when pressed or busy | Button, floating button, list rows, snackbar |
-| Brackets | A plate between two 4 px stems, 4 px apart, each stem with a 12 px by 2 px arm at both ends that reaches over the plate's edge | A container: "these belong together". On hover the brackets close in 3 px in two steps and print amber, then dry | Cards and feature boxes on the site |
+| Panel | A square plate in `paper-000` with a 1 px rule in `line-100`. A grid of flat-top hexagons, 14 px a side, is printed faintly from the top right corner and fades out before the text, with a little amber where it starts | A container: "these belong together". On hover the rule darkens to `line-200` | Cards and feature boxes on the site and in the guide |
 | Crease | A fold line that a surface opens from | Where a surface comes from | Menus and sheets |
 | Dog-ear | The top right corner folded over | Changed and not saved | Text field, documents |
 | Dimension tag (cota) | A tag with pointed ends and a mono label | A measured value: a time, a size, a name | Tooltips, durations, the active nav tab, timers |
@@ -215,6 +220,10 @@ How each is built in byld:
 - **The washer** is a disc with a hole: a `radius_full` box with a border, or a
   path with an even-odd fill.
 - **The dashed outline** is a stroke with `dash`.
+- **The panel** is a `radius_0` box with a 1 px border in `line-100`. Its
+  hexagon grid is only on the site and in the guide so far, as a CSS mask: the
+  grid at 13% ink in light and 10% in dark, under a radial fade from the top
+  right corner.
 
 Rules:
 
@@ -380,7 +389,7 @@ Before a pull request that changes how anything looks:
 |-------|-------|
 | The mark (`assets/brand/`) and the icons (`assets/icons/`) | In the identity |
 | The home page (`site/`) | In the identity, in CSS |
-| The guide (`docs/guide/theme/index.hbs`, `byard.css`) | In the identity: the site's bar, stems on the open chapter and the outline, brackets around cards, exercises and the next chapter, byld highlighted by `byld.js` |
+| The guide (`docs/guide/theme/index.hbs`, `byard.css`) | In the identity: the site's bar, stems on the open chapter and the outline, panels around cards and exercises, buttons for the chapters around this one, byld highlighted by `byld.js` |
 | `crates/byard-cli/examples/identity` | In the identity, but its buttons still have one stem: square cards, fresh ink on press |
 | The components in [components.md](components.md) | Chosen and shown on the demo page; not built in byld yet |
 | `byard-base`, the engine's default theme | Neutral and close to Material 3, on purpose for now |

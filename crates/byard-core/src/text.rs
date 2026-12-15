@@ -123,6 +123,18 @@ impl Default for TextMeasurer {
 /// Decouples the atlas from the concrete shaper (`TextMeasurer`) and keeps
 /// measurement cached and single-sourced.
 pub trait TextSizer {
+    /// Size at the narrowest line breaks the shaper allows between words.
+    /// Sizers without separate word wrapping use their narrowest measurement.
+    fn min_content(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        family: Option<&str>,
+    ) -> (f32, f32) {
+        self.measure(text, font_size, Some(0.0), weight, family)
+    }
+
     /// Shaped `(width, height)` of `text` at `font_size`, `weight` and
     /// `family`, wrapped to `max_width` logical px when `Some` (`None` =
     /// natural single line).
@@ -141,7 +153,27 @@ pub trait TextSizer {
     ) -> (f32, f32);
 }
 
+// Like the natural width (u32::MAX), this is outside the finite widths.
+const MIN_CONTENT: u32 = u32::MAX - 1;
+
 impl TextSizer for TextMeasurer {
+    fn min_content(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        family: Option<&str>,
+    ) -> (f32, f32) {
+        let key = MeasureKey {
+            text,
+            font_size_bits: font_size.to_bits(),
+            wrap_width_bits: MIN_CONTENT,
+            weight,
+            family,
+        };
+        self.measure_keyed(key.hash64(), &key, font_size, Some(0.0))
+    }
+
     fn measure(
         &mut self,
         text: &str,
@@ -230,7 +262,17 @@ impl TextMeasurer {
             return entry.measured;
         }
 
+        // At zero width the usual glyph fallback splits every word.
+        // Only the intrinsic query needs word breaks without that fallback.
+        if key.wrap_width_bits == MIN_CONTENT {
+            self.scratch
+                .set_wrap(&mut self.font_system, glyphon::Wrap::Word);
+        }
         let measured = self.shape(key.text, font_size, max_width, key.weight, key.family);
+        if key.wrap_width_bits == MIN_CONTENT {
+            self.scratch
+                .set_wrap(&mut self.font_system, glyphon::Wrap::WordOrGlyph);
+        }
 
         // A different key in this slot is replaced, not grown: the cache holds
         // one entry per hash, so a collision is a re-shape for the loser.

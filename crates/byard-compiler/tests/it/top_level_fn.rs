@@ -169,7 +169,7 @@ fn a_helper_that_writes_or_reads_outside_its_parameters_is_rejected() {
         let program = resolve(&[
             (
                 "main.byd",
-                "View Main() {\n var count = 0\n Text(\"{count}\") }",
+                "View Main() {\n var count = 0\n inject Http as http\n Text(\"{count}\") }",
             ),
             ("helpers.byd", helper),
         ]);
@@ -179,6 +179,17 @@ fn a_helper_that_writes_or_reads_outside_its_parameters_is_rejected() {
             program.errors
         );
     }
+}
+
+#[test]
+fn a_helper_that_calls_a_function_nothing_declares_is_told_the_name_is_unknown() {
+    let program = resolve(&[
+        ("main.byd", "View Main() { Text(\"{twice(2)}\") }"),
+        ("helpers.byd", "fn twice(x: Int) -> Int => missing(x) * 2"),
+    ]);
+    let kinds = kinds(&program);
+    assert!(kinds.contains(&"UnknownName"), "{:?}", program.errors);
+    assert!(!kinds.contains(&"ImpureFunction"), "{:?}", program.errors);
 }
 
 #[test]

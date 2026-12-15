@@ -685,14 +685,17 @@ fn view_names(views: &[ViewDecl]) -> HashSet<Symbol> {
 /// Tells, as `impure`, that a function or a constant reads at `span` a name it
 /// cannot reach, once for the mistake. A name that may already have been told
 /// as unknown is told as one or the other: as out of reach where a view holds
-/// it or nothing is spelt like it, and otherwise as the misspelling, which
-/// says what was meant. Anything else told there is the mistake itself.
+/// it, and otherwise as unknown, with the name it may be a misspelling of. A
+/// name nothing declares is a mistake in the name, not in where it is read:
+/// told as impure, it sent people looking for state the function reaches
+/// when the call was to a function that does not exist. Anything else told
+/// there is the mistake itself.
 /// Returns whether `impure` was told.
 fn out_of_reach(errors: &mut Vec<CompileError>, held: bool, impure: CompileError) -> bool {
     let span = impure.span();
     let said = errors.iter().position(|e| e.span() == span);
     match said.map(|at| (at, &errors[at])) {
-        Some((at, CompileError::UnknownName { hint, .. })) if held || hint.is_none() => {
+        Some((at, CompileError::UnknownName { .. })) if held => {
             errors.remove(at);
         }
         Some(_) => return false,

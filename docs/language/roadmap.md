@@ -207,9 +207,9 @@ so do the twenty-two cases added with them. What stays open:
   1.0's plan: a parameter left out takes its default, which reads the parameters before it
   (ten cases in `08_functions.byd`).
 - ~~A function that reads a name it cannot reach is told twice, `UnknownName` and
-  `ImpureFunction`, for one mistake.~~ Done after 1.0's plan: it is told once, a misspelling
-  of something in reach as `UnknownName` and anything else as `ImpureFunction` (or
-  `ImpureConstant`).
+  `ImpureFunction`, for one mistake.~~ Done after 1.0's plan: it is told once, a name a view
+  holds as `ImpureFunction` (or `ImpureConstant`) and anything else, a misspelling or a name
+  nothing declares, as `UnknownName`.
 
 ### 17. Collections
 

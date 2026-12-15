@@ -557,7 +557,7 @@ fn show_overlay(
 fn present_frame(
     id: SurfaceId,
     frame: wgpu::SurfaceTexture,
-    relay: &crate::relay::Relay,
+    changes: &[crate::render::PlatformViewChange],
     relay_frame: &crate::frame::RenderFrame,
     gpu: &mut Gpu,
     adapter: &wgpu::Adapter,
@@ -566,7 +566,6 @@ fn present_frame(
     overlay_memory: &mut crate::render::OverlayMemory,
     presenter: &mut dyn crate::render::PlatformPresenter,
 ) -> Result<(), ByardError> {
-    let changes = relay.drain_platform_changes();
     let promoted = relay_frame.promoted();
     // `present` consumes the texture, so the `FnMut` the presenter calls
     // takes it out of the slot: a presenter that forgot to call it would
@@ -606,7 +605,7 @@ fn present_frame(
         );
         presenter.present(
             id,
-            &changes,
+            changes,
             relay_frame.placements(),
             promoted,
             Some(&mut host),
@@ -2061,7 +2060,7 @@ impl Engine {
             present_frame(
                 id,
                 frame,
-                relay,
+                &changes,
                 &relay_frame,
                 gpu,
                 adapter,

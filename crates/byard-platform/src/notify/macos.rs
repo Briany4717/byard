@@ -138,12 +138,12 @@ impl SystemBridge for MacBridge {
     }
 
     fn set_badge(&self, text: Option<String>) -> BoxFuture<'static, Result<(), SystemError>> {
-        let result = self.on_dock(move || set_badge(text.as_deref()));
+        let result = Self::on_dock(move || set_badge(text.as_deref()));
         Box::pin(async move { result })
     }
 
     fn set_progress(&self, fraction: Option<f64>) -> BoxFuture<'static, Result<(), SystemError>> {
-        let result = self.on_dock(move || set_progress(fraction));
+        let result = Self::on_dock(move || set_progress(fraction));
         Box::pin(async move { result })
     }
 }
@@ -153,19 +153,19 @@ impl MacBridge {
     /// already is it. The dock updates itself, so the answer says only that it
     /// was scheduled.
     fn on_dock(
-        &self,
         work: impl FnOnce() -> Result<(), SystemError> + Send + 'static,
     ) -> Result<(), SystemError> {
         if MainThreadMarker::new().is_some() {
             return work();
         }
-        // The reply only says whether it ran; a host that already ended
-        // has no dock to update.
-        let _ = crate::main_thread::on_main(move |_windows| {
+        // The work is queued as soon as it is posted; the reply only says
+        // whether it ran, and a host that already ended has no dock to
+        // update, so nobody waits for it.
+        drop(crate::main_thread::on_main(move |_windows| {
             if let Err(error) = work() {
                 eprintln!("  the dock was not updated: {}", error.message);
             }
-        });
+        }));
         Ok(())
     }
 }

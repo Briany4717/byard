@@ -1007,7 +1007,14 @@ mod tests {
                 InputSender::new(input),
             ),
         };
-        hosts.present(byard_core::SurfaceId::MAIN, &[create], &[], &mut || {});
+        hosts.present(
+            byard_core::SurfaceId::MAIN,
+            &[create],
+            &[],
+            &[],
+            None,
+            &mut || {},
+        );
         LOG.lock().unwrap().clear();
 
         // Byard's focus entered from the end: the view is told, and since it
@@ -1019,6 +1026,8 @@ mod tests {
                 from: FocusFrom::End,
             }],
             &[],
+            &[],
+            None,
             &mut || {},
         );
         assert!(
@@ -1045,6 +1054,8 @@ mod tests {
             byard_core::SurfaceId::MAIN,
             &[PlatformViewChange::Blur { view: id }],
             &[],
+            &[],
+            None,
             &mut || {},
         );
         assert!(input_rx.try_recv().is_err());

@@ -916,6 +916,7 @@ pub enum EventKind {
     /// view, the event's name and its value are in `InputEvent.payload` as
     /// `InputPayload::Platform`. Routed to the element that owns the view, in
     /// the same tick order as a tap.
+    /// Also carries `InputPayload::PlatformDestroyed` after the last event.
     PlatformEvent,
     /// An assistive technology asked a node a native or platform view
     /// described to act (RFC-0069 §8): the node and the action are in
@@ -1124,6 +1125,12 @@ pub enum InputPayload {
         event: String,
         /// Its value, in the boundary's data vocabulary.
         value: crate::bridge::HostValue,
+    },
+    /// The host finished processing a destroy request. All events raised
+    /// during destruction precede this acknowledgement in the input queue.
+    PlatformDestroyed {
+        /// The retired view whose handlers can now be released.
+        view: crate::render::PlatformViewId,
     },
     /// An action an assistive technology asked of a node a view described
     /// (RFC-0069 §8).

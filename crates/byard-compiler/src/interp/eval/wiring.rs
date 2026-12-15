@@ -1283,6 +1283,7 @@ impl Interpreter {
                     | InputPayload::Insets(_)
                     | InputPayload::NotificationClick(_)
                     | InputPayload::Platform { .. }
+                    | InputPayload::PlatformDestroyed { .. }
                     | InputPayload::PlatformFocus { .. }
                     | InputPayload::Access { .. } => {
                         Value::Str(String::new())

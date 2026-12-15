@@ -1368,8 +1368,8 @@ pub(super) struct PlatformState {
     /// Elements already warned about, by name and layout index: once at run
     /// time, not once a frame.
     pub(super) drawn_under_warned: std::collections::HashSet<(String, u32)>,
-    /// Lowered handlers kept briefly after a platform view unmounts so a final
-    /// event emitted during `PlatformView::destroy` (like `session`) still runs.
+    /// Handlers awaiting the host's destroy acknowledgement, queued after
+    /// any final events (like `session`) emitted by `PlatformView::destroy`.
     pub(super) retired_handlers:
         std::collections::VecDeque<(PlatformViewId, Vec<(String, super::events::Action)>)>,
 }

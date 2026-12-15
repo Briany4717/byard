@@ -2053,12 +2053,13 @@ impl Engine {
         // A child surface from last frame is released through the presenter
         // even when this frame carries nothing, or closing an overlay that was
         // the only thing moving would leave its swapchain alive.
-        if changes.is_empty()
+        let result = if changes.is_empty()
             && !relay_frame.has_placements()
             && promoted.is_empty()
             && overlays.is_empty()
         {
             frame.present();
+            Ok(())
         } else if let Some(presenter) = platform_presenter.as_mut() {
             present_frame(
                 id,
@@ -2071,13 +2072,18 @@ impl Engine {
                 overlays,
                 overlay_memory,
                 presenter.as_mut(),
-            )?;
+            )
         } else {
             // No presenter: nothing can host the OS view, so the changes
             // are dropped with the frame rather than applied nowhere.
             retain_overlays(gpu, overlays, overlay_memory, id, &[]);
             frame.present();
-        }
+            Ok(())
+        };
+        // The presenter applies changes synchronously. Queue acknowledgements
+        // behind final events even if an overlay failed or no host existed.
+        relay.finish_platform_changes(&changes);
+        result?;
         presented.push(id);
         Ok(())
     }

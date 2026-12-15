@@ -66,6 +66,10 @@ first_frame_ms = 3000
 # Read by the `budgets` job in .github/workflows/ci.yml.
 aura_weather_stripped_bytes = 25_270_000
 
+# Bytes of the stripped release `web-shell`: 25_388_432 bytes on 2026-12-15,
+# plus 10%, rounded up. Read by the `budgets` job in .github/workflows/ci.yml.
+web_shell_stripped_bytes = 28_000_000
+
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of
 # `byard-compiler --bench language` (lexing, parsing, checking, formatting and
@@ -204,3 +208,23 @@ hidden_tab_release_percent = 90
 # a minute uploads it once. Read by
 # crates/byard-core/tests/it/persistent_texture.rs.
 persistent_reupload_bytes = 0
+
+[webview]
+# Proportional set size of the whole process tree (the app plus WPE's network
+# and web processes), in bytes, after each scene loads and idles for 2 s
+# (RFC-0075 §7). Read by crates/byard-webview/tests/memory.rs and checked in
+# the `webview` CI job.
+#
+# Measured on Linux with WPE WebKit 2.54.5 on 2026-12-15:
+# - dmabuf (NVIDIA RTX 4060 Ti): blank_tab up to 305_108_992 bytes,
+#   reference_page 335_495_168 to 400_157_696 bytes,
+#   ten_tabs_one_awake 334_761_984 to 337_222_656 bytes (7 descendants total).
+# - headless: blank_tab 220_963_840 bytes, reference_page 235_176_960 bytes,
+#   ten_tabs_one_awake 214_835_200 bytes.
+#
+# Ceilings are set from the high-water mark plus 10%, rounded up;
+# ten_tabs_one_awake_pss matches reference_page_pss since its tenth awake tab
+# loads the same reference page.
+blank_tab_pss = 336_000_000
+reference_page_pss = 441_000_000
+ten_tabs_one_awake_pss = 441_000_000

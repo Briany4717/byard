@@ -48,6 +48,12 @@ struct ByldRuntime {
 }
 
 impl LogicRuntime for ByldRuntime {
+    fn on_texture_lost(&mut self, lost: &[byard_core::render::TextureLost]) {
+        // A view's evicted persistent texture is handed back before the tick
+        // that may draw it again (RFC-0069 §10a).
+        self.interp.on_texture_lost(lost);
+    }
+
     fn evaluate_tick(
         &mut self,
         frame: &mut RenderFrame,
@@ -175,10 +181,11 @@ impl PlatformHost for App {
     fn on_pointer_input(
         &mut self,
         _surface: byard_core::SurfaceId,
-        _button: PointerButton,
+        button: PointerButton,
         state: PointerState,
         x: f32,
         y: f32,
+        pointer: byard_core::PointerId,
     ) {
         if let Some(engine) = &self.engine {
             let kind = match state {
@@ -193,6 +200,10 @@ impl PlatformHost for App {
                 payload: None,
                 time_ms: now_ms(),
                 mods: byard_core::KeyModifiers::default(),
+                button: Some(button),
+                pointer,
+                clicks: u8::from(state == PointerState::Pressed),
+                ..byard_core::InputEvent::default()
             });
         }
     }
@@ -207,11 +218,19 @@ impl PlatformHost for App {
                 payload: None,
                 time_ms: now_ms(),
                 mods: byard_core::KeyModifiers::default(),
+                ..byard_core::InputEvent::default()
             });
         }
     }
 
-    fn on_key(&mut self, _surface: byard_core::SurfaceId, key: &str, pressed: bool) {
+    fn on_key(
+        &mut self,
+        _surface: byard_core::SurfaceId,
+        key: &str,
+        pressed: bool,
+        physical: byard_core::PhysicalKey,
+        repeat: bool,
+    ) {
         if let Some(engine) = &self.engine {
             let kind = if pressed {
                 byard_core::platform::EventKind::KeyDown
@@ -226,6 +245,9 @@ impl PlatformHost for App {
                 payload: Some(byard_core::platform::InputPayload::Key(key.to_string())),
                 time_ms: now_ms(),
                 mods: byard_core::KeyModifiers::default(),
+                physical,
+                repeat,
+                ..byard_core::InputEvent::default()
             });
         }
     }
@@ -240,6 +262,7 @@ impl PlatformHost for App {
                 payload: Some(byard_core::platform::InputPayload::Key(text.to_string())),
                 time_ms: now_ms(),
                 mods: byard_core::KeyModifiers::default(),
+                ..byard_core::InputEvent::default()
             });
         }
     }

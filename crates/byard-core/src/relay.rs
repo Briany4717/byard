@@ -348,6 +348,10 @@ pub struct Relay {
     /// program.
     surface_tx: Sender<SurfaceChange>,
     surface_rx: Receiver<SurfaceChange>,
+    /// What the logic thread asks the main thread to do about menus
+    /// (RFC-0071 §3), in order. Nothing is ever sent by a program with no menu.
+    menu_tx: Sender<crate::menu::MenuChange>,
+    menu_rx: Receiver<crate::menu::MenuChange>,
     drag_out_tx: Sender<crate::DragOutRequest>,
     drag_out_rx: Receiver<crate::DragOutRequest>,
     recycle_tx: Sender<RenderFrame>,
@@ -377,6 +381,20 @@ pub struct Relay {
     decode_result_rx: Mutex<UnboundedReceiver<DecodeResult>>,
     input_tx: crossbeam_channel::Sender<InputEvent>,
     input_rx: crossbeam_channel::Receiver<InputEvent>,
+    /// What the logic thread asks the main thread to do to a platform view
+    /// (RFC-0069 §2), in order. A change must not be lost when frames are
+    /// skipped, which is why it is a queue of its own and not carried by a
+    /// frame.
+    platform_changes: PlatformChangeSender,
+    /// Persistent textures the render thread evicted, for the logic thread to
+    /// hand to the views that owned them (RFC-0069 §10a). Empty unless a view
+    /// uses persistent textures.
+    texture_lost_tx: crossbeam_channel::Sender<crate::render::TextureLost>,
+    texture_lost_rx: crossbeam_channel::Receiver<crate::render::TextureLost>,
+    /// External-texture capabilities probed from the active GPU adapter/device
+    /// (RFC-0069 §10b).
+    #[cfg(feature = "external-textures")]
+    external_support: arc_swap::ArcSwapOption<crate::render::ExternalSupport>,
     // Invoked by the logic thread after it publishes a frame that changed in
     // response to input, so a `Wait`-mode (event-driven) render loop knows to
     // wake and present it. `None` until a host installs one via
@@ -558,6 +576,57 @@ impl Wake {
 /// show, no busy polling, no stale frame after an input.
 pub type FrameWaker = Arc<dyn Fn() + Send + Sync>;
 
+/// A `Send` handle that pushes an input event into the logic thread's queue
+/// (RFC-0069 §2).
+///
+/// A platform view is made on the main thread but its events belong to the
+/// element in the logic thread's tree, so the handle it raises them with
+/// crosses back through the same queue a pointer event does.
+#[derive(Clone, Debug)]
+pub struct InputSender {
+    tx: crossbeam_channel::Sender<InputEvent>,
+}
+
+impl InputSender {
+    /// A handle over `tx`, the relay's input queue.
+    #[must_use]
+    pub fn new(tx: crossbeam_channel::Sender<InputEvent>) -> Self {
+        Self { tx }
+    }
+
+    /// Queues `event` for the next logic tick.
+    pub fn send(&self, event: InputEvent) {
+        let _ = self.tx.send(event);
+    }
+}
+
+/// Ordered queue of [`PlatformViewChange`](crate::render::PlatformViewChange)s
+/// from the logic thread to the main thread (RFC-0069 §2).
+#[derive(Clone, Debug, Default)]
+pub struct PlatformChangeSender(Arc<Mutex<Vec<crate::render::PlatformViewChange>>>);
+
+impl PlatformChangeSender {
+    /// Creates an empty platform-view change queue.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Queues one change to a platform view for the main thread, in order.
+    pub fn send(&self, change: crate::render::PlatformViewChange) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(change);
+    }
+
+    /// Takes every platform-view change queued since the last drain, in order.
+    #[must_use]
+    pub fn drain(&self) -> Vec<crate::render::PlatformViewChange> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
 impl Relay {
     /// Creates a new `Relay` with an empty frame slot, a seeded recycle
     /// pool, and a freshly started multi-threaded Tokio runtime for async
@@ -595,6 +664,9 @@ impl Relay {
         let (decode_result_tx, decode_result_rx) = mpsc::unbounded_channel();
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let (surface_tx, surface_rx) = crossbeam_channel::unbounded();
+        let (menu_tx, menu_rx) = crossbeam_channel::unbounded();
+        let platform_changes = PlatformChangeSender::new();
+        let (texture_lost_tx, texture_lost_rx) = crossbeam_channel::unbounded();
         let (drag_out_tx, drag_out_rx) = crossbeam_channel::unbounded();
         let idle = Arc::new(IdleGate::default());
         let wake_hub = Arc::new(WakeHub::with_idle(Arc::clone(&idle)));
@@ -604,6 +676,9 @@ impl Relay {
             others: RwLock::new(Vec::new()),
             surface_tx,
             surface_rx,
+            menu_tx,
+            menu_rx,
+            platform_changes,
             drag_out_tx,
             drag_out_rx,
             recycle_tx,
@@ -618,6 +693,10 @@ impl Relay {
             decode_result_rx: Mutex::new(decode_result_rx),
             input_tx,
             input_rx,
+            texture_lost_tx,
+            texture_lost_rx,
+            #[cfg(feature = "external-textures")]
+            external_support: arc_swap::ArcSwapOption::empty(),
             frame_waker: Arc::new(Mutex::new(None)),
             idle,
             wake_hub,
@@ -628,6 +707,56 @@ impl Relay {
     /// Pushes an input event into the logic queue.
     pub fn push_input(&self, event: InputEvent) {
         let _ = self.input_tx.send(event);
+    }
+
+    /// A `Send` handle that pushes into the same input queue
+    /// [`push_input`](Self::push_input) does, for a platform view raising its
+    /// events from the main thread (RFC-0069 §2).
+    #[must_use]
+    pub fn input_sender(&self) -> InputSender {
+        InputSender::new(self.input_tx.clone())
+    }
+
+    /// Queues one change to a platform view for the main thread, in order
+    /// (RFC-0069 §2).
+    pub fn push_platform_change(&self, change: crate::render::PlatformViewChange) {
+        self.platform_changes.send(change);
+    }
+
+    /// A `Send` handle to the platform-view change queue, for the interpreter
+    /// that mounts the views (RFC-0069 §2).
+    #[must_use]
+    pub fn platform_sender(&self) -> PlatformChangeSender {
+        self.platform_changes.clone()
+    }
+
+    /// Takes every platform-view change queued since the last drain, in the
+    /// order the logic thread made them.
+    pub fn drain_platform_changes(&self) -> Vec<crate::render::PlatformViewChange> {
+        self.platform_changes.drain()
+    }
+
+    /// The channel evicted persistent textures are reported through
+    /// (RFC-0069 §10a): the render thread holds the sender, the logic thread
+    /// drains it and hands each to the view that owned it.
+    #[must_use]
+    pub fn texture_lost_sender(&self) -> crossbeam_channel::Sender<crate::render::TextureLost> {
+        self.texture_lost_tx.clone()
+    }
+
+    /// Drains any pending texture-lost notifications queued for the logic
+    /// thread (RFC-0069 §10a, §10b).
+    pub fn drain_texture_lost(&self, out: &mut Vec<crate::render::TextureLost>) {
+        while let Ok(lost) = self.texture_lost_rx.try_recv() {
+            out.push(lost);
+        }
+    }
+
+    /// Installs the external-texture backend support probed from the active
+    /// GPU device (RFC-0069 §10b).
+    #[cfg(feature = "external-textures")]
+    pub fn set_external_support(&self, support: crate::render::ExternalSupport) {
+        self.external_support.store(Some(Arc::new(support)));
     }
 
     /// Installs the callback fired after the logic thread publishes a frame
@@ -681,6 +810,8 @@ impl Relay {
         // RFC-0042: the one relaxed load an app pays per frame for being
         // accessible, and all it pays while no assistive technology listens.
         frame.set_access_wanted(self.access_active.load(Ordering::Relaxed));
+        #[cfg(feature = "external-textures")]
+        frame.set_external_support(self.external_support.load_full());
         frame
     }
 
@@ -914,6 +1045,20 @@ impl Relay {
     /// check, for a single-surface program.
     pub fn drain_surface_changes(&self) -> impl Iterator<Item = SurfaceChange> + '_ {
         self.surface_rx.try_iter()
+    }
+
+    /// Asks the main thread to install, update or clear a menu bar, or to
+    /// open, update or close a context menu (RFC-0071 §3), and wakes it.
+    /// Changes are applied in the order they are pushed.
+    pub fn push_menu_change(&self, change: crate::menu::MenuChange) {
+        let _ = self.menu_tx.send(change);
+        self.wake_renderer();
+    }
+
+    /// Takes every menu change queued so far, in order, without blocking.
+    /// Empty, and one channel check, for a program with no menu.
+    pub fn drain_menu_changes(&self) -> impl Iterator<Item = crate::menu::MenuChange> + '_ {
+        self.menu_rx.try_iter()
     }
 
     /// Queues an OS drag-out request for the main thread (RFC-0073 §2) and
@@ -1168,10 +1313,22 @@ impl Relay {
                 // Whether the last tick asked for another frame. Seeded
                 // `true`: before the first tick, a host draws as if it did.
                 let mut moving = true;
+                // Reused across ticks: the textures the render thread evicted.
+                let mut texture_lost = Vec::new();
                 while !relay.is_shutdown() {
                     let (frame_woken, view_woken) = relay.take_wakes();
                     if frame_woken || view_woken {
                         runtime.on_wake(frame_woken, view_woken);
+                    }
+                    // Persistent textures evicted since the last tick
+                    // (RFC-0069 §10a), handed to the views that owned them
+                    // before this tick draws again.
+                    texture_lost.clear();
+                    while let Ok(lost) = relay.texture_lost_rx.try_recv() {
+                        texture_lost.push(lost);
+                    }
+                    if !texture_lost.is_empty() {
+                        runtime.on_texture_lost(&texture_lost);
                     }
                     // Tick step 0 (RFC-0028 §6): apply everything the async
                     // pool completed *before* input is processed and before
@@ -1199,12 +1356,18 @@ impl Relay {
                         // its slot by the runtime; a surface with nothing new
                         // costs nothing and wakes nothing.
                         let tick = runtime.evaluate_surfaces(&relay, &inputs);
+                        for change in runtime.take_menu_changes() {
+                            relay.push_menu_change(change);
+                        }
                         (tick.access_changed, tick.painted > 0)
                     } else if hidden && !had_input && !applied {
                         (false, false)
                     } else {
                         let mut frame = relay.acquire_recycled();
                         runtime.evaluate_tick(&mut frame, &inputs, &[]);
+                        for change in runtime.take_menu_changes() {
+                            relay.push_menu_change(change);
+                        }
                         hidden = runtime.is_surface_hidden();
                         if hidden {
                             (false, false)
@@ -1605,6 +1768,92 @@ mod tests {
             ]
         );
         assert_eq!(relay.drain_surface_changes().count(), 0, "drained once");
+    }
+
+    /// RFC-0071 §3: a menu change travels the same way a surface change does,
+    /// in order, and wakes an event-driven host.
+    #[test]
+    fn menu_changes_reach_the_main_thread_in_order_and_wake_it() {
+        use crate::menu::{ContextMenuDesc, MenuChange};
+
+        let relay = Relay::new().unwrap();
+        let woken = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&woken);
+        relay.set_frame_waker(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        let surface = SurfaceId::MAIN;
+        let menu = ContextMenuDesc {
+            enabled: true,
+            entries: Vec::new(),
+        };
+        relay.push_menu_change(MenuChange::SetMenuBar {
+            surface,
+            bar: Some(crate::MenuBarDesc::default()),
+        });
+        relay.push_menu_change(MenuChange::OpenContextMenu {
+            surface,
+            pos: (3.0, 4.0),
+            menu: menu.clone(),
+        });
+        relay.push_menu_change(MenuChange::UpdateContextMenu {
+            surface,
+            menu: menu.clone(),
+        });
+        relay.push_menu_change(MenuChange::CloseContextMenu { surface });
+        assert_eq!(woken.load(Ordering::SeqCst), 4);
+
+        let drained: Vec<_> = relay.drain_menu_changes().collect();
+        assert_eq!(
+            drained,
+            vec![
+                MenuChange::SetMenuBar {
+                    surface,
+                    bar: Some(crate::MenuBarDesc::default())
+                },
+                MenuChange::OpenContextMenu {
+                    surface,
+                    pos: (3.0, 4.0),
+                    menu: menu.clone()
+                },
+                MenuChange::UpdateContextMenu { surface, menu },
+                MenuChange::CloseContextMenu { surface },
+            ]
+        );
+        assert_eq!(relay.drain_menu_changes().count(), 0, "drained once");
+    }
+
+    /// A placement is sent once, when it changes: a newer frame published
+    /// over one that was never drawn still carries it, or a view created
+    /// in that frame would never leave its hidden start.
+    #[test]
+    fn a_placement_in_a_skipped_frame_rides_the_next_one() {
+        use crate::render::{Placement, PlatformViewId};
+        let relay = Relay::new().unwrap();
+        let placed = |view, x| {
+            Placement::new(
+                PlatformViewId::new(view),
+                crate::frame::Rect::new(x, 0.0, 10.0, 10.0),
+            )
+        };
+
+        let mut first = relay.acquire_recycled();
+        first.push_placement(placed(1, 5.0));
+        first.push_placement(placed(2, 5.0));
+        relay.publish(first);
+        // Published over the first before the render thread drew it: view 1
+        // moved again, view 2 did not and so is not in this frame.
+        let mut second = relay.acquire_recycled();
+        second.push_placement(placed(1, 9.0));
+        relay.publish(second);
+
+        let latest = relay.current().unwrap();
+        assert_eq!(latest.placements(), &[placed(2, 5.0), placed(1, 9.0)]);
+
+        // Once drawn, a frame owes nothing to the next.
+        relay.mark_rendered(latest.version());
+        relay.publish(relay.acquire_recycled());
+        assert_eq!(relay.current().unwrap().placements(), []);
     }
 
     /// A surface's slot can be published to from the logic thread while the
@@ -2182,6 +2431,65 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_texture_lost_notice_reaches_the_runtime_before_its_next_tick() {
+        struct Listener {
+            seen: Arc<std::sync::Mutex<Vec<u64>>>,
+            ticks: Arc<AtomicUsize>,
+        }
+
+        impl LogicRuntime for Listener {
+            fn on_texture_lost(&mut self, lost: &[crate::render::TextureLost]) {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .extend(lost.iter().map(|item| item.key.raw()));
+            }
+
+            fn evaluate_tick(
+                &mut self,
+                _frame: &mut RenderFrame,
+                _input_events: &[InputEvent],
+                _dirty: &[crate::frame::TargetId],
+            ) {
+                self.ticks.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let relay = Arc::new(Relay::new().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let (seen_factory, ticks_factory) = (Arc::clone(&seen), Arc::clone(&ticks));
+        let handle = Relay::spawn_logic_from_view(&relay, move |_arena| {
+            Box::new(Listener {
+                seen: seen_factory,
+                ticks: ticks_factory,
+            })
+        })
+        .unwrap();
+
+        relay
+            .texture_lost_sender()
+            .send(crate::render::TextureLost {
+                view: crate::render::NativeViewId::new(1),
+                key: crate::render::TextureKey::new(7),
+            })
+            .unwrap();
+
+        let start = Instant::now();
+        while seen.lock().unwrap().is_empty() && start.elapsed() < Duration::from_secs(2) {
+            thread::yield_now();
+        }
+        relay.request_shutdown();
+        handle.join().unwrap();
+
+        assert_eq!(*seen.lock().unwrap(), vec![7]);
+        assert!(
+            ticks.load(Ordering::SeqCst) > 0,
+            "the runtime ticked while the notice was delivered"
+        );
+    }
+
     /// A still program with no input: its first frame is all it ever draws,
     /// and nothing but the logic thread knows that frame is there.
     #[test]
@@ -2749,15 +3057,15 @@ mod tests {
         .expect("thread spawn should succeed in tests");
 
         // Feed an input event; the next (input-bearing) tick must wake.
-        relay.push_input(InputEvent {
-            surface: crate::SurfaceId::MAIN,
-            kind: crate::platform::EventKind::PointerDown,
-            pos: (1.0, 1.0),
-            delta: (0.0, 0.0),
-            payload: None,
-            time_ms: 0,
-            mods: crate::KeyModifiers::default(),
-        });
+        relay.push_input(InputEvent::new(
+            crate::SurfaceId::MAIN,
+            crate::platform::EventKind::PointerDown,
+            (1.0, 1.0),
+            (0.0, 0.0),
+            None,
+            0,
+            crate::KeyModifiers::default(),
+        ));
 
         let start = Instant::now();
         while woke.load(Ordering::SeqCst) == 0 && start.elapsed() < Duration::from_secs(2) {

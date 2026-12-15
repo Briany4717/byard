@@ -22,6 +22,7 @@
 - [Navigation](navigation.md)
 - [Several windows](windows.md)
 - [Panels and screens](panels.md)
+- [Menus](menus.md)
 - [Data and I/O](data-and-io.md)
 
 # Theming
@@ -32,6 +33,8 @@
 
 - [Controllers](rust-controllers.md)
 - [Native views](rust-native-views.md)
+- [Platform views](rust-platform-views.md)
+- [Foreign content](foreign-content.md)
 - [The App](rust-app.md)
 
 # Distribution

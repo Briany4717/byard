@@ -505,7 +505,7 @@ pub struct TextGlyphPipeline {
     /// glyphon swash cache, rasterises shaped glyphs on demand.
     swash_cache: SwashCache,
     /// glyphon glyph atlas, GPU texture containing rasterised glyphs.
-    atlas: TextAtlas,
+    atlas: crate::gpu::Tracked<TextAtlas>,
     /// What a new atlas is made from, for [`flush_glyphs`](Self::flush_glyphs).
     glyph_cache: Cache,
     format: wgpu::TextureFormat,
@@ -582,8 +582,11 @@ impl TextGlyphPipeline {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
         let glyph_cache = Cache::new(device);
-        let mut atlas =
-            TextAtlas::with_color_mode(device, queue, &glyph_cache, format, ColorMode::Web);
+        let mut atlas = crate::gpu::Tracked::new(
+            crate::gpu::Kind::GlyphAtlas,
+            TextAtlas::with_color_mode(device, queue, &glyph_cache, format, ColorMode::Web),
+            initial_glyph_atlas_bytes(device),
+        );
         let viewport = Viewport::new(device, &glyph_cache);
         // Enable the same draw-order depth state as the box/texture pipelines so
         // glyphon's text participates in cross-pass paint ordering (RFC-0011)
@@ -945,6 +948,52 @@ impl TextGlyphPipeline {
         self.atlas_trims += 1;
     }
 
+    /// Trims glyph pipeline caches under memory pressure (RFC-0072 §4).
+    ///
+    /// - On `moderate`, trims the glyph atlas and bounds spare buffers.
+    /// - On `critical`, drops `SwashCache`, spare buffers, variation glyph
+    ///   state, and renderers, and replaces `TextAtlas` with a fresh initial
+    ///   atlas; the next frame rebuilds only the working set on demand.
+    pub(super) fn trim_pressure(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        level: crate::MemoryPressure,
+    ) {
+        match level {
+            crate::MemoryPressure::Moderate => {
+                self.trim_atlas();
+                if self.free_buffers.len() > 8 {
+                    self.free_buffers.truncate(8);
+                    self.free_buffers.shrink_to_fit();
+                }
+            }
+            crate::MemoryPressure::Critical => {
+                self.variation_glyphs.clear();
+                self.swash_cache = SwashCache::new();
+                crate::text::reset_font_system_caches(&mut self.font_system);
+                self.cache.clear();
+                self.cache.shrink_to_fit();
+                self.free_buffers.clear();
+                self.free_buffers.shrink_to_fit();
+                self.renderers.clear();
+                self.renderers.shrink_to_fit();
+                self.atlas = crate::gpu::Tracked::new(
+                    crate::gpu::Kind::GlyphAtlas,
+                    TextAtlas::with_color_mode(
+                        device,
+                        queue,
+                        &self.glyph_cache,
+                        self.format,
+                        ColorMode::Web,
+                    ),
+                    initial_glyph_atlas_bytes(device),
+                );
+                self.atlas_trims += 1;
+            }
+        }
+    }
+
     /// How many times the atlas has been trimmed (see
     /// [`trim_atlas`](Self::trim_atlas)).
     pub(super) const fn atlas_trims(&self) -> u64 {
@@ -981,6 +1030,13 @@ impl TextGlyphPipeline {
         incoming
     }
 
+    /// Drops a parked target's cached shaped line buffers (for hidden surfaces
+    /// under critical memory pressure).
+    pub(super) fn clear_parked_target(target: &mut TextTarget) {
+        target.cache.clear();
+        target.cache.shrink_to_fit();
+    }
+
     /// When the table of custom glyph ids is nearly full, empties it and glyphon's atlas together, and
     /// builds every line's custom glyphs again from the glyphs it is drawing:
     /// the only moment an id can be given to another glyph without glyphon
@@ -998,12 +1054,16 @@ impl TextGlyphPipeline {
             return;
         }
         self.variation_glyphs.clear();
-        self.atlas = TextAtlas::with_color_mode(
-            device,
-            queue,
-            &self.glyph_cache,
-            self.format,
-            ColorMode::Web,
+        self.atlas = crate::gpu::Tracked::new(
+            crate::gpu::Kind::GlyphAtlas,
+            TextAtlas::with_color_mode(
+                device,
+                queue,
+                &self.glyph_cache,
+                self.format,
+                ColorMode::Web,
+            ),
+            initial_glyph_atlas_bytes(device),
         );
         // The renderers were made from the old atlas; `prepare` makes more.
         self.renderers.clear();
@@ -1190,6 +1250,13 @@ impl TextGlyphPipeline {
             .render(&self.atlas, &self.viewport, render_pass)
             .map_err(|e| ByardError::TextRender(e.to_string()))
     }
+}
+
+/// Initial byte size allocated by `glyphon::TextAtlas`: a 256×256 RGBA8 colour
+/// atlas plus a 256×256 R8 mask atlas, clamped to `max_texture_dimension_2d`.
+fn initial_glyph_atlas_bytes(device: &wgpu::Device) -> u64 {
+    let dim = u64::from(device.limits().max_texture_dimension_2d.min(256));
+    dim * dim * 5
 }
 
 /// Pass 2 of [`TextGlyphPipeline::prepare`]: builds one z-layer's

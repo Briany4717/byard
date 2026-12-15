@@ -1,0 +1,35 @@
+[package]
+name = "platform-view-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# `wayland-shell` is what lets a program write a `Panel`, and this example
+# uses one to show a platform view on a layer surface.
+byard = { path = "../../crates/byard", features = ["wayland-shell"] }
+
+# RFC-0069 §9: the Wayland half of the example fills a `wl_surface` with a
+# `wl_shm` buffer. These are the same crates, at the same versions, that
+# `byard-platform` already links on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+wayland-backend = "0.3"
+wayland-client = { version = "0.31", features = ["system"] }
+x11-dl = "2.21"
+
+[lints]
+workspace = true
+
+# The tests read the project as the runtime does and drive it through the
+# interpreter, with no window.
+[dev-dependencies]
+byard-compiler = { path = "../../crates/byard-compiler" }
+byard-core     = { path = "../../crates/byard-core" }
+byard-project  = { path = "../../crates/byard-project" }
+crossbeam-channel = { workspace = true }

@@ -60,6 +60,7 @@ impl App {
                 shift,
                 ..KeyModifiers::default()
             },
+            ..byard_core::InputEvent::default()
         }
     }
 

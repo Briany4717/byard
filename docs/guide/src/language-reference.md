@@ -1275,17 +1275,34 @@ for i, name in ["Ada", "Bo"] key name {
 
 ```text
 lifecycle := "on" ("mount" | "unmount") "=>" action
+           | "on" ("open" | "notification_click") ["(" ident ")"] "=>" action
            | "on" "change" "(" expr ("," expr)* ")" "=>" action
            | "on" "measure" "=>" action
+           | "on" "memory_pressure" "(" IDENT ")" "=>" action
 timer     := ("every" | "after") expr "=>" action
 ```
 
 - `on mount` runs once, when the instance appears. `on unmount` runs when it goes.
+- `on open(item)` runs when the system hands the app a URL or a file, from a link click,
+  a double click or the platform's open-with. `item` is `{ url: Str?, path: Str? }`, and the
+  handler stops with the scope it is written in. A URL also routes any `NavStack` with
+  `deep_link: true`, as `--deep-link` does.
+- `on notification_click(id)` runs when the user clicks a system notification the app
+  posted with `system.notify`, `id` being the text it was posted with. It runs while its
+  scope is mounted, and also when the click relaunched the app, with the id the launch
+  carried. The app is brought forward first. A notification with no `id` delivers an
+  empty text.
 - `on change(a, b)` runs when the value of any of them becomes different from what it was.
   It does not run for the values they have when the view appears, nor for what `on mount`
   wrote. An action that writes what it watches runs again until the value settles.
 - `on measure` runs when the element it is written in changes size, with `it.width`,
   `it.height`, `it.x` and `it.y`.
+- `on memory_pressure(level)` runs when the host OS signals memory pressure, after the
+  engine has trimmed its own caches (image cache, text measurer, staging belt, arena
+  slack, and on `critical`, glyph/vector atlases and hidden surfaces' redraw targets).
+  `level` has the built-in enum type `MemoryPressure` (`moderate`, `critical`), which is
+  a reserved type name. Mounted handlers run in mount order before
+  `App::on_memory_pressure` and native view hooks.
 - `after d` runs once, `d` milliseconds after the block it is in appears. `every d` runs
   each `d` milliseconds, first after one interval. Both stop when their block goes: a
   timer inside a `when` lives while that `when` holds. A duration written as `0ms` is
@@ -1320,6 +1337,43 @@ shortcut := "shortcut" STRING ("#[" attrs "]")? "=>" action
   false) lets a held chord fire again; without it a held chord fires once.
 - `byard shot --key` and `byard test`'s `{ key = … }` press the same chord.
 
+### Menus
+
+```text
+MenuBar     := "MenuBar" "{" menu-members "}"
+Menu        := "Menu" "(" STRING ")" ("#[" attrs "]")? "{" menu-members "}"
+MenuItem    := "MenuItem" "(" STRING ")" ("#[" attrs "]")? ("=>" action)?
+Separator   := "Separator"
+ContextMenu := "ContextMenu" ("#[" attrs "]")? "{" menu-members "}"
+menu-members := (Menu | MenuItem | Separator | when | for | match)*
+```
+
+- `MenuBar` is the menu bar of a window. It goes at the surface level, the top of
+  a single-window program's entry view or inside a `Window` (RFC-0068), and a
+  surface has one. `Menu` is a top-level menu in it, a submenu in another
+  `Menu`, or the entries of a `ContextMenu`.
+- `MenuItem` is one entry. `=> action` is what choosing it runs.
+- `MenuItem` attributes: `shortcut: Str` (a chord, RFC-0071 §1), `enabled:
+  Bool`, `checked: Bool`, `role: <keyword>` and `icon: Str`. All are reactive,
+  the label too: a menu that is open follows a `var` they read.
+- `role:` is one of `about`, `quit`, `hide`, `hide_others`, `show_all`,
+  `preferences`, `undo`, `redo`, `cut`, `copy`, `paste`, `select_all`,
+  `minimize`, `zoom`, `fullscreen`, `close_window`: the item is the platform's
+  standard one, placed as that platform places it.
+- A `shortcut` on an item is the same binding a `shortcut` member is: it fires
+  with the menu closed, and the chord the menu shows is the one it bound.
+- `ContextMenu` is written inside the element it belongs to. A secondary press
+  (right click, Ctrl-click on macOS, a long press) opens it at the pointer.
+- `MenuItem` or `Separator` outside a `Menu` or `ContextMenu` is
+  `MenuItemOutsideMenu`; a `Menu` outside a bar or menu is
+  `MenuOutsideMenuBar`; a `MenuBar` that is not at the surface level is
+  `MisplacedMenuBar`, and two in one surface are `DuplicateMenuBar`.
+- macOS and Windows draw the menus natively. Linux has no common global menu,
+  so Byard draws the bar at the top of the window and the menus as popups of it;
+  `byard shot` draws them the same way on every platform.
+- On macOS an app that writes no `MenuBar` still gets the App (About, Hide,
+  Quit), Edit (Undo, Redo, Cut, Copy, Paste, Select All) and Window menus.
+
 ### `provide` and `inject`
 
 ```text
@@ -1332,8 +1386,8 @@ included. `inject` reads the nearest provider above, or the context's defaults w
 is none, and follows it when the provided values change. A field may be an `Fn`, for an
 item to report to its container.
 
-`inject` also names a *capability*, a service in Rust: `Http`, `Json` and `Store` come with
-Byard, and an app adds its own. One the checker has not linked is a warning,
+`inject` also names a *capability*, a service in Rust: `Http`, `Json`, `Store` and `System`
+come with Byard, and an app adds its own. One the checker has not linked is a warning,
 `UncheckableInject`.
 
 ### Styles

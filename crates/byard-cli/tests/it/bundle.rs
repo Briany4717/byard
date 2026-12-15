@@ -208,6 +208,66 @@ fn a_project_reaching_outside_itself_does_not_bundle() {
 }
 
 #[test]
+fn a_bundle_writes_the_schemes_and_file_types_it_declares() {
+    let root = workspace("handlers");
+    let manifest = root.join("app/byard.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        format!(
+            "{text}\n[bundle.url_schemes]\nschemes = [\"dials\"]\ndefault_browser = true\n\n\
+             [bundle.file_types.dial]\nextensions = [\"dial\"]\nmime = \"application/x-dial\"\n\
+             role = \"editor\"\n"
+        ),
+    )
+    .unwrap();
+
+    let (ok, text) = bundle(&root, "app");
+    assert!(ok, "{text}");
+    let plist = std::fs::read_to_string(root.join("out/Dials.app/Contents/Info.plist")).unwrap();
+    for expected in [
+        "<key>CFBundleURLTypes</key>",
+        "<string>dials</string>",
+        "<string>http</string>",
+        "<string>https</string>",
+        "<key>CFBundleDocumentTypes</key>",
+        "<string>dial</string>",
+        "<string>application/x-dial</string>",
+        "<string>Editor</string>",
+    ] {
+        assert!(plist.contains(expected), "{expected}: {plist}");
+    }
+
+    let (ok, text) = bundle(&root, "linux");
+    assert!(ok, "{text}");
+    let desktop = std::fs::read_to_string(
+        root.join("out/dials-bin/share/applications/com.example.dials.desktop"),
+    )
+    .unwrap();
+    assert!(desktop.contains("Exec=dials-bin %u"), "{desktop}");
+    assert!(
+        desktop.contains(
+            "MimeType=x-scheme-handler/dials;x-scheme-handler/http;x-scheme-handler/https;\
+             application/x-dial;"
+        ),
+        "{desktop}"
+    );
+
+    let (ok, text) = bundle(&root, "dir");
+    assert!(ok, "{text}");
+    let reg = std::fs::read_to_string(root.join("out/dials/register.reg")).unwrap();
+    assert!(
+        reg.contains("[HKEY_CURRENT_USER\\Software\\Classes\\dials]"),
+        "{reg}"
+    );
+    assert!(
+        reg.contains("[HKEY_CURRENT_USER\\Software\\Classes\\.dial]"),
+        "{reg}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn a_missing_binary_is_named() {
     let root = workspace("nobin");
     std::fs::remove_file(root.join("dials-bin")).unwrap();

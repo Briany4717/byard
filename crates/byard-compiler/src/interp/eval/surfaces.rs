@@ -211,6 +211,12 @@ pub(super) struct Live {
     /// The signals behind `window.width` and `window.height` inside it; a
     /// popup has none (it is not a window, and signals are never recycled).
     pub(super) win: Option<(SignalId, SignalId)>,
+    /// The four signals behind `window.safe_insets` inside it (RFC-0073 §1),
+    /// in `top, left, bottom, right` order; a popup has none.
+    pub(super) insets: Option<[SignalId; 4]>,
+    /// The last insets the host sent for it, kept so the signals can be
+    /// written when they exist and read from the latest answer regardless.
+    pub(super) insets_value: byard_core::SafeInsets,
     pub(super) site: Site,
     pub(super) close: Option<Rc<RefCell<Action>>>,
     /// The surface's own state while another is bound; `None` while this one is.
@@ -438,6 +444,39 @@ impl Interpreter {
         None
     }
 
+    /// The signals behind `window.safe_insets` of the `Window` being lowered
+    /// (RFC-0073 §1), found in the context chain the window put there.
+    pub(super) fn enclosing_safe_insets(&self) -> Option<[SignalId; 4]> {
+        let mut node = self.ctx_chain.as_ref();
+        while let Some(n) = node {
+            if n.name.as_str() == WINDOW_CTX {
+                for (name, value) in &n.fields {
+                    if name.as_str() != "safe_insets" {
+                        continue;
+                    }
+                    let Value::Tuple(items) = value else {
+                        continue;
+                    };
+                    if items.len() != 4 {
+                        continue;
+                    }
+                    let signals: Option<Vec<SignalId>> = items
+                        .iter()
+                        .map(|(_, v)| match v {
+                            Value::Signal(sig) => Some(*sig),
+                            _ => None,
+                        })
+                        .collect();
+                    if let Some(signals) = signals.and_then(|s| <[SignalId; 4]>::try_from(s).ok()) {
+                        return Some(signals);
+                    }
+                }
+            }
+            node = n.parent.as_ref();
+        }
+        None
+    }
+
     /// Lowers a `Window`: an element whose content is lowered with its own
     /// `window` in scope. The node is a plain `Box` named `Window`; the
     /// surface level (see [`Interpreter::render_surfaces`]) is what gives it
@@ -453,6 +492,15 @@ impl Interpreter {
         let width = self.ctx.create_signal(Value::Float(0.0));
         let height = self.ctx.create_signal(Value::Float(0.0));
         self.window_pairs.push((uid, (width, height)));
+        // RFC-0073 §1: the four edges `window.safe_insets` reads, updated when
+        // the host says where the platform's buttons are.
+        let insets = [
+            self.ctx.create_signal(Value::Float(0.0)),
+            self.ctx.create_signal(Value::Float(0.0)),
+            self.ctx.create_signal(Value::Float(0.0)),
+            self.ctx.create_signal(Value::Float(0.0)),
+        ];
+        self.window_insets.push((uid, insets));
         if let Some(site) = self.window_sites.get(&(el.span.start, el.span.end)) {
             self.window_keys.insert(uid, site.clone());
         }
@@ -463,6 +511,15 @@ impl Interpreter {
             fields: vec![
                 (Symbol::intern("width"), Value::Signal(width)),
                 (Symbol::intern("height"), Value::Signal(height)),
+                (
+                    Symbol::intern("safe_insets"),
+                    Value::Tuple(
+                        insets
+                            .into_iter()
+                            .map(|sig| (None, Value::Signal(sig)))
+                            .collect(),
+                    ),
+                ),
             ],
         }));
         let children = self.lower_members(members, known_views);
@@ -599,6 +656,41 @@ impl Interpreter {
         }
     }
 
+    /// Tells the interpreter where surface `id`'s platform buttons are
+    /// (RFC-0073 §1): the values behind `window.safe_insets` follow, and a
+    /// program that reads them is pulled in the same tick.
+    pub fn set_safe_insets(&mut self, id: SurfaceId, insets: byard_core::SafeInsets) {
+        let signals = match self.surfaces.as_ref() {
+            Some(s) => s.live.iter().find(|l| l.id == id).and_then(|l| l.insets),
+            None => self.safe_insets,
+        };
+        if self.surfaces.is_none() {
+            self.safe_insets_value = insets;
+        } else if let Some(l) = self
+            .surfaces
+            .as_mut()
+            .and_then(|s| s.live.iter_mut().find(|l| l.id == id))
+        {
+            l.insets_value = insets;
+        }
+        let Some(signals) = signals else {
+            return;
+        };
+        let values = [insets.top, insets.left, insets.bottom, insets.right];
+        let mut changed = false;
+        for (sig, value) in signals.into_iter().zip(values) {
+            let now = Value::Float(f64::from(value));
+            if self.ctx.peek_signal(sig) != now {
+                self.ctx.write_signal(sig, now);
+                changed = true;
+            }
+        }
+        if changed {
+            let epoch = self.ctx.begin_tick();
+            self.ctx.pull(epoch);
+        }
+    }
+
     /// Asks for surface `id` to be drawn at the next tick even if nothing it
     /// shows changed: a host that puts something of its own over a window
     /// (the dev runner's error overlay) needs the window's frame to put it on.
@@ -695,6 +787,12 @@ impl Interpreter {
                 CoreKind::PopupDone => self.popup_done(ev.surface),
                 // The platform gave a window its size (or the user changed it).
                 CoreKind::SurfaceResized => self.set_surface_size(ev.surface, ev.pos),
+                // Where the platform's window buttons are (RFC-0073 §1).
+                CoreKind::SafeInsets => {
+                    if let Some(InputPayload::Insets(insets)) = ev.payload {
+                        self.set_safe_insets(ev.surface, insets);
+                    }
+                }
                 // The host's list of screens (RFC-0068 §4).
                 CoreKind::Screens => {
                     if let Some(InputPayload::Screens(list)) = &ev.payload {
@@ -705,6 +803,12 @@ impl Interpreter {
                 CoreKind::SurfaceVisibility => {
                     if let Some(InputPayload::Bool(visible)) = ev.payload.as_ref() {
                         self.set_surface_visibility(ev.surface, *visible);
+                    }
+                }
+                // System memory pressure (RFC-0072 §4).
+                CoreKind::MemoryPressure => {
+                    if let Some(InputPayload::MemoryPressure(level)) = ev.payload.as_ref() {
+                        self.handle_memory_pressure(*level);
                     }
                 }
                 _ => match groups.iter_mut().find(|(id, _)| *id == ev.surface) {
@@ -718,6 +822,7 @@ impl Interpreter {
                 continue;
             };
             let st = self.bind_surface(index);
+            self.current_surface = id;
             self.dispatch_events_bound(&group);
             let drag_out = self.router.take_pending_drag_out();
             self.unbind_surface(index, st);
@@ -882,7 +987,13 @@ impl Interpreter {
                 self.settle_panel(index, children, pools, force);
             }
             let drew = self.draw_surface(index, children, pools, force, None, new_frame, out);
-            if is_panel {
+            let has_popups = self.surfaces.as_ref().is_some_and(|s| {
+                let id = s.live[index].id;
+                s.live
+                    .iter()
+                    .any(|l| l.popup.as_ref().is_some_and(|p| p.parent == id))
+            });
+            if is_panel || self.popup.opt_in_seen || has_popups {
                 let slot = super::animation::AnimSlot::default();
                 self.sync_popups(index, children, pools, slot, drew, force, new_frame, out);
             }
@@ -922,7 +1033,9 @@ impl Interpreter {
         let Some(live) = self.surfaces.as_ref().map(|s| &s.live[index]) else {
             return false;
         };
-        if !live.needs_drawing(&self.ctx, force, &self.native_views) {
+        if !live.needs_drawing(&self.ctx, force, &self.native_views)
+            && !self.platform_wants_drawing(live.id)
+        {
             return false;
         }
         let (size, structure_moved, revealed) = (live.size, live.structure_moved, live.revealed);
@@ -932,9 +1045,12 @@ impl Interpreter {
         let structure_moved = structure_moved || popup.is_some();
         // A panel or a popup is where an anchored overlay becomes a popup.
         self.popup.host = live.panel.is_some() || live.popup.is_some();
+        self.popup.opt_in = true;
+        self.popup.opt_in_seen = false;
         self.popup.frame = popup;
         self.popup.a11y_hidden = live.a11y_hidden;
         let id = live.id;
+        let drawn_before = std::mem::replace(&mut self.current_surface, id);
         // A panel that takes every key while it is shown is a focus scope
         // (RFC-0068 §3): focus goes into it when it appears, to its
         // `autofocus` or the first element Tab reaches.
@@ -955,6 +1071,11 @@ impl Interpreter {
         self.ctx.push_scope_tracker();
         self.panel_scope = panel_scope;
         self.rendered_native_slots.clear();
+        // A transition reconciled before this surface was drawn sets
+        // `any_active`, but the walk below clears it first. The navigation
+        // remembers the surface it was last drawn in, so it can ask that one
+        // for another frame until it settles, without waking the other windows.
+        let nav_moving = pools.navs.iter().any(|p| p.is_moving_on(id));
         self.render_frame(
             children,
             &mut frame,
@@ -970,19 +1091,22 @@ impl Interpreter {
         self.frame_scopes = self.ctx.pop_scope_tracker();
         let reads = self.ctx.take_reads();
         let wants = self.any_active
+            || nav_moving
             || self.endless_seq == self.frame_seq
             || self.theme_transitioning()
             || self.measure_fired
             || !self.ripples.is_empty();
         let blink = self.blink.is_some();
         let region = self.panel_region(index);
-        let anchors = self
-            .popup
-            .host
-            .then(|| super::popups::HostAnchors::of(self));
+        // Every surface may host a popup now (a `popup: true` overlay of a
+        // window, RFC-0071 §4), so the anchors are kept whenever there are
+        // any; the check is two emptiness tests for a program with none.
+        let anchors = super::popups::HostAnchors::of(self);
+        let anchors = (!anchors.is_empty()).then_some(anchors);
         self.popup.host = false;
         self.popup.frame = None;
         self.popup.a11y_hidden = false;
+        self.current_surface = drawn_before;
         self.unbind_surface(index, st);
         let seq = self.ctx.seq();
         let caret_off = self.caret_off.get();
@@ -1271,11 +1395,19 @@ impl Interpreter {
                     .iter()
                     .find(|(u, _)| u == uid)
                     .map(|(_, pair)| *pair);
+                let insets = self
+                    .window_insets
+                    .iter()
+                    .find(|(u, _)| u == uid)
+                    .map(|(_, signals)| *signals);
                 let close = self.lower_close(attrs, env_snapshot);
                 if let Some(l) = self.surfaces.as_mut().map(|s| &mut s.live[index]) {
                     l.uid = *uid;
                     if let Some(win) = win {
                         l.win = Some(win);
+                    }
+                    if let Some(insets) = insets {
+                        l.insets = Some(insets);
                     }
                     l.site = site;
                     l.close = close;
@@ -1423,6 +1555,11 @@ impl Interpreter {
                 },
                 |(_, pair)| *pair,
             );
+        let insets = self
+            .window_insets
+            .iter()
+            .find(|(u, _)| u == uid)
+            .map(|(_, signals)| *signals);
         let mut spec = spec;
         spec.handles_close = close.is_some();
         let site = self.site_of(node);
@@ -1444,6 +1581,8 @@ impl Interpreter {
             spec,
             size: opening,
             win: Some(win),
+            insets,
+            insets_value: byard_core::SafeInsets::ZERO,
             site,
             close,
             state: Some(Box::default()),
@@ -1545,6 +1684,31 @@ impl Interpreter {
         );
         spec.resizable = self.eval_bool_prop(attrs, "resizable").unwrap_or(true);
         spec.decorations = self.eval_bool_prop(attrs, "decorations").unwrap_or(true);
+        // RFC-0073 §1: `.hidden` draws the content under the title bar and
+        // keeps the platform's buttons over it.
+        spec.titlebar = Self::enum_prop(attrs, "titlebar")
+            .and_then(byard_core::Titlebar::from_keyword)
+            .unwrap_or(byard_core::Titlebar::Visible);
+        let offset = attrs.iter().find_map(|a| match &a.kind {
+            AttrKind::Prop { value } if a.name.as_str() == "titlebar_buttons_offset" => {
+                Some(self.eval_pure(value))
+            }
+            _ => None,
+        });
+        if let Some(Value::Tuple(items)) = offset {
+            let number = |v: &Value| match v {
+                #[allow(clippy::cast_possible_truncation)]
+                Value::Float(f) => Some(*f as f32),
+                #[allow(clippy::cast_possible_truncation)]
+                Value::Int(i) => Some(*i as f32),
+                _ => None,
+            };
+            if let [(_, x), (_, y)] = items.as_slice() {
+                if let (Some(x), Some(y)) = (number(x), number(y)) {
+                    spec.titlebar_buttons_offset = (x, y);
+                }
+            }
+        }
         self.env.truncate(env_base);
         spec
     }

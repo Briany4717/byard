@@ -98,7 +98,10 @@ Every element except `Spacer` takes the pointer events:
 | `pointer_move` | The pointer moves over the element |
 | `pointer_enter`, `pointer_leave` (or `pointer_exit`), `hover` | The pointer comes, goes, is over |
 | `focus_in`, `focus_out` | Focus arrives in the element or anything inside it, and leaves all of it. A press that focuses it counts, as `focusin` does in a browser; what only the keyboard sets is the state `focus_visible` |
-| `wheel` | A mouse wheel or trackpad notch |
+| `wheel` | A mouse wheel or trackpad scroll: `e.dx`, `e.dy`, `e.phase` and `e.precise` |
+| `pinch`, `rotate` | A trackpad pinch or twist: `e.scale` (since the last event), `e.angle` (degrees), `e.phase` |
+| `swipe` | A two-finger swipe: `e.direction` (`"left"`, `"right"`, `"up"`, `"down"`), `e.progress` (0 to 1), `e.phase` |
+| `smart_zoom` | A two-finger double tap: `e.at` is `{ x, y }` |
 | `drag_start`, `drag`, `drag_end` | A held press moves past a few pixels; moves on; is released |
 | `focus`, `blur` | The element gains or loses keyboard focus |
 
@@ -106,6 +109,30 @@ Every element except `Spacer` takes the pointer events:
 everything inside it, once per crossing and not for a move between its children, so a
 wrapper around a slot hears them for whatever the slot holds. They do not make an element
 focusable. `interactive: false` lets the pointer through an element.
+
+A wheel's `e.phase` is `"began"`, `"changed"`, `"ended"`, `"cancelled"` or
+`"momentum"` (the platform's own inertia after the fingers lift), and `e.precise` is
+true when its deltas are pixels (a trackpad) rather than lines (a mouse wheel). A
+gesture's phase is the same words without momentum. Pinch, rotate, swipe and smart
+zoom are how a trackpad drives a canvas, a document or a stack:
+
+```byld
+View Main() {
+    var zoom = 1.0
+    var last = "nothing yet"
+    Column #[grow: 1, bg: 0x14141C, p: 16, gap: 12] {
+        Text("zoom {zoom}, last {last}") #[color: 0xFFFFFF]
+        ZStack #[grow: 1, bg: 0x1E1E2A,
+                pinch(e) => zoom = zoom * e.scale,
+                rotate(e) => last = "rotated {e.angle}",
+                swipe(e) => last = "swiped {e.direction} at {e.progress}",
+                smart_zoom(e) => last = "smart zoom at {e.at.x},{e.at.y}"] {}
+    }
+}
+```
+
+`NavStack #[gestures: true]` uses a rightward two-finger swipe for its interactive
+back, as `swipe_back` does for the pointer edge: see [navigation](navigation.md).
 
 Some elements add their own:
 
@@ -308,7 +335,11 @@ View Loader(place: Str) {
 |-------|------|
 | `on mount => …` | Once, when the view appears |
 | `on unmount => …` | Once, when it goes |
+| `on open(item) => …` | When the system opens a URL or file into the app |
+| `on notification_click(id) => …` | When the user clicks a notification the app posted |
 | `on change(a, b) => …` | When `a` or `b` changes. Not on mount |
+| `on measure => …` | When the element it is in changes size |
+| `on memory_pressure(level) => …` | When the system signals `MemoryPressure.moderate` or `MemoryPressure.critical` |
 | `every 5min => …` | Repeatedly, while the view is up |
 | `after 2s => …` | Once, a while after it appears |
 
@@ -324,6 +355,48 @@ tree, and why there is nothing to remember to stop.
 
 `on measure => …` runs when the element it is in has been laid out. See
 [layout](layout.md#knowing-your-own-size).
+
+### Memory pressure
+
+When the operating system reports low memory, the engine trims what it can rebuild before
+any view handler runs:
+
+- On **`MemoryPressure.moderate`**: the engine evicts decoded images not on screen down to
+  the image-cache budget, halves the text-measurement cache, shrinks the GPU staging belt
+  and clip/instance-arena slack above the last 60 frames' high-water mark, and trims the
+  glyph cache.
+- On **`MemoryPressure.critical`**: all of `moderate`, plus evicts all off-screen decoded
+  images, compacts the glyph and vector atlases to the last frame's working set, and
+  releases incremental redraw targets of hidden surfaces immediately instead of waiting
+  for the grace period.
+
+After the engine trims its own caches, mounted `on memory_pressure(level)` handlers run
+in mount order, followed by [`App::on_memory_pressure`](rust-app.md#on_memory_pressure)
+and [`NativeView::on_memory_pressure`](rust-native-views.md#drawing-it). Use them to drop
+what only your app knows is expendable: decoded thumbnails, fetched page caches, or
+off-screen tab state. Keep anything the user would notice missing on screen right away.
+
+```byld
+View Main() {
+    var thumbnails: List<Str> = ["thumb-1", "thumb-2"]
+    var note = "ready"
+
+    on memory_pressure(level) => {
+        match level {
+            MemoryPressure.moderate => note = "trimmed non-essential state"
+            MemoryPressure.critical => {
+                thumbnails = []
+                note = "cleared cache"
+            }
+        }
+    }
+
+    Column #[bg: 0x14141C, p: 24, gap: 8] {
+        Text(note) #[color: 0xFFFFFF]
+        Text("cached: {thumbnails.len}") #[color: 0x94A3B8]
+    }
+}
+```
 
 ## Shortcuts
 

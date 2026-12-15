@@ -21,10 +21,21 @@ mod clipboard;
 pub mod cursor;
 #[cfg(target_os = "macos")]
 mod macos_dnd;
+#[cfg(target_os = "macos")]
+mod macos_open;
+mod main_thread;
+mod menus;
+#[cfg(feature = "system")]
+mod notify;
+pub mod pressure;
+#[cfg(feature = "system")]
+pub mod single_instance;
+mod titlebar;
 mod unsupported;
+mod views;
 pub mod visibility;
 #[cfg_attr(
-    not(all(target_os = "linux", feature = "wayland-shell")),
+    not(target_os = "linux"),
     allow(
         dead_code,
         reason = "pure Wayland DnD helpers are unit-tested on every OS"
@@ -35,46 +46,107 @@ mod windows;
 #[cfg(target_os = "linux")]
 mod x11_dnd;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(target_os = "macos")]
+use macos::Chrome;
+
+/// Off macOS the window chrome is the platform's own: nothing to move, and
+/// no inset to report (RFC-0073 §1). On Wayland and X11 the app draws its own
+/// buttons when it hides the title bar; on Windows the caption's stay.
+#[cfg(not(target_os = "macos"))]
+mod chrome {
+    use byard_core::{SafeInsets, SurfaceSpec, Titlebar};
+    use winit::window::Window;
+
+    /// The title bar style, for the inset it implies: the platform owns
+    /// everything else.
+    #[derive(Debug, Default)]
+    pub(crate) struct Chrome {
+        titlebar: Titlebar,
+    }
+
+    impl Chrome {
+        pub(crate) fn new() -> Self {
+            Self::default()
+        }
+
+        pub(crate) fn apply(&mut self, _window: &Window, spec: &SurfaceSpec) {
+            self.titlebar = spec.titlebar;
+        }
+
+        pub(crate) fn insets(&self, window: &Window) -> SafeInsets {
+            let fullscreen = window.fullscreen().is_some();
+            // The caption buttons stay native on Windows, so their width is
+            // reserved. On Wayland and X11 the app draws its own, so there is
+            // nothing the platform covers.
+            #[cfg(windows)]
+            {
+                crate::titlebar::windows_insets(self.titlebar, fullscreen, 138.0)
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (self.titlebar, fullscreen);
+                SafeInsets::ZERO
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+use chrome::Chrome;
+
 pub use clipboard::SystemClipboard;
 pub use cursor::{CursorSink, CursorTracker};
+pub use main_thread::{MainReply, MainThreadClosed, on_main};
+pub use pressure::PressureMonitor;
+// RFC-0069 §2: the platform-view hosts, and the handle an app shares with
+// the engine's presenter.
+pub use views::{PlatformViews, PlatformViewsShared};
 pub use visibility::VisibilityTracker;
 
-/// What a program with a `Panel` is told when the build that runs it has no
-/// Wayland shell backend (RFC-0068 §3): `PanelsUnsupported`, the platform,
-/// and on Linux the `Cargo.toml` line that turns the backend on.
+/// What a program with a `Panel` is told where no Wayland shell backend can
+/// run, which since the backend is always built on Linux is every platform
+/// but Linux (RFC-0068 §3): `PanelsUnsupported`, the platform, and the
+/// `Cargo.toml` line that would not help.
 ///
-/// Public so that `byard::App` can say it without referring to the backend at
-/// all, which keeps the backend out of an app that never enabled it even when
-/// another crate in the same build (the `byard` command) did.
+/// Public so that `byard::App` can say it without referring to the backend.
 #[must_use]
 pub fn panels_not_built() -> String {
     unsupported::not_built(std::env::consts::OS)
 }
 
-#[cfg(all(target_os = "linux", feature = "wayland-shell"))]
+#[cfg(target_os = "linux")]
 mod shell;
-#[cfg(all(target_os = "linux", feature = "wayland-shell"))]
+#[cfg(target_os = "linux")]
 pub use shell::ShellHost;
-#[cfg(not(all(target_os = "linux", feature = "wayland-shell")))]
+#[cfg(not(target_os = "linux"))]
 mod shell_absent;
-#[cfg(not(all(target_os = "linux", feature = "wayland-shell")))]
+#[cfg(not(target_os = "linux"))]
 pub use shell_absent::ShellHost;
+
+mod backend;
+pub use backend::{Backend, WaylandConnection, choose_backend, wayland_session};
 
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 use byard_core::relay::FrameWaker;
+use byard_core::window::{WindowContext, WindowViews};
 use byard_core::{
-    ByardError, DropData, KeyModifiers, PlatformHost, PointerButton, PointerState, SurfaceId,
-    SurfaceVisibility, WindowSize,
+    ByardError, DropData, GesturePhase, KeyModifiers, PlatformHost, PointerButton, PointerState,
+    SurfaceId, SurfaceVisibility, SwipeDirection, WindowSize,
 };
 use std::sync::Mutex;
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
+#[cfg(target_os = "linux")]
+use winit::platform::x11::ActiveEventLoopExtX11;
 use winit::window::{Window, WindowId};
 
 /// Control flow combining `poll` mode, `wants_frames`, hidden state, and any
@@ -96,41 +168,6 @@ fn control_flow_with_deadline(
     } else {
         ControlFlow::Wait
     }
-}
-
-/// Whether Wayland frame-callback stall tracking is armed this round
-/// (RFC-0072 §3): only a poll-mode loop that expects continuous frames can
-/// tell a stalled callback from a settled program that simply has nothing
-/// new to present. Split out as a pure function so the rule is unit-testable
-/// without a window.
-fn stall_tracking_active(poll: bool, wants_frames: bool) -> bool {
-    poll && wants_frames
-}
-
-/// Whether `window` is a Wayland window, where the frame-callback stall is
-/// the hidden signal (see `visibility.rs` module doc). The `xdg_toplevel`
-/// extension returns `Some` only for Wayland windows.
-#[cfg(any(
-    target_os = "linux",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-fn window_is_wayland(window: &Window) -> bool {
-    winit::platform::wayland::WindowExtWayland::xdg_toplevel(window).is_some()
-}
-
-/// No-op on platforms without a Wayland backend.
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-)))]
-fn window_is_wayland(_window: &Window) -> bool {
-    false
 }
 
 /// The drop a file event carries (RFC-0073 §2): the path as text, at the
@@ -229,10 +266,20 @@ enum UserEvent {
     /// that changed in response to input. It carries no data; its only job is
     /// to wake a `Wait`-mode loop so it redraws the update.
     FramePublished,
+    /// A controller asked for something on the main thread (RFC-0069 §1):
+    /// jobs are in the dispatcher, and this only wakes the loop to drain them.
+    MainJobs,
     /// The screen-reader adapter has something to say (RFC-0042 §5): a reader
     /// connected or left, or asked a node to act.
     #[cfg(feature = "a11y")]
     Access(accesskit_winit::Event),
+    /// The system opened a URL or a file into the app (RFC-0073 §6).
+    #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "system")))]
+    Opened(byard_core::OpenItem),
+    /// The user clicked one of the app's system notifications (RFC-0073 §5),
+    /// carrying the id it was posted with.
+    #[cfg(feature = "system")]
+    NotificationClicked(String),
     /// Platform drag-and-drop hover entered or moved over `surface` (RFC-0073 §2).
     #[cfg(target_os = "macos")]
     DragEntered(SurfaceId, DropData),
@@ -242,6 +289,8 @@ enum UserEvent {
     /// Platform drag-and-drop released over `surface` (RFC-0073 §2).
     #[cfg(target_os = "macos")]
     Drop(SurfaceId, DropData),
+    /// OS memory pressure notification (RFC-0072 §4).
+    MemoryPressure(byard_core::MemoryPressure),
 }
 
 #[cfg(feature = "a11y")]
@@ -269,6 +318,15 @@ pub struct WinitHost {
     icon: Option<(Vec<u8>, u32, u32)>,
     /// The id the desktop knows the window by: see [`WinitHost::with_app_id`].
     app_id: String,
+    /// Single-instance listener for forwarded launches (RFC-0073 §6).
+    #[cfg(feature = "system")]
+    single_instance: Option<single_instance::Forwarder>,
+    /// How to make the `System` bridge, when the app asked for one (see
+    /// [`WinitHost::with_system_bridge`]).
+    #[cfg(feature = "system")]
+    system_bridge: Option<notify::BridgeFactory>,
+    /// The views this host tells about the window (RFC-0069 §1).
+    views: WindowViews,
 }
 
 impl WinitHost {
@@ -282,13 +340,19 @@ impl WinitHost {
             poll: false,
             icon: None,
             app_id: DEFAULT_APP_ID.to_string(),
+            #[cfg(feature = "system")]
+            single_instance: None,
+            #[cfg(feature = "system")]
+            system_bridge: None,
+            views: WindowViews::new(),
         }
     }
 
     /// Names the app the window belongs to, the id a Linux desktop matches to
-    /// the app's `.desktop` file, its icon and its window rules (Wayland
-    /// `app_id`, X11 `WM_CLASS`). Defaults to `dev.byard.Byard`, the id of
-    /// Byard's own tools. Other platforms have no such id and ignore it.
+    /// the app's `.desktop` file, its icon and its window rules (`WM_CLASS` on
+    /// X11, where `WinitHost` runs on Linux; Wayland runs on [`ShellHost`]).
+    /// Defaults to `dev.byard.Byard`, the id of Byard's own tools. Other
+    /// platforms have no such id and ignore it.
     #[must_use]
     pub fn with_app_id(mut self, app_id: impl Into<String>) -> Self {
         self.app_id = app_id.into();
@@ -296,8 +360,10 @@ impl WinitHost {
     }
 
     /// Gives the window an icon: tightly packed 8-bit RGBA, `width` by
-    /// `height`. Shown in the title bar and the taskbar on Windows and Linux;
-    /// macOS takes an app's icon from its bundle instead, and ignores this.
+    /// `height`. Shown in the title bar and the taskbar on Windows and on X11
+    /// (the Linux backend `WinitHost` runs on; Wayland apps take their icon
+    /// from their `.desktop` file via `app_id`). macOS takes an app's icon
+    /// from its bundle instead, and ignores this.
     #[must_use]
     pub fn with_icon(mut self, rgba: Vec<u8>, width: u32, height: u32) -> Self {
         self.icon = Some((rgba, width, height));
@@ -312,6 +378,50 @@ impl WinitHost {
     #[must_use]
     pub fn with_poll(mut self) -> Self {
         self.poll = true;
+        self
+    }
+
+    /// Listens for arguments forwarded from a second launch of this app and
+    /// delivers them to [`PlatformHost::on_open`] (RFC-0073 §6). Behind the
+    /// `system` feature.
+    #[cfg(feature = "system")]
+    #[must_use]
+    pub fn with_single_instance(mut self, lock: single_instance::InstanceLock) -> Self {
+        self.single_instance = Some(lock.into_forwarder());
+        self
+    }
+
+    /// Gives the program a `System` bridge: notifications, the dock or taskbar
+    /// badge and progress, and the native open and save panels. Without it
+    /// `System` answers `err unsupported` for those, and none of their code is
+    /// reachable from this host. Behind the `system` feature.
+    #[cfg(feature = "system")]
+    #[must_use]
+    pub fn with_system_bridge(mut self) -> Self {
+        self.system_bridge = Some(notify::bridge);
+        self
+    }
+
+    /// Tells `view` about every window this host makes (RFC-0069 §1).
+    ///
+    /// The view receives the window's [`WindowContext`] when the window is
+    /// made and hears that it is going before the window is dropped, so a
+    /// handle it attached to is never left dangling. A host with no view
+    /// builds no context and pays nothing for this.
+    #[must_use]
+    pub fn with_window_view(mut self, view: impl byard_core::window::WindowView + 'static) -> Self {
+        self.views.add(view);
+        self
+    }
+
+    /// Gives the host the views it tells about the windows it makes (RFC-0069
+    /// §1): the ones an app registered with `App::window_view`.
+    ///
+    /// A host with no views builds no context and pays nothing for this, so
+    /// an app that registered none takes the same path as before.
+    #[must_use]
+    pub fn with_window_views(mut self, views: WindowViews) -> Self {
+        self.views = views;
         self
     }
 
@@ -332,11 +442,33 @@ impl WinitHost {
     /// `ApplicationHandler` callbacks are themselves infallible, so such
     /// errors are captured internally and surfaced here once the loop exits.
     pub fn run<H: PlatformHost>(self, host: H) -> Result<(), ByardError> {
+        // Before any thread of the program allocates (RFC-0072 §4).
+        byard_core::telemetry::limit_heap_arenas();
         // A user-event loop so the logic thread can wake it via a proxy when it
         // publishes a changed frame (see `FramePublished` / the frame waker).
-        let event_loop = EventLoop::<UserEvent>::with_user_event()
+        let mut builder = EventLoop::<UserEvent>::with_user_event();
+        // RFC-0071 §3: a Win32 menu reports its choice as `WM_COMMAND`, which
+        // only a message hook sees before winit.
+        #[cfg(target_os = "windows")]
+        {
+            use winit::platform::windows::EventLoopBuilderExtWindows;
+            builder.with_msg_hook(menus::msg_hook);
+        }
+        let event_loop = builder
             .build()
             .map_err(|e| ByardError::Platform(e.to_string()))?;
+        // `System` (RFC-0073 §5, §6), when the app asked for it.
+        #[cfg(feature = "system")]
+        let system_bridge = start_system(
+            &event_loop,
+            &self.app_id,
+            self.system_bridge,
+            self.single_instance,
+        );
+        // The delegate winit just installed does not forward opened URLs or
+        // files; this adds the two methods to it (RFC-0073 §6).
+        #[cfg(target_os = "macos")]
+        macos_open::install(event_loop.create_proxy());
         // Poll mode for live-reload dev tools; Wait mode for shipped applications
         // (waits for OS events, no busy-loop, saves battery on static scenes).
         if self.poll {
@@ -351,6 +483,12 @@ impl WinitHost {
         // `EventLoopProxy` is, satisfying the `FrameWaker` bound; the lock is
         // only ever taken by the single logic thread, so it never contends.
         let access_proxy = event_loop.create_proxy();
+        let pressure_proxy = Mutex::new(event_loop.create_proxy());
+        let _pressure = pressure::PressureMonitor::start(move |level| {
+            if let Ok(proxy) = pressure_proxy.lock() {
+                let _ = proxy.send_event(UserEvent::MemoryPressure(level));
+            }
+        });
         let proxy = Mutex::new(event_loop.create_proxy());
         let waker: FrameWaker = std::sync::Arc::new(move || {
             if let Ok(proxy) = proxy.lock() {
@@ -358,6 +496,16 @@ impl WinitHost {
             }
         });
 
+        // RFC-0069 §1: the main thread's queue for controllers that ask for a
+        // window. The proxy only wakes the loop; the jobs wait in the
+        // dispatcher until `user_event` drains them.
+        let main_proxy = Mutex::new(event_loop.create_proxy());
+        let dispatcher = main_thread::Dispatcher::make(move || {
+            if let Ok(proxy) = main_proxy.lock() {
+                let _ = proxy.send_event(UserEvent::MainJobs);
+            }
+        });
+        let _main_guard = main_thread::install(dispatcher);
         #[cfg(target_os = "linux")]
         let x11_backend = {
             use winit::platform::x11::EventLoopExtX11;
@@ -377,39 +525,96 @@ impl WinitHost {
             height: self.height,
             icon: self.icon,
             app_id: self.app_id,
+            views: self.views,
             fatal: None,
             poll: self.poll,
             waker,
             modifiers: KeyModifiers::default(),
+            wheel_phases: WheelPhases::default(),
+            swipe: SwipeAccum::default(),
+            clock: std::time::Instant::now(),
             visibility: VisibilityTracker::new(),
-            unmatched_notify: Vec::new(),
             access_proxy,
             access: access::Bridges::new(),
+            menus: menus::Menus::new(),
             #[cfg(target_os = "linux")]
             x11_backend,
             #[cfg(target_os = "linux")]
             drag_hover: None,
         };
 
-        event_loop
-            .run_app(&mut app)
-            .map_err(|e| ByardError::Platform(e.to_string()))?;
-
-        match app.fatal {
-            Some(err) => Err(err),
-            None => Ok(()),
+        // Before the program starts, as `on_system_bridge` promises: the
+        // registry `inject System` resolves against is built after this.
+        #[cfg(feature = "system")]
+        if let Some(bridge) = system_bridge {
+            app.host.on_system_bridge(bridge);
         }
+
+        let ran = event_loop
+            .run_app(&mut app)
+            .map_err(|e| ByardError::Platform(e.to_string()));
+        // No host is running after this, so `on_main` is closed before the
+        // views are told the windows are going.
+        main_thread::uninstall();
+        let fatal = app.fatal.take();
+        drop(app);
+        ran?;
+
+        fatal.map_or(Ok(()), Err)
     }
+}
+
+/// Starts what `System` needs from this loop (RFC-0073 §5, §6): the bridge,
+/// whose notification clicks wake the loop (what must run on its thread goes
+/// through the main-thread queue), and the listener for a second launch's
+/// arguments.
+#[cfg(feature = "system")]
+fn start_system(
+    event_loop: &EventLoop<UserEvent>,
+    app_id: &str,
+    bridge: Option<notify::BridgeFactory>,
+    single_instance: Option<single_instance::Forwarder>,
+) -> Option<Arc<dyn byard_core::cap::system::SystemBridge>> {
+    let system_bridge = bridge.map(|make| {
+        let click_proxy = event_loop.create_proxy();
+        make(
+            app_id,
+            Arc::new(move |id| {
+                let _ = click_proxy.send_event(UserEvent::NotificationClicked(id));
+            }),
+        )
+    });
+    if let Some(start) = single_instance {
+        let open_proxy = event_loop.create_proxy();
+        start(Box::new(move |item| {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let _ = open_proxy.send_event(UserEvent::Opened(item));
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            let _ = (&open_proxy, item);
+        }));
+    }
+    system_bridge
 }
 
 /// One open window of the program: what the host keeps beside it.
 struct Slot {
     window: Arc<Window>,
+    /// The surface this window draws.
+    surface: SurfaceId,
+    /// The `as` name the program gave it, or its title.
+    name: String,
     /// The cursor's last position in this window, logical.
     cursor_pos: (f32, f32),
     /// The caret last handed to this window's IME, `None` while it is off
     /// (RFC-0040 §4). Kept so the window is only told when something changed.
     ime_caret: Option<byard_core::frame::Rect>,
+    /// Positioner data if this window is a popup surface (RFC-0071 §4).
+    popup: Option<byard_core::surface::PopupSpec>,
+    /// Set when the window was created hidden because an X11 override-redirect
+    /// popup is mapped at creation with no background buffer and would show a
+    /// black rectangle until its first frame; cleared when that frame is
+    /// presented and the window is shown.
+    pending_reveal: bool,
     /// The cursor last applied to this window (RFC-0073 §4). Kept so moving
     /// within one element makes no platform call.
     cursor: cursor::CursorTracker,
@@ -417,23 +622,167 @@ struct Slot {
     /// file event's pointer position is queried against (`x11_dnd`).
     #[cfg(target_os = "linux")]
     x11_id: u32,
+    /// The title bar style and button placement the window has (RFC-0073 §1).
+    chrome: Chrome,
+    /// The last press on a drag region, so a second one nearby performs the
+    /// platform's title-bar double-click action on macOS and Linux.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    last_drag_press: Option<(std::time::Instant, (f32, f32))>,
 }
 
 impl Slot {
-    fn new(window: Arc<Window>) -> Self {
+    fn new(
+        window: Arc<Window>,
+        surface: SurfaceId,
+        name: String,
+        popup: Option<byard_core::surface::PopupSpec>,
+        pending_reveal: bool,
+    ) -> Self {
         Self {
             #[cfg(target_os = "linux")]
             x11_id: xlib_window_id(&window),
             window,
+            surface,
+            name,
             cursor_pos: (0.0, 0.0),
             ime_caret: None,
+            popup,
+            pending_reveal,
             cursor: cursor::CursorTracker::new(),
+            chrome: Chrome::new(),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            last_drag_press: None,
         }
     }
 }
 
+/// Computes a popup's screen top-left `(x, y)` from its `PopupSpec`, the
+/// parent window's screen origin `(px, py)`, and the monitor area
+/// `(mx, my, mw, mh)`, all in the same unit (physical pixels on X11),
+/// flipping and sliding inside the monitor.
+#[allow(clippy::cast_possible_truncation)]
+fn popup_screen_position(
+    parent_pos: (f64, f64),
+    monitor: (f64, f64, f64, f64),
+    popup: &byard_core::surface::PopupSpec,
+    size: (f32, f32),
+) -> (f64, f64) {
+    let constraint = byard_core::surface::Rect::new(
+        (monitor.0 - parent_pos.0).round() as i32,
+        (monitor.1 - parent_pos.1).round() as i32,
+        monitor.2.round().max(1.0) as i32,
+        monitor.3.round().max(1.0) as i32,
+    );
+    let pop_size = byard_core::surface::Size::new(
+        size.0.ceil().max(1.0) as i32,
+        size.1.ceil().max(1.0) as i32,
+    );
+    let placed = popup
+        .positioner(pop_size, constraint)
+        .solve()
+        .unwrap_or_else(|_| {
+            byard_core::surface::Rect::new(
+                popup.anchor_rect.x,
+                popup.anchor_rect.y + popup.anchor_rect.height,
+                pop_size.width,
+                pop_size.height,
+            )
+        });
+    (
+        parent_pos.0 + f64::from(placed.x),
+        parent_pos.1 + f64::from(placed.y),
+    )
+}
+
+/// Whether a window of `kind` on an X11 session must be created hidden and
+/// shown only once its first frame is presented: an override-redirect popup
+/// is mapped at creation with no background buffer, so until the first frame
+/// lands it shows an undefined (black) rectangle.
+fn popup_starts_hidden(kind: byard_core::SurfaceKind, on_x11: bool) -> bool {
+    on_x11 && kind == byard_core::SurfaceKind::Popup
+}
+
+/// The monitor, among `monitors` as `(x, y, width, height)`, whose rectangle
+/// contains `pos`, if any.
+///
+/// On X11 `Window::current_monitor` is the monitor cached when the window was
+/// created, which need not be the one the window is on now: with several
+/// outputs it can be the first one while the window sits on the second, and
+/// clamping a popup against that rectangle slides it to the far side of the
+/// wrong monitor. The popup's flip/slide constraint therefore comes from the
+/// monitor that actually contains its parent.
+fn monitor_containing(
+    monitors: &[(i32, i32, u32, u32)],
+    pos: (i32, i32),
+) -> Option<(i32, i32, u32, u32)> {
+    monitors.iter().copied().find(|&(x, y, w, h)| {
+        i64::from(pos.0) >= i64::from(x)
+            && i64::from(pos.0) < i64::from(x) + i64::from(w)
+            && i64::from(pos.1) >= i64::from(y)
+            && i64::from(pos.1) < i64::from(y) + i64::from(h)
+    })
+}
+
+/// Resolves a popup's screen position in physical pixels, relative to its
+/// open parent window in `slots` if the parent's position is known. Physical
+/// throughout: an X11 window is positioned with a `PhysicalPosition`, and
+/// dividing by the parent's scale factor first would only re-multiply inside
+/// `with_position`, misplacing the popup on any scaled or second monitor.
+fn parent_popup_pos(
+    slots: &byard_core::PerSurface<Slot>,
+    spec: &byard_core::SurfaceSpec,
+) -> Option<(i32, i32)> {
+    if spec.kind != byard_core::SurfaceKind::Popup {
+        return None;
+    }
+    let popup = spec.popup.as_ref()?;
+    let parent = slots.get(popup.parent)?;
+    let inner = parent.window.inner_position().ok()?;
+    let parent_pos = (f64::from(inner.x), f64::from(inner.y));
+    let monitors: Vec<(i32, i32, u32, u32)> = parent
+        .window
+        .available_monitors()
+        .map(|m| {
+            let p = m.position();
+            let s = m.size();
+            (p.x, p.y, s.width, s.height)
+        })
+        .collect();
+    let monitor = monitor_containing(&monitors, (inner.x, inner.y)).map_or(
+        // No reported monitor holds the parent (X11 can place a window past
+        // the edge of every reported monitor): place at the anchor without
+        // clamping rather than sliding the popup across a monitor the
+        // parent is not on.
+        (parent_pos.0 - 1.0e6, parent_pos.1 - 1.0e6, 2.0e6, 2.0e6),
+        |(x, y, w, h)| (f64::from(x), f64::from(y), f64::from(w), f64::from(h)),
+    );
+    let (x, y) = popup_screen_position(parent_pos, monitor, popup, spec.size);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some((x.round() as i32, y.round() as i32))
+}
+
+/// Whether `candidate` is an ancestor popup of `descendant` (follows
+/// `PopupSpec::parent`).
+fn is_popup_ancestor(
+    slots: &byard_core::PerSurface<Slot>,
+    candidate: SurfaceId,
+    descendant: SurfaceId,
+) -> bool {
+    let mut cur = descendant;
+    for _ in 0..16 {
+        let Some(parent) = slots.get(cur).and_then(|s| s.popup).map(|p| p.parent) else {
+            return false;
+        };
+        if parent == candidate {
+            return true;
+        }
+        cur = parent;
+    }
+    false
+}
+
 /// The window's id on the X server, for the drag-position watch, or `0`
-/// where the window has none (Wayland).
+/// off X11.
 #[cfg(target_os = "linux")]
 fn xlib_window_id(window: &Window) -> u32 {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -444,6 +793,38 @@ fn xlib_window_id(window: &Window) -> u32 {
         Ok(RawWindowHandle::Xlib(handle)) => u32::try_from(handle.window).unwrap_or(u32::MAX),
         Ok(RawWindowHandle::Xcb(handle)) => handle.window.get(),
         _ => 0,
+    }
+}
+
+/// Whether the platform draws the window's decorations, from what the spec
+/// asks (RFC-0073 §1).
+///
+/// macOS keeps them when the title bar is hidden: they are what the traffic
+/// lights live in. On Wayland and X11 hiding the title bar means no
+/// decorations at all, and the app draws its own buttons. Windows keeps them
+/// too, so the caption buttons and Snap Layouts stay native.
+fn decorations(spec: &byard_core::SurfaceSpec) -> bool {
+    if spec.titlebar == byard_core::Titlebar::Hidden && cfg!(target_os = "linux") {
+        false
+    } else {
+        spec.decorations
+    }
+}
+
+/// Applies the title bar style to a window being made, where the platform's
+/// attribute extensions are the only way to set it before the window exists.
+fn titlebar_attributes(
+    attrs: winit::window::WindowAttributes,
+    spec: &byard_core::SurfaceSpec,
+) -> winit::window::WindowAttributes {
+    #[cfg(target_os = "macos")]
+    {
+        macos::apply_attributes(attrs, spec)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = spec;
+        attrs
     }
 }
 
@@ -473,13 +854,14 @@ fn window_attributes(
             f64::from(spec.size.1),
         ))
         .with_resizable(spec.resizable)
-        .with_decorations(spec.decorations)
+        .with_decorations(decorations(spec))
         .with_transparent(spec.transparent)
         .with_window_icon(icon)
         .with_visible(!access::NEEDS_HIDDEN_START);
     if let Some((x, y)) = spec.position {
         attrs = attrs.with_position(winit::dpi::LogicalPosition::new(f64::from(x), f64::from(y)));
     }
+    attrs = titlebar_attributes(attrs, spec);
     if let Some(min) = bound_size(spec.min_size, 0.0) {
         attrs = attrs.with_min_inner_size(min);
     }
@@ -520,6 +902,9 @@ struct WinitApp<H: PlatformHost> {
     icon: Option<(Vec<u8>, u32, u32)>,
     /// The id the desktop knows the window by.
     app_id: String,
+    /// The views the host tells about each window (RFC-0069 §1). Empty for a
+    /// program that uses none.
+    views: WindowViews,
     /// Set when a [`PlatformHost`] callback returns `Err`, since
     /// `ApplicationHandler`'s methods can't themselves return a `Result`.
     /// `WinitHost::run` checks this after the event loop exits and surfaces
@@ -535,13 +920,16 @@ struct WinitApp<H: PlatformHost> {
     /// Latest modifier state, tracked so a key event can be offered to the host
     /// as a chord before it reaches the router (RFC-0030 §V3).
     modifiers: KeyModifiers,
+    /// The wheel stream's phase, so a wheel's own end is told from the
+    /// platform's momentum after it (RFC-0073 §3).
+    wheel_phases: WheelPhases,
+    /// A horizontal wheel or pan being read as a two-finger swipe
+    /// (RFC-0073 §3).
+    swipe: SwipeAccum,
+    /// A monotonic clock for the momentum gap, in milliseconds.
+    clock: std::time::Instant,
     /// Per-surface visibility state machine (RFC-0072 §3).
     visibility: VisibilityTracker,
-    /// Wayland surfaces whose last `pre_present_notify` was not followed by a
-    /// present (the swapchain was lost and reconfigured by that very draw):
-    /// their outstanding frame callback has no commit to complete on, so the
-    /// stall transition gets one direct redraw attempt to rescue them.
-    unmatched_notify: Vec<SurfaceId>,
     /// The proxy the screen-reader adapter posts its events through.
     #[cfg_attr(
         not(feature = "a11y"),
@@ -550,6 +938,8 @@ struct WinitApp<H: PlatformHost> {
     access_proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     /// The screen-reader adapter of each window, once it exists (RFC-0042).
     access: access::Bridges,
+    /// The native menus of the program (RFC-0071 §3).
+    menus: menus::Menus,
     /// Whether the event loop runs on X11, asked of winit once at startup:
     /// only there does a file event arrive without its position (RFC-0073
     /// §2, see `x11_dnd`).
@@ -574,12 +964,38 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
     fn create(&mut self, id: SurfaceId, spec: &byard_core::SurfaceSpec) -> Result<(), String> {
         let app = &mut *self.app;
         let icon = app.icon_for_window();
+        let mut attrs = window_attributes(spec, &app.app_id, icon);
+        #[cfg(target_os = "linux")]
+        let on_x11 = self.event_loop.is_x11();
+        #[cfg(not(target_os = "linux"))]
+        let on_x11 = false;
+        // An X11 popup is an override-redirect window: mapped at creation
+        // with no background buffer, so it opens hidden and is shown when its
+        // first frame is presented (never a black rectangle).
+        let pending_reveal = popup_starts_hidden(spec.kind, on_x11);
+        if spec.kind == byard_core::SurfaceKind::Popup {
+            #[cfg(target_os = "linux")]
+            if on_x11 {
+                use winit::platform::x11::{WindowAttributesExtX11, WindowType};
+                attrs = attrs
+                    .with_override_redirect(true)
+                    .with_x11_window_type(vec![WindowType::PopupMenu]);
+            }
+            if let Some((px, py)) = parent_popup_pos(&app.slots, spec) {
+                attrs = attrs.with_position(PhysicalPosition::new(px, py));
+            }
+        }
+        if pending_reveal {
+            attrs = attrs.with_visible(false);
+        }
         let window = self
             .event_loop
-            .create_window(window_attributes(spec, &app.app_id, icon))
+            .create_window(attrs)
             .map(Arc::new)
             .map_err(|e| e.to_string())?;
-        app.attach_access(self.event_loop, &window, id);
+        app.attach_access(self.event_loop, &window, id, !pending_reveal);
+        #[cfg(feature = "system")]
+        crate::notify::set_main_window(&window);
         #[cfg(target_os = "macos")]
         macos_dnd::attach(&window, id, app.access_proxy.clone());
         let Some(instance) = app.instance.take() else {
@@ -598,6 +1014,10 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
             .map_err(|e| e.to_string());
         app.instance = Some(instance);
         made?;
+        if !app.views.is_empty() {
+            let context = WindowContext::new(&*window, id, window.scale_factor());
+            app.views.attached(&context);
+        }
         // The appearance the program opens in, from its first window.
         if app.slots.is_empty() {
             if let Some(theme) = window.theme() {
@@ -605,29 +1025,63 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
                     .on_system_scheme(theme == winit::window::Theme::Dark);
             }
         }
-        app.slots.insert(id, Slot::new(window));
+        app.menus.attach(id, &window);
+        let mut slot = Slot::new(window, id, spec.name.clone(), spec.popup, pending_reveal);
+        slot.chrome.apply(&slot.window, spec);
+        let insets = slot.chrome.insets(&slot.window);
+        app.slots.insert(id, slot);
         if let Some(vis) = app.visibility.register(id) {
             app.host.on_surface_visibility(id, vis);
         }
+        app.host.on_safe_insets(id, insets);
         Ok(())
     }
 
     fn configure(&mut self, id: SurfaceId, spec: &byard_core::SurfaceSpec) {
-        let Some(slot) = self.app.slots.get(id) else {
-            return;
+        let popup_pos = parent_popup_pos(&self.app.slots, spec);
+        let insets = {
+            let Some(slot) = self.app.slots.get_mut(id) else {
+                return;
+            };
+            slot.popup = spec.popup;
+            let w = &slot.window;
+            w.set_title(&spec.title);
+            w.set_min_inner_size(bound_size(spec.min_size, 0.0));
+            w.set_max_inner_size(bound_size(spec.max_size, 1.0e6));
+            w.set_resizable(spec.resizable);
+            w.set_decorations(decorations(spec));
+            w.set_transparent(spec.transparent);
+            if spec.kind == byard_core::SurfaceKind::Popup {
+                if spec.size.0 > 0.0 && spec.size.1 > 0.0 {
+                    let _ = w.request_inner_size(LogicalSize::new(
+                        f64::from(spec.size.0),
+                        f64::from(spec.size.1),
+                    ));
+                }
+                if let Some((px, py)) = popup_pos {
+                    w.set_outer_position(PhysicalPosition::new(px, py));
+                }
+            }
+            // RFC-0073 §1: the title bar style and the buttons' offset, then
+            // the inset the new placement leaves.
+            slot.chrome.apply(w, spec);
+            slot.chrome.insets(w)
         };
-        let w = &slot.window;
-        w.set_title(&spec.title);
-        w.set_min_inner_size(bound_size(spec.min_size, 0.0));
-        w.set_max_inner_size(bound_size(spec.max_size, 1.0e6));
-        w.set_resizable(spec.resizable);
-        w.set_decorations(spec.decorations);
-        w.set_transparent(spec.transparent);
+        self.app.host.on_safe_insets(id, insets);
     }
 
     fn destroy(&mut self, id: SurfaceId) {
+        // Tell every view its window is going while the window is still here,
+        // so a handle it attached is valid for the whole call (RFC-0069 §1).
+        if !self.app.views.is_empty()
+            && let Some(slot) = self.app.slots.get(id)
+        {
+            let window = Arc::clone(&slot.window);
+            let surface = slot.surface;
+            let context = WindowContext::new(&*window, surface, window.scale_factor());
+            self.app.views.destroyed(&context);
+        }
         self.app.visibility.unregister(id);
-        self.app.unmatched_notify.retain(|u| u != &id);
         #[cfg(target_os = "macos")]
         if let Some(slot) = self.app.slots.get(id) {
             macos_dnd::detach(&slot.window);
@@ -643,6 +1097,7 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
         }
         self.app.host.on_surface_destroyed(id);
         self.app.access.remove(id);
+        self.app.menus.detach(id);
         self.app.slots.remove(id);
         self.app.redraws.retain(|s| *s != id);
     }
@@ -665,6 +1120,23 @@ impl<H: PlatformHost> windows::Backend for Real<'_, H> {
     }
 }
 
+impl<H: PlatformHost> Drop for WinitApp<H> {
+    fn drop(&mut self) {
+        if self.views.is_empty() {
+            return;
+        }
+        let windows: Vec<(Arc<Window>, SurfaceId)> = self
+            .slots
+            .iter()
+            .map(|(id, slot)| (Arc::clone(&slot.window), id))
+            .collect();
+        for (window, surface) in windows {
+            let context = WindowContext::new(&*window, surface, window.scale_factor());
+            self.views.destroyed(&context);
+        }
+    }
+}
+
 impl<H: PlatformHost> WinitApp<H> {
     /// Applies a visibility transition for `surface`, telling the host and
     /// requesting an immediate redraw when becoming visible (RFC-0072 §3).
@@ -675,71 +1147,6 @@ impl<H: PlatformHost> WinitApp<H> {
                 slot.window.request_redraw();
             }
         }
-    }
-
-    /// Keeps the winit redraw flag set on frame-stalled windows (RFC-0072
-    /// §3): winit withholds `RedrawRequested` while a frame callback is in
-    /// flight, and emitting it at reveal requires the flag to be set then.
-    /// Drawing stays gated by the stall check in the redraw handler, so this
-    /// never draws a hidden window; it only makes the returned callback
-    /// observable. Directly on the slots, bypassing the backend's
-    /// hidden check, for the same reason.
-    fn arm_stalled_reveals(&mut self) {
-        if !self.visibility.any_frame_stalled() {
-            return;
-        }
-        let stalled: Vec<SurfaceId> = self
-            .slots
-            .iter()
-            .map(|(id, _)| id)
-            .filter(|id| self.visibility.is_frame_stalled(*id))
-            .collect();
-        for id in stalled {
-            if let Some(slot) = self.slots.get(id) {
-                slot.window.request_redraw();
-            }
-        }
-    }
-
-    /// Asks winit to pace the next redraw on a Wayland frame callback for
-    /// `surface` (RFC-0072 §3), arming the stall clock, and reports whether
-    /// it did. Only when a frame is actually there to present: a frame
-    /// callback requested with no following commit may never return, which
-    /// would withhold every later redraw. Off Wayland this never notifies,
-    /// so other platforms keep their exact previous pacing. `window` is
-    /// passed in because the single-window path holds it outside the slots.
-    fn notify_before_present(&mut self, surface: SurfaceId, window: &Window) -> bool {
-        if !window_is_wayland(window) || self.host.frame_version(surface).is_none() {
-            return false;
-        }
-        window.pre_present_notify();
-        self.visibility
-            .on_wayland_frame_pending(surface, std::time::Instant::now());
-        true
-    }
-
-    /// The notified surfaces the host did not present in the round just
-    /// drawn, updating `unmatched_notify` (RFC-0072 §3): presented ones are
-    /// forgotten, unpresented ones remembered for the stall-transition
-    /// rescue. A host that does not say what it presented
-    /// (`take_presented` is `None`) is assumed to have presented, as the
-    /// Shell host assumes.
-    fn missing_presented(&mut self, notified: &[SurfaceId]) -> Vec<SurfaceId> {
-        let Some(presented) = self.host.take_presented() else {
-            return Vec::new();
-        };
-        let mut missing = Vec::new();
-        for id in notified {
-            if presented.contains(id) {
-                self.unmatched_notify.retain(|u| u != id);
-            } else {
-                missing.push(*id);
-                if !self.unmatched_notify.contains(id) {
-                    self.unmatched_notify.push(*id);
-                }
-            }
-        }
-        missing
     }
 
     /// Records a fatal error and asks the event loop to exit on its next
@@ -765,19 +1172,40 @@ impl<H: PlatformHost> WinitApp<H> {
         )
     )]
     /// Creates the screen-reader adapter for `window`, then shows the window
-    /// (RFC-0042 §5). With the feature off the window was never hidden and
-    /// there is nothing to build.
-    fn attach_access(&mut self, event_loop: &ActiveEventLoop, window: &Window, id: SurfaceId) {
+    /// (RFC-0042 §5) unless `show` is false: a window created hidden to wait
+    /// for its first frame (an X11 popup) is shown by
+    /// [`Self::reveal_after_first_frame`] instead. With the feature off the
+    /// window was never hidden and there is nothing to build.
+    fn attach_access(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window: &Window,
+        id: SurfaceId,
+        show: bool,
+    ) {
         #[cfg(feature = "a11y")]
         {
             self.access.insert(
                 id,
                 access::Bridge::new(event_loop, window, self.access_proxy.clone(), id),
             );
-            window.set_visible(true);
+            if show {
+                window.set_visible(true);
+            }
         }
         #[cfg(not(feature = "a11y"))]
-        let _ = (event_loop, window, id);
+        let _ = (event_loop, window, id, show);
+    }
+
+    /// Shows a window that was created hidden until its first frame (an X11
+    /// popup), now that a frame for `id` has been presented.
+    fn reveal_after_first_frame(&mut self, id: SurfaceId) {
+        if let Some(slot) = self.slots.get_mut(id) {
+            if slot.pending_reveal {
+                slot.window.set_visible(true);
+                slot.pending_reveal = false;
+            }
+        }
     }
 
     /// Turns the IME of `surface`'s window on or off and moves its candidate
@@ -799,12 +1227,26 @@ impl<H: PlatformHost> WinitApp<H> {
             _ => {}
         }
         if let Some(caret) = want {
-            slot.window.set_ime_cursor_area(
-                winit::dpi::LogicalPosition::new(caret.x, caret.y),
-                LogicalSize::new(caret.width, caret.height),
-            );
+            let (position, size) = ime_cursor(caret);
+            slot.window.set_ime_cursor_area(position, size);
         }
         slot.ime_caret = want;
+    }
+
+    /// Brings the app forward after a notification click (RFC-0073 §5): the
+    /// focused window of a program of several, else the first, else the one
+    /// window. A window that was hidden is shown again.
+    #[cfg(feature = "system")]
+    fn bring_forward(&mut self) {
+        let surface = if self.multi {
+            self.wins.focused().or_else(|| self.wins.ids().next())
+        } else {
+            Some(SurfaceId::MAIN)
+        };
+        if let Some(slot) = surface.and_then(|id| self.slots.get(id)) {
+            slot.window.set_visible(true);
+            slot.window.focus_window();
+        }
     }
 
     /// Applies the resolved cursor of `surface`'s frame to its window, only
@@ -962,14 +1404,27 @@ impl<H: PlatformHost> WinitApp<H> {
         });
     }
 
+    /// Applies the menu changes the logic thread queued and hands back what
+    /// the platform's menus chose (RFC-0071 §3). Called whenever the loop may
+    /// have something new, and after a native context menu returns.
+    fn sync_menus(&mut self) {
+        let changes = self.host.take_menu_changes();
+        if !changes.is_empty() {
+            self.menus.apply(changes);
+        }
+        for (surface, command) in menus::Menus::take_commands() {
+            self.host.on_menu_command(surface, command);
+        }
+    }
+
     /// Draws the surfaces that asked for it this round as one round, then
     /// tells each one's IME and screen reader what it now shows.
     fn flush_redraws(&mut self, event_loop: &ActiveEventLoop) {
         if self.redraws.is_empty() {
             return;
         }
-        // A surface hidden since it asked (a Wayland stall declared this
-        // round, an occlusion) draws nothing this round.
+        // A surface hidden since it asked (e.g. occluded or minimised) draws
+        // nothing this round.
         let ids: Vec<SurfaceId> = std::mem::take(&mut self.redraws)
             .into_iter()
             .filter(|id| !self.visibility.is_hidden(*id))
@@ -977,41 +1432,44 @@ impl<H: PlatformHost> WinitApp<H> {
         if ids.is_empty() {
             return;
         }
-        // RFC-0072 §3 (Wayland): notify winit before presenting so it requests
-        // a frame callback and withholds the next RedrawRequested until it
-        // returns; a callback that never returns is the hidden signal.
-        let mut notified = Vec::new();
-        for id in &ids {
-            // Cloned out of the slot so the notify helper can borrow `self`.
-            let window = self.slots.get(*id).map(|s| s.window.clone());
-            if let Some(window) = window
-                && self.notify_before_present(*id, &window)
-            {
-                notified.push(*id);
-            }
-        }
         if let Err(e) = self.host.on_redraw_round(&ids) {
             self.fail(event_loop, e);
             return;
         }
-        // A surface whose swapchain was lost and reconfigured by the draw
-        // above presented nothing, leaving its frame callback with no commit
-        // to complete on: draw those once more, now that the reconfigure has
-        // landed, so the callback completes on a real commit.
-        let missing = self.missing_presented(&notified);
-        if !missing.is_empty() {
-            if let Err(e) = self.host.on_redraw_round(&missing) {
-                self.fail(event_loop, e);
-                return;
-            }
-            self.missing_presented(&missing);
-        }
         for id in ids {
+            self.reveal_after_first_frame(id);
             self.sync_ime(id);
             self.sync_cursor(id);
             if let (Some(access), Some(slot)) = (self.access.get_mut(id), self.slots.get(id)) {
                 access.sync(&self.host, &slot.window);
             }
+        }
+    }
+
+    /// Runs the closures controllers queued with `byard::on_main`
+    /// (RFC-0069 §1), with the windows open right now. The closures cannot
+    /// reach back into the app; each gets a [`byard_core::window::Windows`]
+    /// that borrows the slots for the call.
+    fn drain_main_jobs(&mut self) {
+        let jobs = main_thread::drain();
+        if jobs.is_empty() {
+            return;
+        }
+        let entries: Vec<byard_core::window::WindowEntry<'_>> = self
+            .slots
+            .iter()
+            .map(|(id, slot)| {
+                byard_core::window::WindowEntry::new(
+                    &slot.name,
+                    id,
+                    slot.window.scale_factor(),
+                    &*slot.window,
+                )
+            })
+            .collect();
+        let windows = byard_core::window::Windows::new(entries);
+        for job in jobs {
+            job(&windows);
         }
     }
 }
@@ -1059,7 +1517,9 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 return;
             }
         };
-        self.attach_access(event_loop, &window, SurfaceId::MAIN);
+        self.attach_access(event_loop, &window, SurfaceId::MAIN, true);
+        #[cfg(feature = "system")]
+        crate::notify::set_main_window(&window);
 
         // create_surface requires the window to be Arc'd ('static bound).
         // No `unsafe` needed with wgpu 24+ + winit 0.30.
@@ -1095,6 +1555,11 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 .on_system_scheme(theme == winit::window::Theme::Dark);
         }
 
+        if !self.views.is_empty() {
+            let context = WindowContext::new(&*window, SurfaceId::MAIN, window.scale_factor());
+            self.views.attached(&context);
+        }
+
         // RFC-0073 §2: where the window is, so a drag that ends outside can
         // report the screen point even before the window is first moved.
         if let Ok(position) = window.outer_position() {
@@ -1104,9 +1569,13 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
         }
 
         window.request_redraw();
+        self.menus.attach(SurfaceId::MAIN, &window);
         #[cfg(target_os = "macos")]
         macos_dnd::attach(&window, SurfaceId::MAIN, self.access_proxy.clone());
-        self.slots.insert(SurfaceId::MAIN, Slot::new(window));
+        self.slots.insert(
+            SurfaceId::MAIN,
+            Slot::new(window, SurfaceId::MAIN, self.title.clone(), None, false),
+        );
         if let Some(vis) = self.visibility.register(SurfaceId::MAIN) {
             self.host.on_surface_visibility(SurfaceId::MAIN, vis);
         }
@@ -1159,6 +1628,9 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             }
 
             WindowEvent::Occluded(occluded) => {
+                // OS views pause with their window (RFC-0069 §2), beside the
+                // visibility the program sees (RFC-0072 §3).
+                self.views.occluded(surface, occluded);
                 if let Some(vis) =
                     self.visibility
                         .on_occluded(surface, occluded, window.is_minimized())
@@ -1178,6 +1650,13 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 }
                 let size = to_window_size(new_size, window.scale_factor());
                 self.host.on_resize(surface, size);
+                // RFC-0073 §1: entering or leaving full screen moves the
+                // traffic lights away and back, and resizing can change their
+                // place in a taller bar.
+                if let Some(slot) = self.slots.get(surface) {
+                    let insets = slot.chrome.insets(&slot.window);
+                    self.host.on_safe_insets(surface, insets);
+                }
                 if !self.visibility.is_hidden(surface) {
                     window.request_redraw();
                 }
@@ -1189,17 +1668,21 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let size = to_window_size(window.inner_size(), scale_factor);
                 self.host.on_resize(surface, size);
+                if let Some(slot) = self.slots.get(surface) {
+                    let insets = slot.chrome.insets(&slot.window);
+                    self.host.on_safe_insets(surface, insets);
+                }
+                // The platform-view hosts keep the scale they were attached
+                // with, so a move to another monitor tells them again
+                // (RFC-0069 §1, §9). Attaching is idempotent.
+                if !self.views.is_empty() {
+                    let context = WindowContext::new(&*window, surface, scale_factor);
+                    self.views.attached(&context);
+                }
                 window.request_redraw();
             }
 
             WindowEvent::RedrawRequested => {
-                // On Wayland a delivered redraw proves the outstanding frame
-                // callback returned (winit withholds this event while one is
-                // in flight, see `flush_redraws`), so it clears any stall
-                // hidden state before the hidden check below.
-                if let Some(vis) = self.visibility.on_wayland_frame_done(surface) {
-                    self.apply_visibility(surface, vis);
-                }
                 if self.visibility.is_hidden(surface) {
                     return;
                 }
@@ -1210,21 +1693,11 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                     }
                     return;
                 }
-                // RFC-0072 §3 (Wayland): see `flush_redraws`.
-                let notified = self.notify_before_present(surface, &window);
                 if let Err(e) = self.host.on_redraw(surface) {
                     self.fail(event_loop, e);
                     return;
                 }
-                if notified && !self.missing_presented(&[surface]).is_empty() {
-                    // Lost/outdated swapchain reconfigured by the draw above:
-                    // present now so the requested callback has its commit.
-                    if let Err(e) = self.host.on_redraw(surface) {
-                        self.fail(event_loop, e);
-                        return;
-                    }
-                    self.missing_presented(&[surface]);
-                }
+                self.reveal_after_first_frame(surface);
                 self.sync_ime(surface);
                 self.sync_cursor(surface);
                 // RFC-0042: sends the screen reader the tree the frame just
@@ -1255,23 +1728,148 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             }
 
             WindowEvent::MouseInput { state, button, .. } => {
+                if state == ElementState::Pressed {
+                    let dismiss: Vec<SurfaceId> = self
+                        .slots
+                        .iter()
+                        .filter(|&(id, s)| {
+                            id != surface
+                                && s.popup.is_some_and(|p| p.grab)
+                                && !is_popup_ancestor(&self.slots, id, surface)
+                        })
+                        .map(|(id, _)| id)
+                        .collect();
+                    for popup_id in dismiss {
+                        self.host.on_popup_done(popup_id);
+                    }
+                }
+                // RFC-0069 §7: a press on Byard's content takes first
+                // responder back from an OS view. The OS sends a press over
+                // the OS view to it instead, so reaching here means the press
+                // was on Byard.
+                #[cfg(target_os = "macos")]
+                if state == ElementState::Pressed {
+                    views::take_first_responder(&window);
+                }
                 let (x, y) = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
+                // RFC-0073 §1: a press on a drag region with nothing over it
+                // moves the window instead of reaching the program.
+                if state == ElementState::Pressed
+                    && button == MouseButton::Left
+                    && self.host.window_drag_at(surface, x, y)
+                {
+                    // `winit::Window::drag_window` only starts a drag, so a
+                    // second press nearby on macOS runs the user's
+                    // `AppleActionOnDoubleClick` setting and on Linux toggles
+                    // maximised.
+                    #[cfg(target_os = "macos")]
+                    {
+                        let double = self.slots.get_mut(surface).is_some_and(|slot| {
+                            titlebar::record_drag_press(
+                                &mut slot.last_drag_press,
+                                std::time::Instant::now(),
+                                (x, y),
+                                macos::double_click_interval(),
+                            )
+                        });
+                        if double {
+                            macos::perform_double_click_action(&window);
+                            redraw(&window);
+                            return;
+                        }
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        let double = self.slots.get_mut(surface).is_some_and(|slot| {
+                            titlebar::record_drag_press(
+                                &mut slot.last_drag_press,
+                                std::time::Instant::now(),
+                                (x, y),
+                                titlebar::LINUX_DOUBLE_CLICK_INTERVAL,
+                            )
+                        });
+                        if double {
+                            window.set_maximized(!window.is_maximized());
+                            redraw(&window);
+                            return;
+                        }
+                    }
+                    let _ = window.drag_window();
+                    redraw(&window);
+                    return;
+                }
                 self.host.on_pointer_input(
                     surface,
                     to_pointer_button(button),
                     to_pointer_state(state),
                     x,
                     y,
+                    byard_core::PointerId::MOUSE,
                 );
                 redraw(&window);
             }
 
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, phase, .. } => {
                 let (x, y) = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
-                match to_scroll_origin(delta, window.scale_factor()) {
-                    ScrollOrigin::Wheel(dx, dy) => self.host.on_wheel(surface, dx, dy, x, y),
-                    ScrollOrigin::Scroll(dx, dy) => self.host.on_scroll(surface, dx, dy, x, y),
+                let (dx, dy, precise) = match to_scroll_origin(delta, window.scale_factor()) {
+                    ScrollOrigin::Wheel(dx, dy) => (dx, dy, false),
+                    ScrollOrigin::Scroll(dx, dy) => (dx, dy, true),
+                };
+                let now = u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let phase = self.wheel_phases.next(phase, precise, dx, dy, now);
+                self.host.on_wheel(surface, dx, dy, x, y, phase, precise);
+                // The older `scroll` event keeps its meaning for an app that
+                // listens to it: a trackpad's pixel scroll (RFC-0012 §A).
+                if precise {
+                    self.host.on_scroll(surface, dx, dy, x, y);
                 }
+                // A horizontal precise wheel is a two-finger swipe, the only
+                // form of it winit reports on macOS (RFC-0073 §3).
+                if let Some((direction, phase, progress)) = self.swipe.next(phase, dx, dy, true) {
+                    self.host
+                        .on_swipe(surface, direction, phase, progress, x, y);
+                }
+                // Ctrl+wheel is what a precision touchpad's pinch arrives as
+                // outside macOS, where winit has the native gesture.
+                if self.modifiers.ctrl && !cfg!(target_os = "macos") {
+                    self.host
+                        .on_pinch(surface, ctrl_wheel_pinch(dy, precise), phase, x, y);
+                }
+                redraw(&window);
+            }
+
+            WindowEvent::PinchGesture { delta, phase, .. } => {
+                let (x, y) = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
+                self.host
+                    .on_pinch(surface, pinch_scale(delta), to_gesture_phase(phase), x, y);
+                redraw(&window);
+            }
+
+            WindowEvent::RotationGesture { delta, phase, .. } => {
+                let (x, y) = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
+                self.host
+                    .on_rotate(surface, f64::from(delta), to_gesture_phase(phase), x, y);
+                redraw(&window);
+            }
+
+            // winit reports a pan only on iOS today; it is still a swipe, and
+            // the same accumulator reads it, in physical pixels.
+            WindowEvent::PanGesture { delta, phase, .. } => {
+                let (x, y) = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
+                let logical = delta.to_logical::<f32>(window.scale_factor());
+                if let Some((direction, phase, progress)) =
+                    self.swipe
+                        .next(to_gesture_phase(phase), logical.x, logical.y, false)
+                {
+                    self.host
+                        .on_swipe(surface, direction, phase, progress, x, y);
+                }
+                redraw(&window);
+            }
+
+            WindowEvent::DoubleTapGesture { .. } => {
+                let (x, y) = self.slots.get(surface).map_or((0.0, 0.0), |s| s.cursor_pos);
+                self.host.on_smart_zoom(surface, x, y);
                 redraw(&window);
             }
 
@@ -1333,12 +1931,27 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             // Whether anyone is typing into this window. The caret of a
             // focused field stops blinking when nobody is (RFC-0041 §6).
             WindowEvent::Focused(focused) => {
+                if !focused && self.slots.get(surface).is_some_and(|s| s.popup.is_none()) {
+                    let dismiss: Vec<SurfaceId> = self
+                        .slots
+                        .iter()
+                        .filter(|&(id, s)| {
+                            s.popup.is_some_and(|p| p.grab)
+                                && is_popup_ancestor(&self.slots, surface, id)
+                        })
+                        .map(|(id, _)| id)
+                        .collect();
+                    for popup_id in dismiss {
+                        self.host.on_popup_done(popup_id);
+                    }
+                }
                 if focused && window.is_minimized() == Some(false) {
                     if let Some(vis) = self.visibility.on_minimised(surface, false) {
                         self.apply_visibility(surface, vis);
                     }
                 }
                 self.wins.focus_changed(surface, focused);
+                self.menus.focused(surface, focused);
                 self.host.on_window_focus(surface, focused);
                 if !self.visibility.is_hidden(surface) {
                     redraw(&window);
@@ -1361,7 +1974,13 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                     return;
                 }
                 if !key_str.is_empty() {
-                    self.host.on_key(surface, &key_str, pressed);
+                    self.host.on_key(
+                        surface,
+                        &key_str,
+                        pressed,
+                        to_physical_key(event.physical_key),
+                        event.repeat,
+                    );
                 }
                 // Typed text, on press. Read from `text` rather than the logical
                 // key: it is what carries a dead-key combination on Windows.
@@ -1393,8 +2012,26 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     /// logic thread opened, changed or closed are made to match, and where the
     /// windows with a new frame are found (RFC-0068 §5).
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        self.sync_menus();
         match event {
             UserEvent::FramePublished => {}
+            UserEvent::MemoryPressure(level) => {
+                self.host.on_memory_pressure(level);
+                return;
+            }
+            #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "system")))]
+            UserEvent::Opened(item) => {
+                self.host.on_open(item);
+            }
+            #[cfg(feature = "system")]
+            UserEvent::NotificationClicked(id) => {
+                self.bring_forward();
+                self.host.on_notification_click(id);
+            }
+            UserEvent::MainJobs => {
+                self.drain_main_jobs();
+                return;
+            }
             #[cfg(feature = "a11y")]
             UserEvent::Access(event) => {
                 // The window id on the event names the surface.
@@ -1464,6 +2101,7 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.sync_menus();
         while let Some(req) = self.host.take_drag_out() {
             #[cfg(target_os = "macos")]
             if let Some(slot) = self.slots.get(req.surface) {
@@ -1478,40 +2116,8 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
         self.poll_drag_hover();
         let now = std::time::Instant::now();
         let wants = self.host.wants_frames();
-        // RFC-0072 §3 (Wayland): declare a stall once the grace period has
-        // passed with no frame callback return, but only while continuous
-        // frames are expected; a settled program forgets its frame clock
-        // instead (a stalled surface stays stalled, see the tracker).
-        let tracking = stall_tracking_active(self.poll, wants);
-        if tracking {
-            for (id, vis) in self.visibility.check_wayland_stalls(now) {
-                // A surface whose last notify presented nothing (its
-                // swapchain was reconfigured by that draw, twice in a row)
-                // has a frame callback no commit can complete: give it one
-                // direct draw, bypassing winit's pacing, before declaring it
-                // hidden. If the window is in fact visible, that commit
-                // completes the callback and the reveal follows at once; if
-                // it is hidden, this is one discarded frame per hide episode
-                // and the surface stays hidden.
-                if vis.is_hidden() && self.unmatched_notify.contains(&id) {
-                    self.unmatched_notify.retain(|u| u != &id);
-                    if let Err(e) = self.host.on_redraw_round(&[id]) {
-                        self.fail(event_loop, e);
-                        return;
-                    }
-                    self.host.take_presented();
-                }
-                self.apply_visibility(id, vis);
-            }
-        } else {
-            self.visibility.forget_all_wayland_pending();
-        }
         self.host.release_hidden_surfaces(now);
-        let host_deadline = self.host.next_visibility_deadline();
-        let stall_deadline = tracking
-            .then(|| self.visibility.next_stall_deadline())
-            .flatten();
-        let deadline = [host_deadline, stall_deadline].into_iter().flatten().min();
+        let deadline = self.host.next_visibility_deadline();
         let all_hidden = self.visibility.all_hidden();
         if self.multi {
             // Every window that asked this round is drawn together, so the
@@ -1523,7 +2129,6 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
             if self.poll && wants && !all_hidden {
                 self.sync_surfaces(event_loop);
             }
-            self.arm_stalled_reveals();
             return;
         }
         event_loop.set_control_flow(self.end_of_iteration_flow(control_flow_with_deadline(
@@ -1534,26 +2139,25 @@ impl<H: PlatformHost> ApplicationHandler<UserEvent> for WinitApp<H> {
                 slot.window.request_redraw();
             }
         }
-        self.arm_stalled_reveals();
     }
 }
 
-/// The free-desktop application id (Wayland `app_id` / X11 `WM_CLASS`) of a
-/// window whose app named none: Byard's own tools, such as `byard dev`.
+/// The free-desktop application id (`WM_CLASS` on X11) of a window whose app
+/// named none: Byard's own tools, such as `byard dev`.
 ///
 /// An app names its own through [`WinitHost::with_app_id`], so the desktop
-/// shell attributes each window to its application instead of the generic
-/// "Unknown"/"Desconocido" label a Wayland toplevel with no `app_id` gets, and
-/// a `.desktop` file of that name can supply the taskbar icon and name.
+/// shell attributes each window to its application instead of a generic
+/// fallback, and a `.desktop` file of that name can supply the taskbar icon
+/// and name.
 const DEFAULT_APP_ID: &str = "dev.byard.Byard";
 
-/// Applies the free-desktop application id to `attrs` on Wayland and X11.
+/// Applies the X11 `WM_CLASS` application id to `attrs`.
 ///
-/// winit exposes the app id only through its per-backend attribute extension
-/// traits. Both are available on free-desktop targets and applying both is
-/// correct: a Wayland session ignores the X11 `WM_CLASS` and vice versa. On
-/// macOS/Windows/mobile there is no such concept, so the other definition below
-/// is the identity.
+/// On Linux `WinitHost` is the X11 backend (Wayland windows run on
+/// [`ShellHost`]), and winit exposes `WM_CLASS` through
+/// [`WindowAttributesExtX11::with_name`](winit::platform::x11::WindowAttributesExtX11::with_name).
+/// On macOS/Windows/mobile there is no such concept, so the other definition
+/// below is the identity.
 #[cfg(any(
     target_os = "linux",
     target_os = "freebsd",
@@ -1565,11 +2169,6 @@ fn with_app_id(
     attrs: winit::window::WindowAttributes,
     app_id: &str,
 ) -> winit::window::WindowAttributes {
-    // Fully-qualified rather than `use`d as a trait: both extension traits
-    // expose `with_name`, so bringing them into scope would be ambiguous (and
-    // an unused import on the call that doesn't resolve through it).
-    let attrs =
-        winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, app_id, "byard");
     winit::platform::x11::WindowAttributesExtX11::with_name(attrs, app_id, "byard")
 }
 
@@ -1669,6 +2268,253 @@ fn to_scroll_origin(delta: MouseScrollDelta, scale_factor: f64) -> ScrollOrigin 
     }
 }
 
+/// Maps winit's touch phase onto the engine's gesture phase (RFC-0073 §3).
+fn to_gesture_phase(phase: TouchPhase) -> GesturePhase {
+    match phase {
+        TouchPhase::Started => GesturePhase::Began,
+        TouchPhase::Moved => GesturePhase::Changed,
+        TouchPhase::Ended => GesturePhase::Ended,
+        TouchPhase::Cancelled => GesturePhase::Cancelled,
+    }
+}
+
+/// How long after a precise scroll ends a new `Started` is read as the start
+/// of the platform's momentum rather than a new gesture.
+const MOMENTUM_GAP_MS: u64 = 150;
+
+/// The distance a swipe travels to reach progress `1.0`, in logical pixels.
+const SWIPE_FULL_PX: f32 = 200.0;
+
+/// A wheel's last event, for telling its own phase from momentum.
+#[derive(Clone, Copy)]
+struct LastWheel {
+    /// The phase reported for it.
+    phase: GesturePhase,
+    /// When it arrived, in milliseconds.
+    at_ms: u64,
+}
+
+/// Turns winit's wheel phases into the engine's, telling the wheel's own end
+/// from the platform's post-gesture momentum (RFC-0073 §3).
+///
+/// winit drops the distinction macOS draws between `phase` and
+/// `momentumPhase`: both arrive as `Started`/`Moved`/`Ended`. Momentum is
+/// therefore recognised as a `Started` that follows an `Ended` within
+/// [`MOMENTUM_GAP_MS`], in the same direction, and only once per gesture. A
+/// new gesture in the same direction right after momentum is `began`, not
+/// momentum again. Every phase is fed to it, so the sequence it sees is the
+/// recorded one a test replays.
+#[derive(Default)]
+struct WheelPhases {
+    last: Option<LastWheel>,
+    /// The last non-zero delta of the stream in flight, kept across a
+    /// zero-delta `Ended` event (which macOS sends when fingers lift) so
+    /// momentum still knows which way the gesture went.
+    last_delta: (f32, f32),
+    /// Whether the stream now running is the platform's momentum.
+    momentum: bool,
+    /// Whether the stream that just ended was momentum, so the next one is a
+    /// new gesture even if it starts right away in the same direction.
+    just_momentum: bool,
+}
+
+impl WheelPhases {
+    /// The phase to report for one wheel event: `phase` is winit's,
+    /// `precise` whether the delta is in pixels, `(dx, dy)` the delta and
+    /// `now_ms` the host's monotonic clock.
+    fn next(
+        &mut self,
+        phase: TouchPhase,
+        precise: bool,
+        dx: f32,
+        dy: f32,
+        now_ms: u64,
+    ) -> GesturePhase {
+        if !precise {
+            self.momentum = false;
+            self.just_momentum = false;
+            self.last_delta = (dx, dy);
+            let out = to_gesture_phase(phase);
+            self.last = Some(LastWheel {
+                phase: out,
+                at_ms: now_ms,
+            });
+            return out;
+        }
+        let out = match phase {
+            TouchPhase::Started => {
+                let last = self.last;
+                let same_dir = self.last_delta.0 * dx + self.last_delta.1 * dy > 0.0;
+                self.momentum = last.is_some_and(|l| {
+                    l.phase == GesturePhase::Ended
+                        && !self.just_momentum
+                        && now_ms.saturating_sub(l.at_ms) <= MOMENTUM_GAP_MS
+                        && same_dir
+                });
+                self.just_momentum = false;
+                self.last_delta = (dx, dy);
+                if self.momentum {
+                    GesturePhase::Momentum
+                } else {
+                    GesturePhase::Began
+                }
+            }
+            TouchPhase::Moved => {
+                if dx != 0.0 || dy != 0.0 {
+                    self.last_delta = (dx, dy);
+                }
+                if self.momentum {
+                    GesturePhase::Momentum
+                } else {
+                    GesturePhase::Changed
+                }
+            }
+            TouchPhase::Ended => {
+                if dx != 0.0 || dy != 0.0 {
+                    self.last_delta = (dx, dy);
+                }
+                self.just_momentum = self.momentum;
+                self.momentum = false;
+                GesturePhase::Ended
+            }
+            TouchPhase::Cancelled => {
+                self.momentum = false;
+                self.just_momentum = false;
+                self.last_delta = (0.0, 0.0);
+                GesturePhase::Cancelled
+            }
+        };
+        self.last = Some(LastWheel {
+            phase: out,
+            at_ms: now_ms,
+        });
+        out
+    }
+}
+
+/// A horizontal wheel, or a pan, read as a two-finger swipe: its direction,
+/// progress and phase (RFC-0073 §3).
+#[derive(Default)]
+struct SwipeAccum {
+    /// The gesture in flight's travel, in logical pixels, positive right and
+    /// down.
+    travel: (f32, f32),
+    /// Whether a swipe is in flight.
+    active: bool,
+}
+
+impl SwipeAccum {
+    /// The swipe one continuous event is, if it is one: `phase` is the wheel's
+    /// or pan's, `(dx, dy)` its delta. With `horizontal_only`, horizontal
+    /// travel must dominate, which is how a trackpad's two-finger swipe
+    /// arrives: a vertical scroll stays a scroll. A pan may be vertical too.
+    fn next(
+        &mut self,
+        phase: GesturePhase,
+        dx: f32,
+        dy: f32,
+        horizontal_only: bool,
+    ) -> Option<(SwipeDirection, GesturePhase, f64)> {
+        match phase {
+            GesturePhase::Began => {
+                self.travel = (0.0, 0.0);
+                self.active = false;
+            }
+            GesturePhase::Changed | GesturePhase::Momentum => {
+                // Momentum continues a swipe, it does not start one.
+                if phase == GesturePhase::Momentum && !self.active {
+                    return None;
+                }
+                self.travel.0 += dx;
+                self.travel.1 += dy;
+            }
+            GesturePhase::Ended | GesturePhase::Cancelled => {
+                if !self.active {
+                    return None;
+                }
+                self.active = false;
+                let direction = swipe_direction(self.travel);
+                let progress = swipe_progress(self.travel, SWIPE_FULL_PX);
+                let phase = if phase == GesturePhase::Cancelled {
+                    GesturePhase::Cancelled
+                } else {
+                    GesturePhase::Ended
+                };
+                return Some((direction, phase, progress));
+            }
+        }
+        // A wheel swipe is horizontal: a vertical scroll stays a scroll.
+        if self.travel.0.abs() < 0.5
+            || (horizontal_only && self.travel.0.abs() < self.travel.1.abs())
+        {
+            return None;
+        }
+        let phase = if self.active {
+            GesturePhase::Changed
+        } else {
+            self.active = true;
+            GesturePhase::Began
+        };
+        let progress = swipe_progress(self.travel, SWIPE_FULL_PX);
+        Some((swipe_direction(self.travel), phase, progress))
+    }
+}
+
+/// How far a swipe has come, `0.0` to `1.0`, from its travel and the width of
+/// the surface it is on: what an interactive transition follows (RFC-0073 §3).
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "wayland-shell")),
+    allow(dead_code, reason = "only the Wayland shell backend uses it")
+)]
+pub(crate) fn swipe_progress(travel: (f32, f32), width: f32) -> f64 {
+    let distance = f64::from(travel.0).hypot(f64::from(travel.1));
+    (distance / f64::from(width.max(1.0))).min(1.0)
+}
+
+/// The factor between two absolute pinch scales. The Wayland protocol reports
+/// the scale since the gesture began; a byld handler reads the factor since the
+/// last event (RFC-0073 §3).
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "wayland-shell")),
+    allow(dead_code, reason = "only the Wayland shell backend uses it")
+)]
+pub(crate) fn pinch_factor(previous: f64, next: f64) -> f64 {
+    if previous > 0.0 { next / previous } else { 1.0 }
+}
+
+/// The dominant direction of a travel, for a swipe.
+pub(crate) fn swipe_direction(travel: (f32, f32)) -> SwipeDirection {
+    if travel.0.abs() >= travel.1.abs() {
+        if travel.0 < 0.0 {
+            SwipeDirection::Left
+        } else {
+            SwipeDirection::Right
+        }
+    } else if travel.1 < 0.0 {
+        SwipeDirection::Up
+    } else {
+        SwipeDirection::Down
+    }
+}
+
+/// A pinch's scale factor from winit's magnification delta (a fraction of
+/// the current size, so `1.0 + delta` is the factor since the last event).
+fn pinch_scale(delta: f64) -> f64 {
+    (1.0 + delta).clamp(0.01, 100.0)
+}
+
+/// The pinch a Ctrl+wheel stands for on a precision touchpad outside macOS
+/// (RFC-0073 §3): a notch of a line delta is ten percent, a pixel delta is a
+/// hundredth of its pixels, so a fine scroll zooms finely.
+#[cfg_attr(
+    target_os = "macos",
+    allow(dead_code, reason = "only non-macOS hosts map Ctrl+wheel to pinch")
+)]
+pub(crate) fn ctrl_wheel_pinch(dy: f32, precise: bool) -> f64 {
+    let step = if precise { 0.01 } else { 0.1 };
+    (1.0 + f64::from(dy) * step).clamp(0.01, 100.0)
+}
+
 /// The text a key press typed, if any: `None` for a key that types nothing
 /// and for control characters, which are keys rather than text.
 fn typed_text(event: &winit::event::KeyEvent) -> Option<&str> {
@@ -1713,9 +2559,247 @@ fn key_to_str(key: &Key) -> String {
             NamedKey::ArrowDown => "ArrowDown".to_string(),
             NamedKey::Home => "Home".to_string(),
             NamedKey::End => "End".to_string(),
+            NamedKey::F10 => "F10".to_string(),
+            NamedKey::ContextMenu => "ContextMenu".to_string(),
             _ => String::new(),
         },
         _ => String::new(),
+    }
+}
+
+/// Where winit's IME candidate window goes for a frame's caret rectangle:
+/// the same logical-pixel rect, as a position and a size.
+fn ime_cursor(
+    caret: byard_core::frame::Rect,
+) -> (winit::dpi::LogicalPosition<f64>, LogicalSize<f64>) {
+    (
+        winit::dpi::LogicalPosition::new(f64::from(caret.x), f64::from(caret.y)),
+        LogicalSize::new(f64::from(caret.width), f64::from(caret.height)),
+    )
+}
+
+/// Cross-platform names for winit's physical key codes, so a native view
+/// receives `KeyA` rather than an opaque number (RFC-0069 section 10c).
+macro_rules! physical_keys {
+    ($($key:ident),* $(,)?) => {
+        fn physical_name(code: winit::keyboard::KeyCode) -> &'static str {
+            match code {
+                $(winit::keyboard::KeyCode::$key => stringify!($key),)*
+                _ => "Unidentified",
+            }
+        }
+    };
+}
+
+physical_keys!(
+    Backquote,
+    Backslash,
+    BracketLeft,
+    BracketRight,
+    Comma,
+    Digit0,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
+    Digit5,
+    Digit6,
+    Digit7,
+    Digit8,
+    Digit9,
+    Equal,
+    IntlBackslash,
+    IntlRo,
+    IntlYen,
+    KeyA,
+    KeyB,
+    KeyC,
+    KeyD,
+    KeyE,
+    KeyF,
+    KeyG,
+    KeyH,
+    KeyI,
+    KeyJ,
+    KeyK,
+    KeyL,
+    KeyM,
+    KeyN,
+    KeyO,
+    KeyP,
+    KeyQ,
+    KeyR,
+    KeyS,
+    KeyT,
+    KeyU,
+    KeyV,
+    KeyW,
+    KeyX,
+    KeyY,
+    KeyZ,
+    Minus,
+    Period,
+    Quote,
+    Semicolon,
+    Slash,
+    AltLeft,
+    AltRight,
+    Backspace,
+    CapsLock,
+    ContextMenu,
+    ControlLeft,
+    ControlRight,
+    Enter,
+    SuperLeft,
+    SuperRight,
+    ShiftLeft,
+    ShiftRight,
+    Space,
+    Tab,
+    Convert,
+    KanaMode,
+    Lang1,
+    Lang2,
+    Lang3,
+    Lang4,
+    Lang5,
+    NonConvert,
+    Delete,
+    End,
+    Help,
+    Home,
+    Insert,
+    PageDown,
+    PageUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    ArrowUp,
+    NumLock,
+    Numpad0,
+    Numpad1,
+    Numpad2,
+    Numpad3,
+    Numpad4,
+    Numpad5,
+    Numpad6,
+    Numpad7,
+    Numpad8,
+    Numpad9,
+    NumpadAdd,
+    NumpadBackspace,
+    NumpadClear,
+    NumpadClearEntry,
+    NumpadComma,
+    NumpadDecimal,
+    NumpadDivide,
+    NumpadEnter,
+    NumpadEqual,
+    NumpadHash,
+    NumpadMemoryAdd,
+    NumpadMemoryClear,
+    NumpadMemoryRecall,
+    NumpadMemoryStore,
+    NumpadMemorySubtract,
+    NumpadMultiply,
+    NumpadParenLeft,
+    NumpadParenRight,
+    NumpadStar,
+    NumpadSubtract,
+    Escape,
+    Fn,
+    FnLock,
+    PrintScreen,
+    ScrollLock,
+    Pause,
+    BrowserBack,
+    BrowserFavorites,
+    BrowserForward,
+    BrowserHome,
+    BrowserRefresh,
+    BrowserSearch,
+    BrowserStop,
+    Eject,
+    LaunchApp1,
+    LaunchApp2,
+    LaunchMail,
+    MediaPlayPause,
+    MediaSelect,
+    MediaStop,
+    MediaTrackNext,
+    MediaTrackPrevious,
+    Power,
+    Sleep,
+    AudioVolumeDown,
+    AudioVolumeMute,
+    AudioVolumeUp,
+    WakeUp,
+    Meta,
+    Hyper,
+    Turbo,
+    Abort,
+    Resume,
+    Suspend,
+    Again,
+    Copy,
+    Cut,
+    Find,
+    Open,
+    Paste,
+    Props,
+    Select,
+    Undo,
+    Hiragana,
+    Katakana,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    F13,
+    F14,
+    F15,
+    F16,
+    F17,
+    F18,
+    F19,
+    F20,
+    F21,
+    F22,
+    F23,
+    F24,
+    F25,
+    F26,
+    F27,
+    F28,
+    F29,
+    F30,
+    F31,
+    F32,
+    F33,
+    F34,
+    F35,
+);
+
+/// A winit physical key as the engine's own (RFC-0069 section 10c).
+fn to_physical_key(key: winit::keyboard::PhysicalKey) -> byard_core::PhysicalKey {
+    use winit::keyboard::{NativeKeyCode, PhysicalKey};
+    match key {
+        PhysicalKey::Code(code) => byard_core::PhysicalKey::Named(physical_name(code)),
+        PhysicalKey::Unidentified(native) => match native {
+            NativeKeyCode::MacOS(c) | NativeKeyCode::Windows(c) => {
+                byard_core::PhysicalKey::Code(u32::from(c))
+            }
+            NativeKeyCode::Xkb(c) | NativeKeyCode::Android(c) => byard_core::PhysicalKey::Code(c),
+            NativeKeyCode::Unidentified => byard_core::PhysicalKey::Unidentified,
+        },
     }
 }
 
@@ -1734,6 +2818,21 @@ mod tests {
         assert_eq!((min.width, min.height), (200.0, 0.0));
         let max = bound_size((None, Some(500.0)), 1.0e6).unwrap();
         assert_eq!((max.width, max.height), (1.0e6, 500.0));
+    }
+
+    /// RFC-0073 §1: hiding the title bar drops the decorations on Linux only.
+    /// macOS keeps them for the traffic lights and Windows for its caption.
+    #[test]
+    fn hiding_the_titlebar_drops_decorations_only_on_linux() {
+        let mut spec = byard_core::SurfaceSpec::window("x");
+        spec.titlebar = byard_core::Titlebar::Hidden;
+        assert_eq!(decorations(&spec), !cfg!(target_os = "linux"));
+        spec.decorations = false;
+        assert!(!decorations(&spec));
+        spec.titlebar = byard_core::Titlebar::Visible;
+        assert!(!decorations(&spec));
+        spec.decorations = true;
+        assert!(decorations(&spec));
     }
 
     #[test]
@@ -1830,6 +2929,37 @@ mod tests {
         assert!((size.scale_factor - 1.0).abs() < f64::EPSILON);
     }
 
+    /// The caret a view reports is exactly where winit is asked to put the
+    /// IME candidate window (RFC-0069 §10c).
+    #[test]
+    fn an_ime_caret_goes_to_the_window_at_the_rect_it_names() {
+        let caret = byard_core::frame::Rect::new(10.0, 20.0, 2.0, 18.0);
+        let (position, size) = ime_cursor(caret);
+        assert_eq!((position.x, position.y), (10.0, 20.0));
+        assert_eq!((size.width, size.height), (2.0, 18.0));
+    }
+
+    /// A key's physical code crosses into the engine as the value a native
+    /// view reads (RFC-0069 §10c).
+    #[test]
+    fn physical_keys_map_to_the_engines_own() {
+        use winit::keyboard::{KeyCode, PhysicalKey};
+        assert_eq!(
+            to_physical_key(PhysicalKey::Code(KeyCode::KeyA)),
+            byard_core::PhysicalKey::Named("KeyA")
+        );
+        assert_eq!(
+            to_physical_key(PhysicalKey::Code(KeyCode::ShiftLeft)),
+            byard_core::PhysicalKey::Named("ShiftLeft")
+        );
+        assert_eq!(
+            to_physical_key(PhysicalKey::Unidentified(
+                winit::keyboard::NativeKeyCode::Xkb(42)
+            )),
+            byard_core::PhysicalKey::Code(42)
+        );
+    }
+
     #[test]
     fn to_pointer_button_maps_every_winit_variant() {
         assert_eq!(to_pointer_button(MouseButton::Left), PointerButton::Left);
@@ -1912,18 +3042,6 @@ mod tests {
     }
 
     #[test]
-    fn frame_stall_tracking_is_armed_only_while_frames_are_expected() {
-        // RFC-0072 §3 on Wayland: a missing frame callback only means hidden
-        // when the program expected continuous frames. A settled program
-        // legitimately keeps no callback in flight, and a non-poll loop never
-        // promises a cadence, so neither may declare a stall.
-        assert!(stall_tracking_active(true, true));
-        assert!(!stall_tracking_active(true, false));
-        assert!(!stall_tracking_active(false, true));
-        assert!(!stall_tracking_active(false, false));
-    }
-
-    #[test]
     fn a_file_event_is_a_drop_of_its_path_at_the_pointer() {
         let data = file_drop(std::path::Path::new("/tmp/a.txt"), (12.0, 34.0));
         assert_eq!(data.files, ["/tmp/a.txt"]);
@@ -1987,5 +3105,267 @@ mod tests {
             hover_control_flow(true, ControlFlow::Poll, now),
             ControlFlow::Poll
         );
+    }
+
+    #[test]
+    fn popup_screen_position_places_below_anchor_and_flips_at_monitor_edge() {
+        use byard_core::surface::popup::{Align, Side};
+        use byard_core::surface::{PopupSpec, Rect};
+        let monitor = (0.0, 0.0, 1000.0, 800.0);
+        // Fits below the anchor.
+        let spec = PopupSpec::anchored(
+            SurfaceId::MAIN,
+            Rect::new(20, 30, 80, 24),
+            Side::Below,
+            Align::Start,
+            0,
+            true,
+            true,
+        );
+        assert_eq!(
+            popup_screen_position((100.0, 100.0), monitor, &spec, (150.0, 120.0)),
+            (120.0, 154.0)
+        );
+        // Near the bottom of the monitor: flips above the anchor.
+        let bottom = PopupSpec::anchored(
+            SurfaceId::MAIN,
+            Rect::new(20, 650, 80, 24),
+            Side::Below,
+            Align::Start,
+            0,
+            true,
+            true,
+        );
+        assert_eq!(
+            popup_screen_position((100.0, 100.0), monitor, &bottom, (150.0, 120.0)),
+            (120.0, 630.0)
+        );
+    }
+
+    #[test]
+    fn every_winit_touch_phase_has_a_gesture_phase() {
+        assert_eq!(to_gesture_phase(TouchPhase::Started), GesturePhase::Began);
+        assert_eq!(to_gesture_phase(TouchPhase::Moved), GesturePhase::Changed);
+        assert_eq!(to_gesture_phase(TouchPhase::Ended), GesturePhase::Ended);
+        assert_eq!(
+            to_gesture_phase(TouchPhase::Cancelled),
+            GesturePhase::Cancelled
+        );
+    }
+
+    #[test]
+    fn an_x11_popup_starts_hidden_and_no_other_window_does() {
+        // The black-popup fix: only an override-redirect popup on X11 is
+        // mapped before its first frame can be presented.
+        assert!(popup_starts_hidden(byard_core::SurfaceKind::Popup, true));
+        assert!(!popup_starts_hidden(byard_core::SurfaceKind::Popup, false));
+        assert!(!popup_starts_hidden(byard_core::SurfaceKind::Window, true));
+        assert!(!popup_starts_hidden(byard_core::SurfaceKind::Panel, true));
+    }
+
+    #[test]
+    fn a_popup_is_clamped_against_the_monitor_its_parent_is_on() {
+        // Two side-by-side 1920x1080 monitors, as XWayland reports them: a
+        // window on the second one (past the first's right edge) must use
+        // the second monitor, not the cached first one, or the popup slides
+        // to the far side of the wrong monitor.
+        let monitors = [(0, 0, 1920, 1080), (1920, 0, 1920, 1080)];
+        assert_eq!(
+            monitor_containing(&monitors, (1932, 12)),
+            Some((1920, 0, 1920, 1080))
+        );
+        assert_eq!(
+            monitor_containing(&monitors, (100, 100)),
+            Some((0, 0, 1920, 1080))
+        );
+        assert_eq!(monitor_containing(&monitors, (5000, 12)), None);
+        assert_eq!(monitor_containing(&[], (100, 100)), None);
+        // The edge belongs to the monitor it opens into: a point exactly on
+        // the boundary is in the right-hand one, and one past the bottom of
+        // both is in neither.
+        assert_eq!(
+            monitor_containing(&monitors, (1920, 0)),
+            Some((1920, 0, 1920, 1080))
+        );
+        assert_eq!(monitor_containing(&monitors, (100, 1080)), None);
+    }
+
+    #[test]
+    fn key_to_str_maps_context_menu_and_f10() {
+        assert_eq!(
+            key_to_str(&Key::Named(NamedKey::ContextMenu)),
+            "ContextMenu"
+        );
+        assert_eq!(key_to_str(&Key::Named(NamedKey::F10)), "F10");
+    }
+
+    #[test]
+    fn pinch_scale_is_the_factor_since_the_last_event() {
+        assert!((pinch_scale(0.0) - 1.0).abs() < 1.0e-6);
+        assert!((pinch_scale(0.1) - 1.1).abs() < 1.0e-6);
+        assert!((pinch_scale(-0.5) - 0.5).abs() < 1.0e-6);
+        assert!(
+            pinch_scale(-1.0) > 0.0,
+            "a pinch never turns the scale around"
+        );
+        assert!(pinch_scale(1.0e9) <= 100.0);
+    }
+
+    #[test]
+    fn ctrl_wheel_pinches_by_notches_or_by_pixels() {
+        // A wheel notch up zooms in by ten percent, a pixel delta by a
+        // hundredth of its pixels (RFC-0073 §3).
+        assert!((ctrl_wheel_pinch(1.0, false) - 1.1).abs() < 1.0e-6);
+        assert!((ctrl_wheel_pinch(-1.0, false) - 0.9).abs() < 1.0e-6);
+        assert!((ctrl_wheel_pinch(100.0, true) - 2.0).abs() < 1.0e-6);
+        assert!(ctrl_wheel_pinch(-1.0e9, false) > 0.0);
+    }
+
+    /// RFC-0073 §3, with a recorded event sequence: winit reports momentum as
+    /// another Started/Moved/Ended stream, and the tracker reads it as
+    /// momentum only when it follows the gesture closely, in the same
+    /// direction, and only once.
+    #[test]
+    fn a_recorded_wheel_sequence_tells_momentum_from_a_new_gesture() {
+        use TouchPhase::{Ended, Moved, Started};
+        let mut phases = WheelPhases::default();
+        let mut play = |events: &[(TouchPhase, f32, u64)]| {
+            events
+                .iter()
+                .map(|&(phase, dy, at)| phases.next(phase, true, 0.0, dy, at))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            play(&[
+                (Started, 0.0, 0),
+                (Moved, 12.0, 16),
+                (Moved, 9.0, 32),
+                (Ended, 4.0, 48),
+                // The platform's inertia, right after, same way: momentum.
+                (Started, 3.0, 64),
+                (Moved, 2.0, 80),
+                (Ended, 1.0, 96),
+                // A new gesture, even this soon and the same way, is not a
+                // second momentum stream.
+                (Started, 10.0, 112),
+                (Moved, 8.0, 128),
+                (Ended, 2.0, 144),
+            ]),
+            [
+                GesturePhase::Began,
+                GesturePhase::Changed,
+                GesturePhase::Changed,
+                GesturePhase::Ended,
+                GesturePhase::Momentum,
+                GesturePhase::Momentum,
+                GesturePhase::Ended,
+                GesturePhase::Began,
+                GesturePhase::Changed,
+                GesturePhase::Ended,
+            ]
+        );
+
+        // A zero-delta Ended (which macOS sends when fingers lift) still
+        // hands its direction to momentum, both vertically and horizontally.
+        let mut phases = WheelPhases::default();
+        assert_eq!(
+            phases.next(Started, true, 10.0, 0.0, 0),
+            GesturePhase::Began
+        );
+        assert_eq!(phases.next(Ended, true, 0.0, 0.0, 16), GesturePhase::Ended);
+        assert_eq!(
+            phases.next(Started, true, 4.0, 0.0, 32),
+            GesturePhase::Momentum
+        );
+
+        // A gesture after a pause, or in the other direction, is new.
+        let mut phases = WheelPhases::default();
+        assert_eq!(phases.next(Started, true, 0.0, 5.0, 0), GesturePhase::Began);
+        assert_eq!(phases.next(Ended, true, 0.0, 1.0, 10), GesturePhase::Ended);
+        assert_eq!(
+            phases.next(Started, true, 0.0, 5.0, 500),
+            GesturePhase::Began
+        );
+        assert_eq!(phases.next(Ended, true, 0.0, 1.0, 510), GesturePhase::Ended);
+        assert_eq!(
+            phases.next(Started, true, 0.0, -5.0, 520),
+            GesturePhase::Began
+        );
+
+        // A line wheel has no momentum phase of its own to tell apart.
+        let mut phases = WheelPhases::default();
+        assert_eq!(
+            phases.next(Started, false, 0.0, 1.0, 0),
+            GesturePhase::Began
+        );
+        assert_eq!(phases.next(Ended, false, 0.0, 1.0, 10), GesturePhase::Ended);
+        assert_eq!(
+            phases.next(Started, false, 0.0, 1.0, 20),
+            GesturePhase::Began
+        );
+    }
+
+    /// RFC-0073 §3: a horizontal precise wheel drives the swipe, with progress
+    /// following the travel, and a vertical one does not.
+    #[test]
+    fn a_horizontal_wheel_is_a_swipe_with_progress() {
+        let mut swipe = SwipeAccum::default();
+        assert_eq!(swipe.next(GesturePhase::Began, 0.0, 0.0, true), None);
+        assert_eq!(
+            swipe.next(GesturePhase::Changed, 50.0, 0.0, true),
+            Some((SwipeDirection::Right, GesturePhase::Began, 0.25))
+        );
+        assert_eq!(
+            swipe.next(GesturePhase::Changed, 50.0, 0.0, true),
+            Some((SwipeDirection::Right, GesturePhase::Changed, 0.5))
+        );
+        assert_eq!(
+            swipe.next(GesturePhase::Ended, 0.0, 0.0, true),
+            Some((SwipeDirection::Right, GesturePhase::Ended, 0.5))
+        );
+        // Momentum after the swipe ended does not start another one.
+        assert_eq!(swipe.next(GesturePhase::Momentum, 20.0, 0.0, true), None);
+
+        // A mostly vertical wheel stays a scroll.
+        let mut swipe = SwipeAccum::default();
+        swipe.next(GesturePhase::Began, 0.0, 0.0, true);
+        assert_eq!(swipe.next(GesturePhase::Changed, 3.0, 30.0, true), None);
+
+        // A pan may be vertical.
+        let mut swipe = SwipeAccum::default();
+        swipe.next(GesturePhase::Began, 0.0, 0.0, false);
+        let (direction, phase, progress) = swipe
+            .next(GesturePhase::Changed, 3.0, -60.0, false)
+            .unwrap();
+        assert_eq!(
+            (direction, phase),
+            (SwipeDirection::Up, GesturePhase::Began)
+        );
+        assert!((progress - 0.3).abs() < 0.01, "{progress}");
+    }
+
+    #[test]
+    fn a_swipe_direction_is_where_the_travel_dominates() {
+        assert_eq!(swipe_direction((10.0, 2.0)), SwipeDirection::Right);
+        assert_eq!(swipe_direction((-10.0, 2.0)), SwipeDirection::Left);
+        assert_eq!(swipe_direction((2.0, 10.0)), SwipeDirection::Down);
+        assert_eq!(swipe_direction((2.0, -10.0)), SwipeDirection::Up);
+    }
+
+    #[test]
+    fn a_swipe_progress_is_its_travel_over_the_surface() {
+        assert!((swipe_progress((50.0, 0.0), 200.0) - 0.25).abs() < 1.0e-6);
+        assert_eq!(swipe_progress((500.0, 0.0), 200.0), 1.0);
+        // A surface that has not been configured yet is never a divisor.
+        assert_eq!(swipe_progress((0.0, 0.0), 0.0), 0.0);
+    }
+
+    #[test]
+    fn a_pinch_factor_is_the_step_between_absolute_scales() {
+        assert!((pinch_factor(1.0, 1.5) - 1.5).abs() < 1.0e-6);
+        assert!((pinch_factor(1.5, 1.5) - 1.0).abs() < 1.0e-6);
+        assert!((pinch_factor(2.0, 1.0) - 0.5).abs() < 1.0e-6);
+        assert_eq!(pinch_factor(0.0, 3.0), 1.0);
     }
 }

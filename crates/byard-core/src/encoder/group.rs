@@ -53,8 +53,8 @@ struct Target {
     depth_view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
     // Held so the views stay valid; never read directly.
-    _color: wgpu::Texture,
-    _depth: wgpu::Texture,
+    _color: crate::gpu::Tracked<wgpu::Texture>,
+    _depth: crate::gpu::Tracked<wgpu::Texture>,
 }
 
 impl GroupCompositor {
@@ -162,6 +162,12 @@ impl GroupCompositor {
         })
     }
 
+    /// Drops any allocated off-screen group target under memory pressure
+    /// (RFC-0072 §4); recreated on demand by [`ensure`](Self::ensure).
+    pub fn release_target(&mut self) {
+        self.target = None;
+    }
+
     /// Makes sure a target of `size` exists, allocating it on the first frame
     /// with a group and again only when the frame changes size.
     pub fn ensure(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat, size: (u32, u32)) {
@@ -173,26 +179,35 @@ impl GroupCompositor {
             height: size.1.max(1),
             depth_or_array_layers: 1,
         };
-        let color = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ByardCore - Group Picture"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let depth = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ByardCore - Group Depth"),
-            size: extent,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: super::DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
+        let color = crate::gpu::Tracked::texture(
+            device,
+            crate::gpu::Kind::Layers,
+            &wgpu::TextureDescriptor {
+                label: Some("ByardCore - Group Picture"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+        );
+        let depth = crate::gpu::Tracked::texture(
+            device,
+            crate::gpu::Kind::Layers,
+            &wgpu::TextureDescriptor {
+                label: Some("ByardCore - Group Depth"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: super::DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            },
+        );
         let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {

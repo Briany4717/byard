@@ -724,6 +724,37 @@ footer {
   color: inherit;
 }
 
+/* Something to try at the end of a step, and the courses that go further. */
+
+.lesson .says .try b { margin-right: var(--space-2); color: var(--ink-100); font-weight: 500; }
+.courses { margin-top: var(--space-8); }
+.courses .traits { margin-top: var(--space-5); }
+.courses h4 { margin: 0; font: 500 18px/24px var(--font-display); }
+.courses h4 a { color: var(--ink-100); text-decoration: none; }
+.courses h4 a::after { content: ""; position: absolute; inset: 0; }
+
+/* byld, as byld.js marks it. Words of the language take the accent's ink, text
+   and numbers the two status hues, and names stay in ink. A colour literal
+   carries a swatch of itself. */
+
+:root { --success-500: light-dark(#00707a, #4fd1c5); }
+.b-k { color: var(--signal-600); }
+.b-s { color: var(--success-500); }
+.b-e { color: var(--ink-300); }
+.b-n, .b-l { color: var(--cobalt-500); }
+.b-c { color: var(--ink-300); }
+.b-p { color: var(--ink-200); }
+.b-t, .b-v { color: var(--ink-100); }
+.b-chip {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: var(--space-1);
+  vertical-align: -1px;
+  background: var(--chip);
+  box-shadow: 0 0 0 1px var(--line-100);
+}
+
 /* The release: the one card in amber. */
 
 .card.release { --plate: var(--signal-500); grid-column: span 12; }

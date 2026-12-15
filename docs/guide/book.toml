@@ -12,5 +12,6 @@ build-dir = "book"
 default-theme = "light"
 preferred-dark-theme = "coal"
 additional-css = ["byard.css"]
+additional-js = ["byld.js", "guide.js"]
 git-repository-url = "https://github.com/Briany4717/byard"
 edit-url-template = "https://github.com/Briany4717/byard/edit/main/docs/guide/{path}"

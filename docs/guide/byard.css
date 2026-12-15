@@ -1,7 +1,9 @@
-/* The guide in Byard's identity: warm paper, near-black ink and one amber
-   signal, Gantari for headings, Manrope for text and Space Mono for
-   code. The light and Rust themes take the paper; Coal, Navy and Ayu take
-   the dark ground. The fonts are in src/byard-fonts/, with their licences. */
+/* The Byard guide, on its own page and not mdBook's: the site's bar, the
+   chapters on the left, the page in the middle at a reading width and its
+   outline on the right. Warm paper, near-black ink, one amber signal, and
+   colour only where it means something. The fonts are in src/byard-fonts/
+   with their licences; the logo and the icons in src/byard-brand/ are copied
+   from assets/. theme/index.hbs is the page these rules dress. */
 
 @font-face {
   font-family: "Gantari";
@@ -22,146 +24,771 @@
   font-display: swap;
 }
 
+/* Tokens. Light is the paper; Coal is the dark ground. mdBook's other theme
+   names are folded into these two before the page draws. */
+
 :root {
-  --mono-font: "Space Mono", ui-monospace, monospace;
-  --code-font-size: 0.86em;
   --font-display: "Gantari", system-ui, sans-serif;
   --font-ui: "Manrope", system-ui, sans-serif;
+  --font-mono: "Space Mono", ui-monospace, monospace;
+  --bar: 64px;
+  --side: 264px;
+  --outline: 224px;
+  --read: 44rem;
+  --snap: 90ms;
+  --quick: 160ms;
+  --dry: 1600ms;
 }
 
-.light, .rust, html:not(.js) {
+html.light, html.rust, html:not(.js) {
+  color-scheme: light;
   --paper-000: #fbfaf7;
+  --paper-100: #f3f1ec;
   --paper-200: #e8e5dd;
+  --ink-100: #101114;
   --ink-200: #45474d;
+  --ink-300: #64666c;
   --line-100: #cfcabd;
+  --line-200: #64666c;
   --signal-100: #fcefc9;
   --signal-500: #e8a300;
   --signal-600: #8a5a00;
   --cobalt-500: #2a56e0;
-
-  --bg: #f3f1ec;
-  --fg: #101114;
-  --sidebar-bg: #e8e5dd;
-  --sidebar-fg: #101114;
-  --sidebar-non-existant: #64666c;
-  --sidebar-active: #8a5a00;
-  --sidebar-spacer: #cfcabd;
-  --scrollbar: #64666c;
-  --icons: #45474d;
-  --icons-hover: #101114;
-  --links: #8a5a00;
-  --inline-code-color: #101114;
-  --theme-popup-bg: #fbfaf7;
-  --theme-popup-border: #64666c;
-  --theme-hover: #fcefc9;
-  --quote-bg: #fbfaf7;
-  --quote-border: #e8a300;
-  --table-border-color: #cfcabd;
-  --table-header-bg: #e8e5dd;
-  --table-alternate-bg: #fbfaf7;
-  --searchbar-border-color: #64666c;
-  --searchbar-bg: #fbfaf7;
-  --searchbar-fg: #101114;
-  --searchbar-shadow-color: #101114;
-  --searchresults-header-fg: #45474d;
-  --searchresults-border-color: #cfcabd;
-  --searchresults-li-bg: #fbfaf7;
-  --search-mark-bg: #fcefc9;
-  --color-scheme: light;
+  --success-500: #00707a;
+  --warning-500: #b23f0c;
+  --danger-500: #b8174a;
+  --logo: url("byard-brand/byard-logo-light.svg");
 }
-
-.coal, .navy, .ayu {
+html.coal, html.navy, html.ayu {
+  color-scheme: dark;
   --paper-000: #1b1c21;
+  --paper-100: #101114;
   --paper-200: #08090b;
+  --ink-100: #f3f1ec;
   --ink-200: #bdbab1;
+  --ink-300: #94928b;
   --line-100: #33353c;
+  --line-200: #94928b;
   --signal-100: #3a2a08;
   --signal-500: #ffc03a;
   --signal-600: #ffd27a;
   --cobalt-500: #86a2ff;
-
-  --bg: #101114;
-  --fg: #f3f1ec;
-  --sidebar-bg: #08090b;
-  --sidebar-fg: #f3f1ec;
-  --sidebar-non-existant: #94928b;
-  --sidebar-active: #ffd27a;
-  --sidebar-spacer: #33353c;
-  --scrollbar: #94928b;
-  --icons: #bdbab1;
-  --icons-hover: #f3f1ec;
-  --links: #ffd27a;
-  --inline-code-color: #f3f1ec;
-  --theme-popup-bg: #1b1c21;
-  --theme-popup-border: #94928b;
-  --theme-hover: #3a2a08;
-  --quote-bg: #1b1c21;
-  --quote-border: #ffc03a;
-  --table-border-color: #33353c;
-  --table-header-bg: #1b1c21;
-  --table-alternate-bg: #15161a;
-  --searchbar-border-color: #94928b;
-  --searchbar-bg: #1b1c21;
-  --searchbar-fg: #f3f1ec;
-  --searchbar-shadow-color: #f3f1ec;
-  --searchresults-header-fg: #bdbab1;
-  --searchresults-border-color: #33353c;
-  --searchresults-li-bg: #1b1c21;
-  --search-mark-bg: #3a2a08;
-  --color-scheme: dark;
+  --success-500: #4fd1c5;
+  --warning-500: #ff8f5c;
+  --danger-500: #ff7aa2;
+  --logo: url("byard-brand/byard-logo-dark.svg");
 }
 
-html { font-family: var(--font-ui); }
-body { font-size: 1.6rem; line-height: 1.6; }
+/* The page. */
 
-.content h1, .content h2, .content h3, .content h4, .menu-title {
+*, *::before, *::after { box-sizing: border-box; }
+html {
+  background: var(--paper-100);
+  color: var(--ink-100);
+  font: 400 16px/1.7 var(--font-ui);
+  -webkit-text-size-adjust: 100%;
+  scroll-padding-top: calc(var(--bar) + 24px);
+}
+body { margin: 0; }
+.hidden, [hidden] { display: none !important; }
+a { color: var(--signal-600); text-underline-offset: 4px; text-decoration-thickness: 1px; }
+a:hover { text-decoration-thickness: 2px; }
+strong, b, th, dt { font-weight: 500; }
+em, i { font-style: normal; }
+::selection { background: var(--signal-100); }
+
+:focus-visible { outline: 2px solid var(--cobalt-500); outline-offset: 3px; }
+
+/* The bar: the same as the home page's, with the guide's own tools. */
+
+.top {
+  position: sticky;
+  /* book.js moves mdBook's bar out of the way while scrolling down; this one stays. */
+  top: 0 !important;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: var(--bar);
+  padding: 0 24px;
+  background: var(--paper-100);
+  border-bottom: 1px solid var(--line-100);
+}
+.brand {
+  flex: none;
+  width: 104px;
+  height: 30px;
+  background: var(--logo) left center / contain no-repeat;
+}
+.top .menu-title {
+  padding-left: 16px;
+  border-left: 1px solid var(--line-100);
+  color: var(--ink-200);
+  font: 500 17px/30px var(--font-display);
+  text-decoration: none;
+}
+.version-slot { display: flex; margin-right: auto; }
+.version-picker {
+  appearance: none;
+  height: 28px;
+  padding: 0 28px 0 10px;
+  border: 1px solid var(--line-100);
+  border-radius: 2px;
+  background: var(--paper-000) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 4h8L6 9z' fill='%2364666c'/%3E%3C/svg%3E") right 8px center / 10px no-repeat;
+  color: var(--ink-200);
+  font: 400 12px/1 var(--font-mono);
+  cursor: pointer;
+}
+.top nav.site { display: flex; gap: 24px; }
+.top nav.site a {
+  color: var(--ink-200);
+  font-weight: 500;
+  font-size: 15px;
+  text-decoration: none;
+}
+.top nav.site a:hover { color: var(--ink-100); }
+
+.search-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 32px;
+  height: 36px;
+  padding: 0 6px 0 12px;
+  border: 1px solid var(--line-100);
+  border-radius: 2px;
+  background: var(--paper-000);
+  color: var(--ink-300);
+  font: 400 14px/1 var(--font-ui);
+  cursor: pointer;
+}
+.search-button:hover { border-color: var(--line-200); color: var(--ink-200); }
+
+kbd {
+  display: inline-block;
+  min-width: 22px;
+  padding: 2px 6px;
+  border: 1px solid var(--line-100);
+  border-bottom-width: 2px;
+  border-radius: 2px;
+  background: var(--paper-100);
+  color: var(--ink-200);
+  font: 400 12px/16px var(--font-mono);
+  text-align: center;
+}
+
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  color: var(--ink-200);
+  cursor: pointer;
+}
+.icon-button:hover { background: var(--paper-200); color: var(--ink-100); }
+.icon-button i {
+  display: block;
+  width: 20px;
+  height: 20px;
+  background: currentColor;
+  mask: var(--icon) center / contain no-repeat;
+}
+.scheme { --icon: url("byard-brand/moon.svg"); }
+html.coal .scheme, html.navy .scheme, html.ayu .scheme { --icon: url("byard-brand/sun.svg"); }
+.menu { display: none !important; }
+.menu i {
+  mask: none;
+  background:
+    linear-gradient(currentColor, currentColor) 0 4px / 100% 2px no-repeat,
+    linear-gradient(currentColor, currentColor) 0 9px / 100% 2px no-repeat,
+    linear-gradient(currentColor, currentColor) 0 14px / 100% 2px no-repeat;
+}
+
+.theme-popup {
+  position: fixed;
+  top: calc(var(--bar) - 4px);
+  right: 24px;
+  z-index: 30;
+  display: none;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--paper-000);
+  border: 1px solid var(--line-100);
+  border-radius: 2px;
+  box-shadow: 4px 4px 0 var(--paper-200);
+}
+.theme-popup .theme {
+  display: block;
+  width: 100%;
+  padding: 8px 14px;
+  border: 0;
+  background: none;
+  color: var(--ink-200);
+  font: 400 14px/20px var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.theme-popup .theme:hover { background: var(--paper-100); color: var(--ink-100); }
+.theme-popup .theme-selected { color: var(--ink-100); box-shadow: inset 3px 0 0 var(--signal-500); }
+
+/* Three columns: chapters, the page, its outline. */
+
+.shell {
+  display: grid;
+  grid-template-columns: var(--side) minmax(0, 1fr) var(--outline);
+  max-width: 1440px;
+  margin: 0 auto;
+}
+
+.sidebar {
+  position: sticky;
+  top: var(--bar);
+  height: calc(100vh - var(--bar));
+  overflow-y: auto;
+  padding: 32px 16px 64px 24px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-100) transparent;
+}
+.sidebar ol { margin: 0; padding: 0; list-style: none; }
+.sidebar .chapter strong { display: none; }
+.sidebar .part-title {
+  margin: 28px 0 6px;
+  padding-left: 12px;
+  color: var(--ink-300);
+  font: 400 12px/18px var(--font-mono);
+}
+.sidebar .chapter-link-wrapper { display: flex; }
+.sidebar .chapter-item a {
+  display: block;
+  flex: 1;
+  padding: 5px 12px;
+  border-radius: 2px;
+  color: var(--ink-200);
+  font-size: 14px;
+  line-height: 20px;
+  text-decoration: none;
+}
+.sidebar .chapter-item a:hover { color: var(--ink-100); background: var(--paper-200); }
+.sidebar .chapter-item a.active {
+  color: var(--ink-100);
+  font-weight: 500;
+  background: var(--paper-000);
+  box-shadow: inset 3px 0 0 var(--signal-500);
+}
+.sidebar ol.section { margin-left: 12px; padding-left: 0; border-left: 1px solid var(--line-100); }
+.sidebar ol.section a { font-size: 13.5px; }
+.sidebar .chapter-fold-toggle { display: none; }
+.sidebar .on-this-page { display: none; }
+
+.content { min-width: 0; padding: 48px 48px 96px; }
+.content main { max-width: var(--read); margin: 0 auto; }
+
+.outline {
+  position: sticky;
+  top: var(--bar);
+  align-self: start;
+  max-height: calc(100vh - var(--bar));
+  overflow-y: auto;
+  padding: 48px 24px 48px 0;
+  font-size: 13px;
+  line-height: 18px;
+}
+.outline:empty { visibility: hidden; }
+.outline h2 {
+  margin: 0 0 12px;
+  color: var(--ink-300);
+  font: 400 12px/18px var(--font-mono);
+}
+.outline ol { margin: 0; padding: 0; list-style: none; border-left: 1px solid var(--line-100); }
+.outline ol ol { border: 0; }
+.outline a {
+  display: block;
+  margin-left: -1px;
+  padding: 4px 0 4px 14px;
+  border-left: 2px solid transparent;
+  color: var(--ink-300);
+  text-decoration: none;
+}
+.outline ol ol a { padding-left: 26px; }
+.outline a:hover { color: var(--ink-100); }
+.outline .chapter-fold-toggle { display: none; }
+.outline a.current-header { color: var(--ink-100); border-left-color: var(--signal-500); }
+
+/* Type. */
+
+main h1, main h2, main h3, main h4 {
   font-family: var(--font-display);
   font-weight: 500;
+  color: var(--ink-100);
+  scroll-margin-top: calc(var(--bar) + 24px);
 }
-.content h1 { letter-spacing: -0.02em; }
+main h1 { margin: 0 0 24px; font-size: 44px; line-height: 52px; letter-spacing: -0.02em; }
+main h2 { margin: 56px 0 16px; font-size: 28px; line-height: 36px; letter-spacing: -0.01em; }
+main h3 { margin: 40px 0 12px; font-size: 20px; line-height: 28px; }
+main h4 { margin: 32px 0 8px; font-size: 17px; line-height: 24px; }
+main h1 + p { color: var(--ink-200); font-size: 18px; line-height: 30px; }
+main :is(h1, h2, h3, h4) a.header { color: inherit; text-decoration: none; }
+main :is(h2, h3, h4) a.header::after {
+  content: "#";
+  margin-left: 10px;
+  color: var(--ink-300);
+  font-family: var(--font-mono);
+  font-size: 0.7em;
+  opacity: 0;
+}
+main :is(h2, h3, h4):hover a.header::after { opacity: 1; }
+main p, main ul, main ol, main dl { margin: 0 0 18px; }
+main ul, main ol { padding-left: 22px; }
+main li { margin: 4px 0; }
+main li::marker { color: var(--ink-300); }
+main hr { margin: 48px 0; border: 0; border-top: 1px solid var(--line-100); }
+main img { max-width: 100%; }
 
-/* Two weights: regular for text, medium for headings and emphasis. Space Mono
-   has no bold here, so highlighted code stays at one weight. */
-strong, b, th, dt { font-weight: 500; }
-pre code * { font-weight: 400; }
+/* Code. A quiet well, one size, one weight. */
 
-.content a:focus-visible, .sidebar a:focus-visible, button:focus-visible {
-  outline: 2.5px solid var(--cobalt-500);
-  outline-offset: 4px;
-}
-
-/* Code blocks: a square well on a sunken surface. Inline code: a barely rounded tag. */
-pre, pre > code.hljs, .hljs {
-  background: var(--paper-200);
-}
-pre {
-  border-radius: 0;
-  overflow: hidden;
-}
-pre > code { padding: 1.4rem 1.8rem; }
+code { font-family: var(--font-mono); font-size: 0.86em; }
 :not(pre) > code {
-  padding: 0.1em 0.35em;
-  background: var(--paper-200);
+  padding: 1px 5px;
   border-radius: 2px;
+  background: var(--paper-200);
+  color: var(--ink-100);
+  overflow-wrap: anywhere;
+}
+a > code { color: inherit; }
+pre {
+  position: relative;
+  margin: 0 0 24px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-100);
+  border-radius: 2px;
+  background: var(--paper-000);
+}
+pre > code {
+  display: block;
+  padding: 18px 20px;
+  overflow-x: auto;
+  font-size: 13.5px;
+  line-height: 22px;
+  color: var(--ink-100);
+  background: none;
+  tab-size: 4;
+}
+pre > .buttons {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity var(--quick) linear;
+}
+pre:is(:hover, :focus-within) > .buttons { opacity: 1; }
+pre > .buttons button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line-100);
+  border-radius: 2px;
+  background: var(--paper-000);
+  color: var(--ink-200);
+  font: 500 12px/1 var(--font-ui);
+  cursor: pointer;
+}
+pre > .buttons button:hover { color: var(--ink-100); border-color: var(--line-200); }
+pre > .buttons button.clip-button::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  mask: url("byard-brand/copy.svg") center / contain no-repeat;
+}
+pre > .buttons button.clip-button::after { content: "Copy"; }
+pre > .buttons button.clip-button.copied::after { content: "Copied"; }
+pre > .buttons button.clip-button > * { display: none; }
+pre .boring { display: none; }
+
+/* What byard check prints keeps to the quieter ink. */
+pre > code.language-diagnostic, pre > code.language-text, pre > code.language-console {
+  color: var(--ink-200);
 }
 
-/* The chapter in the sidebar that is open is marked with the signal. */
-.sidebar .chapter li.chapter-item a.active {
-  color: var(--sidebar-active);
-  font-weight: 500;
+/* byld, as byld.js marks it, and the other languages as highlight.js marks
+   them: keywords in the signal's ink, values in cobalt, comments in grey,
+   everything else in ink. */
+.b-k, .hljs-keyword, .hljs-built_in, .hljs-selector-tag { color: var(--signal-600); }
+.b-s, .b-n, .b-l, .hljs-string, .hljs-number, .hljs-literal, .hljs-symbol { color: var(--cobalt-500); }
+.b-e, .b-c, .hljs-comment, .hljs-quote, .hljs-meta { color: var(--ink-300); }
+.b-p, .b-t, .b-v, .hljs-attr, .hljs-type, .hljs-title, .hljs-section, .hljs-variable { color: var(--ink-100); }
+.b-chip { display: none; }
+.hljs { background: none; color: inherit; }
+
+/* Tables. */
+
+main table {
+  width: 100%;
+  margin: 0 0 24px;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 22px;
 }
+main th, main td { padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line-100); text-align: left; vertical-align: top; }
+main th { color: var(--ink-300); font: 400 12px/18px var(--font-mono); border-bottom-color: var(--line-200); }
+.table-wrapper { overflow-x: auto; }
+
+/* Callouts: a plain quote takes a stem; > [!NOTE] and the others take a
+   stem in their colour and a word. */
 
 blockquote {
-  border-block: none;
-  border-inline-start: 3px solid var(--quote-border);
-  border-radius: 0;
+  margin: 0 0 24px;
+  padding: 2px 0 2px 20px;
+  border-left: 3px solid var(--line-100);
+  color: var(--ink-200);
+}
+blockquote > :last-child { margin-bottom: 0; }
+.blockquote-tag { --tag: var(--cobalt-500); border-left-color: var(--tag); }
+.blockquote-tag-tip { --tag: var(--success-500); }
+.blockquote-tag-important { --tag: var(--signal-500); }
+.blockquote-tag-warning { --tag: var(--warning-500); }
+.blockquote-tag-caution { --tag: var(--danger-500); }
+.blockquote-tag-title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; color: var(--ink-100); font-weight: 500; }
+.blockquote-tag-title svg { width: 16px; height: 16px; fill: var(--tag); }
+
+/* The box: a plate between two stems, each with a registration mark at both
+   ends. On hover the brackets close in by two steps and print amber, then
+   dry back. Cards and exercises use it. */
+
+@property --bracket { syntax: "<color>"; inherits: true; initial-value: #101114; }
+.cards ul > li, .exercise {
+  --bracket: var(--line-200);
+  position: relative;
+  padding: 20px 28px;
+  background: linear-gradient(var(--paper-000), var(--paper-000)) center / calc(100% - 16px) 100% no-repeat;
+  transition: --bracket var(--dry) ease-in;
+}
+:is(.cards ul > li, .exercise)::before, :is(.cards ul > li, .exercise)::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  width: 12px;
+  pointer-events: none;
+  background-image: linear-gradient(var(--bracket), var(--bracket)), linear-gradient(var(--bracket), var(--bracket)), linear-gradient(var(--bracket), var(--bracket));
+  background-repeat: no-repeat;
+  background-size: 3px 100%, 12px 2px, 12px 2px;
+  transition: transform var(--snap) steps(2, jump-none);
+}
+:is(.cards ul > li, .exercise)::before { left: 0; background-position: left, top left, bottom left; }
+:is(.cards ul > li, .exercise)::after { right: 0; background-position: right, top right, bottom right; }
+:is(.cards ul > li, .exercise):is(:hover, :focus-within) { --bracket: var(--signal-500); transition: none; }
+:is(.cards ul > li, .exercise):is(:hover, :focus-within)::before { transform: translateX(3px); }
+:is(.cards ul > li, .exercise):is(:hover, :focus-within)::after { transform: translateX(-3px); }
+@media (prefers-reduced-motion: reduce) {
+  :is(.cards ul > li, .exercise), :is(.cards ul > li, .exercise)::before, :is(.cards ul > li, .exercise)::after { transition: none; }
 }
 
-table {
-  border-collapse: separate;
-  border-spacing: 0;
+.cards ul {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin: 32px 0;
+  padding: 0;
+  list-style: none;
 }
+.cards ul > li { margin: 0; color: var(--ink-200); font-size: 15px; line-height: 24px; }
+.cards ul > li > a:first-child {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--ink-100);
+  font: 500 19px/26px var(--font-display);
+  text-decoration: none;
+}
+.cards ul > li > a:first-child::after { content: ""; position: absolute; inset: 0; }
+.cards ul > li > a:first-child strong { font-weight: 500; }
+.cards .progress { display: block; margin-top: 12px; color: var(--ink-300); font: 400 12px/18px var(--font-mono); }
 
-.nav-chapters {
+/* An exercise: its own box, the solution folded under it, and a mark for done. */
+
+.exercise { margin: 32px 0; }
+.exercise > h3:first-child { margin-top: 0; padding-right: 96px; }
+.exercise pre { background: var(--paper-100); }
+.exercise .done {
+  position: absolute;
+  top: 20px;
+  right: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line-100);
   border-radius: 2px;
+  background: none;
+  color: var(--ink-300);
+  font: 500 12px/1 var(--font-ui);
+  cursor: pointer;
+}
+.exercise .done::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+}
+.exercise .done[aria-pressed="true"] { color: var(--success-500); border-color: currentColor; }
+.exercise .done[aria-pressed="true"]::before { border: 0; background: currentColor; mask: url("byard-brand/check.svg") center / 14px no-repeat; }
+.exercise.is-done { --bracket: var(--success-500); }
+
+details { margin: 0 0 8px; }
+details > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  color: var(--signal-600);
+  font-weight: 500;
+  font-size: 15px;
+  cursor: pointer;
+  list-style: none;
+}
+details > summary::-webkit-details-marker { display: none; }
+details > summary::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  background: currentColor;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  transition: transform var(--snap) steps(2, jump-none);
+}
+details[open] > summary::before { transform: rotate(90deg); }
+details[open] > summary { margin-bottom: 12px; }
+
+/* The course bar at the top of a Learn page: how many exercises are done. */
+
+.course-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: -8px 0 32px;
+  color: var(--ink-300);
+  font: 400 12px/18px var(--font-mono);
+}
+.course-progress .track { flex: 0 0 160px; height: 4px; background: var(--paper-200); }
+.course-progress .fill { display: block; height: 100%; background: var(--signal-500); transition: width var(--quick) steps(4, jump-none); }
+
+/* Previous and next, with where they go. */
+
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 16px;
+  max-width: var(--read);
+  margin: 72px auto 0;
+}
+
+/* The chapters around this one are the site's buttons: a body between two
+   stems. The next chapter is the primary one, solid ink. The stems print amber
+   while pressed and dry back to ink, and focus closes crop marks in. */
+
+.pager .button {
+  position: relative;
+  display: inline-flex;
+  gap: 4px;
+  max-width: 100%;
+  color: var(--ink-100);
+  text-decoration: none;
+}
+.pager .next { margin-left: auto; text-align: right; }
+.pager .button::before, .pager .button::after {
+  content: "";
+  flex: none;
+  width: 8px;
+  box-shadow: inset 0 0 0 1.5px var(--ink-100);
+  transition: background-color var(--dry) ease-in;
+}
+.pager .button::before { border-radius: 4px 2px 2px 4px; }
+.pager .button::after { border-radius: 2px 4px 4px 2px; }
+.pager .button > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 12px 24px;
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1.5px var(--ink-100);
+  transition: background-color var(--quick) linear;
+}
+.pager .button small { color: var(--ink-300); font: 400 12px/16px var(--font-mono); }
+.pager .button .name { font: 500 15px/20px var(--font-ui); }
+.pager .button:hover > span { background: var(--paper-200); }
+.pager .button.primary::before, .pager .button.primary::after, .pager .button.primary > span {
+  background: var(--ink-100);
+  box-shadow: none;
+}
+.pager .button.primary { color: var(--paper-100); }
+.pager .button.primary small { color: var(--paper-200); }
+.pager .button.primary:hover > span { background: var(--ink-200); }
+.pager .button:active { transform: translateY(2px); }
+.pager .button:active::before, .pager .button:active::after {
+  background: var(--signal-500);
+  box-shadow: none;
+  transition: none;
+}
+.pager .button:focus-visible { outline: none; }
+.pager .button > span::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  pointer-events: none;
+  visibility: hidden;
+  background:
+    linear-gradient(var(--ink-100), var(--ink-100)) top left / 12px 2px,
+    linear-gradient(var(--ink-100), var(--ink-100)) top left / 2px 12px,
+    linear-gradient(var(--ink-100), var(--ink-100)) top right / 12px 2px,
+    linear-gradient(var(--ink-100), var(--ink-100)) top right / 2px 12px,
+    linear-gradient(var(--ink-100), var(--ink-100)) bottom left / 12px 2px,
+    linear-gradient(var(--ink-100), var(--ink-100)) bottom left / 2px 12px,
+    linear-gradient(var(--ink-100), var(--ink-100)) bottom right / 12px 2px,
+    linear-gradient(var(--ink-100), var(--ink-100)) bottom right / 2px 12px;
+  background-repeat: no-repeat;
+}
+.pager .button:focus-visible > span::after {
+  visibility: visible;
+  animation: close-in var(--snap) steps(2, jump-none) forwards;
+}
+@keyframes close-in {
+  from { inset: -8px; }
+  to { inset: -4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pager .button::before, .pager .button::after, .pager .button > span { transition: none; }
+  .pager .button:active { transform: none; }
+  .pager .button:focus-visible > span::after { animation: none; inset: -4px; }
+}
+
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: var(--read);
+  margin: 48px auto 0;
+  padding-top: 24px;
+  border-top: 1px solid var(--line-100);
+  color: var(--ink-300);
+  font-size: 13px;
+}
+.foot a { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-200); text-decoration: none; }
+.foot a:hover { color: var(--ink-100); }
+.foot .i-pen { width: 14px; height: 14px; background: currentColor; mask: url("byard-brand/pen.svg") center / contain no-repeat; }
+
+/* Search: a sheet over the page. */
+
+#mdbook-search-wrapper {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  padding: 12vh 24px 24px;
+  background: color-mix(in srgb, var(--paper-200) 72%, transparent);
+}
+.searchbar-outer, .searchresults-outer { width: min(640px, 100%); }
+#mdbook-searchbar {
+  width: 100%;
+  height: 52px;
+  padding: 0 18px;
+  border: 1px solid var(--line-200);
+  border-radius: 2px;
+  background: var(--paper-000);
+  color: var(--ink-100);
+  font: 400 17px/1 var(--font-ui);
+  box-shadow: 4px 4px 0 var(--paper-200);
+}
+#mdbook-searchbar:focus { outline: 2px solid var(--cobalt-500); outline-offset: 2px; }
+.searchresults-outer {
+  max-height: 60vh;
+  overflow-y: auto;
+  margin-top: 8px;
+  background: var(--paper-000);
+  border: 1px solid var(--line-100);
+  border-radius: 2px;
+}
+.searchresults-header { padding: 12px 18px; color: var(--ink-300); font: 400 12px/18px var(--font-mono); }
+#mdbook-searchresults { margin: 0; padding: 0; list-style: none; }
+#mdbook-searchresults li { border-top: 1px solid var(--line-100); }
+#mdbook-searchresults li.focus, #mdbook-searchresults li:hover { background: var(--paper-100); box-shadow: inset 3px 0 0 var(--signal-500); }
+#mdbook-searchresults a { display: block; padding: 12px 18px; color: var(--ink-100); font-weight: 500; text-decoration: none; }
+#mdbook-searchresults .teaser { display: block; padding: 0 18px 14px; color: var(--ink-200); font-size: 14px; line-height: 22px; }
+#mdbook-searchresults .teaser em, main mark { background: var(--signal-100); color: inherit; }
+
+/* The keys sheet. */
+
+#mdbook-help-container {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--paper-200) 72%, transparent);
+}
+#mdbook-help-popup {
+  min-width: 320px;
+  padding: 24px 28px;
+  background: var(--paper-000);
+  border: 1px solid var(--line-100);
+  border-radius: 2px;
+  box-shadow: 4px 4px 0 var(--paper-200);
+}
+.mdbook-help-title { margin: 0 0 16px; font: 500 20px/28px var(--font-display); }
+#mdbook-help-popup dl { display: grid; grid-template-columns: auto 1fr; gap: 10px 20px; margin: 0; align-items: center; }
+#mdbook-help-popup dd { margin: 0; color: var(--ink-200); }
+
+/* The parts mdBook still makes and the page does not show. */
+.nav-wrapper, .nav-wide-wrapper, .sidebar-resize-handle, .sidebar-iframe-outer { display: none; }
+
+/* Narrower windows: the outline goes first, then the chapters become a drawer. */
+
+@media (max-width: 1240px) {
+  .shell { grid-template-columns: var(--side) minmax(0, 1fr); }
+  .outline { display: none; }
+}
+@media (max-width: 1079px) {
+  .shell { display: block; }
+  .menu { display: inline-grid !important; }
+  .top nav.site { display: none; }
+  .sidebar {
+    position: fixed;
+    top: var(--bar);
+    left: 0;
+    z-index: 15;
+    width: min(320px, 86vw);
+    background: var(--paper-100);
+    border-right: 1px solid var(--line-100);
+    transform: translateX(-100%);
+    transition: transform var(--quick) steps(3, jump-none);
+  }
+  #mdbook-sidebar-toggle-anchor:checked ~ .shell .sidebar { transform: none; }
+  .content { padding: 32px 20px 72px; }
+}
+@media (max-width: 640px) {
+  .top { gap: 8px; padding: 0 12px; }
+  .top .menu-title { display: none; }
+  .search-button { gap: 0; width: 36px; padding: 0; justify-content: center; }
+  .search-button span { display: none; }
+  main h1 { font-size: 34px; line-height: 42px; }
+  .cards ul { grid-template-columns: 1fr; }
+  .pager .button { flex: 1 1 100%; }
+  .pager .button > span { flex: 1; }
+}
+
+@media print {
+  .top, .sidebar, .outline, .pager, .foot { display: none; }
+  .shell { display: block; }
 }

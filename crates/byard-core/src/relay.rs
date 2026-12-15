@@ -639,6 +639,8 @@ impl Relay {
     /// limits).
     #[must_use = "ignoring the returned Relay drops it immediately, shutting down its I/O runtime"]
     pub fn new() -> Result<Self, ByardError> {
+        // Before the first worker thread gets an arena of its own.
+        crate::telemetry::fix_heap_thresholds();
         let (recycle_tx, recycle_rx) = bounded(RECYCLE_POOL_SIZE);
         for _ in 0..RECYCLE_POOL_SIZE {
             // Channel was just created with this exact capacity, cannot be full.

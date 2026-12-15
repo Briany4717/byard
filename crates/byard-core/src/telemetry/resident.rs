@@ -27,6 +27,32 @@ const TRIM_COOLDOWN_DELAY: Duration = Duration::from_secs(1);
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const HEAP_ARENAS: core::ffi::c_int = 2;
 
+/// Whether the person running the program already set a glibc allocator
+/// parameter, through its own environment variable or `GLIBC_TUNABLES`, which
+/// Byard then leaves as they set it.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn heap_set_by_user(variable: &str, tunable: &str) -> bool {
+    set_in(
+        std::env::var_os(variable).is_some(),
+        std::env::var("GLIBC_TUNABLES").ok().as_deref(),
+        tunable,
+    )
+}
+
+/// The decision behind [`heap_set_by_user`], from what the environment holds:
+/// the variable is set, or the tunables list names the parameter.
+#[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]
+fn set_in(variable_set: bool, tunables: Option<&str>, tunable: &str) -> bool {
+    variable_set
+        || tunables.is_some_and(|list| {
+            list.split(':').any(|entry| {
+                entry
+                    .split_once('=')
+                    .is_some_and(|(name, _)| name == tunable)
+            })
+        })
+}
+
 /// Caps glibc's malloc arenas for this process at two, once, so that what a
 /// pressure drop frees can go back to the system (RFC-0072 §4).
 ///
@@ -53,10 +79,7 @@ pub fn limit_heap_arenas() {
             unsafe extern "C" {
                 fn mallopt(param: core::ffi::c_int, value: core::ffi::c_int) -> core::ffi::c_int;
             }
-            let set_by_user = std::env::var_os("MALLOC_ARENA_MAX").is_some()
-                || std::env::var("GLIBC_TUNABLES")
-                    .is_ok_and(|tunables| tunables.contains("glibc.malloc.arena_max"));
-            if set_by_user {
+            if heap_set_by_user("MALLOC_ARENA_MAX", "glibc.malloc.arena_max") {
                 return;
             }
             // SAFETY: `mallopt(M_ARENA_MAX, n)` only bounds how many arenas
@@ -358,6 +381,46 @@ fn lower_current_thread_priority() {
     }
 }
 
+/// Fixes the size from which glibc serves an allocation with its own
+/// `mmap` at 128 KiB, the default, and with it the trim threshold.
+///
+/// Left alone, glibc raises the threshold to the size of every mmapped block
+/// that is freed, up to 32 MiB, and the trim threshold to twice that. After a
+/// few large frees (a font, a shader module, a decoded image) every block
+/// below the new size lands inside an arena instead, and a worker thread's
+/// arena only returns the top of its heap past the raised trim threshold:
+/// `malloc_trim` does not touch it. Under memory pressure the caches let go
+/// of their buffers and the pages stay resident. With the threshold fixed, a
+/// large block goes back to the kernel the moment it is freed, and the
+/// buffers that are worth keeping are pooled on purpose (RFC-0074 §3).
+///
+/// Called once, before the runtime starts its worker threads; later calls do
+/// nothing. It leaves the threshold alone when `MALLOC_MMAP_THRESHOLD_` or
+/// `GLIBC_TUNABLES` already sets one, as [`limit_heap_arenas`] does for the
+/// arenas. A no-op off glibc, whose allocators do not move the threshold.
+pub fn fix_heap_thresholds() {
+    static FIXED: std::sync::Once = std::sync::Once::new();
+    FIXED.call_once(|| {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        {
+            const M_MMAP_THRESHOLD: core::ffi::c_int = -3;
+            const MMAP_THRESHOLD: core::ffi::c_int = 128 * 1024;
+            unsafe extern "C" {
+                fn mallopt(param: core::ffi::c_int, value: core::ffi::c_int) -> core::ffi::c_int;
+            }
+            if heap_set_by_user("MALLOC_MMAP_THRESHOLD_", "glibc.malloc.mmap_threshold") {
+                return;
+            }
+            // SAFETY: `mallopt` only sets allocator parameters, under the
+            // allocator's own lock; setting `M_MMAP_THRESHOLD` also turns off
+            // the dynamic adjustment, which is the point.
+            unsafe {
+                let _ = mallopt(M_MMAP_THRESHOLD, MMAP_THRESHOLD);
+            }
+        }
+    });
+}
+
 static HEAP_TRIM: OnceLock<HeapTrimScheduler> = OnceLock::new();
 
 /// Requests a background OS heap trim without blocking the caller.
@@ -570,6 +633,42 @@ fn parse_status_kb(status: &str, prefix: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
+    /// After a large mmapped block is freed, a smaller one past 128 KiB is
+    /// still served by `mmap`, not from an arena that would keep its pages.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_freed_large_block_does_not_raise_the_mmap_threshold() {
+        unsafe extern "C" {
+            fn malloc(size: usize) -> *mut core::ffi::c_void;
+            fn free(ptr: *mut core::ffi::c_void);
+        }
+        /// glibc's chunk header flag for a block that has its own mapping.
+        const IS_MMAPPED: usize = 0x2;
+        // SAFETY: glibc keeps each block's size and flags in the word just
+        // before the pointer it returns, which is 16-byte aligned; both blocks
+        // are freed exactly once.
+        let is_mmapped = |p: *mut core::ffi::c_void| unsafe {
+            p.cast::<usize>().sub(1).read() & IS_MMAPPED != 0
+        };
+
+        fix_heap_thresholds();
+        unsafe {
+            let large = malloc(4 * 1024 * 1024);
+            assert!(!large.is_null());
+            assert!(is_mmapped(large));
+            // In glibc's default dynamic mode this raises the threshold to 4 MiB.
+            free(large);
+            let mid = malloc(512 * 1024);
+            assert!(!mid.is_null());
+            let mapped = is_mmapped(mid);
+            free(mid);
+            assert!(
+                mapped,
+                "a 512 KiB block came from an arena after a 4 MiB free"
+            );
+        }
+    }
+
     #[test]
     fn resident_bytes_reports_live_process_footprint() {
         let initial = resident_bytes().expect("resident_bytes is supported on this OS");
@@ -659,5 +758,29 @@ mod tests {
         assert!(cooldown_start.elapsed() < Duration::from_millis(10));
         assert!(scheduler.wait_for_trim(Duration::from_secs(1)));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_heap_parameter_the_user_set_is_left_alone() {
+        assert!(set_in(true, None, "glibc.malloc.mmap_threshold"));
+        assert!(set_in(
+            false,
+            Some("glibc.malloc.arena_max=4:glibc.malloc.mmap_threshold=65536"),
+            "glibc.malloc.mmap_threshold"
+        ));
+        assert!(!set_in(
+            false,
+            Some("glibc.malloc.arena_max=4"),
+            "glibc.malloc.mmap_threshold"
+        ));
+        assert!(
+            !set_in(
+                false,
+                Some("glibc.malloc.mmap_threshold_x=1"),
+                "glibc.malloc.mmap_threshold"
+            ),
+            "a longer name is another parameter"
+        );
+        assert!(!set_in(false, None, "glibc.malloc.arena_max"));
     }
 }

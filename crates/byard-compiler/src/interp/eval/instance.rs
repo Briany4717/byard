@@ -579,8 +579,11 @@ impl Interpreter {
         captured: super::env::Captured,
     ) -> super::env::AstId {
         let id = super::env::AstId(u32::try_from(self.fn_table.len()).unwrap_or(u32::MAX));
-        self.fn_table
-            .push((params.to_vec(), body.clone(), true, Some(captured)));
+        self.fn_table.push((
+            params.to_vec(),
+            body.clone(),
+            super::FnOrigin::Callback(captured),
+        ));
         id
     }
 
@@ -684,7 +687,11 @@ impl Interpreter {
                         // Forwarded from a view that was not given one.
                         self.env.push(param.name.clone(), Value::Unit);
                     } else if let Some(Value::Fn(id)) = found {
-                        if self.fn_table.get(id.0 as usize).is_some_and(|e| e.2) {
+                        if self
+                            .fn_table
+                            .get(id.0 as usize)
+                            .is_some_and(|e| matches!(e.2, super::FnOrigin::Callback(_)))
+                        {
                             self.env.push(param.name.clone(), Value::Fn(id));
                         } else {
                             // A `let` action of the caller: a callback that

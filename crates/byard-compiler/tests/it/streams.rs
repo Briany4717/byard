@@ -204,6 +204,7 @@ impl Harness {
         let produced = Arc::new(AtomicUsize::new(0));
         let started = Arc::new(AtomicUsize::new(0));
         let mut registry = ControllerRegistry::new();
+        registry.insert(Arc::new(byard_core::cap::Json));
         registry.insert(Arc::new(Streams {
             drops: Arc::clone(&drops),
             produced: Arc::clone(&produced),
@@ -754,4 +755,103 @@ View Main() {
         "{:?}",
         bad_ok.interp.errors()
     );
+}
+
+const COMPONENT_CALL: &str = r#"
+View Main() {
+    inject Json as json
+    var phase = "idle"
+    let go = () => {
+        phase = "busy"
+        json.parse("1") ok v => { phase = "done" } err e => { phase = "failed" }
+    }
+    Column {
+        when phase == "idle" {
+            Btn(on_tap: go)
+        } else {
+            Box #[width: 100, height: 80] {}
+        }
+        Text(phase)
+    }
+}
+
+View Btn(on_tap: Fn() = {}) {
+    Box #[width: 100, height: 80, tap => on_tap()] {}
+}
+"#;
+
+fn check_call(source: &str, expected: &str) {
+    let mut h = Harness::new(source);
+    assert_eq!(h.texts(), ["idle"]);
+    h.tap(50.0, 40.0);
+    assert_eq!(h.texts(), ["busy"]);
+    let results = h.take_available();
+    let _ = h.interp.apply_io_results(results);
+    h.tick();
+    assert_eq!(h.texts(), [expected]);
+}
+
+#[test]
+fn component_call_survives_button_unmount() {
+    check_call(COMPONENT_CALL, "done");
+}
+
+#[test]
+fn inline_handler_call_survives_button_unmount() {
+    let source = COMPONENT_CALL.replace(
+        "Btn(on_tap: go)",
+        "Box #[width: 100, height: 80, tap => go()] {}",
+    );
+    check_call(&source, "done");
+}
+
+#[test]
+fn component_latest_call_survives_button_unmount() {
+    check_call(
+        &COMPONENT_CALL.replace("json.parse", "latest json.parse"),
+        "done",
+    );
+}
+
+#[test]
+fn component_stream_survives_button_unmount() {
+    let source = COMPONENT_CALL
+        .replace("Json as json", "Streams as streams")
+        .replace(r#"json.parse("1") ok"#, "streams.burst(1) each");
+    let mut h = Harness::new(&source);
+    h.tap(50.0, 40.0);
+    assert_eq!(h.texts(), ["busy"]);
+    assert_eq!(h.interp.outstanding_continuations(), 1);
+    h.drain_ends(1);
+    h.tick();
+    assert_eq!(h.texts(), ["done"]);
+}
+
+#[test]
+fn branch_local_actions_discard_an_already_queued_reply() {
+    for button in [
+        "Btn(on_tap: { CALL })",
+        "Box #[width: 100, height: 80, tap => { CALL }] {}",
+    ] {
+        let source = COMPONENT_CALL
+            .replace("when phase", "when open && phase")
+            .replace("var phase", "var open = true\n    var phase")
+            .replace("Btn(on_tap: go)", button)
+            .replace(
+                "CALL",
+                r#"json.parse("1") ok v => { phase = "done" } err e => { phase = "failed" }"#,
+            );
+        let mut h = Harness::new(&source);
+        h.tap(50.0, 40.0);
+        // Queue the reply before closing the branch so cancellation cannot
+        // race the dispatcher and prevent the reply from being sent.
+        let results = h.take_available();
+        assert_eq!(h.interp.outstanding_continuations(), 1);
+        h.set("open", byard_compiler::interp::env::Value::Bool(false));
+        h.tick();
+        assert_eq!(h.interp.outstanding_continuations(), 0);
+        let _ = h.interp.apply_io_results(results);
+        h.tick();
+        assert_eq!(h.texts(), ["idle"]);
+    }
 }

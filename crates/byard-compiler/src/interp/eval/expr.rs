@@ -725,7 +725,11 @@ impl Interpreter {
                 // `lower_call`), is invalid: callbacks are fire-and-forget, not
                 // first-class values.
                 if let Some(&Value::Fn(id)) = self.env.lookup(name) {
-                    if self.fn_table.get(id.0 as usize).is_some_and(|e| e.2) {
+                    if self
+                        .fn_table
+                        .get(id.0 as usize)
+                        .is_some_and(|e| matches!(e.2, super::FnOrigin::Callback(_)))
+                    {
                         self.errors.push(CompileError::CallbackNotInvocable {
                             span: *span,
                             name: name.as_str().to_string(),
@@ -2079,7 +2083,8 @@ impl Interpreter {
         payload_name: Option<&Symbol>,
     ) -> Option<Lowered> {
         if (id.0 as usize) < self.fn_table.len() {
-            let (params, body, is_callback, captured) = self.fn_table[id.0 as usize].clone();
+            let (params, body, origin) = self.fn_table[id.0 as usize].clone();
+            let is_callback = matches!(origin, super::FnOrigin::Callback(_));
             // A callback invoked with the wrong arity is a hard error
             // (RFC-0019 §4); a plain `fn` keeps the historical lenient
             // zip (extra args ignored, missing bound to nothing).
@@ -2138,7 +2143,7 @@ impl Interpreter {
             // the body is, among the parameters, and worked out after the
             // arguments the call gives.
             let mut filled: Vec<(Symbol, Lowered)> = Vec::new();
-            let body_lowered = if let Some(captured) = captured {
+            let body_lowered = if let super::FnOrigin::Callback(captured) = origin {
                 let frame = self.env.enter_closure(captured);
                 let outer_params = std::mem::take(&mut self.lambda_params);
                 let outer_inlined = std::mem::take(&mut self.inlined_params);
@@ -2166,7 +2171,14 @@ impl Interpreter {
                         filled.push((params[i].clone(), lowered));
                     }
                 }
+                // Arguments belong to the caller. Only the action body starts
+                // calls in the instance and row where the action was defined.
+                let caller = (self.cur_inst, self.anim_slot.row);
+                if let super::FnOrigin::Action { inst, row } = origin {
+                    (self.cur_inst, self.anim_slot.row) = (inst, row);
+                }
                 let lowered = self.lower_value(&body, own);
+                (self.cur_inst, self.anim_slot.row) = caller;
                 self.lambda_params.truncate(mark);
                 lowered
             };
@@ -2321,7 +2333,7 @@ impl Interpreter {
             });
             return Box::new(|_| Value::Unit);
         }
-        let (params, body, _, _) = self.fn_table[id.0 as usize].clone();
+        let (params, body, _) = self.fn_table[id.0 as usize].clone();
         let defaults = self.fn_defaults.get(&id.0).cloned().unwrap_or_default();
         let default_of = |i: usize| defaults.get(i).cloned().flatten();
         // The arguments in the order of the parameters, whatever order they

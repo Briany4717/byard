@@ -169,6 +169,7 @@ accesskit_unix = { version = "0.24", default-features = false, optional = true }
 # the tree through wgpu, so this names features rather than a new crate. Opt-in
 # with the rest of the notification backend (`system`).
 [features]
+platform-textures = ["byard-core/platform-textures"]
 default = []
 # RFC-0073 §5, §6: the parts of the `System` capability that carry code or
 # dependencies. Opt-in, so an app that never uses `System` links none of it

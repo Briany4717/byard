@@ -185,6 +185,13 @@ impl std::fmt::Debug for OverlayHost<'_> {
 }
 
 impl PlatformViewId {
+    /// Namespace for the textures of platform views, distinct from native views.
+    #[cfg(feature = "platform-textures")]
+    #[must_use]
+    pub fn texture_view_id(self) -> super::NativeViewId {
+        super::NativeViewId::new((1_u64 << 63) | u64::from(self.index()))
+    }
+
     /// The id `index` names.
     #[must_use]
     pub const fn new(index: u32) -> Self {
@@ -410,6 +417,9 @@ pub enum HostKind {
     ChildWindow,
     /// A `wl_subsurface` on Wayland.
     Subsurface,
+    /// A view composited by Byard from external GPU textures.
+    #[cfg(feature = "platform-textures")]
+    ExternalTexture,
 }
 
 /// A picture a platform view can hand to a headless run (RFC-0069 §11).
@@ -529,7 +539,8 @@ impl HostParent {
     }
 
     /// The raw pointer, to be cast to the platform's type inside the
-    /// platform view's own `unsafe` block.
+    /// platform view's own `unsafe` block. Texture hosts carry a sentinel
+    /// pointer and publish buffers through [`Host::emitter`].
     #[must_use]
     pub const fn as_ptr(self) -> NonNull<std::ffi::c_void> {
         self.ptr
@@ -573,6 +584,8 @@ pub struct PlatformEmitter {
     view: PlatformViewId,
     surface: crate::SurfaceId,
     input: crate::relay::InputSender,
+    #[cfg(feature = "platform-textures")]
+    texture: Option<super::PlatformTexture>,
 }
 
 impl PlatformEmitter {
@@ -587,7 +600,24 @@ impl PlatformEmitter {
             view,
             surface,
             input,
+            #[cfg(feature = "platform-textures")]
+            texture: None,
         }
+    }
+
+    /// Attaches the texture presenter for a view that draws into Byard.
+    #[cfg(feature = "platform-textures")]
+    #[must_use]
+    pub fn with_texture(mut self, texture: Option<super::PlatformTexture>) -> Self {
+        self.texture = texture;
+        self
+    }
+
+    /// The presenter for an external texture view, if this view has one.
+    #[cfg(feature = "platform-textures")]
+    #[must_use]
+    pub const fn texture(&self) -> Option<&super::PlatformTexture> {
+        self.texture.as_ref()
     }
 
     /// The surface the view is placed in, which its events belong to.
@@ -860,6 +890,16 @@ pub trait PlatformView: NativeProps + 'static {
     /// refused; the message is what the developer is told.
     fn create(&mut self, host: &mut Host<'_>) -> Result<(), PlatformViewError>;
 
+    /// Whether this type uses an external texture in place of an OS child.
+    #[cfg(feature = "platform-textures")]
+    #[must_use]
+    fn uses_external_texture() -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
     /// The host changed size, in physical pixels.
     fn resized(&mut self, size: PhysicalSize, host: &mut Host<'_>) {
         let _ = (size, host);
@@ -969,6 +1009,8 @@ pub trait PlatformViewMeta: PlatformView {
 struct Entry {
     info: PlatformViewInfo,
     factory: fn() -> Box<dyn PlatformView>,
+    #[cfg(feature = "platform-textures")]
+    texture: bool,
 }
 
 /// The registered platform views, in registration order.
@@ -994,6 +1036,8 @@ pub fn register<V: PlatformViewMeta>() -> bool {
     registry.push(Entry {
         info,
         factory: <V as PlatformViewMeta>::create,
+        #[cfg(feature = "platform-textures")]
+        texture: V::uses_external_texture(),
     });
     true
 }
@@ -1057,6 +1101,8 @@ pub fn declare(
             commands: Box::leak(commands.into_boxed_slice()),
         },
         factory: || Box::new(StandIn),
+        #[cfg(feature = "platform-textures")]
+        texture: false,
     });
     true
 }
@@ -1069,6 +1115,17 @@ pub fn info(name: &str) -> Option<PlatformViewInfo> {
         .iter()
         .find(|e| e.info.name == name)
         .map(|e| e.info)
+}
+
+/// Whether the registered view supplies textures to Byard instead of an OS child.
+#[cfg(feature = "platform-textures")]
+#[must_use]
+pub fn uses_external_texture(name: &str) -> bool {
+    REGISTRY.read().is_ok_and(|registry| {
+        registry
+            .iter()
+            .any(|entry| entry.info.name == name && entry.texture)
+    })
 }
 
 /// Every registered platform view's name, in registration order.

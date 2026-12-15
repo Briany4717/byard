@@ -502,10 +502,14 @@ pub struct EncoderSubsystem {
     /// Set by `wgpu::Device::set_device_lost_callback` when the device is lost.
     #[cfg(feature = "external-textures")]
     device_lost: Arc<std::sync::atomic::AtomicBool>,
-    /// External chain buffers read by the latest encoded frame, released via
-    /// `Queue::on_submitted_work_done` in `submit`.
+    /// Producer notifications due when the latest encoded frame finishes.
+    /// Delivered by `Queue::on_submitted_work_done` in `submit`.
     #[cfg(feature = "external-textures")]
-    pending_external_releases: Vec<(Arc<crate::render::external::ExternalChainInner>, usize)>,
+    pending_external_completions: Vec<(
+        Arc<crate::render::external::ExternalChainInner>,
+        usize,
+        external_texture::BufferCompletion,
+    )>,
     /// Reports evicted persistent textures to the logic thread, which hands
     /// them to the views that owned them (RFC-0069 §10a). `None` until
     /// [`set_texture_lost_sender`](Self::set_texture_lost_sender), so a bare
@@ -990,7 +994,7 @@ impl EncoderSubsystem {
             #[cfg(feature = "external-textures")]
             device_lost,
             #[cfg(feature = "external-textures")]
-            pending_external_releases: Vec::new(),
+            pending_external_completions: Vec::new(),
             texture_lost_tx: None,
             canvas_records,
             backdrop_pipelines,
@@ -1414,15 +1418,37 @@ impl EncoderSubsystem {
         // flushed, so a rise here is the honest place to look for upload cost
         // that the pipelines themselves do not pay.
         crate::profile_scope!("encode.submit");
+        #[cfg(not(feature = "external-textures"))]
         self.queue.submit(std::iter::once(buffer));
         #[cfg(feature = "external-textures")]
-        if !self.pending_external_releases.is_empty() {
-            let releases = std::mem::take(&mut self.pending_external_releases);
+        let submission = self.queue.submit(std::iter::once(buffer));
+        #[cfg(feature = "external-textures")]
+        if !self.pending_external_completions.is_empty() {
+            let releases = std::mem::take(&mut self.pending_external_completions);
+            let drives_producer = releases
+                .iter()
+                .any(|(chain, _, _)| chain.retains_active_buffer());
             self.queue.on_submitted_work_done(move || {
-                for (chain, slot) in releases {
-                    chain.notify_released(slot);
+                use external_texture::BufferCompletion;
+                for (chain, slot, completion) in releases {
+                    match completion {
+                        BufferCompletion::Rendered => chain.notify_rendered(slot),
+                        BufferCompletion::Released => chain.notify_released(slot),
+                    }
                 }
             });
+            // A foreign producer may wait for this callback before it sends
+            // a frame that could make Byard submit again. Drive wgpu's
+            // callbacks on the I/O pool, never by waiting on the renderer.
+            if drives_producer && let Some(io) = &self.io {
+                let device = Arc::clone(&self.device);
+                io.handle.spawn_blocking(move || {
+                    let _ = device.poll(wgpu::PollType::Wait {
+                        submission_index: Some(submission),
+                        timeout: Some(std::time::Duration::from_secs(5)),
+                    });
+                });
+            }
         }
         if self.gpu_timing_pending {
             self.gpu_timing_pending = false;
@@ -1692,7 +1718,7 @@ impl EncoderSubsystem {
                 self.external_textures.begin_frame();
             }
             #[cfg(feature = "external-textures")]
-            self.pending_external_releases.clear();
+            self.pending_external_completions.clear();
             for request in native.textures {
                 match &request.source {
                     crate::render::OwnedTextureSource::Layer {
@@ -1749,7 +1775,7 @@ impl EncoderSubsystem {
                         };
                         self.persistent_textures.release(id);
                         #[cfg(feature = "external-textures")]
-                        self.external_textures.release(id);
+                        self.external_textures.release(id, &self.queue);
                     }
                     crate::render::OwnedTextureSource::ReleaseView { view } => {
                         self.persistent_textures.release_view(*view);
@@ -1810,7 +1836,7 @@ impl EncoderSubsystem {
                                 key: *key,
                             },
                             &self.device,
-                            &mut self.pending_external_releases,
+                            &mut self.pending_external_completions,
                         );
                     }
                     // The one-frame uploads of RFC-0039: recorded, and drawn

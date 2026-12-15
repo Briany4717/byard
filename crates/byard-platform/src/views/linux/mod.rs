@@ -498,6 +498,8 @@ impl Backend {
         match host {
             Some(HostView::X11(host)) => host.focus(),
             Some(HostView::Wayland(_)) => {}
+            #[cfg(feature = "platform-textures")]
+            Some(HostView::Texture) => {}
             None => {
                 if let Some(library) = &self.x11 {
                     x11::focus_window(library, window);
@@ -555,6 +557,8 @@ impl Backend {
 pub(super) enum HostView {
     Wayland(Box<wayland::HostView>),
     X11(x11::HostView),
+    #[cfg(feature = "platform-textures")]
+    Texture,
 }
 
 impl HostView {
@@ -562,6 +566,8 @@ impl HostView {
         match self {
             Self::Wayland(host) => host.place(placement),
             Self::X11(host) => host.place(placement),
+            #[cfg(feature = "platform-textures")]
+            Self::Texture => {}
         }
     }
 
@@ -569,6 +575,8 @@ impl HostView {
         match self {
             Self::Wayland(host) => host.after_present(),
             Self::X11(host) => host.after_present(),
+            #[cfg(feature = "platform-textures")]
+            Self::Texture => {}
         }
     }
 
@@ -576,6 +584,11 @@ impl HostView {
         match self {
             Self::Wayland(host) => host.parent(),
             Self::X11(host) => host.parent(),
+            #[cfg(feature = "platform-textures")]
+            Self::Texture => HostParent::new(
+                std::ptr::NonNull::dangling(),
+                byard_core::render::HostKind::ExternalTexture,
+            ),
         }
     }
 
@@ -583,6 +596,8 @@ impl HostView {
         match self {
             Self::Wayland(host) => host.remove(),
             Self::X11(host) => host.remove(),
+            #[cfg(feature = "platform-textures")]
+            Self::Texture => {}
         }
     }
 
@@ -592,6 +607,8 @@ impl HostView {
         match self {
             Self::X11(host) => Some(host),
             Self::Wayland(_) => None,
+            #[cfg(feature = "platform-textures")]
+            Self::Texture => None,
         }
     }
 }

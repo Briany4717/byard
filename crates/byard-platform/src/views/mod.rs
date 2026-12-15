@@ -190,6 +190,8 @@ struct Hosts {
     live: Vec<Live>,
     /// Surfaces currently occluded by the windowing system.
     occluded: Vec<byard_core::SurfaceId>,
+    #[cfg(all(feature = "platform-textures", target_os = "linux"))]
+    texture_errors: std::collections::HashSet<String>,
     /// The order of a present's steps, so a test can pin that the OS views are
     /// placed inside the transaction and before the frame is presented.
     #[cfg(test)]
@@ -198,7 +200,43 @@ struct Hosts {
 
 impl Hosts {
     fn attach(&mut self, window: &WindowContext<'_>) {
+        #[cfg(all(feature = "platform-textures", target_os = "linux"))]
+        let old_scale = self.backend.scale(window.surface());
         self.backend.attach(window);
+        #[cfg(all(feature = "platform-textures", target_os = "linux"))]
+        if (old_scale - window.scale_factor()).abs() > f64::EPSILON {
+            for live in &mut self.live {
+                if live.surface != window.surface()
+                    || !matches!(live.host, backend::HostView::Texture)
+                {
+                    continue;
+                }
+                if let Some(placement) = &live.shown {
+                    live.size = PhysicalSize::from_logical(
+                        placement.rect.width,
+                        placement.rect.height,
+                        window.scale_factor(),
+                    );
+                    if let Some(mut cx) = host_for(&self.backend, live) {
+                        live.view.resized(live.size, &mut cx);
+                    }
+                }
+            }
+        }
+    }
+
+    fn make_view_host(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        emitter: &PlatformEmitter,
+    ) -> Option<backend::HostView> {
+        #[cfg(all(feature = "platform-textures", target_os = "linux"))]
+        if emitter.texture().is_some() {
+            return Some(backend::HostView::Texture);
+        }
+        #[cfg(not(all(feature = "platform-textures", target_os = "linux")))]
+        let _ = emitter;
+        self.backend.make_host(surface)
     }
 
     /// Lets go of one window: its OS views and overlays go with it, and the
@@ -334,7 +372,7 @@ impl Hosts {
                 let Some(mut instance) = byard_core::render::platform::create(name) else {
                     return;
                 };
-                let Some(host) = self.backend.make_host(*surface) else {
+                let Some(host) = self.make_view_host(*surface, emitter) else {
                     return;
                 };
                 let Some(window) = self.backend.context(*surface) else {
@@ -349,6 +387,10 @@ impl Hosts {
                     wake.clone(),
                 );
                 if let Err(e) = instance.create(&mut cx) {
+                    #[cfg(all(feature = "platform-textures", target_os = "linux"))]
+                    if emitter.texture().is_some() && !self.texture_errors.insert(e.to_string()) {
+                        return;
+                    }
                     eprintln!("byard: {e}");
                     host.remove();
                     return;

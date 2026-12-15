@@ -1386,6 +1386,8 @@ pub(super) struct PlatformEntry {
     /// The wake slot behind the [`Wake`](byard_core::Wake) its OS half holds.
     pub(super) wake_slot: std::sync::Arc<byard_core::relay::WakeSlot>,
     /// The prop values already sent, so only changes are queued.
+    #[cfg(feature = "platform-textures")]
+    pub(super) texture: Option<byard_core::render::PlatformTexture>,
     pub(super) sent: Vec<(Symbol, HostValue)>,
     /// This frame's lowered handlers, by declared event name.
     pub(super) handlers: Vec<(String, super::events::Action)>,

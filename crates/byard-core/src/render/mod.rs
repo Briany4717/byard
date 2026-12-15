@@ -36,6 +36,8 @@ pub mod ctx;
 #[cfg(feature = "external-textures")]
 pub mod external;
 pub mod platform;
+#[cfg(feature = "platform-textures")]
+mod platform_texture;
 pub mod registry;
 pub mod view;
 
@@ -64,6 +66,8 @@ pub use platform::{
     PlatformEmitter, PlatformPresenter, PlatformView, PlatformViewChange, PlatformViewError,
     PlatformViewId, PlatformViewInfo, PlatformViewMeta, PromotedOverlay,
 };
+#[cfg(feature = "platform-textures")]
+pub use platform_texture::PlatformTexture;
 pub use registry::{
     DeclaredCommand, DeclaredProp, NativeCommand, NativeProp, NativePropType, NativeViewInfo,
     NativeViewMeta,

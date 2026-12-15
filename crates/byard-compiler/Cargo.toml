@@ -40,6 +40,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 
 [features]
+platform-textures = ["byard-core/platform-textures"]
 default = ["telemetry"]
 # Forwards `byard-core`'s zero-allocation profiler (RFC-0013) so
 # `--no-default-features` turns the interpreter's own scopes (RFC-0030 §I1)

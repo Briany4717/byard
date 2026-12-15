@@ -2840,6 +2840,33 @@ impl RenderFrame {
         self.external_support = support;
     }
 
+    /// Draws an external texture platform view into the current frame.
+    /// Returns false while the presenter has no frame, so the caller can
+    /// draw its placeholder.
+    #[cfg(feature = "platform-textures")]
+    pub fn render_platform_texture(
+        &mut self,
+        id: crate::render::PlatformViewId,
+        presenter: &crate::render::PlatformTexture,
+        layout: crate::render::Layout,
+    ) -> bool {
+        presenter.set_support(self.external_support.as_ref());
+        let depth = self.next_depth();
+        let clip = self.active_clip_shape();
+        let mut cx = crate::render::RenderCtx::new(
+            &mut self.native,
+            &mut self.native_textures,
+            &mut self.native_calls,
+            depth,
+            id.texture_view_id(),
+        );
+        cx.set_shared_external_support(self.external_support.as_ref());
+        match clip {
+            Some(shape) => cx.clip(shape, |cx| presenter.paint(cx, layout)),
+            None => presenter.paint(&mut cx, layout),
+        }
+    }
+
     /// Draws one native view into this frame (RFC-0039).
     ///
     /// The engine calls this where it lowers an intrinsic: the view is handed

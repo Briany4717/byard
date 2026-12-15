@@ -83,6 +83,9 @@ impl Interpreter {
             surface: byard_core::SurfaceId::MAIN,
             created: false,
             wake_slot: std::sync::Arc::new(WakeSlot::new()),
+            #[cfg(feature = "platform-textures")]
+            texture: byard_core::render::platform::uses_external_texture(name)
+                .then(byard_core::render::PlatformTexture::default),
             sent: Vec::new(),
             handlers: Vec::new(),
             shown: None,
@@ -125,12 +128,15 @@ impl Interpreter {
         let view = entry.id;
         let wake = wake_hub.wake_for(&entry.wake_slot);
         entry.created = true;
+        let emitter = PlatformEmitter::new(view, surface, input);
+        #[cfg(feature = "platform-textures")]
+        let emitter = emitter.with_texture(entry.texture.clone());
         let change = PlatformViewChange::Create {
             view,
             name: name.to_string(),
             surface,
             wake,
-            emitter: PlatformEmitter::new(view, surface, input),
+            emitter,
         };
         if let Some(tx) = p.tx.as_ref() {
             tx.send(change);
@@ -403,6 +409,12 @@ impl Interpreter {
             return;
         };
         let view_id = entry.id;
+        #[cfg(feature = "platform-textures")]
+        let texture = entry.texture.clone();
+        #[cfg(feature = "platform-textures")]
+        let texture_backed = texture.is_some();
+        #[cfg(not(feature = "platform-textures"))]
+        let texture_backed = false;
         if entry.wake_slot.take_dirty() {
             self.wake_state.last_tick_woken = true;
         }
@@ -516,7 +528,7 @@ impl Interpreter {
             }
             frame.push_placement(placement);
         }
-        if visible {
+        if visible && !texture_backed {
             // What is drawn after this and overlaps it is under it (RFC-0069
             // §6).
             self.platform_mut().painted.push((name.to_string(), drawn));
@@ -544,13 +556,21 @@ impl Interpreter {
         // §11): the element draws a placeholder, or the picture the view's
         // `snapshot` returns, in its own rect (clipped like the OS view would
         // be) instead.
-        if self
+        let headless = self
             .platform
             .as_ref()
             .and_then(|p| p.input.as_ref())
-            .is_none()
-            && shown
-        {
+            .is_none();
+        #[cfg(feature = "platform-textures")]
+        let placeholder = if shown && let Some(texture) = texture {
+            let layout = byard_core::render::Layout::new([drawn.x, drawn.y, drawn.w, drawn.h]);
+            !frame.render_platform_texture(view_id, &texture, layout)
+        } else {
+            headless
+        };
+        #[cfg(not(feature = "platform-textures"))]
+        let placeholder = headless;
+        if shown && placeholder {
             self.paint_platform_placeholder(
                 frame,
                 slot,
@@ -858,7 +878,14 @@ impl Interpreter {
             .as_mut()
             .and_then(|p| p.views.get_mut(slot))
             .and_then(Option::take)
-            .map(|e| e.id);
+            .map(|entry| {
+                #[cfg(feature = "platform-textures")]
+                if entry.texture.is_some() {
+                    self.pending_texture_releases
+                        .push(entry.id.texture_view_id());
+                }
+                entry.id
+            });
         if let Some(view) = id {
             self.send_platform_change(PlatformViewChange::Destroy { view });
         }
@@ -873,6 +900,11 @@ impl Interpreter {
         };
         let gone: Vec<PlatformEntry> = p.views.drain(..).flatten().collect();
         for entry in gone {
+            #[cfg(feature = "platform-textures")]
+            if entry.texture.is_some() {
+                self.pending_texture_releases
+                    .push(entry.id.texture_view_id());
+            }
             self.send_platform_change(PlatformViewChange::Destroy { view: entry.id });
         }
     }
@@ -893,6 +925,10 @@ impl Interpreter {
         };
         for entry in p.views.iter().flatten() {
             if entry.surface != self.current_surface {
+                continue;
+            }
+            #[cfg(feature = "platform-textures")]
+            if entry.texture.is_some() {
                 continue;
             }
             let live = frame.placements().iter().rev().find(|p| p.view == entry.id);

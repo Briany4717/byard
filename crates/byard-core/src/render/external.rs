@@ -640,6 +640,18 @@ impl ExternalBackend {
     }
 }
 
+/// Packed DRM pixel formats and modifiers importable by Byard's Vulkan device.
+#[cfg(all(target_os = "linux", feature = "platform-textures"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DmaBufSupport {
+    /// The primary node corresponding to the render node.
+    pub primary_node: std::path::PathBuf,
+    /// The render node backing this Vulkan device.
+    pub render_node: std::path::PathBuf,
+    /// Supported pairs of DRM fourcc and DRM modifier for sRGB sampling.
+    pub formats: Vec<(u32, u64)>,
+}
+
 /// Capabilities of the active GPU device for importing external textures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(
@@ -661,6 +673,9 @@ pub struct ExternalSupport {
     pub has_drm_format_modifier: bool,
     /// Whether `VK_KHR_external_semaphore_fd` is enabled (Vulkan).
     pub has_external_semaphore_fd: bool,
+    /// Linux format negotiation for producers that allocate their own buffers.
+    #[cfg(all(target_os = "linux", feature = "platform-textures"))]
+    pub dma_buf_support: Option<std::sync::Arc<DmaBufSupport>>,
 }
 
 impl ExternalSupport {
@@ -742,6 +757,8 @@ impl ExternalSupport {
             has_dma_buf: cfg!(target_os = "linux"),
             has_drm_format_modifier: cfg!(target_os = "linux"),
             has_external_semaphore_fd: cfg!(target_os = "linux"),
+            #[cfg(all(target_os = "linux", feature = "platform-textures"))]
+            dma_buf_support: None,
         }
     }
 
@@ -756,6 +773,8 @@ impl ExternalSupport {
             has_dma_buf: backend == ExternalBackend::Vulkan,
             has_drm_format_modifier: backend == ExternalBackend::Vulkan,
             has_external_semaphore_fd: backend == ExternalBackend::Vulkan,
+            #[cfg(all(target_os = "linux", feature = "platform-textures"))]
+            dma_buf_support: None,
         }
     }
 
@@ -868,6 +887,8 @@ impl ExternalSupport {
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 #[allow(unsafe_code)]
 mod unsafe_hal {
+    #[cfg(all(target_os = "linux", feature = "platform-textures"))]
+    use super::{DmaBufSupport, drm_fourcc};
     #[cfg(target_os = "linux")]
     use super::{ExternalBackend, ExternalSupport};
 
@@ -908,6 +929,105 @@ mod unsafe_hal {
             has_dma_buf: has_ext(ash::ext::external_memory_dma_buf::NAME),
             has_drm_format_modifier: has_ext(ash::ext::image_drm_format_modifier::NAME),
             has_external_semaphore_fd: has_ext(ash::khr::external_semaphore_fd::NAME),
+            #[cfg(feature = "platform-textures")]
+            dma_buf_support: if !is_cpu
+                && has_ext(ash::khr::external_memory_fd::NAME)
+                && has_ext(ash::ext::external_memory_dma_buf::NAME)
+                && has_ext(ash::ext::image_drm_format_modifier::NAME)
+            {
+                dma_buf_support(&hal_dev).map(std::sync::Arc::new)
+            } else {
+                None
+            },
+        })
+    }
+
+    #[cfg(all(target_os = "linux", feature = "platform-textures"))]
+    fn dma_buf_support(device: &wgpu::hal::vulkan::Device) -> Option<DmaBufSupport> {
+        use ash::vk;
+        let instance = device.shared_instance().raw_instance();
+        let physical = device.raw_physical_device();
+        let mut drm = vk::PhysicalDeviceDrmPropertiesEXT::default();
+        let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
+        // SAFETY: all outputs are initialized Vulkan structs borrowed for the call.
+        unsafe { instance.get_physical_device_properties2(physical, &mut props) };
+        if drm.has_render == 0 || drm.has_primary == 0 {
+            return None;
+        }
+        let node = |major, minor| {
+            let uevent =
+                std::fs::read_to_string(format!("/sys/dev/char/{major}:{minor}/uevent")).ok()?;
+            let name = uevent
+                .lines()
+                .find_map(|line| line.strip_prefix("DEVNAME="))?;
+            Some(std::path::Path::new("/dev").join(name))
+        };
+        let primary_node = node(drm.primary_major, drm.primary_minor)?;
+        let render_node = node(drm.render_major, drm.render_minor)?;
+        let mut formats = Vec::new();
+        for (fourccs, format) in [
+            (
+                [drm_fourcc::ARGB8888, drm_fourcc::XRGB8888],
+                vk::Format::B8G8R8A8_SRGB,
+            ),
+            (
+                [drm_fourcc::ABGR8888, drm_fourcc::XBGR8888],
+                vk::Format::R8G8B8A8_SRGB,
+            ),
+        ] {
+            let mut list = vk::DrmFormatModifierPropertiesListEXT::default();
+            let mut props = vk::FormatProperties2::default().push_next(&mut list);
+            // SAFETY: the first call writes the length, the second fills that many entries.
+            unsafe {
+                instance.get_physical_device_format_properties2(physical, format, &mut props);
+            };
+            let mut modifiers = vec![
+                vk::DrmFormatModifierPropertiesEXT::default();
+                list.drm_format_modifier_count as usize
+            ];
+            let mut list = list.drm_format_modifier_properties(&mut modifiers);
+            let mut props = vk::FormatProperties2::default().push_next(&mut list);
+            unsafe {
+                instance.get_physical_device_format_properties2(physical, format, &mut props);
+            };
+            for modifier in modifiers {
+                if !(1..=4).contains(&modifier.drm_format_modifier_plane_count) {
+                    continue;
+                }
+                let mut drm = vk::PhysicalDeviceImageDrmFormatModifierInfoEXT::default()
+                    .drm_format_modifier(modifier.drm_format_modifier)
+                    .sharing_mode(vk::SharingMode::EXCLUSIVE);
+                let mut external = vk::PhysicalDeviceExternalImageFormatInfo::default()
+                    .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+                let image = vk::PhysicalDeviceImageFormatInfo2::default()
+                    .format(format)
+                    .ty(vk::ImageType::TYPE_2D)
+                    .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
+                    .usage(vk::ImageUsageFlags::SAMPLED)
+                    .push_next(&mut drm)
+                    .push_next(&mut external);
+                let mut external = vk::ExternalImageFormatProperties::default();
+                let mut props = vk::ImageFormatProperties2::default().push_next(&mut external);
+                // SAFETY: the device and all structures are valid for this query.
+                if unsafe {
+                    instance
+                        .get_physical_device_image_format_properties2(physical, &image, &mut props)
+                }
+                .is_ok()
+                    && external
+                        .external_memory_properties
+                        .external_memory_features
+                        .contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE)
+                {
+                    formats.extend(fourccs.map(|fourcc| (fourcc, modifier.drm_format_modifier)));
+                }
+            }
+        }
+        formats.sort_unstable();
+        (!formats.is_empty()).then_some(DmaBufSupport {
+            primary_node,
+            render_node,
+            formats,
         })
     }
 
@@ -944,7 +1064,8 @@ pub struct ExternalChainInner {
     state: Mutex<ChainSharedState>,
     lost: AtomicBool,
     wake: Mutex<Option<crate::Wake>>,
-    on_release: Arc<dyn Fn(usize) + Send + Sync>,
+    on_release: Box<dyn Fn(usize) + Send + Sync>,
+    on_rendered: Option<Box<dyn Fn(usize) + Send + Sync>>,
 }
 
 impl fmt::Debug for ExternalChainInner {
@@ -986,6 +1107,16 @@ impl ExternalChainInner {
         guard.desc = Some(desc);
     }
 
+    pub(crate) fn retains_active_buffer(&self) -> bool {
+        self.on_rendered.is_some()
+    }
+
+    pub(crate) fn notify_rendered(&self, slot: usize) {
+        if let Some(callback) = &self.on_rendered {
+            callback(slot);
+        }
+    }
+
     /// Whether the chain has been marked lost.
     #[must_use]
     pub fn is_lost(&self) -> bool {
@@ -994,7 +1125,15 @@ impl ExternalChainInner {
 
     /// Marks the chain lost (e.g. on producer or consumer device loss).
     pub fn mark_lost(&self) {
-        self.lost.store(true, Ordering::Release);
+        if !self.lost.swap(true, Ordering::AcqRel)
+            && let Some(wake) = self
+                .wake
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+        {
+            wake.view();
+        }
     }
 
     /// Notifies the producer that Byard's GPU commands finished reading `slot`.
@@ -1022,6 +1161,32 @@ impl ExternalChain {
     /// a buffer slot.
     #[must_use]
     pub fn new(buffer_count: usize, on_release: impl Fn(usize) + Send + Sync + 'static) -> Self {
+        Self::with_callbacks(buffer_count, Box::new(on_release), None)
+    }
+
+    /// Creates a chain whose active buffer stays borrowed until replaced.
+    ///
+    /// Consumers may redraw the active buffer while waiting for a new frame.
+    /// The rendered callback runs after the GPU first samples a submission.
+    /// The release callback runs after the last GPU read of a retired buffer.
+    #[must_use]
+    pub fn retained(
+        buffer_count: usize,
+        on_rendered: impl Fn(usize) + Send + Sync + 'static,
+        on_release: impl Fn(usize) + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_callbacks(
+            buffer_count,
+            Box::new(on_release),
+            Some(Box::new(on_rendered)),
+        )
+    }
+
+    fn with_callbacks(
+        buffer_count: usize,
+        on_release: Box<dyn Fn(usize) + Send + Sync>,
+        on_rendered: Option<Box<dyn Fn(usize) + Send + Sync>>,
+    ) -> Self {
         let count = buffer_count.max(1);
         let id = NEXT_CHAIN_ID.fetch_add(1, Ordering::Relaxed);
         Self {
@@ -1037,7 +1202,8 @@ impl ExternalChain {
                 }),
                 lost: AtomicBool::new(false),
                 wake: Mutex::new(None),
-                on_release: Arc::new(on_release),
+                on_release,
+                on_rendered,
             }),
         }
     }
@@ -1133,15 +1299,6 @@ impl ExternalChain {
     /// [`clear_lost`](Self::clear_lost) is called and buffers are re-imported.
     pub fn mark_lost(&self) {
         self.inner.mark_lost();
-        if let Some(wake) = self
-            .inner
-            .wake
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            wake.view();
-        }
     }
 
     /// Clears the lost flag and resets pending submissions so the producer can

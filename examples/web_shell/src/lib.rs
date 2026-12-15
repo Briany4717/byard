@@ -132,6 +132,7 @@ mod tests {
                 ("url", false),
                 ("awake", false),
                 ("zoom", false),
+                ("error_page", false),
             ]
         );
         assert_eq!(
@@ -167,6 +168,7 @@ mod tests {
                 "select_all",
                 "find",
                 "find_clear",
+                "download",
                 "cancel_download",
             ]
         );

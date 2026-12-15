@@ -16,6 +16,7 @@ session = "str"
 url = "str"
 awake = "bool"
 zoom = "float"
+error_page = "bool"
 events = ["title", "progress", "navigated", "session", "slept", "open_tab", "context", "found", "favicon", "download_started", "download_progress", "download_finished", "download_failed", "load_failed", "security"]
 
 [platform_views.WebView.commands]
@@ -28,6 +29,7 @@ paste = {}
 select_all = {}
 find = { args = ["str", "bool"] }
 find_clear = {}
+download = { args = ["str"] }
 cancel_download = { args = ["int"] }
 
 [theme]

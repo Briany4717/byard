@@ -13,6 +13,12 @@ pub(crate) enum PageCommand {
     Find(String, bool),
     FindClear,
     CancelDownload(i64),
+    /// Downloads `url` through the page's session, like a link `WebKit`
+    /// decided to download.
+    Download(String),
+    /// Whether `WebKit` draws its own page for a failed load (`true`), or
+    /// leaves that to the app.
+    ErrorPage(bool),
     Zoom(f64),
 }
 
@@ -21,6 +27,8 @@ pub(crate) struct PageInit<'a> {
     pub session: &'a str,
     pub awake: bool,
     pub zoom: f64,
+    /// Whether `WebKit` draws its page for a failed load.
+    pub error_page: bool,
 }
 
 pub(crate) trait Engine: Sized {
@@ -61,7 +69,13 @@ impl Engine for Platform {
         _host: &mut Host<'_>,
         init: PageInit<'_>,
     ) -> Result<Self::Page, PlatformViewError> {
-        let _ = (init.url, init.session, init.awake, init.zoom);
+        let _ = (
+            init.url,
+            init.session,
+            init.awake,
+            init.zoom,
+            init.error_page,
+        );
         Err(PlatformViewError::Unsupported(
             "WebView requires WPE WebKit on Linux".into(),
         ))

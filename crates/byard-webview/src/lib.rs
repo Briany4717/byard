@@ -21,14 +21,17 @@ use wpe::Platform;
 /// A web page that Byard lays out and composites.
 ///
 /// Register it with `App::platform_view::<WebView>()` and give it `session`,
-/// `url`, `awake`, and `zoom` (positive scale, default `1.0`). The page emits
+/// `url`, `awake`, `zoom` (positive scale, default `1.0`), and `error_page`
+/// (`false` when the app draws its own page for a failed load instead of
+/// `WebKit`'s; default `true`). The page emits
 /// `session`, `title`, `progress`, `navigated`, `slept`, `open_tab`, `context`,
 /// `found`, `favicon`, `download_started`, `download_progress`,
 /// `download_finished`, `download_failed`, `load_failed`, and `security`.
 ///
 /// Commands include `back()`, `forward()`, `reload()`, `stop()`, `copy()`,
-/// `paste()`, `select_all()`, `find(text, backwards)`, `find_clear()`, and
-/// `cancel_download(id)`. Handle `open_tab(url)` by mounting or navigating a
+/// `paste()`, `select_all()`, `find(text, backwards)`, `find_clear()`,
+/// `download(url)`, which downloads through the page's session and reports it
+/// like any other download, and `cancel_download(id)`. Handle `open_tab(url)` by mounting or navigating a
 /// `WebView` with `url` so it adopts the related opener view.
 ///
 /// Setting `awake` to `false` hides the view while keeping its last frame as a
@@ -51,6 +54,8 @@ pub struct WebView {
     awake: bool,
     #[prop]
     zoom: f64,
+    #[prop]
+    error_page: bool,
     #[event]
     #[expect(dead_code, reason = "declares the event for the platform view catalog")]
     title: (),
@@ -109,6 +114,7 @@ impl Default for WebView {
             progress: (),
             navigated: (),
             slept: (),
+            error_page: true,
             open_tab: (),
             context: (),
             found: (),
@@ -140,6 +146,7 @@ impl PlatformView for WebView {
                 session: &self.session,
                 awake: self.awake && self.host_visible,
                 zoom: self.zoom,
+                error_page: self.error_page,
             },
         )?);
         Ok(())
@@ -170,6 +177,7 @@ impl PlatformView for WebView {
             }
             "awake" => self.sync_awake(),
             "zoom" => self.send(PageCommand::Zoom(self.zoom)),
+            "error_page" => self.send(PageCommand::ErrorPage(self.error_page)),
             _ => {}
         }
     }
@@ -251,6 +259,10 @@ impl PlatformView for WebView {
         self.send(PageCommand::FindClear);
     }
 
+    #[command]
+    fn download(&mut self, url: String) {
+        self.send(PageCommand::Download(url));
+    }
     #[command]
     #[byard(rename = "cancel_download")]
     fn cancel_download(&mut self, id: i64) {

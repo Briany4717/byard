@@ -23,5 +23,5 @@ fn the_web_shell_example_passes_its_scenarios() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(out.status.success(), "{text}");
-    assert!(text.contains("9 passed"), "the scenarios changed: {text}");
+    assert!(text.contains("17 passed"), "the scenarios changed: {text}");
 }

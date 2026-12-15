@@ -13,13 +13,20 @@ homepage = "https://github.com/Briany4717/byard/tree/main/examples/web_shell"
 
 [platform_views.WebView]
 url = "str"
-events = ["title", "progress", "navigated"]
+zoom = "float"
+events = ["title", "progress", "navigated", "open_tab", "context", "found", "favicon", "download_started", "download_progress", "download_finished", "download_failed", "load_failed", "security"]
 
 [platform_views.WebView.commands]
 back = {}
 forward = {}
 reload = {}
 stop = {}
+copy = {}
+paste = {}
+select_all = {}
+find = { args = ["str", "bool"] }
+find_clear = {}
+cancel_download = { args = ["int"] }
 
 [theme]
 name = "web-shell"

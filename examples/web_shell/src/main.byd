@@ -16,6 +16,7 @@
 type Tab = {
     id: Int,
     title: Str,
+    icon: Str,
     url: Str,
     history: List<Str>,
     at: Int,
@@ -90,6 +91,7 @@ View Main() {
             url: "https://example.com/",
             history: ["https://example.com/"],
             at: 0,
+            icon: "",
             progress: 1.0,
             sleeping: false,
         },
@@ -99,6 +101,7 @@ View Main() {
             url: "https://docs.rs/byard",
             history: ["https://docs.rs/byard"],
             at: 0,
+            icon: "",
             progress: 1.0,
             sleeping: true,
         },
@@ -106,6 +109,16 @@ View Main() {
     var address = "https://example.com/"
     var typing = false
     var menu = false
+    var zoom = 1.0
+    var query = ""
+    var matches = 0
+    var link = ""
+    var contextX = 0
+    var contextY = 0
+    var contextMenu = false
+    var download = ""
+    var transfer = 0
+    var status = ""
     var dropped = ""
     var pageReady = false
 
@@ -115,6 +128,7 @@ View Main() {
         url: "about:blank",
         history: [],
         at: 0,
+        icon: "",
         progress: 1.0,
         sleeping: false,
     }
@@ -143,6 +157,7 @@ View Main() {
                 url: full,
                 history: [full],
                 at: 0,
+                icon: "",
                 progress: 0.1,
                 sleeping: false,
             }),
@@ -220,7 +235,7 @@ View Main() {
         // ── The title bar: one chip per tab ──────────────────────────────
         Row #[height: 42, bg: 0x171B22, align: center, gap: 3, pl: 8, pr: 10] {
             for t in tabs key t.id {
-                Box #[
+                Row #[
                     height: 30,
                     radius: 8,
                     pl: 10,
@@ -232,6 +247,9 @@ View Main() {
                     a11y_role: tab,
                     a11y_label: t.title,
                 ] {
+                    when t.icon != "" {
+                        Image(t.icon) #[width: 16, height: 16]
+                    }
                     Text(t.sleeping ? "z {t.title}" : t.title)
                         #[size: 12, color: t.id == active ? 0xE8ECF3 : 0x9AA2B1]
                 }
@@ -327,6 +345,30 @@ View Main() {
         }
 
         // A hairline of progress under the toolbar.
+        Row #[height: 34, bg: 0x1B2029, align: center, gap: 5, pl: 10, pr: 10] {
+            TextField #[
+                bind: query,
+                placeholder: "Find in page",
+                grow: 1,
+                height: 26,
+                bg: 0x11151C,
+                color: 0xE8ECF3,
+                radius: 6,
+                p: (horizontal: 8),
+                submit => page.find(query, false),
+            ]
+            Text("{matches} found") #[size: 11, color: 0x9AA2B1]
+            Button("Prev") #[size: 12, p: 3, color: 0xE8ECF3] => page.find(query, true)
+            Button("Next") #[size: 12, p: 3, color: 0xE8ECF3] => page.find(query, false)
+            Button("Clear") #[size: 12, p: 3, color: 0xE8ECF3] => { query = "" page.find_clear() }
+            Button("-") #[size: 12, p: 3, color: 0xE8ECF3] => {
+                if zoom > 0.5 { zoom = zoom - 0.25 }
+            }
+            Text("{zoom * 100}%") #[size: 11, color: 0x9AA2B1]
+            Button("+") #[size: 12, p: 3, color: 0xE8ECF3] => {
+                if zoom < 4.0 { zoom = zoom + 0.25 }
+            }
+        }
         Row #[height: 2, bg: 0x1B2029] {
             Box #[grow: current.progress, height: 2, bg: 0x5B8DEF] {}
             Box #[grow: 1.0 - current.progress, height: 2] {}
@@ -338,6 +380,34 @@ View Main() {
                 WebView #[
                     grow: 1,
                     url: current.url,
+                    zoom: zoom,
+                    open_tab(url) => open(url),
+                    context(hit) => {
+                        contextX = hit.x
+                        contextY = hit.y
+                        link = hit.link
+                        menu = false
+                        contextMenu = true
+                    },
+                    found(count) => matches = count,
+                    security(secure) => status = secure ? "Secure" : "Not secure",
+                    load_failed(failure) => status = failure.reason,
+                    favicon(path) => tabs = tabs.map(
+                        t => t.id == active ? { ..t, icon: path } : t,
+                    ),
+                    download_started(d) => {
+                        transfer = d.id
+                        download = "Downloading {d.suggested_name}"
+                    },
+                    download_progress(d) => {
+                        if transfer == d.id { download = "Downloading {d.fraction * 100}%" }
+                    },
+                    download_finished(d) => {
+                        if transfer == d.id { download = "Saved {d.path}" transfer = 0 }
+                    },
+                    download_failed(d) => {
+                        if transfer == d.id { download = d.reason transfer = 0 }
+                    },
                     title(t) => tabs = setTitle(tabs, active, t),
                     progress(p) => tabs = setProgress(tabs, active, p),
                     navigated(u) => pageNavigated(u),
@@ -370,6 +440,11 @@ View Main() {
         Row #[height: 26, bg: 0x171B22, align: center, pl: 10, pr: 10, gap: 8] {
             Text(current.sleeping ? "asleep" : current.progress < 1.0 ? "loading" : "ready")
                 #[size: 10, color: 0x9AA2B1]
+            Text(status) #[size: 10, color: 0x9AA2B1]
+            Text(download) #[size: 10, color: 0xE8ECF3]
+            when transfer != 0 {
+                Button("Cancel") #[size: 10, color: 0xE8ECF3] => page.cancel_download(transfer)
+            }
             Text("{current.title}") #[size: 10, color: 0x6E7686]
             Spacer()
             Text("{tabs.len} tabs, {tabs.filter(t => t.sleeping).len} asleep")
@@ -428,6 +503,52 @@ View Main() {
             }
         }
 
+        when contextMenu {
+            Overlay #[modal: true, scrim: 0x00000000, dismiss => contextMenu = false] {
+                Column #[
+                    at: (contextX, contextY + 124),
+                    width: 210,
+                    bg: 0x1F2530,
+                    radius: 8,
+                    p: 6,
+                    gap: 2,
+                    a11y_role: menu,
+                ] {
+                    when link != "" {
+                        Button("Open link in new tab") #[
+                            bg: 0x1F2530,
+                            color: 0xE8ECF3,
+                            radius: 6,
+                            p: (vertical: 7, horizontal: 10),
+                        ] => {
+                            open(link)
+                            contextMenu = false
+                        }
+                    }
+                    Button("Copy") #[
+                        bg: 0x1F2530,
+                        color: 0xE8ECF3,
+                        radius: 6,
+                        p: (vertical: 7, horizontal: 10),
+                    ] => { page.copy() contextMenu = false }
+                    Button("Paste") #[
+                        bg: 0x1F2530,
+                        color: 0xE8ECF3,
+                        radius: 6,
+                        p: (vertical: 7, horizontal: 10),
+                    ] => { page.paste() contextMenu = false }
+                    Button("Select all") #[
+                        bg: 0x1F2530,
+                        color: 0xE8ECF3,
+                        radius: 6,
+                        p: (vertical: 7, horizontal: 10),
+                    ] => {
+                        page.select_all()
+                        contextMenu = false
+                    }
+                }
+            }
+        }
         when menu {
             Overlay #[modal: false] {
                 Column #[

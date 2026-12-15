@@ -24,9 +24,40 @@ mod tests {
             .iter()
             .map(|prop| (prop.name, prop.layout))
             .collect();
-        assert_eq!(props, [("url", false)]);
-        assert_eq!(info.events, ["title", "progress", "navigated"]);
+        assert_eq!(props, [("url", false), ("zoom", false)]);
+        assert_eq!(
+            info.events,
+            [
+                "open_tab",
+                "context",
+                "found",
+                "favicon",
+                "download_started",
+                "download_progress",
+                "download_finished",
+                "download_failed",
+                "load_failed",
+                "security",
+                "title",
+                "progress",
+                "navigated"
+            ]
+        );
         let commands: Vec<_> = info.commands.iter().map(|command| command.name).collect();
-        assert_eq!(commands, ["back", "forward", "reload", "stop"]);
+        assert_eq!(
+            commands,
+            [
+                "back",
+                "forward",
+                "reload",
+                "copy",
+                "paste",
+                "select_all",
+                "find",
+                "find_clear",
+                "cancel_download",
+                "stop"
+            ]
+        );
     }
 }

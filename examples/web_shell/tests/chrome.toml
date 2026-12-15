@@ -131,3 +131,58 @@ steps = [
     { emit = { view = "page", event = "download_finished", value = { id = 5, path = "/Downloads/sample.txt" } } },
 ]
 expect = ['Label "Saved /Downloads/sample.txt"']
+
+[[test]]
+name = "find both ways, clear the search and change zoom"
+steps = [
+    { tap = 'TextInput "Find in page"' },
+    { type = "needle" },
+    { tap = 'Button "Next"' },
+    { emit = { view = "page", event = "found", value = 2 } },
+    { expect = ['Label "2 found"'] },
+    { tap = 'Button "Prev"' },
+    { tap = 'Button "Clear"' },
+    { expect_commands = { view = "page", calls = ['find("needle", false)', 'find("needle", true)', 'find_clear()'] } },
+    { tap = 'Button "-"' },
+]
+expect = ['Label "75%"']
+
+[[test]]
+name = "the page reports its transport and load errors"
+steps = [
+    { emit = { view = "page", event = "security", value = true } },
+    { expect = ['Label "Secure"'] },
+    { emit = { view = "page", event = "load_failed", value = { url = "http://missing.invalid", reason = "Missing host" } } },
+]
+expect = ['Label "Missing host"']
+
+[[test]]
+name = "the menu sends the editing commands to the page"
+steps = [
+    { emit = { view = "page", event = "context", value = { x = 20, y = 20, link = "", image = "", selection = false } } },
+    { tap = 'Button "Select all"' },
+    { emit = { view = "page", event = "context", value = { x = 20, y = 20, link = "", image = "", selection = false } } },
+    { tap = 'Button "Copy"' },
+    { emit = { view = "page", event = "context", value = { x = 20, y = 20, link = "", image = "", selection = false } } },
+    { tap = 'Button "Paste"' },
+    { expect_commands = { view = "page", calls = ['select_all()', 'copy()', 'paste()'] } },
+]
+
+[[test]]
+name = "a favicon event updates the active tab icon"
+steps = [
+    { emit = { view = "page", event = "favicon", value = "logo.png" } },
+]
+expect = ['Tab "example.com"']
+
+[[test]]
+name = "downloads show progress, cancel and report failure"
+steps = [
+    { emit = { view = "page", event = "download_started", value = { id = 9, url = "http://localhost/slow", suggested_name = "slow.bin" } } },
+    { emit = { view = "page", event = "download_progress", value = { id = 9, fraction = 0.5 } } },
+    { expect = ['Label "Downloading 50%"', 'Button "Cancel"'] },
+    { tap = 'Button "Cancel"' },
+    { expect_commands = { view = "page", calls = ['cancel_download(9)'] } },
+    { emit = { view = "page", event = "download_failed", value = { id = 9, reason = "Cancelled" } } },
+]
+expect = ['Label "Cancelled"']

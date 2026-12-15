@@ -15,8 +15,15 @@ use wpe::Platform;
 /// A web page that Byard lays out and composites.
 ///
 /// Register it with `App::platform_view::<WebView>()` and give it a `url`.
-/// The page emits `title`, `progress` and `navigated`. It accepts the
-/// `back()`, `forward()`, `reload()` and `stop()` commands.
+/// Set `zoom` to a positive scale (default `1.0`). The page emits `title`,
+/// `progress`, `navigated`, `open_tab`, `context`, `found`, `favicon`,
+/// `download_started`, `download_progress`, `download_finished`,
+/// `download_failed`, `load_failed`, and `security`.
+///
+/// Commands include `back()`, `forward()`, `reload()`, `stop()`, `copy()`,
+/// `paste()`, `select_all()`, `find(text, backwards)`, `find_clear()`, and
+/// `cancel_download(id)`. Handle `open_tab(url)` by mounting a new `WebView`
+/// with `url` so it adopts the related opener view.
 ///
 /// On Linux, the first mount opens WPE `WebKit` 2.54 at runtime. If WPE or
 /// GPU dma-buf import is unavailable, the page area draws a placeholder.
@@ -24,6 +31,38 @@ use wpe::Platform;
 pub struct WebView {
     #[prop]
     url: String,
+    #[prop]
+    zoom: f64,
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    open_tab: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    context: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    found: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    favicon: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    download_started: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    download_progress: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    download_finished: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    download_failed: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    load_failed: (),
+    #[event]
+    #[expect(dead_code, reason = "declares the event for the platform view catalog")]
+    security: (),
     #[event]
     #[expect(dead_code, reason = "declares the event for the platform view catalog")]
     title: (),
@@ -33,6 +72,7 @@ pub struct WebView {
     #[event]
     #[expect(dead_code, reason = "declares the event for the platform view catalog")]
     navigated: (),
+    visible: bool,
     engine: Platform,
     page: Option<<Platform as Engine>::Page>,
 }
@@ -41,9 +81,21 @@ impl Default for WebView {
     fn default() -> Self {
         Self {
             url: String::new(),
+            zoom: 1.0,
+            open_tab: (),
+            context: (),
+            found: (),
+            favicon: (),
+            download_started: (),
+            download_progress: (),
+            download_finished: (),
+            download_failed: (),
+            load_failed: (),
+            security: (),
             title: (),
             progress: (),
             navigated: (),
+            visible: false,
             engine: Platform,
             page: None,
         }
@@ -58,6 +110,7 @@ impl PlatformView for WebView {
 
     fn create(&mut self, host: &mut Host<'_>) -> Result<(), PlatformViewError> {
         self.page = Some(self.engine.create(host, PageInit { url: &self.url })?);
+        self.send(PageCommand::Zoom(self.zoom));
         Ok(())
     }
 
@@ -68,12 +121,16 @@ impl PlatformView for WebView {
     }
 
     fn visibility(&mut self, visible: bool, _host: &mut Host<'_>) {
+        self.visible = visible;
         if let Some(page) = &mut self.page {
             self.engine.set_awake(page, visible);
         }
     }
 
     fn prop_changed(&mut self, name: &str, _host: &mut Host<'_>) {
+        if name == "zoom" {
+            self.send(PageCommand::Zoom(self.zoom));
+        }
         if name == "url"
             && let Some(page) = &mut self.page
         {
@@ -100,6 +157,33 @@ impl PlatformView for WebView {
         self.send(PageCommand::Reload);
     }
 
+    #[command]
+    fn copy(&mut self) {
+        self.send(PageCommand::Copy);
+    }
+    #[command]
+    fn paste(&mut self) {
+        self.send(PageCommand::Paste);
+    }
+    #[command]
+    #[byard(rename = "select_all")]
+    fn select_all(&mut self) {
+        self.send(PageCommand::SelectAll);
+    }
+    #[command]
+    fn find(&mut self, text: String, backwards: bool) {
+        self.send(PageCommand::Find(text, backwards));
+    }
+    #[command]
+    #[byard(rename = "find_clear")]
+    fn find_clear(&mut self) {
+        self.send(PageCommand::FindClear);
+    }
+    #[command]
+    #[byard(rename = "cancel_download")]
+    fn cancel_download(&mut self, id: i64) {
+        self.send(PageCommand::CancelDownload(id));
+    }
     #[command]
     fn stop(&mut self) {
         self.send(PageCommand::Stop);

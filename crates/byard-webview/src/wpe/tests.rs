@@ -16,6 +16,7 @@ use byard_core::raw_window_handle::{
 use byard_core::relay::{InputSender, Relay, WakeSlot};
 use byard_core::{InputPayload, SurfaceId, WindowContext};
 use crossbeam_channel::unbounded;
+use image::ImageEncoder as _;
 
 use super::*;
 use crate::WebView;
@@ -74,7 +75,40 @@ fn serve() -> (SocketAddr, Receiver<String>) {
             let Some(path) = request_path(&stream) else {
                 continue;
             };
-            let body = if path == "/browser" {
+            if path == "/icon.png" || path == "/favicon.ico" {
+                let mut rgba = Vec::with_capacity(16 * 16 * 4);
+                for _ in 0..16 * 16 {
+                    rgba.extend_from_slice(&[0x10, 0x80, 0xf0, 0xff]);
+                }
+                let mut png = Vec::new();
+                image::codecs::png::PngEncoder::new(&mut png)
+                    .write_image(&rgba, 16, 16, image::ExtendedColorType::Rgba8)
+                    .expect("fixture image");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    png.len()
+                );
+                let _ = stream.write_all(&png);
+                continue;
+            }
+            if path == "/file" || path == "/slow" {
+                let len = if path == "/file" { 5 } else { 1_000_000 };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=sample.txt\r\nContent-Length: {len}\r\nConnection: close\r\n\r\nhello"
+                );
+                if path == "/slow" {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(5));
+                        drop(stream);
+                    });
+                }
+                continue;
+            }
+            let body = if path == "/child" {
+                "<script>document.title=window.opener ? window.opener.document.title : 'Unrelated'</script>"
+            } else if path == "/browser" {
                 include_str!("../../tests/fixtures/browser.html")
             } else if path == "/next.html" {
                 include_str!("../../tests/fixtures/next.html")
@@ -450,6 +484,10 @@ fn absent_wpe_leaves_a_live_placeholder() {
 
 #[test]
 fn browser_events_on_loopback() {
+    if std::env::var_os("BYARD_BROWSER_FIXTURE").is_none() {
+        isolated_browser_fixture();
+        return;
+    }
     if let Err(error) = api() {
         eprintln!("skipping WPE fixture: {error}");
         return;
@@ -468,7 +506,12 @@ fn browser_events_on_loopback() {
     };
     view.create(&mut host).expect("mount WPE");
     view.visibility(true, &mut host);
-    let wait = |name: &str| {
+    let mut pending = Vec::new();
+    let mut wait = |name: &str| {
+        let pending: &mut Vec<(String, HostValue)> = &mut pending;
+        if let Some(i) = pending.iter().position(|(event, _)| event == name) {
+            return pending.remove(i).1;
+        }
         let deadline = Instant::now() + Duration::from_secs(8);
         while let Ok(input) = events.recv_deadline(deadline) {
             if let Some(InputPayload::Platform { event, value, .. }) = input.payload {
@@ -476,9 +519,254 @@ fn browser_events_on_loopback() {
                 if event == name {
                     return value;
                 }
+                pending.push((event, value));
             }
         }
         panic!("missing {name}");
     };
     assert_eq!(wait("security"), HostValue::Bool(false));
+    assert_eq!(wait("title"), HostValue::Str("Browser".into()));
+    view.find("needle".into(), false);
+    assert_eq!(wait("found"), HostValue::Int(2));
+    view.find("needle".into(), false);
+    assert_eq!(wait("found"), HostValue::Int(2));
+    view.find("needle".into(), true);
+    assert_eq!(wait("found"), HostValue::Int(2));
+    view.find("absent".into(), true);
+    assert_eq!(wait("found"), HostValue::Int(0));
+    view.find_clear();
+    assert_eq!(wait("found"), HostValue::Int(0));
+    check_favicon(&view, &mut wait);
+    view.select_all();
+    view.copy();
+    assert_eq!(wait("title"), HostValue::Str("Copied".into()));
+    view.paste();
+    assert_eq!(wait("title"), HostValue::Str("Pasted".into()));
+    check_zoom_and_popup(&mut view, &mut host, &presenter, server, &mut wait);
+    check_downloads_and_load_failure(&mut view, &mut host, server, &mut wait);
+}
+
+fn check_favicon(view: &WebView, wait: &mut impl FnMut(&str) -> HostValue) {
+    let HostValue::Str(icon) = wait("favicon") else {
+        panic!("icon path")
+    };
+    let cache_root = std::env::var_os("XDG_CACHE_HOME").expect("XDG_CACHE_HOME");
+    assert!(
+        std::path::Path::new(&icon).starts_with(&cache_root),
+        "{icon} not under {cache_root:?}"
+    );
+    assert_eq!(
+        image::image_dimensions(&icon).expect("cached PNG"),
+        (16, 16)
+    );
+    let decoded = image::open(&icon).expect("open cached PNG").to_rgba8();
+    assert_eq!(decoded.get_pixel(0, 0).0, [0x10, 0x80, 0xf0, 0xff]);
+    let icon_mtime = std::fs::metadata(&icon)
+        .expect("stat icon")
+        .modified()
+        .expect("mtime");
+    if let Some(page) = view.page.as_ref() {
+        page.worker.send(Request::Inspect(
+            page.id,
+            Box::new(|page| unsafe {
+                icons::changed(page.web.ptr(), NULL, NULL);
+            }),
+        ));
+    }
+    assert_eq!(wait("favicon"), HostValue::Str(icon.clone()));
+    assert_eq!(
+        std::fs::metadata(&icon)
+            .expect("stat icon")
+            .modified()
+            .expect("mtime"),
+        icon_mtime
+    );
+}
+
+fn check_downloads_and_load_failure(
+    view: &mut WebView,
+    host: &mut Host<'_>,
+    server: SocketAddr,
+    wait: &mut impl FnMut(&str) -> HostValue,
+) {
+    let load = |view: &mut WebView, host: &mut Host<'_>, url: String| {
+        view.url = url;
+        view.prop_changed("url", host);
+    };
+    let file_url = format!("http://{server}/file");
+    load(view, host, file_url.clone());
+    let started = wait("download_started");
+    let HostValue::Record(ref start_fields) = started else {
+        panic!("download_started record")
+    };
+    assert_eq!(start_fields[1].1, HostValue::Str(file_url));
+    assert_eq!(start_fields[2].1, HostValue::Str("sample.txt".into()));
+    let id = download_id(started);
+    assert_eq!(download_id(wait("download_progress")), id);
+    let HostValue::Record(done) = wait("download_finished") else {
+        panic!("download")
+    };
+    let HostValue::Str(path) = &done[1].1 else {
+        panic!("path")
+    };
+    let download_dir =
+        std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME")).join("Downloads");
+    assert!(
+        std::path::Path::new(path).starts_with(&download_dir),
+        "{path} not under {}",
+        download_dir.display()
+    );
+    assert_eq!(std::fs::read(path).expect("download"), b"hello");
+    load(view, host, format!("http://{server}/slow"));
+    let id = download_id(wait("download_started"));
+    view.cancel_download(id);
+    let failed_dl = wait("download_failed");
+    let HostValue::Record(ref failed_fields) = failed_dl else {
+        panic!("download_failed record")
+    };
+    assert_eq!(failed_fields[0].1, HostValue::Int(id));
+    assert!(
+        matches!(&failed_fields[1].1, HostValue::Str(reason) if !reason.is_empty()),
+        "empty download_failed reason: {failed_dl:?}"
+    );
+    load(view, host, "http://missing.invalid/missing".into());
+    let load_err = wait("load_failed");
+    assert!(
+        matches!(
+            &load_err,
+            HostValue::Record(fields)
+                if fields[0].1 == HostValue::Str(view.url.clone())
+                    && matches!(&fields[1].1, HostValue::Str(reason) if !reason.is_empty())
+        ),
+        "unexpected load_failed: {load_err:?}"
+    );
+}
+
+fn download_id(value: HostValue) -> i64 {
+    let HostValue::Record(fields) = value else {
+        panic!("download record")
+    };
+    let HostValue::Int(id) = fields[0].1 else {
+        panic!("download ID")
+    };
+    id
+}
+
+fn isolated_browser_fixture() {
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = TempDir(std::env::temp_dir().join(format!("byard-browser-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir(&root.0).expect("fixture directory");
+    std::fs::write(
+        root.0.join("user-dirs.dirs"),
+        format!("XDG_DOWNLOAD_DIR=\"{}/Downloads\"\n", root.0.display()),
+    )
+    .expect("XDG directories");
+    let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "wpe::tests::browser_events_on_loopback",
+            "--nocapture",
+        ])
+        .env("BYARD_BROWSER_FIXTURE", "1")
+        .env("XDG_CONFIG_HOME", &root.0)
+        .env("XDG_CACHE_HOME", &root.0)
+        .env("HOME", &root.0)
+        .status()
+        .expect("run fixture");
+    assert!(status.success(), "{status}");
+}
+
+fn check_zoom_and_popup(
+    view: &mut WebView,
+    host: &mut Host<'_>,
+    presenter: &Presenter,
+    server: SocketAddr,
+    wait: &mut impl FnMut(&str) -> HostValue,
+) {
+    let inspect = |view: &WebView, f: Box<dyn FnOnce(&WebKitPage) + Send>| {
+        let page = view.page.as_ref().expect("live page");
+        page.worker.send(Request::Inspect(page.id, f));
+    };
+    view.zoom = 1.25;
+    view.prop_changed("zoom", host);
+    let (send, recv) = unbounded();
+    inspect(
+        view,
+        Box::new(move |page| {
+            let _ = send.send(unsafe { (page.api.webkit_web_view_get_zoom_level)(page.web.ptr()) });
+        }),
+    );
+    assert!((recv.recv_timeout(Duration::from_secs(2)).expect("zoom") - 1.25).abs() < f64::EPSILON);
+    let click = |button| {
+        inspect(
+            view,
+            Box::new(move |page| unsafe {
+                let api = page.api;
+                for kind in [1, 2] {
+                    let event = (api.wpe_event_pointer_button_new)(
+                        kind,
+                        page.view,
+                        0,
+                        1,
+                        0,
+                        button,
+                        20.0,
+                        20.0,
+                        u32::from(kind == 1),
+                    );
+                    (api.wpe_view_event)(page.view, event);
+                    (api.wpe_event_unref)(event);
+                }
+            }),
+        );
+    };
+    click(3);
+    assert_eq!(
+        wait("context"),
+        browser::record([
+            ("x", HostValue::Int(20)),
+            ("y", HostValue::Int(20)),
+            ("link", HostValue::Str(format!("http://{server}/child"))),
+            ("image", HostValue::Str(format!("http://{server}/icon.png"))),
+            ("selection", HostValue::Bool(false))
+        ])
+    );
+    click(1);
+    assert_eq!(
+        wait("open_tab"),
+        HostValue::Str(format!("http://{server}/child"))
+    );
+    let (mut child_host, child_events, _child_relay, _child_slot) = self::host(&presenter.texture);
+    let mut child = WebView::default();
+    child.create(&mut child_host).expect("mount child");
+    child.url = format!("http://{server}/child");
+    child.prop_changed("url", &mut child_host);
+    child.visibility(true, &mut child_host);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut saw_title = false;
+    let mut saw_security = false;
+    while !(saw_title && saw_security) {
+        let input = child_events
+            .recv_deadline(deadline)
+            .expect("related page event");
+        if let Some(InputPayload::Platform { event, value, .. }) = input.payload {
+            if event == "title"
+                && let HostValue::Str(ref title) = value
+                && !title.is_empty()
+            {
+                assert_eq!(title, "Pasted");
+                saw_title = true;
+            } else if event == "security" {
+                assert_eq!(value, HostValue::Bool(false));
+                saw_security = true;
+            }
+        }
+    }
+    child.destroy(&mut child_host);
 }

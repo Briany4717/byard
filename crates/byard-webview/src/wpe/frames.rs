@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::os::fd::BorrowedFd;
 use std::sync::Once;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use byard::render::{
     DmaBufPlane, ExternalChain, ExternalFd, ExternalSource, ExternalSync, PlatformTexture,
@@ -40,7 +41,6 @@ pub(super) struct Frames {
     wake: Wake,
     current: RefCell<Option<Buffers>>,
     retired: RefCell<HashMap<u64, Buffers>>,
-    next_id: Cell<u64>,
     replace: Cell<bool>,
     warned: Once,
 }
@@ -54,15 +54,14 @@ impl Frames {
             wake,
             current: RefCell::default(),
             retired: RefCell::default(),
-            next_id: Cell::new(0),
             replace: Cell::new(false),
             warned: Once::new(),
         }
     }
 
     fn new_buffers(&self) -> Buffers {
-        let id = self.next_id.get();
-        self.next_id.set(id.wrapping_add(1));
+        static NEXT_CHAIN: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_CHAIN.fetch_add(1, Ordering::Relaxed);
         let rendered = self.worker.clone();
         let released = self.worker.clone();
         let page = self.page;
@@ -199,7 +198,13 @@ pub(super) unsafe extern "C" fn render_buffer(
             .cast::<Frames>()
             .as_ref()
     }) else {
-        return 0;
+        // A related view can produce a frame before the shell mounts it
+        // or after it unmounts. Return the unused buffer to its producer.
+        unsafe {
+            (api.wpe_view_buffer_rendered)(view, buffer);
+            (api.wpe_view_buffer_released)(view, buffer);
+        }
+        return 1;
     };
     match frames.rendered_buffer(api, buffer) {
         Ok(()) => 1,

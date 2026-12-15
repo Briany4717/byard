@@ -13,6 +13,7 @@ rust-version.workspace = true
 byard = { path = "../byard", version = "0.2.0-beta.1", default-features = false, features = ["platform-textures"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+image = { workspace = true, features = ["png"] }
 libloading = "0.8.9"
 libc = "0.2"
 byard-core.workspace = true

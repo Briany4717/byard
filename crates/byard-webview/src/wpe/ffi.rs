@@ -12,7 +12,12 @@ pub(super) type Ptr = *mut c_void;
 pub(super) type GType = usize;
 type ClassInit = unsafe extern "C" fn(Ptr, Ptr);
 type Destroy = unsafe extern "C" fn(Ptr);
-type Notify = unsafe extern "C" fn(Ptr, Ptr, Ptr);
+#[repr(C)]
+pub(super) struct Error {
+    pub domain: u32,
+    pub code: c_int,
+    pub message: *const c_char,
+}
 type FdSource = unsafe extern "C" fn(c_int, c_uint, Ptr) -> c_int;
 
 #[repr(C)]
@@ -49,16 +54,16 @@ pub(super) struct ViewClass {
 }
 
 macro_rules! symbols {
-    ($($name:ident: $ty:ty),+ $(,)?) => {
+    ($($(#[$attr:meta])* $name:ident: $ty:ty),+ $(,)?) => {
         pub(super) struct Api {
             _library: Library,
-            $(pub $name: $ty,)+
+            $( $(#[$attr])* pub $name: $ty,)+
         }
 
         impl Api {
             unsafe fn symbols(library: Library) -> Result<Self, libloading::Error> {
                 Ok(Self {
-                    $($name: unsafe {
+                    $( $(#[$attr])* $name: unsafe {
                         *library.get(concat!(stringify!($name), "\0").as_bytes())?
                     },)+
                     _library: library,
@@ -69,6 +74,52 @@ macro_rules! symbols {
 }
 
 symbols! {
+    webkit_network_error_quark: unsafe extern "C" fn()->u32,
+    webkit_policy_error_quark: unsafe extern "C" fn()->u32,
+    g_source_remove: unsafe extern "C" fn(u32)->c_int,
+    g_timeout_add: unsafe extern "C" fn(u32, unsafe extern "C" fn(Ptr)->i32, Ptr)->u32,
+    webkit_web_view_get_find_controller: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_find_controller_get_web_view: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_find_controller_get_search_text: unsafe extern "C" fn(Ptr) -> *const c_char,
+    webkit_find_controller_search: unsafe extern "C" fn(Ptr, *const c_char, c_uint, c_uint),
+    webkit_find_controller_search_next: unsafe extern "C" fn(Ptr),
+    webkit_find_controller_search_previous: unsafe extern "C" fn(Ptr),
+    webkit_find_controller_search_finish: unsafe extern "C" fn(Ptr),
+    webkit_web_view_set_zoom_level: unsafe extern "C" fn(Ptr, c_double),
+    webkit_web_view_execute_editing_command: unsafe extern "C" fn(Ptr, *const c_char),
+    webkit_web_view_get_tls_info: unsafe extern "C" fn(Ptr, *mut Ptr, *mut c_uint) -> c_int,
+    webkit_context_menu_get_position: unsafe extern "C" fn(Ptr, *mut c_int, *mut c_int) -> c_int,
+    webkit_hit_test_result_get_link_uri: unsafe extern "C" fn(Ptr) -> *const c_char,
+    webkit_hit_test_result_get_image_uri: unsafe extern "C" fn(Ptr) -> *const c_char,
+    webkit_hit_test_result_context_is_selection: unsafe extern "C" fn(Ptr) -> c_int,
+    webkit_navigation_action_get_request: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_uri_request_get_uri: unsafe extern "C" fn(Ptr) -> *const c_char,
+    webkit_network_session_get_website_data_manager: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_website_data_manager_set_favicons_enabled: unsafe extern "C" fn(Ptr, c_int),
+    webkit_web_view_get_page_icons: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_image_list_get_length: unsafe extern "C" fn(Ptr) -> usize,
+    webkit_image_list_get: unsafe extern "C" fn(Ptr, usize) -> Ptr,
+    webkit_image_get_width: unsafe extern "C" fn(Ptr) -> c_int,
+    webkit_image_get_height: unsafe extern "C" fn(Ptr) -> c_int,
+    webkit_image_get_stride: unsafe extern "C" fn(Ptr) -> c_uint,
+    webkit_image_as_bytes: unsafe extern "C" fn(Ptr) -> Ptr,
+    g_bytes_get_data: unsafe extern "C" fn(Ptr, *mut usize) -> Ptr,
+    g_get_user_cache_dir: unsafe extern "C" fn() -> *const c_char,
+    g_get_user_special_dir: unsafe extern "C" fn(c_int) -> *const c_char,
+    webkit_download_get_request: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_download_get_web_view: unsafe extern "C" fn(Ptr) -> Ptr,
+    webkit_download_get_estimated_progress: unsafe extern "C" fn(Ptr) -> c_double,
+    webkit_download_set_destination: unsafe extern "C" fn(Ptr, *const c_char),
+    webkit_download_get_destination: unsafe extern "C" fn(Ptr) -> *const c_char,
+    webkit_download_cancel: unsafe extern "C" fn(Ptr),
+    #[cfg(test)]
+    wpe_event_pointer_button_new: unsafe extern "C" fn(c_int, Ptr, c_int, c_uint, c_uint, c_uint, c_double, c_double, c_uint) -> Ptr,
+    #[cfg(test)]
+    wpe_view_event: unsafe extern "C" fn(Ptr, Ptr),
+    #[cfg(test)]
+    wpe_event_unref: unsafe extern "C" fn(Ptr),
+    #[cfg(test)]
+    webkit_web_view_get_zoom_level: unsafe extern "C" fn(Ptr) -> c_double,
     g_object_get_type: unsafe extern "C" fn() -> GType,
     g_object_new: unsafe extern "C" fn(GType, *const c_char, ...) -> Ptr,
     g_object_ref: unsafe extern "C" fn(Ptr) -> Ptr,
@@ -76,7 +127,7 @@ symbols! {
     g_object_take_ref: unsafe extern "C" fn(Ptr) -> Ptr,
     g_object_set_data_full: unsafe extern "C" fn(Ptr, *const c_char, Ptr, Option<Destroy>),
     g_object_get_data: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr,
-    g_signal_connect_data: unsafe extern "C" fn(Ptr, *const c_char, Notify, Ptr, Ptr, c_uint) -> libc::c_ulong,
+    g_signal_connect_data: unsafe extern "C" fn(Ptr, *const c_char, *const c_void, Ptr, Ptr, c_uint) -> libc::c_ulong,
     g_type_query: unsafe extern "C" fn(GType, *mut TypeQuery),
     g_type_register_static_simple: unsafe extern "C" fn(GType, *const c_char, c_uint, Option<ClassInit>, c_uint, Ptr, c_uint) -> GType,
     g_type_check_instance_is_a: unsafe extern "C" fn(Ptr, GType) -> c_int,

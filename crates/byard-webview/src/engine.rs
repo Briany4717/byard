@@ -1,11 +1,18 @@
 use byard::render::{Host, PhysicalSize, PlatformViewError};
 
-#[derive(Clone, Copy)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum PageCommand {
     Back,
     Forward,
     Reload,
     Stop,
+    Copy,
+    Paste,
+    SelectAll,
+    Find(String, bool),
+    FindClear,
+    CancelDownload(i64),
+    Zoom(f64),
 }
 
 pub(crate) struct PageInit<'a> {

@@ -1,7 +1,10 @@
 //! WPE's `GLib` main loop and all its objects live on a dedicated thread.
 
+mod browser;
+mod downloads;
 mod ffi;
 mod frames;
+mod icons;
 mod platform;
 #[cfg(test)]
 mod tests;
@@ -97,6 +100,8 @@ struct NewPage {
 }
 
 enum Request {
+    #[cfg(test)]
+    Inspect(u64, Box<dyn FnOnce(&WebKitPage) + Send>),
     Create(u64, NewPage),
     Load(u64, String),
     Command(u64, PageCommand),
@@ -204,6 +209,12 @@ impl RunLoop {
 
     fn dispatch(&mut self, request: Request) {
         match request {
+            #[cfg(test)]
+            Request::Inspect(id, inspect) => {
+                if let Some(page) = self.pages.get(&id) {
+                    inspect(page);
+                }
+            }
             Request::Create(id, init) => match self.make_page(id, init) {
                 Ok(page) => {
                     self.pages.insert(id, page);
@@ -218,22 +229,42 @@ impl RunLoop {
                 self.pages.remove(&id);
             }
             Request::Load(id, url) => {
-                if let Some(page) = self.pages.get(&id) {
+                if !url.is_empty()
+                    && let Some((child, opener)) = browser::take_child(self.api, &url)
+                    && let Some(platform) = &self.platform
+                    && let Some(existing) = self.pages.get(&id)
+                {
+                    match WebKitPage::adopt(self.api, platform, existing, child, opener, &url) {
+                        Ok(adopted) => {
+                            self.pages.insert(id, adopted);
+                        }
+                        Err(error) => eprintln!("byard: {error}"),
+                    }
+                } else if let Some(page) = self.pages.get(&id) {
                     page.load(&url);
                 }
             }
             Request::Command(id, command) => {
-                if let Some(page) = self.pages.get(&id) {
+                if let Some(page) = self.pages.get_mut(&id) {
+                    if let PageCommand::Zoom(level) = command
+                        && level.is_finite()
+                        && level > 0.0
+                    {
+                        page.zoom = level;
+                    }
                     page.command(command);
                 }
             }
             Request::Resize(id, size, scale) => {
-                if let Some(page) = self.pages.get(&id) {
+                if let Some(page) = self.pages.get_mut(&id) {
+                    page.size = size;
+                    page.scale = scale;
                     page.resize(size, scale);
                 }
             }
             Request::Visible(id, visible) => {
-                if let Some(page) = self.pages.get(&id) {
+                if let Some(page) = self.pages.get_mut(&id) {
+                    page.visible = visible;
                     page.visible(visible);
                 }
             }
@@ -302,6 +333,13 @@ impl WebKitPlatform {
                         "WPE WebKit could not create a network session".into(),
                     )
                 })?;
+        downloads::install(api, session.ptr());
+        unsafe {
+            let manager = (api.webkit_network_session_get_website_data_manager)(session.ptr());
+            if !manager.is_null() {
+                (api.webkit_website_data_manager_set_favicons_enabled)(manager, 1);
+            }
+        }
         Ok(Self {
             gpu,
             display,
@@ -313,9 +351,31 @@ impl WebKitPlatform {
 
 struct WebKitPage {
     api: &'static Api,
+    id: u64,
+    worker: Worker,
+    texture: PlatformTexture,
+    emitter: PlatformEmitter,
+    wake: Wake,
+    size: PhysicalSize,
+    scale: f64,
+    visible: bool,
+    zoom: f64,
     web: Object,
+    _opener: Option<Object>,
     view: Ptr,
     frames: Box<Frames>,
+}
+
+struct PageAttach {
+    id: u64,
+    worker: Worker,
+    texture: PlatformTexture,
+    emitter: PlatformEmitter,
+    wake: Wake,
+    size: PhysicalSize,
+    scale: f64,
+    visible: bool,
+    zoom: f64,
 }
 
 impl WebKitPage {
@@ -326,26 +386,103 @@ impl WebKitPage {
         worker: Worker,
         init: NewPage,
     ) -> Result<Self, PlatformViewError> {
-        let mut frames = Box::new(Frames::new(id, worker, init.texture, init.wake.clone()));
-        // SAFETY: this constructs the WebKit view with our live WPEDisplay,
-        // and all GObjects and signal callbacks are confined to the WPE thread.
-        unsafe {
-            let web = Object::from_full(
-                api,
-                (api.g_object_new)(
-                    (api.webkit_web_view_get_type)(),
-                    c"display".as_ptr(),
-                    platform.display.ptr(),
-                    c"web-context".as_ptr(),
-                    platform.context.ptr(),
-                    c"network-session".as_ptr(),
-                    platform.session.ptr(),
-                    NULL,
-                ),
-            )
+        let child = if init.url.is_empty() {
+            None
+        } else {
+            browser::take_child(api, &init.url)
+        };
+        let (child, opener) = child.unzip();
+        let adopted = child.is_some();
+        let web = child
+            .or_else(|| {
+                // SAFETY: constructs the WebKitWebView with our display, context, and session.
+                unsafe {
+                    Object::from_full(
+                        api,
+                        (api.g_object_new)(
+                            (api.webkit_web_view_get_type)(),
+                            c"display".as_ptr(),
+                            platform.display.ptr(),
+                            c"web-context".as_ptr(),
+                            platform.context.ptr(),
+                            c"network-session".as_ptr(),
+                            platform.session.ptr(),
+                            NULL,
+                        ),
+                    )
+                }
+            })
             .ok_or_else(|| {
                 PlatformViewError::Failed("WPE WebKit could not create a page".into())
             })?;
+        Self::attach(
+            api,
+            platform,
+            PageAttach {
+                id,
+                worker,
+                texture: init.texture,
+                emitter: init.emitter,
+                wake: init.wake,
+                size: init.size,
+                scale: init.scale,
+                visible: false,
+                zoom: 1.0,
+            },
+            web,
+            opener,
+            adopted,
+            &init.url,
+        )
+    }
+
+    fn adopt(
+        api: &'static Api,
+        platform: &WebKitPlatform,
+        existing: &Self,
+        web: Object,
+        opener: Object,
+        url: &str,
+    ) -> Result<Self, PlatformViewError> {
+        Self::attach(
+            api,
+            platform,
+            PageAttach {
+                id: existing.id,
+                worker: existing.worker.clone(),
+                texture: existing.texture.clone(),
+                emitter: existing.emitter.clone(),
+                wake: existing.wake.clone(),
+                size: existing.size,
+                scale: existing.scale,
+                visible: existing.visible,
+                zoom: existing.zoom,
+            },
+            web,
+            Some(opener),
+            true,
+            url,
+        )
+    }
+
+    fn attach(
+        api: &'static Api,
+        platform: &WebKitPlatform,
+        config: PageAttach,
+        web: Object,
+        opener: Option<Object>,
+        adopted: bool,
+        url: &str,
+    ) -> Result<Self, PlatformViewError> {
+        let mut frames = Box::new(Frames::new(
+            config.id,
+            config.worker.clone(),
+            config.texture.clone(),
+            config.wake.clone(),
+        ));
+        // SAFETY: this wires the WebKit view with our live WPEDisplay,
+        // and all GObjects and signal callbacks are confined to the WPE thread.
+        unsafe {
             let view = (api.webkit_web_view_get_wpe_view)(web.ptr());
             if view.is_null() {
                 return Err(PlatformViewError::Failed(
@@ -357,8 +494,8 @@ impl WebKitPage {
                 web.ptr(),
                 c"byard-page-events".as_ptr(),
                 Box::into_raw(Box::new(PageEvents {
-                    emitter: init.emitter,
-                    wake: init.wake,
+                    emitter: config.emitter.clone(),
+                    wake: config.wake.clone(),
                 }))
                 .cast(),
                 Some(drop_emitter),
@@ -371,11 +508,22 @@ impl WebKitPage {
                 (c"notify::estimated-load-progress", progress),
                 (c"notify::uri", navigated),
             ] {
-                (api.g_signal_connect_data)(web.ptr(), signal.as_ptr(), notify, NULL, NULL, 0);
+                (api.g_signal_connect_data)(web.ptr(), signal.as_ptr(), notify as _, NULL, NULL, 0);
             }
+            browser::install(api, web.ptr());
             let page = Self {
                 api,
+                id: config.id,
+                worker: config.worker,
+                texture: config.texture,
+                emitter: config.emitter,
+                wake: config.wake,
+                size: config.size,
+                scale: config.scale,
+                visible: config.visible,
+                zoom: config.zoom,
                 web,
+                _opener: opener,
                 view,
                 frames,
             };
@@ -391,9 +539,20 @@ impl WebKitPage {
                 // Keep the toplevel active without creating an OS window.
                 (api.wpe_toplevel_state_changed)(toplevel.ptr(), 1 << 2);
             }
-            page.resize(init.size, init.scale);
-            page.visible(false);
-            page.load(&init.url);
+            page.resize(page.size, page.scale);
+            page.visible(page.visible);
+            if (page.zoom - 1.0).abs() > f64::EPSILON {
+                page.command(PageCommand::Zoom(page.zoom));
+            }
+            if adopted {
+                navigated(page.web.ptr(), NULL, NULL);
+                title(page.web.ptr(), NULL, NULL);
+                progress(page.web.ptr(), NULL, NULL);
+                icons::changed(page.web.ptr(), NULL, NULL);
+                browser::emit_security(page.web.ptr());
+            } else {
+                page.load(url);
+            }
             Ok(page)
         }
     }
@@ -414,14 +573,7 @@ impl WebKitPage {
     }
 
     fn command(&self, command: PageCommand) {
-        let action = match command {
-            PageCommand::Back => self.api.webkit_web_view_go_back,
-            PageCommand::Forward => self.api.webkit_web_view_go_forward,
-            PageCommand::Reload => self.api.webkit_web_view_reload,
-            PageCommand::Stop => self.api.webkit_web_view_stop_loading,
-        };
-        // SAFETY: self owns the live view on the WPE thread.
-        unsafe { action(self.web.ptr()) };
+        browser::command(self.api, self.web.ptr(), command);
     }
 
     #[expect(
@@ -458,7 +610,15 @@ impl WebKitPage {
 impl Drop for WebKitPage {
     fn drop(&mut self) {
         // SAFETY: remove the borrow of Frames before releasing the WebKit view.
-        unsafe { (self.api.g_object_set_data_full)(self.view, VIEW_DATA.as_ptr(), NULL, None) };
+        unsafe {
+            (self.api.g_object_set_data_full)(self.view, VIEW_DATA.as_ptr(), NULL, None);
+            (self.api.g_object_set_data_full)(
+                self.web.ptr(),
+                c"byard-page-events".as_ptr(),
+                NULL,
+                None,
+            );
+        }
     }
 }
 
@@ -474,6 +634,9 @@ unsafe extern "C" fn drop_emitter(ptr: Ptr) {
 
 fn emit(web: Ptr, event: &str, value: impl FnOnce(&Api) -> Option<HostValue>) {
     let Ok(api) = api() else { return };
+    if web.is_null() {
+        return;
+    }
     // SAFETY: the notification holds a live view, and its emitter is owned by it.
     let ptr = unsafe { (api.g_object_get_data)(web, c"byard-page-events".as_ptr()) };
     if let Some(events) = unsafe { ptr.cast::<PageEvents>().as_ref() }

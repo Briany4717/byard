@@ -103,7 +103,7 @@ pub use byard_core::render;
 /// and the prop assignment behind it, leaving the drawing to the author.
 pub use byard_macro::native_view;
 
-/// Exposes `#[command]` methods on a native view's `impl NativeView` block to
+/// Exposes `#[command]` methods on a native or platform view's `impl` block to
 /// byld as `name.method(args)` (RFC-0070 §4).
 pub use byard_macro::commands;
 /// Marks a Rust struct as a platform view (RFC-0069 §2): the Rust half of an OS

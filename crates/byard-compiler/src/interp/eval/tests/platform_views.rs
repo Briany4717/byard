@@ -39,6 +39,11 @@ impl PlatformViewMeta for Probe {
             layout: false,
         }],
         events: &["picked"],
+        commands: &[byard_core::render::NativeCommand {
+            name: "doThing",
+            args: &[NativePropType::Int],
+            returns: None,
+        }],
     };
 
     fn create() -> Box<dyn PlatformView> {
@@ -376,6 +381,7 @@ fn a_snapshot_is_drawn_instead_of_the_placeholder() {
             name: "PicturedProbe",
             props: &[],
             events: &[],
+            commands: &[],
         };
 
         fn create() -> Box<dyn PlatformView> {
@@ -1010,5 +1016,131 @@ fn an_idle_window_with_a_static_platform_view_has_zero_logic_wakes() {
             .iter()
             .flatten()
             .all(|e| !e.wake_slot.is_dirty()))
+    );
+}
+
+#[test]
+fn a_platform_view_command_is_checked_for_name_arity_type_and_arms() {
+    // Unknown command with suggestion.
+    let (interp, _tree, _rx) = wired(
+        "View V() {
+            Probe #[label: \"x\"] as probe
+            on mount => probe.doThng(3)
+        }",
+    );
+    assert!(
+        interp.errors().iter().any(|e| {
+            e.kind() == "UnknownCommand"
+                && matches!(
+                    e,
+                    CompileError::UnknownCommand { hint: Some(h), .. } if h == "doThing"
+                )
+        }),
+        "{:?}",
+        interp.errors()
+    );
+
+    // Wrong argument count.
+    let (interp, _tree, _rx) = wired(
+        "View V() {
+            Probe #[label: \"x\"] as probe
+            on mount => probe.doThing()
+        }",
+    );
+    assert!(
+        interp.errors().iter().any(|e| e.kind() == "ArityMismatch"),
+        "{:?}",
+        interp.errors()
+    );
+
+    // Wrong argument type.
+    let (interp, _tree, _rx) = wired(
+        "View V() {
+            Probe #[label: \"x\"] as probe
+            on mount => probe.doThing(\"three\")
+        }",
+    );
+    assert!(
+        interp
+            .errors()
+            .iter()
+            .any(|e| e.kind() == "CommandArgumentTypeMismatch"),
+        "{:?}",
+        interp.errors()
+    );
+
+    // `ok` and `err` arms are refused on a platform view command.
+    for action in [
+        "probe.doThing(3) ok v => {}",
+        "probe.doThing(3) err e => {}",
+    ] {
+        let (interp, _tree, _rx) = wired(&format!(
+            "View V() {{
+                Probe #[label: \"x\"] as probe
+                on mount => {action}
+            }}"
+        ));
+        assert!(
+            interp
+                .errors()
+                .iter()
+                .any(|e| e.kind() == "PlatformCommandHasNoReply"),
+            "{action}: {:?}",
+            interp.errors()
+        );
+    }
+
+    // `each` arm is refused as NotAStream.
+    let (interp, _tree, _rx) = wired(
+        "View V() {
+            Probe #[label: \"x\"] as probe
+            on mount => probe.doThing(3) each v => {}
+        }",
+    );
+    assert!(
+        interp.errors().iter().any(|e| e.kind() == "NotAStream"),
+        "{:?}",
+        interp.errors()
+    );
+
+    // Non-data argument is reported at runtime.
+    let (mut interp, tree, _rx) = wired(
+        "View V() {
+            fn helper(n: Int) => n
+            Probe #[label: \"x\"] as probe
+            on mount => probe.doThing(helper)
+        }",
+    );
+    render(&mut interp, &tree);
+    assert!(
+        interp
+            .errors()
+            .iter()
+            .any(|e| e.kind() == "NonDataCommandArg"),
+        "{:?}",
+        interp.errors()
+    );
+}
+
+#[test]
+fn a_platform_view_command_before_its_element_still_reaches_the_view() {
+    let (mut interp, tree, rx) = wired(
+        "View V() {
+            on mount => probe.doThing(7)
+            Probe #[label: \"x\"] as probe
+        }",
+    );
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    render(&mut interp, &tree);
+    interp.tick();
+    assert_eq!(interp.platform_commands("probe").unwrap(), ["doThing(7)"]);
+    let changes = drain(&rx);
+    assert!(
+        changes.iter().any(|c| matches!(
+            c,
+            PlatformViewChange::Command { name, args, .. }
+                if name == "doThing" && *args == HostValue::List(vec![HostValue::Int(7)])
+        )),
+        "{changes:?}"
     );
 }

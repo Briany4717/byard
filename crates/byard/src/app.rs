@@ -1915,14 +1915,12 @@ fn check_declared_views(
         "native_views"
     };
     for view in declared {
-        // A platform view has props and events only; commands are a native
-        // view's (RFC-0070 §4).
         let found: Option<(
             &[byard_core::render::NativeProp],
             &[&str],
             &[registry::NativeCommand],
         )> = if platform {
-            byard_core::render::platform::info(&view.name).map(|i| (i.props, i.events, &[][..]))
+            byard_core::render::platform::info(&view.name).map(|i| (i.props, i.events, i.commands))
         } else {
             registry::info(&view.name).map(|i| (i.props, i.events, i.commands))
         };
@@ -2485,6 +2483,108 @@ mod tests {
             false,
         );
         assert!(retyped.is_err(), "a different type is a different command");
+    }
+
+    #[test]
+    fn a_platform_view_command_declaration_that_does_not_match_its_view_is_refused() {
+        use byard_core::render::registry::{DeclaredCommand, NativeCommand, NativePropType};
+        use byard_core::render::{
+            Host, NativeProps, PlatformView, PlatformViewError, PlatformViewInfo, PlatformViewMeta,
+        };
+        use byard_project::manifest::NativeViewDecl;
+
+        #[derive(Default)]
+        struct DriftPlatformBrowser;
+
+        impl NativeProps for DriftPlatformBrowser {}
+
+        impl PlatformView for DriftPlatformBrowser {
+            fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
+                Ok(())
+            }
+
+            fn commands() -> &'static [NativeCommand]
+            where
+                Self: Sized,
+            {
+                &[
+                    NativeCommand {
+                        name: "goBack",
+                        args: &[],
+                        returns: None,
+                    },
+                    NativeCommand {
+                        name: "find",
+                        args: &[NativePropType::Str],
+                        returns: None,
+                    },
+                ]
+            }
+        }
+
+        impl PlatformViewMeta for DriftPlatformBrowser {
+            const INFO: PlatformViewInfo = PlatformViewInfo {
+                name: "DriftPlatformBrowser",
+                props: &[],
+                events: &[],
+                commands: &[],
+            };
+
+            fn create() -> Box<dyn PlatformView> {
+                Box::new(Self)
+            }
+        }
+
+        byard_core::render::platform::register::<DriftPlatformBrowser>();
+
+        let declared = |commands: Vec<DeclaredCommand>| {
+            vec![NativeViewDecl {
+                name: "DriftPlatformBrowser".into(),
+                props: Vec::new(),
+                events: Vec::new(),
+                commands,
+            }]
+        };
+        let cmd = |name: &str, args: Vec<NativePropType>| DeclaredCommand {
+            name: name.into(),
+            args,
+            returns: None,
+        };
+        let manifest = Path::new("byard.toml");
+
+        assert!(
+            check_declared_views(
+                &declared(vec![
+                    cmd("goBack", vec![]),
+                    cmd("find", vec![NativePropType::Str]),
+                ]),
+                manifest,
+                true,
+            )
+            .is_ok()
+        );
+
+        let missing = check_declared_views(&declared(vec![cmd("goBack", vec![])]), manifest, true)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            missing.contains("platform_views.DriftPlatformBrowser.commands")
+                && missing.contains("find"),
+            "{missing}"
+        );
+
+        let wrong_arg = check_declared_views(
+            &declared(vec![
+                cmd("goBack", vec![]),
+                cmd("find", vec![NativePropType::Int]),
+            ]),
+            manifest,
+            true,
+        );
+        assert!(
+            wrong_arg.is_err(),
+            "a different argument type is a different command"
+        );
     }
 
     /// A shipped app reads its project as `byard dev` does: the theme's

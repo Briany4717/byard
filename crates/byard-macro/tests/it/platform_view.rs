@@ -87,3 +87,67 @@ fn the_macro_makes_an_instance_of_the_registered_type() {
         std::mem::size_of::<WebView>()
     );
 }
+
+#[byard::platform_view(name = "CommandBrowser")]
+#[derive(Default)]
+struct CommandBrowser {
+    #[prop]
+    url: String,
+    actions: Vec<String>,
+}
+
+#[byard::commands]
+impl PlatformView for CommandBrowser {
+    fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
+        Ok(())
+    }
+
+    #[command]
+    fn go_back(&mut self) {
+        self.actions.push("back".to_string());
+    }
+
+    #[command]
+    #[byard(rename = "findText")]
+    fn find(&mut self, query: String, case_sensitive: bool) {
+        let mut entry = query;
+        entry.push_str(if case_sensitive { ":true" } else { ":false" });
+        self.actions.push(entry);
+    }
+
+    #[command]
+    fn ping(&mut self, host: &mut Host<'_>) {
+        self.actions.push(format!("ping:{}", host.size().width));
+    }
+}
+
+#[test]
+fn platform_view_commands_populate_the_catalog_and_dispatch() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let commands = <CommandBrowser as PlatformView>::commands();
+    let names: Vec<&str> = commands.iter().map(|c| c.name).collect();
+    assert_eq!(names, ["goBack", "findText", "ping"]);
+    assert_eq!(commands[0].args, &[]);
+    assert_eq!(commands[0].returns, None);
+    assert_eq!(
+        commands[1].args,
+        &[NativePropType::Str, NativePropType::Bool]
+    );
+    assert_eq!(commands[1].returns, None);
+    assert_eq!(commands[2].args, &[]);
+    assert_eq!(commands[2].returns, None);
+
+    ONCE.call_once(|| {
+        assert!(byard::render::platform::register::<CommandBrowser>());
+    });
+    let info = byard::render::platform::info("CommandBrowser").expect("registered");
+    assert_eq!(info.commands.len(), 3);
+    assert_eq!(info.commands[0].name, "goBack");
+    assert_eq!(info.commands[1].name, "findText");
+    assert_eq!(info.commands[2].name, "ping");
+
+    let mut browser = CommandBrowser::default();
+    browser.go_back();
+    browser.find("rust".into(), true);
+    assert_eq!(browser.actions, ["back", "rust:true"]);
+}

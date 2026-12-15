@@ -895,6 +895,20 @@ pub trait PlatformView: NativeProps + 'static {
         let _ = (name, args, host);
     }
 
+    /// The commands this view exposes to `byld` (RFC-0070 §4), empty for a
+    /// view that has none.
+    ///
+    /// `#[byard::commands]` on the `impl PlatformView` block writes this from
+    /// the methods marked `#[command]`, and the catalog the compiler checks a
+    /// call against is read from here when the view is registered.
+    #[must_use]
+    fn commands() -> &'static [super::registry::NativeCommand]
+    where
+        Self: Sized,
+    {
+        &[]
+    }
+
     /// What this view says about its OS accessibility tree, or `None` for
     /// nothing of its own (RFC-0069 §8). The OS view keeps its own tree; this
     /// only adds a role or a name Byard can place.
@@ -935,6 +949,8 @@ pub struct PlatformViewInfo {
     pub props: &'static [NativeProp],
     /// The events it can raise.
     pub events: &'static [&'static str],
+    /// The commands it exposes, empty for a view that has none.
+    pub commands: &'static [super::registry::NativeCommand],
 }
 
 /// A platform view that can be registered: it knows its catalog entry and how
@@ -970,8 +986,13 @@ pub fn register<V: PlatformViewMeta>() -> bool {
     if registry.iter().any(|e| e.info.name == V::INFO.name) {
         return false;
     }
+    let mut info = V::INFO;
+    let commands = <V as PlatformView>::commands();
+    if !commands.is_empty() {
+        info.commands = commands;
+    }
     registry.push(Entry {
-        info: V::INFO,
+        info,
         factory: <V as PlatformViewMeta>::create,
     });
     true
@@ -990,15 +1011,17 @@ impl PlatformView for StandIn {
     }
 }
 
-/// Declares a platform view by name, properties and events for a tool that
-/// cannot link the Rust implementing it (RFC-0069 §Q8): `byard check`,
-/// `byard dev` and the editor read `[platform_views]` from the manifest.
+/// Declares a platform view by name, properties, events and commands for a
+/// tool that cannot link the Rust implementing it (RFC-0069 §Q8, RFC-0070
+/// §4): `byard check`, `byard dev` and the editor read `[platform_views]` from
+/// the manifest.
 ///
 /// A name already registered is left alone and this returns `false`.
 pub fn declare(
     name: &str,
     props: &[crate::render::registry::DeclaredProp],
     events: &[String],
+    commands: &[crate::render::registry::DeclaredCommand],
 ) -> bool {
     let Ok(mut registry) = REGISTRY.write() else {
         return false;
@@ -1018,11 +1041,20 @@ pub fn declare(
         .iter()
         .map(|event| &*Box::leak(event.clone().into_boxed_str()))
         .collect();
+    let commands: Vec<super::registry::NativeCommand> = commands
+        .iter()
+        .map(|c| super::registry::NativeCommand {
+            name: Box::leak(c.name.clone().into_boxed_str()),
+            args: Box::leak(c.args.clone().into_boxed_slice()),
+            returns: c.returns,
+        })
+        .collect();
     registry.push(Entry {
         info: PlatformViewInfo {
             name: Box::leak(name.to_string().into_boxed_str()),
             props: Box::leak(props.into_boxed_slice()),
             events: Box::leak(events.into_boxed_slice()),
+            commands: Box::leak(commands.into_boxed_slice()),
         },
         factory: || Box::new(StandIn),
     });
@@ -1401,6 +1433,17 @@ mod tests {
             fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
                 Ok(())
             }
+
+            fn commands() -> &'static [crate::render::registry::NativeCommand]
+            where
+                Self: Sized,
+            {
+                &[crate::render::registry::NativeCommand {
+                    name: "reload",
+                    args: &[NativePropType::Bool],
+                    returns: None,
+                }]
+            }
         }
         impl PlatformViewMeta for Registered {
             const INFO: PlatformViewInfo = PlatformViewInfo {
@@ -1411,6 +1454,7 @@ mod tests {
                     layout: false,
                 }],
                 events: &["changed"],
+                commands: &[],
             };
             fn create() -> Box<dyn PlatformView> {
                 Box::new(Self)
@@ -1421,6 +1465,10 @@ mod tests {
         let info = info("PlatformRegisteredProbe").unwrap();
         assert_eq!(info.props[0].name, "value");
         assert_eq!(info.events, ["changed"]);
+        assert_eq!(info.commands.len(), 1);
+        assert_eq!(info.commands[0].name, "reload");
+        assert_eq!(info.commands[0].args, &[NativePropType::Bool]);
+        assert_eq!(info.commands[0].returns, None);
         assert!(names().contains(&"PlatformRegisteredProbe"));
         assert!(create("PlatformRegisteredProbe").is_some());
         assert!(create("NothingRegistered").is_none());
@@ -1428,17 +1476,32 @@ mod tests {
 
     #[test]
     fn a_declared_view_stands_in_for_a_tool_that_cannot_link_its_rust() {
+        use crate::render::registry::DeclaredCommand;
         let props = [DeclaredProp {
             name: "url".into(),
             ty: NativePropType::Str,
             layout: false,
         }];
         let events = ["title".to_string()];
-        assert!(declare("PlatformDeclaredProbe", &props, &events));
-        assert!(!declare("PlatformDeclaredProbe", &props, &events));
+        let commands = [DeclaredCommand {
+            name: "find".into(),
+            args: vec![NativePropType::Str],
+            returns: None,
+        }];
+        assert!(declare("PlatformDeclaredProbe", &props, &events, &commands));
+        assert!(!declare(
+            "PlatformDeclaredProbe",
+            &props,
+            &events,
+            &commands
+        ));
         let info = info("PlatformDeclaredProbe").unwrap();
         assert_eq!(info.props[0].name, "url");
         assert_eq!(info.events, ["title"]);
+        assert_eq!(info.commands.len(), 1);
+        assert_eq!(info.commands[0].name, "find");
+        assert_eq!(info.commands[0].args, &[NativePropType::Str]);
+        assert_eq!(info.commands[0].returns, None);
         assert!(create("PlatformDeclaredProbe").is_some());
     }
 

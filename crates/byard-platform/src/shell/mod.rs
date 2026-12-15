@@ -42,6 +42,8 @@
 //! preedit and commit events mapped onto [`ImeEvent`](byard_core::ImeEvent)
 //! the way winit maps them (RFC-0040 §3/§4). See [`ime`].
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 #[cfg(feature = "a11y")]
 mod a11y;
 mod dnd;

@@ -238,18 +238,21 @@ impl Devices {
     }
 
     fn seat_mut(&mut self, seat: &WlSeat) -> &mut Seat {
-        if let Some(i) = self.seats.iter().position(|s| &s.proxy == seat) {
-            return &mut self.seats[i];
-        }
-        self.seats.push(Seat {
-            proxy: seat.clone(),
-            pointer: None,
-            pinch: None,
-            swipe: None,
-            keyboard: None,
-            touch: None,
-        });
-        self.seats.last_mut().expect("just pushed")
+        let i = if let Some(i) = self.seats.iter().position(|s| &s.proxy == seat) {
+            i
+        } else {
+            let i = self.seats.len();
+            self.seats.push(Seat {
+                proxy: seat.clone(),
+                pointer: None,
+                pinch: None,
+                swipe: None,
+                keyboard: None,
+                touch: None,
+            });
+            i
+        };
+        &mut self.seats[i]
     }
 
     /// The seat and the serial of the last press, for a popup's grab.
@@ -981,5 +984,90 @@ mod tests {
 
         assert_eq!(dev.end_pinch(false), None);
         assert_eq!(dev.end_swipe(false, |_| 200.0), None);
+    }
+
+    #[test]
+    fn seat_mut_inserts_once_and_reuses_existing_seat() {
+        use smithay_client_toolkit::reexports::client::Connection;
+
+        let (client, _server) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        let conn = Connection::from_socket(client).expect("connection from socket");
+        let seat = WlSeat::inert(conn.backend().downgrade());
+
+        let mut dev = Devices::default();
+        assert_eq!(&dev.seat_mut(&seat).proxy, &seat);
+        assert_eq!(dev.seats.len(), 1);
+        assert_eq!(&dev.seat_mut(&seat).proxy, &seat);
+        assert_eq!(dev.seats.len(), 1);
+    }
+
+    #[test]
+    fn seat_mut_tracks_distinct_seats_from_compositor() {
+        use smithay_client_toolkit::reexports::client::globals::{
+            GlobalListContents, registry_queue_init,
+        };
+        use smithay_client_toolkit::reexports::client::protocol::{wl_registry, wl_seat};
+        use smithay_client_toolkit::reexports::client::{Connection, Dispatch, QueueHandle};
+
+        struct State;
+
+        impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+            fn event(
+                _state: &mut Self,
+                _proxy: &wl_registry::WlRegistry,
+                _event: wl_registry::Event,
+                _data: &GlobalListContents,
+                _conn: &Connection,
+                _qh: &QueueHandle<Self>,
+            ) {
+            }
+        }
+
+        impl Dispatch<wl_seat::WlSeat, ()> for State {
+            fn event(
+                _state: &mut Self,
+                _proxy: &wl_seat::WlSeat,
+                _event: wl_seat::Event,
+                _data: &(),
+                _conn: &Connection,
+                _qh: &QueueHandle<Self>,
+            ) {
+            }
+        }
+
+        if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            return;
+        }
+        let _guard = crate::views::test_guard();
+        let Ok(conn) = Connection::connect_to_env() else {
+            return;
+        };
+        let Ok((globals, queue)) = registry_queue_init::<State>(&conn) else {
+            return;
+        };
+        let qh = queue.handle();
+        let Ok(first) = globals.bind::<wl_seat::WlSeat, _, _>(&qh, 1..=9, ()) else {
+            return;
+        };
+        let Ok(second) = globals.bind::<wl_seat::WlSeat, _, _>(&qh, 1..=9, ()) else {
+            return;
+        };
+        assert_ne!(first, second);
+
+        let mut dev = Devices::default();
+        assert_eq!(&dev.seat_mut(&first).proxy, &first);
+        assert_eq!(dev.seats.len(), 1);
+        assert_eq!(&dev.seat_mut(&second).proxy, &second);
+        assert_eq!(dev.seats.len(), 2);
+        assert_eq!(&dev.seat_mut(&first).proxy, &first);
+        assert_eq!(&dev.seat_mut(&second).proxy, &second);
+        assert_eq!(dev.seats.len(), 2);
+
+        if first.version() >= 5 {
+            first.release();
+        }
+        if second.version() >= 5 {
+            second.release();
+        }
     }
 }

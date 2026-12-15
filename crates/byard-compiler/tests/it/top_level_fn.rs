@@ -193,6 +193,28 @@ fn a_helper_that_calls_a_function_nothing_declares_is_told_the_name_is_unknown()
 }
 
 #[test]
+fn a_helper_that_returns_a_call_to_a_function_nothing_declares_is_told_the_name_is_unknown() {
+    // The call is the result itself, directly or as one branch of `?:`.
+    for body in ["missing(x)", "x == 0 ? 1 : missing(x)"] {
+        let program = resolve(&[
+            ("main.byd", "View Main() { Text(\"{twice(2)}\") }"),
+            ("helpers.byd", &format!("fn twice(x: Int) -> Int => {body}")),
+        ]);
+        let kinds = kinds(&program);
+        assert!(
+            kinds.contains(&"UnknownName"),
+            "{body}: {:?}",
+            program.errors
+        );
+        assert!(
+            !kinds.contains(&"ImpureFunction"),
+            "{body}: {:?}",
+            program.errors
+        );
+    }
+}
+
+#[test]
 fn a_lambda_parameter_inside_a_helper_is_its_own() {
     let program = resolve(&[
         ("main.byd", "View Main() { Text(\"{total([1, 2, 3])}\") }"),

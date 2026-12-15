@@ -688,6 +688,7 @@ mod tests {
             name: "LinuxHostStub",
             props: &[],
             events: &[],
+            commands: &[],
         };
 
         fn create() -> Box<dyn byard_core::render::PlatformView> {
@@ -1207,6 +1208,7 @@ mod tests {
             name: "LinuxFocusStub",
             props: &[],
             events: &[],
+            commands: &[],
         };
 
         fn create() -> Box<dyn byard_core::render::PlatformView> {

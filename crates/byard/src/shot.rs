@@ -875,6 +875,7 @@ mod tests {
                 name: "ShotSolidProbe",
                 props: &[],
                 events: &[],
+                commands: &[],
             };
 
             fn create() -> Box<dyn PlatformView> {

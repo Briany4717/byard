@@ -33,6 +33,7 @@ impl PlatformViewMeta for Probe {
         name: "OverlayReadbackProbe",
         props: &[],
         events: &[],
+        commands: &[],
     };
 
     fn create() -> Box<dyn PlatformView> {

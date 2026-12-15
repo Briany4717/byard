@@ -129,6 +129,8 @@ fn expand_impl(attr: TokenStream, item: TokenStream, platform: bool) -> TokenStr
                         ),*
                     ],
                     events: &[ #( #events ),* ],
+                    // Filled from `PlatformView::commands()` at registration.
+                    commands: &[],
                 };
 
                 fn create() -> ::std::boxed::Box<dyn ::byard::render::PlatformView> {

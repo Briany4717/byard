@@ -725,6 +725,7 @@ mod tests {
             name: "MacHostStub",
             props: &[],
             events: &[],
+            commands: &[],
         };
 
         fn create() -> Box<dyn byard_core::render::PlatformView> {

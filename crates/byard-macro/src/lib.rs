@@ -101,10 +101,10 @@ pub fn native_view(attr: TokenStream, item: TokenStream) -> TokenStream {
     native_view::expand(attr, item)
 }
 
-/// Exposes a native view's commands to `byld` (RFC-0070 §4): `#[command]`
-/// methods on the `impl NativeView` block become `name.method(args)` calls,
-/// with their byld names, argument types and return type in the view's
-/// catalog.
+/// Exposes a native or platform view's commands to `byld` (RFC-0070 §4):
+/// `#[command]` methods on the `impl NativeView` or `impl PlatformView` block
+/// become `name.method(args)` calls, with their byld names, argument types and
+/// (for native views) return type in the view's catalog.
 ///
 /// ```
 /// # use byard::bridge::HostValue;
@@ -124,10 +124,15 @@ pub fn native_view(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// }
 /// ```
 ///
-/// A command takes `&mut self`, runs on the logic thread between frames, and
-/// returns a value byld can read (`i64`, `f64`, `bool`, `String`, …), `()` or
-/// a `Result` of one. A `Result`'s error reaches the call's `err` arm; a
-/// `String` error arrives as a record with `kind` and `message`.
+/// On a `NativeView`, a command takes `&mut self`, runs on the logic thread
+/// between frames, and returns a value byld can read (`i64`, `f64`, `bool`,
+/// `String`, …), `()` or a `Result` of one. A `Result`'s error reaches the
+/// call's `err` arm; a `String` error arrives as a record with `kind` and
+/// `message`.
+///
+/// On a `PlatformView`, a command runs on the main thread and answers nothing
+/// (`()`), optionally taking a trailing `&mut Host<'_>`; raise an event through
+/// `host.emitter()` when it needs to report back.
 #[proc_macro_attribute]
 pub fn commands(_attr: TokenStream, item: TokenStream) -> TokenStream {
     command_view::expand(item.into()).into()
@@ -153,9 +158,11 @@ pub fn commands(_attr: TokenStream, item: TokenStream) -> TokenStream {
 /// ```
 ///
 /// It emits the same catalog entry `#[native_view]` does (so `byld` checks a
-/// platform view's props and events identically), and a constructor that makes
-/// a `PlatformView`. The `PlatformView` impl stays the author's: it runs on the
-/// main thread and fills the OS view Byard gives it.
+/// platform view's props, events and commands identically), and a constructor
+/// that makes a `PlatformView`. Put `#[byard::commands]` on the
+/// `impl PlatformView` block to expose `#[command]` methods. The `PlatformView`
+/// impl stays the author's: it runs on the main thread and fills the OS view
+/// Byard gives it.
 #[proc_macro_attribute]
 pub fn platform_view(attr: TokenStream, item: TokenStream) -> TokenStream {
     native_view::expand_platform(attr, item)

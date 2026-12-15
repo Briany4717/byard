@@ -47,7 +47,27 @@ impl Engine for Platform {
             .ok_or_else(|| {
                 PlatformViewError::Unsupported("WebView requires Vulkan DMA-BUF import".into())
             })?;
+        let mut gpu = gpu;
+        let subsurface = host
+            .subsurface()
+            .filter(|surface| {
+                surface.feedback().formats.iter().any(|&(code, _)| {
+                    matches!(
+                        code,
+                        byard::render::drm_fourcc::ARGB8888 | byard::render::drm_fourcc::ABGR8888
+                    )
+                })
+            })
+            .cloned();
+        if let Some(surface) = &subsurface {
+            Arc::make_mut(&mut gpu)
+                .formats
+                .clone_from(&surface.feedback().formats);
+            texture.set_subsurface_caps(true, surface.supports_alpha());
+            host.wake().frame();
+        }
         Worker::start(api)?.create(NewPage {
+            subsurface,
             gpu,
             texture,
             emitter,
@@ -87,6 +107,7 @@ impl Drop for Page {
 }
 
 struct NewPage {
+    subsurface: Option<byard_core::render::PlatformSubsurface>,
     gpu: Arc<DmaBufSupport>,
     texture: PlatformTexture,
     emitter: PlatformEmitter,
@@ -253,7 +274,9 @@ impl RunLoop {
         let Some(platform) = &self.platform else {
             return Err(PlatformViewError::Failed("ByardDisplay unavailable".into()));
         };
-        if *platform.gpu != *init.gpu {
+        if platform.gpu.primary_node != init.gpu.primary_node
+            || platform.gpu.render_node != init.gpu.render_node
+        {
             return Err(PlatformViewError::Unsupported(
                 "WebView requires the same Vulkan device for every page".into(),
             ));
@@ -326,7 +349,13 @@ impl WebKitPage {
         worker: Worker,
         init: NewPage,
     ) -> Result<Self, PlatformViewError> {
-        let mut frames = Box::new(Frames::new(id, worker, init.texture, init.wake.clone()));
+        let mut frames = Box::new(Frames::new(
+            id,
+            worker,
+            init.texture,
+            init.wake.clone(),
+            init.subsurface,
+        ));
         // SAFETY: this constructs the WebKit view with our live WPEDisplay,
         // and all GObjects and signal callbacks are confined to the WPE thread.
         unsafe {

@@ -445,3 +445,301 @@ fn absent_wpe_leaves_a_live_placeholder() {
     assert!(frame.native_textures().is_empty());
     views.window_destroyed(&context);
 }
+
+struct TestSubsurface {
+    feedback: byard_core::render::CompositorDmaBufFeedback,
+    callbacks: std::sync::OnceLock<Arc<dyn byard_core::render::SubsurfaceCallbacks>>,
+    frames: crossbeam_channel::Sender<u64>,
+    committed_formats: std::sync::Mutex<Vec<(u32, u64)>>,
+}
+
+impl byard_core::render::SubsurfaceBackend for TestSubsurface {
+    fn feedback(&self) -> &byard_core::render::CompositorDmaBufFeedback {
+        &self.feedback
+    }
+    fn set_callbacks(&self, callbacks: Arc<dyn byard_core::render::SubsurfaceCallbacks>) {
+        assert!(self.callbacks.set(callbacks).is_ok());
+    }
+    fn commit_buffer(
+        &self,
+        _generation: u64,
+        _slot: usize,
+        id: u64,
+        source: &byard_core::render::ExternalSource,
+    ) -> Result<byard_core::render::SubsurfaceCommit, String> {
+        let byard_core::render::ExternalSource::DmaBuf {
+            fourcc, modifier, ..
+        } = source
+        else {
+            panic!("expected DMA-BUF source");
+        };
+        self.committed_formats
+            .lock()
+            .unwrap()
+            .push((*fourcc, *modifier));
+        self.frames.send(id).map_err(|e| e.to_string())?;
+        Ok(byard_core::render::SubsurfaceCommit::Committed)
+    }
+    fn is_active(&self) -> bool {
+        true
+    }
+    fn drop_buffer(&self, _: u64) {}
+}
+
+#[test]
+fn animated_page_recycles_subsurface_buffers_without_waking_byard() {
+    use byard_core::render::{CompositorDmaBufFeedback, PlatformPresentation, PlatformSubsurface};
+    use std::sync::{Mutex, OnceLock};
+    if api().is_err() {
+        return;
+    }
+    let Some((adapter, _turn)) = byard_test_gpu::adapter() else {
+        return;
+    };
+    let Some(mut presenter) = Presenter::new(adapter) else {
+        return;
+    };
+    let (frames, receive) = unbounded();
+    let surface = Arc::new(TestSubsurface {
+        feedback: CompositorDmaBufFeedback {
+            formats: presenter
+                .support
+                .dma_buf_support
+                .as_ref()
+                .unwrap()
+                .formats
+                .clone(),
+        },
+        frames,
+        callbacks: OnceLock::new(),
+        committed_formats: Mutex::new(Vec::new()),
+    });
+    let (host, _events, relay, _slot) = host(&presenter.texture);
+    let mut host = host.with_subsurface(Some(PlatformSubsurface::new(surface.clone())));
+    let mut view = WebView{url:"data:text/html,<style>body{background:rgb(39,91,155)}div{animation:move 1s infinite;width:5px;height:5px;background:red}@keyframes move{to{transform:translateX(20px)}}</style><div></div>".into(),..WebView::default()};
+    view.create(&mut host).unwrap();
+    view.visibility(true, &mut host);
+    let mut last = None;
+    for n in 0..20 {
+        let id = receive.recv_timeout(Duration::from_secs(8)).unwrap();
+        let callbacks = surface.callbacks.get().unwrap();
+        if n > 10 {
+            assert!(!relay.has_pending_wake(), "page frame {n} woke Byard");
+        }
+        let _ = relay.take_wakes();
+        if let Some(previous) = last.replace(id) {
+            assert_ne!(id, previous);
+            callbacks.released(previous);
+        }
+        if n != 19 {
+            callbacks.rendered(id);
+        }
+    }
+    presenter
+        .texture
+        .set_presentation(PlatformPresentation::ExternalTexture);
+    assert!(presenter.draw());
+    assert_eq!(presenter.pixel(), [39, 91, 155, 255]);
+    presenter
+        .texture
+        .set_presentation(PlatformPresentation::Subsurface);
+    presenter.frame.clear();
+    presenter
+        .frame
+        .retire_platform_texture(ID, &presenter.texture);
+    let (generation, id, index, _) = presenter.texture.take_subsurface_handoff().unwrap();
+    assert_eq!(Some(id), last);
+    presenter
+        .texture
+        .complete_subsurface_handoff(generation, index, true);
+    let committed = surface.committed_formats.lock().unwrap();
+    assert_ne!(*committed, []);
+    assert!(
+        committed
+            .iter()
+            .all(|pair| surface.feedback.formats.contains(pair))
+    );
+    drop(committed);
+    view.destroy(&mut host);
+}
+
+#[test]
+fn moving_a_box_over_the_page_switches_the_same_view_both_ways() {
+    use byard_compiler::interp::{env::Value, eval::Interpreter};
+    use byard_compiler::symbol::Symbol;
+    use byard_core::render::{PlatformPresentation as Mode, PlatformViewChange};
+    byard_core::render::platform::register::<WebView>();
+    let parsed = byard_compiler::parser::parse(
+        r#"
+        View Main() {
+            var covered = false
+            Column #[grow: 1] {
+                WebView #[grow: 1, url: "about:blank"] as page
+                Box #[height: 42, width: 142, bg: 0xFF4488, translate.y: covered ? -96 : 0] {}
+            }
+        }
+    "#,
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    let changes = byard_core::relay::PlatformChangeSender::new();
+    let (tx, _rx) = unbounded();
+    interp.set_platform_channels(changes.clone(), InputSender::new(tx));
+    interp.load_views(&parsed.views);
+    let tree = interp.lower_view(&parsed.views[0], &["Main"]);
+    let covered = interp.var_signal(&Symbol::intern("covered")).unwrap();
+    let mut frame = RenderFrame::new();
+    interp.tick();
+    interp.render(&tree, &mut frame, 440., 300.);
+    let (view, texture) = changes
+        .drain()
+        .into_iter()
+        .find_map(|change| match change {
+            PlatformViewChange::Create { view, emitter, .. } => {
+                Some((view, emitter.texture()?.clone()))
+            }
+            _ => None,
+        })
+        .unwrap();
+    texture.set_subsurface_caps(true, false);
+    for (over, mode) in [
+        (false, Mode::Subsurface),
+        (true, Mode::ExternalTexture),
+        (false, Mode::Subsurface),
+    ] {
+        interp.write_var(covered, Value::Bool(over));
+        interp.tick();
+        frame.clear();
+        interp.render(&tree, &mut frame, 440., 300.);
+        assert_eq!(frame.placements().len(), 1);
+        assert_eq!(frame.placements()[0].view, view);
+        assert_eq!(frame.placements()[0].presentation, mode);
+        assert_eq!(texture.presentation(), mode);
+    }
+}
+
+#[test]
+fn promoted_overlay_keeps_webview_on_subsurface() {
+    use byard_compiler::interp::eval::Interpreter;
+    use byard_core::render::{PlatformPresentation as Mode, PlatformViewChange};
+    byard_core::render::platform::register::<WebView>();
+    let parsed = byard_compiler::parser::parse(
+        r#"
+        View Main() {
+            Column #[grow: 1] {
+                WebView #[grow: 1, url: "about:blank"] as page
+            }
+            Overlay #[open: true, anchor: .center] {
+                Box #[width: 120, height: 60, bg: 0x223344] {}
+            }
+        }
+    "#,
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    let changes = byard_core::relay::PlatformChangeSender::new();
+    let (tx, _rx) = unbounded();
+    interp.set_platform_channels(changes.clone(), InputSender::new(tx));
+    interp.load_views(&parsed.views);
+    let tree = interp.lower_view(&parsed.views[0], &["Main"]);
+    let mut frame = RenderFrame::new();
+    interp.tick();
+    interp.render(&tree, &mut frame, 440.0, 300.0);
+    let texture = changes
+        .drain()
+        .into_iter()
+        .find_map(|change| match change {
+            PlatformViewChange::Create { emitter, .. } => emitter.texture().cloned(),
+            _ => None,
+        })
+        .unwrap();
+    texture.set_subsurface_caps(true, false);
+    interp.tick();
+    frame.clear();
+    interp.render(&tree, &mut frame, 440.0, 300.0);
+    assert_eq!(frame.placements().len(), 1);
+    assert_eq!(frame.placements()[0].presentation, Mode::Subsurface);
+    assert_ne!(frame.promoted().len(), 0);
+}
+
+#[test]
+fn compositor_feedback_capabilities_drive_subsurface_caps() {
+    use byard_core::render::{
+        CompositorDmaBufFeedback, ExternalSource, PlatformSubsurface, SubsurfaceBackend,
+        SubsurfaceCallbacks, SubsurfaceCommit, drm_fourcc,
+    };
+    struct FeedbackSurface {
+        formats: CompositorDmaBufFeedback,
+        alpha: bool,
+    }
+    impl SubsurfaceBackend for FeedbackSurface {
+        fn feedback(&self) -> &CompositorDmaBufFeedback {
+            &self.formats
+        }
+        fn supports_alpha(&self) -> bool {
+            self.alpha
+        }
+        fn set_callbacks(&self, _: Arc<dyn SubsurfaceCallbacks>) {}
+        fn commit_buffer(
+            &self,
+            _: u64,
+            _: usize,
+            _: u64,
+            _: &ExternalSource,
+        ) -> Result<SubsurfaceCommit, String> {
+            Ok(SubsurfaceCommit::UseTexture)
+        }
+        fn drop_buffer(&self, _: u64) {}
+        fn is_active(&self) -> bool {
+            false
+        }
+    }
+    if api().is_err() {
+        return;
+    }
+    let Some((adapter, _turn)) = byard_test_gpu::adapter() else {
+        return;
+    };
+    let Some(presenter) = Presenter::new(adapter) else {
+        return;
+    };
+    // Non-alpha feedback only cannot host a transparent WebView subsurface.
+    let no_alpha_surface = Arc::new(FeedbackSurface {
+        formats: CompositorDmaBufFeedback {
+            formats: vec![(drm_fourcc::XRGB8888, drm_fourcc::MOD_LINEAR)],
+        },
+        alpha: true,
+    });
+    let (base_host, _, _, _) = host(&presenter.texture);
+    let mut no_alpha_host =
+        base_host.with_subsurface(Some(PlatformSubsurface::new(no_alpha_surface)));
+    let mut view = WebView::default();
+    view.create(&mut no_alpha_host).unwrap();
+    assert!(!presenter.texture.subsurface_capable());
+    view.destroy(&mut no_alpha_host);
+
+    // Alpha-capable feedback turns on subsurface caps and forwards alpha modifier support.
+    let alpha_formats = presenter
+        .support
+        .dma_buf_support
+        .as_ref()
+        .unwrap()
+        .formats
+        .iter()
+        .copied()
+        .filter(|&(code, _)| matches!(code, drm_fourcc::ARGB8888 | drm_fourcc::ABGR8888))
+        .collect();
+    let alpha_surface = Arc::new(FeedbackSurface {
+        formats: CompositorDmaBufFeedback {
+            formats: alpha_formats,
+        },
+        alpha: true,
+    });
+    let (base_host, _, _, _) = host(&presenter.texture);
+    let mut alpha_host = base_host.with_subsurface(Some(PlatformSubsurface::new(alpha_surface)));
+    let mut view = WebView::default();
+    view.create(&mut alpha_host).unwrap();
+    assert!(presenter.texture.subsurface_capable());
+    assert!(presenter.texture.subsurface_supports_alpha());
+    view.destroy(&mut alpha_host);
+}

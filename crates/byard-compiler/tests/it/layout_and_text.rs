@@ -1287,3 +1287,42 @@ fn a_scrollview_in_a_scrollview_passes_the_wheel_out_at_its_end() {
     assert!((w.var("inner") - 60.0).abs() < 0.5, "{}", w.var("inner"));
     assert!((w.var("outer") - 40.0).abs() < 0.5);
 }
+
+#[test]
+fn crowded_row_keeps_each_word_whole() {
+    let sample = r#"
+View Main() {
+    Row #[width: 160, gap: 8] {
+        Text("Stockroom") #[size: 16]
+        Text("regular") #[size: 16]
+        Text("inventory") #[size: 16]
+    }
+}
+"#;
+    let crowded = frame_in(sample);
+    let wide = frame_in(&sample.replace("160", "400"));
+    assert_eq!(crowded.texts().len(), 3);
+    for (actual, natural) in crowded.texts().iter().zip(wide.texts()) {
+        assert_eq!(actual.x, natural.x, "{}", actual.text);
+    }
+}
+
+#[test]
+fn crowded_row_shrinks_text_to_its_longest_word_unless_overridden() {
+    let width = |text: &str, attrs: &str, row: u32| {
+        let frame = frame_in(&format!(
+            r#"View Main() {{
+            Row #[width: {row}] {{
+                Text("{text}") #[size: 16{attrs}]
+                Text("inventory") #[size: 16]
+            }}
+        }}"#
+        ));
+        frame.texts()[1].x
+    };
+    let word = width("Stockroom", "", 400);
+    assert_eq!(width("a Stockroom", "", 110), word);
+    assert!(width("a Stockroom", ", min_width: 0", 110) < word);
+    assert_eq!(width("Stockroom", ", width: 32", 110), 32.0);
+    assert_eq!(width("Stockroom", "", 32), 32.0);
+}

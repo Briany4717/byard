@@ -75,10 +75,12 @@ View Main() {
     }
 
     // A tab button: `selected:` drives the engine-owned `selected` state
-    // (RFC-0024), so the active tab styles itself: paper on the ink bar.
+    // (RFC-0024), so the active tab paints itself paper on the ink bar. A
+    // button's label does not take `color` from a state yet, so each tab
+    // picks its ink from `tab` itself.
     let tabButton = style {
-        radius: t.radius1, height: 40, p: (0, 20), bg: t.ink100, color: t.paper200, typo: t.labelLg
-        on selected { bg: t.paper100, color: t.ink100 }
+        radius: t.radius1, height: 40, p: (0, 20), bg: t.ink100, typo: t.labelLg
+        on selected { bg: t.paper100 }
     }
 
     k.Page(title: "Stacks, tabs and transitions", name: "navigation") {
@@ -220,11 +222,23 @@ View Main() {
 
         // ── the tab bar: ordinary buttons writing an ordinary `var` ─────────
         Row #[bg: t.ink100, p: 8, gap: 8, justify: center] {
-            Button("Library") #[..tabButton, selected: tab == "library"]
+            Button("Library") #[
+                ..tabButton,
+                selected: tab == "library",
+                color: tab == "library" ? t.ink100 : t.paper200,
+            ]
                 => tab = "library"
-            Button("Profile") #[..tabButton, selected: tab == "profile"]
+            Button("Profile") #[
+                ..tabButton,
+                selected: tab == "profile",
+                color: tab == "profile" ? t.ink100 : t.paper200,
+            ]
                 => tab = "profile"
-            Button("Settings") #[..tabButton, selected: tab == "settings"]
+            Button("Settings") #[
+                ..tabButton,
+                selected: tab == "settings",
+                color: tab == "settings" ? t.ink100 : t.paper200,
+            ]
                 => tab = "settings"
         }
     }

@@ -29,8 +29,8 @@ View Main() {
     let done = todos.filter(x => x.done).len
 
     let field = style {
-        bg: t.paper000, radius: t.radius0, p: (horizontal: 12), height: 44, color: t.ink100
-        border: t.line200, border_width: 1.5
+        bg: t.paper000, radius: t.radius0, p: (horizontal: 12), height: 44
+        color: t.ink100, typo: t.bodyMd, border: t.line200, border_width: 1.5
         on focused { border: t.ink100 }
     }
 

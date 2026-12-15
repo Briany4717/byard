@@ -70,6 +70,7 @@ View Main() {
                     placeholder: "type here",
                     width: 280,
                     height: 44,
+                    typo: t.bodyMd,
                     bg: t.paper000,
                     color: t.ink100,
                     radius: t.radius0,

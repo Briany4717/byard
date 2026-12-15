@@ -33,6 +33,7 @@ View FormField(label: Str, value: Str, error: Str, on_change: Fn(Str) = {|typed|
             input(typed) => on_change(typed),
             width: 320,
             height: 44,
+            typo: t.bodyMd,
             bg: t.paper000,
             color: t.ink100,
             radius: t.radius0,

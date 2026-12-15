@@ -40,7 +40,7 @@ View Main() {
 
     let field_style = style {
         bg: t.paper000, radius: t.radius0, p: 12, height: 44
-        border: t.line200, border_width: 1.5, color: t.ink100
+        border: t.line200, border_width: 1.5, color: t.ink100, typo: t.bodyMd
         on hover { border: t.ink200 }
         on focused { border: t.ink100, border_width: 2 }
         on focused+hover { border: t.cobalt500, border_width: 2 }

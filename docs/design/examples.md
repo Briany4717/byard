@@ -101,6 +101,7 @@ navigation and puts `k.Mark` in its own top bar.
 - Every `Text` takes a style: `typo: t.bodyMd`, `typo: t.labelLg`. No `size:`
   or `weight:` on its own, unless type is the subject (`typography`,
   `font_families`, `text_wrap`).
+- So does every `TextField`. Without one it falls back to the system face.
 - A number someone reads or compares (a count, a size, a time) is set in Space
   Mono: `t.monoSm`, `t.monoNumeral`, or a `k.Readout`.
 - Sentence case for every label. No capitals, italics or bold.

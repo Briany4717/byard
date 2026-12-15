@@ -1479,6 +1479,7 @@ mod tests {
 
     #[test]
     fn memory_pressure_reaches_live_platform_views() {
+        use byard_core::WindowView as _;
         use byard_core::render::PlatformPresenter as _;
         let _guard = test_guard();
         let Some(mut w) = WaylandWindow::open() else {
@@ -1488,7 +1489,6 @@ mod tests {
         let main = WindowContext::new(&w.source, SurfaceId::MAIN, 1.0);
         let shared = crate::views::PlatformViewsShared::new();
         let mut views = crate::views::PlatformViews::new(shared.clone());
-        use byard_core::WindowView as _;
         views.window_attached(&main);
         let (a, _ra) = create(
             byard_core::render::PlatformViewId::new(10),

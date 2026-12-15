@@ -2,8 +2,9 @@
 
 This is the source of truth for how Byard looks: the mark, the colours, the
 type, the shapes, the motion, and the rules for using them. The home page
-(`site/`), the guide (`docs/guide/byard.css`) and the sample
-[`identity`](../../crates/byard-cli/examples/identity) are built from it. When
+(`site/`), the guide (`docs/guide/byard.css`) and every example, through the
+[`kit`](../../crates/byard-cli/examples/assets) package they share, are built
+from it. When
 one of them and this page disagree, this page wins and the other is a bug.
 
 Byard's identity is its own. It is not Material 3: that look lives in
@@ -85,8 +86,8 @@ Byard's icons are in `assets/icons`, one SVG each, drawn by
 
 ## Colour
 
-Every value below is in `crates/byard-cli/examples/identity/byard.toml`, light
-and dark, under the same names (`paper_100` there is `t.paper100` in byld).
+Every value below is in `crates/byard-cli/examples/assets/byard.toml`, the
+theme of the examples' `kit`, light and dark, under the same names (`paper_100` there is `t.paper100` in byld).
 
 | Token | Light | Dark | For |
 |-------|-------|------|-----|
@@ -381,8 +382,9 @@ Before a pull request that changes how anything looks:
 | The mark (`assets/brand/`) and the icons (`assets/icons/`) | In the identity |
 | The home page (`site/`) | In the identity, in CSS |
 | The guide (`docs/guide/byard.css`) | In the identity, with a smaller set of tokens |
-| `crates/byard-cli/examples/identity` | In the identity, but its buttons still have one stem: square cards, fresh ink on press |
-| The components in [components.md](components.md) | Chosen and shown on the demo page; not built in byld yet |
+| The examples' `kit` (`crates/byard-cli/examples/assets`) | In the identity: the theme, the three typefaces, the firefly, and the button, bracket and readout from components.md |
+| The feature examples and the reference apps | In the identity, through the kit; how is in [examples.md](examples.md) |
+| The components in [components.md](components.md) | Chosen and shown on the demo page; the button, the bracket and the readout are built in the kit, the rest not yet |
 | `byard-base`, the engine's default theme | Neutral and close to Material 3, on purpose for now |
 | `byard new`'s template | Blue on dark grey: not yet |
-| The guide's samples and the feature examples | Mostly blue and purple literals: not yet |
+| The guide's samples | Mostly blue and purple literals: not yet |

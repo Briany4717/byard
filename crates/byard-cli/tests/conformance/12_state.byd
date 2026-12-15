@@ -478,6 +478,41 @@ var _n = 0
 on unmount => { _n++ }
 Text("a")
 
+//# case: on-open-binds-the-item
+//# fragment
+//# text: none
+var shown = "none"
+on open(item) => { shown = item.url ?? item.path ?? "none" }
+Text("{shown}")
+
+//# case: on-open-item-has-two-fields
+//# fragment
+//# error: UnknownField
+var shown = ""
+on open(item) => { shown = item.href }
+Text("{shown}")
+
+//# case: on-notification-click-binds-the-id
+//# fragment
+//# text: none
+var shown = "none"
+on notification_click(id) => { shown = id }
+Text("{shown}")
+
+//# case: on-notification-click-binds-the-id-by-default
+//# fragment
+//# text: 0
+var shown = ""
+on notification_click => { shown = id }
+Text("{shown.len}")
+
+//# case: on-notification-click-id-is-text
+//# fragment
+//# error: UnknownField
+var shown = ""
+on notification_click(id) => { shown = id.url }
+Text("{shown}")
+
 //# case: timers-are-accepted
 //# fragment
 //# text: a
@@ -908,3 +943,23 @@ on mount => {
     latest search.find("a") ok r => { got = r }
 }
 Text("{got}")
+
+//# case: on-memory-pressure-binds-memory-pressure-enum
+//# text: ok
+View Main() {
+    var status = "ok"
+    on memory_pressure(level) => {
+        match level {
+            MemoryPressure.moderate => status = "moderate"
+            MemoryPressure.critical => status = "critical"
+        }
+    }
+    Text(status)
+}
+
+//# case: memory-pressure-type-name-is-reserved
+//# error: ReservedTypeName
+enum MemoryPressure { low, high }
+View Main() {
+    Text("x")
+}

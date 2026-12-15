@@ -1,0 +1,17 @@
+[project]
+name = "platform_view_probe"
+entry = "src/main.byd"
+
+[bundle]
+name = "Platform view probe"
+id = "dev.byard.platform-view-probe"
+version = "0.1.0"
+categories = ["Developer"]
+summary = "A visual probe for platform views on Linux"
+license = "MIT OR Apache-2.0"
+
+# The element this app's Rust half hosts (RFC-0069 §2). Declared here so
+# `byard check`, `byard dev` and the editor know it without linking the Rust.
+[platform_views.Probe]
+color = "color"
+border = "color"

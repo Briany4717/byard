@@ -63,11 +63,11 @@ pub struct MaskSlot {
 /// The GPU resources for this frame's clip masks.
 pub struct ClipMaskAtlas {
     /// The resolved, single-sample coverage the clip test samples.
-    texture: wgpu::Texture,
+    texture: crate::gpu::Tracked<wgpu::Texture>,
     view: wgpu::TextureView,
     /// The multisampled attachment the meshes are drawn into, resolved into
     /// `texture` at the end of the pass.
-    msaa: wgpu::Texture,
+    msaa: crate::gpu::Tracked<wgpu::Texture>,
     msaa_view: wgpu::TextureView,
     /// Allocated size in physical pixels.
     size: (u32, u32),
@@ -105,7 +105,7 @@ pub struct ClipMaskAtlas {
 /// a mask that gains a vertex does not reallocate.
 #[derive(Default)]
 struct GrowBuffer {
-    buffer: Option<wgpu::Buffer>,
+    buffer: Option<crate::gpu::Tracked<wgpu::Buffer>>,
     capacity: u64,
 }
 
@@ -124,12 +124,16 @@ impl GrowBuffer {
         let mut replaced = false;
         if self.buffer.is_none() || needed > self.capacity {
             self.capacity = needed.max(256).next_power_of_two();
-            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: self.capacity,
-                usage: usage | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
+            self.buffer = Some(crate::gpu::Tracked::buffer(
+                device,
+                crate::gpu::Kind::Staging,
+                &wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: self.capacity,
+                    usage: usage | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            ));
             replaced = true;
         }
         if let Some(buffer) = &self.buffer {
@@ -581,9 +585,9 @@ fn allocate(
     device: &wgpu::Device,
     size: (u32, u32),
 ) -> (
-    wgpu::Texture,
+    crate::gpu::Tracked<wgpu::Texture>,
     wgpu::TextureView,
-    wgpu::Texture,
+    crate::gpu::Tracked<wgpu::Texture>,
     wgpu::TextureView,
 ) {
     let extent = wgpu::Extent3d {
@@ -591,28 +595,36 @@ fn allocate(
         height: size.1.max(1),
         depth_or_array_layers: 1,
     };
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("ByardCore - ClipMask Coverage"),
-        size: extent,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    let msaa = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("ByardCore - ClipMask Coverage MSAA"),
-        size: extent,
-        mip_level_count: 1,
-        sample_count: SAMPLES,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
+    let texture = crate::gpu::Tracked::texture(
+        device,
+        crate::gpu::Kind::Layers,
+        &wgpu::TextureDescriptor {
+            label: Some("ByardCore - ClipMask Coverage"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+    );
+    let msaa = crate::gpu::Tracked::texture(
+        device,
+        crate::gpu::Kind::Layers,
+        &wgpu::TextureDescriptor {
+            label: Some("ByardCore - ClipMask Coverage MSAA"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: SAMPLES,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        },
+    );
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let msaa_view = msaa.create_view(&wgpu::TextureViewDescriptor::default());
     (texture, view, msaa, msaa_view)

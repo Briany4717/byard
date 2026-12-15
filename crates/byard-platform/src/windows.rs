@@ -60,7 +60,7 @@ impl Windows {
     /// The bookkeeping of a program with panels: it ends when it is stopped,
     /// never because its last surface went (RFC-0068 Q11).
     #[cfg_attr(
-        not(all(target_os = "linux", feature = "wayland-shell")),
+        not(target_os = "linux"),
         allow(dead_code, reason = "only the Wayland shell backend keeps panels")
     )]
     pub(crate) fn for_shell() -> Self {
@@ -159,7 +159,7 @@ impl Windows {
     /// `screens`, and its `for` destroys the panel (a `Destroy` for an id that
     /// is already gone is ignored).
     #[cfg_attr(
-        not(all(target_os = "linux", feature = "wayland-shell")),
+        not(target_os = "linux"),
         allow(
             dead_code,
             reason = "only the Wayland shell backend has layer surfaces"

@@ -65,6 +65,7 @@ impl App {
             payload: None,
             time_ms: t,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         let t = u64::from(self.now);
         self.step(&[

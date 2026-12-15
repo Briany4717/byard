@@ -1063,7 +1063,16 @@ impl<'a> Parser<'a> {
             return false;
         }
         let word = word.as_str();
-        if matches!(word, "mount" | "unmount" | "measure" | "change") {
+        if matches!(
+            word,
+            "mount"
+                | "unmount"
+                | "measure"
+                | "change"
+                | "memory_pressure"
+                | "open"
+                | "notification_click"
+        ) {
             return false;
         }
         // `on field.focused { … }` (RFC-0062): a name, a dot, a state.
@@ -1129,7 +1138,7 @@ impl<'a> Parser<'a> {
             Some(Token::Ident(name))
                 if name.as_str() == "on"
                     && matches!(self.peek2(), Some(Token::Ident(ref s))
-                        if s.as_str() == "mount" || s.as_str() == "unmount") =>
+                        if matches!(s.as_str(), "mount" | "unmount" | "open" | "notification_click")) =>
             {
                 Some(self.parse_lifecycle())
             }
@@ -1152,6 +1161,14 @@ impl<'a> Parser<'a> {
                         if s.as_str() == "change") =>
             {
                 Some(self.parse_change())
+            }
+            // RFC-0072 §4 `on memory_pressure(level) => …`. Contextual like `on change`.
+            Some(Token::Ident(name))
+                if name.as_str() == "on"
+                    && matches!(self.peek2(), Some(Token::Ident(ref s))
+                        if s.as_str() == "memory_pressure") =>
+            {
+                Some(self.parse_memory_pressure())
             }
             // RFC-0029 §5 `every <dur> => …` / `after <dur> => …`. Contextual,
             // like `on mount`: the keyword is only special when a duration
@@ -1282,16 +1299,50 @@ impl<'a> Parser<'a> {
         names
     }
 
-    /// `lifecycle := "on" ("mount" | "unmount") "=>" action` (RFC-0028 §4b).
+    /// `lifecycle := "on" ("mount" | "unmount" | ("open" | "notification_click")
+    /// ["(" ident ")"]) "=>" action` (RFC-0028 §4b, RFC-0073 §5, §6).
     fn parse_lifecycle(&mut self) -> Member {
+        use ast::LifecycleKind;
         let start = self.cur_span();
         self.advance(); // on
-        let on_mount = matches!(self.cur(), Some(Token::Ident(s)) if s.as_str() == "mount");
-        self.advance(); // mount | unmount
+        let word = match self.cur() {
+            Some(Token::Ident(word)) => word.as_str().to_string(),
+            _ => String::new(),
+        };
+        self.advance(); // mount | unmount | open | notification_click
+        let kind = match word.as_str() {
+            "open" => LifecycleKind::Open,
+            "notification_click" => LifecycleKind::NotificationClick,
+            "mount" => LifecycleKind::Mount,
+            _ => LifecycleKind::Unmount,
+        };
+        let binding = match kind {
+            LifecycleKind::Open | LifecycleKind::NotificationClick => {
+                let default = if kind == LifecycleKind::Open {
+                    "item"
+                } else {
+                    "id"
+                };
+                let what = if kind == LifecycleKind::Open {
+                    "the name the opened item binds to"
+                } else {
+                    "the name the clicked notification's id binds to"
+                };
+                if self.eat(&Token::LParen) {
+                    let name = self.expect_ident(what);
+                    self.expect(&Token::RParen, "')'");
+                    name
+                } else {
+                    Some(Symbol::intern(default))
+                }
+            }
+            LifecycleKind::Mount | LifecycleKind::Unmount => None,
+        };
         self.expect(&Token::Arrow, "'=>'");
         let action = self.parse_expr(0);
         Member::Lifecycle {
-            on_mount,
+            kind,
+            binding,
             action,
             span: self.span_from(start),
         }
@@ -1375,6 +1426,27 @@ impl<'a> Parser<'a> {
             chord,
             chord_span,
             attrs,
+            action,
+            span: self.span_from(start),
+        }
+    }
+
+    /// `memory_pressure := "on" "memory_pressure" "(" IDENT ")" "=>" action` (RFC-0072 §4).
+    fn parse_memory_pressure(&mut self) -> Member {
+        let start = self.cur_span();
+        self.advance(); // on
+        self.advance(); // memory_pressure
+        self.expect(&Token::LParen, "'('");
+        let param_span = self.cur_span();
+        let param = self
+            .expect_ident("a parameter name, as in `on memory_pressure(level) => …`")
+            .unwrap_or_else(|| Symbol::intern("level"));
+        self.expect(&Token::RParen, "')'");
+        self.expect(&Token::Arrow, "'=>'");
+        let action = self.parse_expr(0);
+        Member::MemoryPressure {
+            param,
+            param_span,
             action,
             span: self.span_from(start),
         }

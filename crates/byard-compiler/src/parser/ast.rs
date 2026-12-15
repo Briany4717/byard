@@ -264,6 +264,22 @@ pub struct EnumDecl {
     pub span: Span,
 }
 
+/// The built-in `MemoryPressure` enum (`moderate`, `critical`), available in
+/// every program (RFC-0072 §4).
+#[must_use]
+pub(crate) fn memory_pressure_enum() -> EnumDecl {
+    EnumDecl {
+        name: Symbol::intern("MemoryPressure"),
+        cases: vec![
+            (Symbol::intern("moderate"), Span::new(0, 0)),
+            (Symbol::intern("critical"), Span::new(0, 0)),
+        ],
+        fields: Vec::new(),
+        private: false,
+        span: Span::new(0, 0),
+    }
+}
+
 /// One field of a [`RecordDecl`]: `name: Type`, or `name: Type?` for one a
 /// value may leave out.
 #[derive(Clone, Debug, PartialEq)]
@@ -429,8 +445,9 @@ pub enum Member {
         /// Source span.
         span: Span,
     },
-    /// `on mount => action` / `on unmount => action`, a lifecycle effect
-    /// (RFC-0028 §4b).
+    /// `on mount => action` / `on unmount => action` / `on open(item) =>
+    /// action` / `on notification_click(id) => action`, a lifecycle effect
+    /// (RFC-0028 §4b, RFC-0073 §5, §6).
     ///
     /// The entry point a data-backed screen needs: something has to ask for
     /// the data when the screen appears, and every other action position in
@@ -439,8 +456,11 @@ pub enum Member {
     /// enclosing scope, and a `when` that brings a screen back runs `on mount`
     /// again rather than showing whatever the previous mount had loaded.
     Lifecycle {
-        /// `true` for `on mount`, `false` for `on unmount`.
-        on_mount: bool,
+        /// Which edge or delivery runs it.
+        kind: LifecycleKind,
+        /// The name the delivered value binds to: `on open(item)`'s item,
+        /// `on notification_click(id)`'s id.
+        binding: Option<Symbol>,
         /// The action to run at that edge.
         action: Expr,
         /// Source span.
@@ -522,6 +542,19 @@ pub enum Member {
         /// Source span.
         span: Span,
     },
+    /// `on memory_pressure(level) => action`, a lifecycle effect run when
+    /// the system reports memory pressure (`MemoryPressure.moderate` or
+    /// `MemoryPressure.critical`), after the engine's own trim (RFC-0072 §4).
+    MemoryPressure {
+        /// The parameter name bound to the `MemoryPressure` enum value.
+        param: Symbol,
+        /// Source span of the parameter name.
+        param_span: Span,
+        /// The action to run.
+        action: Expr,
+        /// Source span.
+        span: Span,
+    },
     /// `style { .class #[...] ... }`, scoped style rules (static; D5).
     Style {
         /// The style rules.
@@ -531,6 +564,34 @@ pub enum Member {
     },
     /// A bare expression statement (e.g. a call).
     Expr(Expr),
+}
+
+/// Which edge or delivery a [`Member::Lifecycle`] runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LifecycleKind {
+    /// `on mount => action`, once each time the enclosing scope mounts.
+    Mount,
+    /// `on unmount => action`, once each time it unmounts.
+    Unmount,
+    /// `on open(item) => action`, when the system hands the app a URL or a
+    /// file (RFC-0073 §6).
+    Open,
+    /// `on notification_click(id) => action`, when the user clicks a system
+    /// notification the app posted (RFC-0073 §5).
+    NotificationClick,
+}
+
+impl LifecycleKind {
+    /// The words after `on`, for diagnostics and the language server.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mount => "mount",
+            Self::Unmount => "unmount",
+            Self::Open => "open",
+            Self::NotificationClick => "notification_click",
+        }
+    }
 }
 
 /// One result arm of an async controller call (RFC-0028 §4):

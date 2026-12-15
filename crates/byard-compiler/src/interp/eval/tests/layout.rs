@@ -209,6 +209,7 @@ fn slider_drag_sets_float_value() {
         payload: None,
         time_ms: 0,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }]);
     interp.tick();
 

@@ -33,6 +33,118 @@ use crate::deps::resolve_project;
 use crate::manifest::Manifest;
 use crate::style;
 
+/// Where the platform's window buttons sit over a headless window (RFC-0073
+/// §1): the traffic lights' width on macOS, the caption buttons' on the
+/// platforms that draw them, and nothing in full screen (a shot is never
+/// full screen).
+#[must_use]
+pub fn headless_safe_insets() -> byard_core::SafeInsets {
+    #[cfg(target_os = "macos")]
+    {
+        byard_core::SafeInsets {
+            left: 74.0,
+            ..byard_core::SafeInsets::ZERO
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        byard_core::SafeInsets {
+            right: 138.0,
+            ..byard_core::SafeInsets::ZERO
+        }
+    }
+}
+
+/// The height of the placeholder title bar, logical pixels.
+const TITLEBAR_PLACEHOLDER_HEIGHT: f32 = 38.0;
+/// The width of one caption button, as Windows draws them.
+const CAPTION_BUTTON_WIDTH: f32 = 46.0;
+
+/// Draws the platform buttons' area over a headless window with a hidden
+/// title bar (RFC-0073 §1): the macOS traffic lights on the left and the
+/// Windows caption buttons on the right, so a layout can be checked against
+/// either.
+fn draw_titlebar_placeholder(frame: &mut byard_core::frame::RenderFrame, size: (f32, f32)) {
+    use byard_core::frame::{BoxInstance, Transform};
+
+    let height = TITLEBAR_PLACEHOLDER_HEIGHT.min(size.1);
+    let middle = height / 2.0;
+    // The traffic lights, in their order: close, minimise, zoom.
+    for (index, color) in [
+        [0.90, 0.30, 0.30, 1.0],
+        [0.95, 0.75, 0.20, 1.0],
+        [0.30, 0.80, 0.35, 1.0],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        #[allow(clippy::cast_precision_loss)]
+        let x = 14.0 + 20.0 * index as f32;
+        frame.push_instance(BoxInstance {
+            rect: [x, middle - 6.0, 12.0, 12.0],
+            color,
+            radii: [6.0; 4],
+            transform: Transform::IDENTITY,
+            smooth: 0.0,
+        });
+    }
+    // The caption buttons, right-aligned as Windows places them.
+    for index in 0..3 {
+        #[allow(clippy::cast_precision_loss)]
+        let centre = size.0 - CAPTION_BUTTON_WIDTH * (2.5 - index as f32);
+        match index {
+            0 => push_stroke(frame, (centre - 5.0, middle), (centre + 5.0, middle), 1.0),
+            1 => {
+                let (l, t, r, b) = (centre - 5.0, middle - 5.0, centre + 5.0, middle + 5.0);
+                push_stroke(frame, (l, t), (r, t), 1.0);
+                push_stroke(frame, (r, t), (r, b), 1.0);
+                push_stroke(frame, (r, b), (l, b), 1.0);
+                push_stroke(frame, (l, b), (l, t), 1.0);
+            }
+            _ => {
+                push_stroke(
+                    frame,
+                    (centre - 4.0, middle - 4.0),
+                    (centre + 4.0, middle + 4.0),
+                    1.0,
+                );
+                push_stroke(
+                    frame,
+                    (centre - 4.0, middle + 4.0),
+                    (centre + 4.0, middle - 4.0),
+                    1.0,
+                );
+            }
+        }
+    }
+}
+
+/// One thin line, as a rotated box, for the caption glyphs.
+fn push_stroke(
+    frame: &mut byard_core::frame::RenderFrame,
+    a: (f32, f32),
+    b: (f32, f32),
+    thickness: f32,
+) {
+    use byard_core::frame::{BoxInstance, Transform};
+
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length = (dx * dx + dy * dy).sqrt();
+    let (cx, cy) = (f32::midpoint(a.0, b.0), f32::midpoint(a.1, b.1));
+    let transform = Transform {
+        rotate: dy.atan2(dx),
+        origin: [cx, cy],
+        ..Transform::IDENTITY
+    };
+    frame.push_instance(BoxInstance {
+        rect: [cx - length / 2.0, cy - thickness / 2.0, length, thickness],
+        color: [0.75, 0.75, 0.75, 1.0],
+        radii: [thickness / 2.0; 4],
+        transform,
+        smooth: 0.0,
+    });
+}
+
 /// A key to press: its name as the platform reports it, and the modifiers held.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Key {
@@ -62,14 +174,27 @@ pub enum Step {
     Type(String),
     /// Let this many milliseconds of app time pass with no input (RFC-0058).
     Wait(u32),
+    /// A trackpad pinch of this scale factor (RFC-0073 §3): `began`,
+    /// `changed` with it, `ended`.
+    Pinch(f32),
+    /// A trackpad rotation of this many degrees (RFC-0073 §3), as a whole
+    /// gesture.
+    Rotate(f32),
+    /// A two-finger swipe this way (RFC-0073 §3), as a whole gesture that
+    /// travels 60% of the way.
+    Swipe(byard_core::SwipeDirection),
+    /// A smart zoom at a logical point (RFC-0073 §3).
+    SmartZoom(f32, f32),
     /// Drop what `data` carries at its point (RFC-0073 §2): the drop hovers
     /// first, then is released, as a platform sends it.
     Drop(byard_core::DropData),
 }
 
 impl Step {
-    /// The input this step is, as one frame's events at time `now`.
-    fn events(&self, now: u32) -> Vec<InputEvent> {
+    /// The input this step is, as one frame's events at time `now`. `pointer`
+    /// is where the pointer is, which is where a pinch, a rotation or a swipe
+    /// happens: the platform delivers them at the cursor.
+    fn events(&self, now: u32, pointer: (f32, f32)) -> Vec<InputEvent> {
         let time_ms = u64::from(now);
         match self {
             Self::Wait(_) => Vec::new(),
@@ -83,6 +208,7 @@ impl Step {
                     payload: None,
                     time_ms,
                     mods: byard_core::KeyModifiers::default(),
+                    ..byard_core::InputEvent::default()
                 })
                 .collect(),
             // A pointer moves before it presses, and hover is driven by the
@@ -111,6 +237,7 @@ impl Step {
                     payload: Some(byard_core::platform::InputPayload::Key(name.clone())),
                     time_ms,
                     mods: *mods,
+                    ..byard_core::InputEvent::default()
                 })
                 .collect(),
             // One event per character, all in the same frame, as a keyboard
@@ -125,8 +252,12 @@ impl Step {
                     payload: Some(byard_core::platform::InputPayload::Key(c.to_string())),
                     time_ms,
                     mods: byard_core::KeyModifiers::default(),
+                    ..byard_core::InputEvent::default()
                 })
                 .collect(),
+            Self::Pinch(_) | Self::Rotate(_) | Self::Swipe(_) | Self::SmartZoom(..) => {
+                self.gesture_events(time_ms, pointer)
+            }
             // RFC-0073 §2: the drop hovers first, then is released, which is
             // the order a platform delivers them in.
             Self::Drop(data) => [EventKind::DragOver, EventKind::Drop]
@@ -139,9 +270,99 @@ impl Step {
                     payload: Some(byard_core::platform::InputPayload::Drop(data.clone())),
                     time_ms,
                     mods: byard_core::KeyModifiers::default(),
+                    ..Default::default()
                 })
                 .collect(),
         }
+    }
+
+    /// Each gesture is scripted as the whole of itself, so a handler sees the
+    /// phases it would from hardware (RFC-0073 §3).
+    fn gesture_events(&self, time_ms: u64, pointer: (f32, f32)) -> Vec<InputEvent> {
+        match self {
+            Self::Pinch(scale) => [
+                (byard_core::GesturePhase::Began, 1.0),
+                (byard_core::GesturePhase::Changed, *scale),
+                (byard_core::GesturePhase::Ended, 1.0),
+            ]
+            .into_iter()
+            .map(|(phase, scale)| {
+                gesture_event(
+                    EventKind::Pinch,
+                    byard_core::platform::InputPayload::Pinch {
+                        scale: f64::from(scale),
+                        phase,
+                    },
+                    pointer,
+                    time_ms,
+                )
+            })
+            .collect(),
+            Self::Rotate(angle) => [
+                (byard_core::GesturePhase::Began, 0.0),
+                (byard_core::GesturePhase::Changed, *angle),
+                (byard_core::GesturePhase::Ended, 0.0),
+            ]
+            .into_iter()
+            .map(|(phase, angle)| {
+                gesture_event(
+                    EventKind::Rotate,
+                    byard_core::platform::InputPayload::Rotate {
+                        angle: f64::from(angle),
+                        phase,
+                    },
+                    pointer,
+                    time_ms,
+                )
+            })
+            .collect(),
+            Self::Swipe(direction) => [
+                (byard_core::GesturePhase::Began, 0.0),
+                (byard_core::GesturePhase::Changed, 0.6),
+                (byard_core::GesturePhase::Ended, 0.6),
+            ]
+            .into_iter()
+            .map(|(phase, progress)| {
+                gesture_event(
+                    EventKind::Swipe,
+                    byard_core::platform::InputPayload::Swipe {
+                        direction: *direction,
+                        phase,
+                        progress,
+                    },
+                    pointer,
+                    time_ms,
+                )
+            })
+            .collect(),
+            Self::SmartZoom(x, y) => vec![gesture_event(
+                EventKind::SmartZoom,
+                byard_core::platform::InputPayload::SmartZoom { at: (*x, *y) },
+                (*x, *y),
+                time_ms,
+            )],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// One gesture event at `pos`: gestures have no point of their own, so the
+/// host puts them where the cursor is, and so does a scripted one.
+fn gesture_event(
+    kind: EventKind,
+    payload: byard_core::platform::InputPayload,
+    pos: (f32, f32),
+    time_ms: u64,
+) -> InputEvent {
+    InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind,
+        pos,
+        delta: (0.0, 0.0),
+        payload: Some(payload),
+        time_ms,
+        mods: byard_core::KeyModifiers::default(),
+        ..InputEvent::default()
     }
 }
 
@@ -153,9 +374,29 @@ impl Step {
                 Some((*x, *y))
             }
             Self::Drag(from, _) => Some(*from),
+            Self::SmartZoom(x, y) => Some((*x, *y)),
             Self::Drop(data) => Some(data.at),
-            Self::Key(_) | Self::Type(_) | Self::Wait(_) => None,
+            Self::Key(_)
+            | Self::Type(_)
+            | Self::Wait(_)
+            | Self::Pinch(_)
+            | Self::Rotate(_)
+            | Self::Swipe(_) => None,
         }
+    }
+
+    /// Where the pointer is when this step ends, for a step that moves it.
+    fn last_point(&self) -> Option<(f32, f32)> {
+        match self {
+            Self::Drag(_, to) => Some(*to),
+            Self::Pinch(_) | Self::Rotate(_) | Self::Swipe(_) => None,
+            other => other.first_point(),
+        }
+    }
+
+    /// Whether this step is a gesture that happens wherever the pointer is.
+    fn is_pointer_gesture(&self) -> bool {
+        matches!(self, Self::Pinch(_) | Self::Rotate(_) | Self::Swipe(_))
     }
 
     /// This step with every point moved by `-origin`: the points of the screens
@@ -181,6 +422,10 @@ impl Step {
                 Self::Hover(x, y)
             }
             Self::Drag(a, b) => Self::Drag(at(*a), at(*b)),
+            Self::SmartZoom(x, y) => {
+                let (x, y) = at((*x, *y));
+                Self::SmartZoom(x, y)
+            }
             Self::Drop(data) => {
                 let mut data = data.clone();
                 let (x, y) = at(data.at);
@@ -193,8 +438,13 @@ impl Step {
 
     /// This step's input, for surface `surface` (RFC-0068 §6): in a program
     /// with windows every event names the surface it is for.
-    fn events_on(&self, now: u32, surface: byard_core::SurfaceId) -> Vec<InputEvent> {
-        let mut events = self.events(now);
+    fn events_on(
+        &self,
+        now: u32,
+        surface: byard_core::SurfaceId,
+        pointer: (f32, f32),
+    ) -> Vec<InputEvent> {
+        let mut events = self.events(now, pointer);
         for ev in &mut events {
             ev.surface = surface;
         }
@@ -220,6 +470,7 @@ fn pointer_event(kind: EventKind, x: f32, y: f32, time_ms: u64) -> InputEvent {
         payload: None,
         time_ms,
         mods: byard_core::KeyModifiers::default(),
+        ..byard_core::InputEvent::default()
     }
 }
 
@@ -393,6 +644,16 @@ pub struct Scene {
     /// The windows of a program that has them (RFC-0068 §9); `None` for the
     /// one implicit window, which is `frame` above.
     windows: Option<Windows>,
+    /// Where the last pointer step left the pointer: the surface and the point
+    /// in its coordinates. A pinch, a rotation or a swipe happens there, as it
+    /// would under a real cursor; `None` until a step puts the pointer down.
+    pointer: Option<(SurfaceId, (f32, f32))>,
+    /// The answers a scripted panel gives, and the relay their replies arrive
+    /// on (RFC-0073 §5). Both `None` unless a test answers a dialog.
+    dialog_answers: Option<byard_core::cap::system::DialogAnswers>,
+    relay: Option<byard_core::relay::Relay>,
+    /// Whether an answer was pushed and its reply not applied yet.
+    dialog_waiting: bool,
 }
 
 /// What a [`Scene`] keeps of a program with surfaces: the last frame each was
@@ -459,6 +720,10 @@ pub struct SceneOptions<'a> {
     /// The simulated screens of a program of windows and panels; one
     /// `screen-1` of `size` when absent (RFC-0068 §9).
     pub screens: Option<Vec<ScreenInfo>>,
+    /// The answers a scripted `System` panel gives, when a test answers one
+    /// (RFC-0073 §5). `None` keeps the platform out of it: an unanswered call
+    /// is dropped as every capability call is in a headless scene.
+    pub dialog_answers: Option<byard_core::cap::system::DialogAnswers>,
 }
 
 /// How long a frame waits for work on another thread before it draws
@@ -484,6 +749,23 @@ impl Scene {
         // As `check` does: the framework's own capabilities resolve, so a view
         // that injects `Http` renders its not-yet-loaded state instead of failing.
         interp.declare_controllers(&byard_core::cap::provided_names());
+        // A test that answers a panel gets a real dispatcher for the scripted
+        // `System` and a relay its reply arrives on (RFC-0073 §5). Nothing
+        // else is registered: the other capabilities stay unbound, as they
+        // are in a headless scene.
+        let mut relay = None;
+        if let Some(answers) = &options.dialog_answers {
+            let io = byard_core::relay::Relay::new().map_err(|e| e.to_string())?;
+            let mut registry = byard_core::bridge::ControllerRegistry::new();
+            registry.insert(Arc::new(byard_core::cap::System::scripted(answers.clone())));
+            let dispatcher = byard_core::bridge::Dispatcher::new(
+                registry,
+                io.io_handle(),
+                io.io_result_sender(),
+            );
+            interp.set_dispatcher(dispatcher);
+            relay = Some(io);
+        }
         interp.set_theme(project.manifest.theme.clone());
         interp.set_asset_root(project.root());
         if let Some(dark) = options.dark {
@@ -526,6 +808,7 @@ impl Scene {
             size,
             access: options.access,
             skip_idle: std::env::var_os(SHOT_EVERY_FRAME).is_none(),
+            pointer: None,
             windows: multi.then(|| Windows {
                 frames: Vec::new(),
                 focus: None,
@@ -533,6 +816,9 @@ impl Scene {
                 explicit_screens: options.screens.is_some(),
                 comp: Compositor::new(screens),
             }),
+            dialog_answers: options.dialog_answers.clone(),
+            relay,
+            dialog_waiting: false,
         };
         scene.frame_with(&[]);
         Ok(scene)
@@ -542,6 +828,24 @@ impl Scene {
     /// running that has no right answer, each place once.
     pub fn take_faults(&mut self) -> Vec<byard_compiler::CompileError> {
         self.interp.take_faults()
+    }
+
+    /// Raises a platform view's event, as its OS half would, and runs the
+    /// frame the handler settles on (RFC-0069 §11).
+    pub fn emit_platform(
+        &mut self,
+        view: &str,
+        event: &str,
+        value: byard_core::bridge::HostValue,
+    ) -> Result<(), String> {
+        self.interp.emit_platform_event(view, event, value)?;
+        self.frame_with(&[]);
+        Ok(())
+    }
+
+    /// The commands a platform view has been sent, in order (RFC-0070 §4).
+    pub fn platform_commands(&self, view: &str) -> Result<Vec<String>, String> {
+        self.interp.platform_commands(view)
     }
 
     /// Whether the program has surfaces (windows, panels), and is drawn by
@@ -698,13 +1002,90 @@ impl Scene {
             .unwrap_or(SurfaceId::MAIN)
     }
 
+    /// Queues the paths the next scripted panel answers with (RFC-0073 §5).
+    ///
+    /// A `byard test` step calls this; the next `System` panel call takes the
+    /// answer instead of showing a dialog, and its reply lands a frame later.
+    pub fn answer_dialog(&mut self, paths: Vec<String>) {
+        if let Some(answers) = &self.dialog_answers {
+            answers.push(paths);
+            self.dialog_waiting = true;
+        }
+    }
+
+    /// Applies a scripted panel's reply. When an answer was queued, waits for
+    /// the reply (the call is dispatched to the runtime, so it lands a moment
+    /// after the frame that placed it) rather than checking a view that has
+    /// not seen it yet.
+    fn drain_dialog_reply(&mut self) {
+        if self.relay.is_none() {
+            return;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let mut results = Vec::new();
+            if let Some(relay) = self.relay.as_ref() {
+                while let Some(result) = relay.try_recv_io_result() {
+                    results.push(result);
+                }
+            }
+            if !results.is_empty() {
+                let _ = self.interp.apply_io_results(results);
+                self.dialog_waiting = false;
+                return;
+            }
+            if !self.dialog_waiting || std::time::Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     /// One frame: the events, a tick, a full render. 16 ms pass.
     fn frame_with(&mut self, events: &[InputEvent]) {
         // A field the last frame asked for lands on this one, on any machine.
         self.interp.wait_for_background_work(BACKGROUND_WAIT);
         self.interp.set_now_ms(self.now);
+        // RFC-0073 §1: a headless window with a hidden title bar still has
+        // the platform's buttons over it, so the program reads the same
+        // safe insets the placeholder is drawn at.
+        let mut with_insets;
+        let events = if self.windows.is_some() {
+            let hidden: Vec<InputEvent> = self
+                .interp
+                .surface_ids()
+                .into_iter()
+                .filter(|id| {
+                    self.interp
+                        .surface_spec(*id)
+                        .is_some_and(|s| s.titlebar == byard_core::Titlebar::Hidden)
+                })
+                .map(|id| InputEvent {
+                    surface: id,
+                    kind: EventKind::SafeInsets,
+                    pos: (0.0, 0.0),
+                    delta: (0.0, 0.0),
+                    payload: Some(byard_core::platform::InputPayload::Insets(
+                        headless_safe_insets(),
+                    )),
+                    time_ms: u64::from(self.now),
+                    mods: byard_core::KeyModifiers::default(),
+                    ..InputEvent::default()
+                })
+                .collect();
+            if hidden.is_empty() {
+                events
+            } else {
+                with_insets = events.to_vec();
+                with_insets.extend(hidden);
+                &with_insets
+            }
+        } else {
+            events
+        };
         self.interp.dispatch_events(events);
         self.interp.tick();
+        self.drain_dialog_reply();
         if self.windows.is_some() {
             self.surface_frames();
             self.now += 16;
@@ -756,8 +1137,12 @@ impl Scene {
     /// A step for the screens as a whole.
     fn apply_routed(&mut self, what: &Step) {
         let Some(first) = what.first_point() else {
-            // A key or text: the surface that has the keyboard.
-            let surface = self.key_surface();
+            // A gesture goes to the surface under the pointer, as the
+            // compositor sends it; a key or text, to the one with the keyboard.
+            let surface = match self.pointer {
+                Some((id, _)) if what.is_pointer_gesture() => id,
+                _ => self.key_surface(),
+            };
             self.send(surface, what);
             return;
         };
@@ -813,6 +1198,7 @@ impl Scene {
                 payload: None,
                 time_ms: u64::from(self.now),
                 mods: byard_core::KeyModifiers::default(),
+                ..byard_core::InputEvent::default()
             })
             .collect();
         self.frame_with(&events);
@@ -830,7 +1216,11 @@ impl Scene {
         if self.windows.is_some() && Self::moves_focus(what) {
             events.extend(self.focus_events(surface));
         }
-        events.extend(what.events_on(self.now, surface));
+        let pointer = self.pointer_on(surface);
+        events.extend(what.events_on(self.now, surface, pointer));
+        if let Some(at) = what.last_point() {
+            self.pointer = Some((surface, at));
+        }
         self.frame_with(&events);
         if let Step::Drag((x0, y0), (x1, y1)) = what {
             for i in 1..=DRAG_MOVES {
@@ -844,6 +1234,22 @@ impl Scene {
             let mut up = pointer_event(EventKind::PointerUp, *x1, *y1, u64::from(self.now));
             up.surface = surface;
             self.frame_with(&[up]);
+        }
+    }
+
+    /// Where the pointer is on `surface`: where the last pointer step left it,
+    /// or the middle of the surface when it has not been there.
+    fn pointer_on(&self, surface: SurfaceId) -> (f32, f32) {
+        match self.pointer {
+            Some((id, at)) if id == surface => at,
+            _ => {
+                let (w, h) = self
+                    .windows
+                    .as_ref()
+                    .and_then(|_| self.interp.surface_size(surface))
+                    .unwrap_or(self.size);
+                (w / 2.0, h / 2.0)
+            }
         }
     }
 
@@ -879,6 +1285,7 @@ impl Scene {
             payload: Some(byard_core::platform::InputPayload::Bool(on)),
             time_ms: u64::from(self.now),
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         vec![focus(previous, false), focus(surface, true)]
     }
@@ -907,7 +1314,20 @@ impl Scene {
             );
             let open = self.interp.surface_ids();
             if let Some(w) = self.windows.as_mut() {
-                for (id, frame) in out {
+                for (id, mut frame) in out {
+                    // RFC-0073 §1: the platform buttons' area, as a
+                    // placeholder, so a layout can be checked headless.
+                    if self
+                        .interp
+                        .surface_spec(id)
+                        .is_some_and(|s| s.titlebar == byard_core::Titlebar::Hidden)
+                    {
+                        let size = self
+                            .interp
+                            .surface_size(id)
+                            .unwrap_or(byard_core::SurfaceSpec::DEFAULT_SIZE);
+                        draw_titlebar_placeholder(&mut frame, size);
+                    }
                     match w.frames.iter_mut().find(|(i, _)| *i == id) {
                         Some(slot) => slot.1 = frame,
                         None => w.frames.push((id, frame)),
@@ -937,6 +1357,9 @@ impl Scene {
             asked = true;
             w.comp.apply(change);
         }
+        // A shot always draws menus itself (RFC-0071 §3), so the description a
+        // menu bar queues has no host to go to; take it so it does not grow.
+        let _ = self.interp.take_menu_changes();
         let moved = w.comp.arrange(&mut self.interp);
         asked || moved
     }
@@ -1082,6 +1505,7 @@ pub fn run(args: &ShotArgs<'_>) -> Result<(), String> {
             wall_clock: args.wall_clock,
             access: args.a11y.is_some(),
             screens: args.screens.map(<[ScreenInfo]>::to_vec),
+            dialog_answers: None,
         },
     )
     .map_err(|e| format!("--{e}"))?;
@@ -1369,4 +1793,100 @@ fn read_back(
         out[y * row..(y + 1) * row].copy_from_slice(&data[src..src + row]);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RFC-0073 §1: a hidden title bar is drawn with the platform buttons'
+    /// area, so a layout can be checked against it headless.
+    #[test]
+    fn a_hidden_titlebar_is_drawn_with_both_platforms_buttons() {
+        let mut frame = RenderFrame::new();
+        draw_titlebar_placeholder(&mut frame, (400.0, 300.0));
+        // Three traffic lights, then minimise (1 stroke), maximise (4) and
+        // close (2).
+        assert_eq!(frame.instances().len(), 3 + 1 + 4 + 2);
+    }
+
+    /// The inset a headless window reports matches where the placeholder is
+    /// drawn: the traffic lights on macOS, the caption buttons elsewhere.
+    #[test]
+    fn the_headless_inset_is_the_platform_buttons_area() {
+        let insets = headless_safe_insets();
+        if cfg!(target_os = "macos") {
+            assert_eq!(insets.left, 74.0);
+            assert_eq!(insets.right, 0.0);
+        } else {
+            assert_eq!(insets.right, 138.0);
+            assert_eq!(insets.left, 0.0);
+        }
+    }
+
+    use byard_core::{GesturePhase, SwipeDirection};
+
+    /// RFC-0073 §3: each scripted gesture is a whole gesture, the phases a
+    /// handler sees from hardware, with the value it was scripted with.
+    #[test]
+    fn a_scripted_gesture_is_the_whole_gesture() {
+        let pinch = Step::Pinch(1.5).events(0, (0.0, 0.0));
+        let pinch: Vec<_> = pinch
+            .iter()
+            .map(|e| e.payload.clone().expect("a pinch payload"))
+            .collect();
+        assert_eq!(
+            pinch,
+            [
+                byard_core::platform::InputPayload::Pinch {
+                    scale: 1.0,
+                    phase: GesturePhase::Began
+                },
+                byard_core::platform::InputPayload::Pinch {
+                    scale: 1.5,
+                    phase: GesturePhase::Changed
+                },
+                byard_core::platform::InputPayload::Pinch {
+                    scale: 1.0,
+                    phase: GesturePhase::Ended
+                },
+            ]
+        );
+
+        let rotate = Step::Rotate(30.0).events(0, (0.0, 0.0));
+        assert_eq!(rotate.len(), 3);
+        assert!(matches!(
+            rotate[1].payload,
+            Some(byard_core::platform::InputPayload::Rotate {
+                angle: 30.0,
+                phase: GesturePhase::Changed
+            })
+        ));
+
+        let swipe = Step::Swipe(SwipeDirection::Right).events(0, (0.0, 0.0));
+        assert_eq!(swipe.len(), 3);
+        assert!(matches!(
+            swipe[0].payload,
+            Some(byard_core::platform::InputPayload::Swipe {
+                direction: SwipeDirection::Right,
+                phase: GesturePhase::Began,
+                ..
+            })
+        ));
+        assert!(matches!(
+            swipe[2].payload,
+            Some(byard_core::platform::InputPayload::Swipe {
+                direction: SwipeDirection::Right,
+                phase: GesturePhase::Ended,
+                ..
+            })
+        ));
+
+        let zoom = Step::SmartZoom(10.0, 20.0).events(0, (0.0, 0.0));
+        assert_eq!(zoom.len(), 1);
+        assert_eq!(
+            zoom[0].payload,
+            Some(byard_core::platform::InputPayload::SmartZoom { at: (10.0, 20.0) })
+        );
+    }
 }

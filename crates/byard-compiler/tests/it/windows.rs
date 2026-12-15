@@ -103,10 +103,17 @@ impl Windows {
             .unwrap_or_else(|| panic!("no window titled {title:?}"))
     }
 
-    fn texts(&self, title: &str) -> Vec<String> {
+    fn frame(&self, title: &str) -> &RenderFrame {
         let id = self.surface(title);
-        let (_, frame) = self.frames.iter().find(|(i, _)| *i == id).unwrap();
-        frame.texts().iter().map(|t| t.text.clone()).collect()
+        &self.frames.iter().find(|(i, _)| *i == id).unwrap().1
+    }
+
+    fn texts(&self, title: &str) -> Vec<String> {
+        self.frame(title)
+            .texts()
+            .iter()
+            .map(|t| t.text.clone())
+            .collect()
     }
 
     fn event(&mut self, surface: SurfaceId, kind: EventKind, pos: (f32, f32)) -> InputEvent {
@@ -119,6 +126,7 @@ impl Windows {
             payload: None,
             time_ms: self.t,
             mods: KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         }
     }
 
@@ -937,6 +945,122 @@ View Main() {
     assert!(matches!(&w.changes[0], SurfaceChange::Create { id, .. } if *id == new));
 }
 
+// ── RFC-0073 §1: the title bar, drag regions and safe insets ──────────
+
+#[test]
+fn a_hidden_titlebar_and_a_button_offset_reach_the_spec() {
+    let mut w = Windows::new(
+        r#"
+View Main() {
+    Window #[title: "Chrome", titlebar: .hidden,
+            titlebar_buttons_offset: (4, 6), width: 300, height: 200] {
+        Text("x")
+    }
+}
+"#,
+    );
+    let spec = w.interp.surface_spec(w.surface("Chrome")).unwrap();
+    assert_eq!(spec.titlebar, byard_core::Titlebar::Hidden);
+    assert_eq!(spec.titlebar_buttons_offset, (4.0, 6.0));
+
+    // The default is the platform's title bar, in its place.
+    w.reload(
+        r#"
+View Main() {
+    Window #[title: "Chrome", width: 300, height: 200] { Text("x") }
+}
+"#,
+    );
+    let spec = w.interp.surface_spec(w.surface("Chrome")).unwrap();
+    assert_eq!(spec.titlebar, byard_core::Titlebar::Visible);
+    assert_eq!(spec.titlebar_buttons_offset, (0.0, 0.0));
+}
+
+#[test]
+fn safe_insets_follow_the_platform_and_are_zero_in_full_screen() {
+    let mut w = Windows::new(
+        r#"
+View Main() {
+    Window #[title: "Chrome", titlebar: .hidden, width: 300, height: 200] {
+        Text("l:{window.safe_insets.left} r:{window.safe_insets.right}")
+    }
+}
+"#,
+    );
+    assert!(w.texts("Chrome").iter().any(|t| t.contains("l:0 r:0")));
+
+    let id = w.surface("Chrome");
+    let mut event = w.event(id, EventKind::SafeInsets, (0.0, 0.0));
+    event.payload = Some(byard_core::InputPayload::Insets(byard_core::SafeInsets {
+        top: 0.0,
+        left: 78.0,
+        bottom: 0.0,
+        right: 0.0,
+    }));
+    w.step(&[event]);
+    w.settle();
+    assert!(
+        w.texts("Chrome").iter().any(|t| t.contains("l:78 r:0")),
+        "{:?}",
+        w.texts("Chrome")
+    );
+
+    // Full screen: the platform's buttons are gone, so every edge is zero.
+    let mut event = w.event(id, EventKind::SafeInsets, (0.0, 0.0));
+    event.payload = Some(byard_core::InputPayload::Insets(
+        byard_core::SafeInsets::ZERO,
+    ));
+    w.step(&[event]);
+    w.settle();
+    assert!(w.texts("Chrome").iter().any(|t| t.contains("l:0 r:0")));
+}
+
+#[test]
+fn a_button_inside_a_drag_region_still_takes_its_press() {
+    let mut w = Windows::new(
+        r#"
+View Main() {
+    var hits = 0
+    Window #[title: "Chrome", titlebar: .hidden, width: 400, height: 200] {
+        Row #[drag_region: true, width: 300, height: 40] {
+            Button("tab") #[width: 60, height: 30] => hits += 1
+            Text("{hits}")
+        }
+    }
+}
+"#,
+    );
+    // The empty part of the row is the window's to drag.
+    assert!(w.frame("Chrome").starts_window_drag(200.0, 15.0));
+    // The button drawn over it keeps its press.
+    assert!(!w.frame("Chrome").starts_window_drag(20.0, 15.0));
+
+    w.tap("Chrome", 20.0, 15.0);
+    assert!(
+        w.texts("Chrome").iter().any(|t| t == "1"),
+        "{:?}",
+        w.texts("Chrome")
+    );
+    w.tap("Chrome", 200.0, 15.0);
+    assert!(
+        w.texts("Chrome").iter().any(|t| t == "1"),
+        "{:?}",
+        w.texts("Chrome")
+    );
+}
+
+#[test]
+fn a_program_without_a_drag_region_publishes_none() {
+    let w = Windows::new(
+        r#"
+View Main() {
+    Window #[title: "Plain", width: 300, height: 200] { Text("x") }
+}
+"#,
+    );
+    assert_eq!(w.frame("Plain").drag_regions(), []);
+}
+
 #[test]
 fn a_user_view_named_window_is_told_it_shadows_the_element() {
     let parsed = parse("View Window() { Text(\"x\") }\nView Main() { Window() }");
@@ -946,4 +1070,69 @@ fn a_user_view_named_window_is_told_it_shadows_the_element() {
         errors.iter().any(|e| e.kind() == "IntrinsicShadowed"),
         "{errors:?}"
     );
+}
+
+/// RFC-0071 §4: an anchored `Overlay #[popup: true]` in a `Window` is a surface
+/// of its own, placed against its anchor, not a box drawn inside the window.
+#[test]
+fn a_popup_overlay_of_a_window_is_a_surface_of_its_own() {
+    let mut w = Windows::new(
+        r#"
+View Main() {
+    Window #[title: "A", width: 300, height: 200] {
+        Column #[width: 100, height: 40] as field { Text("field") }
+        Overlay #[popup: true] {
+            Column #[anchor_to: field, anchor_edge: below, width: 120] {
+                Text("menu")
+            }
+        }
+    }
+}
+"#,
+    );
+    w.settle();
+    let popup = w
+        .changes
+        .iter()
+        .find_map(|c| match c {
+            SurfaceChange::Create { id, spec } if spec.kind == byard_core::SurfaceKind::Popup => {
+                Some((*id, spec.clone()))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no popup surface: {:?}", w.changes));
+    assert_eq!(popup.1.popup.as_ref().unwrap().parent, w.surface("A"));
+    assert!(
+        !w.texts("A").contains(&"menu".to_string()),
+        "the popup's content is not drawn inside the window: {:?}",
+        w.texts("A")
+    );
+}
+
+/// The same `Overlay` without `popup: true` stays in the window.
+#[test]
+fn an_anchored_overlay_without_popup_stays_in_the_window() {
+    let mut w = Windows::new(
+        r#"
+View Main() {
+    Window #[title: "A", width: 300, height: 200] {
+        Column #[width: 100, height: 40] as field { Text("field") }
+        Overlay {
+            Column #[anchor_to: field, anchor_edge: below, width: 120] {
+                Text("inside")
+            }
+        }
+    }
+}
+"#,
+    );
+    w.settle();
+    assert!(
+        !w.changes
+            .iter()
+            .any(|c| matches!(c, SurfaceChange::Create { spec, .. } if spec.kind == byard_core::SurfaceKind::Popup)),
+        "{:?}",
+        w.changes
+    );
+    assert!(w.texts("A").contains(&"inside".to_string()));
 }

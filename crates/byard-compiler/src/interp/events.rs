@@ -100,6 +100,15 @@ pub enum EventKind {
     /// by the navigation machinery once the transition completes, with the new
     /// path as its payload.
     RouteChange,
+    // ── Trackpad gestures (RFC-0073 §3) ──────────────────────────────────
+    /// A pinch, with `{ scale, phase }` as its payload.
+    Pinch,
+    /// A rotation, with `{ angle, phase }` as its payload.
+    Rotate,
+    /// A two-finger swipe, with `{ direction, phase, progress }` as its payload.
+    Swipe,
+    /// A smart zoom, with `{ at: { x, y } }` as its payload.
+    SmartZoom,
     // ── RFC-0073 §2 drag and drop ────────────────────────────────────────
     /// A drop hovers an element that accepts one of its kinds (RFC-0073 §2).
     /// **Internal**: fired by the router on the accepting element, with the
@@ -547,6 +556,15 @@ pub struct EventRouter {
     /// pointer state a purely-declarative interactive style depends on. Rebuilt
     /// every render like the handler set.
     hover_regions: Vec<(u32, Rect, Option<Transform>)>,
+    /// The `drag_region` elements of this frame (RFC-0073 §1), with the paint
+    /// order they were registered in. Rebuilt every render.
+    drag_regions: Vec<(Rect, Option<Transform>, u32)>,
+    /// The elements that take a press this frame (RFC-0073 §1): a drag region
+    /// does not steal a press from one drawn over it. Rebuilt every render.
+    press_regions: Vec<(Rect, Option<Transform>, u32)>,
+    /// The paint order of the next region registered this frame, shared by
+    /// drag and press regions so the two compare.
+    region_seq: u32,
     /// The paint transform of the ancestors of whatever is being registered
     /// right now (RFC-0011 hierarchical transforms). Set by the render walk
     /// per node; every region registered while it is set remembers it.
@@ -645,6 +663,9 @@ pub struct EventRouter {
     /// focus that moves by itself shows its ring only then, as a Tab after a
     /// click does (RFC-0052). Gesture state, kept across the render rebuild.
     key_modality: bool,
+    /// Which end the last focus move entered from (RFC-0069 §7): a platform
+    /// view entering focus from `End` starts at its last control.
+    focus_from: byard_core::render::FocusFrom,
     /// The elements that take drops this frame (RFC-0073 §2), in paint order.
     /// Rebuilt every render.
     drop_targets: Vec<DropTarget>,
@@ -735,6 +756,9 @@ impl EventRouter {
         self.focusables.clear();
         self.disabled.clear();
         self.hover_regions.clear();
+        self.drag_regions.clear();
+        self.press_regions.clear();
+        self.region_seq = 0;
         self.current_frame = None;
         self.modal_floor = 0;
         self.focusable_floor = 0;
@@ -1262,6 +1286,61 @@ impl EventRouter {
             return;
         }
         self.hover_regions.push((elem, rect, self.current_frame));
+        // RFC-0073 §1: an element styled for a press state takes the press,
+        // so a drag region around it does not move the window there.
+        self.region_seq = self.region_seq.wrapping_add(1);
+        self.press_regions
+            .push((rect, self.current_frame, self.region_seq));
+    }
+
+    /// Registers a `drag_region` element of this frame (RFC-0073 §1): a press
+    /// here that no element above takes moves the window. Rebuilt every
+    /// render.
+    pub fn drag_region(&mut self, rect: Rect) {
+        if self.inert || self.pass_through > 0 {
+            return;
+        }
+        self.region_seq = self.region_seq.wrapping_add(1);
+        self.drag_regions
+            .push((rect, self.current_frame, self.region_seq));
+    }
+
+    /// Whether a press at `pos` starts a window drag (RFC-0073 §1): it is on a
+    /// drag region and no element that takes the press is drawn over it
+    /// there.
+    #[must_use]
+    pub fn drag_region_at(&self, pos: (f32, f32)) -> bool {
+        self.drag_regions
+            .iter()
+            .rev()
+            .find(|(rect, frame, _)| hits(*rect, *frame, pos))
+            .is_some_and(|(_, _, order)| {
+                !self
+                    .press_regions
+                    .iter()
+                    .any(|(rect, frame, press)| press > order && hits(*rect, *frame, pos))
+            })
+    }
+
+    /// Writes this frame's drag and press regions to `frame`, so the platform
+    /// can ask [`RenderFrame::starts_window_drag`](byard_core::frame::RenderFrame::starts_window_drag)
+    /// on a press. A frame with no drag region carries nothing.
+    pub fn publish_window_regions(&self, frame: &mut byard_core::frame::RenderFrame) {
+        if self.drag_regions.is_empty() {
+            return;
+        }
+        let region =
+            |(rect, frame, order): &(Rect, Option<Transform>, u32)| byard_core::frame::HitRegion {
+                rect: byard_core::frame::Rect::new(rect.x, rect.y, rect.w, rect.h),
+                frame: *frame,
+                order: *order,
+            };
+        for drag in &self.drag_regions {
+            frame.push_drag_region(region(drag));
+        }
+        for press in &self.press_regions {
+            frame.push_press_region(region(press));
+        }
     }
 
     /// Registers `elem` as taking drops of `accept` over `rect` (RFC-0073 §2).
@@ -1391,6 +1470,13 @@ impl EventRouter {
         if self.inert {
             return;
         }
+        // RFC-0073 §1: whatever takes a press keeps a drag region under it
+        // from moving the window.
+        if kind.is_press() {
+            self.region_seq = self.region_seq.wrapping_add(1);
+            self.press_regions
+                .push((rect, self.current_frame, self.region_seq));
+        }
         self.handlers.push(Handler {
             elem,
             rect,
@@ -1519,6 +1605,12 @@ impl EventRouter {
         if self.inert {
             return;
         }
+        // One stop per element: a view is registered where it is drawn, and
+        // the attributes written on it may ask for focus again in the same
+        // frame. `focusables` is cleared each frame, so this is per frame.
+        if self.focusables.iter().any(|f| f.elem == elem) {
+            return;
+        }
         self.focusables.push(Focusable {
             elem,
             rect,
@@ -1541,6 +1633,21 @@ impl EventRouter {
     #[must_use]
     pub const fn focused(&self) -> Option<u32> {
         self.focused
+    }
+
+    /// Which end focus entered the last target from (RFC-0069 §7): `End`
+    /// when Shift+Tab moved it, `Start` for Tab, a click or a program.
+    #[must_use]
+    pub const fn focus_from(&self) -> byard_core::render::FocusFrom {
+        self.focus_from
+    }
+
+    /// Advances focus as Tab (`reverse` false) or Shift+Tab would: what a
+    /// platform view asks for when its OS view lets the key go past an end
+    /// (RFC-0069 §7).
+    pub fn tab_from(&mut self, ctx: &mut ReactiveCtx, reverse: bool) {
+        self.key_modality = true;
+        self.tab_focus(ctx, reverse);
     }
 
     /// Has the positional events at `pos`, at `time_ms`, go to `elem` instead
@@ -1618,6 +1725,7 @@ impl EventRouter {
         if self.disabled.contains(&elem) || !self.is_focus_target(elem) {
             return false;
         }
+        self.focus_from = byard_core::render::FocusFrom::Start;
         self.steal_focus(ctx, Some(elem), true);
         true
     }
@@ -1681,7 +1789,13 @@ impl EventRouter {
             if ev.kind.is_continuous() {
                 let elem = self.hit_any(atlas, ev.pos);
                 let key = (ev.kind, elem);
-                if let Some((_, idx)) = coalesced.iter().find(|(k, _)| *k == key) {
+                // A phase is part of what an event is: a wheel's `began` and
+                // its momentum in one tick must not merge into one event, or
+                // the app would never see the transition (RFC-0073 §3).
+                if let Some((_, idx)) = coalesced
+                    .iter()
+                    .find(|(k, idx)| *k == key && ordered[*idx].value == ev.value)
+                {
                     let slot = &mut ordered[*idx];
                     slot.pos = ev.pos; // latest absolute position
                     slot.delta.0 += ev.delta.0; // summed deltas
@@ -1834,7 +1948,7 @@ impl EventRouter {
             EventKind::Change => {
                 self.fire(ctx, atlas, EventKind::Change, ev.pos, ev.value.as_ref());
             }
-            EventKind::PointerMove | EventKind::Scroll | EventKind::Wheel => {
+            EventKind::PointerMove | EventKind::Scroll => {
                 self.pointer_pos = Some(ev.pos);
                 self.fire(ctx, atlas, ev.kind, ev.pos, None);
                 if ev.kind == EventKind::PointerMove {
@@ -1905,6 +2019,20 @@ impl EventRouter {
                         }
                     }
                 }
+            }
+            // The gesture events carry their record (a wheel's phase and
+            // precision, a pinch's scale, ...) to the handler (RFC-0073 §3).
+            EventKind::Wheel
+            | EventKind::Pinch
+            | EventKind::Rotate
+            | EventKind::Swipe
+            | EventKind::SmartZoom => {
+                // A wheel moves nothing, but it says where the pointer is,
+                // which hover and the cursor follow.
+                if ev.kind == EventKind::Wheel {
+                    self.pointer_pos = Some(ev.pos);
+                }
+                self.fire(ctx, atlas, ev.kind, ev.pos, ev.value.as_ref());
             }
             EventKind::Tap
             | EventKind::PointerDrag
@@ -2007,6 +2135,16 @@ impl EventRouter {
                     // `dismiss`, modal or anchored, and nothing else, so a
                     // submenu closes before the menu it came from.
                     if key == "Escape" && self.escape_topmost(ctx) {
+                        return;
+                    }
+                    // RFC-0071 §3: the Menu key or Shift+F10 opens the focused
+                    // element's ContextMenu (or its ancestor's) at its start.
+                    if ((key == "ContextMenu" && !(ev.mods.ctrl || ev.mods.alt || ev.mods.meta))
+                        || (key == "F10"
+                            && ev.mods.shift
+                            && !(ev.mods.ctrl || ev.mods.alt || ev.mods.meta)))
+                        && self.open_context_for_focused(ctx)
+                    {
                         return;
                     }
                 }
@@ -2331,7 +2469,7 @@ impl EventRouter {
             })
     }
 
-    fn focusable_at(
+    pub(crate) fn focusable_at(
         &self,
         _atlas: Option<&byard_core::atlas::layout::LayoutAtlas>,
         pos: (f32, f32),
@@ -2350,6 +2488,26 @@ impl EventRouter {
                     && hits(f.rect, f.frame, pos)
             })
             .map(|(_, f)| f.elem)
+    }
+
+    /// Moves focus to the focusable under `pos`, as a press does (E3), without
+    /// firing the press (RFC-0069 §10c).
+    ///
+    /// For a native view that took the press itself: it is still an element in
+    /// the Tab order, so a click on it focuses it like a click on a button.
+    pub(crate) fn focus_at(
+        &mut self,
+        ctx: &mut ReactiveCtx,
+        atlas: Option<&byard_core::atlas::layout::LayoutAtlas>,
+        pos: (f32, f32),
+    ) {
+        if let Some(f) = self.focusable_at(atlas, pos) {
+            // Only a text entry shows focus whichever way it was reached;
+            // a view or a button shows it when a click reached it, as they do.
+            let visible = self.text_entries.contains(&f);
+            self.focus_from = byard_core::render::FocusFrom::Start;
+            self.steal_focus(ctx, Some(f), visible);
+        }
     }
 
     /// Fires the handler of `kind` registered on the currently focused element,
@@ -2398,10 +2556,70 @@ impl EventRouter {
         claimed
     }
 
+    /// Opens the focused element's `ContextMenu` (or the innermost containing
+    /// element's) at that element's top-left corner, for the Menu key or
+    /// `Shift+F10` (RFC-0071 §3).
+    fn open_context_for_focused(&mut self, ctx: &mut ReactiveCtx) -> bool {
+        let Some(focused) = self.focused else {
+            return false;
+        };
+        if self.disabled.contains(&focused) {
+            return false;
+        }
+        let exact = self.handlers[self.modal_floor..]
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, h)| h.kind == EventKind::Secondary && h.elem == focused)
+            .map(|(i, _)| self.modal_floor + i);
+        let idx = exact.or_else(|| {
+            let rect = self.focusables.iter().find(|f| f.elem == focused)?.rect;
+            let center = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+            self.handlers[self.modal_floor..]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, h)| h.kind == EventKind::Secondary && contains(h.rect, center))
+                .map(|(i, _)| self.modal_floor + i)
+        });
+        let Some(i) = idx else {
+            return false;
+        };
+        let pos = (self.handlers[i].rect.x, self.handlers[i].rect.y);
+        let prev_pos = CURRENT_EVENT_POS.with(|c| c.replace(pos));
+        let mut action = std::mem::replace(&mut self.handlers[i].action, Box::new(|_, _| {}));
+        action(ctx, None);
+        self.handlers[i].action = action;
+        CURRENT_EVENT_POS.with(|c| c.set(prev_pos));
+        true
+    }
+
+    /// Applies an Edit command's key to the focused element, as if it had been
+    /// typed with the shortcut modifier held (RFC-0071 §3): the standard Edit
+    /// menu routes to the focused `TextField` this way, through the same key
+    /// table a press uses. Returns whether the element took it.
+    pub fn apply_edit_key(
+        &mut self,
+        ctx: &mut ReactiveCtx,
+        key: &str,
+        mods: byard_core::KeyModifiers,
+    ) -> bool {
+        let was = CURRENT_EVENT_MODS.replace(mods);
+        let claimed =
+            self.fire_focused(ctx, EventKind::KeyDown, Some(&Value::Str(key.to_string())));
+        CURRENT_EVENT_MODS.set(was);
+        claimed
+    }
+
     /// Advances keyboard focus to the next (or previous) focusable element
     /// (Tab traversal), skipping disabled ones: a control that cannot be used is
     /// not somewhere focus can rest.
     fn tab_focus(&mut self, ctx: &mut ReactiveCtx, reverse: bool) {
+        self.focus_from = if reverse {
+            byard_core::render::FocusFrom::End
+        } else {
+            byard_core::render::FocusFrom::Start
+        };
         // RFC-0017 focus trap: when a modal overlay is mounted, cycle only within
         // its scope (`focusables[focusable_floor..]`), wrapping last→first inside
         // it. Outside a modal overlay, `focusable_floor` is 0, the whole set.
@@ -2432,6 +2650,27 @@ impl EventRouter {
             }
         };
         self.steal_focus(ctx, Some(scope[next_idx]), true);
+    }
+
+    /// Moves focus to the Tab stop after `elem`, or before it when `reverse`,
+    /// wrapping inside the current scope (RFC-0069 §7): what a platform view
+    /// asks for when its OS view lets Tab go. Returns whether focus moved.
+    pub fn focus_after(&mut self, ctx: &mut ReactiveCtx, elem: u32, reverse: bool) -> bool {
+        let scope = self.tab_stops(self.focusable_floor);
+        let Some(i) = scope.iter().position(|e| *e == elem) else {
+            return false;
+        };
+        let n = scope.len();
+        let next = if reverse {
+            (i + n - 1) % n
+        } else {
+            (i + 1) % n
+        };
+        if scope[next] == elem {
+            return false;
+        }
+        self.steal_focus(ctx, Some(scope[next]), true);
+        true
     }
 
     /// The places Tab stops at, from the focusable at `floor` on: the ones that

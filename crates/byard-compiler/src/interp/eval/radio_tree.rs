@@ -108,6 +108,7 @@ pub(super) fn group(tree: &mut AccessTree, radios: &[(usize, SignalId)]) {
                 actions: AccessActions::empty(),
                 live: AccessLive::Off,
                 described_by: None,
+                foreign: None,
             },
             tops,
         });

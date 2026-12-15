@@ -65,6 +65,7 @@ impl App {
             payload: None,
             time_ms,
             mods: byard_core::KeyModifiers::default(),
+            ..byard_core::InputEvent::default()
         };
         self.step(&[at(EventKind::PointerDown, 0), at(EventKind::PointerUp, 10)]);
         self.step(&[]);

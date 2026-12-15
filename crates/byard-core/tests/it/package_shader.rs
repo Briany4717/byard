@@ -21,7 +21,7 @@ use byard_core::encoder::EncoderSubsystem;
 use byard_core::encoder::package_shader::assembled_wgsl;
 use byard_core::frame::{RenderFrame, Viewport};
 use byard_core::render::{
-    Lane, Layers, Layout, NativeProps, NativeView, RenderCtx, Shader, register_shader,
+    Lane, Layers, Layout, NativeProps, NativeView, NativeViewId, RenderCtx, Shader, register_shader,
 };
 
 const SIZE: u32 = 64;
@@ -250,6 +250,7 @@ fn each_instance_draws_the_layer_it_names() {
     let mut enc = encoder(&device, &queue);
     let mut frame = RenderFrame::new();
     frame.render_native(
+        NativeViewId::new(0),
         &mut TwoSwatches { written: false },
         Layout::new([0.0, 0.0, 64.0, 64.0]),
     );
@@ -282,10 +283,10 @@ fn a_layer_written_on_a_frame_nobody_rendered_is_still_written() {
 
     // The frame that carries the writes, published and never rendered.
     let mut skipped = RenderFrame::new();
-    skipped.render_native(&mut view, layout);
+    skipped.render_native(NativeViewId::new(0), &mut view, layout);
     // The next frame: the view has already written, so it only draws.
     let mut next = RenderFrame::new();
-    next.render_native(&mut view, layout);
+    next.render_native(NativeViewId::new(0), &mut view, layout);
     assert!(
         next.native_textures().is_empty(),
         "it writes its layers once"

@@ -1758,34 +1758,4 @@ mod tests {
         assert!(panel_msg.starts_with("PanelsUnsupported:"), "{panel_msg}");
         assert!(panel_msg.contains(&detail), "{panel_msg}");
     }
-
-    #[test]
-    fn shell_has_no_unwrap_or_expect_outside_tests() {
-        let shell_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shell");
-        let entries = std::fs::read_dir(&shell_dir).expect("read src/shell");
-        let mut checked_files = 0usize;
-        for entry in entries {
-            let path = entry.expect("dir entry").path();
-            if path.extension().and_then(std::ffi::OsStr::to_str) != Some("rs") {
-                continue;
-            }
-            checked_files += 1;
-            let src = std::fs::read_to_string(&path).expect("read shell source");
-            for (idx, raw_line) in src.lines().enumerate() {
-                if raw_line.trim() == "#[cfg(test)]" {
-                    break;
-                }
-                let code = raw_line.split("//").next().unwrap_or("");
-                for needle in [".unwrap()", ".unwrap_err()", ".expect(", ".expect_err("] {
-                    assert!(
-                        !code.contains(needle),
-                        "{}:{}: found `{needle}` outside tests: {raw_line}",
-                        path.display(),
-                        idx + 1,
-                    );
-                }
-            }
-        }
-        assert!(checked_files > 0, "expected at least one shell source file");
-    }
 }

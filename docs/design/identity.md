@@ -37,6 +37,10 @@ and dries to black, and things move in visible steps, like a plotter.
    little off register. Borders use drafting line weights. No glass. The one
    gradient is the hexagon grid behind a panel or the cover, which fades out
    from where it starts with a little amber there. No other gradient or glow.
+   The examples on the home page are the one exception to this rule and the
+   one before it: a picture of an app floats over the grid with a soft
+   shadow, and changes with a fade, because it shows an app and is not part
+   of the page's interface.
 
 ## The mark
 

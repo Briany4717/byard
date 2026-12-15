@@ -494,37 +494,172 @@ footer {
 .js .plot.in img { animation: show 1ms var(--duration-slow) forwards; }
 
 /* Examples: real programs from the repository, drawn by byard shot. The
-   first is larger, the rest share the space. */
+   picture floats over the hexagon grid with its caption under it, and the
+   code waits in the one panel. This is the one place on the page where
+   things move smoothly and a shadow is soft: a picture of an app is not part
+   of the interface around it. */
 
-.gallery {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: var(--space-5);
-}
-.gallery figure { margin: 0; display: grid; gap: var(--space-3); align-content: start; }
-.gallery .g1 { grid-column: span 4; grid-row: span 2; }
-.gallery .g2, .gallery .g3 { grid-column: span 2; }
-.gallery .g4, .gallery .g5 { grid-column: span 3; }
-.gallery a.pic {
+#examples { --ease: cubic-bezier(0.22, 0.8, 0.24, 1); }
+.stage {
   position: relative;
-  display: block;
-  box-shadow: 0 0 0 var(--ink-100);
-  transition: box-shadow var(--duration-quick) steps(2, jump-none), transform var(--duration-quick) steps(2, jump-none);
+  isolation: isolate;
+  margin: 0;
+  padding-top: var(--space-6);
+  display: grid;
+  justify-items: center;
 }
-.gallery a.pic:hover { box-shadow: 6px 6px 0 var(--ink-100); transform: translate(-3px, -3px); }
-.gallery img { display: block; width: 100%; height: auto; }
-.gallery svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-.gallery rect { fill: none; stroke: var(--ink-100); stroke-width: 1.5; }
-.js .gallery .plot img { opacity: 0; }
-.gallery figcaption { display: grid; gap: var(--space-1); }
-.gallery figcaption b { font: 400 13px/18px var(--font-mono); }
-.gallery figcaption span { color: var(--ink-200); font-size: 14px; line-height: 22px; }
-.gallery-foot { margin-top: var(--space-6); }
+.stage::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: calc(-1 * var(--space-6)) calc(50% - 50vw) 0;
+  background: light-dark(rgb(16 17 20 / 0.13), rgb(243 241 236 / 0.1));
+  pointer-events: none;
+  mask: var(--hex-grid) 50% 0 / 42px 24.249px repeat, radial-gradient(48% 62% at 50% 42%, #000, rgb(0 0 0 / 0.45) 45%, transparent 80%);
+  mask-composite: intersect;
+}
+.ex-frame {
+  position: relative;
+  width: min(720px, 100%, calc(560px * var(--w) / var(--h)));
+  aspect-ratio: var(--w) / var(--h);
+  transition: width 520ms var(--ease), height 520ms var(--ease);
+  box-shadow: 0 1px 1px rgb(16 17 20 / 0.06), 0 6px 14px -6px rgb(16 17 20 / 0.14), 0 28px 56px -20px rgb(16 17 20 / 0.28);
+  animation: float 7s ease-in-out infinite alternate;
+}
+@keyframes float { to { translate: 0 -6px; } }
+.ex-frame img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transform: translateY(10px) scale(0.985);
+  filter: blur(6px);
+  transition: opacity 420ms var(--ease), transform 520ms var(--ease), filter 420ms var(--ease);
+}
+.ex-frame img.on { opacity: 1; transform: none; filter: none; }
+.ex-frame img.off { opacity: 0; transform: translateY(-6px) scale(0.995); filter: blur(4px); transition-duration: 260ms; }
+
+.stage figcaption {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  width: min(100%, 36rem);
+  margin-top: var(--space-6);
+  text-align: center;
+}
+.ex-caption { display: grid; gap: var(--space-2); transition: opacity 260ms var(--ease), transform 360ms var(--ease); }
+.ex-caption.out { opacity: 0; transform: translateY(4px); }
+.ex-caption h3 { margin: 0; font: 500 24px/30px var(--font-display); letter-spacing: -0.01em; }
+.ex-caption p { margin: 0; color: var(--ink-200); }
+.ex-actions { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: var(--space-1) var(--space-5); font-weight: 500; }
+.ex-scheme { display: inline-flex; padding: 2px; border: var(--border-hair) solid var(--line-100); background: var(--paper-000); }
+.ex-scheme[hidden] { display: none; }
+.ex-scheme button {
+  min-height: 26px;
+  padding: 0 var(--space-3);
+  border: 0;
+  background: none;
+  color: var(--ink-200);
+  font: 500 13px/1 var(--font-ui);
+  cursor: pointer;
+  transition: background-color 200ms var(--ease), color 200ms var(--ease);
+}
+.ex-scheme button[aria-pressed=true] { background: var(--ink-100); color: var(--paper-100); }
+
+.ex-code { --hex-glow: transparent; width: min(100%, 44rem); margin: var(--space-6) auto 0; }
+.ex-code .file { padding-left: var(--space-5); border-bottom: 0; font: 500 14px/20px var(--font-ui); color: var(--ink-100); }
+.ex-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ex-toggle .say { margin-left: auto; margin-right: var(--space-3); display: inline-flex; align-items: center; gap: var(--space-1); color: var(--ink-200); }
+.ex-toggle:hover .say { color: var(--ink-100); }
+.ex-toggle .icon { width: 16px; height: 16px; rotate: -90deg; transition: rotate 360ms var(--ease); }
+.ex-toggle[aria-expanded=false] .icon { rotate: 90deg; }
+.ex-body { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 480ms var(--ease); }
+.ex-code:has([aria-expanded=false]) .ex-body { grid-template-rows: 0fr; }
+.ex-body > div { overflow: hidden; }
+.ex-code pre {
+  max-height: 460px;
+  padding: var(--space-4) var(--space-5) var(--space-5);
+  border-top: var(--border-hair) solid var(--line-100);
+  overflow: auto;
+  font-size: 13px;
+  line-height: 21px;
+  transition: opacity 300ms var(--ease) 120ms;
+}
+.ex-code:has([aria-expanded=false]) pre { opacity: 0; transition-delay: 0ms; }
+
+.ex-strip {
+  position: relative;
+  display: flex;
+  justify-content: safe center;
+  gap: var(--space-5);
+  margin-top: var(--space-8);
+  padding: var(--space-2) 2px var(--space-4);
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+.ex-strip::-webkit-scrollbar { display: none; }
+html:not(.js) .ex-strip, html:not(.js) .ex-scheme { display: none; }
+.ex-strip button {
+  flex: none;
+  display: grid;
+  gap: var(--space-3);
+  width: 104px;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: center;
+  cursor: pointer;
+  scroll-snap-align: center;
+}
+.ex-strip img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  object-position: top;
+  opacity: 0.55;
+  filter: saturate(0.6);
+  box-shadow: 0 1px 1px rgb(16 17 20 / 0.05), 0 6px 12px -6px rgb(16 17 20 / 0.18);
+  transition: opacity 300ms var(--ease), filter 300ms var(--ease), transform 360ms var(--ease), box-shadow 360ms var(--ease);
+}
+.ex-strip span { overflow: hidden; color: var(--ink-300); font: 500 12px/16px var(--font-ui); white-space: nowrap; text-overflow: ellipsis; transition: color 300ms var(--ease); }
+.ex-strip button:hover img { opacity: 0.85; filter: none; transform: translateY(-2px); }
+.ex-strip [aria-selected=true] img { opacity: 1; filter: none; transform: translateY(-4px); box-shadow: 0 1px 1px rgb(16 17 20 / 0.06), 0 12px 22px -10px rgb(16 17 20 / 0.3); }
+.ex-strip [aria-selected=true] span { color: var(--ink-100); }
+.ex-mark {
+  position: absolute;
+  left: 0;
+  bottom: 6px;
+  width: 24px;
+  height: 2px;
+  background: var(--signal-500);
+  pointer-events: none;
+  transition: transform 480ms var(--ease), width 480ms var(--ease);
+}
+.gallery-foot { margin-top: var(--space-7); text-align: center; }
 
 @media (max-width: 760px) {
-  .gallery { grid-template-columns: 1fr 1fr; }
-  .gallery .g1 { grid-column: span 2; grid-row: auto; }
-  .gallery .g2, .gallery .g3, .gallery .g4, .gallery .g5 { grid-column: span 1; }
+  .ex-strip { justify-content: flex-start; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ex-frame { animation: none; }
+  .ex-frame, .ex-frame img, .ex-caption, .ex-body, .ex-code pre, .ex-strip img, .ex-mark, .ex-toggle .icon { transition: none; }
 }
 
 /* Counters roll to their value like an odometer, a digit at a time. */
@@ -619,9 +754,8 @@ footer {
 
 @media (prefers-reduced-motion: reduce) {
   .fresh { animation: none; }
-  .steps .body, .gallery a.pic { transition: none; }
+  .steps .body { transition: none; }
   .steps button[aria-selected=true] .stem { animation: none; background: var(--ink-100); }
-  .gallery a.pic:hover { transform: none; }
   .js .plot rect, .js .plot.in rect, .js .diagram.plot .wire { animation: none; stroke-dashoffset: 0; }
   .js .plot img, .js .plot.in img { animation: none; opacity: 1; }
   .js .cli.plot dl div { animation: none; opacity: 1; }

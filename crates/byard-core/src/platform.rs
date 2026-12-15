@@ -1710,6 +1710,14 @@ pub trait PlatformHost {
         None
     }
 
+    /// Text around the focused insertion point, if supplied by the view.
+    fn surrounding_text(
+        &self,
+        _surface: crate::SurfaceId,
+    ) -> Option<std::sync::Arc<crate::frame::SurroundingText>> {
+        None
+    }
+
     /// The pointer cursor this frame resolved for `surface` (RFC-0073 §4).
     /// The platform thread reads it after each redraw and tells the OS window
     /// only when it differs from the cursor last applied to that surface.

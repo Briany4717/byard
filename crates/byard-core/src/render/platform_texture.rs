@@ -9,6 +9,10 @@ use crate::frame::ImageFit;
 
 #[derive(Debug, Default)]
 struct Content {
+    text_input: Option<(
+        crate::frame::Rect,
+        Option<Arc<crate::frame::SurroundingText>>,
+    )>,
     support: Option<Arc<ExternalSupport>>,
     chain: Option<ExternalChain>,
     imports: Vec<(usize, ExternalSource, TextureFormat)>,
@@ -23,6 +27,28 @@ pub struct PlatformTexture(Arc<Mutex<Content>>);
 impl PlatformTexture {
     fn content(&self) -> MutexGuard<'_, Content> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Publishes a focused field's page-local caret and input context.
+    pub fn set_text_input(
+        &self,
+        state: Option<(
+            crate::frame::Rect,
+            Option<Arc<crate::frame::SurroundingText>>,
+        )>,
+    ) {
+        self.content().text_input = state;
+    }
+
+    /// The current page-local input state, or none outside an editable field.
+    #[must_use]
+    pub fn text_input(
+        &self,
+    ) -> Option<(
+        crate::frame::Rect,
+        Option<Arc<crate::frame::SurroundingText>>,
+    )> {
+        self.content().text_input.clone()
     }
 
     /// The capabilities of the GPU that will draw this view.

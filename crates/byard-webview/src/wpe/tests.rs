@@ -74,7 +74,11 @@ fn serve() -> (SocketAddr, Receiver<String>) {
             let Some(path) = request_path(&stream) else {
                 continue;
             };
-            let body = if path == "/next.html" {
+            let body = if path == "/form" {
+                r#"<!doctype html><meta charset=utf-8><title>Form</title>
+                <body style="background:#275b9b">
+                <input oninput="document.title=this.value">"#
+            } else if path == "/next.html" {
                 include_str!("../../tests/fixtures/next.html")
             } else {
                 include_str!("../../tests/fixtures/index.html")
@@ -289,6 +293,84 @@ impl Presenter {
     }
 }
 
+fn exercise_form(
+    view: &mut WebView,
+    host: &mut Host<'_>,
+    presenter: &mut Presenter,
+    events: &Receiver<byard_core::InputEvent>,
+    server: SocketAddr,
+    blue: [u8; 4],
+) {
+    view.url = format!("http://{server}/form");
+    view.prop_changed("url", host);
+    presenter.await_page(events, &view.url, "Form", blue);
+    view.focus(byard::render::FocusFrom::Start, host);
+    for kind in [
+        byard_core::EventKind::PointerDown,
+        byard_core::EventKind::PointerUp,
+    ] {
+        view.input(
+            &byard_core::InputEvent {
+                kind,
+                pos: (18., 16.),
+                ..Default::default()
+            },
+            host,
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !presenter
+        .texture
+        .text_input()
+        .is_some_and(|(caret, _)| caret.height > 0.)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "missing input caret: {:?}",
+            presenter.texture.text_input()
+        );
+        presenter.draw();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for event in [
+        byard_core::ImeEvent::Preedit {
+            text: "に".into(),
+            cursor: Some((3, 3)),
+        },
+        byard_core::ImeEvent::Commit("日本".into()),
+    ] {
+        view.input(&event.into_input(100).unwrap(), host);
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "the field did not receive the composition"
+        );
+        presenter.draw();
+        if events.try_iter().any(|e| {
+            matches!(e.payload, Some(InputPayload::Platform {
+                event, value:HostValue::Str(text), ..
+            }) if event=="title" && text=="日本")
+        }) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    while !presenter.texture.text_input().is_some_and(|(_, ctx)| {
+        ctx.is_some_and(|t| t.text == "日本" && t.cursor == 6 && t.anchor == 6)
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "wrong context: {:?}",
+            presenter.texture.text_input()
+        );
+        presenter.draw();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn wpe_loads_and_navigates_local_pages_with_zero_frame_uploads() {
     if let Err(error) = api() {
@@ -329,6 +411,7 @@ fn wpe_loads_and_navigates_local_pages_with_zero_frame_uploads() {
             .expect("reload request"),
         "/next.html"
     );
+    exercise_form(&mut view, &mut host, &mut presenter, &events, server, blue);
     view.destroy(&mut host);
     assert!(presenter.encoder.external_texture_count() > 0);
     presenter.frame.clear();

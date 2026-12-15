@@ -1857,6 +1857,12 @@ impl Engine {
         self.primary_frame().and_then(|f| f.text_input())
     }
 
+    /// Text around the insertion point in the latest primary frame.
+    #[must_use]
+    pub fn surrounding_text(&self) -> Option<std::sync::Arc<crate::frame::SurroundingText>> {
+        self.primary_frame()?.surrounding()
+    }
+
     /// The pointer cursor resolved by the latest published frame (RFC-0073 §4).
     /// The platform reads it after each redraw and applies it only when it
     /// changes.

@@ -1232,6 +1232,62 @@ mod routed_input {
     }
 
     #[test]
+    fn each_finger_keeps_its_own_capture_and_page_coordinates() {
+        use byard_core::EventKind::{PointerDown, PointerMove, PointerUp};
+        let (mut interp, tree, rx) = wired_pane(
+            "View V() {
+            Column #[gap: 0] {
+                Pane #[width: 200, height: 50]
+                Pane #[width: 200, height: 50]
+            }
+        }",
+        );
+        let touch = |kind, id, y| {
+            let mut ev = pointer(kind, 10., y, 20);
+            ev.pointer = byard_core::platform::PointerId(id);
+            ev
+        };
+        interp.dispatch_events(&[
+            touch(PointerDown, 1, 10.),
+            touch(PointerDown, 2, 70.),
+            touch(PointerUp, 1, 80.),
+            touch(PointerMove, 2, 40.),
+            touch(PointerUp, 2, 40.),
+        ]);
+        render(&mut interp, &tree);
+        assert_eq!(
+            inputs(&rx),
+            [
+                (PointerDown, (10., 10.), None),
+                (PointerDown, (10., 20.), None),
+                (PointerUp, (10., 80.), None),
+                (PointerMove, (10., -10.), None),
+                (PointerUp, (10., -10.), None)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_focused_pane_receives_composition_events() {
+        let (mut interp, tree, rx) = wired_pane(PAGE);
+        interp.dispatch_events(&[press(30., 40.)]);
+        render(&mut interp, &tree);
+        drain(&rx);
+        interp.dispatch_events(&[byard_core::ImeEvent::Commit("日本".into())
+            .into_input(100)
+            .unwrap()]);
+        render(&mut interp, &tree);
+        assert_eq!(
+            inputs(&rx),
+            [(
+                byard_core::EventKind::CompositionCommit,
+                (0., 0.),
+                Some("日本".into())
+            )]
+        );
+    }
+
+    #[test]
     fn a_press_on_the_view_is_its_own_in_its_own_coordinates_until_the_release() {
         let (mut interp, tree, rx) = wired_pane(PAGE);
         interp.dispatch_events(&[press(30.0, 40.0)]);

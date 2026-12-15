@@ -15,6 +15,7 @@ static TYPES: OnceLock<Types> = OnceLock::new();
 const DISPLAY_DATA: &std::ffi::CStr = c"byard-display-data";
 
 struct Types {
+    ime: GType,
     display: GType,
     view: GType,
     toplevel: GType,
@@ -47,6 +48,12 @@ pub(super) fn make_display(
     // on the WPE thread. Class and instance sizes are taken from WPE itself.
     unsafe {
         let types = TYPES.get_or_init(|| Types {
+            ime: subclass(
+                api,
+                (api.wpe_input_method_context_get_type)(),
+                c"ByardInputMethod",
+                Some(super::ime::init),
+            ),
             display: subclass(
                 api,
                 (api.wpe_display_get_type)(),
@@ -139,7 +146,7 @@ unsafe fn subclass(
     }
 }
 
-unsafe fn class_fields<T>(api: &Api, class: Ptr) -> *mut T {
+pub(super) unsafe fn class_fields<T>(api: &Api, class: Ptr) -> *mut T {
     let mut query = TypeQuery::default();
     // SAFETY: these WPE classes directly derive from GObject and their ABI
     // places the virtual function table immediately after GObjectClass.
@@ -154,6 +161,7 @@ unsafe extern "C" fn display_init(class: Ptr, _data: Ptr) {
     // SAFETY: GObject calls this with a writable ByardDisplay class.
     unsafe {
         let fields = class_fields::<DisplayClass>(api, class);
+        addr_of_mut!((*fields).input_method).write(input_method);
         addr_of_mut!((*fields).connect).write(connect);
         addr_of_mut!((*fields).create_view).write(create_view);
         addr_of_mut!((*fields).formats).write(formats);
@@ -233,4 +241,18 @@ unsafe extern "C" fn explicit_sync(_display: Ptr) -> libc::c_int {
     // WPE waits for its rendering fence before render_buffer. Byard returns
     // ownership only after its GPU reads complete, so no release fence is needed.
     0
+}
+
+unsafe extern "C" fn input_method(_display: Ptr, view: Ptr) -> Ptr {
+    let (Ok(api), Some(types)) = (api(), TYPES.get()) else {
+        return NULL;
+    };
+    // SAFETY: WPE supplies the view and takes the new context reference.
+    unsafe {
+        let context = (api.g_object_new)(types.ime, c"view".as_ptr(), view, NULL);
+        if !context.is_null() {
+            super::ime::attach(api, view, context);
+        }
+        context
+    }
 }

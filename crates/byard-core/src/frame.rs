@@ -1783,6 +1783,48 @@ impl Viewport {
     }
 }
 
+/// UTF-8 context for an input method, bounded to the Wayland protocol limit.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SurroundingText {
+    /// The text around the insertion point.
+    pub text: String,
+    /// Cursor byte offset within the text.
+    pub cursor: i32,
+    /// Selection anchor byte offset within the text.
+    pub anchor: i32,
+}
+
+impl SurroundingText {
+    /// Keeps the selection and as much context as fits in 4000 bytes.
+    #[must_use]
+    pub fn new(text: &str, cursor: usize, anchor: usize) -> Option<Self> {
+        let lo = cursor.min(anchor);
+        let hi = cursor.max(anchor);
+        if !text.is_char_boundary(lo) || !text.is_char_boundary(hi) || hi - lo > 4000 {
+            return None;
+        }
+        let mut start = lo
+            .saturating_sub((4000 - (hi - lo)) / 2)
+            .min(text.len().saturating_sub(4000));
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+        let mut end = (start + 4000).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let text = text.get(start..end)?;
+        if text.contains('\0') {
+            return None;
+        }
+        Some(Self {
+            text: text.into(),
+            cursor: (cursor - start).try_into().ok()?,
+            anchor: (anchor - start).try_into().ok()?,
+        })
+    }
+}
+
 /// What the platform needs to know about text input this frame (RFC-0040
 /// §4): where the focused field's caret is, so the IME can put its candidate
 /// window beside it.
@@ -1925,6 +1967,7 @@ pub struct RenderFrame {
     /// platform can place its IME candidate window (RFC-0040 §4). `None` when
     /// no text field has focus, which is also what turns the IME off.
     text_input: Option<TextInputState>,
+    surrounding: Option<std::sync::Arc<SurroundingText>>,
     /// The pointer cursor resolved for this frame by hit-testing (RFC-0073 §4).
     pointer_cursor: crate::platform::CursorIcon,
 
@@ -2266,6 +2309,18 @@ impl RenderFrame {
     /// (RFC-0040 §4). The last call in a frame wins; there is one focus.
     pub fn set_text_input(&mut self, state: TextInputState) {
         self.text_input = Some(state);
+        self.surrounding = None;
+    }
+
+    /// Records the context for the focused input method.
+    pub fn set_surrounding(&mut self, text: Option<std::sync::Arc<SurroundingText>>) {
+        self.surrounding = text;
+    }
+
+    /// The focused field's text context, when supplied by the view.
+    #[must_use]
+    pub fn surrounding(&self) -> Option<std::sync::Arc<SurroundingText>> {
+        self.surrounding.clone()
     }
 
     /// The focused text field's caret, if a text field has focus (RFC-0040).
@@ -2408,6 +2463,7 @@ impl RenderFrame {
         self.atlas_uploads.clear();
         self.clip_masks.clear();
         self.text_input = None;
+        self.surrounding = None;
         self.pointer_cursor = crate::platform::CursorIcon::Default;
         self.access_wanted = false;
         self.drag_regions.clear();
@@ -2609,6 +2665,7 @@ impl RenderFrame {
         self.native_calls.append(&mut from.native_calls);
         if let Some(caret) = from.text_input.take() {
             self.text_input = Some(caret);
+            self.surrounding = from.surrounding.take();
         }
     }
 
@@ -5747,4 +5804,18 @@ mod paint_digest_tests {
         assert_eq!(f.instances_dirty(), [true]);
         assert!(f.texts()[0].dirty);
     }
+}
+
+#[test]
+fn surrounding_text_preserves_reversed_selection_and_utf8_boundaries() {
+    let input = "あ".repeat(3000);
+    let context = SurroundingText::new(&input, 4500, 4494).unwrap();
+    assert!(context.text.len() <= 4000);
+    assert_eq!(
+        &context.text
+            [usize::try_from(context.anchor).unwrap()..usize::try_from(context.cursor).unwrap()],
+        "ああ"
+    );
+    assert!(SurroundingText::new(&input, 1, 0).is_none());
+    assert!(SurroundingText::new(&input, 4500, 0).is_none());
 }

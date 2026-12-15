@@ -2,6 +2,7 @@
 
 mod ffi;
 mod frames;
+mod ime;
 mod platform;
 #[cfg(test)]
 mod tests;
@@ -76,7 +77,9 @@ impl Engine for Platform {
     }
 
     fn input(&mut self, page: &mut Page, event: &byard::render::InputEvent) {
-        if let Some(input) = page.pointer.page_input(event) {
+        if let Some(composition) = ime::Composition::from_event(event) {
+            page.worker.send(Request::Compose(page.id, composition));
+        } else if let Some(input) = page.pointer.page_input(event) {
             page.worker.send(Request::Input(page.id, input));
         }
     }
@@ -116,6 +119,7 @@ enum Request {
     Resize(u64, PhysicalSize, f64),
     Visible(u64, bool),
     Input(u64, PageInput),
+    Compose(u64, ime::Composition),
     Focus(u64, bool),
     Frame(u64, u64, usize, FrameEvent),
     Destroy(u64),
@@ -253,6 +257,11 @@ impl RunLoop {
                     page.visible(visible);
                 }
             }
+            Request::Compose(id, composition) => {
+                if let Some(page) = self.pages.get(&id) {
+                    ime::compose(page, composition);
+                }
+            }
             Request::Input(id, input) => {
                 if let Some(page) = self.pages.get(&id) {
                     page.input(input);
@@ -383,8 +392,8 @@ impl WebKitPage {
                 web.ptr(),
                 c"byard-page-events".as_ptr(),
                 Box::into_raw(Box::new(PageEvents {
-                    emitter: init.emitter,
-                    wake: init.wake,
+                    emitter: init.emitter.clone(),
+                    wake: init.wake.clone(),
                 }))
                 .cast(),
                 Some(drop_emitter),
@@ -417,6 +426,7 @@ impl WebKitPage {
                 // Keep the toplevel active without creating an OS window.
                 (api.wpe_toplevel_state_changed)(toplevel.ptr(), 1 << 2);
             }
+            ime::connect(&page, init.emitter, init.wake);
             page.resize(init.size, init.scale);
             page.visible(false);
             page.load(&init.url);
@@ -470,6 +480,22 @@ impl WebKitPage {
 
     /// Gives the page one event, made in WPE's terms (RFC-0075 §4).
     fn input(&self, input: PageInput) {
+        let api = self.api;
+        let view = self.view;
+        // SAFETY: the view is live on this WPE thread; each constructor
+        // returns a new event that `wpe_view_event` does not keep a
+        // reference to beyond the call, so it is released here.
+        unsafe {
+            let event = self.make_event(input);
+            if event.is_null() {
+                return;
+            }
+            (api.wpe_view_event)(view, event);
+            (api.wpe_event_unref)(event);
+        }
+    }
+
+    fn make_event(&self, input: PageInput) -> Ptr {
         const POINTER_DOWN: libc::c_uint = 1;
         const POINTER_UP: libc::c_uint = 2;
         const POINTER_MOVE: libc::c_uint = 3;
@@ -479,11 +505,9 @@ impl WebKitPage {
         const KEYBOARD: libc::c_uint = 2;
         let api = self.api;
         let view = self.view;
-        // SAFETY: the view is live on this WPE thread; each constructor
-        // returns a new event that `wpe_view_event` does not keep a
-        // reference to beyond the call, so it is released here.
+        // SAFETY: all constructors borrow the page's live view.
         unsafe {
-            let event = match input {
+            match input {
                 PageInput::Touch {
                     phase,
                     sequence,
@@ -573,12 +597,7 @@ impl WebKitPage {
                     0,
                     keyval,
                 ),
-            };
-            if event.is_null() {
-                return;
             }
-            (api.wpe_view_event)(view, event);
-            (api.wpe_event_unref)(event);
         }
     }
 
@@ -609,6 +628,7 @@ impl WebKitPage {
 impl Drop for WebKitPage {
     fn drop(&mut self) {
         // SAFETY: remove the borrow of Frames before releasing the WebKit view.
+        ime::disconnect(self);
         unsafe { (self.api.g_object_set_data_full)(self.view, VIEW_DATA.as_ptr(), NULL, None) };
     }
 }

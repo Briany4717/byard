@@ -1350,6 +1350,18 @@ impl PlatformHost for Host {
         }
     }
 
+    fn surrounding_text(
+        &self,
+        surface: byard_core::SurfaceId,
+    ) -> Option<std::sync::Arc<byard_core::frame::SurroundingText>> {
+        let engine = self.engine.as_ref()?;
+        if self.multi {
+            engine.latest_frame_for(surface)?.surrounding()
+        } else {
+            engine.surrounding_text()
+        }
+    }
+
     fn cursor(&self, surface: byard_core::SurfaceId) -> byard_core::CursorIcon {
         let Some(engine) = self.engine.as_ref() else {
             return byard_core::CursorIcon::Default;

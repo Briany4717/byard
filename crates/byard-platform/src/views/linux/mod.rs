@@ -29,6 +29,13 @@ mod plan;
 mod wayland;
 mod x11;
 
+pub(crate) use wayland::{is_live_overlay, overlay_route};
+
+#[cfg(test)]
+pub(crate) fn test_guard() -> std::sync::MutexGuard<'static, ()> {
+    tests::test_guard()
+}
+
 /// Why a surface falls back to the external-texture path (RFC-0069 §9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Fallback {
@@ -411,7 +418,7 @@ impl Backend {
 
     /// Finds or makes the overlay's child surface and puts it on its rect, on
     /// top: the index of the overlay, and whether it is new this frame.
-    fn place_overlay(
+    pub(super) fn place_overlay(
         &mut self,
         surface: SurfaceId,
         overlay: &PromotedOverlay,
@@ -425,9 +432,9 @@ impl Backend {
             (at, false)
         } else {
             let kind = match &self.windows[window].handle {
-                Handle::Wayland(parent) => {
-                    OverlayKind::Wayland(Box::new(self.wayland.as_ref()?.make_overlay(parent)))
-                }
+                Handle::Wayland(parent) => OverlayKind::Wayland(Box::new(
+                    self.wayland.as_ref()?.make_overlay(parent, surface),
+                )),
                 Handle::X11(parent) => {
                     OverlayKind::X11(x11::make_overlay(self.x11.as_ref()?, parent)?)
                 }
@@ -517,6 +524,30 @@ impl Backend {
                 wayland.flush();
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn wayland_overlay_surface(
+        &self,
+        surface: SurfaceId,
+        id: OverlayId,
+    ) -> Option<WlSurface> {
+        self.overlays.iter().find_map(|overlay| {
+            if overlay.surface == surface && overlay.id == id {
+                let OverlayKind::Wayland(w) = &overlay.kind else {
+                    return None;
+                };
+                Some(w.surface().clone())
+            } else {
+                None
+            }
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn wayland_host_surface(&self, surface: SurfaceId) -> Option<WlSurface> {
+        self.source(surface)
+            .and_then(|source| source.hosts.last().cloned())
     }
 }
 
@@ -1003,6 +1034,77 @@ mod tests {
         parent.commit();
         w.wayland.roundtrip();
         hosts.detach(&window);
+        w.wayland.roundtrip();
+    }
+
+    #[test]
+    fn a_wayland_overlay_registers_its_route_updates_on_move_and_clears_on_close() {
+        let _guard = test_guard();
+        let Some(mut w) = WaylandWindow::open() else {
+            return;
+        };
+        byard_core::render::platform::register::<HostStub>();
+        let mut hosts = crate::views::Hosts::default();
+        let window = WindowContext::new(&w.source, SurfaceId::MAIN, 1.0);
+        hosts.attach(&window);
+        let id = byard_core::render::PlatformViewId::new(1);
+        let (change, _rx) = create(id, "LinuxHostStub", SurfaceId::MAIN);
+        let parent = w.source.surface.clone();
+        hosts.present(
+            SurfaceId::MAIN,
+            &[change],
+            &[shown(id, [0.0, 0.0, 200.0, 200.0])],
+            &[],
+            None,
+            &mut || parent.commit(),
+        );
+
+        let (at, _) = hosts
+            .backend
+            .place_overlay(SurfaceId::MAIN, &promoted(42, [20.0, 30.0, 100.0, 50.0]))
+            .expect("a Wayland overlay");
+        let OverlayKind::Wayland(overlay) = &hosts.backend.overlays[at].kind else {
+            panic!("a Wayland overlay");
+        };
+        let overlay_wl = overlay.surface().clone();
+        assert_eq!(
+            overlay_route(&overlay_wl),
+            Some(wayland::OverlayRoute {
+                surface: SurfaceId::MAIN,
+                origin: (20.0, 30.0),
+            })
+        );
+        assert!(is_live_overlay(&overlay_wl.id()));
+
+        hosts.backend.begin();
+        hosts
+            .backend
+            .place_overlay(SurfaceId::MAIN, &promoted(42, [55.4, 70.6, 100.0, 50.0]))
+            .expect("moved overlay");
+        assert_eq!(
+            overlay_route(&overlay_wl),
+            Some(wayland::OverlayRoute {
+                surface: SurfaceId::MAIN,
+                origin: (55.0, 71.0),
+            })
+        );
+
+        hosts.backend.retain_overlays(SurfaceId::MAIN, &[]);
+        assert_eq!(overlay_route(&overlay_wl), None);
+        assert!(!is_live_overlay(&overlay_wl.id()));
+
+        hosts
+            .backend
+            .place_overlay(SurfaceId::MAIN, &promoted(43, [10.0, 15.0, 80.0, 40.0]))
+            .expect("second overlay");
+        let second_wl = hosts
+            .backend
+            .wayland_overlay_surface(SurfaceId::MAIN, OverlayId::new(43))
+            .expect("second overlay surface");
+        assert!(is_live_overlay(&second_wl.id()));
+        hosts.detach(&window);
+        assert_eq!(overlay_route(&second_wl), None);
+        assert!(!is_live_overlay(&second_wl.id()));
         w.wayland.roundtrip();
     }
 

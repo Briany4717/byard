@@ -67,6 +67,20 @@ impl HasWindowHandle for WaylandTarget {
 }
 
 #[cfg(test)]
+pub(crate) fn foreign_wl_surface(conn: &Connection, foreign: &WlSurface) -> Option<WlSurface> {
+    let ptr = NonNull::new(foreign.id().as_ptr().cast::<c_void>())?;
+    // SAFETY: `foreign` is a live `wl_surface` on the same C `wl_display`.
+    let id = unsafe {
+        smithay_client_toolkit::reexports::client::backend::ObjectId::from_ptr(
+            WlSurface::interface(),
+            ptr.as_ptr().cast(),
+        )
+    }
+    .ok()?;
+    WlSurface::from_id(conn, id).ok()
+}
+
+#[cfg(test)]
 mod tests {
     use byard_core::SurfaceId;
     use byard_core::window::{WindowContext, WindowEntry, WindowView, WindowViews, Windows};

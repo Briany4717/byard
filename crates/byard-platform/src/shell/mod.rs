@@ -315,8 +315,12 @@ struct Waiting {
 /// The whole state of the backend, which is also the toolkit's handler state.
 pub(crate) struct Shell {
     // The host is first so that it drops first: its wgpu surfaces borrow
-    // Wayland objects that must still be alive when they go.
+    // Wayland objects that must still be alive when they go. `views` is next
+    // so platform-view backends that borrow the foreign `wl_display` drop
+    // before the last `Connection` closes it.
     host: Box<dyn PlatformHost>,
+    /// The views to tell about each surface (RFC-0069 §1).
+    views: WindowViews,
     conn: Connection,
     qh: QueueHandle<Shell>,
     loop_handle: LoopHandle<'static, Shell>,
@@ -344,8 +348,6 @@ pub(crate) struct Shell {
     dnd: dnd::DndState,
     wins: Windows,
     surfs: PerSurface<Surf>,
-    /// The views to tell about each surface (RFC-0069 §1).
-    views: WindowViews,
     visibility: crate::visibility::VisibilityTracker,
     waiting: Vec<Waiting>,
     /// Surfaces that may be able to draw this round.
@@ -1435,6 +1437,7 @@ impl Shell {
             self.fail(e);
             return;
         }
+        self.reconcile_overlay_pointer_focus();
         let presented = self.host.take_presented().unwrap_or_else(|| ids.clone());
         for &id in &ids {
             let Some(s) = self.surfs.get_mut(id) else {
@@ -1526,6 +1529,33 @@ impl Shell {
             .find(|(_, s)| &s.wl == wl)
             .map(|(id, _)| id)
     }
+
+    /// The owning surface and logical offset of `wl`, covering both the
+    /// shell's own surfaces and any live Wayland promoted overlay subsurface.
+    pub(crate) fn find_input(&self, wl: &WlSurface) -> Option<InputSurface> {
+        if let Some(surface) = self.find(wl) {
+            return Some(InputSurface {
+                surface,
+                origin: (0.0, 0.0),
+                is_overlay: false,
+            });
+        }
+        let route = crate::views::overlay_route(wl)?;
+        self.surfs.get(route.surface)?;
+        Some(InputSurface {
+            surface: route.surface,
+            origin: route.origin,
+            is_overlay: true,
+        })
+    }
+}
+
+/// What a `wl_surface` maps to for pointer, touch, and gesture input.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct InputSurface {
+    pub(crate) surface: SurfaceId,
+    pub(crate) origin: (f32, f32),
+    pub(crate) is_overlay: bool,
 }
 
 impl Surf {
@@ -1685,6 +1715,100 @@ fn popup_parent(parent: RoleKind) -> PopupParent {
     match parent {
         RoleKind::Layer => PopupParent::Layer,
         RoleKind::Window | RoleKind::Popup => PopupParent::Xdg,
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct TestShell {
+    pub(crate) shell: Shell,
+    pub(crate) queue: smithay_client_toolkit::reexports::client::EventQueue<Shell>,
+    _event_loop: EventLoop<'static, Shell>,
+}
+
+#[cfg(test)]
+impl Shell {
+    /// Connects to `WAYLAND_DISPLAY` for a real-compositor test, opens an
+    /// unmapped `SurfaceId::MAIN` toplevel, and attaches `views`. Returns
+    /// `None` when no Wayland compositor is reachable.
+    pub(crate) fn connect_for_test(
+        host: Box<dyn PlatformHost>,
+        views: WindowViews,
+    ) -> Option<TestShell> {
+        std::env::var_os("WAYLAND_DISPLAY")?;
+        let conn = Connection::connect_to_env().ok()?;
+        let (globals, mut queue) = registry_queue_init::<Shell>(&conn).ok()?;
+        let qh = queue.handle();
+        let compositor = CompositorState::bind(&globals, &qh).ok()?;
+        let shm = Shm::bind(&globals, &qh).ok()?;
+        let event_loop: EventLoop<'static, Shell> = EventLoop::try_new().ok()?;
+        let loop_handle = event_loop.handle();
+        #[cfg(feature = "a11y")]
+        let (a11y_tx, _a11y_rx) = smithay_client_toolkit::reexports::calloop::channel::channel();
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+
+        let mut shell = Shell {
+            host,
+            conn,
+            qh: qh.clone(),
+            loop_handle,
+            instance,
+            registry: RegistryState::new(&globals),
+            compositor,
+            outputs: OutputState::new(&globals, &qh),
+            seats: SeatState::new(&globals, &qh),
+            layers: LayerShell::bind(&globals, &qh).ok(),
+            layer_version: None,
+            xdg: XdgShell::bind(&globals, &qh).ok(),
+            viewporter: globals.bind(&qh, 1..=1, ()).ok(),
+            fractional_manager: globals.bind(&qh, 1..=1, ()).ok(),
+            text_input: None,
+            gestures: globals.bind(&qh, 1..=3, ()).ok(),
+            shm,
+            data_device_manager: DataDeviceManagerState::bind(&globals, &qh).ok(),
+            dnd: dnd::DndState::default(),
+            wins: Windows::for_shell(),
+            surfs: PerSurface::new(),
+            views,
+            visibility: crate::visibility::VisibilityTracker::new(),
+            waiting: Vec::new(),
+            queued: Vec::new(),
+            retry: false,
+            screens_dirty: false,
+            screens_told: Vec::new(),
+            seat: seat::Devices::default(),
+            scheme: None,
+            scheme_watch: None,
+            #[cfg(feature = "a11y")]
+            a11y: a11y::Bridges::default(),
+            #[cfg(feature = "a11y")]
+            a11y_tx,
+            app_id: "dev.byard.Test".to_string(),
+            title: "test".to_string(),
+            main_size: (400, 300),
+            waker: Arc::new(|| {}),
+            done: false,
+            fatal: None,
+        };
+        queue.roundtrip(&mut shell).ok()?;
+        queue.roundtrip(&mut shell).ok()?;
+        shell
+            .make_toplevel(SurfaceId::MAIN, &SurfaceSpec::window("test"))
+            .ok()?;
+        queue.roundtrip(&mut shell).ok()?;
+        Some(TestShell {
+            shell,
+            queue,
+            _event_loop: event_loop,
+        })
+    }
+
+    pub(crate) fn main_wl_surface(&self) -> Option<WlSurface> {
+        self.surfs.get(SurfaceId::MAIN).map(|s| s.wl.clone())
+    }
+
+    pub(crate) fn foreign_wl_surface(&self, foreign: &WlSurface) -> Option<WlSurface> {
+        handle::foreign_wl_surface(&self.conn, foreign)
     }
 }
 

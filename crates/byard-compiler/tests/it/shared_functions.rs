@@ -629,8 +629,8 @@ View Main() {{
     let mut app = App::start(&src);
     let texts = app.texts();
     assert_eq!(texts.len(), 33);
-    for k in 0..30 {
-        assert_eq!(texts[k], format!("s{k}={}", k + (k + 1)));
+    for (k, text) in texts.iter().enumerate().take(30) {
+        assert_eq!(text, &format!("s{k}={}", k + (k + 1)));
     }
     assert_eq!(texts[30], "named=17");
     assert_eq!(texts[31], "act=0");
@@ -651,7 +651,7 @@ fn a_shared_function_that_calls_a_function_taking_a_lambda() {
         let _ = writeln!(calls, "        Text(\"c{i}={{plus({k}, {v})}}\")");
     }
     let src = format!(
-        r#"
+        r"
 fn apply(f: Fn(Int) -> Int, k: Int) -> Int => f(k)
 fn plus(k: Int, v: Int) -> Int => apply(x => x + k, v)
 
@@ -659,7 +659,7 @@ View Main() {{
     Column {{
 {calls}    }}
 }}
-"#
+"
     );
     let app = App::start(&src);
     let texts = app.texts();

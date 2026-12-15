@@ -507,9 +507,16 @@ impl RenderNode {
 /// A lowered reactive computation (see the module docs).
 pub(super) type Lowered = Box<dyn FnMut(&mut ReactiveCtx) -> Value>;
 
-/// One entry of the function table: parameter names, body, whether it is a
-/// callback prop, and, for a callback, the names visible where it was written.
-type FnEntry = (Vec<Symbol>, Expr, bool, Option<env::Captured>);
+/// A named action keeps its structural scope even when a callback in another
+/// instance inlines it. Its source span identifies the branch in that scope.
+#[derive(Clone, Debug)]
+enum FnOrigin {
+    Function,
+    Action { inst: u32, row: u32 },
+    Callback(env::Captured),
+}
+
+type FnEntry = (Vec<Symbol>, Expr, FnOrigin);
 
 /// The per-instance parameter bindings produced by binding a user-view call's
 /// arguments to the callee's declared parameters (RFC-0007 §3). Each entry
@@ -1702,7 +1709,8 @@ impl Interpreter {
             for decl in first.helpers.iter() {
                 let id = super::env::AstId(u32::try_from(self.fn_table.len()).unwrap_or(u32::MAX));
                 let params = decl.params.iter().map(|p| p.name.clone()).collect();
-                self.fn_table.push((params, decl.body.clone(), false, None));
+                self.fn_table
+                    .push((params, decl.body.clone(), FnOrigin::Function));
                 self.fn_types
                     .insert(id.0, decl.params.iter().map(|p| p.ty.clone()).collect());
                 if let Some(ret) = &decl.ret {
@@ -2315,7 +2323,14 @@ impl Interpreter {
         body: &Expr,
     ) {
         let id = crate::interp::env::AstId(u32::try_from(self.fn_table.len()).unwrap_or(u32::MAX));
-        self.fn_table.push((params, body.clone(), false, None));
+        self.fn_table.push((
+            params,
+            body.clone(),
+            FnOrigin::Action {
+                inst: self.cur_inst,
+                row: self.anim_slot.row,
+            },
+        ));
         self.fn_types.insert(id.0, types);
         self.env.push(name.clone(), Value::Fn(id));
     }

@@ -292,13 +292,13 @@ on_primary = "#330044"
     };
     std::fs::write(
         dir.join("main.byd"),
-        r#"View Main() {
+        r"View Main() {
     var on = true
     Row #[p: 24, gap: 16] {
         Checkbox #[bind: on, width: 32, height: 32]
         Checkbox #[bind: on, width: 32, height: 32, bg: 0xFFEB3B]
     }
-}"#,
+}",
     )
     .unwrap();
     // Sample the long stroke near its midpoint, away from antialiased edges.
@@ -309,7 +309,7 @@ on_primary = "#330044"
     }
     std::fs::write(
         dir.join("main.byd"),
-        r#"View Main() {
+        r"View Main() {
     var on = true
     let mark = style { color: 0xFF0000 on checked { color: 0x00FF00 } }
     Row #[p: 24, gap: 16] {
@@ -318,7 +318,7 @@ on_primary = "#330044"
         Checkbox #[..mark, bind: on, width: 32, height: 32]
         Checkbox #[bind: on, width: 32, height: 32, bg: 0x111111]
     }
-}"#,
+}",
     )
     .unwrap();
     let check = Command::new(env!("CARGO_BIN_EXE_byard-cli"))

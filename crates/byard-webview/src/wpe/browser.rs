@@ -195,7 +195,9 @@ unsafe extern "C" fn create(web: Ptr, action: Ptr, _data: Ptr) -> Ptr {
             });
         });
 
-        (api.g_object_ref)(child)
+        // WebKit takes the reference `owned` already holds; one more kept
+        // the child, and its web process, alive after it closed.
+        child
     }
 }
 

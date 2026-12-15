@@ -282,3 +282,62 @@ fn a_helper_can_reduce_with_a_two_parameter_lambda() {
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     assert_eq!(render(&program), ["6"]);
 }
+
+#[test]
+fn fn_argument_captures_each_call() {
+    let source = r#"
+fn apply(f: Fn(Int) -> Int, v: Int) -> Int => f(v)
+fn plus(k: Int, v: Int) -> Int => apply(x => x + k, v)
+
+View Main() {
+    Column {
+        Text("a={plus(100, 1)}")
+        Text("b={plus(200, 2)}")
+    }
+}
+"#;
+    assert_eq!(
+        render(&resolve(&[("main.byd", source)])),
+        ["a=101", "b=202"]
+    );
+}
+
+#[test]
+fn fn_argument_uses_the_callers_k_in_each_row() {
+    let source = r#"
+fn apply(f: Fn(Int) -> Int, k: Int) -> Int => f(k)
+View Main() {
+    let rows = [10, 20]
+    Column {
+        Text("direct={apply(x => x + 1, 5)}")
+        for k in rows key k {
+            Text("row={apply(x => x + k, 2)}")
+        }
+    }
+}
+"#;
+    assert_eq!(
+        render(&resolve(&[("main.byd", source)])),
+        ["direct=6", "row=12", "row=22"]
+    );
+}
+
+#[test]
+fn fn_argument_accepts_named_view_functions_and_let_lambdas() {
+    let source = r#"
+fn apply(f: Fn(Int) -> Int, k: Int) -> Int => f(k)
+View Main() {
+    var k = 10
+    fn add(x: Int) -> Int => x + k
+    let twice = (x: Int) => x * 2
+    Column {
+        Text("named={apply(add, 5)}")
+        Text("let={apply(twice, 6)}")
+    }
+}
+"#;
+    assert_eq!(
+        render(&resolve(&[("main.byd", source)])),
+        ["named=15", "let=12"]
+    );
+}

@@ -516,6 +516,8 @@ enum FnOrigin {
     Function,
     Action { inst: u32, row: u32 },
     Callback(env::Captured),
+    // A function argument also captures per-call names from the argument stack.
+    Argument(env::Captured, Vec<(Symbol, Symbol)>),
 }
 
 type FnEntry = (Vec<Symbol>, Expr, FnOrigin);

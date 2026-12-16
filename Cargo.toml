@@ -29,6 +29,7 @@ members = [
     "examples/web_shell",
     "examples/plan",
     "examples/pulse",
+    "examples/sky",
 ]
 
 [workspace.package]

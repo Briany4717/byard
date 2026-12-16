@@ -31,10 +31,10 @@ jobs:
       - name: Install the toolchain
         run: rustup toolchain install --no-self-update
 
-      - name: Install Linux GPU dependencies
+      - name: Install Linux GPU and audio dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libasound2-dev
 
       # Deliberately *without* `--locked`: resolving fresh is the whole
       # question this job asks.

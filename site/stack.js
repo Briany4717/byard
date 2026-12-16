@@ -127,18 +127,31 @@
   const cut = document.querySelector(".cut canvas");
   if (cut && cut.getContext) {
     const TAU = Math.PI * 2;
+    // The words it draws, in the page's language.
+    const SAY = {
+      en: {
+        layers: ["your views in byld", "browser engine", "JavaScript runtime", "virtual machine",
+          "garbage collector", "bridge and serializer", "your logic in Rust", "GPU"],
+        only: "only ", taps: "3 taps",
+      },
+      es: {
+        layers: ["tus vistas en byld", "motor del navegador", "runtime de JavaScript", "máquina virtual",
+          "recolector de basura", "puente y serializador", "tu lógica en Rust", "GPU"],
+        only: "solo ", taps: "3 toques",
+      },
+    }[document.documentElement.lang];
     // The layers, top to bottom. The firefly touches the ones Byard does not
     // have, at the time given, and they leave.
     const LAYERS = [
-      { name: "your views in byld", keep: 0 },
-      { name: "browser engine", hit: 4.7 },
-      { name: "JavaScript runtime", hit: 5.15 },
-      { name: "virtual machine", hit: 5.6 },
-      { name: "garbage collector", hit: 6.05 },
-      { name: "bridge and serializer", hit: 6.5 },
-      { name: "your logic in Rust", keep: 1 },
-      { name: "GPU", keep: 2 },
-    ];
+      { keep: 0 },
+      { hit: 4.7 },
+      { hit: 5.15 },
+      { hit: 5.6 },
+      { hit: 6.05 },
+      { hit: 6.5 },
+      { keep: 1 },
+      { keep: 2 },
+    ].map((layer, i) => ({ ...layer, name: SAY.layers[i] }));
     const LOOP = 16, DRAW = 0.32;
     const COLLAPSE = 7.1, RUN = [8.3, 9.2], GPU = 9.6, RISE = [9.75, 10.5], UI = 10.5, REST = 11.9;
 
@@ -402,10 +415,10 @@
           ctx.moveTo(x, from); ctx.lineTo(x, from + (to - from) * steps(cota, 6));
           if (cota >= 1) { ctx.moveTo(x - 6, to); ctx.lineTo(x + 6, to); }
           ctx.stroke();
-          const words = [["only ", ink], ["Rust", c.say]];
-          const shown = Math.floor(clamp((t - 9.0) / 0.5) * 9);
+          const words = [[SAY.only, ink], ["Rust", c.say]];
+          const shown = Math.floor(clamp((t - 9.0) / 0.5) * (SAY.only.length + 4));
           ctx.font = `500 ${g.big}px Gantari, sans-serif`;
-          const full = ctx.measureText("only Rust").width;
+          const full = ctx.measureText(SAY.only + "Rust").width;
           let wx = g.narrow ? g.x0 + (g.sw - full) / 2 : x + 22;
           const wy = g.narrow ? top(7, g, t) + g.sh + g.big * 0.95 : (from + to) / 2;
           let left = shown;
@@ -436,7 +449,7 @@
         // What it draws on the views: a line of text and a button.
         const ui = clamp((t - UI) / 0.8);
         if (ui > 0) {
-          const y = top(0, g, t), h = g.sh, label = "3 taps", lw = ctx.measureText(label).width;
+          const y = top(0, g, t), h = g.sh, label = SAY.taps, lw = ctx.measureText(label).width;
           const bw = Math.round(h * 1.1), bh = Math.round(h * 0.6), right = g.x0 + g.sw - 12;
           const bx = right - bw, tx = bx - 12 - lw, nameEnd = g.x0 + 12 + ctx.measureText(LAYERS[0].name).width;
           if (tx > nameEnd + 16) {

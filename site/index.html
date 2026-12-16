@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Byard: native apps in Rust and byld</title>
 <meta name="description" content="Byard is a UI framework for native apps, rendered straight to the GPU. Describe the interface in byld, a small typed language, and write everything else in Rust.">
+<link rel="alternate" hreflang="en" href="https://byard.dev/">
+<link rel="alternate" hreflang="es" href="https://byard.dev/es/">
+<link rel="alternate" hreflang="x-default" href="https://byard.dev/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="favicon.png" type="image/png" sizes="512x512">
 <link rel="stylesheet" href="style.css">
@@ -27,6 +30,10 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
     <a href="#versions">Versions</a>
     <a href="https://github.com/Briany4717/byard">GitHub</a>
   </nav>
+  <p class="lang" role="group" aria-label="Language">
+    <a href="./" hreflang="en" lang="en" translate="no" aria-current="true">en</a>
+    <a href="es/" hreflang="es" lang="es" translate="no">es</a>
+  </p>
 </header>
 
 <main>
@@ -1310,6 +1317,11 @@ byard dev</code></pre>
 <script>
 {
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // What the script writes on the page, in the page's language.
+  const say = {
+    en: { copy: "Copy", copied: "Copied", select: "Select and copy", hide: "Hide code", show: "Show code", dark: ", in the dark scheme" },
+    es: { copy: "Copiar", copied: "Copiado", select: "Selecciona y copia", hide: "Ocultar código", show: "Mostrar código", dark: ", en el esquema oscuro" },
+  }[document.documentElement.lang];
 
   // Copy buttons: copy the block they belong to.
   for (const b of document.querySelectorAll(".copy")) {
@@ -1317,12 +1329,16 @@ byard dev</code></pre>
       const text = document.getElementById(b.dataset.copy).textContent;
       const label = b.querySelector("span");
       navigator.clipboard.writeText(text).then(() => {
-        label.textContent = "Copied";
-        setTimeout(() => { label.textContent = "Copy"; }, 1600);
-      }).catch(() => { label.textContent = "Select and copy"; });
+        label.textContent = say.copied;
+        setTimeout(() => { label.textContent = say.copy; }, 1600);
+      }).catch(() => { label.textContent = say.select; });
     });
   }
 
+  // Changing language keeps the reader at the same section.
+  for (const a of document.querySelectorAll(".lang a")) {
+    a.addEventListener("click", () => { a.hash = location.hash; });
+  }
   // Plotting: draw each frame once, when it first comes into view.
   const marks = document.querySelectorAll(".plot");
   if (reduce || !("IntersectionObserver" in window)) {
@@ -1439,7 +1455,7 @@ byard dev</code></pre>
     fit();
     underline();
     pick.scrollIntoView({ block: "nearest", inline: "center", behavior: reduce ? "auto" : "smooth" });
-    swap(dark ? d.dark : d.src, d.alt + (dark ? ", in the dark scheme" : ""));
+    swap(dark ? d.dark : d.src, d.alt + (dark ? say.dark : ""));
   };
   picks.forEach((p, i) => {
     p.addEventListener("click", () => show(p));
@@ -1460,7 +1476,7 @@ byard dev</code></pre>
   }
   const fold = (open) => {
     toggle.setAttribute("aria-expanded", String(open));
-    toggle.querySelector(".say span").textContent = open ? "Hide code" : "Show code";
+    toggle.querySelector(".say span").textContent = open ? say.hide : say.show;
   };
   toggle.addEventListener("click", () => fold(toggle.getAttribute("aria-expanded") !== "true"));
   const body = document.getElementById("ex-body");

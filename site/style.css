@@ -136,6 +136,30 @@ main > section { padding-block: var(--space-9); }
 }
 .top nav a:hover { color: var(--signal-600); }
 
+/* The language: the one the page is in is a dimension tag, like the active tab of
+   a nav; the other is its code beside it. */
+
+.lang {
+  --h: 22px;
+  display: flex;
+  gap: var(--space-1);
+  margin: 0;
+  font: 400 12px/var(--h) var(--font-mono);
+}
+.lang a {
+  padding: 0 calc(var(--h) * 0.4 + var(--space-1));
+  color: var(--ink-200);
+  text-decoration: none;
+  transition: color var(--duration-quick) linear;
+}
+.lang a:hover { color: var(--signal-600); }
+.lang a[aria-current] {
+  background: var(--ink-100);
+  color: var(--paper-100);
+  clip-path: polygon(calc(var(--h) * 0.4) 0, calc(100% - var(--h) * 0.4) 0, 100% 50%,
+    calc(100% - var(--h) * 0.4) 100%, calc(var(--h) * 0.4) 100%, 0 50%);
+}
+
 /* The claim. */
 
 .lead { font-size: 18px; line-height: 28px; color: var(--ink-200); }
@@ -348,7 +372,7 @@ footer {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .button::before, .button::after, .button span, .copy, .top nav a { transition: none; }
+  .button::before, .button::after, .button span, .copy, .top nav a, .lang a { transition: none; }
   .button:active { transform: none; }
   .button:focus-visible span::after { animation: none; inset: calc(-1 * var(--space-1)); }
   .window rect { animation: none; stroke-dashoffset: 0; }

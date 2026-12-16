@@ -1,0 +1,998 @@
+# The home page in Spanish. ci/site.py makes es/index.html from site/index.html and
+# this table: each entry is a text on the page, as it is written there, and what
+# takes its place. Spaces and line breaks in `en` do not matter. Markup inside a text
+# goes with it, so a translation can move a link or a code span where Spanish needs
+# it, but keeps the same href. The run fails on a text the table does not have.
+#
+# Mexican Spanish, addressing the reader as tú. byld, Byard, wgpu, Taffy, arena and
+# the names of commands, files and examples stay as they are, and so does the code.
+
+# Names that read the same in Spanish.
+same = [
+  "Byard",
+  "beta.1",
+  "GitHub",
+  "main.byd",
+  "byard shot",
+  "identity",
+  "todo",
+  "navigation",
+  "controller demo",
+  "modal dialog",
+  "number input",
+  "checkbox",
+  "hover",
+  "byard new",
+  "byard dev",
+  "byard check",
+  "byard fmt",
+  "byard explain",
+  "byard test",
+  "byard fix",
+  "byard doc",
+  "byard clean",
+  "byard add",
+  "byard get",
+  "byard publish",
+  "byard build",
+  "byard bundle",
+  "Evaluator",
+  "Atlas",
+  "Relay",
+  "Encoder",
+  "GPU",
+  "wgpu",
+  "pipelines",
+  "frame",
+  "layout, hit-testing",
+  "crates.io",
+  "RFCs",
+  "Issues",
+  "Changelog",
+]
+
+# Head and header
+
+[[text]]
+en = "Byard: native apps in Rust and byld"
+es = "Byard: apps nativas en Rust y byld"
+
+[[text]]
+en = "Byard is a UI framework for native apps, rendered straight to the GPU. Describe the interface in byld, a small typed language, and write everything else in Rust."
+es = "Byard es un framework de interfaces para apps nativas que dibuja directo en la GPU. Describe la interfaz en byld, un lenguaje pequeño y tipado, y escribe todo lo demás en Rust."
+
+[[text]]
+en = "The latest release, 0.2.0-beta.1"
+es = "La versión más reciente, 0.2.0-beta.1"
+
+[[text]]
+en = "Main"
+es = "Principal"
+
+[[text]]
+en = "Guide"
+es = "Guía"
+
+[[text]]
+en = "Learn"
+es = "Aprende"
+
+[[text]]
+en = "Examples"
+es = "Ejemplos"
+
+[[text]]
+en = "Versions"
+es = "Versiones"
+
+[[text]]
+en = "Language"
+es = "Idioma"
+
+# Hero
+
+[[text]]
+en = "Pre-alpha"
+es = "Pre-alfa"
+
+[[text]]
+en = "No browser, no virtual machine, no garbage collector"
+es = "Sin navegador, sin máquina virtual, sin recolector de basura"
+
+[[text]]
+en = '''Describe the interface, and <span class="fresh">Rust</span> does the rest.'''
+es = '''Describe la interfaz y <span class="fresh">Rust</span> hace el resto.'''
+
+[[text]]
+en = "Get started"
+es = "Empieza"
+
+[[text]]
+en = "Install"
+es = "Instalar"
+
+[[text]]
+en = "Copy"
+es = "Copiar"
+
+[[text]]
+en = '''That installs 0.1.0 from crates.io. The 0.2.0 beta is a download on the
+  <a href="https://github.com/Briany4717/byard/releases">release page</a>.'''
+es = '''Eso instala la 0.1.0 desde crates.io. La beta de la 0.2.0 se descarga desde la
+  <a href="https://github.com/Briany4717/byard/releases">página de la versión</a>.'''
+
+[[text]]
+en = "A cut through the layers under an app, with your views in byld at the top and the GPU at the bottom. A firefly lands on the views and dives through the browser engine, the JavaScript runtime, the virtual machine, the garbage collector and the bridge. Each one it touches is struck out and falls away. The views come down onto Rust, the firefly runs through Rust into the GPU, and carries the light back up, where it draws the interface and settles on it."
+es = "Un corte de las capas que hay debajo de una app, con tus vistas en byld arriba y la GPU abajo. Una luciérnaga se posa en las vistas y baja por el motor del navegador, el runtime de JavaScript, la máquina virtual, el recolector de basura y el puente. Cada capa que toca se tacha y se cae. Las vistas bajan hasta Rust, la luciérnaga recorre Rust hasta la GPU y sube la luz de regreso, donde dibuja la interfaz y se posa en ella."
+
+[[text]]
+en = "What other stacks put between your interface and the GPU, and what Byard puts there."
+es = "Lo que otros stacks ponen entre tu interfaz y la GPU, y lo que pone Byard."
+
+[[text]]
+en = "Start here"
+es = "Empieza aquí"
+
+[[text]]
+en = "Learn byld"
+es = "Aprende byld"
+
+[[text]]
+en = "The guide"
+es = "La guía"
+
+[[text]]
+en = "The byard command"
+es = "El comando byard"
+
+[[text]]
+en = "How a frame is made"
+es = "Cómo se hace un frame"
+
+# Why Byard
+
+[[text]]
+en = "Why Byard"
+es = "Por qué Byard"
+
+[[text]]
+en = "Nothing in between"
+es = "Nada de por medio"
+
+[[text]]
+en = "Your views, your Rust and the GPU. No web view, no browser engine, no JavaScript and no garbage collector. Frames go to Metal, Direct3D 12, Vulkan or OpenGL."
+es = "Tus vistas, tu Rust y la GPU. Sin web view, sin motor de navegador, sin JavaScript y sin recolector de basura. Los frames van a Metal, Direct3D 12, Vulkan u OpenGL."
+
+[[text]]
+en = "Introduction"
+es = "Introducción"
+
+[[text]]
+en = "Rust when you need it"
+es = "Rust cuando lo necesitas"
+
+[[text]]
+en = "Controllers and native views are plain Rust. Byard generates the bindings between them and your views, so there is no bridge or serializer to write."
+es = "Los controladores y las vistas nativas son Rust normal. Byard genera los enlaces entre ellos y tus vistas, así que no hay puente ni serializador que escribir."
+
+[[text]]
+en = "Controllers"
+es = "Controladores"
+
+[[text]]
+en = "Yours to ship"
+es = "Tuyo para distribuir"
+
+[[text]]
+en = "MIT or Apache 2.0, whichever you choose. No royalty, no commercial license and no copyleft on the apps you make."
+es = "MIT o Apache 2.0, la que elijas. Sin regalías, sin licencia comercial y sin copyleft en las apps que hagas."
+
+[[text]]
+en = "The licenses"
+es = "Las licencias"
+
+# byld
+
+[[text]]
+en = "Screens in byld, logic in Rust"
+es = "Pantallas en byld, lógica en Rust"
+
+[[text]]
+en = "byld is a small typed language for interfaces that comes with Byard. It describes a screen the way SwiftUI or Jetpack Compose do and styles it about as simply as CSS. It is not a general-purpose language: when a view needs more than state, styles and simple data, it asks a controller written in Rust. This counter needs nothing else."
+es = "byld es un lenguaje pequeño y tipado para interfaces que viene con Byard. Describe una pantalla como lo hacen SwiftUI o Jetpack Compose y le da estilo casi tan fácil como CSS. No es un lenguaje de propósito general: cuando una vista necesita más que estado, estilos y datos simples, le pregunta a un controlador escrito en Rust. Este contador no necesita nada más."
+
+[[text]]
+en = "The counter app after three taps: the text 3 taps above a square plus button"
+es = "La app del contador después de tres toques: el texto 3 taps arriba de un botón cuadrado con un signo más"
+
+[[text]]
+en = "Drawn by <code>byard shot</code>, after three taps"
+es = "Dibujado por <code>byard shot</code>, después de tres toques"
+
+[[text]]
+en = "State that redraws itself"
+es = "Estado que se redibuja solo"
+
+[[text]]
+en = '''A <code>var</code> is state. Whatever reads it changes when it does, with no
+  listener to attach and no state object to update.'''
+es = '''Una <code>var</code> es estado. Todo lo que la lee cambia cuando ella cambia, sin
+  listeners que conectar ni objetos de estado que actualizar.'''
+
+[[text]]
+en = "Styles you already know"
+es = "Estilos que ya conoces"
+
+[[text]]
+en = '''Padding, gap, colour and radius, with <code>on hover</code>, <code>on pressed</code>
+  and <code>on width &gt;= 600</code> for states and window sizes.'''
+es = '''Padding, gap, color y radio, con <code>on hover</code>, <code>on pressed</code>
+  y <code>on width &gt;= 600</code> para estados y tamaños de ventana.'''
+
+[[text]]
+en = "Checked before it runs"
+es = "Revisado antes de correr"
+
+[[text]]
+en = '''<code>byard check</code> finds type errors in every file before a window opens, and
+  gives CI an exit code.'''
+es = '''<code>byard check</code> encuentra errores de tipos en cada archivo antes de que se
+  abra una ventana, y le da a CI un código de salida.'''
+
+[[text]]
+en = "Data without glue"
+es = "Datos sin código de enlace"
+
+[[text]]
+en = "HTTP, JSON, timers and storage come with the language, so a screen that reads an API and keeps its settings needs no Rust."
+es = "HTTP, JSON, timers y almacenamiento vienen con el lenguaje, así que una pantalla que lee una API y guarda su configuración no necesita Rust."
+
+[[text]]
+en = "How it runs"
+es = "Cómo corre"
+
+[[text]]
+en = "<b>You save a <code>.byd</code> file.</b> <code>byard dev</code> reloads the window, and most edits keep your state."
+es = "<b>Guardas un archivo <code>.byd</code>.</b> <code>byard dev</code> recarga la ventana, y la mayoría de los cambios conservan tu estado."
+
+[[text]]
+en = "<b>Byard checks it.</b> Types, views and styles, before anything is drawn."
+es = "<b>Byard lo revisa.</b> Tipos, vistas y estilos, antes de dibujar nada."
+
+[[text]]
+en = "<b>Byard's engine runs it</b> on the logic thread of your app. No browser, no virtual machine."
+es = "<b>El motor de Byard lo ejecuta</b> en el hilo de lógica de tu app. Sin navegador, sin máquina virtual."
+
+[[text]]
+en = "<b>Rust draws it.</b> Layout, text and every frame go to the GPU through wgpu."
+es = "<b>Rust lo dibuja.</b> El layout, el texto y cada frame van a la GPU a través de wgpu."
+
+[[text]]
+en = "byld with the language you like"
+es = "byld con el lenguaje que prefieras"
+
+[[text]]
+en = "When a view needs more than byld, it asks a controller. Today that is Rust. Next come controllers in Python and JavaScript, each on its own thread and talking to your views through messages, and later any runtime that speaks the same protocol. Your byld does not change."
+es = "Cuando una vista necesita más que byld, le pregunta a un controlador. Hoy ese controlador es Rust. Después vienen controladores en Python y JavaScript, cada uno en su propio hilo y hablando con tus vistas por mensajes, y más adelante cualquier runtime que hable el mismo protocolo. Tu byld no cambia."
+
+[[text]]
+en = "*Still in development. Not available yet."
+es = "*Todavía en desarrollo. Aún no está disponible."
+
+# Learn
+
+[[text]]
+en = "Learn byld in four steps"
+es = "Aprende byld en cuatro pasos"
+
+[[text]]
+en = "One small app, a list of tags, grows a step at a time. Each step is the whole program, with what it adds marked, and the pictures were drawn from it as it is written here. Each step ends with something to try, and the guide has four courses that go further."
+es = "Una app pequeña, una lista de etiquetas, crece un paso a la vez. Cada paso es el programa completo, con lo que agrega marcado, y las imágenes se dibujaron a partir de él tal como está escrito aquí. Cada paso termina con algo para intentar, y la guía tiene cuatro cursos que van más lejos."
+
+[[text]]
+en = "Steps"
+es = "Pasos"
+
+[[text]]
+en = "Step 1"
+es = "Paso 1"
+
+[[text]]
+en = "Step 2"
+es = "Paso 2"
+
+[[text]]
+en = "Step 3"
+es = "Paso 3"
+
+[[text]]
+en = "Step 4"
+es = "Paso 4"
+
+[[text]]
+en = "Views"
+es = "Vistas"
+
+[[text]]
+en = "State"
+es = "Estado"
+
+[[text]]
+en = "Styles"
+es = "Estilos"
+
+[[text]]
+en = "Motion"
+es = "Movimiento"
+
+[[text]]
+en = "<strong>A view is a function that returns what to draw.</strong> <code>Tag</code> takes a label and a colour with a default, so it can be called by position or by name."
+es = "<strong>Una vista es una función que regresa lo que hay que dibujar.</strong> <code>Tag</code> recibe un texto y un color con valor por defecto, así que se puede llamar por posición o por nombre."
+
+[[text]]
+en = "Two tags: Draft in black and In review in grey"
+es = "Dos etiquetas: Draft en negro e In review en gris"
+
+[[text]]
+en = '''<b>Try it</b> Give <code>Tag</code> a lettering colour of its own and add an amber tag that reads Ready. <a href="guide/dev/learn/byld.html#exercise-1-an-amber-tag">Exercise and solution</a>'''
+es = '''<b>Inténtalo</b> Dale a <code>Tag</code> un color de letra propio y agrega una etiqueta ámbar que diga Ready. <a href="guide/dev/learn/byld.html#exercise-1-an-amber-tag">Ejercicio y solución</a>'''
+
+[[text]]
+en = "Views and parameters"
+es = "Vistas y parámetros"
+
+[[text]]
+en = "<strong><code>var</code> is a value the view keeps.</strong> The field is bound to <code>name</code>, the button adds it to <code>tags</code>, and the row of tags follows the list."
+es = "<strong><code>var</code> es un valor que la vista conserva.</strong> El campo está enlazado a <code>name</code>, el botón lo agrega a <code>tags</code> y la fila de etiquetas sigue a la lista."
+
+[[text]]
+en = "The two tags above an empty field and an Add button"
+es = "Las dos etiquetas arriba de un campo vacío y un botón Add"
+
+[[text]]
+en = "Before"
+es = "Antes"
+
+[[text]]
+en = "A third tag, Ship, after typing it and pressing Add"
+es = "Una tercera etiqueta, Ship, después de escribirla y presionar Add"
+
+[[text]]
+en = "After adding Ship"
+es = "Después de agregar Ship"
+
+[[text]]
+en = '''<b>Try it</b> Keep an empty name or one already in the list out of the row. <a href="guide/dev/learn/byld.html#exercise-3-no-empty-tags">Exercise and solution</a>'''
+es = '''<b>Inténtalo</b> Deja fuera de la fila un nombre vacío o uno que ya esté en la lista. <a href="guide/dev/learn/byld.html#exercise-3-no-empty-tags">Ejercicio y solución</a>'''
+
+[[text]]
+en = "State and reactivity"
+es = "Estado y reactividad"
+
+[[text]]
+en = "<strong>A style is a set of properties with a name.</strong> It says how the key looks on hover and while pressed, and <code>..key</code> spreads it into the box that replaces the button."
+es = "<strong>Un estilo es un conjunto de propiedades con nombre.</strong> Dice cómo se ve la tecla con el puntero encima y mientras se presiona, y <code>..key</code> lo expande en la caja que reemplaza al botón."
+
+[[text]]
+en = "The Add key, now square with a border, darker under the pointer"
+es = "La tecla Add, ahora cuadrada y con borde, más oscura bajo el puntero"
+
+[[text]]
+en = "The pointer on Add"
+es = "El puntero sobre Add"
+
+[[text]]
+en = '''<b>Try it</b> Name the look of a tag once, as a style, and make it sink a little while pressed. <a href="guide/dev/learn/byld.html#exercise-5-a-style-for-the-tags">Exercise and solution</a>'''
+es = '''<b>Inténtalo</b> Nombra una sola vez el aspecto de una etiqueta, como estilo, y haz que se hunda un poco mientras se presiona. <a href="guide/dev/learn/byld.html#exercise-5-a-style-for-the-tags">Ejercicio y solución</a>'''
+
+[[text]]
+en = "Styling"
+es = "Estilos"
+
+[[text]]
+en = "<strong>Put <code>with</code> and an animation after a value,</strong> and the property moves to it instead of jumping. <code>on enter</code> gives a tag the colours it starts at, so each one arrives amber with ink lettering and dries to ink."
+es = "<strong>Pon <code>with</code> y una animación después de un valor,</strong> y la propiedad se mueve hacia él en vez de saltar. <code>on enter</code> le da a una etiqueta los colores con los que empieza, así que cada una llega en ámbar con letras de tinta y se seca hasta quedar en tinta."
+
+[[text]]
+en = "The two tags in amber with ink lettering, a quarter of a second after the app opens"
+es = "Las dos etiquetas en ámbar con letras de tinta, un cuarto de segundo después de abrir la app"
+
+[[text]]
+en = "At 0.25 s"
+es = "A los 0.25 s"
+
+[[text]]
+en = "The same tags, dried to black"
+es = "Las mismas etiquetas, ya secas en negro"
+
+[[text]]
+en = "At 2 s"
+es = "A los 2 s"
+
+[[text]]
+en = '''<b>Try it</b> Make a removed tag fade out instead of vanishing. <a href="guide/dev/learn/byld.html#exercise-6-a-tag-that-leaves">Exercise and solution</a>'''
+es = '''<b>Inténtalo</b> Haz que una etiqueta que se quita se desvanezca en vez de desaparecer de golpe. <a href="guide/dev/learn/byld.html#exercise-6-a-tag-that-leaves">Ejercicio y solución</a>'''
+
+[[text]]
+en = "Four courses, each with exercises"
+es = "Cuatro cursos, cada uno con ejercicios"
+
+[[text]]
+en = "Learning byld"
+es = "Aprender byld"
+
+[[text]]
+en = "The tags app above, step by step, with six exercises and a solution for each."
+es = "La app de etiquetas de arriba, paso a paso, con seis ejercicios y una solución para cada uno."
+
+[[text]]
+en = "Building principles"
+es = "Principios para construir"
+
+[[text]]
+en = '''Small views with one job, values down and actions up, enums for what a value can
+            be, and the theme in place of literals.'''
+es = '''Vistas pequeñas con un solo trabajo, valores hacia abajo y acciones hacia arriba,
+            enums para lo que un valor puede ser, y el tema en lugar de literales.'''
+
+[[text]]
+en = "Development"
+es = "Desarrollo"
+
+[[text]]
+en = '''A working session from <code>byard new</code> to a check on every push: the
+            reload, the errors, pictures, the formatter and tests.'''
+es = '''Una sesión de trabajo desde <code>byard new</code> hasta una revisión en cada
+            push: la recarga, los errores, las imágenes, el formateador y las pruebas.'''
+
+[[text]]
+en = "The Byard principles"
+es = "Los principios de Byard"
+
+[[text]]
+en = "Why there is nothing between your views and the GPU, why a view never waits and why an idle app draws nothing."
+es = "Por qué no hay nada entre tus vistas y la GPU, por qué una vista nunca espera y por qué una app en reposo no dibuja nada."
+
+# Examples
+
+[[text]]
+en = "From the examples folder"
+es = "De la carpeta de ejemplos"
+
+[[text]]
+en = '''The repository holds 79 small programs, each one you can open with
+        <code>byard dev</code>. These seven were drawn by <code>byard shot</code>.'''
+es = '''El repositorio tiene 79 programas pequeños, y cada uno se abre con
+        <code>byard dev</code>. Estos siete los dibujó <code>byard shot</code>.'''
+
+[[text]]
+en = "Byard's identity as an app: a large Byard heading, two stem buttons, two cards and a scheme switch, on paper"
+es = "La identidad de Byard como app: un encabezado grande de Byard, dos botones con tallo, dos tarjetas y un interruptor de esquema, sobre papel"
+
+[[text]]
+en = "Byard's own identity as an app: paper, ink and one amber signal, built from the theme in byard.toml."
+es = "La propia identidad de Byard como app: papel, tinta y una sola señal ámbar, hecha con el tema de byard.toml."
+
+[[text]]
+en = "Scheme of the picture"
+es = "Esquema de la imagen"
+
+[[text]]
+en = "Light"
+es = "Claro"
+
+[[text]]
+en = "Dark"
+es = "Oscuro"
+
+[[text]]
+en = "Open on GitHub"
+es = "Abrir en GitHub"
+
+[[text]]
+en = "Hide code"
+es = "Ocultar código"
+
+[[text]]
+en = "A whole todo app in byld with no Rust: a list that grows and a count that follows it."
+es = "Una app de pendientes completa en byld, sin Rust: una lista que crece y un conteo que la sigue."
+
+[[text]]
+en = "A todo list of three tasks, one of them done, under a count that reads 2 of 3 left"
+es = "Una lista de tres pendientes, uno de ellos hecho, bajo un conteo que dice 2 of 3 left"
+
+[[text]]
+en = "Stacks and tabs where the route is one var. Setting it is the push."
+es = "Pilas y pestañas donde la ruta es una sola var. Cambiarla es el push."
+
+[[text]]
+en = "A library of three books with a likes counter and a tab bar at the bottom"
+es = "Una biblioteca de tres libros con un contador de likes y una barra de pestañas abajo"
+
+[[text]]
+en = "A view that asks a Rust controller a question and keeps responding while it waits."
+es = "Una vista que le hace una pregunta a un controlador de Rust y sigue respondiendo mientras espera."
+
+[[text]]
+en = "A text field that reads world, three buttons named Greet, Save the answer and Count down, and the status ready"
+es = "Un campo de texto que dice world, tres botones llamados Greet, Save the answer y Count down, y el estado ready"
+
+[[text]]
+en = "A scrim over the page and a field that keeps working inside the dialog."
+es = "Una capa oscura sobre la página y un campo que sigue funcionando dentro del diálogo."
+
+[[text]]
+en = "A Ship order dialog with a text field and a Ship button, over a dimmed list of orders"
+es = "Un diálogo Ship order con un campo de texto y un botón Ship, sobre una lista de pedidos atenuada"
+
+[[text]]
+en = "Numbers read from text, with an error when the text is not one."
+es = "Números leídos de un texto, con un error cuando el texto no es un número."
+
+[[text]]
+en = "A quantity and a unit price typed as text. The price reads 12,50 and is marked Not a number"
+es = "Una cantidad y un precio unitario escritos como texto. El precio dice 12,50 y está marcado con Not a number"
+
+[[text]]
+en = "Checked, unchecked and mixed, with a status line that follows them."
+es = "Marcado, sin marcar y mixto, con una línea de estado que los sigue."
+
+[[text]]
+en = "Boxes for a mixed state, Wi-Fi, Bluetooth and Location, some checked, with a status line under them"
+es = "Casillas para un estado mixto, Wi-Fi, Bluetooth y Location, algunas marcadas, con una línea de estado abajo"
+
+[[text]]
+en = '''<a href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples">All the examples</a>,
+      and <a href="https://github.com/Briany4717/byard/tree/main/examples/aura_weather">Aura Weather</a>, a reference app with several screens.'''
+es = '''<a href="https://github.com/Briany4717/byard/tree/main/crates/byard-cli/examples">Todos los ejemplos</a>,
+      y <a href="https://github.com/Briany4717/byard/tree/main/examples/aura_weather">Aura Weather</a>, una app de referencia con varias pantallas.'''
+
+# Origin
+
+[[text]]
+en = "Where Byard comes from"
+es = "De dónde viene Byard"
+
+[[text]]
+en = "Byard started from wanting to write interfaces the way SwiftUI and Jetpack Compose allow, in Rust. The aim grew from there: native apps that are fast, styled with something as plain as CSS, and open to other languages through an engine that is still being built."
+es = "Byard empezó por querer escribir interfaces como lo permiten SwiftUI y Jetpack Compose, pero en Rust. De ahí creció la meta: apps nativas que sean rápidas, con estilos tan simples como CSS, y abiertas a otros lenguajes a través de un motor que todavía se está construyendo."
+
+[[text]]
+en = "The ergonomics and readability of React or SwiftUI are achievable with the memory safety, concurrency, and low-level control of Rust, provided the declarative and the systems layers are strictly separated."
+es = "La ergonomía y la legibilidad de React o SwiftUI se pueden lograr con la seguridad de memoria, la concurrencia y el control de bajo nivel de Rust, siempre que la capa declarativa y la de sistemas estén estrictamente separadas."
+
+[[text]]
+en = '''The thesis of <a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0001-core-architecture.md">RFC-0001</a>, the first design document'''
+es = '''La tesis del <a href="https://github.com/Briany4717/byard/blob/main/docs/rfcs/0001-core-architecture.md">RFC-0001</a>, el primer documento de diseño'''
+
+[[text]]
+en = "Dates"
+es = "Fechas"
+
+[[text]]
+en = "3 May 2026"
+es = "3 may 2026"
+
+[[text]]
+en = "RFC-0001 sets out the engine: four parts and a language of its own."
+es = "El RFC-0001 plantea el motor: cuatro partes y un lenguaje propio."
+
+[[text]]
+en = "14 May 2026"
+es = "14 may 2026"
+
+[[text]]
+en = "First commit."
+es = "Primer commit."
+
+[[text]]
+en = "17 Jun 2026"
+es = "17 jun 2026"
+
+[[text]]
+en = "The language takes the name byld, and its files the <code>.byd</code> extension."
+es = "El lenguaje toma el nombre byld, y sus archivos la extensión <code>.byd</code>."
+
+[[text]]
+en = "20 Jun 2026"
+es = "20 jun 2026"
+
+[[text]]
+en = "RFC-0002 defines byld, its compiler and its reactivity."
+es = "El RFC-0002 define byld, su compilador y su reactividad."
+
+[[text]]
+en = "Months of building"
+es = "Meses de construcción"
+
+[[text]]
+en = "15 Nov 2026"
+es = "15 nov 2026"
+
+[[text]]
+en = "0.1.0, the first release, on crates.io."
+es = "0.1.0, la primera versión, en crates.io."
+
+[[text]]
+en = "5 Dec 2026"
+es = "5 dic 2026"
+
+[[text]]
+en = "0.2.0-beta.1, a pre-release on GitHub."
+es = "0.2.0-beta.1, una versión preliminar en GitHub."
+
+[[text]]
+en = "A firefly lights up only when it needs to, and Byard draws only when something wakes it."
+es = "Una luciérnaga se enciende solo cuando lo necesita, y Byard dibuja solo cuando algo lo despierta."
+
+# Around the framework
+
+[[text]]
+en = "Around the framework"
+es = "Alrededor del framework"
+
+[[text]]
+en = "The language comes with a formatter, a language server, packages and a guide for every release."
+es = "El lenguaje viene con un formateador, un servidor de lenguaje, paquetes y una guía para cada versión."
+
+[[text]]
+en = '''<time datetime="2026-12-05">5 December 2026</time>, pre-release'''
+es = '''<time datetime="2026-12-05">5 de diciembre de 2026</time>, versión preliminar'''
+
+[[text]]
+en = '''Editions, values that may be missing, <code>match</code> and enums that carry values,
+          <code>Map</code> and <code>Set</code>, <code>store</code> kept between runs, and a
+          language reference with a conformance suite.'''
+es = '''Ediciones, valores que pueden faltar, <code>match</code> y enums que llevan valores,
+          <code>Map</code> y <code>Set</code>, <code>store</code> que se conserva entre
+          ejecuciones, y una referencia del lenguaje con una suite de conformidad.'''
+
+[[text]]
+en = "Read the changelog"
+es = "Leer el changelog"
+
+[[text]]
+en = "Packages"
+es = "Paquetes"
+
+[[text]]
+en = '''<code>byard add</code> puts a dependency in <code>byard.toml</code> and locks it. A
+          package can come from a folder, a git tag or a registry, and <code>byard publish</code>
+          puts yours in one.'''
+es = '''<code>byard add</code> agrega una dependencia en <code>byard.toml</code> y la fija. Un
+          paquete puede venir de una carpeta, un tag de git o un registro, y <code>byard publish</code>
+          pone el tuyo en uno.'''
+
+[[text]]
+en = "<code>material</code> is byard-material, the first name in the built-in index."
+es = "<code>material</code> es byard-material, el primer nombre del índice integrado."
+
+[[text]]
+en = "Editors"
+es = "Editores"
+
+[[text]]
+en = '''The VS Code extension colours <code>.byd</code> files and has a colour picker on hex
+          literals. Through <code>byld-lsp</code> it also checks as you type.'''
+es = '''La extensión de VS Code colorea los archivos <code>.byd</code> y tiene un selector de
+          color en los literales hexadecimales. Con <code>byld-lsp</code> también revisa mientras
+          escribes.'''
+
+[[text]]
+en = "completion"
+es = "autocompletado"
+
+[[text]]
+en = "go to definition"
+es = "ir a la definición"
+
+[[text]]
+en = "rename"
+es = "renombrar"
+
+[[text]]
+en = "quick fixes"
+es = "correcciones rápidas"
+
+[[text]]
+en = "formatting"
+es = "formato"
+
+[[text]]
+en = "outline"
+es = "esquema"
+
+[[text]]
+en = "There is a JetBrains plugin in the same folder of the repository."
+es = "Hay un plugin para JetBrains en la misma carpeta del repositorio."
+
+[[text]]
+en = "Rust where you need it"
+es = "Rust donde lo necesitas"
+
+[[text]]
+en = '''A database, a device or a library with no byld equivalent goes in a controller: a
+          Rust struct a view can call, <code>async</code> when it waits.'''
+es = '''Una base de datos, un dispositivo o una biblioteca sin equivalente en byld va en un
+          controlador: un struct de Rust que una vista puede llamar, <code>async</code> cuando
+          espera.'''
+
+[[text]]
+en = "A guide for each version"
+es = "Una guía para cada versión"
+
+[[text]]
+en = "From getting started to shipping: layout, state, styling, motion, navigation, windows, accessibility and the language reference. Each release keeps the guide it shipped with."
+es = "Desde los primeros pasos hasta publicar: layout, estado, estilos, movimiento, navegación, ventanas, accesibilidad y la referencia del lenguaje. Cada versión conserva la guía con la que salió."
+
+[[text]]
+en = "Open the guide"
+es = "Abrir la guía"
+
+# The byard command
+
+[[text]]
+en = "One command for the whole loop"
+es = "Un comando para todo el ciclo"
+
+[[text]]
+en = "The <code>byard</code> command makes a project, runs it, tests it and ships it."
+es = "El comando <code>byard</code> crea un proyecto, lo corre, lo prueba y lo publica."
+
+[[text]]
+en = "While you work"
+es = "Mientras trabajas"
+
+[[text]]
+en = "A project with a starter <code>main.byd</code>."
+es = "Un proyecto con un <code>main.byd</code> para empezar."
+
+[[text]]
+en = "Opens the app and reloads it as you save."
+es = "Abre la app y la recarga cada vez que guardas."
+
+[[text]]
+en = "Validates the project without a window. Fit for CI."
+es = "Valida el proyecto sin abrir una ventana. Sirve para CI."
+
+[[text]]
+en = "Formats <code>.byd</code> files, in the one layout there is."
+es = "Da formato a los archivos <code>.byd</code>, con el único acomodo que existe."
+
+[[text]]
+en = "What an error means, and a program that has it."
+es = "Qué significa un error, y un programa que lo tiene."
+
+[[text]]
+en = "To prove it works"
+es = "Para comprobar que funciona"
+
+[[text]]
+en = "Draws the project to a PNG, with no window."
+es = "Dibuja el proyecto en un PNG, sin ventana."
+
+[[text]]
+en = "Runs scenario files that draw a view with no window and drive it."
+es = "Corre archivos de escenarios que dibujan una vista sin ventana y la manejan."
+
+[[text]]
+en = "Moves a project to the next edition of the language."
+es = "Pasa un proyecto a la siguiente edición del lenguaje."
+
+[[text]]
+en = "A Markdown page for every view, function and type."
+es = "Una página en Markdown para cada vista, función y tipo."
+
+[[text]]
+en = "Removes the project's cache."
+es = "Borra la caché del proyecto."
+
+[[text]]
+en = "To share and ship"
+es = "Para compartir y publicar"
+
+[[text]]
+en = "Adds a package and locks it."
+es = "Agrega un paquete y lo fija."
+
+[[text]]
+en = "Fetches packages and writes <code>byard.lock</code>."
+es = "Descarga los paquetes y escribe <code>byard.lock</code>."
+
+[[text]]
+en = "Puts a package in a registry."
+es = "Publica un paquete en un registro."
+
+[[text]]
+en = "Bakes the vector icons the app uses."
+es = "Prepara los íconos vectoriales que usa la app."
+
+[[text]]
+en = "Packages the app to run where its sources are not."
+es = "Empaqueta la app para que corra donde no están sus fuentes."
+
+# The engine
+
+[[text]]
+en = '''The engine has four parts on two threads. One thread works out what to draw, the
+        other draws it, and they swap finished frames.'''
+es = '''El motor tiene cuatro partes en dos hilos. Un hilo calcula qué dibujar, el otro lo
+        dibuja, y se intercambian frames terminados.'''
+
+[[text]]
+en = "Evaluator and Atlas on the logic thread pass a frame through the Relay to the Encoder on the render thread, which draws it on the GPU with wgpu."
+es = "Evaluator y Atlas, en el hilo de lógica, pasan un frame por el Relay al Encoder, en el hilo de render, que lo dibuja en la GPU con wgpu."
+
+[[text]]
+en = "logic thread"
+es = "hilo de lógica"
+
+[[text]]
+en = "render thread"
+es = "hilo de render"
+
+[[text]]
+en = "state, dirty flags"
+es = "estado, dirty flags"
+
+[[text]]
+en = "swap"
+es = "intercambio"
+
+[[text]]
+en = "Draw a frame"
+es = "Dibujar un frame"
+
+[[text]]
+en = "The frame prints in fresh ink and dries once it reaches the GPU."
+es = "El frame se imprime con tinta fresca y se seca al llegar a la GPU."
+
+[[text]]
+en = "Reactive state. A change to a value sets dirty flags on what reads it."
+es = "Estado reactivo. Un cambio en un valor pone dirty flags en lo que lo lee."
+
+[[text]]
+en = "Layout through <code>taffy</code>, and a spatial grid that finds what is under the pointer."
+es = "Layout con <code>taffy</code>, y una cuadrícula espacial que encuentra lo que está bajo el puntero."
+
+[[text]]
+en = "The two threads, a double-buffered swap of finished frames, and the pool for async I/O."
+es = "Los dos hilos, un intercambio de frames terminados con doble buffer, y el pool para E/S asíncrona."
+
+[[text]]
+en = "Small <code>wgpu</code> pipelines for boxes, text, images, icons and paths, in one pass."
+es = "Pipelines pequeños de <code>wgpu</code> para cajas, texto, imágenes, íconos y trazos, en una sola pasada."
+
+# Get involved
+
+[[text]]
+en = "Get involved"
+es = "Participa"
+
+[[text]]
+en = '''Byard is open source and still taking its shape, which makes this a good time to
+        change it.'''
+es = '''Byard es de código abierto y todavía está tomando forma, así que es un buen momento
+        para cambiarlo.'''
+
+[[text]]
+en = "Read the guide"
+es = "Lee la guía"
+
+[[text]]
+en = "Try the language on something small, and tell what was hard to follow."
+es = "Prueba el lenguaje con algo pequeño y cuéntanos qué fue difícil de seguir."
+
+[[text]]
+en = "Propose an RFC"
+es = "Propón un RFC"
+
+[[text]]
+en = "Decisions about the design are written down first and argued in the open."
+es = "Las decisiones de diseño primero se escriben y luego se discuten en público."
+
+[[text]]
+en = "The template"
+es = "La plantilla"
+
+[[text]]
+en = "Open an issue"
+es = "Abre un issue"
+
+[[text]]
+en = "A bug, a missing control or a question. Read how to contribute before a pull request."
+es = "Un bug, un control que falta o una pregunta. Lee cómo contribuir antes de abrir un pull request."
+
+[[text]]
+en = "New issue"
+es = "Nuevo issue"
+
+[[text]]
+en = "Contributing"
+es = "Cómo contribuir"
+
+# Install and versions
+
+[[text]]
+en = "Byard is pre-alpha: the language and the Rust APIs will still change before 1.0."
+es = "Byard está en pre-alfa: el lenguaje y las APIs de Rust todavía van a cambiar antes de la 1.0."
+
+[[text]]
+en = "Without Rust"
+es = "Sin Rust"
+
+[[text]]
+en = '''Download the archive for your computer from the latest
+          <a href="https://github.com/Briany4717/byard/releases">release</a>. It holds the
+          <code>byard</code> command and the language server, and the release also has the
+          editor extension for VS Code.'''
+es = '''Descarga el archivo para tu computadora desde la
+          <a href="https://github.com/Briany4717/byard/releases">versión</a> más reciente. Trae el
+          comando <code>byard</code> y el servidor de lenguaje, y la versión también incluye la
+          extensión para VS Code.'''
+
+[[text]]
+en = "With Rust"
+es = "Con Rust"
+
+[[text]]
+en = "Documentation by version"
+es = "Documentación por versión"
+
+[[text]]
+en = '''Each release keeps the guide it shipped with. Development follows the main branch and
+      may describe things no release has yet.'''
+es = '''Cada versión conserva la guía con la que salió. Desarrollo sigue a la rama main y
+      puede describir cosas que ninguna versión tiene todavía.'''
+
+[[text]]
+en = "0.2.0-beta.1 (pre-release)"
+es = "0.2.0-beta.1 (versión preliminar)"
+
+[[text]]
+en = "Latest release"
+es = "Versión más reciente"
+
+[[text]]
+en = "Main branch"
+es = "Rama main"
+
+[[text]]
+en = "The full list of versions needs JavaScript. The two links above always work."
+es = "La lista completa de versiones necesita JavaScript. Los dos enlaces de arriba siempre funcionan."
+
+# Footer
+
+[[text]]
+en = "Project"
+es = "Proyecto"
+
+[[text]]
+en = "Source"
+es = "Código fuente"
+
+[[text]]
+en = "Releases"
+es = "Versiones publicadas"
+
+[[text]]
+en = "Take part"
+es = "Participa"
+
+[[text]]
+en = "Theme"
+es = "Tema"
+
+[[text]]
+en = "Auto"
+es = "Automático"
+
+[[text]]
+en = '''Byard is licensed under either of the
+    <a href="https://github.com/Briany4717/byard/blob/main/LICENSE-APACHE">Apache License 2.0</a>
+    or the <a href="https://github.com/Briany4717/byard/blob/main/LICENSE-MIT">MIT license</a>, at
+    your option.'''
+es = '''Byard se distribuye bajo la
+    <a href="https://github.com/Briany4717/byard/blob/main/LICENSE-APACHE">Apache License 2.0</a>
+    o la <a href="https://github.com/Briany4717/byard/blob/main/LICENSE-MIT">licencia MIT</a>, a
+    tu elección.'''

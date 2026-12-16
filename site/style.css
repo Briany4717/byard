@@ -495,7 +495,7 @@ footer {
    of the interface around it. */
 
 #examples { --ease: cubic-bezier(0.22, 0.8, 0.24, 1); }
-.stage {
+.ex-stage {
   position: relative;
   isolation: isolate;
   margin: 0;
@@ -503,7 +503,7 @@ footer {
   display: grid;
   justify-items: center;
 }
-.stage::before {
+.ex-stage::before {
   content: "";
   position: absolute;
   z-index: -1;
@@ -536,7 +536,7 @@ footer {
 .ex-frame img.on { opacity: 1; transform: none; filter: none; }
 .ex-frame img.off { opacity: 0; transform: translateY(-6px) scale(0.995); filter: blur(4px); transition-duration: 260ms; }
 
-.stage figcaption {
+.ex-stage figcaption {
   display: grid;
   justify-items: center;
   gap: var(--space-2);
@@ -563,7 +563,7 @@ footer {
 }
 .ex-scheme button[aria-pressed=true] { background: var(--ink-100); color: var(--paper-100); }
 
-.ex-code { width: min(100%, 44rem); margin: var(--space-6) auto 0; }
+.ex-code { width: min(100%, 44rem); margin: var(--space-6) auto 0; padding: 0; }
 .ex-code .file { padding-left: var(--space-5); border-bottom: 0; font: 500 14px/20px var(--font-ui); color: var(--ink-100); }
 .ex-toggle {
   display: flex;

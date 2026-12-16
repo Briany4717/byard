@@ -11,11 +11,11 @@ summary = "The night sky over the Atacama, hour by hour"
 license = "MIT OR Apache-2.0"
 homepage = "https://github.com/Briany4717/byard/tree/main/examples/sky"
 
-# Byard's own faces, shared with the examples under crates/byard-cli.
+# Byard's own faces, shared with the other examples in this directory.
 [assets.fonts]
-display = "../../crates/byard-cli/examples/assets/fonts/Gantari-Variable.ttf"
-ui = "../../crates/byard-cli/examples/assets/fonts/Manrope-Variable.ttf"
-mono = "../../crates/byard-cli/examples/assets/fonts/SpaceMono-Regular.ttf"
+display = "../assets/fonts/Gantari-Variable.ttf"
+ui = "../assets/fonts/Manrope-Variable.ttf"
+mono = "../assets/fonts/SpaceMono-Regular.ttf"
 
 # The identity's theme (docs/design/identity.md), in its dark scheme: it is
 # a chart of the night.

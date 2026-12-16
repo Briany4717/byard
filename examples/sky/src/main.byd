@@ -18,19 +18,36 @@ type Segment = { x1: Float, y1: Float, x2: Float, y2: Float, len: Float }
 // The figures, as pairs of stars to join.
 let guides = [
     { name: "Orion", lines: [
-        { a: "Betelgeuse", b: "Meissa" }, { a: "Meissa", b: "Bellatrix" }, { a: "Betelgeuse", b: "Alnitak" },
-        { a: "Bellatrix", b: "Mintaka" }, { a: "Alnitak", b: "Alnilam" }, { a: "Alnilam", b: "Mintaka" },
-        { a: "Alnitak", b: "Saiph" }, { a: "Mintaka", b: "Rigel" },
+        { a: "Betelgeuse", b: "Meissa" },
+        { a: "Meissa", b: "Bellatrix" },
+        { a: "Betelgeuse", b: "Alnitak" },
+        { a: "Bellatrix", b: "Mintaka" },
+        { a: "Alnitak", b: "Alnilam" },
+        { a: "Alnilam", b: "Mintaka" },
+        { a: "Alnitak", b: "Saiph" },
+        { a: "Mintaka", b: "Rigel" },
     ] },
     { name: "Taurus", lines: [
-        { a: "Aldebaran", b: "Gamma Tauri" }, { a: "Gamma Tauri", b: "Delta Tauri" }, { a: "Delta Tauri", b: "Epsilon Tauri" },
-        { a: "Epsilon Tauri", b: "Elnath" }, { a: "Aldebaran", b: "Zeta Tauri" },
+        { a: "Aldebaran", b: "Gamma Tauri" },
+        { a: "Gamma Tauri", b: "Delta Tauri" },
+        { a: "Delta Tauri", b: "Epsilon Tauri" },
+        { a: "Epsilon Tauri", b: "Elnath" },
+        { a: "Aldebaran", b: "Zeta Tauri" },
     ] },
     { name: "Canis Major", lines: [
-        { a: "Mirzam", b: "Sirius" }, { a: "Sirius", b: "Wezen" }, { a: "Wezen", b: "Adhara" }, { a: "Wezen", b: "Aludra" },
+        { a: "Mirzam", b: "Sirius" },
+        { a: "Sirius", b: "Wezen" },
+        { a: "Wezen", b: "Adhara" },
+        { a: "Wezen", b: "Aludra" },
     ] },
-    { name: "Southern Cross", lines: [{ a: "Acrux", b: "Gacrux" }, { a: "Mimosa", b: "Delta Crucis" }] },
-    { name: "The belt line", lines: [{ a: "Alnitak", b: "Sirius" }, { a: "Mintaka", b: "Aldebaran" }] },
+    {
+        name: "Southern Cross",
+        lines: [{ a: "Acrux", b: "Gacrux" }, { a: "Mimosa", b: "Delta Crucis" }],
+    },
+    {
+        name: "The belt line",
+        lines: [{ a: "Alnitak", b: "Sirius" }, { a: "Mintaka", b: "Aldebaran" }],
+    },
 ]
 
 // The chart's middle in its pane, and the horizon's radius.
@@ -52,8 +69,10 @@ fn span(a: Star, b: Star) -> Float => ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) *
 
 // A star by name, or one far below the horizon when it isn't in the list.
 let nowhere: Star = { name: "", kind: "", con: "", mag: 9.0, ly: "", alt: -90.0, x: 0.0, y: 0.0 }
-fn named(stars: List<Star>, name: Str) -> Star => stars.filter(s => s.name == name).get(0) ?? nowhere
-fn bothUp(stars: List<Star>, j: Join) -> Bool => named(stars, j.a).alt > 0.0 && named(stars, j.b).alt > 0.0
+fn named(stars: List<Star>, name: Str) -> Star => stars.filter(s => s.name == name).get(0)
+    ?? nowhere
+fn bothUp(stars: List<Star>, j: Join) -> Bool => named(stars, j.a).alt > 0.0
+    && named(stars, j.b).alt > 0.0
 fn segment(a: Star, b: Star) -> Segment => { x1: a.x, y1: a.y, x2: b.x, y2: b.y, len: span(a, b) }
 // The lines of a figure that can be drawn now: those with both stars up.
 fn segments(stars: List<Star>, joins: List<Join>) -> List<Segment> =>
@@ -85,7 +104,10 @@ View Main() {
     Column #[bg: t.paper100, grow: 1] {
         Row #[height: 44, p: (horizontal: 20), gap: 12, align: center] {
             Text("Sky") #[typo: t.labelLg, color: t.ink100]
-            Text("San Pedro de Atacama, 23° S, the night of 16 December") #[typo: t.bodySm, color: t.ink300]
+            Text("San Pedro de Atacama, 23° S, the night of 16 December") #[
+                typo: t.bodySm,
+                color: t.ink300,
+            ]
         }
         Box #[height: 1, align_self: stretch, bg: t.line100] {}
 
@@ -113,7 +135,11 @@ View Main() {
                             tap => picked = s.name,
                         ] {
                             on hover { bg: t.paper000 }
-                            on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 2 }
+                            on focus_visible {
+                                outline: t.cobalt500,
+                                outline_width: 2,
+                                outline_offset: 2,
+                            }
                             Text(s.name) #[typo: t.bodyMd, color: t.ink100]
                             Spacer
                             Text(magnitude(s.mag)) #[typo: t.monoMd, color: t.ink200]
@@ -128,10 +154,21 @@ View Main() {
 
             ZStack #[grow: 1, alignment: top_start] {
                 Row #[grow: 1, justify: end] { HexGrid(width: 560, height: 460) }
-                Text("The sky at {clock(minutes)}") #[typo: t.headlineMd, color: t.ink100, translate: (28, 20)]
+                Text("The sky at {clock(minutes)}") #[
+                    typo: t.headlineMd,
+                    color: t.ink100,
+                    translate: (28, 20),
+                ]
 
                 Canvas #[width: 660, height: 716] {
-                    circle(cx: cx, cy: cy, r: rim, fill: t.paper200, stroke: t.line100, stroke_width: 1.5)
+                    circle(
+                        cx: cx,
+                        cy: cy,
+                        r: rim,
+                        fill: t.paper200,
+                        stroke: t.line100,
+                        stroke_width: 1.5,
+                    )
                     circle(cx: cx, cy: cy, r: rim * 2.0 / 3.0, stroke: t.line100, dash: (2, 6))
                     circle(cx: cx, cy: cy, r: rim / 3.0, stroke: t.line100, dash: (2, 6))
                     for a in 0..36 {
@@ -144,26 +181,75 @@ View Main() {
                             stroke_width: 1.5,
                         )
                     }
-                    text("N", x: cx, y: cy - rim - 22.0, typo: t.monoLabel, color: t.ink300, align: center)
-                    text("S", x: cx, y: cy + rim + 30.0, typo: t.monoLabel, color: t.ink300, align: center)
-                    text("E", x: cx - rim - 26.0, y: cy + 4.0, typo: t.monoLabel, color: t.ink300, align: center)
-                    text("W", x: cx + rim + 26.0, y: cy + 4.0, typo: t.monoLabel, color: t.ink300, align: center)
+                    text(
+                        "N",
+                        x: cx,
+                        y: cy - rim - 22.0,
+                        typo: t.monoLabel,
+                        color: t.ink300,
+                        align: center,
+                    )
+                    text(
+                        "S",
+                        x: cx,
+                        y: cy + rim + 30.0,
+                        typo: t.monoLabel,
+                        color: t.ink300,
+                        align: center,
+                    )
+                    text(
+                        "E",
+                        x: cx - rim - 26.0,
+                        y: cy + 4.0,
+                        typo: t.monoLabel,
+                        color: t.ink300,
+                        align: center,
+                    )
+                    text(
+                        "W",
+                        x: cx + rim + 26.0,
+                        y: cy + 4.0,
+                        typo: t.monoLabel,
+                        color: t.ink300,
+                        align: center,
+                    )
 
                     // Each line is a dash as long as itself followed by a gap
                     // longer than any line, so sliding the dash back from 400
                     // to 0 draws it from its first star to its second.
                     for i, sg in segments(stars, lines) {
                         line(
-                            x1: cx + sg.x1, y1: cy + sg.y1, x2: cx + sg.x2, y2: cy + sg.y2,
-                            stroke: t.ink200 with anim.stagger(easeIn(t.durationDry, from: t.signal500), 120ms, i, restart: guide),
+                            x1: cx + sg.x1,
+                            y1: cy + sg.y1,
+                            x2: cx + sg.x2,
+                            y2: cy + sg.y2,
+                            stroke: t.ink200
+                                with anim.stagger(
+                                    easeIn(t.durationDry, from: t.signal500),
+                                    120ms,
+                                    i,
+                                    restart: guide,
+                                ),
                             stroke_width: 1.5,
                             dash: (sg.len, 400.0),
-                            dash_offset: 0.0 with anim.stagger(easeOut(700ms, from: 400.0), 120ms, i, restart: guide),
+                            dash_offset: 0.0
+                                with anim.stagger(
+                                    easeOut(700ms, from: 400.0),
+                                    120ms,
+                                    i,
+                                    restart: guide,
+                                ),
                         )
                     }
 
                     for s in up {
-                        circle(cx: cx + s.x, cy: cy + s.y, r: dot(s.mag), fill: t.ink100, opacity: shine(s.alt))
+                        circle(
+                            cx: cx + s.x,
+                            cy: cy + s.y,
+                            r: dot(s.mag),
+                            fill: t.ink100,
+                            opacity: shine(s.alt),
+                        )
                     }
                 }
 
@@ -177,7 +263,11 @@ View Main() {
                         a11y_label: s.name,
                         tap => picked = s.name,
                     ] {
-                        on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 2 }
+                        on focus_visible {
+                            outline: t.cobalt500,
+                            outline_width: 2,
+                            outline_offset: 2,
+                        }
                     }
                 }
 
@@ -200,15 +290,23 @@ View Main() {
                         Fact(label: "Magnitude", value: magnitude(s.mag), mono: true)
                         Fact(label: "Distance", value: "{s.ly} ly", mono: true)
                         Fact(label: "Constellation", value: s.con, mono: false)
-                        Fact(label: "Altitude", value: s.alt > 0.0 ? "{s.alt:.0}°" : "below the horizon", mono: s.alt > 0.0)
+                        Fact(
+                            label: "Altitude",
+                            value: s.alt > 0.0 ? "{s.alt:.0}°" : "below the horizon",
+                            mono: s.alt > 0.0,
+                        )
                     }
                 }
                 Column #[gap: 10] {
                     Text("Tonight") #[typo: t.labelMd, color: t.ink200]
-                    Clock(minutes: minutes,
-                          on_start: { dragFrom = minutes },
-                          on_drag: (dx: Float) => setMinutes(dragFrom + ((dx * night.toFloat() / 252.0) / 10.0).round() * 10),
-                          on_pick: (m: Int) => setMinutes(m))
+                    Clock(
+                        minutes: minutes,
+                        on_start: { dragFrom = minutes },
+                        on_drag: (dx: Float) => setMinutes(
+                            dragFrom + ((dx * night.toFloat() / 252.0) / 10.0).round() * 10,
+                        ),
+                        on_pick: (m: Int) => setMinutes(m),
+                    )
                     Text("Drag along it, or use the arrow keys.") #[typo: t.bodySm, color: t.ink300]
                 }
                 Spacer
@@ -224,9 +322,23 @@ View Main() {
 View Figure(name: Str, on: Bool, count: Str, on_tap: Fn() = {}) {
     inject Theme as t
 
-    Row #[height: 44, gap: 10, align: center, a11y_role: tab, a11y_label: name, selected: on, tap => on_tap()] {
+    Row #[
+        height: 44,
+        gap: 10,
+        align: center,
+        a11y_role: tab,
+        a11y_label: name,
+        selected: on,
+        tap => on_tap(),
+    ] {
         on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 2 }
-        Box #[width: 8, height: 36, radius: t.shapeStem, bg: t.ink300 with anim.easeIn(t.durationDry), selected: on] {
+        Box #[
+            width: 8,
+            height: 36,
+            radius: t.shapeStem,
+            bg: t.ink300 with anim.easeIn(t.durationDry),
+            selected: on,
+        ] {
             on selected { bg: t.signal500 with anim.linear(t.durationSnap) }
         }
         Text(name) #[typo: t.labelLg, color: t.ink100, grow: 1]
@@ -249,10 +361,21 @@ View Marked(name: Str, x: Float, y: Float, r: Float) {
             move(x + r - 8.0, y + r) line(x + r, y + r) line(x + r, y + r - 8.0)
         }
     }
-    ZStack #[width: wide, height: 20, translate: (left ? x - r - 8.0 - wide : x + r + 8.0, y - 10.0), alignment: center] {
+    ZStack #[
+        width: wide,
+        height: 20,
+        translate: (left ? x - r - 8.0 - wide : x + r + 8.0, y - 10.0),
+        alignment: center,
+    ] {
         Canvas #[width: wide, height: 20] {
             path(fill: t.ink100) {
-                move(8, 0) line(wide - 8.0, 0) line(wide, 10) line(wide - 8.0, 20) line(8, 20) line(0, 10) close()
+                move(8, 0)
+                line(wide - 8.0, 0)
+                line(wide, 10)
+                line(wide - 8.0, 20)
+                line(8, 20)
+                line(0, 10)
+                close()
             }
         }
         Text(name) #[typo: t.monoLabel, color: t.paper100]
@@ -292,7 +415,8 @@ View Clock(minutes: Int, on_start: Fn() = {}, on_drag: Fn(Float) = {}, on_pick: 
             height: 28,
             radius: t.radius1,
             bg: t.ink100,
-            translate: (minutes.toFloat() / night.toFloat() * 228.0 + 6.0, 8) with anim.linear(t.durationSnap),
+            translate: (minutes.toFloat() / night.toFloat() * 228.0 + 6.0, 8)
+                with anim.linear(t.durationSnap),
         ] {}
         for m in marks {
             Box #[
@@ -342,4 +466,4 @@ View HexGrid(width: Int, height: Int) {
 // at the far side of the grid.
 fn hexFade(x: Float, y: Float, width: Int, height: Int) -> Float =>
     (1.0 - (((width.toFloat() - x) / width.toFloat()) * ((width.toFloat() - x) / width.toFloat())
-        + (y / height.toFloat()) * (y / height.toFloat())).sqrt()).max(0.0)
+            + (y / height.toFloat()) * (y / height.toFloat())).sqrt()).max(0.0)

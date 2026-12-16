@@ -18,10 +18,22 @@ let names = ["Kick", "Snare", "Clap", "Closed hat", "Open hat", "Rim"]
 
 // Four patterns, one text a track: `x` sounds, `.` rests.
 let patterns = [
-    ["x...x...x...x...", "....x.......x...", "....x.......x..x", "..x...x...x...x.", "...........x....", ".x.....x..x....x"],
-    ["x..x..x...x..x..", "....x.......x...", "............x...", "xxxxxxxxxxxxxxxx", "..x.......x.....", "......x.......x."],
-    ["x.......x.x.....", "....x.......x...", "....x..x....x...", "x.x.x.x.x.x.x.x.", "................", "...x.....x...x.."],
-    ["x...x...x...xx.x", "....x...x...x.xx", "................", "x.xxx.xxx.xxx.xx", "......x.......x.", "................"],
+    [
+        "x...x...x...x...", "....x.......x...", "....x.......x..x", "..x...x...x...x.",
+        "...........x....", ".x.....x..x....x",
+    ],
+    [
+        "x..x..x...x..x..", "....x.......x...", "............x...", "xxxxxxxxxxxxxxxx",
+        "..x.......x.....", "......x.......x.",
+    ],
+    [
+        "x.......x.x.....", "....x.......x...", "....x..x....x...", "x.x.x.x.x.x.x.x.",
+        "................", "...x.....x...x..",
+    ],
+    [
+        "x...x...x...xx.x", "....x...x...x.xx", "................", "x.xxx.xxx.xxx.xx",
+        "......x.......x.", "................",
+    ],
 ]
 
 // The swing stops: the share of a pair of steps the first one takes.
@@ -69,11 +81,11 @@ View Main() {
         drums.setSwing(swings[swing] ?? 0.5)
         drums.setPattern(rows)
         drums.position()
-            each p => {
-                let at = p as Position
-                step = at.step
-                lit = at.lit
-            }
+        each p => {
+            let at = p as Position
+            step = at.step
+            lit = at.lit
+        }
             err e => {}
     }
     on change(bpm) => drums.setTempo(bpm.toFloat())
@@ -91,7 +103,14 @@ View Main() {
         }
         Box #[height: 1, align_self: stretch, bg: t.line100] {}
         Row #[grow: 1, p: 16, gap: 16] {
-            Column #[width: 272, bg: t.paper000, border: t.line100, border_width: 1, p: 20, gap: 28] {
+            Column #[
+                width: 272,
+                bg: t.paper000,
+                border: t.line100,
+                border_width: 1,
+                p: 20,
+                gap: 28,
+            ] {
                 PlayButton(playing: playing, on_tap: { toggle() })
 
                 Column #[gap: 14] {
@@ -109,7 +128,11 @@ View Main() {
                             Column #[align: center, pt: 18] {
                                 Text("{bpm}") #[
                                     typo: t.monoNumeral,
-                                    color: t.ink100 with anim.easeIn(t.durationDry, from: t.signal500, restart: bpm),
+                                    color: t.ink100 with anim.easeIn(
+                                        t.durationDry,
+                                        from: t.signal500,
+                                        restart: bpm,
+                                    ),
                                 ]
                                 Text("bpm") #[typo: t.monoLabel, color: t.ink300]
                             }
@@ -124,15 +147,20 @@ View Main() {
                 }
 
                 Column #[gap: 10] {
-                    Text("Swing {((swings[swing] ?? 0.5) * 100).round()}%") #[typo: t.labelMd, color: t.ink200]
+                    Text("Swing {((swings[swing] ?? 0.5) * 100).round()}%") #[
+                        typo: t.labelMd,
+                        color: t.ink200,
+                    ]
                     Row #[gap: 4] {
                         for i, share in swings {
                             Box #[
                                 grow: 1,
                                 height: 32,
                                 radius: t.radius1,
-                                bg: t.ink100.mix(t.paper000, [0.0, 0.45, 0.75, 0.88, 0.93][(i - swing).abs()] ?? 0.93)
-                                    with anim.linear(t.durationQuick),
+                                bg: t.ink100.mix(
+                                    t.paper000,
+                                    [0.0, 0.45, 0.75, 0.88, 0.93][(i - swing).abs()] ?? 0.93,
+                                ) with anim.linear(t.durationQuick),
                                 a11y_role: radio,
                                 a11y_label: "Swing {(share * 100).round()}%",
                                 selected: i == swing,
@@ -160,20 +188,33 @@ View Main() {
                                 selected: i == pattern,
                                 tap => pattern = i,
                             ] {
-                                Text(id) #[typo: t.monoMd, color: i == pattern ? t.paper100 : t.ink100]
+                                Text(id) #[
+                                    typo: t.monoMd,
+                                    color: i == pattern ? t.paper100 : t.ink100,
+                                ]
                             }
                         }
                     }
                 }
             }
 
-            ZStack #[grow: 1, bg: t.paper000, border: t.line100, border_width: 1, alignment: top_end] {
+            ZStack #[
+                grow: 1,
+                bg: t.paper000,
+                border: t.line100,
+                border_width: 1,
+                alignment: top_end,
+            ] {
                 HexGrid(width: 620, height: 440)
                 Column #[grow: 1, p: (vertical: 24, horizontal: 28), gap: 18] {
                     Row #[gap: 14, align: end] {
                         Text("Pattern {ids[pattern] ?? ""}") #[
                             typo: t.headlineLg,
-                            color: t.ink100 with anim.easeIn(t.durationDry, from: t.signal500, restart: pattern),
+                            color: t.ink100 with anim.easeIn(
+                                t.durationDry,
+                                from: t.signal500,
+                                restart: pattern,
+                            ),
                         ]
                         Text("16 steps, 6 tracks") #[typo: t.bodySm, color: t.ink200, pb: 4]
                     }
@@ -185,7 +226,10 @@ View Main() {
                                 for g in 0..4 {
                                     Row #[gap: 6] {
                                         for k in 0..4 {
-                                            StepNumber(at: g * 4 + k, now: playing && step == g * 4 + k)
+                                            StepNumber(
+                                                at: g * 4 + k,
+                                                now: playing && step == g * 4 + k,
+                                            )
                                         }
                                     }
                                 }
@@ -199,9 +243,13 @@ View Main() {
                                         height: 36,
                                         radius: t.shapeStem,
                                         bg: t.ink300 with anim.easeIn(t.durationSlow),
-                                        selected: playing && step >= 0 && row.slice(step, step + 1) == "x",
+                                        selected: playing
+                                            && step >= 0
+                                            && row.slice(step, step + 1) == "x",
                                     ] {
-                                        on selected { bg: t.signal500 with anim.linear(t.durationSnap) }
+                                        on selected {
+                                            bg: t.signal500 with anim.linear(t.durationSnap),
+                                        }
                                     }
                                     Text(names[track] ?? "") #[typo: t.labelLg, color: t.ink100]
                                 }
@@ -245,7 +293,13 @@ View Main() {
 View PlayButton(playing: Bool, on_tap: Fn() = {}) {
     inject Theme as t
 
-    Row #[gap: 4, height: 52, a11y_role: button, a11y_label: playing ? "Stop" : "Play", tap => on_tap()] as button {
+    Row #[
+        gap: 4,
+        height: 52,
+        a11y_role: button,
+        a11y_label: playing ? "Stop" : "Play",
+        tap => on_tap(),
+    ] as button {
         on pressed { translate: (0, 2) with t.springPress }
         on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 4 }
         Box #[
@@ -423,4 +477,4 @@ View HexGrid(width: Int, height: Int) {
 // at the far side of the grid.
 fn hexFade(x: Float, y: Float, width: Int, height: Int) -> Float =>
     (1.0 - (((width.toFloat() - x) / width.toFloat()) * ((width.toFloat() - x) / width.toFloat())
-        + (y / height.toFloat()) * (y / height.toFloat())).sqrt()).max(0.0)
+            + (y / height.toFloat()) * (y / height.toFloat())).sqrt()).max(0.0)

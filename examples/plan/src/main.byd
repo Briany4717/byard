@@ -60,7 +60,7 @@ fn area(r: Room) -> Float => ((r.x1 - r.x0) * (r.y1 - r.y0)).toFloat() / 10000.0
 fn snap(cm: Float) -> Int => (cm / 5.0).round() * 5
 fn inside(it: Item, r: Room) -> Bool =>
     it.x * 2 + it.w >= r.x0 * 2 && it.x * 2 + it.w < r.x1 * 2
-        && it.y * 2 + it.d >= r.y0 * 2 && it.y * 2 + it.d < r.y1 * 2
+    && it.y * 2 + it.d >= r.y0 * 2 && it.y * 2 + it.d < r.y1 * 2
 // Keeps a piece inside the outer walls.
 fn kept(it: Item) -> Item =>
     { ..it, x: it.x.max(0).min(floorW - it.w), y: it.y.max(0).min(floorD - it.d) }
@@ -152,9 +152,23 @@ View Main() {
             when dirty {
                 Row #[gap: 6, align: center] {
                     Canvas #[width: 14, height: 16] {
-                        path(fill: t.paper200) { move(0, 0) line(8, 0) line(14, 6) line(14, 16) line(0, 16) close() }
+                        path(fill: t.paper200) {
+                            move(0, 0)
+                            line(8, 0)
+                            line(14, 6)
+                            line(14, 16)
+                            line(0, 16)
+                            close()
+                        }
                         path(fill: t.ink100) { move(8, 0) line(14, 6) line(8, 6) close() }
-                        path(stroke: t.ink100, stroke_width: 1.5) { move(1, 1) line(8, 1) line(13, 6) line(13, 15) line(1, 15) close() }
+                        path(stroke: t.ink100, stroke_width: 1.5) {
+                            move(1, 1)
+                            line(8, 1)
+                            line(13, 6)
+                            line(13, 15)
+                            line(1, 15)
+                            close()
+                        }
                     }
                     Text("Not saved") #[typo: t.bodySm, color: t.ink200]
                 }
@@ -167,81 +181,104 @@ View Main() {
 
         Row #[grow: 1] {
             Column #[width: 72, bg: t.paper000, align: center, gap: 14, pt: 20] {
-                Tool(label: "Select", on: tool == 0, icon: "M5 3l13 8-6 1.5L9.5 19z", on_tap: { tool = 0 })
-                Tool(label: "Add furniture", on: tool == 1, icon: "M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z", on_tap: { tool = 1 })
+                Tool(
+                    label: "Select",
+                    on: tool == 0,
+                    icon: "M5 3l13 8-6 1.5L9.5 19z",
+                    on_tap: { tool = 0 },
+                )
+                Tool(
+                    label: "Add furniture",
+                    on: tool == 1,
+                    icon: "M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z",
+                    on_tap: { tool = 1 },
+                )
             }
             Box #[width: 1, align_self: stretch, bg: t.line100] {}
 
             Clip #[grow: 1] {
-            ZStack #[grow: 1, alignment: top_start] {
-                Row #[grow: 1, justify: end] { HexGrid(width: 640, height: 520) }
+                ZStack #[grow: 1, alignment: top_start] {
+                    Row #[grow: 1, justify: end] { HexGrid(width: 640, height: 520) }
 
-                Column #[translate: (28, 20)] {
-                    Text("Calle Cinco flat") #[typo: t.headlineMd, color: t.ink100]
-                    Text("Ground floor, five rooms") #[typo: t.bodySm, color: t.ink200]
-                }
-
-                Floor()
-                when has {
-                    Selection(l: px(sel.x), t: py(sel.y), r: px(sel.x + sel.w), b: py(sel.y + sel.d))
-                }
-
-                for r in rooms {
-                    Column #[translate: (px(r.lx), py(r.ly))] {
-                        Text(r.name) #[typo: t.labelMd, color: t.ink100]
-                        Text("{area(r):.1} m²") #[typo: t.monoLabel, color: t.ink300]
+                    Column #[translate: (28, 20)] {
+                        Text("Calle Cinco flat") #[typo: t.headlineMd, color: t.ink100]
+                        Text("Ground floor, five rooms") #[typo: t.bodySm, color: t.ink200]
                     }
-                }
 
-                for it in items {
-                    Box #[
-                        width: it.w.toFloat() * scale with anim.linear(t.durationQuick),
-                        height: it.d.toFloat() * scale with anim.linear(t.durationQuick),
-                        translate: (px(it.x), py(it.y)),
-                        bg: t.paper000,
-                        border: it.id == selected ? t.ink100 : t.ink200,
-                        border_width: 1.5,
-                        align: center,
-                        justify: center,
-                        a11y_role: button,
-                        a11y_label: "{it.name}, {metres(it.w)} by {metres(it.d)} m",
-                        selected: it.id == selected,
-                        tap => selected = it.id,
-                        drag_start => {
-                            selected = it.id
-                            from = it
-                            remember()
-                        },
-                        drag(e) => items = items.map(x => x.id == selected
-                            ? moved(x, snap(from.x.toFloat() + e.dx / scale), snap(from.y.toFloat() + e.dy / scale))
-                            : x),
-                    ] {
-                        on hover { bg: t.paper100 }
-                        on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 3 }
-                        when it.w >= 135 && it.d >= 50 {
-                            Text(it.name) #[typo: t.labelSm, color: t.ink200]
+                    Floor()
+                    when has {
+                        Selection(
+                            l: px(sel.x),
+                            t: py(sel.y),
+                            r: px(sel.x + sel.w),
+                            b: py(sel.y + sel.d),
+                        )
+                    }
+
+                    for r in rooms {
+                        Column #[translate: (px(r.lx), py(r.ly))] {
+                            Text(r.name) #[typo: t.labelMd, color: t.ink100]
+                            Text("{area(r):.1} m²") #[typo: t.monoLabel, color: t.ink300]
                         }
                     }
-                }
 
-                when has {
-                    Tag(text: "{metres(sel.w)} m", ink: inkW,
-                        x: (px(sel.x) + px(sel.x + sel.w)) / 2.0, y: py(sel.y) - 28.0)
-                    Tag(text: "{metres(sel.d)} m", ink: inkD,
-                        x: px(sel.x + sel.w) + 28.0, y: (py(sel.y) + py(sel.y + sel.d)) / 2.0)
-                }
-
-                Row #[translate: (28, 672), gap: 10, align: center] {
-                    Canvas #[width: 62, height: 10] {
-                        path(stroke: t.ink100, stroke_width: 1.5) {
-                            move(1, 0) line(1, 10) move(61, 0) line(61, 10)
-                            move(1, 5) line(61, 5) move(31, 2) line(31, 8)
+                    for it in items {
+                        Box #[
+                            width: it.w.toFloat() * scale with anim.linear(t.durationQuick),
+                            height: it.d.toFloat() * scale with anim.linear(t.durationQuick),
+                            translate: (px(it.x), py(it.y)),
+                            bg: t.paper000,
+                            border: it.id == selected ? t.ink100 : t.ink200,
+                            border_width: 1.5,
+                            align: center,
+                            justify: center,
+                            a11y_role: button,
+                            a11y_label: "{it.name}, {metres(it.w)} by {metres(it.d)} m",
+                            selected: it.id == selected,
+                            tap => selected = it.id,
+                            drag_start => {
+                                selected = it.id
+                                from = it
+                                remember()
+                            },
+                            drag(e) => items = items.map(x => x.id == selected
+                                    ? moved(
+                                        x,
+                                        snap(from.x.toFloat() + e.dx / scale),
+                                        snap(from.y.toFloat() + e.dy / scale),
+                                    )
+                                    : x),
+                        ] {
+                            on hover { bg: t.paper100 }
+                            on focus_visible {
+                                outline: t.cobalt500,
+                                outline_width: 2,
+                                outline_offset: 3,
+                            }
+                            when it.w >= 135 && it.d >= 50 {
+                                Text(it.name) #[typo: t.labelSm, color: t.ink200]
+                            }
                         }
                     }
-                    Text("1 m") #[typo: t.monoLabel, color: t.ink200]
-                    Text("snaps to 5 cm") #[typo: t.monoLabel, color: t.ink300]
+
+                    when has {
+                        Tag(text: "{metres(sel.w)} m", ink: inkW,
+                            x: (px(sel.x) + px(sel.x + sel.w)) / 2.0, y: py(sel.y) - 28.0)
+                        Tag(text: "{metres(sel.d)} m", ink: inkD,
+                            x: px(sel.x + sel.w) + 28.0, y: (py(sel.y) + py(sel.y + sel.d)) / 2.0)
+                    }
+
+                    Row #[translate: (28, 672), gap: 10, align: center] {
+                        Canvas #[width: 62, height: 10] {
+                            path(stroke: t.ink100, stroke_width: 1.5) {
+                                move(1, 0) line(1, 10) move(61, 0) line(61, 10)
+                                move(1, 5) line(61, 5) move(31, 2) line(31, 8)
+                            }
+                        }
+                        Text("1 m") #[typo: t.monoLabel, color: t.ink200]
+                        Text("snaps to 5 cm") #[typo: t.monoLabel, color: t.ink300]
+                    }
                 }
-            }
             }
 
             Box #[width: 1, align_self: stretch, bg: t.line100] {}
@@ -249,7 +286,10 @@ View Main() {
                 when tool == 1 {
                     Column #[gap: 2] {
                         Text("Add furniture") #[typo: t.headlineSm, color: t.ink100]
-                        Text("It goes in the living room, ready to drag.") #[typo: t.bodySm, color: t.ink200]
+                        Text("It goes in the living room, ready to drag.") #[
+                            typo: t.bodySm,
+                            color: t.ink200,
+                        ]
                     }
                     Column #[gap: 6] {
                         for c in catalogue {
@@ -265,10 +305,17 @@ View Main() {
                                 tap => add(c.name, c.w, c.d),
                             ] {
                                 on hover { bg: t.paper100 }
-                                on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 3 }
+                                on focus_visible {
+                                    outline: t.cobalt500,
+                                    outline_width: 2,
+                                    outline_offset: 3,
+                                }
                                 Text(c.name) #[typo: t.bodyMd, color: t.ink100]
                                 Spacer
-                                Text("{metres(c.w)} × {metres(c.d)}") #[typo: t.monoSm, color: t.ink300]
+                                Text("{metres(c.w)} × {metres(c.d)}") #[
+                                    typo: t.monoSm,
+                                    color: t.ink300,
+                                ]
                             }
                         }
                     }
@@ -277,20 +324,38 @@ View Main() {
                         Column #[gap: 2] {
                             Text("Selected") #[typo: t.bodySm, color: t.ink200]
                             Text(sel.name) #[typo: t.headlineSm, color: t.ink100]
-                            Text(room != none ? "In the {(room?.name ?? "").toLower()}" : "Between rooms") #[typo: t.bodySm, color: t.ink200]
+                            Text(
+                                room != none
+                                    ? "In the {(room?.name ?? "").toLower()}"
+                                    : "Between rooms",
+                            ) #[typo: t.bodySm, color: t.ink200]
                         }
                         Column #[gap: 8] {
                             Measure(label: "Width", cm: sel.w, ink: inkW,
-                                    on_less: { resize(-10, 0) }, on_more: { resize(10, 0) })
+                                on_less: { resize(-10, 0) }, on_more: { resize(10, 0) })
                             Measure(label: "Depth", cm: sel.d, ink: inkD,
-                                    on_less: { resize(0, -10) }, on_more: { resize(0, 10) })
+                                on_less: { resize(0, -10) }, on_more: { resize(0, 10) })
                             Row #[gap: 8, pt: 6] {
-                                Stems(label: "Turn a quarter", height: 44, solid: false, grow: true, on_tap: { turn() })
-                                Ghost(label: "Remove", height: 44, enabled: true, on_tap: { remove() })
+                                Stems(
+                                    label: "Turn a quarter",
+                                    height: 44,
+                                    solid: false,
+                                    grow: true,
+                                    on_tap: { turn() },
+                                )
+                                Ghost(
+                                    label: "Remove",
+                                    height: 44,
+                                    enabled: true,
+                                    on_tap: { remove() },
+                                )
                             }
                         }
                     } else {
-                        Text("Nothing selected. Tap a piece of furniture.") #[typo: t.bodySm, color: t.ink200]
+                        Text("Nothing selected. Tap a piece of furniture.") #[
+                            typo: t.bodySm,
+                            color: t.ink200,
+                        ]
                     }
                     Box #[height: 1, align_self: stretch, bg: t.line100] {}
                     Column {
@@ -323,7 +388,14 @@ View Floor() {
     inject Theme as t
 
     Canvas #[width: 836, height: 716] {
-        rect(x: px(0), y: py(0), w: floorW.toFloat() * scale, h: floorD.toFloat() * scale, fill: t.paper000, opacity: 0.6)
+        rect(
+            x: px(0),
+            y: py(0),
+            w: floorW.toFloat() * scale,
+            h: floorD.toFloat() * scale,
+            fill: t.paper000,
+            opacity: 0.6,
+        )
         // Inner walls, with gaps where the doors are.
         path(stroke: t.ink100, stroke_width: 3) {
             move(px(620), py(0)) line(px(620), py(100))
@@ -335,11 +407,42 @@ View Floor() {
             move(px(590), py(460)) line(px(940), py(460))
             move(px(440), py(460)) line(px(440), py(800))
         }
-        rect(x: px(0), y: py(0), w: floorW.toFloat() * scale, h: floorD.toFloat() * scale, stroke: t.ink100, stroke_width: 6)
+        rect(
+            x: px(0),
+            y: py(0),
+            w: floorW.toFloat() * scale,
+            h: floorD.toFloat() * scale,
+            stroke: t.ink100,
+            stroke_width: 6,
+        )
         // Windows: a gap in the outer wall, filled with a pane.
-        rect(x: px(100) - 0.0, y: py(0) - 3.0, w: 120, h: 6, fill: t.paper100, stroke: t.ink100, stroke_width: 1)
-        rect(x: px(0) - 3.0, y: py(550), w: 6, h: 90, fill: t.paper100, stroke: t.ink100, stroke_width: 1)
-        rect(x: px(707), y: py(800) - 3.0, w: 96, h: 6, fill: t.paper100, stroke: t.ink100, stroke_width: 1)
+        rect(
+            x: px(100) - 0.0,
+            y: py(0) - 3.0,
+            w: 120,
+            h: 6,
+            fill: t.paper100,
+            stroke: t.ink100,
+            stroke_width: 1,
+        )
+        rect(
+            x: px(0) - 3.0,
+            y: py(550),
+            w: 6,
+            h: 90,
+            fill: t.paper100,
+            stroke: t.ink100,
+            stroke_width: 1,
+        )
+        rect(
+            x: px(707),
+            y: py(800) - 3.0,
+            w: 96,
+            h: 6,
+            fill: t.paper100,
+            stroke: t.ink100,
+            stroke_width: 1,
+        )
         // Doors: the leaf open square to the wall, and the arc it sweeps.
         line(x1: px(250), y1: py(460), x2: px(250), y2: py(550), stroke: t.ink300)
         arc(cx: px(250), cy: py(460), r: 54, start: 90, sweep: 90, stroke: t.ink300)
@@ -382,20 +485,30 @@ View Selection(l: Float, t: Float, r: Float, b: Float) {
 // figure changes.
 View Tag(text: Str, ink: Int, x: Float, y: Float) {
     inject Theme as t
+    // What the tag and its text start from: fresh after a change, and their
+    // own colours when the app opens.
+    let fill = ink == 0 ? t.ink100 : t.signal500
+    let letters = ink == 0 ? t.paper000 : t.ink100
 
     ZStack #[width: 72, height: 20, translate: (x - 36.0, y - 10.0)] {
         Canvas #[width: 72, height: 20] {
-            path(fill: t.ink100 with anim.easeIn(t.durationDry, from: ink == 0 ? t.ink100 : t.signal500, restart: ink)) {
+            path(
+                fill: t.ink100 with anim.easeIn(t.durationDry, from: fill, restart: ink),
+            ) {
                 move(8, 0) line(64, 0) line(72, 10) line(64, 20) line(8, 20) line(0, 10) close()
             }
         }
-        Text(text) #[typo: t.monoLabel, color: t.paper000 with anim.easeIn(t.durationDry, from: ink == 0 ? t.paper000 : t.ink100, restart: ink)]
+        Text(text) #[
+            typo: t.monoLabel,
+            color: t.paper000 with anim.easeIn(t.durationDry, from: letters, restart: ink),
+        ]
     }
 }
 
 // A measurement in the panel, with the buttons that change it by 10 cm.
 View Measure(label: Str, cm: Int, ink: Int, on_less: Fn() = {}, on_more: Fn() = {}) {
     inject Theme as t
+    let fresh = ink == 0 ? t.paper000 : t.signal500
 
     Row #[gap: 4, align: center] {
         Text(label) #[width: 64, typo: t.labelMd, color: t.ink100]
@@ -404,7 +517,7 @@ View Measure(label: Str, cm: Int, ink: Int, on_less: Fn() = {}, on_more: Fn() = 
             height: 32,
             p: (horizontal: 8),
             justify: center,
-            bg: t.paper000 with anim.easeIn(t.durationDry, from: ink == 0 ? t.paper000 : t.signal500, restart: ink),
+            bg: t.paper000 with anim.easeIn(t.durationDry, from: fresh, restart: ink),
         ] {
             Text("{metres(cm)} m") #[typo: t.monoMd, color: t.ink100]
         }
@@ -439,10 +552,21 @@ View Square(glyph: Str, label: Str, on_tap: Fn() = {}) {
 View Stems(label: Str, height: Int, solid: Bool, grow: Bool = false, on_tap: Fn() = {}) {
     inject Theme as t
 
-    Row #[gap: 4, height: height, grow: grow ? 1 : 0, a11y_role: button, a11y_label: label, tap => on_tap()] as button {
+    Row #[
+        gap: 4,
+        height: height,
+        grow: grow ? 1 : 0,
+        a11y_role: button,
+        a11y_label: label,
+        tap => on_tap(),
+    ] as button {
         on pressed { translate: (0, 2) with t.springPress }
         on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 4 }
-        Box #[width: solid ? 6 : 8, radius: t.shapeStem, bg: t.ink100 with anim.easeIn(t.durationSlow)] {
+        Box #[
+            width: solid ? 6 : 8,
+            radius: t.shapeStem,
+            bg: t.ink100 with anim.easeIn(t.durationSlow),
+        ] {
             on button.pressed { bg: t.signal500 with anim.linear(t.durationSnap) }
         }
         Box #[
@@ -457,7 +581,11 @@ View Stems(label: Str, height: Int, solid: Bool, grow: Bool = false, on_tap: Fn(
         ] {
             Text(label) #[typo: solid ? t.labelMd : t.labelLg, color: solid ? t.paper000 : t.ink100]
         }
-        Box #[width: solid ? 6 : 8, radius: (2, 4, 4, 2), bg: t.ink100 with anim.easeIn(t.durationSlow)] {
+        Box #[
+            width: solid ? 6 : 8,
+            radius: (2, 4, 4, 2),
+            bg: t.ink100 with anim.easeIn(t.durationSlow),
+        ] {
             on button.pressed { bg: t.signal500 with anim.linear(t.durationSnap) }
         }
     }
@@ -554,4 +682,4 @@ View HexGrid(width: Int, height: Int) {
 // at the far side of the grid.
 fn hexFade(x: Float, y: Float, width: Int, height: Int) -> Float =>
     (1.0 - (((width.toFloat() - x) / width.toFloat()) * ((width.toFloat() - x) / width.toFloat())
-        + (y / height.toFloat()) * (y / height.toFloat())).sqrt()).max(0.0)
+            + (y / height.toFloat()) * (y / height.toFloat())).sqrt()).max(0.0)

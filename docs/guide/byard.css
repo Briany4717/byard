@@ -472,20 +472,17 @@ blockquote > :last-child { margin-bottom: 0; }
   border: 1px solid var(--line-100);
   transition: border-color var(--quick) linear;
 }
-:is(.cards ul > li, .exercise)::before, :is(.cards ul > li, .exercise)::after {
+:is(.cards ul > li, .exercise)::before {
   content: "";
   position: absolute;
   inset: 0;
   z-index: -1;
   pointer-events: none;
-}
-:is(.cards ul > li, .exercise)::before {
   background: color-mix(in srgb, var(--ink-100) 12%, transparent);
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='42' height='24.249' viewBox='0 0 42 24.249'%3E%3Cpath d='M0 12.1244L7 0H21L28 12.1244L21 24.2487H7ZM28 12.1244H42' fill='none' stroke='black' stroke-width='1'/%3E%3C/svg%3E") 0 0 / 42px 24.249px repeat,
     radial-gradient(110% 90% at 100% 0, #000, rgb(0 0 0 / 0.45) 35%, transparent 70%);
   mask-composite: intersect;
 }
-:is(.cards ul > li, .exercise)::after { background: radial-gradient(280px circle at 100% 0, color-mix(in srgb, var(--signal-500) 14%, transparent), transparent 70%); }
 :is(.cards ul > li, .exercise):is(:hover, :focus-within) { border-color: var(--line-200); }
 @media (prefers-reduced-motion: reduce) {
   :is(.cards ul > li, .exercise) { transition: none; }

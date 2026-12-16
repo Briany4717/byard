@@ -61,7 +61,7 @@ impl Chart {
     }
 }
 
-/// The work behind [`Chart::at`].
+/// The work behind `Chart::at`, which a view calls as `chart.at`.
 #[must_use]
 pub fn place(minutes: i64) -> Vec<Placed> {
     // 21:00 at UTC-3 is midnight UT on the 17th.

@@ -66,11 +66,11 @@ jobs:
           cache-all-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Install Linux GPU dependencies
+      - name: Install Linux GPU and audio dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libasound2-dev
 
       # `--locked` on every cargo invocation that resolves. The lockfile is
       # committed, so a build that needs to change it is a build whose inputs
@@ -154,11 +154,11 @@ jobs:
           cache-all-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Install Linux GPU dependencies
+      - name: Install Linux GPU and audio dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libasound2-dev
 
       # The same on every platform, so once.
       - name: fmt

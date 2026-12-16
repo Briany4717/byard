@@ -1,0 +1,157 @@
+[project]
+name = "pulse"
+entry = "src/main.byd"
+
+[bundle]
+name = "Pulse"
+id = "dev.byard.pulse"
+version = "0.1.0"
+categories = ["AudioVideo"]
+summary = "A drum machine: six voices, sixteen steps"
+license = "MIT OR Apache-2.0"
+homepage = "https://github.com/Briany4717/byard/tree/main/examples/pulse"
+
+# Byard's own faces, shared with the other examples in this directory.
+[assets.fonts]
+display = "../assets/fonts/Gantari-Variable.ttf"
+ui = "../assets/fonts/Manrope-Variable.ttf"
+mono = "../assets/fonts/SpaceMono-Regular.ttf"
+
+# The identity's theme (docs/design/identity.md), in its dark scheme: a drum
+# machine lives on a dark stage.
+[theme]
+name = "byard-identity"
+scheme = "dark"
+transition = 260
+
+# The identity's own names first, then the roles of byard-base mapped onto
+# them, so the built-in controls (a Toggle, a TextField) follow too.
+[theme.color.light]
+paper_000 = "#FBFAF7"
+paper_100 = "#F3F1EC"
+paper_200 = "#E8E5DD"
+ink_100 = "#101114"
+ink_200 = "#45474D"
+ink_300 = "#64666C"
+line_100 = "#CFCABD"
+line_200 = "#64666C"
+signal_100 = "#FCEFC9"
+signal_500 = "#E8A300"
+signal_600 = "#8A5A00"
+on_signal = "#101114"
+cobalt_500 = "#2A56E0"
+on_cobalt = "#FBFAF7"
+success_500 = "#00707A"
+warning_500 = "#B23F0C"
+danger_500 = "#B8174A"
+primary = "#E8A300"
+on_primary = "#101114"
+primary_container = "#FCEFC9"
+on_primary_container = "#101114"
+secondary = "#101114"
+on_secondary = "#F3F1EC"
+tertiary = "#2A56E0"
+on_tertiary = "#FBFAF7"
+error = "#B8174A"
+on_error = "#FBFAF7"
+background = "#F3F1EC"
+on_background = "#101114"
+surface = "#F3F1EC"
+on_surface = "#101114"
+on_surface_variant = "#45474D"
+surface_container_lowest = "#FBFAF7"
+surface_container_low = "#FBFAF7"
+surface_container = "#F3F1EC"
+surface_container_high = "#E8E5DD"
+surface_container_highest = "#E8E5DD"
+outline = "#64666C"
+outline_variant = "#CFCABD"
+
+[theme.color.dark]
+paper_000 = "#1B1C21"
+paper_100 = "#101114"
+paper_200 = "#08090B"
+ink_100 = "#F3F1EC"
+ink_200 = "#BDBAB1"
+ink_300 = "#94928B"
+line_100 = "#33353C"
+line_200 = "#94928B"
+signal_100 = "#3A2A08"
+signal_500 = "#FFC03A"
+signal_600 = "#FFD27A"
+on_signal = "#101114"
+cobalt_500 = "#86A2FF"
+on_cobalt = "#101114"
+success_500 = "#4FD1C5"
+warning_500 = "#FF8F5C"
+danger_500 = "#FF7AA2"
+primary = "#FFC03A"
+on_primary = "#101114"
+primary_container = "#3A2A08"
+on_primary_container = "#F3F1EC"
+secondary = "#F3F1EC"
+on_secondary = "#101114"
+tertiary = "#86A2FF"
+on_tertiary = "#101114"
+error = "#FF7AA2"
+on_error = "#101114"
+background = "#101114"
+on_background = "#F3F1EC"
+surface = "#101114"
+on_surface = "#F3F1EC"
+on_surface_variant = "#BDBAB1"
+surface_container_lowest = "#08090B"
+surface_container_low = "#1B1C21"
+surface_container = "#101114"
+surface_container_high = "#1B1C21"
+surface_container_highest = "#1B1C21"
+outline = "#94928B"
+outline_variant = "#33353C"
+
+# Two weights only: regular and medium. Tracking is in pixels: the display
+# sizes close up (about -0.04em at 96px) so the face reads as solid blocks, like
+# the mark. Small text is never tracked, and no style is set in capitals.
+[theme.typography]
+display_xl = { size = 96, line_height = 88, family = "display", weight = "medium", tracking = -3.8 }
+display_lg = { size = 64, line_height = 60, family = "display", weight = "medium", tracking = -1.9 }
+display_md = { size = 48, line_height = 48, family = "display", weight = "medium", tracking = -1 }
+headline_lg = { size = 32, line_height = 36, family = "display", weight = "medium", tracking = -0.3 }
+headline_md = { size = 24, line_height = 30, family = "display", weight = "medium" }
+headline_sm = { size = 20, line_height = 26, family = "display", weight = "medium" }
+body_lg = { size = 18, line_height = 28, family = "ui" }
+body_md = { size = 15, line_height = 24, family = "ui" }
+body_sm = { size = 13, line_height = 20, family = "ui" }
+label_lg = { size = 15, line_height = 20, family = "ui", weight = "medium" }
+label_md = { size = 13, line_height = 16, family = "ui", weight = "medium" }
+label_sm = { size = 11, line_height = 14, family = "ui", weight = "medium" }
+mono_md = { size = 14, line_height = 22, family = "mono" }
+mono_sm = { size = 12, line_height = 18, family = "mono" }
+mono_label = { size = 11, line_height = 14, family = "mono" }
+mono_numeral = { size = 32, line_height = 36, family = "mono", tracking = -0.6 }
+
+# Square by default, round on purpose. A list is the four corners, top left
+# first and clockwise. A stem and body is two boxes whose outer corners are
+# round; a D is flat on one side and round on the other.
+[theme.shape]
+radius_0 = 0
+radius_1 = 2
+radius_2 = 8
+radius_3 = 16
+radius_full = 9999
+shape_stem = [4, 2, 2, 4]
+shape_body = [2, 12, 12, 2]
+shape_d_start = [9999, 0, 0, 9999]
+shape_d_end = [0, 9999, 9999, 0]
+
+# Motion is a mechanism: no spring overshoots. `press` is critically damped and
+# fast, for a press; `settle` is for things that enter and leave. Stepped moves
+# are keyframes with held stops; `dry` is how long fresh ink takes to dry.
+[theme.motion]
+press = { stiffness = 1800, damping_ratio = 1.0 }
+settle = { stiffness = 300, damping_ratio = 0.85 }
+snap = 90
+quick = 160
+base = 260
+slow = 420
+ambient = 900
+dry = 1600

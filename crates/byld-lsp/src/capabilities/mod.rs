@@ -1,8 +1,10 @@
 pub mod code_actions;
+pub mod color;
 pub mod completion;
 pub mod definition;
 pub mod diagnostics;
 pub mod document_symbol;
+pub mod folding;
 pub mod formatting;
 pub mod hover;
 pub mod references;
@@ -11,10 +13,12 @@ pub mod semantic_tokens;
 pub mod signature_help;
 
 pub use code_actions::*;
+pub use color::*;
 pub use completion::*;
 pub use definition::*;
 pub use diagnostics::*;
 pub use document_symbol::*;
+pub use folding::*;
 pub use formatting::*;
 pub use hover::*;
 pub use references::*;

@@ -434,6 +434,28 @@ struct Inner {
 #[derive(Default)]
 pub struct ProjectCache {
     inner: Mutex<Inner>,
+    /// The theme of a file outside any project, made the first time one is
+    /// asked about.
+    base_theme: OnceLock<Theme>,
+}
+
+/// The theme a document is drawn with: its project's, or the base theme.
+pub enum DocumentTheme<'a> {
+    /// The theme of the project's `byard.toml`.
+    Project(Arc<Manifest>),
+    /// The base theme, for a file outside any project.
+    Base(&'a Theme),
+}
+
+impl std::ops::Deref for DocumentTheme<'_> {
+    type Target = Theme;
+
+    fn deref(&self) -> &Theme {
+        match self {
+            Self::Project(manifest) => &manifest.theme,
+            Self::Base(theme) => theme,
+        }
+    }
 }
 
 /// Something to tell the person that is not an error of the file's own.
@@ -543,14 +565,18 @@ impl ProjectCache {
     }
 
     /// The theme `doc` is drawn with: its project's, or the base theme for a
-    /// file outside any project, as `byard check file.byd` uses.
+    /// file outside any project or whose project cannot be read, as
+    /// `byard check file.byd` uses.
     #[must_use]
-    pub fn theme_of(&self, doc: &Document) -> Theme {
+    pub fn theme_of(&self, doc: &Document) -> DocumentTheme<'_> {
         doc.path
             .as_deref()
             .and_then(|path| self.manifest_of(path))
             .and_then(|manifest| self.project(&manifest).ok())
-            .map_or_else(Theme::byard_base, |project| project.manifest.theme.clone())
+            .map_or_else(
+                || DocumentTheme::Base(self.base_theme.get_or_init(Theme::byard_base)),
+                |project| DocumentTheme::Project(Arc::clone(&project.manifest)),
+            )
     }
 
     /// What is wrong with `doc`, in the context of the project it belongs to

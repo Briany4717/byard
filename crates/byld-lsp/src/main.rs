@@ -27,15 +27,17 @@ use lsp_types::notification::{
     DidSaveTextDocument, Notification as _, PublishDiagnostics,
 };
 use lsp_types::request::{
-    CodeActionRequest, Completion, DocumentSymbolRequest, Formatting, GotoDefinition, HoverRequest,
-    PrepareRenameRequest, RangeFormatting, References, Rename, Request as _,
-    SemanticTokensFullRequest, SignatureHelpRequest,
+    CodeActionRequest, ColorPresentationRequest, Completion, DocumentColor, DocumentSymbolRequest,
+    FoldingRangeRequest, Formatting, GotoDefinition, HoverRequest, PrepareRenameRequest,
+    RangeFormatting, References, Rename, Request as _, SemanticTokensFullRequest,
+    SignatureHelpRequest,
 };
 use lsp_types::{
-    CodeActionOptions, CodeActionProviderCapability, CompletionOptions, HoverProviderCapability,
-    OneOf, PublishDiagnosticsParams, RenameOptions, SemanticTokensFullOptions,
-    SemanticTokensOptions, SemanticTokensServerCapabilities, ServerCapabilities,
-    SignatureHelpOptions, TextDocumentSyncCapability, TextDocumentSyncKind,
+    CodeActionOptions, CodeActionProviderCapability, ColorProviderCapability, CompletionOptions,
+    FoldingRangeProviderCapability, HoverProviderCapability, OneOf, PublishDiagnosticsParams,
+    RenameOptions, SemanticTokensFullOptions, SemanticTokensOptions,
+    SemanticTokensServerCapabilities, ServerCapabilities, SignatureHelpOptions,
+    TextDocumentSyncCapability, TextDocumentSyncKind,
 };
 
 use state::document::DocumentStore;
@@ -50,7 +52,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Register full LSP capabilities inside InitializeResult
     let initialize_result = serde_json::to_value(&lsp_types::InitializeResult {
         capabilities: ServerCapabilities {
-            text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
+            text_document_sync: Some(TextDocumentSyncCapability::Kind(
+                TextDocumentSyncKind::INCREMENTAL,
+            )),
             hover_provider: Some(HoverProviderCapability::Simple(true)),
             completion_provider: Some(CompletionOptions {
                 resolve_provider: Some(false),
@@ -65,6 +69,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }),
             definition_provider: Some(OneOf::Left(true)),
             references_provider: Some(OneOf::Left(true)),
+            color_provider: Some(ColorProviderCapability::Simple(true)),
+            folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
             signature_help_provider: Some(SignatureHelpOptions {
                 trigger_characters: Some(vec!["(".to_string(), ",".to_string(), ":".to_string()]),
                 retrigger_characters: None,
@@ -255,13 +261,14 @@ fn main_loop(connection: Connection) -> Result<(), Box<dyn std::error::Error + S
                     if let Ok(params) =
                         serde_json::from_value::<lsp_types::DidChangeTextDocumentParams>(not.params)
                     {
-                        if let Some(change) = params.content_changes.into_iter().next() {
-                            let doc = document_store.insert(
-                                params.text_document.uri,
-                                Some(params.text_document.version),
-                                change.text,
-                            );
-                            owed.add(&doc.uri);
+                        let uri = params.text_document.uri;
+                        match document_store.apply_changes(
+                            &uri,
+                            Some(params.text_document.version),
+                            params.content_changes,
+                        ) {
+                            Ok(()) => owed.add(&uri),
+                            Err(err) => eprintln!("[byld-lsp] {err}: {}", uri.as_str()),
                         }
                     } else {
                         eprintln!("[byld-lsp] Failed to parse DidChangeTextDocument params");
@@ -403,6 +410,60 @@ fn dispatch_request(
                     )
                 });
             send_response(connection, Response::new_ok(id, help));
+        }
+        DocumentColor::METHOD => {
+            let (id, params) = match cast_request::<DocumentColor>(req) {
+                Ok(res) => res,
+                Err((id, err)) => {
+                    return send_invalid_params(connection, id, DocumentColor::METHOD, err);
+                }
+            };
+            let colors = document_store
+                .get(&params.text_document.uri)
+                .map(|doc| {
+                    let theme = projects.theme_of(&doc);
+                    capabilities::color::handle_document_color(&doc, &theme)
+                })
+                .unwrap_or_default();
+            send_response(connection, Response::new_ok(id, colors));
+        }
+        ColorPresentationRequest::METHOD => {
+            let (id, params) = match cast_request::<ColorPresentationRequest>(req) {
+                Ok(res) => res,
+                Err((id, err)) => {
+                    return send_invalid_params(
+                        connection,
+                        id,
+                        ColorPresentationRequest::METHOD,
+                        err,
+                    );
+                }
+            };
+            let presentations = document_store
+                .get(&params.text_document.uri)
+                .map(|doc| {
+                    let theme = projects.theme_of(&doc);
+                    capabilities::color::handle_color_presentation(
+                        &doc,
+                        &theme,
+                        params.color,
+                        params.range,
+                    )
+                })
+                .unwrap_or_default();
+            send_response(connection, Response::new_ok(id, presentations));
+        }
+        FoldingRangeRequest::METHOD => {
+            let (id, params) = match cast_request::<FoldingRangeRequest>(req) {
+                Ok(res) => res,
+                Err((id, err)) => {
+                    return send_invalid_params(connection, id, FoldingRangeRequest::METHOD, err);
+                }
+            };
+            let ranges = document_store
+                .get(&params.text_document.uri)
+                .map(|doc| capabilities::folding::handle_folding_ranges(&doc));
+            send_response(connection, Response::new_ok(id, ranges));
         }
         DocumentSymbolRequest::METHOD => {
             let (id, params) = match cast_request::<DocumentSymbolRequest>(req) {

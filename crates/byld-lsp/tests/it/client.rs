@@ -127,6 +127,18 @@ impl Client {
         );
     }
 
+    /// Sends `changes`, each `{ "range": …, "text": … }` or `{ "text": … }`,
+    /// as one incremental `didChange`.
+    pub fn edit(&mut self, path: &Path, version: i64, changes: &[Value]) {
+        self.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": uri(path), "version": version },
+                "contentChanges": changes
+            }),
+        );
+    }
+
     pub fn save(&mut self, path: &Path) {
         self.notify(
             "textDocument/didSave",

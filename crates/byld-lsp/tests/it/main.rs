@@ -5,9 +5,12 @@
 mod aura_weather;
 mod bindable_params;
 mod client;
+mod colors;
 mod examples;
+mod folding;
 mod package_language;
 mod package_names;
 mod project;
 mod references;
 mod signature_help;
+mod sync;

@@ -9,7 +9,9 @@
 //! Interactive elements register a hit rect inflated to a 44×44 minimum
 //! (RFC-0003 E8), computed by [`inflate_hit_rect`].
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use crate::diagnostics::CompileError;
 use crate::interp::theme::Theme;
@@ -426,6 +428,7 @@ const POINTER_EVENTS: &[&str] = &[
 const KEY_EVENTS: &[&str] = &["key_down", "key_up"];
 
 /// The accepted vocabulary of one intrinsic.
+#[derive(Clone)]
 pub struct Intrinsic {
     /// Number of positional `(...)` content arguments.
     pub arity: usize,
@@ -780,13 +783,25 @@ fn declared_view(
 /// platform view registered under it (RFC-0039, RFC-0069 §2).
 #[must_use]
 pub fn lookup(name: &str) -> Option<Intrinsic> {
+    lookup_shared(name).map(Cow::into_owned)
+}
+
+/// Only built-ins have a fixed definition. Keep one table per used name,
+/// while still consulting both live registries first on every lookup.
+pub(crate) fn lookup_shared(name: &str) -> Option<Cow<'static, Intrinsic>> {
+    static BUILTINS: [OnceLock<Option<Intrinsic>>; INTRINSIC_NAMES.len()] =
+        [const { OnceLock::new() }; INTRINSIC_NAMES.len()];
     if let Some(info) = byard_core::render::platform::info(name) {
-        return Some(platform_view(&info));
+        return Some(Cow::Owned(platform_view(&info)));
     }
     if let Some(info) = byard_core::render::registry::info(name) {
-        return Some(native_view(&info));
+        return Some(Cow::Owned(native_view(&info)));
     }
-    lookup_intrinsic(name)
+    let slot = INTRINSIC_NAMES.iter().position(|&n| n == name)?;
+    BUILTINS[slot]
+        .get_or_init(|| lookup_intrinsic(name))
+        .as_ref()
+        .map(Cow::Borrowed)
 }
 
 /// The built-in half of [`lookup`].
@@ -1651,7 +1666,7 @@ pub fn validate_element_in(
     let name = el.name.as_str();
 
     // Rule 1, name resolution.
-    let Some(info) = lookup(name) else {
+    let Some(info) = lookup_shared(name) else {
         if !known_views.contains(&name) {
             // A shape command reached the ordinary element path, it was
             // written outside a `Canvas` body (RFC-0020 §3). More precise

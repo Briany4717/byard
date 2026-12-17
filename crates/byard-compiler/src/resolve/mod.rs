@@ -1401,7 +1401,7 @@ impl Resolver<'_> {
             // Still record the binding so downstream references resolve to
             // *something* and don't cascade extra UnknownView noise.
         }
-        if intrinsics::lookup(sym.as_str()).is_some() {
+        if intrinsics::lookup_shared(sym.as_str()).is_some() {
             self.errors.push(CompileError::ImportShadowsBuiltin {
                 span,
                 name: sym.as_str().to_string(),
@@ -1527,7 +1527,7 @@ impl Resolver<'_> {
                     detail: format!("no `use {head}` in this file"),
                 });
             }
-        } else if intrinsics::lookup(name).is_some() {
+        } else if intrinsics::lookup_shared(name).is_some() {
             // The closed intrinsic catalog always wins (RFC-0005).
         } else if local.contains_key(&el.name) {
             if let Some(prefix) = self.prefix(pkg_name) {

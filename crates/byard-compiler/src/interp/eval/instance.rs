@@ -772,7 +772,8 @@ impl Interpreter {
     /// Whether `el` is a user-`View` call: a name that resolves in the view
     /// table and is not an RFC-0005 intrinsic, which always wins.
     pub(super) fn is_user_view_call(&self, el: &ElementNode) -> bool {
-        super::intrinsics::lookup(el.name.as_str()).is_none() && self.view_table.contains(&el.name)
+        super::intrinsics::lookup_shared(el.name.as_str()).is_none()
+            && self.view_table.contains(&el.name)
     }
 
     /// Expands a user-`View` call site into its instantiated subtree, spliced as
@@ -793,9 +794,10 @@ impl Interpreter {
             out.push(self.lower_element(el, known_views));
             return;
         };
-        // Own the callee so the `&self.view_table` borrow does not conflict with
-        // the `&mut self` lowering below (the table is `Send` and owns its declarations).
-        let callee = self.view_table.decl(id).clone();
+        // Keep the immutable program alive across recursive lowering. Only
+        // bindings and state belong to the instance, not a copy of its AST.
+        let table = std::rc::Rc::clone(&self.view_table);
+        let callee = table.decl(id);
         // A `{ … }` argument that reads as actions and as elements is settled by
         // what the callee's parameter is (RFC-0062 §2).
         let settled = el.with_blocks_settled(
@@ -854,15 +856,15 @@ impl Interpreter {
         // *caller's* scope, capturing the caller's names, and handed to the
         // instance as a frame. A block passed to a view with no `content`
         // parameter is `UnexpectedChildren`.
-        let frame = self.build_slot_frame(&callee, el, known_views);
+        let frame = self.build_slot_frame(callee, el, known_views);
 
         // 1) Bind arguments → parameters in the *parent* scope (RFC-0007 §3).
-        let bindings = self.bind_args(&callee, el);
+        let bindings = self.bind_args(callee, el);
 
         // Checking: a call written like one whose body was lowered already has
         // nothing more to say. Its arguments and its block are checked above
         // and below, its body is the same body.
-        if self.already_expanded(&callee, el) {
+        if self.already_expanded(callee, el) {
             // The body is not lowered again, but what this call wrote in its
             // slots is its own and still has to be checked.
             if let Some(frame) = &frame {
@@ -952,7 +954,7 @@ impl Interpreter {
         // instances of the same view keep independent state. What the view
         // `provide`s is in the chain only while its body is lowered.
         let outer_contexts = self.ctx_chain.clone();
-        self.eval_view_decls(&callee);
+        self.eval_view_decls(callee);
 
         // 3) Lower the callee body and splice the roots as siblings (RFC-0007
         //    §2 step 5; reuses the multi-node `when`/`for` splice shape). The

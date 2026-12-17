@@ -156,3 +156,15 @@ fn a_for_variable_is_read_by_a_lambda_in_the_loop_body() {
     ));
     assert_eq!(drawn, ["a=1/51,4", "b=1/51,4"]);
 }
+
+#[test]
+fn a_nested_filter_and_sort_keep_the_original_records_and_outer_payload() {
+    let drawn = show(
+        "",
+        &[
+            "ps.map(p => ps.filter(x => x.cat == p.cat).sortBy(x => x.qty).map(x => x.qty + p.qty).join(\"/\")).join(\",\")",
+            "ps.sortBy(p => p.qty).filter(p => p.cat == \"a\").map(p => p.qty).join(\",\")",
+        ],
+    );
+    assert_eq!(drawn, ["70/100,6,40/70", "20,50"]);
+}

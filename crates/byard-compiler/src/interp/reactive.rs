@@ -555,6 +555,11 @@ impl ReactiveCtx {
 
     /// Reads a signal, subscribing the current scope (if any) to it (§2).
     pub fn read_signal(&mut self, sig: SignalId) -> Value {
+        self.read_signal_ref(sig).clone()
+    }
+
+    /// Track the read even when only a field of the signal is needed.
+    pub(super) fn read_signal_ref(&mut self, sig: SignalId) -> &Value {
         if let Some((signals, _)) = &mut self.read_log {
             signals.push(sig);
         }
@@ -565,12 +570,17 @@ impl ReactiveCtx {
             self.subscribe_signal(sig, s);
             self.record_dep(s, Dep::Signal(sig));
         }
-        self.signals[sig.0 as usize].value.clone()
+        self.peek_signal_ref(sig)
     }
 
     /// Reads a memo, subscribing the current scope to it and pulling it on
     /// demand if dirty (§6).
     pub fn read_memo(&mut self, m: ScopeId) -> Value {
+        self.read_memo_ref(m).clone()
+    }
+
+    /// Pull and track the memo before borrowing its current value.
+    pub(super) fn read_memo_ref(&mut self, m: ScopeId) -> &Value {
         if let Some((_, memos)) = &mut self.read_log {
             memos.push(m);
         }
@@ -580,7 +590,7 @@ impl ReactiveCtx {
         // A memo whose screen has been popped reads as nothing, never as the
         // scope that has since taken its slot (see [`ScopeId`]).
         if !self.is_live(m) {
-            return Value::Unit;
+            return &Value::Unit;
         }
         if let Some(s) = CURRENT_SCOPE.with(Cell::get) {
             self.subscribe_memo(m, s);
@@ -600,8 +610,8 @@ impl ReactiveCtx {
             self.set_memo_evaluating(m, false);
         }
         match &self.scopes[m.index()].kind {
-            ScopeKind::Memo { cache, .. } => cache.clone(),
-            _ => Value::Unit,
+            ScopeKind::Memo { cache, .. } => cache,
+            _ => &Value::Unit,
         }
     }
 
@@ -612,7 +622,12 @@ impl ReactiveCtx {
     /// projections.
     #[must_use]
     pub fn peek_signal(&self, sig: SignalId) -> Value {
-        self.signals[sig.0 as usize].value.clone()
+        self.peek_signal_ref(sig).clone()
+    }
+
+    /// Compare a slot without subscribing to it or copying its contents.
+    pub(super) fn peek_signal_ref(&self, sig: SignalId) -> &Value {
+        &self.signals[sig.0 as usize].value
     }
 
     /// Writes a new value to a signal and runs the synchronous mark cascade
@@ -1113,8 +1128,13 @@ impl ReactiveCtx {
     /// The most recently projected value of a value binding (its `last_written`).
     #[must_use]
     pub fn binding_value(&self, s: ScopeId) -> Option<Value> {
+        self.binding_ref(s).cloned()
+    }
+
+    /// Borrow the projection with the same read tracking as an owned read.
+    pub(super) fn binding_ref(&self, s: ScopeId) -> Option<&Value> {
         self.note_scope_read(s);
-        self.projected(s).cloned()
+        self.projected(s)
     }
 
     /// The frame-field writes performed since the last

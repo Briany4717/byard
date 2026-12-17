@@ -1230,3 +1230,14 @@ fn a_gradient_animated_whole_and_by_its_stops_is_refused() {
         "View V() { Box #[gradient: (from: 0xFF0000 with anim.linear(1s), to: 0x0000FF)] {} }",
     );
 }
+
+#[test]
+fn builtins_share_their_vocabulary_across_lookups() {
+    for &name in INTRINSIC_NAMES {
+        let Some(Cow::Borrowed(first)) = lookup_shared(name) else {
+            panic!("missing built-in {name}");
+        };
+        let second = lookup_shared(name).unwrap();
+        assert!(std::ptr::eq(first, second.as_ref()), "{name}");
+    }
+}

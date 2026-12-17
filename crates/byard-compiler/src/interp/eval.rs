@@ -712,7 +712,7 @@ pub struct Interpreter {
     /// Built once from `ParsedFile::views` via [`Interpreter::load_views`]; a
     /// call whose name resolves here is a user-view instantiation, not a
     /// container.
-    view_table: super::views::ViewTable,
+    view_table: std::rc::Rc<super::views::ViewTable>,
     /// The user views being expanded, bounded by [`MAX_INSTANCE_DEPTH`] to
     /// guard against runaway recursion (RFC-0007 §4). A body lowered later (a
     /// `when` branch, a `for` row, a route) gets back the chain it was written
@@ -1840,7 +1840,7 @@ impl Interpreter {
                 path,
             });
         }
-        self.view_table = table;
+        self.view_table = std::rc::Rc::new(table);
         self.errors.extend(diags.iter().cloned());
         diags
     }

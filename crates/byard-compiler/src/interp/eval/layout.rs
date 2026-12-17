@@ -8,6 +8,8 @@
 //! through the same walk, which is what makes it safe to reason about; the
 //! state it keeps between frames lives here with the pools it describes.
 
+use std::rc::Rc;
+
 use super::animation::AnimSlot;
 use super::instance::MAX_INSTANCE_DEPTH;
 use super::navigation::NavPool;
@@ -98,9 +100,9 @@ pub(super) struct WhenPool {
     /// The binding of the condition, which says which branch is on screen.
     pub(super) cond: ScopeId,
     /// The `then` branch AST.
-    pub(super) then_ast: Vec<Member>,
+    pub(super) then_ast: Rc<[Member]>,
     /// The `else` branch AST (empty when there is no `else`).
-    pub(super) els_ast: Vec<Member>,
+    pub(super) els_ast: Rc<[Member]>,
     /// Source range each branch spans, so a branch that goes away can take its
     /// animation state with it (RFC-0025: an animation lives and dies with its
     /// element). `(then, else)`.
@@ -109,7 +111,7 @@ pub(super) struct WhenPool {
     /// first one, the edge detector for that unmount.
     pub(super) last_take: Option<bool>,
     /// User-view names in scope at lower time.
-    pub(super) known_views: Vec<String>,
+    pub(super) known_views: Rc<[String]>,
     /// Instance env captured at lower time (RFC-0019), restored when lowering.
     pub(super) env_snapshot: Vec<(Symbol, super::env::Value)>,
     /// The view instance the `when` was written in, so a branch lowered later
@@ -161,9 +163,9 @@ pub(super) struct ForPool {
     /// *is* its position, so the index never needs to be reactive.
     pub(super) index_var: Option<Symbol>,
     /// The loop body AST, re-lowered only when the pool grows to a new index.
-    pub(super) body: Vec<Member>,
+    pub(super) body: Rc<[Member]>,
     /// User-view names in scope at lower time (for lowering new bodies).
-    pub(super) known_views: Vec<String>,
+    pub(super) known_views: Rc<[String]>,
     /// The instance env captured at lower time (RFC-0019), restored when lowering
     /// a new body so it resolves against the scope the `for` was written in.
     pub(super) env_snapshot: Vec<(Symbol, super::env::Value)>,
@@ -703,10 +705,10 @@ impl Interpreter {
         } else {
             self.when_pools[pool].els_ast.clone()
         };
-        let known: Vec<String> = self.when_pools[pool].known_views.clone();
-        let env_snap = self.when_pools[pool].env_snapshot.clone();
+        let known = self.when_pools[pool].known_views.clone();
+        let env_snap = &self.when_pools[pool].env_snapshot;
         let env_base = self.env.len();
-        for (k, v) in &env_snap {
+        for (k, v) in env_snap {
             self.env.push(k.clone(), v.clone());
         }
         let known_refs: Vec<&str> = known.iter().map(String::as_str).collect();
@@ -764,10 +766,9 @@ impl Interpreter {
         #[allow(clippy::cast_possible_wrap)]
         let slot_index = at as i64;
         let body_ast = self.for_pools[pool].body.clone();
-        let known: Vec<String> = self.for_pools[pool].known_views.clone();
-        let env_snap = self.for_pools[pool].env_snapshot.clone();
+        let known = self.for_pools[pool].known_views.clone();
         let env_base = self.env.len();
-        for (k, v) in &env_snap {
+        for (k, v) in &self.for_pools[pool].env_snapshot {
             self.env.push(k.clone(), v.clone());
         }
         self.env.push(item_var, Value::Signal(slot));
@@ -921,12 +922,9 @@ impl Interpreter {
                     }
                 }
                 RenderNode::For { pool, list } => {
-                    let items = self
-                        .binding_value(*list)
-                        .and_then(super::expr::rows_of)
-                        .unwrap_or_default();
+                    let items = self.changed_rows(*pool, *list);
                     if self.for_pools[*pool].keyed.is_some() {
-                        dirtied |= self.reconcile_keyed_for(*pool, &items);
+                        dirtied |= self.reconcile_keyed_for(*pool, items.as_deref());
                         let live = self.for_pools[*pool].len;
                         let bodies = std::mem::take(&mut self.for_pools[*pool].bodies);
                         for body in bodies.iter().take(live) {
@@ -935,7 +933,7 @@ impl Interpreter {
                         self.for_pools[*pool].bodies = bodies;
                         continue;
                     }
-                    let new_len = items.len();
+                    let new_len = items.as_ref().map_or(self.for_pools[*pool].len, Vec::len);
                     // Grow the pool: lower one body per newly-needed index, each
                     // reading its element from a fresh per-slot signal.
                     while self.for_pools[*pool].bodies.len() < new_len {
@@ -958,10 +956,10 @@ impl Interpreter {
                         dirtied = true;
                     }
                     // Update each live slot's element value (value-deduped).
-                    for (i, item) in items.iter().enumerate() {
+                    for (i, item) in items.into_iter().flatten().enumerate() {
                         let slot = self.for_pools[*pool].item_slots[i];
-                        if self.ctx.peek_signal(slot) != *item {
-                            self.ctx.write_signal(slot, item.clone());
+                        if self.ctx.peek_signal_ref(slot) != &item {
+                            self.ctx.write_signal(slot, item);
                             dirtied = true;
                         }
                     }
@@ -1051,6 +1049,30 @@ impl Interpreter {
         dirtied
     }
 
+    /// Only take an owned snapshot when row values change. Lowering new
+    /// bodies mutates the context, but the common comparison can borrow both
+    /// the projected list and the live slots. Even with identical items the
+    /// caller must still visit nested bodies and finish leaving animations.
+    fn changed_rows(&self, pool: usize, list: ScopeId) -> Option<Vec<Value>> {
+        use std::borrow::Cow;
+        let rows: Cow<'_, [Value]> = match self.ctx.binding_ref(list) {
+            Some(Value::List(items)) => Cow::Borrowed(items),
+            Some(Value::Set(set)) => Cow::Borrowed(set.items()),
+            Some(value @ Value::Map(_)) => {
+                Cow::Owned(super::expr::rows_of(value.clone()).unwrap_or_default())
+            }
+            _ => Cow::Borrowed(&[]),
+        };
+        let f = &self.for_pools[pool];
+        let unchanged = f.len == rows.len()
+            && f.item_slots.len() >= f.len
+            && f.item_slots
+                .iter()
+                .zip(rows.iter())
+                .all(|(&slot, item)| self.ctx.peek_signal_ref(slot) == item);
+        (!unchanged).then(|| rows.into_owned())
+    }
+
     /// Reconciles a keyed `for` (RFC-0068 §4b) against its new list.
     ///
     /// A row whose key is in the new list keeps everything it has: its lowered
@@ -1061,15 +1083,9 @@ impl Interpreter {
     /// drawn after the live rows while its `on leave` plays. The pool's arrays
     /// end up in the list's order, so everything that walks a pool is
     /// unchanged. Returns whether anything changed.
-    fn reconcile_keyed_for(&mut self, pool: usize, items: &[Value]) -> bool {
+    fn reconcile_keyed_for(&mut self, pool: usize, items: Option<&[Value]>) -> bool {
         let mut dirtied = false;
-        let unchanged = {
-            let f = &self.for_pools[pool];
-            f.len == items.len()
-                && f.item_slots.len() >= f.len
-                && (0..f.len).all(|i| self.ctx.peek_signal(f.item_slots[i]) == items[i])
-        };
-        if !unchanged {
+        if let Some(items) = items {
             dirtied |= self.rematch_keyed_rows(pool, items);
         }
         // Rows that were leaving go once their motion has settled.
@@ -1280,7 +1296,7 @@ impl Interpreter {
                     f.keyed.as_ref().expect("keyed").index_slots[pos],
                 )
             };
-            if self.ctx.peek_signal(slot) != items[j] {
+            if self.ctx.peek_signal_ref(slot) != &items[j] {
                 self.ctx.write_signal(slot, items[j].clone());
                 dirtied = true;
             }

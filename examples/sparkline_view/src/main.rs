@@ -532,7 +532,7 @@ mod tests {
         let text = std::fs::read_to_string(&tree).expect("the tree was written");
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(&tree);
-        assert!(text.contains("Weekly activity"), "{text}");
+        assert!(text.contains("A widget written in Rust"), "{text}");
         assert!(text.contains("bar 1: 12"), "{text}");
         assert!(text.contains("bar 7: 33"), "{text}");
         assert_eq!(

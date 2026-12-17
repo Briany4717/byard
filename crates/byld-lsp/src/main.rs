@@ -28,13 +28,14 @@ use lsp_types::notification::{
 };
 use lsp_types::request::{
     CodeActionRequest, Completion, DocumentSymbolRequest, Formatting, GotoDefinition, HoverRequest,
-    PrepareRenameRequest, RangeFormatting, Rename, Request as _, SemanticTokensFullRequest,
+    PrepareRenameRequest, RangeFormatting, References, Rename, Request as _,
+    SemanticTokensFullRequest, SignatureHelpRequest,
 };
 use lsp_types::{
     CodeActionOptions, CodeActionProviderCapability, CompletionOptions, HoverProviderCapability,
     OneOf, PublishDiagnosticsParams, RenameOptions, SemanticTokensFullOptions,
     SemanticTokensOptions, SemanticTokensServerCapabilities, ServerCapabilities,
-    TextDocumentSyncCapability, TextDocumentSyncKind,
+    SignatureHelpOptions, TextDocumentSyncCapability, TextDocumentSyncKind,
 };
 
 use state::document::DocumentStore;
@@ -63,6 +64,12 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 ..Default::default()
             }),
             definition_provider: Some(OneOf::Left(true)),
+            references_provider: Some(OneOf::Left(true)),
+            signature_help_provider: Some(SignatureHelpOptions {
+                trigger_characters: Some(vec!["(".to_string(), ",".to_string(), ":".to_string()]),
+                retrigger_characters: None,
+                work_done_progress_options: lsp_types::WorkDoneProgressOptions::default(),
+            }),
             document_symbol_provider: Some(OneOf::Left(true)),
             document_formatting_provider: Some(OneOf::Left(true)),
             document_range_formatting_provider: Some(OneOf::Left(true)),
@@ -227,7 +234,7 @@ fn main_loop(connection: Connection) -> Result<(), Box<dyn std::error::Error + S
                     return Ok(());
                 }
 
-                dispatch_request(&connection, &document_store, req);
+                dispatch_request(&connection, &document_store, &projects, req);
             }
             Message::Notification(not) => match not.method.as_str() {
                 DidOpenTextDocument::METHOD => {
@@ -306,7 +313,12 @@ fn main_loop(connection: Connection) -> Result<(), Box<dyn std::error::Error + S
     Ok(())
 }
 
-fn dispatch_request(connection: &Connection, document_store: &DocumentStore, req: Request) {
+fn dispatch_request(
+    connection: &Connection,
+    document_store: &DocumentStore,
+    projects: &ProjectCache,
+    req: Request,
+) {
     match req.method.as_str() {
         HoverRequest::METHOD => {
             let (id, params) = match cast_request::<HoverRequest>(req) {
@@ -352,6 +364,45 @@ fn dispatch_request(connection: &Connection, document_store: &DocumentStore, req
                 .get(&uri)
                 .and_then(|doc| capabilities::definition::handle_definition(&doc, pos));
             send_response(connection, Response::new_ok(id, def_info));
+        }
+        References::METHOD => {
+            let (id, params) = match cast_request::<References>(req) {
+                Ok(res) => res,
+                Err((id, err)) => {
+                    return send_invalid_params(connection, id, References::METHOD, err);
+                }
+            };
+            let position = params.text_document_position;
+            let found = document_store
+                .get(&position.text_document.uri)
+                .and_then(|doc| {
+                    let workspace = projects.workspace(&doc, document_store);
+                    capabilities::references::handle_references(
+                        &workspace,
+                        position.position,
+                        params.context.include_declaration,
+                    )
+                });
+            send_response(connection, Response::new_ok(id, found));
+        }
+        SignatureHelpRequest::METHOD => {
+            let (id, params) = match cast_request::<SignatureHelpRequest>(req) {
+                Ok(res) => res,
+                Err((id, err)) => {
+                    return send_invalid_params(connection, id, SignatureHelpRequest::METHOD, err);
+                }
+            };
+            let position = params.text_document_position_params;
+            let help = document_store
+                .get(&position.text_document.uri)
+                .and_then(|doc| {
+                    let workspace = projects.workspace(&doc, document_store);
+                    capabilities::signature_help::handle_signature_help(
+                        &workspace,
+                        position.position,
+                    )
+                });
+            send_response(connection, Response::new_ok(id, help));
         }
         DocumentSymbolRequest::METHOD => {
             let (id, params) = match cast_request::<DocumentSymbolRequest>(req) {

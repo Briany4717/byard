@@ -5,8 +5,10 @@ pub mod diagnostics;
 pub mod document_symbol;
 pub mod formatting;
 pub mod hover;
+pub mod references;
 pub mod rename;
 pub mod semantic_tokens;
+pub mod signature_help;
 
 pub use code_actions::*;
 pub use completion::*;
@@ -15,5 +17,7 @@ pub use diagnostics::*;
 pub use document_symbol::*;
 pub use formatting::*;
 pub use hover::*;
+pub use references::*;
 pub use rename::*;
 pub use semantic_tokens::*;
+pub use signature_help::*;

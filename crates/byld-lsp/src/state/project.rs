@@ -16,23 +16,27 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::SystemTime;
 
-use byard_compiler::CompileError;
 use byard_compiler::edition::Edition;
 use byard_compiler::interp::theme::Theme;
 use byard_compiler::parser::ast::ViewDecl;
 use byard_compiler::resolve::{
     PackageProvider, SourceFile, resolve_library_in, resolve_program, resolve_program_in,
 };
+use byard_compiler::{CompileError, Symbol};
 use byard_project::check::check_views_where;
 use byard_project::deps::{
-    FsProvider, Lockfile, declare_native_views, declare_platform_views, project_source_paths,
+    FsProvider, Lockfile, byd_files_under, declare_native_views, declare_platform_views, dep_root,
+    project_source_paths,
 };
-use byard_project::manifest::Manifest;
+use byard_project::manifest::{Dependency, Manifest, parse_dependencies};
 
 use super::document::{Document, DocumentStore};
+use crate::semantic::workspace::{
+    DiskFile, FileSource, PackageId, PackageSpec, Workspace, WorkspaceFile,
+};
 
 /// What the file system says about a file without reading it: when it was
 /// last written, and how long it is.
@@ -73,9 +77,16 @@ fn unchanged(then: Option<Stamp>, now: Option<Stamp>) -> bool {
 struct SourceEntry {
     /// The name the resolver shows for it (`main.byd`, `ui/card.byd`).
     name: String,
-    path: PathBuf,
     stamp: Option<Stamp>,
-    text: String,
+    /// Its path and text, and what is read off them once asked: a file whose
+    /// stamp did not change keeps all of it across a refresh.
+    file: Arc<DiskFile>,
+}
+
+impl SourceEntry {
+    fn path(&self) -> &Path {
+        self.file.path()
+    }
 }
 
 /// Hands the resolver the packages a project depends on, asking the file
@@ -131,6 +142,126 @@ pub struct Project {
     config_stamps: [Option<Stamp>; 2],
     entries: Vec<SourceEntry>,
     packages: Mutex<MemoPackages>,
+    /// What `byard.lock` pins, for finding a fetched package's directory.
+    lock: Option<Lockfile>,
+    /// The packages the project depends on, with their files, read the first
+    /// time a question about names needs them.
+    graph: OnceLock<PackageGraph>,
+}
+
+/// A package the project reaches, read from disk.
+struct PackageSource {
+    /// Its own `[package].name`, which its files may qualify their views with.
+    own_name: Option<Symbol>,
+    /// Its dependencies, by the name `use` gives each.
+    deps: Vec<(Symbol, PackageId)>,
+    files: Vec<Arc<DiskFile>>,
+}
+
+/// Every package the project reaches, directly or through another package.
+/// Package `n` of the list is [`PackageId`] `n + 1`: the project is the root.
+#[derive(Default)]
+struct PackageGraph {
+    root_deps: Vec<(Symbol, PackageId)>,
+    packages: Vec<PackageSource>,
+}
+
+impl PackageGraph {
+    /// Reads every package `manifest`'s dependencies reach. One that cannot
+    /// be found (not fetched yet, a path that is gone) is left out: its names
+    /// resolve to nothing, which is what the checker says of them too.
+    fn read(manifest: &Manifest, lock: Option<&Lockfile>) -> Self {
+        let mut graph = Self::default();
+        let mut seen: HashMap<PathBuf, PackageId> = HashMap::new();
+        // Each package still to read: its id, its root, and what it declares.
+        let mut queue: Vec<(PackageId, PathBuf, Vec<Dependency>)> = Vec::new();
+        graph.root_deps = graph.reach(
+            &manifest.project_root,
+            &manifest.dependencies,
+            lock,
+            &mut seen,
+            &mut queue,
+        );
+        while let Some((id, root, deps)) = queue.pop() {
+            let reached = graph.reach(&root, &deps, lock, &mut seen, &mut queue);
+            if let Some(package) = graph.packages.get_mut(id.0 as usize - 1) {
+                package.deps = reached;
+            }
+        }
+        graph
+    }
+
+    /// The packages `deps`, declared in `declarer`, are: each read the first
+    /// time it is reached, and queued for its own dependencies.
+    fn reach(
+        &mut self,
+        declarer: &Path,
+        deps: &[Dependency],
+        lock: Option<&Lockfile>,
+        seen: &mut HashMap<PathBuf, PackageId>,
+        queue: &mut Vec<(PackageId, PathBuf, Vec<Dependency>)>,
+    ) -> Vec<(Symbol, PackageId)> {
+        let mut reached = Vec::with_capacity(deps.len());
+        for dep in deps {
+            let Ok(root) = dep_root(declarer, dep, lock) else {
+                continue;
+            };
+            let id = if let Some(id) = seen.get(&root) {
+                *id
+            } else {
+                let id = PackageId(u32::try_from(self.packages.len() + 1).unwrap_or(u32::MAX));
+                let (own_name, own_deps) = package_manifest(&root);
+                self.packages.push(PackageSource {
+                    own_name,
+                    deps: Vec::new(),
+                    files: package_files(&root),
+                });
+                seen.insert(root.clone(), id);
+                queue.push((id, root, own_deps));
+                id
+            };
+            reached.push((Symbol::intern(&dep.name), id));
+        }
+        reached
+    }
+}
+
+/// What a package's `byard.toml` says of it: its own name and its
+/// dependencies. A package without one, or with one that cannot be read, has
+/// neither.
+fn package_manifest(root: &Path) -> (Option<Symbol>, Vec<Dependency>) {
+    let path = root.join("byard.toml");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return (None, Vec::new());
+    };
+    let Ok(table) = text.parse::<toml::Table>() else {
+        return (None, Vec::new());
+    };
+    let own_name = table
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(toml::Value::as_str)
+        .map(Symbol::intern);
+    let deps = table
+        .get("dependencies")
+        .and_then(|deps| parse_dependencies(deps, &path).ok())
+        .unwrap_or_default();
+    (own_name, deps)
+}
+
+/// The `.byd` files of the package at `root`: those under its `src/`, or under
+/// the root itself when it has none, as the resolver reads them.
+fn package_files(root: &Path) -> Vec<Arc<DiskFile>> {
+    let src = root.join("src");
+    let dir = if src.is_dir() { src.as_path() } else { root };
+    byd_files_under(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|path| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            Some(Arc::new(DiskFile::new(path, text)))
+        })
+        .collect()
 }
 
 impl Project {
@@ -165,25 +296,26 @@ impl Project {
             let kept = previous.and_then(|p| {
                 p.entries
                     .iter()
-                    .find(|e| e.path == path && e.stamp.is_some() && unchanged(e.stamp, now))
+                    .find(|e| e.path() == path && e.stamp.is_some() && unchanged(e.stamp, now))
             });
-            let text = match kept {
-                Some(e) => e.text.clone(),
+            let file = if let Some(e) = kept {
+                Arc::clone(&e.file)
+            } else {
                 // A file that vanished between the walk and the read is a
                 // file with nothing in it; the next refresh sees it gone.
-                None => std::fs::read_to_string(&path).unwrap_or_default(),
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                Arc::new(DiskFile::new(path, text))
             };
             entries.push(SourceEntry {
                 name,
-                path,
                 stamp: now,
-                text,
+                file,
             });
         }
 
         let lock = Lockfile::read(&manifest.project_root).map_err(|e| e.to_string())?;
         let packages = Mutex::new(MemoPackages {
-            inner: FsProvider::new(&manifest, lock),
+            inner: FsProvider::new(&manifest, lock.clone()),
             memo: HashMap::new(),
             editions: HashMap::new(),
         });
@@ -192,13 +324,70 @@ impl Project {
             config_stamps,
             entries,
             packages,
+            lock,
+            graph: OnceLock::new(),
         })
     }
 
     /// Where `path` is in the project's file list, if it is one of the files
     /// `byard check` reads.
     fn index_of(&self, path: &Path) -> Option<usize> {
-        self.entries.iter().position(|e| e.path == path)
+        self.entries.iter().position(|e| e.path() == path)
+    }
+
+    fn graph(&self) -> &PackageGraph {
+        self.graph
+            .get_or_init(|| PackageGraph::read(&self.manifest, self.lock.as_ref()))
+    }
+
+    /// The project's files, the open buffers standing for theirs, and every
+    /// file of every package it reaches. The file `doc` stands for is first.
+    fn workspace(&self, at: usize, doc: &Arc<Document>, open: &DocumentStore) -> Workspace {
+        let graph = self.graph();
+        let mut specs = Vec::with_capacity(graph.packages.len() + 1);
+        specs.push(PackageSpec {
+            own_name: self
+                .manifest
+                .library
+                .then(|| Symbol::intern(&self.manifest.name)),
+            deps: graph.root_deps.clone(),
+        });
+        let mut files = Vec::with_capacity(self.entries.len());
+        files.push(WorkspaceFile {
+            package: PackageId::ROOT,
+            source: FileSource::Open(Arc::clone(doc)),
+        });
+        for (n, entry) in self.entries.iter().enumerate() {
+            if n == at {
+                continue;
+            }
+            let source = match open.get_by_path(entry.path()) {
+                Some(buffer) => FileSource::Open(buffer),
+                None => FileSource::Disk(Arc::clone(&entry.file)),
+            };
+            files.push(WorkspaceFile {
+                package: PackageId::ROOT,
+                source,
+            });
+        }
+        for (n, package) in graph.packages.iter().enumerate() {
+            let id = PackageId(u32::try_from(n + 1).unwrap_or(u32::MAX));
+            specs.push(PackageSpec {
+                own_name: package.own_name.clone(),
+                deps: package.deps.clone(),
+            });
+            for file in &package.files {
+                let source = match open.get_by_path(file.path()) {
+                    Some(buffer) => FileSource::Open(buffer),
+                    None => FileSource::Disk(Arc::clone(file)),
+                };
+                files.push(WorkspaceFile {
+                    package: id,
+                    source,
+                });
+            }
+        }
+        Workspace::new(specs, files)
     }
 
     /// The files of the program, a buffer that is open standing for its file.
@@ -206,15 +395,15 @@ impl Project {
         self.entries
             .iter()
             .map(|entry| {
-                let source = if doc.path.as_deref() == Some(entry.path.as_path()) {
+                let source = if doc.path.as_deref() == Some(entry.path()) {
                     doc.content.clone()
                 } else if let Some(buffer) = open
                     .iter()
-                    .find(|d| d.path.as_deref() == Some(entry.path.as_path()))
+                    .find(|d| d.path.as_deref() == Some(entry.path()))
                 {
                     buffer.content.clone()
                 } else {
-                    entry.text.clone()
+                    entry.file.text().to_string()
                 };
                 SourceFile {
                     name: entry.name.clone(),
@@ -321,6 +510,47 @@ impl ProjectCache {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The files the names of `doc` can be declared in or used from: its
+    /// project's, with the open buffers standing for theirs, and those of
+    /// every package the project reaches. `doc` is file 0. A file outside any
+    /// project, or whose project cannot be read, is a workspace of its own.
+    #[must_use]
+    pub fn workspace(&self, doc: &Arc<Document>, open: &DocumentStore) -> Workspace {
+        let alone = || {
+            Workspace::new(
+                vec![PackageSpec::default()],
+                vec![WorkspaceFile {
+                    package: PackageId::ROOT,
+                    source: FileSource::Open(Arc::clone(doc)),
+                }],
+            )
+        };
+        let Some(path) = doc.path.as_deref() else {
+            return alone();
+        };
+        let Some(manifest) = self.manifest_of(path) else {
+            return alone();
+        };
+        match self.project(&manifest) {
+            Ok(project) => match project.index_of(path) {
+                Some(at) => project.workspace(at, doc, open),
+                None => alone(),
+            },
+            Err(_) => alone(),
+        }
+    }
+
+    /// The theme `doc` is drawn with: its project's, or the base theme for a
+    /// file outside any project, as `byard check file.byd` uses.
+    #[must_use]
+    pub fn theme_of(&self, doc: &Document) -> Theme {
+        doc.path
+            .as_deref()
+            .and_then(|path| self.manifest_of(path))
+            .and_then(|manifest| self.project(&manifest).ok())
+            .map_or_else(Theme::byard_base, |project| project.manifest.theme.clone())
     }
 
     /// What is wrong with `doc`, in the context of the project it belongs to
@@ -697,7 +927,7 @@ mod tests {
             p.entries
                 .iter()
                 .find(|e| e.name == name)
-                .map(|e| e.text.clone())
+                .map(|e| e.file.text().to_string())
                 .unwrap()
         };
         assert_eq!(text(&second, "card.byd"), CARD, "unchanged stamp, not read");

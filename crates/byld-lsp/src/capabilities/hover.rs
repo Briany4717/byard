@@ -218,7 +218,8 @@ fn type_text(ty: &byard_compiler::parser::ast::Type) -> String {
     }
 }
 
-fn intrinsic_hover_docs(name: &str) -> Option<String> {
+/// The catalogue entry of the intrinsic `name` (RFC-0005), as Markdown.
+pub(crate) fn intrinsic_hover_docs(name: &str) -> Option<String> {
     let info = intrinsics::lookup(name)?;
     let mut doc = format!("### Intrinsic `{name}`\n\n");
     if info.children {

@@ -1,14 +1,17 @@
 //! Document state management with cached parsing, type inference, and line indexing.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use byard_compiler::infer::{Inference, check_views};
 use byard_compiler::parser::{ParsedFile, parse};
 use dashmap::DashMap;
 use lsp_types::Uri;
 
+use crate::semantic::index::FileIndex;
+use crate::semantic::workspace::FileView;
 use crate::syntax::line_index::LineIndex;
+use crate::syntax::tokens::Tokens;
 
 /// A thread-safe, immutable representation of a parsed `.byd` document.
 #[derive(Debug)]
@@ -29,6 +32,11 @@ pub struct Document {
     /// the document can be matched with the project's files. `None` for a
     /// URI that is not a file.
     pub path: Option<PathBuf>,
+    /// The tokens, lexed when first asked for: most keystrokes need only
+    /// the diagnostics.
+    tokens: OnceLock<Tokens>,
+    /// What each name of the file stands for, built when first asked for.
+    index: OnceLock<FileIndex>,
 }
 
 impl Document {
@@ -56,6 +64,34 @@ impl Document {
             parsed,
             inference,
             path,
+            tokens: OnceLock::new(),
+            index: OnceLock::new(),
+        }
+    }
+
+    /// The tokens of the text.
+    #[must_use]
+    pub fn tokens(&self) -> &Tokens {
+        self.tokens.get_or_init(|| Tokens::lex(&self.content))
+    }
+
+    /// What each name of the text stands for, as far as the file can say.
+    #[must_use]
+    pub fn index(&self) -> &FileIndex {
+        self.index
+            .get_or_init(|| FileIndex::build(&self.parsed, self.tokens()))
+    }
+
+    /// The document as every capability reads a file.
+    #[must_use]
+    pub fn view(&self) -> FileView<'_> {
+        FileView {
+            uri: &self.uri,
+            text: &self.content,
+            line_index: &self.line_index,
+            parsed: &self.parsed,
+            tokens: self.tokens(),
+            index: self.index(),
         }
     }
 

@@ -9,3 +9,5 @@ mod examples;
 mod package_language;
 mod package_names;
 mod project;
+mod references;
+mod signature_help;

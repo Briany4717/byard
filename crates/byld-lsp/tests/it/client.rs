@@ -22,6 +22,8 @@ pub struct Client {
     /// Notifications that arrived while something else was awaited.
     pending: Vec<Value>,
     next_id: i64,
+    /// What the server said it can do, in its answer to `initialize`.
+    pub capabilities: Value,
 }
 
 impl Client {
@@ -50,13 +52,15 @@ impl Client {
             messages,
             pending: Vec::new(),
             next_id: 1,
+            capabilities: Value::Null,
         };
         let capabilities = if watches_files {
             json!({ "workspace": { "didChangeWatchedFiles": { "dynamicRegistration": true } } })
         } else {
             json!({})
         };
-        client.request("initialize", json!({ "capabilities": capabilities }));
+        let answer = client.request("initialize", json!({ "capabilities": capabilities }));
+        client.capabilities = answer["capabilities"].clone();
         client.notify("initialized", json!({}));
         client
     }
@@ -249,4 +253,14 @@ pub fn is_error(diagnostic: &Value) -> bool {
 /// Fails, showing them, unless there are no diagnostics.
 pub fn assert_clean(diagnostics: &[Value]) {
     assert_eq!(diagnostics.len(), 0, "{diagnostics:#?}");
+}
+
+/// The protocol position of byte `offset` of `text`: its line, and its
+/// column in UTF-16 code units.
+pub fn position(text: &str, offset: usize) -> Value {
+    let before = &text[..offset];
+    let line = before.matches('\n').count();
+    let line_start = before.rfind('\n').map_or(0, |n| n + 1);
+    let character = before[line_start..].encode_utf16().count();
+    serde_json::json!({ "line": line, "character": character })
 }

@@ -566,6 +566,33 @@ pub enum Member {
     Expr(Expr),
 }
 
+impl Member {
+    /// The source span of this member, from its first token to its last.
+    #[must_use]
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Var { span, .. }
+            | Self::Let { span, .. }
+            | Self::Fn { span, .. }
+            | Self::Inject { span, .. }
+            | Self::Provide { span, .. }
+            | Self::Match { span, .. }
+            | Self::For { span, .. }
+            | Self::When { span, .. }
+            | Self::Route { span, .. }
+            | Self::Lifecycle { span, .. }
+            | Self::Timer { span, .. }
+            | Self::Shortcut { span, .. }
+            | Self::Measure { span, .. }
+            | Self::Change { span, .. }
+            | Self::MemoryPressure { span, .. }
+            | Self::Style { span, .. } => *span,
+            Self::Element(element) => element.span,
+            Self::Expr(expr) => expr.span(),
+        }
+    }
+}
+
 /// Which edge or delivery a [`Member::Lifecycle`] runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LifecycleKind {
@@ -662,8 +689,46 @@ pub struct ElementNode {
     /// anchor cycle impossible to write rather than something to detect at
     /// runtime, and it is the order a reader follows anyway.
     pub anchor_name: Option<Symbol>,
+    /// Where each delimited part of the call was written, for tools that edit
+    /// the text at those places (`edit`).
+    pub spans: ElementSpans,
     /// Source span.
     pub span: Span,
+}
+
+/// Where the parts of an [`ElementNode`] were written: the name, and each
+/// bracketed part from its opening bracket to its closing one, both included.
+/// A part that was not written is `None`.
+///
+/// An editor inserts into these places (an attribute into `#[ ]`, a child
+/// into `{ }`) without reading the tokens again, and adds the part where it is
+/// missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ElementSpans {
+    /// The name, a qualified one (`m.Card`) whole.
+    pub name: Span,
+    /// The `( … )` of the positional content.
+    pub content: Option<Span>,
+    /// The `#[ … ]` attribute list. Attributes the body adds (an `on hover`
+    /// block's) are in [`ElementNode::attrs`] but not inside it.
+    pub attrs: Option<Span>,
+    /// The `{ … }` children block, `on <state>` blocks in it included.
+    pub children: Option<Span>,
+}
+
+impl ElementSpans {
+    /// An element with only its name, which is also how an element the
+    /// compiler makes (a menu's overlay) is described: at the span it stands
+    /// for, with no bracketed part.
+    #[must_use]
+    pub const fn bare(name: Span) -> Self {
+        Self {
+            name,
+            content: None,
+            attrs: None,
+            children: None,
+        }
+    }
 }
 
 impl ElementNode {
@@ -1008,6 +1073,9 @@ pub struct Arg {
     /// Whether it was written `bind name: value`, naming a binding of the
     /// view called. `name` is then the binding's name.
     pub bind: bool,
+    /// Source span of the whole argument, from its `bind` or name to the end
+    /// of its value. For an argument the compiler made, its value's span.
+    pub span: Span,
 }
 
 /// Binary operators. Arithmetic (`+ - * /`) is the original minimal surface
@@ -1564,11 +1632,13 @@ impl Expr {
                     args: vec![
                         Arg {
                             name: None,
+                            span: i.span(),
                             value: i.clone(),
                             bind: false,
                         },
                         Arg {
                             name: None,
+                            span: new.span(),
                             value: new,
                             bind: false,
                         },
@@ -1659,6 +1729,7 @@ mod tests {
                 name: None,
                 value: Expr::StrLit(vec![StrPart::Text("+".to_string())], sp()),
                 bind: false,
+                span: sp(),
             }],
             attrs: vec![Attr {
                 name: Symbol::intern("bg"),
@@ -1676,6 +1747,7 @@ mod tests {
             children: Vec::new(),
             span: sp(),
             anchor_name: None,
+            spans: ElementSpans::bare(sp()),
         };
         let view = ViewDecl {
             editions: std::sync::Arc::default(),

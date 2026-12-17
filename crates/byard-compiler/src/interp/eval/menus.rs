@@ -711,9 +711,11 @@ impl Interpreter {
                 action: None,
                 children: members.to_vec(),
                 anchor_name: None,
+                spans: crate::parser::ast::ElementSpans::bare(span),
                 span,
             })],
             anchor_name: None,
+            spans: crate::parser::ast::ElementSpans::bare(span),
             span,
         }
     }
@@ -733,11 +735,13 @@ impl Interpreter {
                     name: None,
                     value: Expr::Ident(x.clone(), span),
                     bind: false,
+                    span,
                 },
                 crate::parser::ast::Arg {
                     name: None,
                     value: Expr::Ident(y.clone(), span),
                     bind: false,
+                    span,
                 },
             ],
             span,
@@ -771,6 +775,7 @@ impl Interpreter {
             action: None,
             children: members.to_vec(),
             anchor_name: None,
+            spans: crate::parser::ast::ElementSpans::bare(span),
             span,
         };
         let mut overlay_attrs = vec![
@@ -788,6 +793,7 @@ impl Interpreter {
             action: None,
             children: vec![Member::Element(column)],
             anchor_name: None,
+            spans: crate::parser::ast::ElementSpans::bare(span),
             span,
         }
     }

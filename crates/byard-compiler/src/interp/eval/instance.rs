@@ -705,6 +705,7 @@ impl Interpreter {
                                     name: None,
                                     value: Expr::Ident(p.clone(), *span),
                                     bind: false,
+                                    span: *span,
                                 })
                                 .collect();
                             let body = Expr::Call {

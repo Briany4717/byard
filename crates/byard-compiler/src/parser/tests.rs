@@ -1303,3 +1303,83 @@ fn nesting_past_the_limit_is_one_error_here() {
     let errors = parse(&src).errors;
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+// ---------------------------------------------------------------------------
+// Spans of the places an editor writes into (RFC-0078 point 10).
+// ---------------------------------------------------------------------------
+
+/// The text a span covers.
+fn text_of(src: &str, span: crate::Span) -> &str {
+    &src[span.start as usize..span.end as usize]
+}
+
+#[test]
+fn an_element_records_its_name_and_each_bracketed_part() {
+    let src = "View Main() {\n    m.Card(\"a\", b: 2) #[p: 8, ..card] as top {\n        Text(\"x\")\n        on hover { bg: 1 }\n    } => go()\n}\n";
+    let view = one_view(src);
+    let card = as_element(&view.body[0]);
+    assert_eq!(text_of(src, card.spans.name), "m.Card");
+    assert_eq!(
+        card.spans.content.map(|s| text_of(src, s)),
+        Some("(\"a\", b: 2)")
+    );
+    assert_eq!(
+        card.spans.attrs.map(|s| text_of(src, s)),
+        Some("#[p: 8, ..card]")
+    );
+    let children = card.spans.children.map(|s| text_of(src, s)).unwrap();
+    assert!(
+        children.starts_with('{') && children.ends_with('}'),
+        "{children}"
+    );
+    assert!(
+        children.contains("on hover"),
+        "the state block is inside it"
+    );
+    // The state block's attributes ride in `attrs`, outside the written list.
+    let written = card.spans.attrs.unwrap();
+    let outside = card
+        .attrs
+        .iter()
+        .filter(|a| a.span.start < written.start || a.span.end > written.end)
+        .count();
+    assert_eq!((card.attrs.len(), outside), (3, 1));
+}
+
+#[test]
+fn a_part_that_is_not_written_has_no_span() {
+    let src = "View Main() {\n    Divider\n    Text(\"x\")\n}\n";
+    let view = one_view(src);
+    let divider = as_element(&view.body[0]);
+    assert_eq!(text_of(src, divider.spans.name), "Divider");
+    assert_eq!(
+        (
+            divider.spans.content,
+            divider.spans.attrs,
+            divider.spans.children
+        ),
+        (None, None, None)
+    );
+    let text = as_element(&view.body[1]);
+    assert!(text.spans.content.is_some() && text.spans.attrs.is_none());
+}
+
+#[test]
+fn each_argument_spans_its_label_and_value() {
+    let src = "View Main() {\n    Card(\"a\" , title: t.x, bind on: flag, 50%: 3 easeOut)\n}\n";
+    let view = one_view(src);
+    let card = as_element(&view.body[0]);
+    let args: Vec<&str> = card.content.iter().map(|a| text_of(src, a.span)).collect();
+    assert_eq!(
+        args,
+        ["\"a\"", "title: t.x", "bind on: flag", "50%: 3 easeOut"]
+    );
+}
+
+#[test]
+fn a_member_span_covers_the_member() {
+    let src = "View Main() {\n    var n = 1\n    when n > 0 { Text(\"y\") }\n    go(1)\n}\n";
+    let view = one_view(src);
+    let spans: Vec<&str> = view.body.iter().map(|m| text_of(src, m.span())).collect();
+    assert_eq!(spans, ["var n = 1", "when n > 0 { Text(\"y\") }", "go(1)"]);
+}

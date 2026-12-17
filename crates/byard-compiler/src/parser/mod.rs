@@ -1716,11 +1716,14 @@ impl<'a> Parser<'a> {
                 name = Symbol::intern(&format!("{}.{}", name.as_str(), member.as_str()));
             }
         }
+        let mut spans = ast::ElementSpans::bare(self.span_from(start));
 
         let content = if matches!(self.cur(), Some(Token::LParen)) {
+            let open = self.cur_span();
             self.advance();
             let args = self.parse_arg_list(&Token::RParen);
             self.expect_close_paren();
+            spans.content = Some(self.span_from(open));
             args
         } else {
             Vec::new()
@@ -1728,7 +1731,10 @@ impl<'a> Parser<'a> {
 
         let mut states = Vec::new();
         let mut attrs = if matches!(self.cur(), Some(Token::HashBracket)) {
-            self.parse_attr_block()
+            let open = self.cur_span();
+            let attrs = self.parse_attr_block();
+            spans.attrs = Some(self.span_from(open));
+            attrs
         } else {
             Vec::new()
         };
@@ -1750,8 +1756,11 @@ impl<'a> Parser<'a> {
 
         // element_tail := ("{" member* "}")? ("=>" expr)?
         let mut children = Vec::new();
-        if self.eat(&Token::LBrace) {
+        if matches!(self.cur(), Some(Token::LBrace)) {
+            let open = self.cur_span();
+            self.advance();
             children = self.parse_element_members(&mut states);
+            spans.children = Some(self.span_from(open));
         }
         let action = self.eat(&Token::Arrow).then(|| self.parse_expr(0));
 
@@ -1782,6 +1791,7 @@ impl<'a> Parser<'a> {
             action,
             children,
             anchor_name,
+            spans,
             span: self.span_from(start),
         }
     }

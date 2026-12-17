@@ -1503,6 +1503,7 @@ impl Parser<'_> {
         let mut args = Vec::new();
         let mut named_before = false;
         while self.cur().is_some() && self.cur() != Some(close) {
+            let start = self.cur_span();
             // A keyframe step `50%: value easeOut` (RFC-0025 §4). Any call may
             // *carry* one; only `anim.keyframes(…)` gives it meaning (D6).
             if let Some(step) = self.parse_keyframe_step() {
@@ -1510,6 +1511,7 @@ impl Parser<'_> {
                     name: None,
                     value: step,
                     bind: false,
+                    span: self.span_from(start),
                 });
                 if !self.eat(&Token::Comma) {
                     break;
@@ -1531,6 +1533,7 @@ impl Parser<'_> {
                         name: Some(sym),
                         value,
                         bind: true,
+                        span: self.span_from(start),
                     });
                     if !self.eat(&Token::Comma) {
                         break;
@@ -1561,6 +1564,7 @@ impl Parser<'_> {
                 name,
                 value,
                 bind: false,
+                span: self.span_from(start),
             });
             if !self.eat(&Token::Comma) {
                 break;

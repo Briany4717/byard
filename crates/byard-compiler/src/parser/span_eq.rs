@@ -554,6 +554,7 @@ impl SpanEq for ElementNode {
             action,
             children,
             anchor_name,
+            spans: _,
             span: _,
         } = self;
         *name == other.name
@@ -648,7 +649,12 @@ impl SpanEq for StyleRule {
 
 impl SpanEq for Arg {
     fn span_eq(&self, other: &Self) -> bool {
-        let Self { name, value, bind } = self;
+        let Self {
+            name,
+            value,
+            bind,
+            span: _,
+        } = self;
         *name == other.name && *bind == other.bind && value.span_eq(&other.value)
     }
 }

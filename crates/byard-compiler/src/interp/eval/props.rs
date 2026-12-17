@@ -119,6 +119,7 @@ fn tuple_expr_of(value: &Value, span: Span) -> Option<Expr> {
             name: name.clone(),
             value: literal,
             bind: false,
+            span,
         });
     }
     Some(Expr::Tuple(args, span))

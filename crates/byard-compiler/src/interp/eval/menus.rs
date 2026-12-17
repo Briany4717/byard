@@ -408,8 +408,8 @@ impl Interpreter {
                 let pool = self.alloc_when_pool(WhenPool {
                     cond,
                     branch_spans: (span, crate::diagnostics::Span::new(0, 0)),
-                    then_ast: vec![Member::Element(popup)],
-                    els_ast: Vec::new(),
+                    then_ast: std::rc::Rc::new([Member::Element(popup)]),
+                    els_ast: std::rc::Rc::default(),
                     known_views: known_views.iter().map(|s| (*s).to_string()).collect(),
                     env_snapshot,
                     inst: self.cur_inst,
@@ -562,8 +562,8 @@ impl Interpreter {
                 let pool = self.alloc_when_pool(WhenPool {
                     cond,
                     branch_spans: (span, crate::diagnostics::Span::new(0, 0)),
-                    then_ast: vec![Member::Element(popup)],
-                    els_ast: Vec::new(),
+                    then_ast: std::rc::Rc::new([Member::Element(popup)]),
+                    els_ast: std::rc::Rc::default(),
                     known_views: known_views.iter().map(|s| (*s).to_string()).collect(),
                     env_snapshot,
                     inst: self.cur_inst,

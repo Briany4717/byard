@@ -221,7 +221,7 @@ impl<'a> Walk<'a, '_> {
 
     /// The view an element calls, when it is one of the program's views.
     fn view(&self, el: &crate::parser::ast::ElementNode) -> Option<&'a ViewDecl> {
-        if crate::interp::intrinsics::lookup(el.name.as_str()).is_some() {
+        if crate::interp::intrinsics::lookup_shared(el.name.as_str()).is_some() {
             return None;
         }
         self.by_name.get(&el.name).copied()

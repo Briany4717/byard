@@ -214,7 +214,7 @@ const BUILT_IN_CALLS: [&str; 8] = [
 fn takes_only_a_value(element: &str, prop: &str) -> bool {
     // The catalogue holds the registered native views too, with their
     // properties' types mapped onto the same ones.
-    crate::interp::intrinsics::lookup(element)
+    crate::interp::intrinsics::lookup_shared(element)
         .and_then(|intrinsic| intrinsic.property_type(prop))
         .is_some_and(only_values)
 }

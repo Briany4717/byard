@@ -412,7 +412,7 @@ impl<'a> Parser<'a> {
         if !matches!(
             self.peek2(),
             Some(Token::LParen | Token::LBrace | Token::HashBracket)
-        ) || crate::interp::intrinsics::lookup(name.as_str()).is_none()
+        ) || crate::interp::intrinsics::lookup_shared(name.as_str()).is_none()
         {
             return false;
         }

@@ -1,0 +1,135 @@
+//! Allocation profile for a keyed list of components. Run with
+//! `cargo bench -p byard-compiler --bench mount`. Only the payload changes
+//! between runs. The extra bytes expose copies of data the UI never displays.
+//! Use the uninstrumented language and Stockroom benchmarks for timings.
+
+use byard_compiler::edition::Edition;
+use byard_compiler::interp::eval::Interpreter;
+use byard_compiler::resolve::{PackageProvider, SourceFile, resolve_program_in};
+use byard_core::frame::RenderFrame;
+
+#[allow(unsafe_code)] // SAFETY: thin passthrough wrapper around `System`, bench-only.
+mod counting_alloc {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static ALLOCS: AtomicUsize = AtomicUsize::new(0);
+    static BYTES: AtomicUsize = AtomicUsize::new(0);
+
+    /// `(allocations, bytes)` observed since process start. The bench is
+    /// single-threaded, so a process-wide counter is exact here.
+    pub fn counts() -> (usize, usize) {
+        (
+            ALLOCS.load(Ordering::Relaxed),
+            BYTES.load(Ordering::Relaxed),
+        )
+    }
+
+    pub struct CountingAllocator;
+
+    // SAFETY: forwards every call unchanged to `System`, which is itself a
+    // valid `GlobalAlloc`; the only addition is two relaxed counter bumps,
+    // which have no effect on the allocation contract.
+    unsafe impl GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            ALLOCS.fetch_add(1, Ordering::Relaxed);
+            BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+            // SAFETY: `layout` is passed through unchanged from the caller.
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: `ptr`/`layout` are passed through unchanged from the caller.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: counting_alloc::CountingAllocator = counting_alloc::CountingAllocator;
+
+struct NoPackages;
+
+impl PackageProvider for NoPackages {
+    fn package_files(&mut self, _: &str, _: &str) -> Result<Vec<SourceFile>, String> {
+        Err("this benchmark has no packages".into())
+    }
+}
+
+fn measure<T>(phase: &str, run: impl FnOnce() -> T) -> T {
+    let (calls, bytes) = counting_alloc::counts();
+    let result = run();
+    let (end, total) = counting_alloc::counts();
+    println!(
+        "{phase}: {} allocations, {} bytes",
+        end - calls,
+        total - bytes
+    );
+    result
+}
+
+fn profile(payload: usize) -> usize {
+    println!("1000 rows, {payload} bytes of payload per row");
+    let source = format!(
+        r#"
+View Cell(label: Str) {{
+    Row {{
+        Text(label)
+        Text("details")
+    }}
+}}
+View Main() {{
+    let rows = (0..1000).map(i => {{ id: i, label: "row {{i}}", payload: "{}" }})
+    Column {{
+        for row in rows key row.id {{
+            Cell(row.label)
+        }}
+    }}
+}}
+"#,
+        "x".repeat(payload)
+    );
+    let program = resolve_program_in(
+        vec![SourceFile {
+            name: "main.byd".into(),
+            source,
+        }],
+        &mut NoPackages,
+        Edition::BASELINE,
+    );
+    assert!(program.errors.is_empty(), "{:?}", program.errors);
+    let Some(main) = program.views.iter().find(|v| v.name.as_str() == "Main") else {
+        panic!("missing Main");
+    };
+    let mut interp = Interpreter::new();
+    measure("load", || {
+        let errors = interp.load_views(&program.views);
+        assert!(errors.is_empty(), "{errors:?}");
+    });
+    let tree = measure("lower", || interp.lower_view(main, &["Cell", "Main"]));
+    let mut frame = RenderFrame::new();
+    let mut last_bytes = 0;
+    for (tick, phase) in [(1, "mount"), (2, "settle"), (3, "unchanged")] {
+        interp.set_now_ms(tick * 16);
+        frame.clear();
+        let start = counting_alloc::counts().1;
+        measure(phase, || {
+            interp.tick();
+            interp.render(&tree, &mut frame, 1280.0, 800.0);
+            last_bytes = counting_alloc::counts().1 - start;
+        });
+        assert_eq!(frame.texts().len(), 2000);
+    }
+    last_bytes
+}
+
+fn main() {
+    println!("Warm up shared caches");
+    profile(8);
+    let small = profile(8);
+    let large = profile(1032);
+    println!(
+        "Unchanged frame, extra payload bytes allocated: {}",
+        large.saturating_sub(small)
+    );
+}

@@ -352,31 +352,25 @@ fn value_order(a: &Value, b: &Value) -> std::cmp::Ordering {
     }
 }
 
-fn with_lambda_elem<F: FnOnce() -> Value>(elem: Value, f: F) -> Value {
-    let prev = CURRENT_PAYLOAD.with(|cell| cell.borrow_mut().replace(elem));
-    let out = f();
-    CURRENT_PAYLOAD.with(|cell| *cell.borrow_mut() = prev);
-    out
-}
-
-/// Runs a one-parameter lambda body for one item. `named` is `Some` when the
-/// lambda sits inside another one (or inside an event handler) and so cannot
-/// use the single payload slot without hiding the outer item: it then pushes
-/// the item on the [`LAMBDA_ARGS`] stack under its name. A lambda at the top
-/// keeps the single slot, which costs nothing extra.
-fn with_item<F: FnOnce() -> Value>(named: Option<&Symbol>, elem: Value, f: F) -> Value {
-    let Some(name) = named else {
-        return with_lambda_elem(elem, f);
-    };
-    let base = LAMBDA_ARGS.with(|a| {
-        let mut a = a.borrow_mut();
-        let base = a.len();
-        a.push((name.clone(), elem));
-        base
-    });
-    let out = f();
-    LAMBDA_ARGS.with(|a| a.borrow_mut().truncate(base));
-    out
+/// Run the lambda and return both its result and the original item. A
+/// filter or sort can keep the record without copying it before the call.
+/// Nested lambdas use the named stack so the outer payload stays visible.
+fn with_item(named: Option<&Symbol>, elem: Value, f: impl FnOnce() -> Value) -> (Value, Value) {
+    if let Some(name) = named {
+        LAMBDA_ARGS.with(|args| args.borrow_mut().push((name.clone(), elem)));
+        let result = f();
+        let Some((_, item)) = LAMBDA_ARGS.with(|args| args.borrow_mut().pop()) else {
+            unreachable!("the lambda owns a stack slot until it returns");
+        };
+        (result, item)
+    } else {
+        let prev = CURRENT_PAYLOAD.with(|cell| cell.replace(Some(elem)));
+        let result = f();
+        let Some(item) = CURRENT_PAYLOAD.with(|cell| cell.replace(prev)) else {
+            unreachable!("the lambda owns the payload until it returns");
+        };
+        (result, item)
+    }
 }
 
 /// Indexes `base[index]` (RFC-0027 §4): a `List` at an in-range integer index
@@ -1402,21 +1396,56 @@ impl Interpreter {
                 // Data member access (RFC-0027 §4/§6): `xs.len` (list length) and
                 // `r.field` (record field). Unknown members degrade to `Unit`;
                 // the checker reports genuinely unknown ones.
-                let field = field.clone();
-                let mut base_c = self.lower_expr(base, payload_name);
-                let graphemes = self.counts_graphemes(expr.span());
-                let (faults, at) = (self.fault_sink(), expr.span());
-                Box::new(move |ctx| {
-                    let before = faults.as_ref().map(Faults::mark);
-                    let base = base_c(ctx);
-                    if let (Value::Unit, Some(faults), Some(before)) = (&base, &faults, before) {
-                        faults.read_of_nothing(field.as_str(), at, before);
-                    }
-                    data_member(&base, &field, graphemes)
-                })
+                self.lower_data_member(base, field, *span, payload_name)
             }
             Expr::Lambda { .. } | Expr::Error(_) => Box::new(|_| Value::Unit),
         }
+    }
+
+    /// A row's `item.id` or a list's `items.len` needs only the selected
+    /// value. Borrow a direct reactive binding, keeping the same dependency
+    /// tracking and fault handling as a computed base.
+    fn lower_data_member(
+        &mut self,
+        base: &Expr,
+        field: &Symbol,
+        at: Span,
+        payload_name: Option<&Symbol>,
+    ) -> Lowered {
+        enum Source {
+            Payload,
+            Signal(SignalId),
+            Memo(crate::interp::reactive::ScopeId),
+            Computed(Lowered),
+        }
+        let mut source = match base {
+            Expr::Ident(name, _) if payload_name == Some(name) => Source::Payload,
+            Expr::Ident(name, _) if !self.is_local_param(name) => match self.env.lookup(name) {
+                Some(Value::Signal(sig)) => Source::Signal(*sig),
+                Some(Value::Memo(scope)) => Source::Memo(*scope),
+                _ => Source::Computed(self.lower_expr(base, payload_name)),
+            },
+            _ => Source::Computed(self.lower_expr(base, payload_name)),
+        };
+        let field = field.clone();
+        let graphemes = self.counts_graphemes(at);
+        let faults = self.fault_sink();
+        Box::new(move |ctx| {
+            let before = faults.as_ref().map(Faults::mark);
+            let project = |value: &Value| {
+                if let (Value::Unit, Some(faults), Some(before)) = (value, &faults, before) {
+                    faults.read_of_nothing(field.as_str(), at, before);
+                }
+                data_member(value, &field, graphemes)
+            };
+            match &mut source {
+                Source::Payload => CURRENT_PAYLOAD
+                    .with(|cell| project(cell.borrow().as_ref().unwrap_or(&Value::Unit))),
+                Source::Signal(sig) => project(ctx.read_signal_ref(*sig)),
+                Source::Memo(scope) => project(ctx.read_memo_ref(*scope)),
+                Source::Computed(run) => project(&run(ctx)),
+            }
+        })
     }
 
     /// Whether `name` is the built-in `window` (RFC-0067): nothing the view
@@ -3158,13 +3187,13 @@ impl Interpreter {
                     if group {
                         let keyed: Vec<(Value, Value)> = xs
                             .into_iter()
-                            .map(|x| (with_item(named.as_ref(), x.clone(), || body_c(ctx)), x))
+                            .map(|x| with_item(named.as_ref(), x, || body_c(ctx)))
                             .collect();
                         return Value::Map(crate::interp::collections::MapData::grouped(keyed));
                     }
                     let mut out = Vec::new();
                     for x in xs {
-                        match with_item(named.as_ref(), x, || body_c(ctx)) {
+                        match with_item(named.as_ref(), x, || body_c(ctx)).0 {
                             Value::List(ys) => out.extend(ys),
                             other => out.push(other),
                         }
@@ -3475,8 +3504,9 @@ impl Interpreter {
                     };
                     let mut held = 0_i64;
                     let mut all = true;
-                    for x in &items {
-                        if with_item(named.as_ref(), x.clone(), || body_c(ctx))
+                    for x in items {
+                        if with_item(named.as_ref(), x, || body_c(ctx))
+                            .0
                             .as_bool()
                             .unwrap_or(false)
                         {
@@ -3510,17 +3540,16 @@ impl Interpreter {
                     if is_find {
                         return xs
                             .into_iter()
-                            .find(|x| {
-                                with_item(named.as_ref(), x.clone(), || body_c(ctx))
-                                    .as_bool()
-                                    .unwrap_or(false)
+                            .find_map(|x| {
+                                let (keep, item) = with_item(named.as_ref(), x, || body_c(ctx));
+                                (keep.as_bool() == Some(true)).then_some(item)
                             })
                             .unwrap_or(Value::Unit);
                     }
                     // Each key computed once, then a stable sort by it.
                     let mut keyed: Vec<(Value, Value)> = xs
                         .into_iter()
-                        .map(|x| (with_item(named.as_ref(), x.clone(), || body_c(ctx)), x))
+                        .map(|x| with_item(named.as_ref(), x, || body_c(ctx)))
                         .collect();
                     keyed.sort_by(|a, b| value_order(&a.0, &b.0));
                     Value::List(keyed.into_iter().map(|(_, x)| x).collect())
@@ -3577,7 +3606,7 @@ impl Interpreter {
                     };
                     let mut out = Vec::with_capacity(xs.len());
                     for elem in xs {
-                        let mapped = with_item(named.as_ref(), elem.clone(), || body_c(ctx));
+                        let (mapped, elem) = with_item(named.as_ref(), elem, || body_c(ctx));
                         if is_map {
                             out.push(mapped);
                         } else if mapped.as_bool().unwrap_or(false) {

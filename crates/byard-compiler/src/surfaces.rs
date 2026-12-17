@@ -122,7 +122,7 @@ impl<'a> Walk<'a, '_> {
     /// The view an element calls, when it is a call of one of the program's
     /// views and not an intrinsic.
     fn call(&self, el: &ElementNode) -> Option<&'a ViewDecl> {
-        if intrinsics::lookup(el.name.as_str()).is_some() {
+        if intrinsics::lookup_shared(el.name.as_str()).is_some() {
             return None;
         }
         self.by_name.get(&el.name).copied()

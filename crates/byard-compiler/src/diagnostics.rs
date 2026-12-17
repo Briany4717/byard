@@ -3072,7 +3072,7 @@ impl CompileError {
             ),
             Self::UnknownParam {
                 name, callee, hint, ..
-            } if crate::interp::intrinsics::lookup(callee).is_some() => with_hint(
+            } if crate::interp::intrinsics::lookup_shared(callee).is_some() => with_hint(
                 format!(
                     "`{callee}` has no argument `{name}`: its attributes go in `#[ … ]`, as in \
                      `{callee}(…) #[{name}: …]`"
@@ -3141,7 +3141,7 @@ impl CompileError {
                     Some(e) => format!("takes no `{e}` handler"),
                     None => "takes no trailing action".to_string(),
                 };
-                if crate::interp::intrinsics::lookup(callee).is_some() {
+                if crate::interp::intrinsics::lookup_shared(callee).is_some() {
                     return format!(
                         "`{callee}` cannot be pressed, so `=> action` after it would never run: \
                          use a `Button`, or put the action on a `Box` or `Row` as `#[tap => …]`"

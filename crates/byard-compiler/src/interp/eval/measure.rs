@@ -115,7 +115,7 @@ impl Interpreter {
         if written.is_empty() {
             return;
         }
-        let Some(intrinsic) = super::super::intrinsics::lookup(el.name.as_str()) else {
+        let Some(intrinsic) = super::super::intrinsics::lookup_shared(el.name.as_str()) else {
             return;
         };
         for attr in attrs {

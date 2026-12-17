@@ -454,3 +454,37 @@ fn a_key_on_a_canvas_or_path_for_is_an_error_not_a_silent_no_op() {
         assert!(found, "{body}: {:?}", interp.errors());
     }
 }
+
+#[test]
+fn unchanged_outer_rows_still_reconcile_nested_components() {
+    for key in ["", "key name"] {
+        let mut app = App::new(&format!(
+            r#"
+View Main() {{
+    var labels = ["a", "b"]
+    var show = false
+    var inner = ["1"]
+    Column {{
+        for name in labels {key} {{
+            when show {{
+                for n in inner {{
+                    Cell(name, n)
+                }}
+            }}
+        }}
+    }}
+}}
+View Cell(name: Str, n: Str) {{
+    Text("{{name}}:{{n}}")
+}}
+"#
+        ));
+        assert_eq!(app.texts(), Vec::<String>::new());
+        app.set("show", Value::Bool(true));
+        assert_eq!(app.texts(), ["a:1", "b:1"]);
+        app.set("inner", strs(&["2", "3"]));
+        assert_eq!(app.texts(), ["a:2", "a:3", "b:2", "b:3"]);
+        app.set("labels", strs(&["b", "a"]));
+        assert_eq!(app.texts(), ["b:2", "b:3", "a:2", "a:3"]);
+    }
+}

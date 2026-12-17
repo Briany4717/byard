@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use super::intrinsics::lookup;
+use super::intrinsics::lookup_shared;
 use crate::diagnostics::CompileError;
 use crate::parser::ast::{Member, ViewDecl};
 use crate::symbol::Symbol;
@@ -39,7 +39,7 @@ impl ViewTable {
         let mut decls = Vec::with_capacity(views.len());
         let mut errors = Vec::new();
         for view in views {
-            if lookup(view.name.as_str()).is_some() {
+            if lookup_shared(view.name.as_str()).is_some() {
                 // The intrinsic always wins; the view is unreachable.
                 errors.push(CompileError::IntrinsicShadowed {
                     span: view.span,

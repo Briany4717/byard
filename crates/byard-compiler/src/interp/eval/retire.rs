@@ -98,9 +98,9 @@ impl Interpreter {
         let els = w.els.take();
         let then_scopes = std::mem::take(&mut w.then_scopes);
         let els_scopes = std::mem::take(&mut w.els_scopes);
-        w.then_ast = Vec::new();
-        w.els_ast = Vec::new();
-        w.known_views = Vec::new();
+        w.then_ast = std::rc::Rc::default();
+        w.els_ast = std::rc::Rc::default();
+        w.known_views = std::rc::Rc::default();
         w.env_snapshot = Vec::new();
         w.slots = None;
         w.last_take = None;
@@ -120,8 +120,8 @@ impl Interpreter {
         let bodies = std::mem::take(&mut f.bodies);
         let slot_scopes = std::mem::take(&mut f.slot_scopes);
         let slots = std::mem::take(&mut f.item_slots);
-        f.body = Vec::new();
-        f.known_views = Vec::new();
+        f.body = std::rc::Rc::default();
+        f.known_views = std::rc::Rc::default();
         f.env_snapshot = Vec::new();
         f.slots = None;
         f.len = 0;

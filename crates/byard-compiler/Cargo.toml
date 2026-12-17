@@ -68,3 +68,7 @@ harness = false
 [[bench]]
 name = "language"
 harness = false
+
+[[bench]]
+name = "mount"
+harness = false

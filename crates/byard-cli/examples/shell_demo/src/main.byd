@@ -154,11 +154,11 @@ View Bar(
                     a11y_role: menu,
                     dismiss => dismiss(),
                 ] as menu {
-                    MenuItem(label: "Settings", hint: "Open the window", run: open_settings)
-                    MenuItem(label: "Files", hint: "Browse", run: dismiss)
-                    MenuItem(label: "Terminal", hint: "Run something", run: dismiss)
+                    MenuRow(label: "Settings", hint: "Open the window", run: open_settings)
+                    MenuRow(label: "Files", hint: "Browse", run: dismiss)
+                    MenuRow(label: "Terminal", hint: "Run something", run: dismiss)
                     Box #[bg: t.line100, height: 1, mx: 8, my: 4] {}
-                    MenuItem(label: "Lock screen", hint: "", run: dismiss)
+                    MenuRow(label: "Lock screen", hint: "", run: dismiss)
                 }
             }
         }

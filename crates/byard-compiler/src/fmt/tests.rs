@@ -437,10 +437,13 @@ fn a_file_that_does_not_parse_is_refused_with_its_position() {
 fn the_meaning_check_catches_a_changed_program() {
     let before = parse("View M() { var a = 1\nText(\"x\") #[b: 2] }\n");
     // Same program, different layout: accepted.
-    assert!(keeps_meaning(
-        &before,
-        "View M() {\n    var a = 1\n    Text(\"x\") #[b: 2]\n}\n"
-    ));
+    assert!(
+        keeps_meaning(
+            &before,
+            "View M() {\n    var a = 1\n    Text(\"x\") #[b: 2]\n}\n"
+        )
+        .is_some()
+    );
     // A changed literal, a dropped member, a renamed name, a changed
     // operator, a broken file: all refused.
     for wrong in [
@@ -451,7 +454,7 @@ fn the_meaning_check_catches_a_changed_program() {
         "View M() { var a = 1\nText(\"x\") #[b: 3] }\n",
         "View M() { var a = 1\nText(\"x\") #[b: 2] ",
     ] {
-        assert!(!keeps_meaning(&before, wrong), "accepted: {wrong}");
+        assert!(keeps_meaning(&before, wrong).is_none(), "accepted: {wrong}");
     }
 }
 

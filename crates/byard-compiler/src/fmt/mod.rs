@@ -49,6 +49,8 @@ use crate::diagnostics::CompileError;
 use crate::parser::span_eq::parsed_files_span_eq;
 use crate::parser::{ParsedFile, parse};
 
+pub(crate) use printer::INDENT;
+pub(crate) use range::format_spans;
 pub use range::{Edit, format_range};
 
 /// The width, in columns, lines are kept within where they can be broken. The
@@ -116,21 +118,22 @@ fn format_using(source: &str, print: impl FnOnce(&str) -> String) -> Result<Stri
 
     let formatted = print(source);
 
-    if !keeps_meaning(&before, &formatted) {
+    if keeps_meaning(&before, &formatted).is_none() {
         return Err(FmtError::ChangedMeaning);
     }
     Ok(formatted)
 }
 
 /// The safety check: `formatted` parses without errors to the same program as
-/// `before`, positions aside.
-fn keeps_meaning(before: &ParsedFile, formatted: &str) -> bool {
+/// `before`, positions aside. The parse of `formatted` when it does, so a
+/// caller that goes on with that text need not parse it again.
+fn keeps_meaning(before: &ParsedFile, formatted: &str) -> Option<ParsedFile> {
     let after = parse(formatted);
-    after.errors.is_empty() && parsed_files_span_eq(before, &after)
+    (after.errors.is_empty() && parsed_files_span_eq(before, &after)).then_some(after)
 }
 
 /// Locates a diagnostic for [`FmtError::Syntax`].
-fn syntax_error(source: &str, error: &CompileError) -> FmtError {
+pub(crate) fn syntax_error(source: &str, error: &CompileError) -> FmtError {
     let start = (error.span().start as usize).min(source.len());
     // Snap to a character boundary so a span in the middle of one cannot panic.
     let start = (0..=start)

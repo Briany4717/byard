@@ -20,7 +20,7 @@ use crate::lexer::{Piece, Token, Trivia, lex_with_trivia};
 use crate::parser::ast::StyleStateKind;
 
 /// Spaces per indentation level.
-const INDENT: usize = 4;
+pub(crate) const INDENT: usize = 4;
 
 /// Formats `source`, which must lex without errors (the caller has parsed it).
 pub(super) fn print(source: &str) -> String {

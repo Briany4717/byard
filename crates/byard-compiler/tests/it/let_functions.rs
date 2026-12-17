@@ -142,3 +142,26 @@ fn a_fn_with_parameters_survives_a_hot_reload() {
     app.reload(&WITH_FN.replace("n + x", "n + x * 10"), WITH_FN);
     assert_eq!(app.texts(), ["30 40"], "the edited body, still a function");
 }
+
+#[test]
+fn fn_argument_captures_the_action_parameter_before_shadowing() {
+    let mut app = App::start(
+        r#"
+View Main() {
+    var result = 0
+    fn apply(f: Fn(Int) -> Int, k: Int) -> Int => f(k)
+    let run = (k: Int) => { result = apply(x => x + k, 2) }
+    Column {
+        Button("run") #[width: 80, height: 30] => run(40)
+        Text("result={result}")
+    }
+}
+"#,
+    );
+    app.tap("run");
+    assert!(
+        app.texts().contains(&"result=42".to_string()),
+        "{:?}",
+        app.texts()
+    );
+}

@@ -493,6 +493,7 @@ impl Interpreter {
     /// reuses the existing scheme signal (so a hot-reload keeps the toggle state).
     pub fn set_theme(&mut self, theme: super::theme::Theme) {
         self.action_cache.clear();
+        self.fn_cache.clear();
         let dark = theme.active_dark;
         self.theme = theme;
         self.register_theme_fonts();
@@ -563,6 +564,7 @@ impl Interpreter {
     /// dark-mode observer) equivalent to `theme.dark = <dark>` in `byld`.
     pub fn set_theme_dark(&mut self, dark: bool) {
         self.action_cache.clear();
+        self.fn_cache.clear();
         self.theme.active_dark = dark;
         // RFC-0032 §Q6: a scheme flip changes nearly every resolved value, so
         // marking would visit the whole tree and then recompute the whole tree.

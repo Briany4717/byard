@@ -36,6 +36,7 @@
 mod access;
 mod action_cache;
 mod animation;
+mod fn_cache;
 pub(crate) use animation::gradient_stop_count;
 mod canvas;
 mod commands;
@@ -515,6 +516,8 @@ enum FnOrigin {
     Function,
     Action { inst: u32, row: u32 },
     Callback(env::Captured),
+    // A function argument also captures per-call names from the argument stack.
+    Argument(env::Captured, Vec<(Symbol, Symbol)>),
 }
 
 type FnEntry = (Vec<Symbol>, Expr, FnOrigin);
@@ -1010,6 +1013,11 @@ pub struct Interpreter {
     /// How many keys of a keyed `for` are being lowered right now. A key is
     /// one expression run once per item, so a call in it is made per item.
     key_depth: u32,
+    /// Names bound as parameters of the shared function body being lowered;
+    /// `lower_ident` reads them by slot index from `fn_cache`.
+    fn_params: Vec<Symbol>,
+    /// `fn_table` entries currently being lowered, to guard against cycles.
+    inlining_ids: Vec<u32>,
     /// The parameters of the functions being inlined right now, each with the
     /// memo of the argument it was called with. A controller call written
     /// inside one reads them when it is placed, so its arms see what the
@@ -1032,6 +1040,8 @@ pub struct Interpreter {
     /// Handlers lowered on an earlier frame, handed out again while nothing
     /// they were lowered from has changed.
     action_cache: action_cache::ActionCache,
+    /// Shared compiled function bodies keyed by `fn_table` id.
+    fn_cache: fn_cache::FnCache,
     /// Every call path seen so far, interned: what keeps an instance's id the
     /// same through a hot reload.
     instances: Instances,
@@ -1708,6 +1718,12 @@ impl Interpreter {
         self.editions.at(at) >= crate::edition::Edition::E2027
     }
 
+    /// Whether `name` is currently bound by a lambda, block `let`, `for`, or
+    /// shared function parameter.
+    pub(super) fn is_local_param(&self, name: &Symbol) -> bool {
+        self.lambda_params.contains(name) || self.fn_params.contains(name)
+    }
+
     /// Builds the user-`View` registry (RFC-0007 §1) from a whole file's
     /// views and stores it on the interpreter, so subsequent `lower_view`/
     /// `lower_element` calls can recognize and expand user-view calls.
@@ -1716,6 +1732,7 @@ impl Interpreter {
     /// recorded in [`Interpreter::errors`].
     pub fn load_views(&mut self, views: &[ViewDecl]) -> Vec<CompileError> {
         self.action_cache.clear();
+        self.fn_cache.clear();
         self.faults.clear();
         self.faults.follow(&mut self.ctx);
         // Every view carries the same program-wide function table; register
@@ -2394,6 +2411,14 @@ impl Interpreter {
     #[must_use]
     pub fn actions_lowered(&self) -> u64 {
         self.action_cache.lowered()
+    }
+
+    /// How many times a function body has been lowered so far. A shareable
+    /// function is lowered once and reused across call sites, so repeated
+    /// calls add none.
+    #[must_use]
+    pub fn functions_lowered(&self) -> u64 {
+        self.fn_cache.lowered()
     }
 
     /// Walks a render tree, projecting it into a `byard-core`

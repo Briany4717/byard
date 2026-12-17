@@ -1753,7 +1753,7 @@ impl Interpreter {
     /// Whether `name` is the built-in `name` and nothing the program binds.
     pub(super) fn is_builtin_name(&self, name: &Symbol, payload_name: Option<&Symbol>) -> bool {
         payload_name != Some(name)
-            && !self.lambda_params.contains(name)
+            && !self.is_local_param(name)
             && self.env.lookup(name).is_none()
             && !self.consts.contains_key(name)
     }

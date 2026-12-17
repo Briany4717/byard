@@ -1,10 +1,10 @@
 // A modal dialog: the scrim over the page, and a field that works inside it.
 //
 // Draw it (from the repo root, no window):
-//   cargo run -p byard-cli -- shot crates/byard-cli/examples/modal_dialog/src/main.byd \
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/modal_dialog \
 //     --size 600x400 -o modal.png
-//   cargo run -p byard-cli -- shot crates/byard-cli/examples/modal_dialog/src/main.byd \
-//     --size 600x400 --tap 300,200 --type hello --a11y modal.txt -o typed.png
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/modal_dialog \
+//     --size 600x400 --tap 300,190 --type hello --a11y modal.txt -o typed.png
 //
 // What to verify:
 //   1. The page behind the dialog is dimmed by the scrim; the dialog is not.
@@ -13,53 +13,62 @@
 //      dialog open; typing goes into the field. `modal.txt` reads open=true
 //      text=hello.
 //   4. Only a tap outside the dialog, on the scrim, runs `dismiss`.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var open = true
     var text = ""
 
     let field = style {
-        bg: 0xF4F4F6, color: 0x1C1D21, radius: 8, p: (horizontal: 12)
-        border: 0xD5D7DC, border_width: 1, indicator: none
-        on focused { border: 0x2F5FD0 }
+        bg: t.paper000, color: t.ink100, typo: t.bodyMd, radius: t.radius0, p: (horizontal: 12)
+        border: t.line200, border_width: 1.5, indicator: none
+        on focused { border: t.ink100 }
     }
     let order = style {
-        bg: 0xFFFFFF,
-        radius: 12,
+        bg: t.paper000,
+        radius: t.radius0,
         p: (12, 16),
         gap: 2,
-        border: 0xE3E4E8,
+        border: t.line100,
         border_width: 1
     }
 
-    Column #[grow: 1, bg: 0xF4F4F6, p: 24, gap: 12] {
-        Text("open={open} text={text}") #[color: 0x6B6E76, size: 13]
-        Column #[..order] {
-            Text("Order 1042") #[color: 0x1C1D21, size: 15]
-            Text("2 items, packed") #[color: 0x6B6E76, size: 13]
-        }
-        Column #[..order] {
-            Text("Order 1043") #[color: 0x1C1D21, size: 15]
-            Text("1 item, waiting for stock") #[color: 0x6B6E76, size: 13]
-        }
-        when open {
-            Overlay #[dismiss => { open = false }] {
-                Column #[anchor: center, bg: 0xFFFFFF, radius: 16, p: 24, gap: 12, width: 300] {
-                    Text("Ship order") #[color: 0x1C1D21, size: 18, weight: medium]
-                    TextField #[
-                        bind: text,
-                        width: 252,
-                        height: 40,
-                        ..field,
-                        placeholder: "Order number, delivery, reason",
-                    ]
-                    Button("Ship") #[
-                        bg: 0x2F5FD0,
-                        color: 0xFFFFFF,
-                        radius: 8,
-                        height: 36,
-                        p: (horizontal: 16),
-                        align_self: end,
-                    ] => open = false
+    k.Page(title: "Modal dialog", name: "modal_dialog") {
+        Column #[grow: 1, p: 32, gap: 8] {
+            Text("open={open} text={text}") #[typo: t.monoSm, color: t.ink200]
+            Column #[..order] {
+                Text("Order 1042") #[typo: t.labelLg, color: t.ink100]
+                Text("2 items, packed") #[typo: t.bodySm, color: t.ink200]
+            }
+            Column #[..order] {
+                Text("Order 1043") #[typo: t.labelLg, color: t.ink100]
+                Text("1 item, waiting for stock") #[typo: t.bodySm, color: t.ink200]
+            }
+            when open {
+                Overlay #[dismiss => { open = false }] {
+                    Column #[
+                        anchor: center,
+                        bg: t.paper000,
+                        radius: t.radius0,
+                        border: t.ink100,
+                        border_width: 1.5,
+                        p: 24,
+                        gap: 16,
+                        width: 300,
+                    ] {
+                        Text("Ship order") #[typo: t.headlineSm, color: t.ink100]
+                        TextField #[
+                            bind: text,
+                            width: 252,
+                            height: 44,
+                            ..field,
+                            placeholder: "Order number, delivery, reason",
+                        ]
+                        Row #[justify: end] {
+                            k.Button(label: "Ship", primary: true, on_tap: { open = false })
+                        }
+                    }
                 }
             }
         }

@@ -38,13 +38,9 @@ View ProductList(
     }
     let arrow = (col: Str) => sortCol == col ? (sortDesc ? " v" : " ^") : ""
 
-    Column #[p: (vertical: 24, horizontal: 28), gap: 16, grow: 1] {
+    Column #[p: 32, gap: 16, grow: 1] {
         Heading(title: "Products") {
-            Text("{rows.len} of {products.len}") #[
-                typo: t.caption,
-                color: t.onSurfaceVariant,
-                m: (right: 8),
-            ]
+            Text("{rows.len} of {products.len}") #[typo: t.monoSm, color: t.ink200, m: (right: 8)]
             Action(label: "New product", on_tap: { on_new() })
         }
 
@@ -54,13 +50,13 @@ View ProductList(
                 placeholder: "Search by name or SKU",
                 width: 300,
                 height: 38,
-                bg: t.surfaceContainer,
-                color: t.onSurface,
-                radius: 10,
+                bg: t.paper000,
+                color: t.ink100,
+                radius: t.radius0,
                 p: (horizontal: 14),
-                typo: t.body,
-                border: t.outlineVariant,
-                border_width: 1,
+                typo: t.bodyMd,
+                border: t.line200,
+                border_width: 1.5,
             ]
             Chip(label: "All", on: category == "", on_tap: { category = "" })
             for c in categories() {
@@ -68,30 +64,30 @@ View ProductList(
             }
             Spacer
             Row #[gap: 8, align: center] {
-                Toggle #[bind: lowOnly, bg: t.primary, width: 44, height: 26]
-                Text("Low stock only") #[typo: t.label, color: t.onSurfaceVariant]
+                Toggle #[bind: lowOnly, width: 44, height: 26]
+                Text("Low stock only") #[typo: t.labelMd, color: t.ink200]
             }
         }
 
-        Column #[bg: t.surfaceContainer, radius: 14, grow: 1] {
+        Column #[bg: t.paper000, border: t.line100, border_width: 1, radius: t.radius0, grow: 1] {
             Row #[p: (vertical: 10, horizontal: 16), gap: 12, align: center] {
-                Text("SKU") #[typo: t.label, color: t.onSurfaceVariant, width: 90]
+                Text("SKU") #[typo: t.labelMd, color: t.ink200, width: 90]
                 Box #[grow: 1, basis: 0, tap => sortBy("name")] {
-                    Text("Name{arrow("name")}") #[typo: t.label, color: t.onSurfaceVariant]
+                    Text("Name{arrow("name")}") #[typo: t.labelMd, color: t.ink200]
                 }
-                Text("Category") #[typo: t.label, color: t.onSurfaceVariant, width: 100]
-                Text("Where") #[typo: t.label, color: t.onSurfaceVariant, width: 50]
+                Text("Category") #[typo: t.labelMd, color: t.ink200, width: 100]
+                Text("Where") #[typo: t.labelMd, color: t.ink200, width: 50]
                 Box #[width: 90, tap => sortBy("qty")] {
-                    Text("Quantity{arrow("qty")}") #[typo: t.label, color: t.onSurfaceVariant]
+                    Text("Quantity{arrow("qty")}") #[typo: t.labelMd, color: t.ink200]
                 }
                 Box #[width: 100, tap => sortBy("value")] {
-                    Text("Value{arrow("value")}") #[typo: t.label, color: t.onSurfaceVariant]
+                    Text("Value{arrow("value")}") #[typo: t.labelMd, color: t.ink200]
                 }
                 Box #[width: 60] {}
             }
-            Box #[height: 1, bg: t.outlineVariant] {}
+            Box #[height: 1, bg: t.line100] {}
             when rows.len == 0 {
-                Text("No product matches") #[typo: t.body, color: t.onSurfaceVariant, m: 24]
+                Text("No product matches") #[typo: t.bodyMd, color: t.ink200, m: 24]
             }
             ScrollView #[grow: 1, windowed: true, row_height: 44] {
                 Column {
@@ -108,17 +104,13 @@ View ProductList(
 View ProductRow(p: Product, on_open: Fn(Int) = {|_| }) {
     inject Theme as t
     Row #[height: 44, p: (horizontal: 16), gap: 12, align: center, tap => on_open(p.id)] {
-        Text(p.sku) #[typo: t.caption, color: t.onSurfaceVariant, width: 90, wrap: false]
-        Text(p.name) #[typo: t.body, color: t.onSurface, grow: 1, basis: 0, wrap: false]
-        Text(p.category) #[typo: t.caption, color: t.onSurfaceVariant, width: 100, wrap: false]
-        Text(p.location ?? "-") #[
-            typo: t.caption,
-            color: t.onSurfaceVariant,
-            width: 50,
-            wrap: false,
-        ]
-        Text("{p.qty}") #[typo: t.body, color: t.onSurface, width: 90, wrap: false]
-        Text(money(p.qty * p.price)) #[typo: t.body, color: t.onSurface, width: 100, wrap: false]
+        on hover { bg: t.paper200 }
+        Text(p.sku) #[typo: t.monoSm, color: t.ink200, width: 90, wrap: false]
+        Text(p.name) #[typo: t.bodyMd, color: t.ink100, grow: 1, basis: 0, wrap: false]
+        Text(p.category) #[typo: t.bodyMd, color: t.ink200, width: 100, wrap: false]
+        Text(p.location ?? "-") #[typo: t.monoSm, color: t.ink200, width: 50, wrap: false]
+        Text("{p.qty}") #[typo: t.monoSm, color: t.ink100, width: 90, wrap: false]
+        Text(money(p.qty * p.price)) #[typo: t.monoSm, color: t.ink100, width: 100, wrap: false]
         Row #[width: 60] { StockBadge(qty: p.qty, min: p.min) }
     }
 }

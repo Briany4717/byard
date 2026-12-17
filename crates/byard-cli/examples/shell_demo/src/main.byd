@@ -9,18 +9,21 @@
 //   one surface alone, the bar of the second screen:
 //     cargo run -p byard-cli -- shot crates/byard-cli/examples/shell_demo \
 //         --screens "DP-1:1600x900, HDMI-A-1:1280x720" --surface bar --screen HDMI-A-1 -o bar.png
-//   the menu open: a tap on the Apps pill of the first screen is a tap at its
+//   the menu open: a tap on the Apps button of the first screen is a tap at its
 //   place in the picture
 //     cargo run -p byard-cli -- shot crates/byard-cli/examples/shell_demo \
 //         --screens "DP-1:1600x900, HDMI-A-1:1280x720" --scale 1 --tap 40,30 -o menu.png
 //   the scenarios in tests/:
 //     cargo run -p byard-cli -- test crates/byard-cli/examples/shell_demo
 //
-// What to look for: the bar is an island 8 pixels in from the edges and the
-// window sits in the space the bar and the dock left. The menu is a surface of
-// its own, so it hangs below a 44 pixel bar, and on the second screen's dock
-// there is nothing to flip it against; the checkerboard shows where the panels
-// are transparent. A tap anywhere outside the menu closes it.
+// What to look for:
+//   1. The bar is an island 8 pixels in from the edges, and the window sits in
+//      the space the bar and the dock left.
+//   2. The menu is a surface of its own, so it hangs below a 44 pixel bar. On
+//      the second screen's dock there is nothing to flip it against.
+//   3. The checkerboard shows where the panels are transparent.
+//   4. A tap anywhere outside the menu closes it.
+use kit as k
 
 View Main() {
     inject Theme as t
@@ -48,35 +51,24 @@ View Main() {
         Window #[
             title: "Settings",
             width: 460,
-            height: 250,
+            height: 270,
             close => settings = false,
         ] as settings_window {
-            Column #[bg: t.surfaceContainer, p: 24, gap: 16, grow: 1] {
-                Text("Settings") #[typo: t.headlineSmall, color: t.onSurface]
-                Text("A window is a surface too, in the space the panels leave")
-                    #[typo: t.bodyMedium, color: t.onSurfaceVariant]
-                Row #[gap: 12, align: center] {
-                    Text("Notifications") #[typo: t.titleMedium, color: t.onSurface]
-                    Spacer
-                    Toggle #[bind: notifications, bg: t.primary, width: 52, height: 32]
-                }
-                Box #[bg: t.outlineVariant, height: 1] {}
-                Row #[gap: 12, align: center] {
-                    Text(notifications ? "You will hear about everything" : "Muted")
-                        #[typo: t.bodyMedium, color: t.onSurfaceVariant]
-                    Spacer
-                    Box #[
-                        bg: t.primary,
-                        radius: 20,
-                        height: 40,
-                        p: (0, 20),
-                        align: center,
-                        justify: center,
-                        a11y_role: button,
-                        tap => settings = false,
-                    ] {
-                        on hover { overlay: t.onPrimary.alpha(0.08) }
-                        Text("Done") #[typo: t.labelLarge, color: t.onPrimary]
+            k.Page(title: "Settings", name: "shell_demo") {
+                Column #[p: 32, gap: 16, grow: 1] {
+                    Text("A window is a surface too, in the space the panels leave")
+                        #[typo: t.bodyMd, color: t.ink200, max_width: 640]
+                    Row #[gap: 12, align: center] {
+                        Text("Notifications") #[typo: t.labelLg, color: t.ink100]
+                        Spacer
+                        Toggle #[bind: notifications, width: 52, height: 32]
+                    }
+                    Box #[bg: t.line100, height: 1] {}
+                    Row #[gap: 12, align: center] {
+                        Text(notifications ? "You will hear about everything" : "Muted")
+                            #[typo: t.bodySm, color: t.ink200]
+                        Spacer
+                        k.Button(label: "Done", primary: true, on_tap: { settings = false })
                     }
                 }
             }
@@ -95,7 +87,7 @@ View Wallpaper(s: Screen) {
         input: none,
         namespace: "wallpaper",
     ] as wallpaper {
-        Box #[grow: 1, gradient: (angle: 135deg, from: 0xFF1A1820, to: 0xFF2A2533)] {}
+        Box #[grow: 1, bg: t.paper200] {}
     }
 }
 
@@ -110,24 +102,40 @@ View Bar(
 ) {
     inject Theme as t
     Panel #[screen: s, edge: top, height: 44, mt: 8, mx: 12, namespace: "bar"] as bar {
-        Row #[bg: t.surfaceContainer, radius: 22, pl: 6, pr: 16, gap: 12, align: center, grow: 1] {
-            Box #[
-                bg: open ? t.primary : t.primaryContainer,
-                radius: 16,
+        Row #[
+            bg: t.paper000,
+            border: t.line100,
+            border_width: 1,
+            radius: t.radius0,
+            pl: 6,
+            pr: 16,
+            gap: 12,
+            align: center,
+            grow: 1,
+        ] {
+            // The menu button, with the firefly on it. It is the one amber
+            // thing while its menu is open.
+            Row #[
+                bg: open ? t.signal500 : t.paper200,
+                radius: t.radius1,
                 height: 32,
-                p: (0, 16),
+                p: (0, 12),
+                gap: 8,
                 align: center,
-                justify: center,
                 a11y_role: button,
                 a11y_label: "Apps on {s.name}",
                 tap => toggle(),
             ] as apps {
-                on hover { overlay: t.onPrimaryContainer.alpha(0.08) }
-                Text("Apps") #[typo: t.labelLarge, color: open ? t.onPrimary : t.onPrimaryContainer]
+                on hover { overlay: t.ink100.alpha(0.06) }
+                on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 2 }
+                Box #[a11y_hidden: true] {
+                    k.Mark(size: 20.0)
+                }
+                Text("Apps") #[typo: t.labelLg, color: open ? t.onSignal : t.ink100]
             }
-            Text(s.name) #[typo: t.titleMedium, color: t.onSurface]
+            Text(s.name) #[typo: t.labelLg, color: t.ink100]
             Spacer
-            Text("{s.width}x{s.height}") #[typo: t.labelMedium, color: t.onSurfaceVariant]
+            Text("{s.width}x{s.height}") #[typo: t.monoSm, color: t.ink200]
         }
 
         when open {
@@ -137,18 +145,20 @@ View Bar(
                     anchor_edge: below,
                     anchor_gap: 8,
                     width: 232,
-                    bg: t.surfaceContainerHigh,
-                    radius: 20,
+                    bg: t.paper000,
+                    border: t.line100,
+                    border_width: 1,
+                    radius: t.radius0,
                     p: 8,
                     gap: 2,
                     a11y_role: menu,
                     dismiss => dismiss(),
                 ] as menu {
-                    MenuRow(label: "Settings", hint: "Open the window", run: open_settings)
-                    MenuRow(label: "Files", hint: "Browse", run: dismiss)
-                    MenuRow(label: "Terminal", hint: "Run something", run: dismiss)
-                    Box #[bg: t.outlineVariant, height: 1, mx: 8, my: 4] {}
-                    MenuRow(label: "Lock screen", hint: "", run: dismiss)
+                    MenuItem(label: "Settings", hint: "Open the window", run: open_settings)
+                    MenuItem(label: "Files", hint: "Browse", run: dismiss)
+                    MenuItem(label: "Terminal", hint: "Run something", run: dismiss)
+                    Box #[bg: t.line100, height: 1, mx: 8, my: 4] {}
+                    MenuItem(label: "Lock screen", hint: "", run: dismiss)
                 }
             }
         }
@@ -159,18 +169,18 @@ View MenuRow(label: Str, hint: Str, run: Fn() = {}) {
     inject Theme as t
     Row #[
         height: 44,
-        radius: 14,
-        p: (0, 14),
+        radius: t.radius1,
+        p: (0, 12),
         gap: 8,
         align: center,
         a11y_role: menu_item,
         tap => run(),
     ] {
-        on hover { overlay: t.onSurface.alpha(0.08) with t.springEffectsFast }
-        on pressed { overlay: t.onSurface.alpha(0.12) }
-        Text(label) #[typo: t.bodyMedium, color: t.onSurface]
+        on hover { overlay: t.ink100.alpha(0.06) with t.springEffectsFast }
+        on pressed { overlay: t.ink100.alpha(0.1) }
+        Text(label) #[typo: t.bodyMd, color: t.ink100]
         Spacer
-        Text(hint) #[typo: t.labelMedium, color: t.onSurfaceVariant]
+        Text(hint) #[typo: t.bodySm, color: t.ink200]
     }
 }
 
@@ -180,21 +190,29 @@ View Dock(s: Screen) {
     inject Theme as t
     Panel #[screen: s, edge: bottom, height: 72, mb: 8, namespace: "dock"] as dock {
         Row #[justify: center, align: center, grow: 1] {
-            Row #[bg: t.surfaceContainer, radius: 28, p: 8, gap: 10, align: center] {
-                DockIcon(letter: "F", fill: t.primaryContainer, ink: t.onPrimaryContainer)
-                DockIcon(letter: "W", fill: t.secondaryContainer, ink: t.onSecondaryContainer)
-                DockIcon(letter: "T", fill: t.tertiaryContainer, ink: t.onTertiaryContainer)
-                DockIcon(letter: "S", fill: t.surfaceContainerHighest, ink: t.onSurface)
+            Row #[
+                bg: t.paper000,
+                border: t.line100,
+                border_width: 1,
+                radius: t.radius0,
+                p: 8,
+                gap: 8,
+                align: center,
+            ] {
+                DockIcon(letter: "F")
+                DockIcon(letter: "W")
+                DockIcon(letter: "T")
+                DockIcon(letter: "S")
             }
         }
     }
 }
 
-View DockIcon(letter: Str, fill: Color, ink: Color) {
+View DockIcon(letter: Str) {
     inject Theme as t
     Box #[
-        bg: fill,
-        radius: 20,
+        bg: t.paper200,
+        radius: t.radius1,
         width: 48,
         height: 48,
         align: center,
@@ -203,8 +221,8 @@ View DockIcon(letter: Str, fill: Color, ink: Color) {
         a11y_label: "Launch {letter}",
         tap => (),
     ] {
-        on hover { overlay: ink.alpha(0.10) with t.springEffectsFast }
-        on pressed { overlay: ink.alpha(0.16) }
-        Text(letter) #[typo: t.titleMedium, color: ink]
+        on hover { overlay: t.ink100.alpha(0.06) with t.springEffectsFast }
+        on pressed { overlay: t.ink100.alpha(0.1) }
+        Text(letter) #[typo: t.headlineSm, color: t.ink100]
     }
 }

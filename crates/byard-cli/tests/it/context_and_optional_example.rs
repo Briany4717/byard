@@ -49,6 +49,6 @@ fn the_example_checks_clean() {
 fn a_group_that_binds_nothing_keeps_its_own_count() {
     let rest = dump("rest", &[]);
     assert!(rest.contains("Taps: 0"), "{rest}");
-    let tapped = dump("tap", &["--tap", "100,172"]);
+    let tapped = dump("tap", &["--tap", "100,232"]);
     assert!(tapped.contains("Taps: 1"), "{tapped}");
 }

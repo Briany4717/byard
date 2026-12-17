@@ -9,87 +9,68 @@
 // ordinary: it takes `width`/`height`/`bg` like any element, its own props are
 // type-checked with spans, and it sits inside a `Column` that lays it out.
 //
-// Try it:
-//   • press Add a bar / Reset, and the widget follows the data;
-//   • press Peak, and the chart itself is asked for its largest value: a
-//     command is a method byld calls on the element by its `as` name, and the
-//     answer arrives in the `ok` arm;
-//   • hover the bars, and the one under the pointer lights up. That hit test
-//     happens inside the Rust view, in its own coordinates, and never becomes
-//     an event handler here.
-//   • change `gap:` to something silly like 40 and watch the bars thin out.
-//   • the light drifting behind the bars is a shader of the app's own
-//     (`GlowShader` in main.rs). Change its WGSL and run again.
+// What to look for:
+//   1. Press Add a bar or Reset, and the widget follows the data.
+//   2. Hover the bars, and the one under the pointer turns to ink. That hit
+//      test happens inside the Rust view, in its own coordinates, and never
+//      becomes an event handler here.
+//   3. The dashed amber line is the mean, which a Rust controller works out.
+//      Add a bar and watch it catch up a moment later.
+//   4. The light drifting behind the bars is a shader of the app's own
+//      (`GlowShader` in main.rs). Change its WGSL and run again.
+//   5. Change `gap:` to something silly like 40 and watch the bars thin out.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var series = [12.0, 30.0, 18.0, 44.0, 26.0, 51.0, 33.0]
     var next = 20.0
     var peak = 0.0
 
-    Column #[bg: 0x14141C, p: 32, gap: 24, grow: 1] {
-        Column #[gap: 4] {
-            Text("A widget written in Rust") #[size: 24, color: 0xF2F2F7, weight: medium]
+    k.Page(title: "A widget written in Rust", name: "sparkline_view") {
+        Column #[p: 32, gap: 24, grow: 1] {
             Text("One element here, one batch on the GPU, no elements per bar")
-                #[size: 14, color: 0x9A9AA8]
-        }
+                #[typo: t.bodyMd, color: t.ink200, max_width: 640]
 
-        // Two native views over the same data, stacked. `data` is
-        // re-evaluated every tick like any other prop, so pressing Add a bar below
-        // is all it takes to redraw the chart; the mean line asks Rust for its
-        // number and catches up a moment later.
-        Box #[bg: 0x1C1C26, radius: 16, p: 20] {
-            ZStack {
-                // A third native view, and the only one that brings its own
-                // shader: the bands of light behind the bars are drawn by
-                // WGSL written in `main.rs`, not by any pipeline of the
-                // engine's.
-                Glow #[tint: 0x5B8DEF, width: 656, height: 220]
-                Sparkline #[
-                    data: series,
-                    bar: 0x5B8DEF,
-                    highlight: 0xA9C3F7,
-                    gap: 6.0,
-                    width: 656,
-                    height: 220,
-                    a11y_label: "Weekly activity",
-                ] as chart
-                MeanLine #[of: series, stroke: 0xFFD479, width: 656, height: 220]
+            // Two native views over the same data, stacked. `data` is
+            // re-evaluated every tick like any other prop, so pressing Add a
+            // bar below is all it takes to redraw the chart; the mean line
+            // asks Rust for its number and catches up a moment later.
+            Box #[bg: t.paper000, border: t.line100, border_width: 1, radius: t.radius0, p: 20] {
+                ZStack {
+                    // A third native view, and the only one that brings its
+                    // own shader: the bands of light behind the bars are drawn
+                    // by WGSL written in `main.rs`, not by any pipeline of the
+                    // engine's.
+                    Glow #[tint: t.cobalt500, width: 656, height: 220]
+                    Sparkline #[
+                        data: series,
+                        bar: t.ink300,
+                        highlight: t.ink100,
+                        gap: 6.0,
+                        width: 656,
+                        height: 220,
+                    ]
+                    MeanLine #[of: series, stroke: t.signal500, width: 656, height: 220]
+                }
             }
-        }
 
-        Row #[gap: 8, align: center] {
-            Button("Add a bar") #[
-                bg: 0x5B8DEF,
-                color: 0x0B0B10,
-                height: 40,
-                p: (horizontal: 16),
-                radius: 8,
-            ] => {
-                next = next * 1.21
-                series = series + [next]
+            Row #[gap: 16, align: center] {
+                k.Button(label: "Add a bar", primary: true, on_tap: {
+                    next = next * 1.21
+                    series = series + [next]
+                })
+                k.Button(label: "Reset", on_tap: {
+                    series = [12.0, 30.0, 18.0, 44.0, 26.0, 51.0, 33.0]
+                    next = 20.0
+                })
+                Spacer()
+                // The readout keeps to the top of what holds it, so a box
+                // centres it in the row.
+                Box {
+                    k.Readout(value: "{series.len} bars")
+                }
             }
-            Button("Reset") #[
-                bg: 0x2A2A38,
-                color: 0xF2F2F7,
-                height: 40,
-                p: (horizontal: 16),
-                radius: 8,
-            ] => {
-                series = [12.0, 30.0, 18.0, 44.0, 26.0, 51.0, 33.0]
-                next = 20.0
-            }
-            // A command: a question asked of the view by name, answered in an
-            // arm. The chart is `as chart`, and `peakValue` is a `#[command]`
-            // method of the Rust view.
-            Button("Peak") #[
-                bg: 0x2A2A38,
-                color: 0xF2F2F7,
-                height: 40,
-                p: (horizontal: 16),
-                radius: 8,
-            ] => chart.peakValue() ok p => { peak = p }
-            Text("Peak: {peak}") #[size: 15, color: 0x9A9AA8]
-            Spacer()
-            Text("{series.len} bars") #[size: 14, color: 0x9A9AA8]
         }
     }
 }

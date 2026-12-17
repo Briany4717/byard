@@ -60,7 +60,7 @@ fn a_tap_in_the_switch_reaches_the_callers_var_in_the_same_frame() {
         "{before:?}"
     );
     // The `Wi-Fi` label is a `Button` in `Switch`, which writes its binding.
-    let after = labels("tap", &["--tap", "105,41"]);
+    let after = labels("tap", &["--tap", "120,109"]);
     assert!(
         after.contains(&"wifi=true, bluetooth=true".to_string()),
         "{after:?}"
@@ -69,7 +69,7 @@ fn a_tap_in_the_switch_reaches_the_callers_var_in_the_same_frame() {
 
 #[test]
 fn the_caller_writing_its_vars_moves_both_switches_and_the_field_writes_two() {
-    let off = labels("off", &["--tap", "105,41", "--tap", "190,226"]);
+    let off = labels("off", &["--tap", "120,109", "--tap", "97,310"]);
     assert!(
         off.contains(&"wifi=false, bluetooth=false".to_string()),
         "{off:?}"
@@ -79,7 +79,7 @@ fn the_caller_writing_its_vars_moves_both_switches_and_the_field_writes_two() {
         "typed",
         &[
             "--tap",
-            "100,158",
+            "100,231",
             "--key",
             "End",
             "--key",

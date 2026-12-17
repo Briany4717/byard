@@ -14,6 +14,7 @@ use std::net::TcpListener;
 use std::sync::Arc;
 
 use byard_compiler::interp::eval::Interpreter;
+use byard_compiler::parser::ast::{ViewDecl, root_view};
 use byard_compiler::parser::parse;
 use byard_core::bridge::{ControllerRegistry, Dispatcher};
 use byard_core::cap::Http;
@@ -67,6 +68,29 @@ impl Harness {
     fn new(source: &str, base_url: &str) -> Self {
         let parsed = parse(source);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        Self::start(&parsed.views, &parsed.views[0], base_url, |interp| {
+            interp.load_views(&parsed.views);
+        })
+    }
+
+    /// The shipped weather example, loaded with its `byard.toml`, its
+    /// packages and its theme, as `byard dev` would.
+    fn weather(base_url: &str) -> Self {
+        let (manifest, program) = crate::example::load("crates/byard-cli/examples/weather");
+        let root = root_view(&program.views).expect("a root view").clone();
+        Self::start(&program.views, &root, base_url, |interp| {
+            crate::example::prepare(interp, &manifest, &program);
+        })
+    }
+
+    /// Lowers `root` against `views` once `load` has given the interpreter
+    /// its views, and draws the first frame.
+    fn start(
+        views: &[ViewDecl],
+        root: &ViewDecl,
+        base_url: &str,
+        load: impl FnOnce(&mut Interpreter),
+    ) -> Self {
         let relay = Relay::new().expect("relay");
         let mut registry = ControllerRegistry::new();
         registry.insert(Arc::new(Http::with_base_url(base_url)));
@@ -74,9 +98,9 @@ impl Harness {
 
         let mut interp = Interpreter::new();
         interp.set_dispatcher(dispatcher);
-        interp.load_views(&parsed.views);
-        let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
-        let tree = interp.lower_view(&parsed.views[0], &known);
+        load(&mut interp);
+        let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
+        let tree = interp.lower_view(root, &known);
         interp.tick();
         let mut harness = Self {
             interp,
@@ -215,9 +239,8 @@ fn the_shipped_weather_example_compiles_and_injects_the_provided_capability() {
     // The example is pure `byld` and reaches the network only through the
     // capability the engine provides, so "does it still compile against the
     // capability set" is the thing that can rot, and this is what asserts it.
-    const WEATHER: &str = include_str!("../../../byard-cli/examples/weather/src/main.byd");
     let server = Server::serve("200 OK", "application/json", FORECAST);
-    let mut harness = Harness::new(WEATHER, &server.base_url());
+    let mut harness = Harness::weather(&server.base_url());
     harness.render();
     let hard: Vec<&byard_compiler::CompileError> = harness
         .interp
@@ -244,9 +267,8 @@ fn a_narrower_viewport_marks_the_lines_whose_wrap_width_it_changed() {
     // without changing any `var`, so if the interpreter reports the line clean
     // the incremental scissor is built from a region that no longer describes
     // it.
-    const WEATHER: &str = include_str!("../../../byard-cli/examples/weather/src/main.byd");
     let server = Server::serve("200 OK", "application/json", FORECAST);
-    let mut harness = Harness::new(WEATHER, &server.base_url());
+    let mut harness = Harness::weather(&server.base_url());
 
     harness.frame.clear();
     harness

@@ -1,41 +1,60 @@
 // `on change`: an action that runs when a value it names changes.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/on_change
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/on_change
 //
-// Pick a city. The card below is a separate view that receives the city as a
-// parameter: it loads once in `on mount`, and again in `on change(place)`
-// each time the parameter changes. Pressing the city already selected writes
-// the same value, which is not a change, so the count stays where it is.
-//
-// "Hide" unmounts the card. Cities picked while it is hidden are not counted,
-// and showing it again is a mount, not a change.
+// What to look for:
+//   1. Pick a city. The card below is a separate view that receives the city
+//      as a parameter: it loads once in `on mount`, and again in
+//      `on change(place)` each time the parameter changes.
+//   2. Pressing the city already selected writes the same value, which is not
+//      a change, so the count stays where it is.
+//   3. "Hide" unmounts the card. Cities picked while it is hidden are not
+//      counted, and showing it again is a mount, not a change.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var city = "Tokyo"
     var shown = true
 
-    let chip = style {
-        radius: 16, height: 32, p: (horizontal: 16), bg: 0x1E2433, color: 0xC9D3E6
-        on selected { bg: 0x2F5FD0 }
+    k.Page(title: "Run an action on a change", name: "on_change") {
+        Column #[p: 32, gap: 24, grow: 1] {
+            Row #[gap: 8] {
+                Choice(label: "Tokyo", on: city == "Tokyo", on_tap: { city = "Tokyo" })
+                Choice(label: "Nairobi", on: city == "Nairobi", on_tap: { city = "Nairobi" })
+                Choice(label: "Santiago", on: city == "Santiago", on_tap: { city = "Santiago" })
+            }
+            when shown {
+                CityCard(place: city)
+            }
+            k.Button(label: shown ? "Hide" : "Show", on_tap: { shown = !shown }) #[
+                align_self: start,
+            ]
+        }
     }
+}
 
-    Column #[bg: 0x0E1220, p: 32, gap: 16, grow: 1] {
-        Text("on change") #[size: 22, weight: medium, color: 0xE8EEF9]
-        Row #[gap: 8] {
-            Button("Tokyo") #[..chip, selected: city == "Tokyo"] => city = "Tokyo"
-            Button("Nairobi") #[..chip, selected: city == "Nairobi"] => city = "Nairobi"
-            Button("Santiago") #[..chip, selected: city == "Santiago"] => city = "Santiago"
-        }
-        when shown {
-            CityCard(place: city)
-        }
-        Button(shown ? "Hide" : "Show") #[..chip, align_self: start] => shown = !shown
-    }
+// One city to pick: solid ink when it is the one picked, outlined when not.
+View Choice(label: Str, on: Bool, on_tap: Fn()) {
+    inject Theme as t
+
+    Button(label) #[
+        selected: on,
+        radius: t.radius1,
+        height: 36,
+        p: (horizontal: 16),
+        typo: t.labelLg,
+        bg: on ? t.ink100 : t.paper000,
+        color: on ? t.paper100 : t.ink100,
+        border: t.ink100,
+        border_width: 1.5,
+    ] => on_tap()
 }
 
 // Loads when it appears, and again whenever `place` changes.
 View CityCard(place: Str) {
+    inject Theme as t
     var loaded = ""
     var loads = 0
     let load = () => {
@@ -46,9 +65,11 @@ View CityCard(place: Str) {
     on mount => load()
     on change(place) => load()
 
-    Column #[bg: 0x161C2C, radius: 16, p: 20, gap: 4, max_width: 480] {
-        Text(loaded) #[size: 20, color: 0xE8EEF9]
-        Text("loaded {loads} {loads == 1 ? "time" : "times"} since it appeared")
-            #[size: 13, color: 0x9AA8C2]
+    Column #[max_width: 480] {
+        k.Bracket {
+            Text(loaded) #[typo: t.headlineSm, color: t.ink100]
+            Text("loaded {loads} {loads == 1 ? "time" : "times"} since it appeared")
+                #[typo: t.bodySm, color: t.ink200]
+        }
     }
 }

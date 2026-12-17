@@ -57,6 +57,24 @@ fn boot(src: &str) -> (Interpreter, RenderFrame) {
     (interp, frame)
 }
 
+/// The committed visual example, with the kit its `byard.toml` depends on.
+const CALLBACKS: &str = "crates/byard-cli/examples/callbacks";
+
+/// [`boot`] for the committed example: the project as `byard dev` loads it,
+/// lowered and drawn once at 400 by 400.
+fn boot_example() -> (Interpreter, RenderFrame) {
+    let (mut interp, tree) = crate::example::start(CALLBACKS);
+    assert!(
+        interp.errors().is_empty(),
+        "lowering errors: {:?}",
+        interp.errors()
+    );
+    interp.tick();
+    let mut frame = RenderFrame::new();
+    interp.render(&tree, &mut frame, 400.0, 400.0);
+    (interp, frame)
+}
+
 /// The centre of the first registered `Tap` handler's rect.
 fn tap_center(interp: &Interpreter) -> (f32, f32) {
     let r = interp
@@ -255,8 +273,7 @@ View Inner(on_tap: Fn() = {}) {
 /// caller's state on screen.
 #[test]
 fn visual_example_forwards_every_button() {
-    const EXAMPLE: &str = include_str!("../../../byard-cli/examples/callbacks/src/main.byd");
-    let (mut interp, _frame) = boot(EXAMPLE);
+    let (mut interp, _frame) = boot_example();
     let count = sig(&interp, "count");
     assert_eq!(interp.peek(count), Value::Int(0));
 
@@ -297,17 +314,7 @@ fn visual_example_forwards_every_button() {
 /// Moving the pointer onto a button must change at least one rendered fill.
 #[test]
 fn visual_example_hover_tints_a_button() {
-    const EXAMPLE: &str = include_str!("../../../byard-cli/examples/callbacks/src/main.byd");
-    let parsed = parse(EXAMPLE);
-    assert!(
-        parsed.errors.is_empty(),
-        "parse errors: {:?}",
-        parsed.errors
-    );
-    let mut interp = Interpreter::new();
-    interp.load_views(&parsed.views);
-    let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
-    let tree = interp.lower_view(&parsed.views[0], &known);
+    let (mut interp, tree) = crate::example::start(CALLBACKS);
     interp.tick();
 
     // Base render: capture every solid fill colour.

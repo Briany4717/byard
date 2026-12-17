@@ -1,8 +1,8 @@
 // RFC-0010, a view with motion used more than once on one screen.
 //
 // Draw it (from the repo root, no window):
-//   cargo run -p byard-cli -- shot crates/byard-cli/examples/view_animations --size 360x220 -o view_animations.png
-//   cargo run -p byard-cli -- shot crates/byard-cli/examples/view_animations --size 360x220 --tap 40,175 -o flipped.png
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/view_animations --size 520x400 -o view_animations.png
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/view_animations --size 520x400 --tap 60,247 -o flipped.png
 //
 // A view is written once, so every call of it shares the source position of
 // each `with` inside it. Animation state belongs to the *instance*, the same
@@ -17,43 +17,51 @@
 //      another view (`Framed`). Each has its own colour and its own radius.
 //   3. The second picture taps "Flip": all six change target at once and each
 //      has moved to its own, the first box square and the second a pill.
-//   4. Run it with `dev`, press "Flip" and watch them spring, and press "Hide /
+//   4. Run it with `dev`, press "Flip" and watch them spring, and press "Hide or
 //      show": the box behind the `when` comes back from the start, the others
 //      do not move.
+//
+// The radii are what this example is about, so the boxes keep their round
+// corners; the colours are the kit's tokens.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var flipped = false
     var shown = true
 
-    let action = style { bg: 0x2A2F3A, color: 0xE7ECF2, radius: 8, height: 36, p: (horizontal: 16) }
-
-    Column #[bg: 0x0E1116, p: 24, gap: 12, grow: 1] {
-        Row #[gap: 12] {
-            Chip(r: flipped ? 2 : 28, tint: 0x4A6FD0, label: "top left")
-            Chip(r: flipped ? 28 : 2, tint: 0x3F8F78, label: "top middle")
-            Chip(r: flipped ? 14 : 28, tint: 0xC2674A, label: "top right")
-        }
-        Row #[gap: 12] {
-            Chip(r: flipped ? 28 : 14, tint: 0x7A68B8, label: "inside a Row")
-            when shown {
-                Chip(r: flipped ? 14 : 28, tint: 0xC29A4A, label: "behind a when")
+    k.Page(title: "Motion in a reused view", name: "view_animations") {
+        Column #[p: 32, gap: 12, grow: 1] {
+            Row #[gap: 12] {
+                Chip(r: flipped ? 2 : 28, tint: t.cobalt500, label: "top left")
+                Chip(r: flipped ? 28 : 2, tint: t.ink100, label: "top middle")
+                Chip(r: flipped ? 14 : 28, tint: t.signal500, label: "top right")
             }
-            Framed(r: flipped ? 28 : 2, tint: 0x4A9AB8)
-        }
-        Row #[gap: 8, mt: 8] {
-            Button("Flip") #[..action] => flipped = !flipped
-            Button("Hide or show") #[..action] => shown = !shown
+            Row #[gap: 12] {
+                Chip(r: flipped ? 28 : 14, tint: t.ink300, label: "inside a Row")
+                when shown {
+                    Chip(r: flipped ? 14 : 28, tint: t.success500, label: "behind a when")
+                }
+                Framed(r: flipped ? 28 : 2, tint: t.ink200)
+            }
+            Row #[gap: 8, mt: 12] {
+                k.Button(label: "Flip", primary: true, on_tap: { flipped = !flipped })
+                k.Button(label: "Hide or show", on_tap: { shown = !shown })
+            }
         }
     }
 }
 
-View Framed(r: Int, tint: Int) {
+View Framed(r: Int, tint: Color) {
     Chip(r: r, tint: tint, label: "behind another view")
 }
 
-View Chip(r: Int, tint: Int, label: Str) {
+View Chip(r: Int, tint: Color, label: Str) {
+    inject Theme as t
+
     Box #[
-        bg: tint with anim.spring(),
-        radius: r with anim.spring(),
+        bg: tint with t.springSettle,
+        radius: r with t.springSettle,
         width: 80,
         height: 50,
         a11y_role: image,

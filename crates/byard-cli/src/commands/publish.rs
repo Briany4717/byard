@@ -62,7 +62,11 @@ fn check_package(root: &Path) -> Result<(), String> {
     let manifest = crate::manifest::Manifest::discover(Some(root)).map_err(|e| e.to_string())?;
     let (program, _provider) =
         crate::deps::resolve_project(&manifest).map_err(|e| e.to_string())?;
-    let diagnostics = crate::commands::check::check_program_with_theme(&program, manifest.theme);
+    let diagnostics = crate::commands::check::check_program_with_theme(
+        &program,
+        manifest.theme,
+        &manifest.project_root,
+    );
     if !diagnostics.is_empty() {
         crate::commands::check::print_diagnostics(&diagnostics, &program.source_map, false);
     }

@@ -8,16 +8,14 @@ use std::process::Command;
 
 use byard_compiler::interp::eval::{Interpreter, RenderNode};
 use byard_compiler::interp::events::EventKind as CompKind;
-use byard_compiler::parser::parse;
 use byard_core::frame::RenderFrame;
 use byard_core::{EventKind, InputEvent};
 
-const SRC: &str = include_str!("../../examples/data_ops/src/main.byd");
 const W: f32 = 900.0;
 const H: f32 = 1000.0;
 
 fn example_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/data_ops")
+    crate::example::dir("data_ops")
 }
 
 #[test]
@@ -52,11 +50,7 @@ fn has_readout(lines: &[String], label: &str, value: &str) {
 
 #[test]
 fn derived_readouts_are_correct_and_reactive() {
-    let parsed = parse(SRC);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let view = parsed.views[0].clone();
-    let mut interp = Interpreter::new();
-    let tree = interp.lower_view(&view, &[]);
+    let (mut interp, tree) = crate::example::start("data_ops");
     interp.tick();
 
     // Initial state: n = 3, xs = [1, 2, 3], user = { name: "Ada", score: 0 }.

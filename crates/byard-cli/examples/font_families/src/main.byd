@@ -1,8 +1,7 @@
 // RFC-0034, font families: `font:` selects a typeface declared in byard.toml.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/font_families
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/font_families
 //
 // Until this landed, `[assets.fonts]` parsed a name and a path and then never
 // read the file, so every declared family was a string nothing answered to and
@@ -26,35 +25,43 @@
 //      Manrope, because the theme's `body` token names a family.
 //
 // Try breaking it: change `font: display` to `font: dispaly` and re-run
-// `cargo run -p byard-cli -- check .`. An undeclared family is a compile
+// `cargo run -p byard-cli -- check crates/byard-cli/examples/font_families`. An undeclared family is a compile
 // error with the nearest declared name, not text quietly set in the wrong
 // face.
+//
+// Type is the subject here, so the specimens set their own sizes and weights.
+use kit as k
+
 View Main() {
-    Column #[bg: 0x0E1116, p: 32, gap: 24, grow: 1] {
-        Text("Aura") #[typo: hero, color: 0xE7ECF2]
-        Text("Two typefaces, one theme") #[typo: label, color: 0x69737F, mt: -16]
+    inject Theme as t
 
-        Row #[gap: 32, max_width: 560] {
-            Column #[gap: 8, grow: 1] {
-                Text("display · Space Grotesk") #[typo: label, color: 0x69737F]
-                Text("Handgloves") #[font: display, size: 34, color: 0xE7ECF2]
-                Text("Aa Bb Cc 0123") #[font: display, size: 18, color: 0x9AA3AE]
+    k.Page(title: "Font families", name: "font_families") {
+        Column #[p: 32, gap: 24, grow: 1] {
+            Text("Aura") #[typo: hero, color: t.ink100]
+            Text("Two typefaces, one theme") #[typo: label, color: t.ink300, mt: -16]
+
+            Row #[gap: 32, max_width: 560] {
+                Column #[gap: 8, grow: 1] {
+                    Text("display, Space Grotesk") #[typo: label, color: t.ink300]
+                    Text("Handgloves") #[font: display, size: 34, color: t.ink100]
+                    Text("Aa Bb Cc 0123") #[font: display, size: 18, color: t.ink200]
+                }
+                Column #[gap: 8, grow: 1] {
+                    Text("body, Manrope") #[typo: label, color: t.ink300]
+                    Text("Handgloves") #[font: body, size: 34, color: t.ink100]
+                    Text("Aa Bb Cc 0123") #[font: body, size: 18, color: t.ink200]
+                }
             }
-            Column #[gap: 8, grow: 1] {
-                Text("body · Manrope") #[typo: label, color: 0x69737F]
-                Text("Handgloves") #[font: body, size: 34, color: 0xE7ECF2]
-                Text("Aa Bb Cc 0123") #[font: body, size: 18, color: 0x9AA3AE]
+
+            Column #[gap: 6] {
+                Text("The axis still moves inside a family") #[typo: label, color: t.ink300]
+                Text("Light 300") #[font: display, size: 26, weight: 300, color: t.ink100]
+                Text("Regular 400") #[font: display, size: 26, weight: 400, color: t.ink100]
+                Text("Bold 700") #[font: display, size: 26, weight: 700, color: t.ink100]
             }
-        }
 
-        Column #[gap: 6] {
-            Text("the axis still moves inside a family") #[typo: label, color: 0x69737F]
-            Text("Light 300") #[font: display, size: 26, weight: 300, color: 0xE7ECF2]
-            Text("Regular 400") #[font: display, size: 26, weight: 400, color: 0xE7ECF2]
-            Text("Bold 700") #[font: display, size: 26, weight: 700, color: 0xE7ECF2]
+            Text("This paragraph names no family at all. It is set in Manrope because the theme's body token names one, which is how a project declares a UI face once instead of on every line.")
+                #[typo: body, color: t.ink200, max_width: 560]
         }
-
-        Text("This paragraph names no family at all. It is set in Manrope because the theme's body token names one, which is how a project declares a UI face once instead of on every line.")
-            #[typo: body, color: 0x9AA3AE, max_width: 560]
     }
 }

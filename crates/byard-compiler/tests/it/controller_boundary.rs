@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use byard_compiler::interp::eval::Interpreter;
+use byard_compiler::parser::ast::root_view;
 use byard_compiler::parser::parse;
 use byard_core::bridge::{BoxFuture, Controller, ControllerRegistry, Dispatcher, HostValue};
 use byard_core::frame::RenderFrame;
@@ -662,9 +663,10 @@ fn a_headless_check_reports_an_unknown_inject_as_a_warning_and_still_checks_the_
 
 // ── the shipped example (the thing a person can actually look at) ────────
 
-/// The `.byd` half of `examples/controller_demo`, compiled into the test so
-/// the example cannot drift away from the feature it demonstrates.
-const DEMO_VIEW: &str = include_str!("../../../../examples/controller_demo/src/main.byd");
+/// The `.byd` half of `examples/controller_demo`, loaded as the app loads it
+/// (with the kit its `byard.toml` depends on), so the example cannot drift
+/// away from the feature it demonstrates.
+const DEMO: &str = "examples/controller_demo";
 
 #[test]
 fn the_controller_demo_view_mounts_and_places_its_call_against_a_real_registry() {
@@ -681,12 +683,13 @@ fn the_controller_demo_view_mounts_and_places_its_call_against_a_real_registry()
     registry.insert(Arc::new(Notes));
     let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
 
-    let parsed = parse(DEMO_VIEW);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let (manifest, program) = crate::example::load(DEMO);
     let mut interp = Interpreter::new();
     interp.set_dispatcher(dispatcher);
-    interp.load_views(&parsed.views);
-    let tree = interp.lower_view(&parsed.views[0], &["Main"]);
+    crate::example::prepare(&mut interp, &manifest, &program);
+    let root = root_view(&program.views).expect("a root view");
+    let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
+    let tree = interp.lower_view(root, &known);
     interp.tick();
     let mut frame = RenderFrame::new();
     interp.render(&tree, &mut frame, 800.0, 600.0);

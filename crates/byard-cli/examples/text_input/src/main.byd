@@ -23,7 +23,7 @@
 //
 //   7. The third field has a message above it that appears once you type
 //      (`byard shot crates/byard-cli/examples/text_input --size 600x900
-//      --tap 200,450 --type a --type b --type c --a11y out.txt`): all three
+//      --tap 200,440 --type a --type b --type c --a11y out.txt`): all three
 //      characters land and the field is still focused. The message is a
 //      `when` before the field in the same parent, which used to take the
 //      focus with it.
@@ -31,7 +31,10 @@
 // The first field also counts its edits (`input`) and remembers what was
 // last sent with Enter (`submit`). A composition is not an edit until it is
 // committed.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var name = ""
     var note = ""
     var scroll = 0
@@ -40,56 +43,60 @@ View Main() {
     var code = ""
 
     let field = style {
-        color: 0xF2F3F5, radius: 8, p: (horizontal: 12), border: 0x2E323D, border_width: 1
+        bg: t.paper000, radius: t.radius0, p: (horizontal: 12), height: 44, color: t.ink100
+        typo: t.bodyLg, border: t.line200, border_width: 1.5
+        on focused { border: t.ink100 }
     }
 
-    Column #[bg: 0x14161C, p: 32, gap: 16, grow: 1] {
-        Text("Text input, with an input method") #[color: 0xF2F3F5, size: 20, weight: medium]
-
-        TextField #[
-            bind: name,
-            placeholder: "Type a name, in any script",
-            bg: 0x1F222B,
-            ..field,
-            width: 420,
-            height: 44,
-            size: 18,
-            input => edits++,
-            submit => sent = name,
-        ]
-        Text("name = \"{name}\"") #[color: 0x8A90A0, size: 14]
-        Text("{edits} edits, sent \"{sent}\" (press Enter)") #[color: 0x8A90A0, size: 14]
-
-        Text("The second field is inside a ScrollView") #[color: 0x8A90A0, size: 13]
-        ScrollView #[width: 440, height: 120, offset: (0, scroll), bg: 0x1C1F27, radius: 12] {
-            Column #[gap: 12, p: 10] {
-                Box #[height: 40] {}
+    k.Page(title: "Text input, with an input method", name: "text_input") {
+        Column #[p: 32, gap: 24, grow: 1] {
+            Column #[gap: 8] {
                 TextField #[
-                    bind: note,
-                    placeholder: "A note",
-                    bg: 0x1F222B,
                     ..field,
-                    width: 400,
-                    height: 44,
-                    size: 18,
+                    bind: name,
+                    placeholder: "Type a name, in any script",
+                    width: 420,
+                    input => edits++,
+                    submit => sent = name,
                 ]
-                Box #[height: 160] {}
+                Text("name = \"{name}\"") #[typo: t.monoSm, color: t.ink200]
+                Text("{edits} edits, sent \"{sent}\" (press Enter)") #[
+                    typo: t.monoSm,
+                    color: t.ink200,
+                ]
             }
-        }
-        Text("note = \"{note}\"") #[color: 0x8A90A0, size: 14]
 
-        Text("A message appears above the third field as you type") #[color: 0x8A90A0, size: 13]
-        Column #[gap: 6] {
-            when code.len > 0 { Text("{code.len} typed") #[color: 0x9DB4E8, size: 13] }
-            TextField #[
-                bind: code,
-                placeholder: "Type here",
-                bg: 0x1F222B,
-                ..field,
-                width: 420,
-                height: 44,
-                size: 18,
-            ]
+            Column #[gap: 8] {
+                Text("The second field is inside a ScrollView") #[typo: t.bodySm, color: t.ink200]
+                ScrollView #[
+                    width: 440,
+                    height: 120,
+                    offset: (0, scroll),
+                    bg: t.paper200,
+                    radius: t.radius0,
+                ] {
+                    Column #[gap: 12, p: 10] {
+                        Box #[height: 40] {}
+                        TextField #[..field, bind: note, placeholder: "A note", width: 400]
+                        Box #[height: 160] {}
+                    }
+                }
+                Text("note = \"{note}\"") #[typo: t.monoSm, color: t.ink200]
+            }
+
+            Column #[gap: 8] {
+                Text("A message appears above the third field as you type") #[
+                    typo: t.bodySm,
+                    color: t.ink200,
+                ]
+                Column #[gap: 6] {
+                    when code.len > 0 { Text("{code.len} typed") #[
+                        typo: t.labelMd,
+                        color: t.signal600,
+                    ] }
+                    TextField #[..field, bind: code, placeholder: "Type here", width: 420]
+                }
+            }
         }
     }
 }

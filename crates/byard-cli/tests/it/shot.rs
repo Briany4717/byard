@@ -248,7 +248,8 @@ fn ripple_shot(tag: &str, extra: &[&str]) -> Option<image::RgbImage> {
             "-o",
             png.to_str().unwrap(),
         ])
-        .args(["--size", "420x300", "--scale", "1"])
+        // The light scheme, which the colours below are of.
+        .args(["--size", "420x300", "--scale", "1", "--light"])
         .args(extra)
         .output()
         .expect("run byard shot");
@@ -275,14 +276,14 @@ fn a_hovered_and_a_held_button_look_unlike_the_plain_one() {
     let Some(plain) = ripple_shot("plain", &["--at", "300"]) else {
         return;
     };
-    let hovered = ripple_shot("hover", &["--at", "300", "--hover", "200,90"]).unwrap();
-    let held = ripple_shot("hold", &["--at", "120", "--hold", "200,90"]).unwrap();
-    let held_again = ripple_shot("hold2", &["--at", "120", "--hold", "200,90"]).unwrap();
+    let hovered = ripple_shot("hover", &["--at", "300", "--hover", "200,112"]).unwrap();
+    let held = ripple_shot("hold", &["--at", "120", "--hold", "200,112"]).unwrap();
+    let held_again = ripple_shot("hold2", &["--at", "120", "--hold", "200,112"]).unwrap();
 
     // The button's colour away from its label and the ink's origin.
-    let corner = |img: &image::RgbImage| img.get_pixel(60, 80).0;
-    assert_eq!(corner(&plain), [0x67, 0x50, 0xA4], "the plain button");
-    assert_eq!(corner(&hovered), [0x79, 0x65, 0xAF], "`on hover` shows");
+    let corner = |img: &image::RgbImage| img.get_pixel(40, 95).0;
+    assert_eq!(corner(&plain), [0x10, 0x11, 0x14], "the plain button");
+    assert_eq!(corner(&hovered), [0x45, 0x47, 0x4D], "`on hover` shows");
     assert_ne!(plain.as_raw(), held.as_raw(), "a press shows");
     assert_ne!(hovered.as_raw(), held.as_raw());
     assert_eq!(held.as_raw(), held_again.as_raw(), "and is repeatable");
@@ -292,10 +293,10 @@ fn a_hovered_and_a_held_button_look_unlike_the_plain_one() {
 /// picture, so a later frame of ink is further along than an early one.
 #[test]
 fn a_longer_hold_has_spread_the_ripple_further() {
-    let Some(early) = ripple_shot("early", &["--at", "48", "--hold", "200,90"]) else {
+    let Some(early) = ripple_shot("early", &["--at", "48", "--hold", "200,112"]) else {
         return;
     };
-    let late = ripple_shot("late", &["--at", "240", "--hold", "200,90"]).unwrap();
+    let late = ripple_shot("late", &["--at", "240", "--hold", "200,112"]).unwrap();
     assert_ne!(early.as_raw(), late.as_raw());
 }
 

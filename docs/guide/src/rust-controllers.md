@@ -111,7 +111,7 @@ The app gives its controllers to the engine when it starts:
 
 ```rust,ignore,excerpt
 fn main() -> Result<(), byard::ByardError> {
-    byard::App::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.byd"))
+    byard::App::new(env!("CARGO_MANIFEST_DIR"))
         .title("Byard, controller demo")
         .provide(Greeter {
             prefix: "Hello".to_string(),

@@ -2,8 +2,7 @@
 // have to follow them: where a press lands, and where a clip cuts.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/transform_stack
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/transform_stack
 //
 // Paint has composed an ancestor's transform onto its children for a while:
 // rotate a card and everything in it is drawn rotated with it. Two things had
@@ -32,7 +31,10 @@
 //      used to stay flat at any angle: its glyphs cannot be rotated one by
 //      one, so a rotated run is drawn upright into its own picture and the
 //      picture is turned. It stays as sharp as upright text of the same size.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var angle = 0
     var presses = 0
     // The button's own hover-scale. Its own transform, so it never moves its
@@ -41,73 +43,66 @@ View Main() {
         on hover { scale: 1.08 }
     }
 
-    Column #[bg: 0x0E1116, p: 28, gap: 16, grow: 1] {
-        Text("Transforms that compose") #[color: 0xE7ECF2, size: 20, weight: medium]
-        Text("Tilt the card: the button still takes taps where it is drawn")
-            #[color: 0x69737F, size: 13]
+    k.Page(title: "Transforms that compose", name: "transform_stack") {
+        Column #[p: 32, gap: 16, grow: 1] {
+            Text("Tilt the card: the button still takes taps where it is drawn")
+                #[typo: t.bodyMd, color: t.ink200, max_width: 640]
 
-        Row #[gap: 8, align: center] {
-            Button("Tilt") #[
-                bg: 0x2A3442,
-                radius: 8,
-                height: 36,
-                p: (horizontal: 16),
-                color: 0xE7ECF2,
-            ] => angle = angle + 30
-            Button("Reset") #[
-                bg: 0x1C2430,
-                radius: 8,
-                height: 36,
-                p: (horizontal: 16),
-                color: 0x9AA3AE,
-            ] => angle = 0
-            Text("Presses: {presses}") #[color: 0x9AA3AE, size: 15, ml: 8]
-        }
-
-        Box #[
-            m: (left: 80, top: 40),
-            width: 300,
-            height: 260,
-            bg: 0x1C2430,
-            radius: 16,
-            p: 20,
-            gap: 14,
-            rotate: angle * 1deg,
-            origin: center,
-        ] {
-            Box #[
-                ..grows,
-                width: 90,
-                height: 44,
-                bg: 0x4A6FD0,
-                radius: 10,
-                justify: center,
-                align: center,
-                origin: center,
-                tap => presses++,
-            ] {
-                Text("+1") #[color: 0xFFFFFF, size: 18]
+            Row #[gap: 8, align: center] {
+                k.Button(label: "Tilt", primary: true, on_tap: { angle = angle + 30 })
+                k.Button(label: "Reset", on_tap: { angle = 0 })
+                k.Readout(value: "Presses: {presses}") #[ml: 8, align_self: center]
             }
 
-            Clip #[rrect: 14, width: 260, height: 150] {
-                Column #[gap: 0] {
-                    Box #[bg: 0x2A3A5C, width: 520, height: 50] {}
-                    Box #[bg: 0x34497A, width: 520, height: 50] {}
-                    Box #[bg: 0x3F5A99, width: 520, height: 50] {}
-                    Box #[bg: 0x4A6FD0, width: 520, height: 50] {}
-                    Box #[bg: 0x7193E0, width: 520, height: 50] {}
+            Box #[
+                m: (left: 80, top: 40),
+                width: 300,
+                height: 260,
+                bg: t.paper000,
+                border: t.line100,
+                border_width: 1,
+                radius: t.radius0,
+                p: 20,
+                gap: 14,
+                rotate: angle * 1deg,
+                origin: center,
+            ] {
+                Box #[
+                    ..grows,
+                    width: 90,
+                    height: 44,
+                    bg: t.signal500,
+                    radius: t.radius1,
+                    justify: center,
+                    align: center,
+                    origin: center,
+                    tap => presses++,
+                ] {
+                    Text("+1") #[typo: t.labelLg, color: t.onSignal]
+                }
+
+                // The clip's rounded corners are what point 3 looks at, so
+                // they stay round.
+                Clip #[rrect: 14, width: 260, height: 150] {
+                    Column #[gap: 0] {
+                        Box #[bg: t.ink100.alpha(0.12), width: 520, height: 50] {}
+                        Box #[bg: t.ink100.alpha(0.28), width: 520, height: 50] {}
+                        Box #[bg: t.ink100.alpha(0.44), width: 520, height: 50] {}
+                        Box #[bg: t.ink100.alpha(0.6), width: 520, height: 50] {}
+                        Box #[bg: t.ink100.alpha(0.76), width: 520, height: 50] {}
+                    }
                 }
             }
-        }
 
-        // A text's box is as wide as its column offers, so it gets a width of
-        // its own: `origin: center` is then the middle of the words.
-        Text("tilted {angle}°") #[
-            color: 0x9AA3AE,
-            size: 16,
-            width: 110,
-            rotate: angle * -0.5deg,
-            origin: center,
-        ]
+            // A text's box is as wide as its column offers, so it gets a width of
+            // its own: `origin: center` is then the middle of the words.
+            Text("tilted {angle}°") #[
+                typo: t.monoMd,
+                color: t.ink200,
+                width: 110,
+                rotate: angle * -0.5deg,
+                origin: center,
+            ]
+        }
     }
 }

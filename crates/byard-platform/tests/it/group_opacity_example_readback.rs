@@ -32,18 +32,7 @@ fn the_faded_card_hides_its_overlap_and_the_per_piece_card_does_not() {
         return;
     };
 
-    const SRC: &str = include_str!("../../../byard-cli/examples/group_opacity/src/main.byd");
-    let parsed = byard_compiler::parser::parse(SRC);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let mut interp = byard_compiler::interp::eval::Interpreter::new();
-    let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
-    interp.load_views(&parsed.views);
-    let main = parsed
-        .views
-        .iter()
-        .find(|v| v.name.as_str() == "Main")
-        .unwrap();
-    let tree = interp.lower_view(main, &known);
+    let (mut interp, tree) = crate::example::start("group_opacity");
     assert!(interp.errors().is_empty(), "{:?}", interp.errors());
     interp.tick();
     let mut frame = RenderFrame::new();

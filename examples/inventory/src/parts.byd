@@ -1,26 +1,47 @@
-// The small views every screen is built from: a card, a tile, a pill, a chip,
-// a button in three tones.
+// The small views every screen is built from: a card, a tile, a tag, a chip,
+// a button in three tones, a dialog and a labelled field.
 
+use kit as k
+
+// A group that belongs together: paper raised on the ground, square, with a
+// hairline round it.
 View Card(content) {
     inject Theme as t
-    Column #[bg: t.surfaceContainer, radius: 14, p: 16, gap: 10] {
+    Column #[bg: t.paper000, border: t.line100, border_width: 1, radius: t.radius0, p: 16, gap: 8] {
         content
     }
 }
 
-// A number with its name under it, for the dashboard.
+// A number with its name under it, for the dashboard. `tone` colours the
+// number when it needs attention; the name under it says why.
 View Tile(label: Str, value: Str, tone: Int = 0, grow: Int = 1) {
     inject Theme as t
-    Column #[bg: t.surfaceContainer, radius: 14, p: 16, gap: 4, grow: grow] {
-        Text(value) #[typo: t.headline, color: tone == 0 ? t.onSurface : tone]
-        Text(label) #[typo: t.caption, color: t.onSurfaceVariant]
+    Column #[
+        bg: t.paper000,
+        border: t.line100,
+        border_width: 1,
+        radius: t.radius0,
+        p: 16,
+        gap: 4,
+        grow: grow,
+    ] {
+        Text(value) #[typo: t.monoNumeral, color: tone == 0 ? t.ink100 : tone]
+        Text(label) #[typo: t.bodySm, color: t.ink200]
     }
 }
 
-View Pill(text: Str, bg: Int, fg: Int) {
+// A status word in a square tag, outlined in the status colour.
+View Pill(text: Str, tone: Int) {
     inject Theme as t
-    Box #[bg: bg, radius: 10, p: (vertical: 2), width: 44, align: center] {
-        Text(text) #[typo: t.caption, color: fg, wrap: false]
+    Box #[
+        border: tone,
+        border_width: 1.5,
+        radius: t.radius1,
+        p: (vertical: 1),
+        width: 44,
+        align: center,
+    ] {
+        Text(text) #[typo: t.labelSm, color: tone, wrap: false]
     }
 }
 
@@ -28,52 +49,81 @@ View Pill(text: Str, bg: Int, fg: Int) {
 View StockBadge(qty: Int, min: Int) {
     inject Theme as t
     when stockState(qty, min) == "out" {
-        Pill(text: "Out", bg: t.error.alpha(0.16), fg: t.error)
+        Pill(text: "Out", tone: t.danger500)
     }
     when stockState(qty, min) == "low" {
-        Pill(text: "Low", bg: t.secondary.alpha(0.16), fg: t.secondary)
+        Pill(text: "Low", tone: t.warning500)
     }
 }
 
-// A filter chip: lit when `on`.
+// A filter chip: paper and outlined, solid ink when `on`.
 View Chip(label: Str, on: Bool, on_tap: Fn() = {}) {
     inject Theme as t
-    let look = style {
-        radius: 16, p: (vertical: 6, horizontal: 12), height: 32, typo: t.label
-        bg: t.surfaceContainerHigh, color: t.onSurfaceVariant
-        on selected { bg: t.primaryContainer, color: t.onPrimaryContainer }
-    }
-    Button(label) #[..look, selected: on] => on_tap()
+    Button(label) #[
+        radius: t.radius1,
+        p: (vertical: 6, horizontal: 12),
+        height: 32,
+        typo: t.labelMd,
+        bg: on ? t.ink100 : t.paper000,
+        color: on ? t.paper100 : t.ink200,
+        border: on ? t.ink100 : t.line200,
+        border_width: 1.5,
+        selected: on,
+    ] => on_tap()
 }
 
-// A button. `tone` is "primary", "tonal" or "danger". A danger button is
-// tinted rather than filled, so the one filled button on a screen stays the
-// primary action.
+// A button. `tone` is "primary", "tonal" or "danger". The primary one is the
+// kit's solid ink button and the tonal one its outlined button. A danger
+// button is outlined in the danger colour, so the one solid button on a
+// screen stays the primary action. While `off`, a button is a dashed outline
+// with its label in the disabled ink, and takes no press.
 View Action(label: Str, tone: Str = "primary", off: Bool = false, on_tap: Fn() = {}) {
     inject Theme as t
-    Button(label) #[
-        radius: 10,
-        height: 40,
-        p: (vertical: 8, horizontal: 18),
-        typo: t.label,
-        bg: tone == "primary"
-            ? t.primary
-            : tone == "danger"
-            ? t.error.alpha(0.14)
-            : t.surfaceContainerHigh,
-        color: tone == "primary" ? t.onPrimary : tone == "danger" ? t.error : t.onSurface,
-        disabled: off,
-        opacity: off ? 0.4 : 1.0,
-    ] => on_tap()
+    var offW: Float = 0.0
+
+    when off {
+        ZStack #[height: 44, a11y_role: button, a11y_label: label] {
+            on measure => { offW = it.w }
+            Canvas #[width: offW, height: 44] {
+                // Four dashed sides, drawn to the measured width.
+                line(x1: 0, y1: 0.75, x2: offW, y2: 0.75,
+                    stroke: t.line200, stroke_width: 1.5, dash: (4, 3))
+                line(x1: 0, y1: 43.25, x2: offW, y2: 43.25,
+                    stroke: t.line200, stroke_width: 1.5, dash: (4, 3))
+                line(x1: 0.75, y1: 0, x2: 0.75, y2: 44,
+                    stroke: t.line200, stroke_width: 1.5, dash: (4, 3))
+                line(x1: offW - 0.75, y1: 0, x2: offW - 0.75, y2: 44,
+                    stroke: t.line200, stroke_width: 1.5, dash: (4, 3))
+            }
+            Box #[height: 44, p: (horizontal: 16), justify: center] {
+                Text(label) #[typo: t.labelLg, color: t.ink300]
+            }
+        }
+    }
+    when !off && tone == "danger" {
+        Button(label) #[
+            height: 44,
+            p: (horizontal: 16),
+            radius: t.radius1,
+            typo: t.labelLg,
+            bg: t.paper100,
+            color: t.danger500,
+            border: t.danger500,
+            border_width: 1.5,
+        ] => on_tap()
+    }
+    when !off && tone != "danger" {
+        k.Button(label: label, primary: tone == "primary", on_tap: on_tap)
+    }
 }
 
 // The words next to a control, and what is wrong with it.
 View Label(text: Str, error: Str = "") {
     inject Theme as t
     Row #[gap: 8, align: center] {
-        Text(text) #[typo: t.caption, color: t.onSurfaceVariant]
+        Text(text) #[typo: t.labelMd, color: t.ink200]
         when error != "" {
-            Text(error) #[typo: t.caption, color: t.error]
+            Text(error) #[typo: t.labelMd, color: t.danger500]
         }
     }
 }
@@ -82,26 +132,29 @@ View Label(text: Str, error: Str = "") {
 View Heading(title: Str, content) {
     inject Theme as t
     Row #[align: center, gap: 12] {
-        Text(title) #[typo: t.headline, color: t.onSurface]
+        Text(title) #[typo: t.headlineMd, color: t.ink100, a11y_role: heading]
         Spacer
         content
     }
 }
 
 // A dialog: the page under it is dimmed and takes no input. A press on the
-// dimmed part, or Escape, is `on_close`.
+// dimmed part, or Escape, is `on_close`. The panel sits on a hard shadow.
 View Dialog(title: Str, on_close: Fn() = {}, content) {
     inject Theme as t
     Overlay #[dismiss => on_close()] {
         Column #[
             anchor: center,
-            bg: t.surfaceContainerHigh,
-            radius: 18,
-            p: 22,
+            bg: t.paper000,
+            border: t.ink100,
+            border_width: 1.5,
+            radius: t.radius0,
+            shadow: (x: 8, y: 8, blur: 0, color: t.ink100),
+            p: 24,
             gap: 16,
             width: 400,
         ] {
-            Text(title) #[typo: t.title, color: t.onSurface]
+            Text(title) #[typo: t.headlineSm, color: t.ink100]
             content
         }
     }
@@ -127,15 +180,15 @@ View FormField(
 
     let look = style {
         height: 40,
-        bg: t.surfaceContainer,
-        color: t.onSurface,
-        radius: 10,
+        bg: t.paper000,
+        color: t.ink100,
+        radius: t.radius0,
         p: (horizontal: 12),
-        typo: t.body
-        border: t.outlineVariant,
-        border_width: 1
-        on focused { border: t.primary, border_width: 2 }
-        on invalid { border: t.error, border_width: 2 }
+        typo: t.bodyMd
+        border: t.line200,
+        border_width: 1.5
+        on focused { border: t.ink100 }
+        on invalid { border: t.danger500 }
     }
 
     Column #[gap: 4] {

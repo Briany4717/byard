@@ -1,8 +1,7 @@
 // RFC-0010 / RFC-0025, animations inside a `for`, one timeline per row.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/list_animations
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/list_animations
 //
 // An animation's persisted state is keyed by the `with` node that wrote it,
 // and by the element *instance* running it. That second half is what this
@@ -10,8 +9,8 @@
 // `for` body is lowered once per row but *written* once, so every row's `with`
 // clause shares one source span.
 //
-// The rows are also filtered by a `when`, which is how lists are really written
-//, and which is the other half of a row knowing who it is: a `when` branch is
+// The rows are also filtered by a `when`, which is how lists are really written,
+// and which is the other half of a row knowing who it is: a `when` branch is
 // lowered lazily, away from the scope it was written in, so everything inside it
 // has to carry that scope with it. A row that has lost it reads `0` for `row`
 // and `i` alike, and the list below renders perfectly and never moves.
@@ -39,7 +38,10 @@
 //      row.bar`. Layout is a separate pass over the same tree, so it has to
 //      know which row it is in too, a list of equal, full-width bars is that
 //      pass having lost the row while paint still had it.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var shuffled = false
     var count = 5
     var entrance = 0
@@ -61,73 +63,67 @@ View Main() {
         { tilt: 17deg, dim: 0.65, bar: 184 },
     ]
 
-    Column #[bg: 0x14161C, p: 32, gap: 20, grow: 1] {
-        Text("One written animation, one timeline per row")
-            #[color: 0xF2F3F5, size: 20, weight: medium]
+    k.Page(title: "Animations in a list", name: "list_animations") {
+        Column #[p: 32, gap: 24, grow: 1] {
+            Column #[gap: 8] {
+                Text("One written animation, one timeline per row") #[
+                    typo: t.bodyMd,
+                    color: t.ink200,
+                ]
+                Text("{count} / {rows.len}") #[typo: t.monoSm, color: t.ink200]
+            }
 
-        Row #[gap: 8, align: center] {
-            Button("Shuffle") #[bg: 0x5B8DEF, color: 0xFFFFFF, radius: 8, height: 36, p: (0, 16)]
-                => shuffled = !shuffled
-            // The list has as many rows as `rows` has entries, so "Add" runs out
-            // of rows to add. A button that is out of range says so, it dims,
-            // rather than staying lit and quietly doing nothing when pressed.
-            Button("Add") #[
-                bg: count < rows.len ? 0x2B2F3A : 0x1E212A,
-                color: count < rows.len ? 0xE6E1E5 : 0x555B66,
-                radius: 8,
-                height: 36,
-                p: (0, 16),
-            ]
-                => count = count < rows.len ? count + 1 : count
-            Button("Remove") #[
-                bg: count > 0 ? 0x2B2F3A : 0x1E212A,
-                color: count > 0 ? 0xE6E1E5 : 0x555B66,
-                radius: 8,
-                height: 36,
-                p: (0, 16),
-            ]
-                => count = count > 0 ? count - 1 : count
-            Button("Replay") #[bg: 0x2B2F3A, color: 0xE6E1E5, radius: 8, height: 36, p: (0, 16)]
-                => entrance = entrance + 1
-            Text("{count} / {rows.len}") #[color: 0x8A90A0, size: 12, ml: 8]
-        }
+            Row #[gap: 8, align: center] {
+                k.Button(label: "Shuffle", primary: true, on_tap: { shuffled = !shuffled })
+                // The list has as many rows as `rows` has entries, so "Add" runs out
+                // of rows to add. A button that is out of range says so, it dims,
+                // rather than staying lit and quietly doing nothing when pressed.
+                Box #[opacity: count < rows.len ? 1.0 : 0.4] {
+                    k.Button(label: "Add", on_tap: { count = count < rows.len ? count + 1 : count })
+                }
+                Box #[opacity: count > 0 ? 1.0 : 0.4] {
+                    k.Button(label: "Remove", on_tap: { count = count > 0 ? count - 1 : count })
+                }
+                k.Button(label: "Replay", on_tap: { entrance = entrance + 1 })
+            }
 
-        Column #[gap: 10] {
-            for i, row in rows {
-                when i < count {
-                    // 4. One stagger clause, `i` rows apart.
-                    Row #[
-                        gap: 10,
-                        align: center,
-                        height: 26,
-                        opacity: 1.0 with anim.stagger(anim.spring(from: 0.0), 80ms, i,
-                            restart: entrance),
-                    ] {
-                        Text("{i}") #[color: 0x8A90A0, size: 12, width: 14]
-                        // 1. Each bar heads for its own target, on its own spring.
+            Column #[gap: 10] {
+                for i, row in rows {
+                    when i < count {
+                        // 4. One stagger clause, `i` rows apart.
                         Row #[
-                            bg: 0x5B8DEF,
-                            width: row.bar,
-                            height: 22,
-                            radius: 11,
-                            p: (0, 10),
-                            gap: 6,
+                            gap: 10,
                             align: center,
-                            rotate: shuffled ? row.tilt : 0deg with anim.spring(
-                                stiffness: 140, damping: 18
-                            ),
+                            height: 26,
+                            opacity: 1.0 with anim.stagger(anim.spring(from: 0.0), 80ms, i,
+                                restart: entrance),
                         ] {
-                            // 3. A nested `for`: these dots are this bar's.
-                            for d in [0, 1, 2] {
-                                Box #[
-                                    bg: 0xFFFFFF,
-                                    width: 6,
-                                    height: 6,
-                                    radius: 3,
-                                    opacity: shuffled ? row.dim : 1.0 with anim.spring(
-                                        stiffness: 90, damping: 16
-                                    ),
-                                ] {}
+                            Text("{i}") #[typo: t.monoSm, color: t.ink300, width: 14]
+                            // 1. Each bar heads for its own target, on its own spring.
+                            Row #[
+                                bg: t.ink100,
+                                width: row.bar,
+                                height: 22,
+                                radius: t.radius1,
+                                p: (0, 10),
+                                gap: 6,
+                                align: center,
+                                rotate: shuffled ? row.tilt : 0deg with anim.spring(
+                                    stiffness: 140, damping: 18
+                                ),
+                            ] {
+                                // 3. A nested `for`: these dots are this bar's.
+                                for d in [0, 1, 2] {
+                                    Box #[
+                                        bg: t.paper100,
+                                        width: 6,
+                                        height: 6,
+                                        radius: t.radiusFull,
+                                        opacity: shuffled ? row.dim : 1.0 with anim.spring(
+                                            stiffness: 90, damping: 16
+                                        ),
+                                    ] {}
+                                }
                             }
                         }
                     }

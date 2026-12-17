@@ -11,7 +11,7 @@
 // decides which fragments of a *subtree* survive.
 //
 // What to verify visually:
-//   1. First card: the four coloured tiles are cut by the 28px curve. The
+//   1. First card: the four tiles are cut by the 28px curve. The
 //      corner tiles lose their outer corners, and nothing pokes past the arc.
 //   2. Second card: the same tiles, same layout, no clip. The corners are
 //      square and the tiles reach the edges. This is the control: the two
@@ -33,81 +33,87 @@
 //      themselves never changed. Before the clip was part of what decides
 //      whether a primitive is repainted, the notch would have moved and the
 //      tiles would have kept last frame's pixels.
+use kit as k
+
 View Tiles() {
+    inject Theme as t
+
     Column #[gap: 0] {
         Row #[gap: 0] {
-            Box #[bg: 0xE8543F, width: 90, height: 60] {}
-            Box #[bg: 0xF2B705, width: 90, height: 60] {}
+            Box #[bg: t.ink100, width: 90, height: 60] {}
+            Box #[bg: t.ink300, width: 90, height: 60] {}
         }
         Row #[gap: 0] {
-            Box #[bg: 0x2D9B8A, width: 90, height: 60] {}
-            Box #[bg: 0x4A6FD0, width: 90, height: 60] {}
+            Box #[bg: t.ink200, width: 90, height: 60] {}
+            Box #[bg: t.cobalt500, width: 90, height: 60] {}
         }
     }
 }
 
 View Label(text: Str) {
-    Text(text) #[color: 0x9AA3AE, size: 13]
+    inject Theme as t
+
+    Text(text) #[typo: t.monoSm, color: t.ink200]
 }
 
 View Main() {
     var notch = 18
 
-    Column #[bg: 0x0E1116, p: 32, gap: 24, grow: 1] {
-        Text("Clip masks") #[color: 0xE7ECF2, size: 20]
-
-        // The five specimens side by side, wrapping on a narrow window.
-        Row #[wrap: true, gap: 32, row_gap: 24] {
-            Column #[gap: 8] {
-                Label("Clip #[rrect: 28]")
-                Clip #[rrect: 28, width: 180, height: 120] {
-                    Tiles()
-                }
-            }
-
-            Column #[gap: 8] {
-                Label("no clip: the control")
-                Box #[width: 180, height: 120] {
-                    Tiles()
-                }
-            }
-
-            Column #[gap: 8] {
-                Label("Clip #[rrect: (28, 28, 0, 0)]")
-                Clip #[rrect: (28, 28, 0, 0), width: 180, height: 120] {
-                    Tiles()
-                }
-            }
-
-            Column #[gap: 8] {
-                Label("Clip with a path child")
-                Clip #[width: 180, height: 120] {
-                    path {
-                        move(45, 0)
-                        line(135, 0)
-                        line(180, 60)
-                        line(135, 120)
-                        line(45, 120)
-                        line(0, 60)
-                        close()
+    k.Page(title: "Clip masks", name: "clip_mask") {
+        Column #[p: 32, gap: 24, grow: 1] {
+            // The five specimens side by side, wrapping on a narrow window.
+            Row #[wrap: true, gap: 32, row_gap: 24] {
+                Column #[gap: 8] {
+                    Label("Clip #[rrect: 28]")
+                    Clip #[rrect: 28, width: 180, height: 120] {
+                        Tiles()
                     }
-                    Tiles()
                 }
-            }
 
-            Column #[gap: 8] {
-                Label("a mask that reads a var (tap)")
-                Clip #[width: 180, height: 120, tap => notch = notch == 18 ? 40 : 18] {
-                    path {
-                        move(0, 0)
-                        line(180, 0)
-                        line(180, 60 - notch)
-                        cubic(180 - notch, 60 - notch, 180 - notch, 60 + notch, 180, 60 + notch)
-                        line(180, 120)
-                        line(0, 120)
-                        close()
+                Column #[gap: 8] {
+                    Label("No clip: the control")
+                    Box #[width: 180, height: 120] {
+                        Tiles()
                     }
-                    Tiles()
+                }
+
+                Column #[gap: 8] {
+                    Label("Clip #[rrect: (28, 28, 0, 0)]")
+                    Clip #[rrect: (28, 28, 0, 0), width: 180, height: 120] {
+                        Tiles()
+                    }
+                }
+
+                Column #[gap: 8] {
+                    Label("Clip with a path child")
+                    Clip #[width: 180, height: 120] {
+                        path {
+                            move(45, 0)
+                            line(135, 0)
+                            line(180, 60)
+                            line(135, 120)
+                            line(45, 120)
+                            line(0, 60)
+                            close()
+                        }
+                        Tiles()
+                    }
+                }
+
+                Column #[gap: 8] {
+                    Label("A mask that reads a var (tap)")
+                    Clip #[width: 180, height: 120, tap => notch = notch == 18 ? 40 : 18] {
+                        path {
+                            move(0, 0)
+                            line(180, 0)
+                            line(180, 60 - notch)
+                            cubic(180 - notch, 60 - notch, 180 - notch, 60 + notch, 180, 60 + notch)
+                            line(180, 120)
+                            line(0, 120)
+                            close()
+                        }
+                        Tiles()
+                    }
                 }
             }
         }

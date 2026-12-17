@@ -23,6 +23,18 @@ pub fn check_program(program: &ResolvedProgram, theme: Theme) -> Vec<CompileErro
     check_views_where(program, theme, |_| true)
 }
 
+/// [`check_program`] for a project in `assets`, the directory its `Image`
+/// and `VectorIcon` paths are relative to, so the pictures the check draws
+/// are looked for there and not in the working directory.
+#[must_use]
+pub fn check_program_at(
+    program: &ResolvedProgram,
+    theme: Theme,
+    assets: &std::path::Path,
+) -> Vec<CompileError> {
+    check_views(program, theme, Some(assets), |_| true)
+}
+
 /// Like [`check_program`], but lowers and renders only the views `wanted`
 /// accepts. Every view is still loaded, so the ones that are checked resolve
 /// the ones that are not.
@@ -33,6 +45,15 @@ pub fn check_program(program: &ResolvedProgram, theme: Theme) -> Vec<CompileErro
 pub fn check_views_where(
     program: &ResolvedProgram,
     theme: Theme,
+    wanted: impl Fn(&ViewDecl) -> bool,
+) -> Vec<CompileError> {
+    check_views(program, theme, None, wanted)
+}
+
+fn check_views(
+    program: &ResolvedProgram,
+    theme: Theme,
+    assets: Option<&std::path::Path>,
     wanted: impl Fn(&ViewDecl) -> bool,
 ) -> Vec<CompileError> {
     // Lowering finds the attribute errors, and it is only trusted with all it
@@ -92,6 +113,9 @@ pub fn check_views_where(
     let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
     let mut interp = Interpreter::new();
     interp.set_theme(theme);
+    if let Some(dir) = assets {
+        interp.set_asset_root(dir);
+    }
     interp.set_checking(true);
     // RFC-0029 §7: the framework's own capability names are knowable
     // statically, so `inject Http as http` resolves here and its calls are

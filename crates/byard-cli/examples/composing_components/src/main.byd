@@ -8,8 +8,8 @@
 //      third with neither), and the empty field with its label down:
 //        cargo run -p byard-cli -- shot crates/byard-cli/examples/composing_components -o rest.png
 //   2. Tab three times focuses the field (the stops before it are the switch and the clickable
-//      "About" item): the label floats
-//      up and turns purple, and the indicator turns purple, though neither is the field:
+//      "About" item): the label floats up and turns blue, and the indicator turns blue, though
+//      neither is the field:
 //        cargo run -p byard-cli -- shot crates/byard-cli/examples/composing_components \
 //            --key Tab --key Tab --key Tab -o focus.png
 //   3. The same, typing a name; the label stays up:
@@ -17,12 +17,14 @@
 //            --key Tab --key Tab --key Tab --type Ada -o typed.png
 //   4. A tap on the switch (the trailing slot of the first item) turns Wi-Fi off:
 //        cargo run -p byard-cli -- shot crates/byard-cli/examples/composing_components \
-//            --tap 378,88 -o off.png
+//            --tap 367,157 -o off.png
 //   5. The pointer over the clickable item draws its hover; the others have none:
 //        cargo run -p byard-cli -- shot crates/byard-cli/examples/composing_components \
-//            --hover 100,200 -o hover.png
+//            --hover 100,271 -o hover.png
 //
 // `tests/it/composing_components_example.rs` runs the example and checks it.
+
+use kit as k
 
 // A list item: one headline, and a leading and a trailing slot that may each be left out. It is
 // a button exactly when it was given `on_tap`; the two roots are why a slot has to work in both
@@ -33,45 +35,53 @@ View ListItem(
     trailing: Slot = none,
     on_tap: Fn() = none
 ) {
+    inject Theme as t
+
     when on_tap != none {
         Row #[
             height: 56,
             p: (0, 16),
             gap: 16,
             align: center,
-            bg: 0xFEF7FF,
-            width: 420,
+            bg: t.paper000,
+            width: 376,
             a11y_role: button,
             a11y_label: headline,
             tap => on_tap(),
         ] {
-            on hover { overlay: 0x146750A4 }
-            on focus_visible { outline: 0x6750A4, outline_width: 2 }
+            on hover { overlay: t.ink100.alpha(0.06) }
+            on focus_visible { outline: t.cobalt500, outline_width: 2 }
             when leading != none { leading }
-            Text(headline) #[size: 16, color: 0x1D1B20, grow: 1]
+            Text(headline) #[typo: t.bodyMd, color: t.ink100, grow: 1]
             when trailing != none { trailing }
         }
     } else {
-        Row #[height: 56, p: (0, 16), gap: 16, align: center, bg: 0xFEF7FF, width: 420] {
+        Row #[height: 56, p: (0, 16), gap: 16, align: center, bg: t.paper000, width: 376] {
             when leading != none { leading }
-            Text(headline) #[size: 16, color: 0x1D1B20, grow: 1]
+            Text(headline) #[typo: t.bodyMd, color: t.ink100, grow: 1]
             when trailing != none { trailing }
         }
     }
 }
 
 // A round icon stand-in. Its margin is not its own: the caller gives it on the call.
-View Dot(colour: Int) {
-    Box #[width: 24, height: 24, radius: 12, bg: colour] {}
+View Dot(colour: Color) {
+    inject Theme as t
+
+    Box #[width: 24, height: 24, radius: t.radiusFull, bg: colour] {}
 }
 
 // A text field with a floating label and an indicator. Both are siblings of the field, and both
 // read its focus by its name, `as field` and `on field.focused`. The label is written before the
 // field, which is fine: a name belongs to the whole view.
 View LabelledField(label: Str, bind value: Str) {
+    inject Theme as t
+
     ZStack #[width: 300, height: 64, alignment: top_start] {
-        Text(label) #[color: 0x79747E, size: 16, ml: 16, mt: 18] {
-            on field.focused { color: 0x6750A4, translate.y: -18, scale: 0.75 }
+        // The plate is drawn here, under the label, so the field over it stays clear.
+        Box #[width: 300, height: 56, bg: t.paper000] {}
+        Text(label) #[typo: t.bodyMd, color: t.ink300, ml: 16, mt: 18] {
+            on field.focused { color: t.cobalt500, translate.y: -18, scale: 0.75 }
         }
         TextField #[
             bind: value,
@@ -79,33 +89,36 @@ View LabelledField(label: Str, bind value: Str) {
             height: 56,
             p: (28, 16, 6, 16),
             indicator: none,
-            size: 16,
-            color: 0x1D1B20,
+            typo: t.bodyMd,
+            color: t.ink100,
         ] as field
-        Box #[width: 300, height: 1, mt: 56, bg: 0x79747E] {
-            on field.focused { bg: 0x6750A4 }
+        Box #[width: 300, height: 1.5, mt: 56, bg: t.line200] {
+            on field.focused { bg: t.cobalt500 }
         }
     }
 }
 
 View Main() {
+    inject Theme as t
     var wifi = true
     var opened = 0
     var name = ""
 
-    Column #[bg: 0xFEF7FF, grow: 1] {
-        Column #[p: (24, 0), gap: 8, width: 420] {
-            Text("Settings") #[size: 24, color: 0x1D1B20, ml: 16]
-            Column {
-                ListItem("Wi-Fi", leading: { Dot(colour: 0x6750A4) #[ml: 0] }, trailing: { Toggle #[
+    k.Page(title: "Composing components", name: "composing_components") {
+        Column #[p: 32, gap: 16] {
+            Text("Settings") #[typo: t.headlineSm, color: t.ink100]
+            // Hairlines between the rows: the column's own colour, showing in the gaps.
+            Column #[gap: 1, bg: t.line100, border: t.line100, border_width: 1, align_self: start] {
+                ListItem("Wi-Fi", leading: { Dot(colour: t.ink100) #[ml: 0] }, trailing: { Toggle #[
                     bind: wifi,
                 ] })
-                ListItem("Bluetooth", leading: { Dot(colour: 0x7D5260) })
+                ListItem("Bluetooth", leading: { Dot(colour: t.ink300) })
                 ListItem("About", on_tap: { opened += 1 }, trailing: { Text("{opened}") #[
-                    color: 0x49454F,
+                    typo: t.monoSm,
+                    color: t.ink200,
                 ] })
             }
-            LabelledField(label: "Name", bind: name) #[ml: 16, mt: 16]
+            LabelledField(label: "Name", bind: name) #[mt: 8]
         }
     }
 }

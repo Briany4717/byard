@@ -1,6 +1,13 @@
 [project]
 name = "weather"
 entry = "src/main.byd"
+icon = "../../../../logo.png"
+
+[dependencies]
+kit = { path = "../assets" }
+
+[theme]
+extends = "kit"
 
 # Where a relative `http.get("/path")` goes.
 [http]

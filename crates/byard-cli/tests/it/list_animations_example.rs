@@ -12,11 +12,9 @@ use std::process::Command;
 
 use byard_compiler::interp::eval::{Interpreter, RenderNode};
 use byard_compiler::interp::events::EventKind as CompKind;
-use byard_compiler::parser::parse;
 use byard_core::frame::RenderFrame;
 use byard_core::{EventKind, InputEvent};
 
-const LIST: &str = include_str!("../../examples/list_animations/src/main.byd");
 const W: f32 = 700.0;
 const H: f32 = 500.0;
 /// The bar inside each row, by its written height, the element whose `rotate`
@@ -25,9 +23,17 @@ const H: f32 = 500.0;
 const BAR_HEIGHT: f32 = 22.0;
 /// The bar widths the rows are written with, in row order.
 const BAR_WIDTHS: [f32; 7] = [120.0, 168.0, 96.0, 200.0, 144.0, 112.0, 184.0];
+/// The bottom of the page's masthead. The tag with the example's name up there
+/// is as high as a bar, so a bar is also told by being below it.
+const MASTHEAD_BOTTOM: f32 = 57.0;
+
+/// Whether a box at `rect` (x, y, width, height) is one of the rows' bars.
+fn is_bar(rect: [f32; 4]) -> bool {
+    (rect[3] - BAR_HEIGHT).abs() < 0.5 && rect[1] >= MASTHEAD_BOTTOM
+}
 
 fn example_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/list_animations")
+    crate::example::dir("list_animations")
 }
 
 /// `byard check <project-dir>` on the list-animations example reports no errors.
@@ -97,12 +103,12 @@ fn bar_rotations(interp: &mut Interpreter, tree: &[RenderNode], ms: u32) -> Vec<
     let solid = f
         .instances()
         .iter()
-        .filter(|b| (b.rect[3] - BAR_HEIGHT).abs() < 0.5)
+        .filter(|b| is_bar(b.rect))
         .map(|b| (b.rect[1], b.transform.rotate));
     let decorated = f
         .decorated()
         .iter()
-        .filter(|d| (d.base.rect[3] - BAR_HEIGHT).abs() < 0.5)
+        .filter(|d| is_bar(d.base.rect))
         .map(|d| (d.base.rect[1], d.base.transform.rotate));
     let mut bars: Vec<(f32, f32)> = solid.chain(decorated).collect();
     // Top to bottom is row order; the two paints arrive in separate pools.
@@ -119,12 +125,12 @@ fn bar_widths(interp: &mut Interpreter, tree: &[RenderNode], ms: u32) -> Vec<f32
     let solid = f
         .instances()
         .iter()
-        .filter(|b| (b.rect[3] - BAR_HEIGHT).abs() < 0.5)
+        .filter(|b| is_bar(b.rect))
         .map(|b| (b.rect[1], b.rect[2]));
     let decorated = f
         .decorated()
         .iter()
-        .filter(|d| (d.base.rect[3] - BAR_HEIGHT).abs() < 0.5)
+        .filter(|d| is_bar(d.base.rect))
         .map(|d| (d.base.rect[1], d.base.rect[2]));
     let mut bars: Vec<(f32, f32)> = solid.chain(decorated).collect();
     bars.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -147,7 +153,7 @@ fn row_opacities(interp: &mut Interpreter, tree: &[RenderNode], ms: u32) -> Vec<
         .decorated()
         .iter()
         .enumerate()
-        .filter(|(_, d)| (d.base.rect[3] - BAR_HEIGHT).abs() < 0.5)
+        .filter(|(_, d)| is_bar(d.base.rect))
         .map(|(i, d)| {
             (
                 d.base.rect[1],
@@ -158,7 +164,7 @@ fn row_opacities(interp: &mut Interpreter, tree: &[RenderNode], ms: u32) -> Vec<
             f.instances()
                 .iter()
                 .enumerate()
-                .filter(|(_, b)| (b.rect[3] - BAR_HEIGHT).abs() < 0.5)
+                .filter(|(_, b)| is_bar(b.rect))
                 .map(|(i, b)| {
                     (
                         b.rect[1],
@@ -172,11 +178,7 @@ fn row_opacities(interp: &mut Interpreter, tree: &[RenderNode], ms: u32) -> Vec<
 }
 
 fn load() -> (Interpreter, Vec<RenderNode>) {
-    let parsed = parse(LIST);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let view = parsed.views[0].clone();
-    let mut interp = Interpreter::new();
-    let tree = interp.lower_view(&view, &[]);
+    let (mut interp, tree) = crate::example::start("list_animations");
     interp.tick();
     (interp, tree)
 }

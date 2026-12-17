@@ -14,37 +14,27 @@
 // at the end): a step that names an element finds it on whichever window it
 // is, and the accessibility dump starts each window with a `Window "title"`
 // line.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var count = 0
     var inspecting = true
 
     Window #[title: "Counter", width: 360, height: 240] as counter {
-        Column #[p: 24, gap: 16, grow: 1, bg: 0xFFFBFE] {
-            Text("Counter") #[size: 20, weight: 500, color: 0x49454F]
-            Text("{count}") #[size: 56, weight: 500, color: 0x1D1B20]
-            Row #[gap: 8] {
-                Button("Add one") #[
-                    bg: 0x6750A4,
-                    color: 0xFFFFFF,
-                    width: 110,
-                    height: 40,
-                    radius: 20,
-                ] => count += 1
-                Button("Reset") #[
-                    bg: 0xE8DEF8,
-                    color: 0x1D1B20,
-                    width: 110,
-                    height: 40,
-                    radius: 20,
-                ] => count = 0
+        k.Page(title: "Counter", name: "two_windows") {
+            // A window this small takes 24 of padding rather than 32.
+            Column #[p: 24, gap: 16, grow: 1] {
+                Row #[gap: 8, align: center] {
+                    Text("{count}") #[typo: t.monoNumeral, color: t.ink100, min_width: 48]
+                    k.Button(label: "Add one", primary: true, on_tap: { count += 1 })
+                    k.Button(label: "Reset", on_tap: { count = 0 })
+                }
+                k.Button(
+                    label: inspecting ? "Hide the inspector" : "Show the inspector",
+                    on_tap: { inspecting = !inspecting },
+                )
             }
-            Button(inspecting ? "Hide the inspector" : "Show the inspector") #[
-                bg: 0x00000000,
-                color: 0x6750A4,
-                height: 32,
-                p: (horizontal: 0),
-                align_self: start,
-            ] => inspecting = !inspecting
         }
     }
 
@@ -55,11 +45,15 @@ View Main() {
             height: 200,
             close => inspecting = false,
         ] as inspector {
-            Column #[p: 24, gap: 12, grow: 1, bg: 0xECE6F0] {
-                Text("Inspector") #[size: 20, weight: 500, color: 0x49454F]
-                Text("The counter reads {count}") #[color: 0x1D1B20]
-                Text(count % 2 == 0 ? "That is even." : "That is odd.") #[color: 0x1D1B20]
-                Text(window.width) #[color: 0x625B71]
+            k.Page(title: "Inspector", name: "two_windows") {
+                Column #[p: 24, gap: 8, grow: 1] {
+                    Text("The counter reads {count}") #[typo: t.bodyMd, color: t.ink100]
+                    Text(count % 2 == 0 ? "That is even." : "That is odd.") #[
+                        typo: t.bodyMd,
+                        color: t.ink100,
+                    ]
+                    Text("{window.width} px wide") #[typo: t.monoSm, color: t.ink200]
+                }
             }
         }
     }

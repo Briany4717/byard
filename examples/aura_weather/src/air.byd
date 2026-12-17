@@ -1,3 +1,5 @@
+use kit as k
+
 // What the air host sends back: the numbers under `current`.
 type AirNow = { us_aqi: Int, pm2_5: Float, pm10: Float, ozone: Float, nitrogen_dioxide: Float }
 type AirReply = { current: AirNow }
@@ -9,7 +11,7 @@ View AirScreen(place: Str, lat: Float, lon: Float) {
     inject Theme as t
     inject Http as http
 
-    // "loading" · "ok" · "error"
+    // "loading", "ok" or "error"
     var state: Str = "loading"
     var message: Str = ""
     var aqi: Int = 0
@@ -33,14 +35,12 @@ View AirScreen(place: Str, lat: Float, lon: Float) {
         : aqi <= 300 ? "Very unhealthy"
         : "Hazardous"
 
-    // The category's colour, on the scale every AQI chart uses: the gauge's
-    // arc and its glow both say which band the reading is in.
-    fn tone(aqi: Int) -> Int => aqi <= 50 ? 0xFF34D399
-        : aqi <= 100 ? 0xFFFBBF24
-        : aqi <= 150 ? 0xFFFB923C
-        : aqi <= 200 ? 0xFFEF4444
-        : aqi <= 300 ? 0xFFA855F7
-        : 0xFFBE185D
+    // The band the reading is in, in the theme's status colours: fine,
+    // worth a warning, or harmful. The category's name always sits under
+    // the gauge, so the colour never has to speak alone.
+    let tone = (reading: Int) => reading <= 50 ? t.success500
+        : reading <= 150 ? t.warning500
+        : t.danger500
 
     let load = () => {
         state = "loading"
@@ -60,64 +60,67 @@ View AirScreen(place: Str, lat: Float, lon: Float) {
             }
     }
 
+    // How many times "Try again" was pressed. The button only counts; the
+    // request is made here, by the screen, so it outlives the error arm the
+    // button sits in.
+    var tries: Int = 0
+
     on mount => load()
-    // Another place was picked: ask again.
-    on change(lat, lon) => load()
+    // Another place was picked, or the person asked again: ask again.
+    on change(lat, lon, tries) => load()
 
     Screen(title: "Air quality", subtitle: "What you are breathing") {
         when state == "loading" {
-            Text("Asking about the air") #[
-                typo: t.body,
-                color: t.onSurfaceVariant,
-                m: (vertical: 48),
-            ]
+            Text("Asking about the air") #[typo: t.bodyMd, color: t.ink200, m: (vertical: 48)]
         }
 
         when state == "error" {
-            Column #[bg: t.surfaceContainer, radius: 22, p: 20, gap: 8] {
-                Text("The air quality did not arrive") #[typo: t.title, color: t.onSurface]
-                Text(message) #[typo: t.caption, color: t.error]
+            k.Bracket {
+                Text("The air quality did not arrive") #[typo: t.headlineSm, color: t.ink100]
+                Text(message) #[typo: t.bodySm, color: t.danger500]
                 Row #[p: (top: 8)] {
-                    Button("Try again") #[
-                        typo: t.label,
-                        bg: t.primaryContainer,
-                        color: t.onPrimaryContainer,
-                        radius: 18,
-                    ]
-                        => load()
+                    k.Button(label: "Try again", primary: true, on_tap: { tries += 1 })
                 }
             }
         }
 
         when state == "ok" {
-            // The glow is centred behind the gauge: a radial falloff, which a
-            // linear ramp cannot draw.
+            // A faint wash of the band's colour, centred behind the gauge: a
+            // radial falloff, which a linear ramp cannot draw.
             Column #[
-                bg: t.surfaceContainerLow,
-                radius: 28,
+                bg: t.paper000,
+                border: t.line100,
+                border_width: 1,
+                radius: t.radius0,
                 p: 20,
                 gap: 4,
                 align: center,
                 gradient: (kind: radial, center: (0.5, 0.42), radius: 0.75,
-                    from: tone(aqi).alpha(0.33), to: t.surfaceContainerLow.alpha(0.0)),
+                    from: tone(aqi).alpha(0.12), to: t.paper000.alpha(0.0)),
             ] {
                 on measure => { cardW = it.w }
 
                 Canvas #[width: size, height: size * 0.82] {
                     arc(cx: size / 2.0, cy: size / 2.0, r: r, start: 135, sweep: 270,
-                        stroke: t.surfaceContainerHigh, stroke_width: 16, cap: round)
+                        stroke: t.paper200, stroke_width: 16)
                     arc(cx: size / 2.0, cy: size / 2.0, r: r, start: 135, sweep: sweep,
-                        stroke: tone(aqi), stroke_width: 16, cap: round)
+                        stroke: tone(aqi), stroke_width: 16)
                     text("{aqi}", x: size / 2.0, y: size / 2.0 + 12.0,
-                        color: t.onSurface, size: 44, align: center)
+                        typo: t.monoNumeral, color: t.ink100, align: center)
                     text("US AQI", x: size / 2.0, y: size / 2.0 + 36.0,
-                        color: t.onSurfaceVariant, size: 12, align: center)
+                        typo: t.monoLabel, color: t.ink200, align: center)
                 }
-                Text(category(aqi)) #[typo: t.title, color: t.onSurface]
-                Text(place) #[typo: t.caption, color: t.onSurfaceVariant]
+                Text(category(aqi)) #[typo: t.headlineSm, color: t.ink100]
+                Text(place) #[typo: t.bodySm, color: t.ink200]
             }
 
-            Column #[bg: t.surfaceContainer, radius: 22, p: (vertical: 6, horizontal: 16)] {
+            Column #[
+                bg: t.paper000,
+                border: t.line100,
+                border_width: 1,
+                radius: t.radius0,
+                p: (vertical: 4, horizontal: 16),
+            ] {
                 Pollutant(name: "PM2.5", value: "{pm25:.1} µg/m³")
                 Pollutant(name: "PM10", value: "{pm10:.1} µg/m³")
                 Pollutant(name: "Ozone", value: "{ozone:.0} µg/m³")
@@ -131,8 +134,8 @@ View AirScreen(place: Str, lat: Float, lon: Float) {
 View Pollutant(name: Str, value: Str) {
     inject Theme as t
     Row #[p: (vertical: 12), align: center] {
-        Text(name) #[typo: t.body, color: t.onSurfaceVariant]
+        Text(name) #[typo: t.bodyMd, color: t.ink200]
         Spacer #[grow: 1]
-        Text(value) #[typo: t.label, color: t.onSurface]
+        Text(value) #[typo: t.monoSm, color: t.ink100]
     }
 }

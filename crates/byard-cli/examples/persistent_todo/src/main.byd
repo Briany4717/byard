@@ -1,21 +1,27 @@
 // RFC-0029 O5, persistence: the todo list is still there tomorrow.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/persistent_todo
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/persistent_todo
 //
-// Add a few tasks, close the window, run it again. They come back. Then open
-// the file the panel names and read it: it is ordinary JSON, because a
-// persisted list you cannot open is a persisted list you cannot debug.
+// What to look for:
+//   1. Add a few tasks, close the window, run it again. They come back.
+//   2. Open the file the line at the bottom names and read it: it is ordinary
+//      JSON, because a persisted list you cannot open is a persisted list you
+//      cannot debug.
+//   3. "Forget everything" empties the list and removes the key, so the next
+//      run starts empty.
 //
 // This is `examples/todo` (RFC-0027, pure `byld`, no persistence) with three
-// lines added:
+// things added:
 //
 //   • `on mount` asks the store for the saved list;
 //   • every mutation writes it back;
 //   • `after 400ms` shows where the file lives, once, so the example can be
 //     verified without going looking.
+use kit as k
+
 View Main() {
+    inject Theme as t
     inject Store as store
 
     var todos: List = []
@@ -23,7 +29,7 @@ View Main() {
     var nextId = 0
     var note: Str = ""
 
-    let remaining = todos.filter(t => !t.done).len
+    let remaining = todos.filter(task => !task.done).len
 
     // The screen asks for its own data (RFC-0028 §4b). The second argument is
     // what a missing key resolves to, which is the first run of every app that
@@ -42,91 +48,79 @@ View Main() {
     after 400ms => { note = "saved in this app's data directory as store.json" }
 
     let field = style {
-        bg: 0x1C1C24, radius: 8, p: (horizontal: 12), height: 40, color: 0xE8E9EC
-        border: 0x2C2C38, border_width: 1
-        on focused { border: 0x6F8FD8 }
+        bg: t.paper000, radius: t.radius0, p: (horizontal: 12), height: 44, color: t.ink100
+        typo: t.bodyMd, border: t.line200, border_width: 1.5
+        on focused { border: t.ink100 }
     }
 
-    Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1] {
-        Column #[gap: 4] {
-            Text("A todo list that persists")
-                #[color: 0xE8E9EC, size: 22, weight: medium]
-            Text("{remaining} of {todos.len} left") #[color: 0x9AA0AC, size: 14]
-        }
+    k.Page(title: "A todo list that persists", name: "persistent_todo") {
+        Column #[p: 32, gap: 24, grow: 1] {
+            k.Readout(value: "{remaining} of {todos.len} left")
 
-        Row #[gap: 8, max_width: 560] {
-            TextField #[..field, value: draft, placeholder: "New task", grow: 1]
-                => draft = it
-            Button("Add") #[
-                bg: 0x3D63C9,
-                radius: 8,
-                color: 0xFFFFFF,
-                height: 40,
-                p: (horizontal: 16),
-            ]
-                => {
+            Row #[gap: 8, max_width: 560, align: center] {
+                TextField #[..field, value: draft, placeholder: "New task", grow: 1]
+                    => draft = it
+                k.Button(label: "Add", primary: true, on_tap: {
                     todos = todos.push({ id: nextId, text: draft, done: false })
                     nextId = nextId + 1
                     draft = ""
                     store.set("todos", todos)
-                }
-        }
+                })
+            }
 
-        Column #[gap: 4, max_width: 560] {
-            for t in todos {
-                Row #[bg: 0x1C1C24, radius: 8, p: (8, 12), gap: 12, align: center] {
-                    // A box that is a checkbox: filled and ticked when done.
-                    Box #[
-                        a11y_role: checkbox,
-                        a11y_checked: t.done,
-                        a11y_label: t.text,
-                        width: 20,
-                        height: 20,
-                        radius: 6,
-                        align: center,
-                        justify: center,
-                        bg: t.done ? 0x3D63C9 : 0x00000000,
-                        border: t.done ? 0x3D63C9 : 0x5A5A6A,
-                        border_width: 2,
-                        tap => {
-                            todos = todos.map(x => x.id == t.id ? { ..x, done: !x.done } : x)
-                            store.set("todos", todos)
-                        },
-                    ] {
-                        when t.done {
-                            Box #[width: 8, height: 8, radius: 2, bg: 0xFFFFFF]
+            Column #[gap: 4, max_width: 560] {
+                for task in todos {
+                    Row #[bg: t.paper000, p: (8, 12), gap: 12, align: center] {
+                        // A box that is a checkbox: filled with ink when done.
+                        Box #[
+                            a11y_role: checkbox,
+                            a11y_checked: task.done,
+                            a11y_label: task.text,
+                            width: 20,
+                            height: 20,
+                            radius: t.radius1,
+                            align: center,
+                            justify: center,
+                            bg: task.done ? t.ink100 : t.paper000,
+                            border: t.ink100,
+                            border_width: 1.5,
+                            tap => {
+                                todos = todos.map(x => x.id == task.id ? { ..x, done: !x.done } : x)
+                                store.set("todos", todos)
+                            },
+                        ] {
+                            when task.done {
+                                Box #[width: 8, height: 8, radius: t.radius1, bg: t.paper000]
+                            }
                         }
+                        Text(task.text) #[
+                            typo: t.bodyMd,
+                            color: task.done ? t.ink300 : t.ink100,
+                            grow: 1,
+                        ]
+                        Button("Delete") #[
+                            bg: t.paper000,
+                            color: t.ink200,
+                            radius: t.radius1,
+                            height: 32,
+                            p: (horizontal: 8),
+                        ]
+                            => {
+                                todos = todos.filter(x => x.id != task.id)
+                                store.set("todos", todos)
+                            }
                     }
-                    Text(t.text) #[color: t.done ? 0x6A7080 : 0xE8E9EC, size: 15, grow: 1]
-                    Button("Delete") #[
-                        bg: 0x00000000,
-                        color: 0x9AA0AC,
-                        radius: 8,
-                        height: 32,
-                        p: (horizontal: 8),
-                    ]
-                        => {
-                            todos = todos.filter(x => x.id != t.id)
-                            store.set("todos", todos)
-                        }
                 }
             }
-        }
 
-        Row #[gap: 12, align: center] {
-            Button("Forget everything") #[
-                bg: 0x24242E,
-                radius: 8,
-                color: 0x9AA0AC,
-                height: 32,
-                p: (horizontal: 12),
-            ]
-                => {
+            Column #[gap: 8] {
+                k.Button(label: "Forget everything", on_tap: {
                     todos = []
                     nextId = 0
                     store.remove("todos")
-                }
-            Text("{note}") #[color: 0x6A7080, size: 12]
+                }) #[align_self: start]
+                Text("{note}") #[typo: t.bodySm, color: t.ink300]
+            }
         }
     }
 }

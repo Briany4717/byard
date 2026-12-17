@@ -22,16 +22,16 @@ expect = ['= "50 percent"']
 
 [[test]]
 name = "a press jumps to where it landed"
-steps = [{ tap = [60, 80] }]
+steps = [{ tap = [60, 147] }]
 expect = ['percent"']
 not = ['= "40 percent"']
 
 [[test]]
 name = "a drag follows the pointer past the end"
 steps = [
-    { hold = [60, 80] },
-    { hover = [200, 80] },
-    { hover = [900, 80] },
-    { release = [900, 80] },
+    { hold = [60, 147] },
+    { hover = [200, 147] },
+    { hover = [900, 147] },
+    { release = [900, 147] },
 ]
 expect = ['= "100 percent"']

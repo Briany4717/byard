@@ -207,6 +207,43 @@ fn a_project_reaching_outside_itself_does_not_bundle() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// An icon several apps share sits outside each of them, as the examples'
+/// do with the repository's own. The bundle carries it and points its copy
+/// of the manifest at it, so the bundle loads where the original is not.
+#[test]
+fn an_icon_from_outside_the_project_is_carried() {
+    let root = workspace("outside-icon");
+    std::fs::rename(root.join("app/icon.png"), root.join("shared-icon.png")).unwrap();
+    let manifest = root.join("app/byard.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("icon = \"icon.png\"", "icon = \"../shared-icon.png\""),
+    )
+    .unwrap();
+    let (ok, text) = bundle(&root, "linux");
+    assert!(ok, "{text}");
+    let project = root.join("out/dials-bin/share/dials-bin/project");
+    assert!(project.join(".byard/icon/shared-icon.png").is_file());
+    let copied = std::fs::read_to_string(project.join("byard.toml")).unwrap();
+    assert!(
+        copied.contains("icon = \".byard/icon/shared-icon.png\""),
+        "{copied}"
+    );
+    // The launcher's icons are made from it as from one inside the project.
+    assert!(
+        root.join("out/dials-bin/share/icons/hicolor/128x128/apps/com.example.dials.png")
+            .is_file()
+    );
+    // The original is untouched.
+    let original = std::fs::read_to_string(&manifest).unwrap();
+    assert!(
+        original.contains("icon = \"../shared-icon.png\""),
+        "{original}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_bundle_writes_the_schemes_and_file_types_it_declares() {
     let root = workspace("handlers");

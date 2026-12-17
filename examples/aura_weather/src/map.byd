@@ -10,9 +10,11 @@ View MapScreen(place: Str, lat: Float, lon: Float) {
     // The map fills its card, at whatever width the window gives it.
     var cardW: Float = 392.0
 
-    let round = style {
-        width: 40, height: 40, radius: 20, bg: t.surfaceContainerHigh,
-        color: t.onSurface, typo: t.title
+    // The zoom buttons: small square keys on paper, outlined like a control.
+    let key = style {
+        width: 40, height: 40, radius: t.radius1, bg: t.paper000,
+        border: t.line200, border_width: 1.5, color: t.ink100, typo: t.labelLg
+        on hover { bg: t.paper200 }
     }
 
     Screen(title: place, subtitle: "Where it is") {
@@ -23,10 +25,10 @@ View MapScreen(place: Str, lat: Float, lon: Float) {
                     lat: lat,
                     lon: lon,
                     zoom: zoom,
-                    radius: 28.0,
-                    pin: t.primary,
+                    radius: 0.0,
+                    pin: t.signal500,
                     night: t.dark,
-                    bg: t.surfaceContainerLow,
+                    bg: t.paper200,
                     width: cardW,
                     height: 520,
                 ]
@@ -34,20 +36,20 @@ View MapScreen(place: Str, lat: Float, lon: Float) {
                     Row {
                         Spacer()
                         Column #[gap: 8] {
-                            Button("+") #[..round] => { if zoom < 18.0 { zoom = zoom + 1.0 } }
-                            Button("−") #[..round] => { if zoom > 2.0 { zoom = zoom - 1.0 } }
+                            Button("+") #[..key] => { if zoom < 18.0 { zoom = zoom + 1.0 } }
+                            Button("−") #[..key] => { if zoom > 2.0 { zoom = zoom - 1.0 } }
                         }
                     }
                     Spacer()
                     // The tiles are OpenStreetMap's, and say so.
                     Row {
                         Box #[
-                            bg: t.background.alpha(0.7),
-                            radius: 8,
-                            p: (vertical: 3, horizontal: 8),
+                            bg: t.paper100.alpha(0.85),
+                            radius: t.radius1,
+                            p: (vertical: 2, horizontal: 8),
                         ] {
                             Text("© OpenStreetMap contributors")
-                                #[typo: t.caption, color: t.onSurface]
+                                #[typo: t.labelSm, color: t.ink100]
                         }
                     }
                 }

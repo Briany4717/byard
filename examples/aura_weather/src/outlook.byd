@@ -1,3 +1,5 @@
+use kit as k
+
 // What the forecast host sends back for ten days: one list for each column.
 type OutlookDays = {
     time: List<Str>,
@@ -14,7 +16,7 @@ View OutlookScreen(place: Str, lat: Float, lon: Float) {
     inject Theme as t
     inject Http as http
 
-    // "loading" · "ok" · "error"
+    // "loading", "ok" or "error"
     var state: Str = "loading"
     var message: Str = ""
     // Parallel lists, as the API sends them: one entry per day.
@@ -42,48 +44,57 @@ View OutlookScreen(place: Str, lat: Float, lon: Float) {
             }
     }
 
+    // How many times "Try again" was pressed. The button only counts; the
+    // request is made here, by the screen, so it outlives the error arm the
+    // button sits in.
+    var tries: Int = 0
+
     on mount => load()
-    // Another place was picked: ask again.
-    on change(lat, lon) => load()
+    // Another place was picked, or the person asked again: ask again.
+    on change(lat, lon, tries) => load()
 
     Screen(title: place, subtitle: "The outlook, day by day") {
         when state == "loading" {
             Text("Asking about the next ten days") #[
-                typo: t.body,
-                color: t.onSurfaceVariant,
+                typo: t.bodyMd,
+                color: t.ink200,
                 m: (vertical: 48),
             ]
         }
 
         when state == "error" {
-            Column #[bg: t.surfaceContainer, radius: 22, p: 20, gap: 8] {
-                Text("The outlook did not arrive") #[typo: t.title, color: t.onSurface]
-                Text(message) #[typo: t.caption, color: t.error]
+            k.Bracket {
+                Text("The outlook did not arrive") #[typo: t.headlineSm, color: t.ink100]
+                Text(message) #[typo: t.bodySm, color: t.danger500]
                 Row #[p: (top: 8)] {
-                    Button("Try again") #[
-                        typo: t.label,
-                        bg: t.primaryContainer,
-                        color: t.onPrimaryContainer,
-                        radius: 18,
-                    ]
-                        => load()
+                    k.Button(label: "Try again", primary: true, on_tap: { tries += 1 })
                 }
             }
         }
 
         when state == "ok" {
-            Column #[bg: t.surfaceContainerLow, radius: 24, p: (vertical: 6, horizontal: 16)] {
+            Column #[
+                bg: t.paper000,
+                border: t.line100,
+                border_width: 1,
+                radius: t.radius0,
+                p: (vertical: 4, horizontal: 16),
+            ] {
                 for i, day in days {
+                    // A hairline between days, none above the first.
+                    when i > 0 {
+                        Box #[height: 1, bg: t.line100, align_self: stretch] {}
+                    }
                     Row #[p: (vertical: 12), gap: 12, align: center] {
                         Column #[width: 64, gap: 2] {
                             Text(i == 0 ? "Today" : day.formatDate("ddd D") ?? day)
-                                #[typo: t.label, color: t.onSurface]
+                                #[typo: t.labelMd, color: t.ink100]
                         }
-                        Text(sky(codes[i])) #[typo: t.body, color: t.onSurfaceVariant]
+                        Text(sky(codes[i])) #[typo: t.bodySm, color: t.ink200]
                         Spacer #[grow: 1]
-                        Text("{rain[i]}%") #[typo: t.caption, color: t.primary, width: 44]
-                        Text("{lows[i]:.0}°") #[typo: t.body, color: t.onSurfaceVariant, width: 34]
-                        Text("{highs[i]:.0}°") #[typo: t.title, color: t.onSurface, width: 38]
+                        Text("{rain[i]}%") #[typo: t.monoSm, color: t.cobalt500, width: 44]
+                        Text("{lows[i]:.0}°") #[typo: t.monoSm, color: t.ink200, width: 34]
+                        Text("{highs[i]:.0}°") #[typo: t.monoSm, color: t.ink100, width: 38]
                     }
                 }
             }

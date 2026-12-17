@@ -1,6 +1,13 @@
 [project]
 name = "sparkline_view"
 entry = "src/main.byd"
+icon = "../../logo.png"
+
+[dependencies]
+kit = { path = "../../crates/byard-cli/examples/assets" }
+
+[theme]
+extends = "kit"
 
 # The three elements this app draws in Rust (src/main.rs). Declared here so
 # `byard check`, `byard dev` and the editor know them without that Rust: they

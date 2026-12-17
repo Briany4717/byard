@@ -2,8 +2,7 @@
 // tablet and a desktop.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/responsive
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/responsive
 //
 // A style can carry `on width >= md { … }` beside its `on hover { … }`, where
 // `md` is a breakpoint this project declares in byard.toml. The block applies
@@ -21,22 +20,29 @@
 //      from a stack into a bar.
 //   4. The switch happens exactly at each width, not a pixel before. Drag
 //      slowly across 640px and watch the layout change in one step.
-//   5. Hover a card at any width. Its hover tint is an ordinary interaction
+//   5. Hover a card at any width. Its hover shade is an ordinary interaction
 //      state in the same style as its breakpoint; the two do not interfere.
 //   6. Try breaking it: change `md` to `mdd` in the source and run
-//      `cargo run -p byard-cli -- check .`. An undeclared breakpoint is a
+//      `cargo run -p byard-cli -- check crates/byard-cli/examples/responsive`. An undeclared breakpoint is a
 //      compile error with the nearest declared name, not a block that
 //      silently never applies.
+use kit as k
+
 View Main() {
+    inject Theme as t
+
+    // The page's own padding and gaps are what the breakpoints change, so
+    // they live in this style rather than as the usual fixed 32.
     let page = style {
-        p: 12
-        gap: 12
-        on width >= md { p: 28, gap: 20 }
+        p: 16
+        gap: 16
+        on width >= md { p: 32, gap: 24 }
         on width >= lg { p: 40, gap: 24 }
     }
     let heading = style {
-        size: 22
-        on width >= lg { size: 34 }
+        typo: t.headlineSm
+        color: t.ink100
+        on width >= lg { typo: t.headlineLg }
     }
     let nav = style {
         direction: column
@@ -50,44 +56,47 @@ View Main() {
         on width >= lg { columns: "1fr 1fr 1fr" }
     }
     let card = style {
-        bg: 0x1C2430
-        radius: 12
+        bg: t.paper000
+        radius: t.radius0
         p: 16
         height: 110
-        on hover { bg: 0x243042 }
+        on hover { bg: t.paper200 }
     }
+    let caption = style { typo: t.labelLg, color: t.ink200 }
 
-    Column #[..page, bg: 0x0E1116, grow: 1] {
-        Text("Forecast") #[..heading, color: 0xE7ECF2]
-        Box #[..nav] {
-            Text("Today") #[color: 0x9AA3AE, size: 14]
-            Text("10 days") #[color: 0x9AA3AE, size: 14]
-            Text("Air quality") #[color: 0x9AA3AE, size: 14]
-        }
-        Grid #[..grid] {
-            Box #[..card, gap: 8] {
-                Text("Morning") #[color: 0x9AA3AE, size: 14]
-                Text("11°") #[color: 0xE7ECF2, size: 28]
+    k.Page(title: "Responsive variants", name: "responsive") {
+        Column #[..page, grow: 1] {
+            Text("Forecast") #[..heading]
+            Box #[..nav] {
+                Text("Today") #[..caption]
+                Text("10 days") #[..caption]
+                Text("Air quality") #[..caption]
             }
-            Box #[..card, gap: 8] {
-                Text("Afternoon") #[color: 0x9AA3AE, size: 14]
-                Text("17°") #[color: 0xE7ECF2, size: 28]
-            }
-            Box #[..card, gap: 8] {
-                Text("Evening") #[color: 0x9AA3AE, size: 14]
-                Text("14°") #[color: 0xE7ECF2, size: 28]
-            }
-            Box #[..card, gap: 8] {
-                Text("Night") #[color: 0x9AA3AE, size: 14]
-                Text("9°") #[color: 0xE7ECF2, size: 28]
-            }
-            Box #[..card, gap: 8] {
-                Text("Tomorrow") #[color: 0x9AA3AE, size: 14]
-                Text("16°") #[color: 0xE7ECF2, size: 28]
-            }
-            Box #[..card, gap: 8] {
-                Text("Weekend") #[color: 0x9AA3AE, size: 14]
-                Text("19°") #[color: 0xE7ECF2, size: 28]
+            Grid #[..grid] {
+                Box #[..card, gap: 8] {
+                    Text("Morning") #[..caption]
+                    Text("11°") #[typo: t.monoNumeral, color: t.ink100]
+                }
+                Box #[..card, gap: 8] {
+                    Text("Afternoon") #[..caption]
+                    Text("17°") #[typo: t.monoNumeral, color: t.ink100]
+                }
+                Box #[..card, gap: 8] {
+                    Text("Evening") #[..caption]
+                    Text("14°") #[typo: t.monoNumeral, color: t.ink100]
+                }
+                Box #[..card, gap: 8] {
+                    Text("Night") #[..caption]
+                    Text("9°") #[typo: t.monoNumeral, color: t.ink100]
+                }
+                Box #[..card, gap: 8] {
+                    Text("Tomorrow") #[..caption]
+                    Text("16°") #[typo: t.monoNumeral, color: t.ink100]
+                }
+                Box #[..card, gap: 8] {
+                    Text("Weekend") #[..caption]
+                    Text("19°") #[typo: t.monoNumeral, color: t.ink100]
+                }
             }
         }
     }

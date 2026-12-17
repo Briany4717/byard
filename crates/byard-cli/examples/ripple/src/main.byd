@@ -1,59 +1,63 @@
-// RFC-0023, ripple paint effect: the Material ink reveal.
+// RFC-0023, the ripple paint effect: ink that spreads from where a press lands.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/ripple
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/ripple
 //
-// What to verify:
-//   1. Tap anywhere on the purple button: a soft white circle expands from
-//      the *exact tap point* and fades out over ~300 ms, tap near a corner
-//      and watch the ink still cover the whole surface (auto max radius).
-//   2. The ink never escapes the rounded corners (radius 24): tap right next
-//      to a corner and look at the corner arc, it stays crisp.
-//   3. The label stays sharp *above* the ink (background → ripple → children).
-//   4. Tap rapidly: each tap spawns its own ripple and overlapping ink
-//      accumulates where the circles overlap.
-//   5. The teal chip overrides the physics: a tighter `ripple_radius: 40`
-//      and a slower `ripple_duration: 900`, the ink is a small, lazy pool.
-//   6. The outlined card has a *dark* ink on a light surface, ripple is
-//      just a colour, not hardcoded white, and it darkens the light card.
+// What to look for:
+//   1. Press anywhere on the ink button: a pale circle grows from the exact
+//      point of the press and fades over about 300 ms. Press near a corner and
+//      the ink still covers the whole surface (the radius is worked out).
+//   2. The amber chip is round at both ends. Press next to an end and the ink
+//      stays inside the curve.
+//   3. The label stays sharp above the ink (background, then ripple, then
+//      children).
+//   4. Press quickly: each press starts its own ripple, and the ink builds up
+//      where the circles overlap.
+//   5. The chip changes the physics: a tighter `ripple_radius: 40` and a
+//      slower `ripple_duration: 900`, so the ink is a small, lazy pool.
+//   6. The card's ink is the colour of its text, so it darkens the light
+//      card and lightens the dark one: a ripple is just a colour, not always
+//      white.
+use kit as k
+
 View Main() {
+    inject Theme as t
+
     let ink = style {
-        bg: 0x6750A4, radius: 24, p: (14, 28)
-        ripple: 0x66FFFFFF
+        bg: t.ink100, radius: t.radius1, p: (14, 28)
+        ripple: t.paper100.alpha(0.4)
         on pressed { ripple_active: true }
-        on hover { bg: 0x7965AF }
+        on hover { bg: t.ink200 }
     }
 
     let chip = style {
-        bg: 0x00695C, radius: 16, p: (10, 20)
-        ripple: 0x80FFFFFF, ripple_radius: 40, ripple_duration: 900
+        bg: t.signal500, radius: t.radiusFull, p: (10, 20)
+        ripple: t.paper000.alpha(0.55), ripple_radius: 40, ripple_duration: 900
         on pressed { ripple_active: true }
     }
 
     let card = style {
-        bg: 0xFEF7FF, radius: 12, p: 16, border: 0xCAC4D0, border_width: 1
-        ripple: 0x336750A4
+        bg: t.paper000, radius: t.radius0, p: 16, border: t.line100, border_width: 1
+        ripple: t.ink100.alpha(0.2)
         on pressed { ripple_active: true }
     }
 
-    Column #[bg: 0x141218, p: 32, gap: 20, grow: 1] {
-        Text("Ripple") #[color: 0xE6E1E5, size: 18]
+    k.Page(title: "Ripple ink", name: "ripple") {
+        Column #[p: 32, gap: 16, grow: 1] {
+            Box #[..ink, width: 356] {
+                Text("Press anywhere and the ink spreads") #[typo: t.labelLg, color: t.paper100]
+            }
 
-        Box #[..ink, width: 356] {
-            Text("Press anywhere and the ink spreads")
-                #[color: 0xFFFFFF, size: 14]
+            Box #[..chip, width: 356] {
+                Text("Small, slow ink (radius 40, 900 ms)") #[typo: t.labelLg, color: t.onSignal]
+            }
+
+            Box #[..card, width: 356] {
+                Text("Ink in the colour of the text") #[typo: t.bodyMd, color: t.ink100]
+            }
+
+            Text("Press quickly and the ripples pool where they overlap")
+                #[typo: t.bodySm, color: t.ink200, max_width: 640]
         }
-
-        Box #[..chip, width: 356] {
-            Text("Small, slow ink (radius 40, 900 ms)") #[color: 0xB2DFDB, size: 14]
-        }
-
-        Box #[..card, width: 356] {
-            Text("Dark ink on a light card") #[color: 0x1D1B20, size: 14]
-        }
-
-        Text("Tap quickly and the ripples pool where they overlap")
-            #[color: 0x938F99, size: 12]
     }
 }

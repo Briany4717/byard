@@ -1,12 +1,13 @@
-Label "What a screen reader hears" @ 24,24 352x24
-Button "Save" [focusable] @ 24,128 90x36
-Button "Close" [focusable] @ 122,128 36x36
-Button (unnamed) [focusable] @ 166,128 36x36
-Switch "Wi-Fi" = on [focusable] @ 24,180 52x30
-CheckBox "Remember me" [focusable] @ 24,226 24x24
-RadioGroup @ 24,266 24x64
-  RadioButton "Free" [focusable] @ 24,266 24x24
-  RadioButton "Pro" [focusable checked] @ 24,306 24x24
-Slider "Volume" = 0.5 in 0..1 step 0.25 [focusable] @ 24,346 352x28
-TextInput "Search" = "" [focusable] @ 24,390 352x36
-Label "0 saved" @ 24,442 352x17
+Heading "What a screen reader hears" @ 68,16 217x24
+Label "accessibility" @ 305,21 95x14
+Button "Save" [focusable] @ 32,153 90x36
+Button "Close" [focusable] @ 130,153 36x36
+Button (unnamed) [focusable] @ 174,153 36x36
+Switch "Wi-Fi" = on [focusable] @ 32,205 52x30
+CheckBox "Remember me" [focusable] @ 32,251 24x24
+RadioGroup @ 32,291 24x64
+  RadioButton "Free" [focusable] @ 32,291 24x24
+  RadioButton "Pro" [focusable checked] @ 32,331 24x24
+Slider "Volume" = 0.5 in 0..1 step 0.25 [focusable] @ 32,371 352x28
+TextInput "Search" = "" [focusable] @ 32,415 352x36
+Label "0 saved" @ 32,467 352x14

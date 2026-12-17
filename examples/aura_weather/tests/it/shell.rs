@@ -45,11 +45,7 @@ fn the_frame_carries_both_typefaces() {
             .find(|t| t.text == text)
             .and_then(|t| t.family.as_deref().map(str::to_string))
     };
-    assert_eq!(
-        family("Madrid").as_deref(),
-        Some("Space Grotesk"),
-        "the heading"
-    );
+    assert_eq!(family("Madrid").as_deref(), Some("Gantari"), "the heading");
     assert_eq!(
         family("Current conditions and the next hours").as_deref(),
         Some("Manrope"),

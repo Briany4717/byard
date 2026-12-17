@@ -4,7 +4,6 @@
 
 use byard_compiler::interp::env::Value;
 use byard_compiler::interp::eval::Interpreter;
-use byard_compiler::parser::parse;
 use byard_compiler::symbol::Symbol;
 use byard_core::frame::RenderFrame;
 use byard_core::{EventKind, ImeEvent, InputEvent};
@@ -12,7 +11,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn example_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/text_input")
+    crate::example::dir("text_input")
 }
 
 #[test]
@@ -28,13 +27,7 @@ fn text_input_example_checks_clean() {
 
 #[test]
 fn a_composition_shows_but_only_the_commit_reaches_the_echo() {
-    let src = std::fs::read_to_string(example_dir().join("src/main.byd")).unwrap();
-    let parsed = parse(&src);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let mut interp = Interpreter::new();
-    let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
-    interp.load_views(&parsed.views);
-    let tree = interp.lower_view(&parsed.views[0], &known);
+    let (mut interp, tree) = crate::example::start("text_input");
     assert!(interp.errors().is_empty(), "{:?}", interp.errors());
 
     let mut frame = RenderFrame::new();
@@ -54,7 +47,7 @@ fn a_composition_shows_but_only_the_commit_reaches_the_echo() {
     let tap = |kind, t| InputEvent {
         surface: byard_core::SurfaceId::MAIN,
         kind,
-        pos: (200.0, 90.0),
+        pos: (200.0, 110.0),
         delta: (0.0, 0.0),
         payload: None,
         time_ms: t,
@@ -105,13 +98,7 @@ fn a_composition_shows_but_only_the_commit_reaches_the_echo() {
 
 #[test]
 fn the_third_field_keeps_focus_as_its_message_appears_above_it() {
-    let src = std::fs::read_to_string(example_dir().join("src/main.byd")).unwrap();
-    let parsed = parse(&src);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let mut interp = Interpreter::new();
-    let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
-    interp.load_views(&parsed.views);
-    let tree = interp.lower_view(&parsed.views[0], &known);
+    let (mut interp, tree) = crate::example::start("text_input");
     assert!(interp.errors().is_empty(), "{:?}", interp.errors());
 
     let mut frame = RenderFrame::new();
@@ -134,12 +121,12 @@ fn the_third_field_keeps_focus_as_its_message_appears_above_it() {
         ..byard_core::InputEvent::default()
     };
     step(&mut interp, vec![]);
-    // `--tap 200,450`, then `--type a --type b --type c`: a frame each.
+    // `--tap 200,440`, then `--type a --type b --type c`: a frame each.
     step(
         &mut interp,
         vec![
-            ev(EventKind::PointerDown, (200.0, 450.0), None, 1),
-            ev(EventKind::PointerUp, (200.0, 450.0), None, 2),
+            ev(EventKind::PointerDown, (200.0, 440.0), None, 1),
+            ev(EventKind::PointerUp, (200.0, 440.0), None, 2),
         ],
     );
     for (i, c) in ["a", "b", "c"].into_iter().enumerate() {

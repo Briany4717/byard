@@ -25,12 +25,22 @@ fn text(out: &Output) -> String {
     )
 }
 
-/// The two directories of examples, which projects reach each other through
-/// (`../assets/fonts/…`), so each is copied whole and its projects are the
-/// ones inside the copy.
+/// The repository's root, which the projects' paths outside themselves are
+/// relative to.
+fn repository() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The two directories of examples, from the repository's root. Projects reach
+/// each other through them (the `kit` package in `crates/byard-cli/examples/assets`,
+/// `../assets/fonts/…`) and reach the repository's `logo.png` for their icon,
+/// so each is copied whole, to the same place under the scratch directory,
+/// with the logo beside them, and its projects are the ones inside the copy.
 fn example_roots() -> Vec<PathBuf> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    vec![root.join("examples"), root.join("../../examples")]
+    vec![
+        PathBuf::from("crates/byard-cli/examples"),
+        PathBuf::from("examples"),
+    ]
 }
 
 /// Every directory with a `byard.toml` directly inside `dir`.
@@ -67,9 +77,11 @@ fn every_project_of_the_repository_moves_to_the_next_edition_and_checks_clean() 
     let _ = std::fs::remove_dir_all(&scratch);
     let mut problems = Vec::new();
     let mut moved = 0;
-    for (n, root) in example_roots().iter().enumerate() {
-        let copy = scratch.join(n.to_string());
-        copy_dir(root, &copy);
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::copy(repository().join("logo.png"), scratch.join("logo.png")).unwrap();
+    for root in example_roots() {
+        let copy = scratch.join(&root);
+        copy_dir(&repository().join(&root), &copy);
         for project in projects_in(&copy) {
             let name = project.file_name().unwrap().to_string_lossy().into_owned();
             let fixed = byard(&project, &["fix"]);

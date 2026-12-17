@@ -1,15 +1,14 @@
 // RFC-0029 §5, timer effects: the clock moves with nobody touching anything.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/timers
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/timers
 //
 // Three timers, three shapes:
 //
-//   • `every 1s`, a session clock, ticking for as long as this view is up;
-//   • `after 3s`, a one-shot that reveals a panel, once, and never again;
-//   • `every 500ms`, a scoped timer inside a `when`, which stops the instant
-//     the panel is collapsed and starts fresh when it comes back.
+//   1. `every 1s`, a session clock, ticking for as long as this view is up;
+//   2. `after 3s`, a one-shot that reveals a line, once, and never again;
+//   3. `every 500ms`, a scoped timer inside a `when`, which stops the instant
+//      the panel is collapsed and starts fresh when it comes back.
 //
 // And the clock (RFC-0049): `now()` reads it when an action runs, so the time on
 // screen is a `var` that `on mount` and `every 1s` write, and the button
@@ -19,12 +18,15 @@
 //     --size 640x640 --now 2026-11-05T09:00:00 --tap 100,324 -o clock.png
 // reads `Thu 5 Nov, 09:00:01` above (a second of the shot has passed) and
 // `2026-11-05T09:00:00` beside the button.
-// `every` and `after` run on the shot's own clock: `--at 3500` shows 3s and the panel.
+// `every` and `after` run on the shot's own clock: `--at 3500` shows 3s and the line.
 //
 // A tick is delivered through exactly the path a controller reply travels
 // (RFC-0028 §5): it lands on the logic thread, runs the written action, writes
 // a `var`, and the ordinary reactive update paints it. Nothing here polls.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var seconds: Int = 0
     var revealed: Bool = false
     var beats: Int = 0
@@ -36,59 +38,60 @@ View Main() {
     every 1s => { seconds = seconds + 1 time = now() }
     after 3s => { revealed = true }
 
-    let action = style {
-        bg: 0x2A3442, radius: 8, color: 0xE8E9EC, height: 36, p: (horizontal: 16)
-        on hover { bg: 0x33405A }
-    }
-
-    Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1] {
-        Text("Timers") #[color: 0xE8E9EC, size: 24, weight: medium]
-
-        Column #[bg: 0x1E1E2A, radius: 12, p: 20, gap: 4, max_width: 560] {
-            Text("Open for") #[color: 0x9AA0AC, size: 13]
-            Text("{seconds}s") #[color: 0xE8E9EC, size: 40, weight: medium]
-        }
-
-        Column #[bg: 0x1E1E2A, radius: 12, p: 20, gap: 4, max_width: 560] {
-            Text("The clock, read by `now()`") #[color: 0x9AA0AC, size: 13]
-            Text("{time.formatDate("ddd D MMM, HH:mm:ss")}")
-                #[color: 0xE8E9EC, size: 24, weight: medium]
-            Row #[gap: 12, align: center, mt: 8] {
-                Button("Stamp it") #[..action]
-                    => stamped = now()
-                Text("{stamped == "" ? "not stamped" : stamped}")
-                    #[color: 0x9AA0AC, size: 14]
+    k.Page(title: "Timers", name: "timers") {
+        Column #[p: 32, gap: 16, grow: 1] {
+            Row #[gap: 16, max_width: 640] {
+                Column #[bg: t.paper000, p: 24, gap: 8, grow: 1] {
+                    Text("Open for") #[typo: t.labelMd, color: t.ink200]
+                    Text("{seconds}s") #[typo: t.monoNumeral, color: t.ink100]
+                }
+                Column #[bg: t.paper000, p: 24, gap: 8, grow: 1] {
+                    Text("Scoped timer") #[typo: t.labelMd, color: t.ink200]
+                    Text("{beats}") #[typo: t.monoNumeral, color: live ? t.ink100 : t.ink300]
+                }
             }
-        }
 
-        // Appears three seconds in, once. Leave it running: it never
-        // reappears, because `after` is one-shot.
-        when revealed {
-            Row #[gap: 8, align: center] {
-                Text("✓") #[color: 0x8FD19E, size: 16]
-                Text("`after 3s` fired, and will not fire again")
-                    #[color: 0x9AA0AC, size: 14]
+            Column #[bg: t.paper000, p: 24, gap: 8, max_width: 640] {
+                Text("The clock, read by `now()`") #[typo: t.labelMd, color: t.ink200]
+                Text("{time.formatDate("ddd D MMM, HH:mm:ss")}") #[typo: t.monoMd, color: t.ink100]
+                Row #[gap: 16, align: center] {
+                    k.Button(label: "Stamp it", on_tap: { stamped = now() })
+                    Text("{stamped == "" ? "not stamped" : stamped}") #[
+                        typo: t.monoSm,
+                        color: t.ink200,
+                    ]
+                }
             }
-        }
 
-        Row #[gap: 12, align: center] {
-            Button(live ? "Stop the scoped timer" : "Start it again") #[..action]
-                => { live = !live }
-            Text("Beats: {beats}") #[color: 0x9AA0AC, size: 14]
-        }
-
-        // The scoped timer lives inside the `when`, so collapsing the panel
-        // cancels it (nothing survives the scope that started it) and
-        // re-opening arms a fresh one. Watch `beats` freeze and resume.
-        when live {
-            Column #[bg: 0x1E1E2A, radius: 12, p: 20, gap: 4, max_width: 560] {
-                every 500ms => { beats = beats + 1 }
-                Text("Scoped timer running") #[color: 0x9AA0AC, size: 13]
-                Text("{beats}") #[color: 0xE8E9EC, size: 28, weight: medium]
+            // Appears three seconds in, once. Leave it running: it never
+            // reappears, because `after` is one-shot.
+            when revealed {
+                Row #[gap: 8, align: center] {
+                    Text("✓") #[typo: t.labelLg, color: t.success500]
+                    Text("`after 3s` fired, and will not fire again") #[
+                        typo: t.bodySm,
+                        color: t.ink200,
+                    ]
+                }
             }
-        } else {
-            Text("Scoped timer cancelled, so `beats` is frozen")
-                #[color: 0x9AA0AC, size: 13]
+
+            Row #[gap: 16, align: center] {
+                k.Button(
+                    label: live ? "Stop the scoped timer" : "Start it again",
+                    on_tap: { live = !live },
+                )
+                // The scoped timer lives inside the `when`, so collapsing it
+                // cancels it (nothing survives the scope that started it) and
+                // re-opening arms a fresh one. Watch `beats` freeze and resume.
+                when live {
+                    Row {
+                        every 500ms => { beats = beats + 1 }
+                        Text("Running, every 500ms") #[typo: t.bodySm, color: t.ink200]
+                    }
+                } else {
+                    Text("Cancelled, so `beats` is frozen") #[typo: t.bodySm, color: t.ink200]
+                }
+            }
         }
     }
 }

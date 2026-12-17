@@ -2,8 +2,9 @@
 
 This is the source of truth for how Byard looks: the mark, the colours, the
 type, the shapes, the motion, and the rules for using them. The home page
-(`site/`), the guide (`docs/guide/byard.css`) and the sample
-[`identity`](../../crates/byard-cli/examples/identity) are built from it. When
+(`site/`), the guide (`docs/guide/byard.css`) and every example, through the
+[`kit`](../../crates/byard-cli/examples/assets) package they share, are built
+from it. When
 one of them and this page disagree, this page wins and the other is a bug.
 
 Byard's identity is its own. It is not Material 3: that look lives in
@@ -90,8 +91,8 @@ Byard's icons are in `assets/icons`, one SVG each, drawn by
 
 ## Colour
 
-Every value below is in `crates/byard-cli/examples/identity/byard.toml`, light
-and dark, under the same names (`paper_100` there is `t.paper100` in byld).
+Every value below is in `crates/byard-cli/examples/assets/byard.toml`, the
+theme of the examples' `kit`, light and dark, under the same names (`paper_100` there is `t.paper100` in byld).
 
 | Token | Light | Dark | For |
 |-------|-------|------|-----|

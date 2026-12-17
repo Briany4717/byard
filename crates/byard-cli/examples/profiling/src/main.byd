@@ -399,9 +399,12 @@
 //     honest reading of a static frame's cost (RFC-0010).
 //   • "Long text", mounts a wrapping paragraph, so the text measure protocol
 //     runs *inside* layout. `layout.taffy` rises; nothing else does.
-//   • tapping the big button, one dispatch's worth of `interp.dispatch_events`
+//   • tapping "Tap me", one dispatch's worth of `interp.dispatch_events`
 //     on the frame it lands.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var dense = false
     var animate = true
     var longText = false
@@ -412,95 +415,100 @@ View Main() {
     let cells = ["1", "2", "3", "4", "5", "6", "7", "8",
         "9", "10", "11", "12", "13", "14", "15", "16"]
 
-    let chip = style {
-        radius: 20, height: 36, p: (horizontal: 16), color: 0xE6E1E5, bg: 0x2B2930
-        on selected { bg: 0x4A4458, color: 0xD0BCFF }
-    }
+    let caption = style { typo: t.bodySm, color: t.ink200 }
 
-    Column #[bg: 0x101014, p: 24, gap: 16, grow: 1] {
-        Column #[gap: 4] {
-            Text("Instrumentation") #[color: 0xE8E9EC, size: 22, weight: medium]
+    k.Page(title: "Instrumentation", name: "profiling") {
+        Column #[p: 32, gap: 24, grow: 1] {
             Text("The demo is the block in your terminal. Move one control at a time and watch which row responds.")
-                #[color: 0x9AA0AC, size: 13]
-        }
+                #[typo: t.bodyMd, color: t.ink200, max_width: 640]
 
-        // ── the controls ──────────────────────────────────────────────────
-        // A control that is on is lit, rather than saying ON.
-        Row #[gap: 8, align: center] {
-            Button("Dense tree") #[..chip, selected: dense] => dense = !dense
-            Button("Animate") #[..chip, selected: animate] => animate = !animate
-            Button("Long text") #[..chip, selected: longText] => longText = !longText
-        }
+            // ── the controls ──────────────────────────────────────────────────
+            // A control that is on is solid ink, rather than saying ON.
+            Row #[gap: 8, align: center] {
+                Switch(label: "Dense tree", on: dense, on_tap: { dense = !dense })
+                Switch(label: "Animate", on: animate, on_tap: { animate = !animate })
+                Switch(label: "Long text", on: longText, on_tap: { longText = !longText })
+            }
 
-        // ── interp.dispatch_events ────────────────────────────────────────
-        //
-        // A hit test, a gesture, one handler. Nothing else in the frame
-        // changes shape, so this is the only row that should move when you
-        // press it.
-        Row #[gap: 12, align: center] {
-            Button("Tap me") #[
-                bg: 0x6750A4,
-                radius: 12,
-                height: 44,
-                p: (horizontal: 32),
-                color: 0xE6E1E5,
-                size: 16,
-            ] => taps++
-            Text("{taps} taps dispatched") #[color: 0x938F99, size: 14]
-        }
+            // ── interp.dispatch_events ────────────────────────────────────────
+            //
+            // A hit test, a gesture, one handler. Nothing else in the frame
+            // changes shape, so this is the only row that should move when you
+            // press it.
+            Row #[gap: 12, align: center] {
+                k.Button(label: "Tap me", primary: true, on_tap: { taps++ })
+                Text("{taps} taps dispatched") #[typo: t.monoSm, color: t.ink200]
+            }
 
-        // ── interp.tick + interp.render + encode.frame ────────────────────
-        //
-        // An endless animation is what keeps frames flowing at all: with it
-        // off and the scene still, the runner parks and the telemetry block
-        // stops appearing, a frame that is not drawn costs nothing, and the
-        // readout says so rather than reporting a comfortable number for work
-        // that never happened.
-        Row #[gap: 16, align: center] {
-            when animate {
-                Box #[
-                    width: 46,
-                    height: 46,
-                    origin: center,
-                    rotate: 360deg with anim.linear(1200ms, from: 0deg, repeat: infinite),
-                ] {
-                    Canvas #[width: 46, height: 46] {
-                        arc(cx: 23, cy: 23, r: 18, stroke: 0x36323C, stroke_width: 4)
-                        arc(cx: 23, cy: 23, r: 18, start: -90, sweep: 240,
-                            stroke: 0xD0BCFF, stroke_width: 4, cap: round)
+            // ── interp.tick + interp.render + encode.frame ────────────────────
+            //
+            // An endless animation is what keeps frames flowing at all: with it
+            // off and the scene still, the runner parks and the telemetry block
+            // stops appearing, a frame that is not drawn costs nothing, and the
+            // readout says so rather than reporting a comfortable number for work
+            // that never happened.
+            Row #[gap: 16, align: center] {
+                when animate {
+                    Box #[
+                        width: 46,
+                        height: 46,
+                        origin: center,
+                        rotate: 360deg with anim.linear(1200ms, from: 0deg, repeat: infinite),
+                    ] {
+                        Canvas #[width: 46, height: 46] {
+                            arc(cx: 23, cy: 23, r: 18, stroke: t.paper200, stroke_width: 4)
+                            arc(cx: 23, cy: 23, r: 18, start: -90, sweep: 240,
+                                stroke: t.signal500, stroke_width: 4, cap: round)
+                        }
                     }
                 }
+                Text(animate ? "frames are being produced, the block prints once a second"
+                        : "parked: no frames, no samples, no block")
+                    #[..caption, shrink: 1]
             }
-            Text(animate ? "frames are being produced, the block prints once a second"
-                    : "parked: no frames, no samples, no block")
-                #[color: 0x938F99, size: 13]
-        }
 
-        // ── layout.taffy, via the text measure protocol ───────────────────
-        when longText {
-            Box #[bg: 0x1B1B22, radius: 12, p: 16, max_width: 668] {
-                Text("Wrapping text is measured inside layout, not before it: Taffy calls back into the shaper with the width the parent is offering, and the paragraph's height falls out of that. Mounting this block therefore moves layout.taffy and nothing else, the interpreter did no more work than it did a frame ago, and the tax row shows that, which is the whole point of separating self-time from inclusive time.")
-                    #[color: 0xCCD2E0, size: 14]
+            // ── layout.taffy, via the text measure protocol ───────────────────
+            when longText {
+                Box #[bg: t.paper000, radius: t.radius0, p: 16, max_width: 668] {
+                    Text("Wrapping text is measured inside layout, not before it: Taffy calls back into the shaper with the width the parent is offering, and the paragraph's height falls out of that. Mounting this block therefore moves layout.taffy and nothing else, the interpreter did no more work than it did a frame ago, and the tax row shows that, which is the whole point of separating self-time from inclusive time.")
+                        #[typo: t.bodyMd, color: t.ink100]
+                }
             }
-        }
 
-        // ── layout.taffy + encode.frame, via sheer node count ─────────────
-        //
-        // 256 leaves under 16 containers. The atlas is rebuilt from scratch
-        // every frame, so this is a direct reading of how the current layout
-        // path scales with node count.
-        when dense {
-            Column #[gap: 3] {
-                Text("256 nodes mounted, watch layout.taffy and encode.frame")
-                    #[color: 0x938F99, size: 12]
-                for r in cells {
-                    Row #[gap: 3] {
-                        for c in cells {
-                            Box #[width: 38, height: 12, radius: 3, bg: 0x2B2930] {}
+            // ── layout.taffy + encode.frame, via sheer node count ─────────────
+            //
+            // 256 leaves under 16 containers. The atlas is rebuilt from scratch
+            // every frame, so this is a direct reading of how the current layout
+            // path scales with node count.
+            when dense {
+                Column #[gap: 3] {
+                    Text("256 nodes mounted, watch layout.taffy and encode.frame") #[..caption]
+                    for r in cells {
+                        Row #[gap: 3] {
+                            for c in cells {
+                                Box #[width: 24, height: 12, radius: t.radius0, bg: t.line100] {}
+                            }
                         }
                     }
                 }
             }
         }
     }
+}
+
+// One of the controls: solid ink while it is on, outlined in ink while it is off.
+View Switch(label: Str, on: Bool, on_tap: Fn()) {
+    inject Theme as t
+
+    Button(label) #[
+        selected: on,
+        radius: t.radius1,
+        height: 36,
+        p: (horizontal: 16),
+        typo: t.labelLg,
+        bg: on ? t.ink100 : t.paper000,
+        color: on ? t.paper100 : t.ink100,
+        border: t.ink100,
+        border_width: 1.5,
+    ] => on_tap()
 }

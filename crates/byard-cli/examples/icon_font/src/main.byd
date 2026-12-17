@@ -3,7 +3,7 @@
 //
 // Run it (from the repo root):
 //   cargo run -p byard-cli -- shot crates/byard-cli/examples/icon_font -o icons.png
-//   cargo run -p byard-cli -- shot crates/byard-cli/examples/icon_font --tap 48,470 -o liked.png
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/icon_font --tap 80,480 -o liked.png
 //
 // What to verify visually:
 //   1. Row one is outline icons (FILL 0), row two the same four filled
@@ -12,43 +12,57 @@
 //   3. Tap the big heart and its fill springs from 0 to 1. The icon is an
 //      ordinary `Text`; the axis is animated with `with` like any value.
 //   4. `bundle` ships only the glyphs used here: see the README for sizes.
+//
+// The icons are glyphs of a variable font, which is the subject, so they set
+// their own size.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var liked = false
 
-    Column #[bg: 0x0E1116, p: 28, gap: 18, grow: 1] {
-        Text("Icon font") #[size: 26, weight: 500, color: 0xE7ECF2]
+    let axis = style { typo: t.monoSm, color: t.ink300 }
 
-        Text("FILL 0") #[size: 12, color: 0x69737F]
-        Row #[gap: 18] {
-            Text("favorite") #[font: symbols, size: 48, color: 0xE7ECF2, variations: (FILL: 0)]
-            Text("home") #[font: symbols, size: 48, color: 0xE7ECF2, variations: (FILL: 0)]
-            Text("search") #[font: symbols, size: 48, color: 0xE7ECF2, variations: (FILL: 0)]
-            Text("settings") #[font: symbols, size: 48, color: 0xE7ECF2, variations: (FILL: 0)]
-        }
+    k.Page(title: "Icon font", name: "icon_font") {
+        Column #[p: 32, gap: 16, grow: 1] {
+            Text("FILL 0") #[..axis]
+            Row #[gap: 16] {
+                Text("favorite") #[font: symbols, size: 48, color: t.ink100, variations: (FILL: 0)]
+                Text("home") #[font: symbols, size: 48, color: t.ink100, variations: (FILL: 0)]
+                Text("search") #[font: symbols, size: 48, color: t.ink100, variations: (FILL: 0)]
+                Text("settings") #[font: symbols, size: 48, color: t.ink100, variations: (FILL: 0)]
+            }
 
-        Text("FILL 1") #[size: 12, color: 0x69737F]
-        Row #[gap: 18] {
-            Text("favorite") #[font: symbols, size: 48, color: 0xE8734A, variations: (FILL: 1)]
-            Text("home") #[font: symbols, size: 48, color: 0xE8734A, variations: (FILL: 1)]
-            Text("search") #[font: symbols, size: 48, color: 0xE8734A, variations: (FILL: 1)]
-            Text("settings") #[font: symbols, size: 48, color: 0xE8734A, variations: (FILL: 1)]
-        }
+            Text("FILL 1") #[..axis]
+            Row #[gap: 16] {
+                Text("favorite") #[font: symbols, size: 48, color: t.ink100, variations: (FILL: 1)]
+                Text("home") #[font: symbols, size: 48, color: t.ink100, variations: (FILL: 1)]
+                Text("search") #[font: symbols, size: 48, color: t.ink100, variations: (FILL: 1)]
+                Text("settings") #[font: symbols, size: 48, color: t.ink100, variations: (FILL: 1)]
+            }
 
-        Text("wght 100, 400, 700") #[size: 12, color: 0x69737F]
-        Row #[gap: 18] {
-            Text("star") #[font: symbols, size: 48, color: 0xE7ECF2, variations: (wght: 100)]
-            Text("star") #[font: symbols, size: 48, color: 0xE7ECF2, variations: (wght: 400)]
-            Text("star") #[font: symbols, size: 48, color: 0xE7ECF2, variations: (wght: 700)]
-        }
+            Text("wght 100, 400, 700") #[..axis]
+            Row #[gap: 16] {
+                Text("star") #[font: symbols, size: 48, color: t.ink100, variations: (wght: 100)]
+                Text("star") #[font: symbols, size: 48, color: t.ink100, variations: (wght: 400)]
+                Text("star") #[font: symbols, size: 48, color: t.ink100, variations: (wght: 700)]
+            }
 
-        Text("Tap the heart") #[size: 12, color: 0x69737F]
-        Box #[width: 96, height: 96, tap => liked = !liked] {
-            Text("favorite") #[
-                font: symbols,
-                size: 72,
-                color: liked ? 0xE8734A : 0x9AA3AE,
-                variations: (FILL: liked ? 1 : 0 with anim.spring(stiffness: 180, damping: 19)),
-            ]
+            Text("Tap the heart") #[typo: t.bodySm, color: t.ink200]
+            Box #[
+                width: 96,
+                height: 96,
+                a11y_role: button,
+                a11y_label: "Like",
+                tap => liked = !liked,
+            ] {
+                Text("favorite") #[
+                    font: symbols,
+                    size: 72,
+                    color: liked ? t.signal600 : t.ink300,
+                    variations: (FILL: liked ? 1 : 0 with t.springSettle),
+                ]
+            }
         }
     }
 }

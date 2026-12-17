@@ -5,9 +5,12 @@
 //   cd crates/byard-cli/examples/area_chart
 //   cargo run -p byard-cli -- dev
 //
+// Or draw it without a window:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/area_chart --size 520x900 -o area.png
+//
 // What to verify visually:
 //   1. The area under the temperature curve is filled with a vertical fade,
-//      opaque at the curve and transparent at the baseline. That is the same
+//      amber at the curve and transparent at the baseline. That is the same
 //      three-stop ramp a `Box`'s `gradient:` paints, read by the same parser
 //      and interpolated by the same shader.
 //   2. Drag the slider. The curve's shape changes every frame, and the fill
@@ -21,93 +24,100 @@
 //      writes one `line` per sample. Press "Another week" and the same path
 //      redraws from the new numbers; press nothing and it is not tessellated
 //      again.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var peak: Float = 120.0
     var week: List<Float> = [14.0, 17.5, 21.0, 19.0, 24.5, 22.0, 16.0]
     var other = false
 
-    ScrollView #[bg: 0x14141C, grow: 1] {
-        Column #[p: 32, gap: 16, align: start] {
-            Column #[gap: 4] {
-                Text("Weather trends") #[color: 0xF2F2F7, size: 22, weight: medium]
+    let plate = style {
+        bg: t.paper000,
+        border: t.line100,
+        border_width: 1,
+        radius: t.radius0,
+        p: 16
+    }
+    let caption = style { typo: t.bodySm, color: t.ink200 }
+
+    k.Page(title: "Filled paths and area charts", name: "area_chart") {
+        ScrollView #[grow: 1] {
+            Column #[p: 32, gap: 16, align: start] {
                 Text("A filled Bézier path, faded from the curve to the baseline")
-                    #[color: 0x9A9AA8, size: 14]
-            }
+                    #[typo: t.bodyMd, color: t.ink200, max_width: 640]
 
-            Box #[bg: 0x1C1C26, radius: 16, p: 16] {
-                Canvas #[width: 540, height: 200] {
-                    // The area: baseline, up to the first sample, along the curve,
-                    // back down, closed. `gradient:` is the RFC-0035 descriptor,
-                    // spelled exactly as it is on a box.
-                    path(
-                        fill: 0x00000000,
-                        gradient: (kind: linear, angle: 90deg,
-                            from: 0xFFF2B36B, mid: 0x66F2B36B, to: 0x00F2B36B)
-                    ) {
-                        move(0, 200)
-                        line(0, 150)
-                        cubic(90, 60, 180, peak, 270, 110)
-                        cubic(360, 100, 450, 40, 540, 90)
-                        line(540, 200)
-                        close()
-                    }
+                Box #[..plate] {
+                    Canvas #[width: 420, height: 200] {
+                        // The area: baseline, up to the first sample, along the
+                        // curve, back down, closed. `gradient:` is the RFC-0035
+                        // descriptor, spelled exactly as it is on a box.
+                        path(
+                            fill: t.signal500.alpha(0),
+                            gradient: (kind: linear, angle: 90deg,
+                                from: t.signal500, mid: t.signal500.alpha(0.4),
+                                to: t.signal500.alpha(0))
+                        ) {
+                            move(0, 200)
+                            line(0, 150)
+                            cubic(70, 60, 140, peak, 210, 110)
+                            cubic(280, 100, 350, 40, 420, 90)
+                            line(420, 200)
+                            close()
+                        }
 
-                    // The curve itself, stroked on top (Tier-1, unchanged).
-                    bezier(0, 150, 90, 60, 180, peak, 270, 110,
-                        stroke: 0xFFF2B36B, stroke_width: 3, cap: round)
-                    bezier(270, 110, 360, 100, 450, 40, 540, 90,
-                        stroke: 0xFFF2B36B, stroke_width: 3, cap: round)
-                }
-            }
-
-            Row #[gap: 16, align: center] {
-                Text("peak") #[color: 0x9A9AA8, size: 14, width: 48]
-                Slider #[bind: peak, min: 20.0, max: 190.0, step: 1.0, width: 444, height: 28]
-                Text("{peak:.0}") #[color: 0xF2F2F7, size: 14]
-            }
-
-            Box #[bg: 0x1C1C26, radius: 16, p: 16] {
-                Canvas #[width: 540, height: 120] {
-                    // A ring, by fill rule alone: the outer square and the inner
-                    // one are traced the same direction, so `even_odd` leaves the
-                    // middle out and `nonzero` would fill it solid.
-                    path(fill: 0xFFC9CDD6, winding: even_odd) {
-                        move(210, 10) line(330, 10) line(330, 110) line(210, 110) close()
-                        move(240, 35) line(300, 35) line(300, 85) line(240, 85) close()
+                        // The curve itself, stroked on top (Tier-1, unchanged).
+                        bezier(0, 150, 70, 60, 140, peak, 210, 110,
+                            stroke: t.ink100, stroke_width: 3, cap: round)
+                        bezier(210, 110, 280, 100, 350, 40, 420, 90,
+                            stroke: t.ink100, stroke_width: 3, cap: round)
                     }
                 }
-            }
 
-            Text("From data: one line per sample, written by a for")
-                #[color: 0x9A9AA8, size: 14, mt: 8]
-            Box #[bg: 0x1C1C26, radius: 16, p: 16] {
-                Canvas #[width: 540, height: 160] {
-                    // 90 px between samples, 5 px per degree, up from the baseline.
-                    path(
-                        fill: 0x00000000,
-                        gradient: (kind: linear, angle: 90deg,
-                            from: 0xFFF2B36B, mid: 0x66F2B36B, to: 0x00F2B36B)
-                    ) {
-                        move(0, 160)
-                        for i, t in week { line(i * 90, 160 - t * 5) }
-                        line(540, 160)
-                        close()
+                Row #[gap: 16, align: center] {
+                    Text("Peak") #[typo: t.labelMd, color: t.ink200, width: 48]
+                    Slider #[bind: peak, min: 20.0, max: 190.0, step: 1.0, width: 300, height: 28]
+                    k.Readout(value: "{peak:.0}")
+                }
+
+                Box #[..plate] {
+                    Canvas #[width: 420, height: 120] {
+                        // A ring, by fill rule alone: the outer square and the
+                        // inner one are traced the same direction, so `even_odd`
+                        // leaves the middle out and `nonzero` would fill it solid.
+                        path(fill: t.ink100, winding: even_odd) {
+                            move(150, 10) line(270, 10) line(270, 110) line(150, 110) close()
+                            move(180, 35) line(240, 35) line(240, 85) line(180, 85) close()
+                        }
                     }
                 }
-            }
-            Row #[gap: 16, align: center] {
-                Button("Another week") #[
-                    bg: 0x2A2A36,
-                    radius: 8,
-                    height: 36,
-                    p: (horizontal: 16),
-                    color: 0xF2F2F7,
-                ] => {
-                    other = !other
-                    week = other ? [22.0, 12.0, 15.5, 27.0, 18.0, 13.0, 25.0]
-                        : [14.0, 17.5, 21.0, 19.0, 24.5, 22.0, 16.0]
+
+                Text("From data: one line per sample, written by a for") #[..caption, mt: 8]
+                Box #[..plate] {
+                    Canvas #[width: 420, height: 160] {
+                        // 70 px between samples, 5 px per degree, up from the
+                        // baseline.
+                        path(
+                            fill: t.ink100.alpha(0),
+                            gradient: (kind: linear, angle: 90deg,
+                                from: t.ink100.alpha(0.6), mid: t.ink100.alpha(0.25),
+                                to: t.ink100.alpha(0))
+                        ) {
+                            move(0, 160)
+                            for i, temp in week { line(i * 70, 160 - temp * 5) }
+                            line(420, 160)
+                            close()
+                        }
+                    }
                 }
-                Text("High {week.max()}°, low {week.min()}°") #[color: 0x9A9AA8, size: 14]
+                Row #[gap: 16, align: center] {
+                    k.Button(label: "Another week", primary: true, on_tap: {
+                        other = !other
+                        week = other ? [22.0, 12.0, 15.5, 27.0, 18.0, 13.0, 25.0]
+                            : [14.0, 17.5, 21.0, 19.0, 24.5, 22.0, 16.0]
+                    })
+                    Text("High {week.max()}°, low {week.min()}°") #[typo: t.monoSm, color: t.ink200]
+                }
             }
         }
     }

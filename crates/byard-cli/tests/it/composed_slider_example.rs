@@ -71,14 +71,14 @@ fn a_drag_follows_the_pointer_and_a_press_jumps() {
         "drag",
         &[
             "--hold",
-            "60,80",
+            "60,147",
             "--hover",
-            "900,80",
+            "900,147",
             "--release",
-            "900,80",
+            "900,147",
         ],
     );
     assert!(drag.contains(r#"= "100 percent""#), "{drag}");
-    let press = dump("press", &["--tap", "180,80"]);
+    let press = dump("press", &["--tap", "188,147"]);
     assert!(press.contains(r#"= "50 percent""#), "{press}");
 }

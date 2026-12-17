@@ -86,10 +86,15 @@ const KEY_LEFT: u32 = 0xff51;
 const KEY_UP: u32 = 0xff52;
 const KEY_RIGHT: u32 = 0xff53;
 const KEY_DOWN: u32 = 0xff54;
+const KEY_PAGE_UP: u32 = 0xff55;
+const KEY_PAGE_DOWN: u32 = 0xff56;
 const KEY_END: u32 = 0xff57;
+const KEY_INSERT: u32 = 0xff63;
+/// `XK_F1`; `XK_F2` to `XK_F24` follow it one by one.
+const KEY_F1: u32 = 0xffbe;
+const KEY_F24: u32 = 0xffd5;
 const KEY_MENU: u32 = 0xff67;
 const KEY_KP_ENTER: u32 = 0xff8d;
-const KEY_F10: u32 = 0xffc7;
 const KEY_ISO_LEFT_TAB: u32 = 0xfe20;
 const KEY_DELETE: u32 = 0xffff;
 const KEY_SPACE: u32 = 0x20;
@@ -114,7 +119,10 @@ pub(crate) fn key_name(keysym: u32, character: &str) -> String {
         KEY_DOWN => "ArrowDown",
         KEY_HOME => "Home",
         KEY_END => "End",
-        KEY_F10 => "F10",
+        KEY_PAGE_UP => "PageUp",
+        KEY_PAGE_DOWN => "PageDown",
+        KEY_INSERT => "Insert",
+        KEY_F1..=KEY_F24 => return format!("F{}", keysym - KEY_F1 + 1),
         KEY_MENU => "ContextMenu",
         _ => {
             return if character.chars().any(char::is_control) {
@@ -244,9 +252,9 @@ mod tests {
         assert_eq!(key_name(0x61, "a"), "a");
         assert_eq!(key_name(0x41, "A"), "A");
         assert_eq!(key_name(0x00e9, "é"), "é");
-        // Shift, F5, a key with no character: not modelled.
+        // Shift, Print, a key with no character: not modelled.
         assert_eq!(key_name(0xffe1, ""), "");
-        assert_eq!(key_name(0xffc2, ""), "");
+        assert_eq!(key_name(0xff61, ""), "");
         // A control character is a key, not a name.
         assert_eq!(key_name(0x1, "\u{1}"), "");
     }
@@ -285,6 +293,12 @@ mod tests {
     #[test]
     fn menu_and_f10_keysyms_map_to_engine_names() {
         assert_eq!(key_name(KEY_MENU, ""), "ContextMenu");
-        assert_eq!(key_name(KEY_F10, ""), "F10");
+        assert_eq!(key_name(0xffc7, ""), "F10");
+        assert_eq!(key_name(KEY_F1, ""), "F1");
+        assert_eq!(key_name(0xffc2, ""), "F5");
+        assert_eq!(key_name(KEY_F24, ""), "F24");
+        assert_eq!(key_name(KEY_PAGE_UP, ""), "PageUp");
+        assert_eq!(key_name(KEY_PAGE_DOWN, ""), "PageDown");
+        assert_eq!(key_name(KEY_INSERT, ""), "Insert");
     }
 }

@@ -4,11 +4,10 @@
 //
 // This example exists to be *broken on purpose*. It is a scene with enough
 // colour and structure that you can tell whether it is still there behind the
-// overlay, and a drag handle you can hold to make the gate fire.
+// overlay, and a button you can hold to make the gate fire.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/error_overlay
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/error_overlay
 //
 // ── 1. THE BLURRED BACKDROP (RFC-0006 §3.4) ───────────────────────────────
 //
@@ -59,7 +58,7 @@
 // developer holding a drag while a save queued behind the gate saw an
 // application that had simply stopped responding to their edits.
 //
-//   • Press and HOLD the mouse button on the drag strip below.
+//   • Press and HOLD the mouse button on the "Hold me" button below.
 //   • While holding, save a structure-incompatible change, add or remove a
 //     whole element, e.g. delete the last `Text(…)` line.
 //   • The statusline shows `↻ pending` in amber. Nothing else changes: the
@@ -83,61 +82,60 @@
 //    12 |         Box #[bgg: 0x6750A4] {}
 //       |               ^^^
 //
-// The first line is byte-identical to what it has always been and carries no
+// (The line and column depend on where you broke it.) The first line is
+// byte-identical to what it has always been and carries no
 // escapes at all, even with `CLICOLOR_FORCE=1`, editor problem matchers parse
 // it, and breaking one makes an integration go *quiet* rather than fail. The
 // colour is on the block beneath it. `--short` drops the block entirely, for
 // scripts:
 //
 //   cargo run -p byard-cli -- check --short crates/byard-cli/examples/error_overlay
+use kit as k
+
 View Main() {
+    inject Theme as t
     var drags = 0
 
-    // `on pressed` is the engine's live interaction state, so the strip
-    // visibly reacts while you hold it, which matters here, because holding
-    // it is the whole instruction.
-    let strip = style {
-        bg: 0x2B2930, radius: 12, p: (vertical: 20, horizontal: 24), color: 0xE6E1E5
-        on hover { bg: 0x36323C }
-        on pressed { bg: 0x4A4458 }
-    }
-
-    Column #[bg: 0x101014, p: 32, gap: 20, grow: 1] {
-        Column #[gap: 4] {
-            Text("The dev runner's three promises")
-                #[color: 0xE8E9EC, size: 22, weight: medium]
-            Text("Break this file and save. The scene should still be here, blurred, behind the overlay.")
-                #[color: 0x9AA0AC, size: 14]
-        }
-
-        // Deliberately colourful and structured: a blurred field of one flat
-        // colour would prove nothing about whether the view is really behind
-        // the overlay.
-        Row #[gap: 12] {
-            Box #[width: 150, height: 90, radius: 14, bg: 0x6750A4] {}
-            Box #[width: 150, height: 90, radius: 14, bg: 0x386A20] {}
-            Box #[width: 150, height: 90, radius: 14, bg: 0xB3261E] {}
-            Box #[width: 150, height: 90, radius: 14, bg: 0xE8B931] {}
-        }
-
-        Box #[bg: 0x1B1B22, radius: 12, p: 20, width: 636] {
-            Column #[gap: 8] {
-                Text("Readable text, so you can check you cannot read it through the blur.")
-                    #[color: 0xCCD2E0, size: 15]
-                Text("If any of this is legible behind the overlay the backdrop is too weak: a readable background competes with the error text for the same attention.")
-                    #[color: 0x938F99, size: 13]
+    k.Page(title: "Error overlay", name: "error_overlay") {
+        Column #[p: 32, gap: 24, grow: 1] {
+            Column #[gap: 8, max_width: 640] {
+                Text("The dev runner's three promises") #[typo: t.headlineSm, color: t.ink100]
+                Text("Break this file and save. The scene should still be here, blurred, behind the overlay.")
+                    #[typo: t.bodyMd, color: t.ink200]
             }
+
+            // Deliberately colourful and structured: a blurred field of one flat
+            // colour would prove nothing about whether the view is really behind
+            // the overlay. The colours are the point, so they are written as
+            // values inside the bracket.
+            k.Bracket {
+                Row #[gap: 8] {
+                    Box #[width: 90, height: 72, radius: t.radius1, bg: 0x6750A4] {}
+                    Box #[width: 90, height: 72, radius: t.radius1, bg: 0x386A20] {}
+                    Box #[width: 90, height: 72, radius: t.radius1, bg: 0xB3261E] {}
+                    Box #[width: 90, height: 72, radius: t.radius1, bg: 0xE8B931] {}
+                }
+            }
+
+            Column #[bg: t.paper000, p: 20, gap: 8, max_width: 640] {
+                Text("Readable text, so you can check you cannot read it through the blur.")
+                    #[typo: t.bodyMd, color: t.ink100]
+                Text("If any of this is legible behind the overlay the backdrop is too weak: a readable background competes with the error text for the same attention.")
+                    #[typo: t.bodySm, color: t.ink200]
+            }
+
+            // The hold target, for the `↻ pending` gate.
+            //
+            // Press and HOLD here, save a structure-incompatible change, and watch
+            // the statusline rather than the window. The reload waits behind the
+            // gate for as long as the pointer is down. The button's stems turn
+            // amber while it is held, so you can see that it is.
+            k.Button(label: "Hold me, then save a structural change", primary: true, on_tap: {
+                drags++
+            })
+
+            Text("{drags} gesture(s) completed, and the count survives every reload")
+                #[typo: t.bodySm, color: t.ink200]
         }
-
-        // ── the hold target, for the `↻ pending` gate ─────────────────────
-        //
-        // Press and HOLD here, save a structure-incompatible change, and watch
-        // the statusline rather than the window. The reload waits behind the
-        // gate for as long as the pointer is down.
-        Button("Hold me, then save a structural change") #[..strip, width: 636]
-            => drags++
-
-        Text("{drags} gesture(s) completed, and the count survives every reload")
-            #[color: 0x938F99, size: 13]
     }
 }

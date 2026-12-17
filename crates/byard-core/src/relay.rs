@@ -594,6 +594,24 @@ impl InputSender {
         Self { tx }
     }
 
+    /// Acknowledges each destroy request after the host has applied a batch
+    /// of changes, including requests for views that failed to mount.
+    /// Returns whether any acknowledgements were queued for the logic thread.
+    pub fn finish_platform_changes(&self, changes: &[crate::render::PlatformViewChange]) -> bool {
+        let mut sent = false;
+        for change in changes {
+            if let crate::render::PlatformViewChange::Destroy { view } = change {
+                self.send(InputEvent {
+                    kind: crate::EventKind::PlatformEvent,
+                    payload: Some(crate::InputPayload::PlatformDestroyed { view: *view }),
+                    ..InputEvent::default()
+                });
+                sent = true;
+            }
+        }
+        sent
+    }
+
     /// Queues `event` for the next logic tick.
     pub fn send(&self, event: InputEvent) {
         let _ = self.tx.send(event);
@@ -717,6 +735,12 @@ impl Relay {
     #[must_use]
     pub fn input_sender(&self) -> InputSender {
         InputSender::new(self.input_tx.clone())
+    }
+
+    pub(crate) fn finish_platform_changes(&self, changes: &[crate::render::PlatformViewChange]) {
+        if !changes.is_empty() && self.input_sender().finish_platform_changes(changes) {
+            self.wake_logic();
+        }
     }
 
     /// Queues one change to a platform view for the main thread, in order

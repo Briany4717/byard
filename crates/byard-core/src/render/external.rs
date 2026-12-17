@@ -640,6 +640,169 @@ impl ExternalBackend {
     }
 }
 
+/// Packed DRM pixel formats and modifiers importable by Byard's Vulkan device.
+#[cfg(all(target_os = "linux", feature = "platform-textures"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DmaBufSupport {
+    /// The primary node corresponding to the render node.
+    pub primary_node: std::path::PathBuf,
+    /// The render node backing this Vulkan device.
+    pub render_node: std::path::PathBuf,
+    /// Supported pairs of DRM fourcc and DRM modifier for sRGB sampling.
+    pub formats: Vec<(u32, u64)>,
+}
+
+/// Formats shared by the compositor and the texture importer, in compositor order.
+#[cfg(all(target_os = "linux", feature = "external-textures"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompositorDmaBufFeedback {
+    /// DRM fourcc and modifier pairs.
+    pub formats: Vec<(u32, u64)>,
+}
+
+/// Completion callbacks delivered by a Wayland subsurface presenter to a producer.
+#[cfg(all(target_os = "linux", feature = "external-textures"))]
+pub trait SubsurfaceCallbacks: Send + Sync + 'static {
+    /// Called when the compositor's `wl_surface.frame` callback fires after
+    /// committing `buffer_id`.
+    fn rendered(&self, buffer_id: u64);
+
+    /// Called once the compositor has finished reading the buffer.
+    fn released(&self, buffer_id: u64);
+}
+
+/// Result of offering a producer frame to a Wayland subsurface presenter.
+#[cfg(all(target_os = "linux", feature = "external-textures"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubsurfaceCommit {
+    /// Attached and committed directly to the subsurface.
+    Committed,
+    /// Staged as the pending handoff buffer for the imminent switch to
+    /// subsurface mode on the main thread.
+    Deferred,
+    /// The view is presenting through the external texture path.
+    UseTexture,
+}
+
+/// Platform-owned Wayland subsurface presenter used by an out-of-process or
+/// external-buffer producer (`byard-webview`) without exposing Wayland crate
+/// types across the `byard` facade boundary.
+#[cfg(all(target_os = "linux", feature = "external-textures"))]
+pub trait SubsurfaceBackend: Send + Sync + 'static {
+    /// Compositor `zwp_linux_dmabuf_v1` format feedback.
+    fn feedback(&self) -> &CompositorDmaBufFeedback;
+
+    /// Whether the subsurface compositor supports `wp_alpha_modifier_v1`.
+    fn supports_alpha(&self) -> bool {
+        false
+    }
+
+    /// Installs completion callbacks for subsurface commits and buffer releases.
+    fn set_callbacks(&self, callbacks: Arc<dyn SubsurfaceCallbacks>);
+
+    /// Imports a ready buffer on first use and commits it to the subsurface.
+    ///
+    /// Returns [`SubsurfaceCommit::Committed`] if the buffer was attached and
+    /// committed to the subsurface, [`SubsurfaceCommit::Deferred`] if the
+    /// subsurface switch is pending on the main thread and the buffer was staged
+    /// for handoff, or [`SubsurfaceCommit::UseTexture`] if the view is
+    /// presenting through the external texture path instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable error if creating or committing the `wl_buffer`
+    /// fails.
+    fn commit_buffer(
+        &self,
+        generation: u64,
+        slot: usize,
+        buffer_id: u64,
+        source: &ExternalSource,
+    ) -> Result<SubsurfaceCommit, String>;
+
+    /// Releases any cached `wl_buffer` and syncobj resources for `buffer_id`.
+    fn drop_buffer(&self, buffer_id: u64);
+
+    /// Detaches any buffer currently held on the subsurface so memory pressure
+    /// can reclaim it.
+    fn clear(&self) {}
+
+    /// Whether the subsurface is currently the active presenter for this view.
+    fn is_active(&self) -> bool;
+}
+
+/// Shared handle to a platform subsurface presenter for a platform view on Linux.
+#[cfg(all(target_os = "linux", feature = "external-textures"))]
+#[derive(Clone)]
+pub struct PlatformSubsurface(Arc<dyn SubsurfaceBackend>);
+
+#[cfg(all(target_os = "linux", feature = "external-textures"))]
+impl fmt::Debug for PlatformSubsurface {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlatformSubsurface")
+            .field("active", &self.0.is_active())
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "external-textures"))]
+impl PlatformSubsurface {
+    /// Wraps a `SubsurfaceBackend` implementation.
+    #[must_use]
+    pub fn new(backend: Arc<dyn SubsurfaceBackend>) -> Self {
+        Self(backend)
+    }
+
+    /// Compositor `zwp_linux_dmabuf_v1` format feedback.
+    #[must_use]
+    pub fn feedback(&self) -> &CompositorDmaBufFeedback {
+        self.0.feedback()
+    }
+
+    /// Whether the subsurface compositor supports `wp_alpha_modifier_v1`.
+    #[must_use]
+    pub fn supports_alpha(&self) -> bool {
+        self.0.supports_alpha()
+    }
+
+    /// Installs completion callbacks for subsurface commits and buffer releases.
+    pub fn set_callbacks(&self, callbacks: Arc<dyn SubsurfaceCallbacks>) {
+        self.0.set_callbacks(callbacks);
+    }
+
+    /// Imports a ready buffer on first use and commits it to the subsurface.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable error if creating or committing the `wl_buffer`
+    /// fails.
+    pub fn commit_buffer(
+        &self,
+        generation: u64,
+        slot: usize,
+        buffer_id: u64,
+        source: &ExternalSource,
+    ) -> Result<SubsurfaceCommit, String> {
+        self.0.commit_buffer(generation, slot, buffer_id, source)
+    }
+
+    /// Releases any cached `wl_buffer` and syncobj resources for `buffer_id`.
+    pub fn drop_buffer(&self, buffer_id: u64) {
+        self.0.drop_buffer(buffer_id);
+    }
+
+    /// Detaches any buffer currently held on the subsurface.
+    pub fn clear(&self) {
+        self.0.clear();
+    }
+
+    /// Whether the subsurface is currently the active presenter for this view.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.0.is_active()
+    }
+}
+
 /// Capabilities of the active GPU device for importing external textures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(
@@ -661,6 +824,9 @@ pub struct ExternalSupport {
     pub has_drm_format_modifier: bool,
     /// Whether `VK_KHR_external_semaphore_fd` is enabled (Vulkan).
     pub has_external_semaphore_fd: bool,
+    /// Linux format negotiation for producers that allocate their own buffers.
+    #[cfg(all(target_os = "linux", feature = "platform-textures"))]
+    pub dma_buf_support: Option<std::sync::Arc<DmaBufSupport>>,
 }
 
 impl ExternalSupport {
@@ -742,6 +908,8 @@ impl ExternalSupport {
             has_dma_buf: cfg!(target_os = "linux"),
             has_drm_format_modifier: cfg!(target_os = "linux"),
             has_external_semaphore_fd: cfg!(target_os = "linux"),
+            #[cfg(all(target_os = "linux", feature = "platform-textures"))]
+            dma_buf_support: None,
         }
     }
 
@@ -756,6 +924,8 @@ impl ExternalSupport {
             has_dma_buf: backend == ExternalBackend::Vulkan,
             has_drm_format_modifier: backend == ExternalBackend::Vulkan,
             has_external_semaphore_fd: backend == ExternalBackend::Vulkan,
+            #[cfg(all(target_os = "linux", feature = "platform-textures"))]
+            dma_buf_support: None,
         }
     }
 
@@ -868,6 +1038,8 @@ impl ExternalSupport {
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 #[allow(unsafe_code)]
 mod unsafe_hal {
+    #[cfg(all(target_os = "linux", feature = "platform-textures"))]
+    use super::{DmaBufSupport, drm_fourcc};
     #[cfg(target_os = "linux")]
     use super::{ExternalBackend, ExternalSupport};
 
@@ -908,6 +1080,105 @@ mod unsafe_hal {
             has_dma_buf: has_ext(ash::ext::external_memory_dma_buf::NAME),
             has_drm_format_modifier: has_ext(ash::ext::image_drm_format_modifier::NAME),
             has_external_semaphore_fd: has_ext(ash::khr::external_semaphore_fd::NAME),
+            #[cfg(feature = "platform-textures")]
+            dma_buf_support: if !is_cpu
+                && has_ext(ash::khr::external_memory_fd::NAME)
+                && has_ext(ash::ext::external_memory_dma_buf::NAME)
+                && has_ext(ash::ext::image_drm_format_modifier::NAME)
+            {
+                dma_buf_support(&hal_dev).map(std::sync::Arc::new)
+            } else {
+                None
+            },
+        })
+    }
+
+    #[cfg(all(target_os = "linux", feature = "platform-textures"))]
+    fn dma_buf_support(device: &wgpu::hal::vulkan::Device) -> Option<DmaBufSupport> {
+        use ash::vk;
+        let instance = device.shared_instance().raw_instance();
+        let physical = device.raw_physical_device();
+        let mut drm = vk::PhysicalDeviceDrmPropertiesEXT::default();
+        let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
+        // SAFETY: all outputs are initialized Vulkan structs borrowed for the call.
+        unsafe { instance.get_physical_device_properties2(physical, &mut props) };
+        if drm.has_render == 0 || drm.has_primary == 0 {
+            return None;
+        }
+        let node = |major, minor| {
+            let uevent =
+                std::fs::read_to_string(format!("/sys/dev/char/{major}:{minor}/uevent")).ok()?;
+            let name = uevent
+                .lines()
+                .find_map(|line| line.strip_prefix("DEVNAME="))?;
+            Some(std::path::Path::new("/dev").join(name))
+        };
+        let primary_node = node(drm.primary_major, drm.primary_minor)?;
+        let render_node = node(drm.render_major, drm.render_minor)?;
+        let mut formats = Vec::new();
+        for (fourccs, format) in [
+            (
+                [drm_fourcc::ARGB8888, drm_fourcc::XRGB8888],
+                vk::Format::B8G8R8A8_SRGB,
+            ),
+            (
+                [drm_fourcc::ABGR8888, drm_fourcc::XBGR8888],
+                vk::Format::R8G8B8A8_SRGB,
+            ),
+        ] {
+            let mut list = vk::DrmFormatModifierPropertiesListEXT::default();
+            let mut props = vk::FormatProperties2::default().push_next(&mut list);
+            // SAFETY: the first call writes the length, the second fills that many entries.
+            unsafe {
+                instance.get_physical_device_format_properties2(physical, format, &mut props);
+            };
+            let mut modifiers = vec![
+                vk::DrmFormatModifierPropertiesEXT::default();
+                list.drm_format_modifier_count as usize
+            ];
+            let mut list = list.drm_format_modifier_properties(&mut modifiers);
+            let mut props = vk::FormatProperties2::default().push_next(&mut list);
+            unsafe {
+                instance.get_physical_device_format_properties2(physical, format, &mut props);
+            };
+            for modifier in modifiers {
+                if !(1..=4).contains(&modifier.drm_format_modifier_plane_count) {
+                    continue;
+                }
+                let mut drm = vk::PhysicalDeviceImageDrmFormatModifierInfoEXT::default()
+                    .drm_format_modifier(modifier.drm_format_modifier)
+                    .sharing_mode(vk::SharingMode::EXCLUSIVE);
+                let mut external = vk::PhysicalDeviceExternalImageFormatInfo::default()
+                    .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
+                let image = vk::PhysicalDeviceImageFormatInfo2::default()
+                    .format(format)
+                    .ty(vk::ImageType::TYPE_2D)
+                    .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
+                    .usage(vk::ImageUsageFlags::SAMPLED)
+                    .push_next(&mut drm)
+                    .push_next(&mut external);
+                let mut external = vk::ExternalImageFormatProperties::default();
+                let mut props = vk::ImageFormatProperties2::default().push_next(&mut external);
+                // SAFETY: the device and all structures are valid for this query.
+                if unsafe {
+                    instance
+                        .get_physical_device_image_format_properties2(physical, &image, &mut props)
+                }
+                .is_ok()
+                    && external
+                        .external_memory_properties
+                        .external_memory_features
+                        .contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE)
+                {
+                    formats.extend(fourccs.map(|fourcc| (fourcc, modifier.drm_format_modifier)));
+                }
+            }
+        }
+        formats.sort_unstable();
+        (!formats.is_empty()).then_some(DmaBufSupport {
+            primary_node,
+            render_node,
+            formats,
         })
     }
 
@@ -943,8 +1214,10 @@ pub struct ExternalChainInner {
     buffer_count: usize,
     state: Mutex<ChainSharedState>,
     lost: AtomicBool,
+    released: AtomicBool,
     wake: Mutex<Option<crate::Wake>>,
-    on_release: Arc<dyn Fn(usize) + Send + Sync>,
+    on_release: Box<dyn Fn(usize) + Send + Sync>,
+    on_rendered: Option<Box<dyn Fn(usize) + Send + Sync>>,
 }
 
 impl fmt::Debug for ExternalChainInner {
@@ -986,15 +1259,44 @@ impl ExternalChainInner {
         guard.desc = Some(desc);
     }
 
+    pub(crate) fn retains_active_buffer(&self) -> bool {
+        self.on_rendered.is_some()
+    }
+
+    pub(crate) fn notify_rendered(&self, slot: usize) {
+        if let Some(callback) = &self.on_rendered {
+            callback(slot);
+        }
+    }
+
     /// Whether the chain has been marked lost.
     #[must_use]
     pub fn is_lost(&self) -> bool {
         self.lost.load(Ordering::Acquire)
     }
 
+    /// Marks the chain released by its producer without treating it as an error.
+    pub fn mark_released(&self) {
+        self.released.store(true, Ordering::Release);
+    }
+
+    /// Whether the producer released the chain.
+    #[must_use]
+    pub fn is_released(&self) -> bool {
+        self.released.load(Ordering::Acquire)
+    }
+
     /// Marks the chain lost (e.g. on producer or consumer device loss).
     pub fn mark_lost(&self) {
-        self.lost.store(true, Ordering::Release);
+        if !self.lost.swap(true, Ordering::AcqRel)
+            && let Some(wake) = self
+                .wake
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+        {
+            wake.view();
+        }
     }
 
     /// Notifies the producer that Byard's GPU commands finished reading `slot`.
@@ -1022,6 +1324,32 @@ impl ExternalChain {
     /// a buffer slot.
     #[must_use]
     pub fn new(buffer_count: usize, on_release: impl Fn(usize) + Send + Sync + 'static) -> Self {
+        Self::with_callbacks(buffer_count, Box::new(on_release), None)
+    }
+
+    /// Creates a chain whose active buffer stays borrowed until replaced.
+    ///
+    /// Consumers may redraw the active buffer while waiting for a new frame.
+    /// The rendered callback runs after the GPU first samples a submission.
+    /// The release callback runs after the last GPU read of a retired buffer.
+    #[must_use]
+    pub fn retained(
+        buffer_count: usize,
+        on_rendered: impl Fn(usize) + Send + Sync + 'static,
+        on_release: impl Fn(usize) + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_callbacks(
+            buffer_count,
+            Box::new(on_release),
+            Some(Box::new(on_rendered)),
+        )
+    }
+
+    fn with_callbacks(
+        buffer_count: usize,
+        on_release: Box<dyn Fn(usize) + Send + Sync>,
+        on_rendered: Option<Box<dyn Fn(usize) + Send + Sync>>,
+    ) -> Self {
         let count = buffer_count.max(1);
         let id = NEXT_CHAIN_ID.fetch_add(1, Ordering::Relaxed);
         Self {
@@ -1036,8 +1364,10 @@ impl ExternalChain {
                     desc: None,
                 }),
                 lost: AtomicBool::new(false),
+                released: AtomicBool::new(false),
                 wake: Mutex::new(None),
-                on_release: Arc::new(on_release),
+                on_release,
+                on_rendered,
             }),
         }
     }
@@ -1094,16 +1424,34 @@ impl ExternalChain {
     /// Marks `slot` as submitted with fence value `fence_value` and wakes the
     /// view if a [`Wake`](crate::Wake) is attached.
     pub fn submit(&self, slot: usize, fence_value: u64) {
-        self.submit_inner(slot, fence_value, None);
+        self.submit_inner(slot, fence_value, None, true);
     }
 
     /// Marks `slot` as submitted with explicit Linux synchronization `sync`
     /// and wakes the view if a [`Wake`](crate::Wake) is attached.
     pub fn submit_sync(&self, slot: usize, fence_value: u64, sync: ExternalSync) {
-        self.submit_inner(slot, fence_value, Some(sync));
+        self.submit_inner(slot, fence_value, Some(sync), true);
     }
 
-    fn submit_inner(&self, slot: usize, fence_value: u64, sync: Option<ExternalSync>) {
+    /// Marks `slot` as submitted without waking the view (for handoff inside an
+    /// already-active frame).
+    pub fn submit_quiet(&self, slot: usize, fence_value: u64) {
+        self.submit_inner(slot, fence_value, None, false);
+    }
+
+    /// Marks `slot` as submitted with explicit Linux synchronization `sync`
+    /// without waking the view.
+    pub fn submit_sync_quiet(&self, slot: usize, fence_value: u64, sync: ExternalSync) {
+        self.submit_inner(slot, fence_value, Some(sync), false);
+    }
+
+    fn submit_inner(
+        &self,
+        slot: usize,
+        fence_value: u64,
+        sync: Option<ExternalSync>,
+        notify_wake: bool,
+    ) {
         {
             let mut guard = self.inner.lock_state();
             if slot >= guard.slots.len() {
@@ -1115,12 +1463,13 @@ impl ExternalChain {
             guard.slots[slot].fence_value = fence_value;
             guard.slots[slot].sync = sync;
         }
-        if let Some(wake) = self
-            .inner
-            .wake
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
+        if notify_wake
+            && let Some(wake) = self
+                .inner
+                .wake
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
         {
             wake.view();
         }
@@ -1133,21 +1482,24 @@ impl ExternalChain {
     /// [`clear_lost`](Self::clear_lost) is called and buffers are re-imported.
     pub fn mark_lost(&self) {
         self.inner.mark_lost();
-        if let Some(wake) = self
-            .inner
-            .wake
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            wake.view();
-        }
+    }
+
+    /// Marks the chain released by its producer without treating it as an error.
+    pub fn mark_released(&self) {
+        self.inner.mark_released();
+    }
+
+    /// Whether the producer released the chain.
+    #[must_use]
+    pub fn is_released(&self) -> bool {
+        self.inner.is_released()
     }
 
     /// Clears the lost flag and resets pending submissions so the producer can
     /// re-share new buffers after recovering from device loss.
     pub fn clear_lost(&self) {
         self.inner.lost.store(false, Ordering::Release);
+        self.inner.released.store(false, Ordering::Release);
         let mut guard = self.inner.lock_state();
         guard.active_slot = None;
         guard.active_seq = 0;

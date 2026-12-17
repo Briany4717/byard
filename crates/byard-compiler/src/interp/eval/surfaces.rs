@@ -770,8 +770,16 @@ impl Interpreter {
     /// is not open is dropped, since there is nothing there to route it to.
     pub(super) fn dispatch_to_surfaces(&mut self, events: &[InputEvent]) {
         let mut groups: Vec<(SurfaceId, Vec<InputEvent>)> = Vec::new();
+        let mut destroyed = Vec::new();
         for ev in events {
             match ev.kind {
+                // Acknowledgements belong to the program. Process them after
+                // every surface's final events, even if a window has closed.
+                CoreKind::PlatformEvent
+                    if matches!(ev.payload, Some(InputPayload::PlatformDestroyed { .. })) =>
+                {
+                    destroyed.push(ev);
+                }
                 // The system's appearance is the program's, not a surface's.
                 CoreKind::SystemScheme => {
                     if let (true, Some(InputPayload::Bool(dark))) =
@@ -836,6 +844,9 @@ impl Interpreter {
             if let Some(s) = self.surfaces.as_mut() {
                 s.live[index].input = true;
             }
+        }
+        for event in destroyed {
+            self.dispatch_platform_event(event);
         }
     }
 
@@ -1753,7 +1764,7 @@ impl Interpreter {
     /// Whether `name` is the built-in `name` and nothing the program binds.
     pub(super) fn is_builtin_name(&self, name: &Symbol, payload_name: Option<&Symbol>) -> bool {
         payload_name != Some(name)
-            && !self.lambda_params.contains(name)
+            && !self.is_local_param(name)
             && self.env.lookup(name).is_none()
             && !self.consts.contains_key(name)
     }

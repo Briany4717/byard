@@ -20,14 +20,14 @@ View ProductDetail(
     var dialog: Str = ""
 
     ScrollView #[grow: 1] {
-        Column #[p: (vertical: 24, horizontal: 28), gap: 16] {
+        Column #[p: 32, gap: 16] {
             Row #[gap: 12, align: center] {
                 Action(label: "< Products", tone: "tonal", on_tap: { on_back() })
                 Spacer
             }
 
             when !found {
-                Text("This product is gone") #[typo: t.title, color: t.onSurfaceVariant]
+                Text("This product is gone") #[typo: t.headlineSm, color: t.ink200]
             }
             when found {
                 Heading(title: product.name) {
@@ -36,7 +36,7 @@ View ProductDetail(
                 Row #[gap: 16, align: start] {
                     Column #[gap: 16, grow: 1, width: 0] {
                         Card {
-                            Text("Details") #[typo: t.title, color: t.onSurface]
+                            Text("Details") #[typo: t.headlineSm, color: t.ink100]
                             Fact(name: "SKU", value: product.sku)
                             Fact(name: "Category", value: product.category)
                             Fact(name: "Price", value: money(product.price))
@@ -44,7 +44,7 @@ View ProductDetail(
                             Fact(name: "Updated", value: stamp(product.updated))
                         }
                         Card {
-                            Text("Stock") #[typo: t.title, color: t.onSurface]
+                            Text("Stock") #[typo: t.headlineSm, color: t.ink100]
                             Fact(name: "On hand", value: "{product.qty}")
                             Fact(name: "Minimum", value: "{product.min}")
                             Fact(name: "Value", value: money(product.qty * product.price))
@@ -66,36 +66,33 @@ View ProductDetail(
                     }
                     Column #[gap: 16, grow: 1, width: 0] {
                         Card {
-                            Text("Movements") #[typo: t.title, color: t.onSurface]
+                            Text("Movements") #[typo: t.headlineSm, color: t.ink100]
                             when log.len == 0 {
-                                Text("None yet") #[typo: t.body, color: t.onSurfaceVariant]
+                                Text("None yet") #[typo: t.bodyMd, color: t.ink200]
                             }
                             for m in log {
                                 Column #[gap: 2, p: (vertical: 4)] {
                                     Row #[gap: 10] {
                                         Text(signed(m.kind, m.qty)) #[
-                                            typo: t.label,
+                                            typo: t.monoSm,
                                             width: 40,
                                             color: m.kind == "out"
-                                                ? t.secondary
+                                                ? t.warning500
                                                 : m.kind == "in"
-                                                ? t.tertiary
-                                                : t.onSurfaceVariant,
+                                                ? t.success500
+                                                : t.ink200,
                                         ]
                                         Text(kindLabel(m.kind)) #[
-                                            typo: t.body,
-                                            color: t.onSurface,
+                                            typo: t.bodyMd,
+                                            color: t.ink100,
                                             grow: 1,
                                         ]
-                                        Text(stamp(m.at)) #[
-                                            typo: t.caption,
-                                            color: t.onSurfaceVariant,
-                                        ]
+                                        Text(stamp(m.at)) #[typo: t.monoLabel, color: t.ink200]
                                     }
                                     when m.note != "" {
                                         Text(m.note) #[
-                                            typo: t.caption,
-                                            color: t.onSurfaceVariant,
+                                            typo: t.bodySm,
+                                            color: t.ink200,
                                             m: (left: 50),
                                         ]
                                     }
@@ -122,10 +119,7 @@ View ProductDetail(
     }
     when found && dialog == "delete" {
         Dialog(title: "Delete {product.name}?", on_close: { dialog = "" }) {
-            Text("Its {log.len} movements stay in the log.") #[
-                typo: t.body,
-                color: t.onSurfaceVariant,
-            ]
+            Text("Its {log.len} movements stay in the log.") #[typo: t.bodyMd, color: t.ink200]
             Row #[gap: 10, justify: end] {
                 Action(label: "Keep it", tone: "tonal", on_tap: { dialog = "" })
                 Action(label: "Delete", tone: "danger", on_tap: {
@@ -140,8 +134,8 @@ View ProductDetail(
 View Fact(name: Str, value: Str) {
     inject Theme as t
     Row #[gap: 12] {
-        Text(name) #[typo: t.body, color: t.onSurfaceVariant, width: 90]
-        Text(value) #[typo: t.body, color: t.onSurface]
+        Text(name) #[typo: t.bodyMd, color: t.ink200, width: 90]
+        Text(value) #[typo: t.bodyMd, color: t.ink100]
     }
 }
 
@@ -181,21 +175,21 @@ View MoveDialog(
     }
 
     Dialog(title: title, on_close: on_close) {
-        Text("{on_hand} on hand") #[typo: t.body, color: t.onSurfaceVariant]
+        Text("{on_hand} on hand") #[typo: t.bodyMd, color: t.ink200]
         Label(text: kind == "adjust" ? "New count" : "Quantity", error: problem)
         TextField #[
             bind: qtyText,
             placeholder: "0",
             height: 40,
-            bg: t.surfaceContainer,
-            color: t.onSurface,
-            radius: 10,
+            bg: t.paper000,
+            color: t.ink100,
+            radius: t.radius0,
             p: (horizontal: 12),
-            typo: t.body,
-            width: 356,
+            typo: t.bodyMd,
+            width: 352,
             invalid: problem != "",
-            border: t.outlineVariant,
-            border_width: 1,
+            border: problem != "" ? t.danger500 : t.line200,
+            border_width: 1.5,
             submit => confirm(),
         ] as qtyField
         Label(text: "Note")
@@ -203,14 +197,14 @@ View MoveDialog(
             bind: note,
             placeholder: "Order, delivery, reason",
             height: 40,
-            bg: t.surfaceContainer,
-            color: t.onSurface,
-            radius: 10,
+            bg: t.paper000,
+            color: t.ink100,
+            radius: t.radius0,
             p: (horizontal: 12),
-            typo: t.body,
-            width: 356,
-            border: t.outlineVariant,
-            border_width: 1,
+            typo: t.bodyMd,
+            width: 352,
+            border: t.line200,
+            border_width: 1.5,
             submit => confirm(),
         ]
         Row #[gap: 10, justify: end, m: (top: 4)] {

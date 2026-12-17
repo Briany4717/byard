@@ -19,7 +19,10 @@
 //      10%3 (no spaces) is also 1, and 5 % 0 is 0, as 5 / 0 is, which
 //      the run also reports as a fault.
 //   5. "ß".toUpper() is "SS": the length changes.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var query = "  ADA "
     var names = ["Ada Lovelace", "Alan Turing", "Grace Hopper", "Édith Piaf"]
     var seven = 7
@@ -27,42 +30,32 @@ View Main() {
     let wanted = query.trim().toLower()
     let shown = names.filter(|n| n.toLower().contains(wanted))
 
-    Column #[bg: 0x14141C, p: 24, gap: 12, grow: 1] {
-        Text("RFC-0047") #[font: body, color: 0xE6E1E5, size: 20, width: 352]
-        TextField #[
-            bind: query,
-            font: body,
-            width: 352,
-            height: 36,
-            bg: 0x20202C,
-            color: 0xE6E1E5,
-            radius: 8,
-            p: (horizontal: 12),
-        ]
-        Text("matches: {shown.join(", ")}") #[font: body, color: 0xCAC4D0, size: 16, width: 352]
-        Text("words: {"to be or not".split(" ").reverse().join(" ")}") #[
-            font: body,
-            color: 0xCAC4D0,
-            size: 16,
-            width: 352,
-        ]
-        Text("{"a-b-c".replace("-", "+")} {"héllo".indexOf("l")} {"héllo".split("").len}") #[
-            font: body,
-            color: 0xCAC4D0,
-            size: 16,
-            width: 352,
-        ]
-        Text("{seven % 3} {-7 % 3} {10%3} {5 % zero}") #[
-            font: body,
-            color: 0xCAC4D0,
-            size: 16,
-            width: 352,
-        ]
-        Text("{"ß".toUpper()} {"hello".startsWith("he")} {"hello".endsWith("he")}") #[
-            font: body,
-            color: 0xCAC4D0,
-            size: 16,
-            width: 352,
-        ]
+    let line = style { typo: t.monoMd, color: t.ink100, max_width: 456 }
+
+    k.Page(title: "Text methods and the remainder", name: "text_methods") {
+        Column #[p: 32, gap: 16, grow: 1] {
+            TextField #[
+                bind: query,
+                width: 352,
+                height: 44,
+                bg: t.paper000,
+                color: t.ink100,
+                typo: t.bodyMd,
+                radius: t.radius0,
+                border: t.line200,
+                border_width: 1.5,
+                p: (horizontal: 12),
+            ]
+            Column #[gap: 8] {
+                Text("matches: {shown.join(", ")}") #[..line]
+                Text("words: {"to be or not".split(" ").reverse().join(" ")}") #[..line]
+                Text("{"a-b-c".replace("-", "+")} {"héllo".indexOf("l")} {"héllo".split("").len}")
+                    #[..line]
+                Text("{seven % 3} {-7 % 3} {10%3} {5 % zero}") #[..line]
+                Text("{"ß".toUpper()} {"hello".startsWith("he")} {"hello".endsWith("he")}") #[
+                    ..line,
+                ]
+            }
+        }
     }
 }

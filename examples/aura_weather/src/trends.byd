@@ -1,5 +1,7 @@
-// The week's temperatures as a chart: the highs as a smooth curve with the
-// area under it faded to the baseline, the lows as a thinner line beneath.
+use kit as k
+
+// The week's temperatures as a chart: the highs as a smooth curve in ink with
+// a faint wash of ink under it, the lows as a thinner line beneath.
 // Both are drawn from the lists the API sends, by a `for` inside the path,
 // on a canvas as wide as the card it sits in.
 // What the forecast host sends back for a week: the day and its two extremes.
@@ -14,7 +16,7 @@ View TrendsScreen(place: Str, lat: Float, lon: Float) {
     inject Theme as t
     inject Http as http
 
-    // "loading" · "ok" · "error"
+    // "loading", "ok" or "error"
     var state: Str = "loading"
     var message: Str = ""
     // Parallel lists, as the API sends them: one entry per day.
@@ -55,47 +57,49 @@ View TrendsScreen(place: Str, lat: Float, lon: Float) {
             }
     }
 
+    // How many times "Try again" was pressed. The button only counts; the
+    // request is made here, by the screen, so it outlives the error arm the
+    // button sits in.
+    var tries: Int = 0
+
     on mount => load()
-    // Another place was picked: ask again.
-    on change(lat, lon) => load()
+    // Another place was picked, or the person asked again: ask again.
+    on change(lat, lon, tries) => load()
 
     Screen(title: place, subtitle: "Temperature over the week") {
         when state == "loading" {
-            Text("Asking about the week") #[
-                typo: t.body,
-                color: t.onSurfaceVariant,
-                m: (vertical: 48),
-            ]
+            Text("Asking about the week") #[typo: t.bodyMd, color: t.ink200, m: (vertical: 48)]
         }
 
         when state == "error" {
-            Column #[bg: t.surfaceContainer, radius: 22, p: 20, gap: 8] {
-                Text("The week did not arrive") #[typo: t.title, color: t.onSurface]
-                Text(message) #[typo: t.caption, color: t.error]
+            k.Bracket {
+                Text("The week did not arrive") #[typo: t.headlineSm, color: t.ink100]
+                Text(message) #[typo: t.bodySm, color: t.danger500]
                 Row #[p: (top: 8)] {
-                    Button("Try again") #[
-                        typo: t.label,
-                        bg: t.primaryContainer,
-                        color: t.onPrimaryContainer,
-                        radius: 18,
-                    ]
-                        => load()
+                    k.Button(label: "Try again", primary: true, on_tap: { tries += 1 })
                 }
             }
         }
 
         when state == "ok" {
-            Column #[bg: t.surfaceContainerLow, radius: 24, p: 20, gap: 14] {
+            Column #[
+                bg: t.paper000,
+                border: t.line100,
+                border_width: 1,
+                radius: t.radius0,
+                p: 20,
+                gap: 16,
+            ] {
                 on measure => { cardW = it.w }
 
-                Row #[gap: 18, align: center] {
+                Row #[gap: 24, align: center] {
                     Column #[gap: 2] {
-                        Text("{warmest:.0}°") #[typo: t.headline, color: t.onSurface]
-                        Text("warmest") #[typo: t.caption, color: t.onSurfaceVariant]
+                        Text("{warmest:.0}°") #[typo: t.monoNumeral, color: t.ink100]
+                        Text("warmest") #[typo: t.bodySm, color: t.ink200]
                     }
                     Column #[gap: 2] {
-                        Text("{coldest:.0}°") #[typo: t.headline, color: t.primary]
-                        Text("coldest") #[typo: t.caption, color: t.onSurfaceVariant]
+                        Text("{coldest:.0}°") #[typo: t.monoNumeral, color: t.cobalt500]
+                        Text("coldest") #[typo: t.bodySm, color: t.ink200]
                     }
                 }
 
@@ -103,12 +107,7 @@ View TrendsScreen(place: Str, lat: Float, lon: Float) {
                     // The area under the highs. Each day joins the next with
                     // a curve that leaves and arrives level, so the line is
                     // smooth and never overshoots a reading.
-                    path(
-                        fill: 0x00000000,
-                        gradient: (kind: linear, angle: 90deg,
-                            from: t.secondary.alpha(0.8), mid: t.secondary.alpha(0.27),
-                            to: t.secondary.alpha(0.0))
-                    ) {
+                    path(fill: t.ink100.alpha(0.08)) {
                         move(across(0), plotH)
                         line(across(0), down(highs[0]))
                         for i, temp in highs.slice(1) {
@@ -126,31 +125,31 @@ View TrendsScreen(place: Str, lat: Float, lon: Float) {
                             across(i) + step / 2.0, down(highs[i]),
                             across(i) + step / 2.0, down(temp),
                             across(i + 1), down(temp),
-                            stroke: t.secondary, stroke_width: 3, cap: round)
+                            stroke: t.ink100, stroke_width: 3)
                     }
                     for i, temp in lows.slice(1) {
                         bezier(across(i), down(lows[i]),
                             across(i) + step / 2.0, down(lows[i]),
                             across(i) + step / 2.0, down(temp),
                             across(i + 1), down(temp),
-                            stroke: t.primary, stroke_width: 2, cap: round)
+                            stroke: t.cobalt500, stroke_width: 2)
                     }
 
                     // The weekday under each reading.
                     for i, day in days {
                         text(day.formatDate("ddd") ?? "", x: across(i), y: plotH + 12.0,
-                            color: t.onSurfaceVariant, size: 11, align: center)
+                            typo: t.monoLabel, color: t.ink200, align: center)
                     }
                 }
 
                 Row #[gap: 16, align: center] {
-                    Row #[gap: 6, align: center] {
-                        Box #[width: 14, height: 3, radius: 2, bg: t.secondary] {}
-                        Text("High") #[typo: t.caption, color: t.onSurfaceVariant]
+                    Row #[gap: 8, align: center] {
+                        Box #[width: 14, height: 3, radius: t.radius0, bg: t.ink100] {}
+                        Text("High") #[typo: t.bodySm, color: t.ink200]
                     }
-                    Row #[gap: 6, align: center] {
-                        Box #[width: 14, height: 3, radius: 2, bg: t.primary] {}
-                        Text("Low") #[typo: t.caption, color: t.onSurfaceVariant]
+                    Row #[gap: 8, align: center] {
+                        Box #[width: 14, height: 2, radius: t.radius0, bg: t.cobalt500] {}
+                        Text("Low") #[typo: t.bodySm, color: t.ink200]
                     }
                 }
             }

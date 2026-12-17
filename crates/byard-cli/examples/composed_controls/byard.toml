@@ -1,7 +1,12 @@
 [project]
 name = "composed_controls"
 entry = "src/main.byd"
+icon = "../../../../logo.png"
 
-# Text in a declared font so the picture is the same on every machine.
-[assets.fonts]
-body = "../assets/fonts/Manrope-Variable.ttf"
+# The text is set in the kit's declared fonts, so the picture is the same on
+# every machine.
+[dependencies]
+kit = { path = "../assets" }
+
+[theme]
+extends = "kit"

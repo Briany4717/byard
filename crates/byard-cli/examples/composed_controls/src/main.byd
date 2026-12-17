@@ -13,7 +13,7 @@
 //            --key Tab -o tab.png
 //   2. A tap flips the switch and leaves no ring, because the pointer focused it:
 //        cargo run -p byard-cli -- shot crates/byard-cli/examples/composed_controls \
-//            --tap 40,80 -o tap.png
+//            --tap 58,139 -o tap.png
 //   3. Tab, Tab, Space ticks the checkbox; Enter on it does nothing (a checkbox
 //      takes Space only), and the link below takes Enter and not Space:
 //        cargo run -p byard-cli -- shot crates/byard-cli/examples/composed_controls \
@@ -25,67 +25,89 @@
 //      Text beside it, and the Link `Link "Docs 0" [focusable]`.
 //
 // `tests/it/composed_controls_example.rs` runs the dumps and checks them.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var wifi = true
     var agree = false
     var docs = 0
 
     let ring = style {
-        on focus_visible { border: 0xD0BCFF, border_width: 3 }
+        on focus_visible { outline: t.cobalt500, outline_width: 2, outline_offset: 4 }
     }
+    let label = style { typo: t.bodyMd, color: t.ink100, width: 200 }
 
-    Column #[bg: 0x14141C, p: 24, gap: 18, grow: 1] {
-        Text("Tab, Space and Enter on a Box") #[font: body, color: 0xE6E1E5, size: 18, width: 312]
+    k.Page(title: "Controls built from a Box", name: "composed_controls") {
+        Column #[p: 32, gap: 16, grow: 1] {
+            Text("Tab, Space and Enter on a Box") #[typo: t.bodyMd, color: t.ink200, width: 312]
 
-        Row #[gap: 12, align: center] {
+            // A washer: a ring that fills with ink when it is on.
+            Row #[gap: 12, align: center] {
+                Box #[
+                    ..ring,
+                    a11y_role: switch,
+                    a11y_checked: wifi,
+                    width: 52,
+                    height: 32,
+                    radius: t.radiusFull,
+                    p: 4,
+                    bg: (wifi ? t.ink100 : t.paper000),
+                    border: t.ink100,
+                    border_width: 1.5,
+                    tap => wifi = !wifi,
+                ] {
+                    Row #[align: center, height: 24] {
+                        Box #[width: (wifi ? 20 : 0), height: 24]
+                        Box #[
+                            width: 24,
+                            height: 24,
+                            radius: t.radiusFull,
+                            bg: (wifi ? t.paper100 : t.ink100),
+                        ]
+                    }
+                }
+                Text("Wi-Fi") #[..label]
+            }
+
+            Row #[gap: 12, align: center] {
+                Box #[
+                    ..ring,
+                    a11y_role: checkbox,
+                    a11y_checked: agree,
+                    width: 28,
+                    height: 28,
+                    radius: t.radius1,
+                    align: center,
+                    justify: center,
+                    bg: (agree ? t.ink100 : t.paper000),
+                    border: t.ink100,
+                    border_width: 1.5,
+                    tap => agree = !agree,
+                ] {
+                    when agree {
+                        Box #[width: 12, height: 12, radius: t.radius0, bg: t.paper100]
+                    }
+                }
+                Text("I agree") #[..label]
+            }
+
             Box #[
                 ..ring,
-                a11y_role: switch,
-                a11y_checked: wifi,
-                width: 52,
-                height: 32,
-                radius: 16,
-                p: 4,
-                bg: (wifi ? 0x6750A4 : 0x49454F),
-                tap => wifi = !wifi,
+                a11y_role: link,
+                radius: t.radius1,
+                p: (6, 0),
+                width: 120,
+                tap => docs += 1,
             ] {
-                Row #[align: center, height: 24] {
-                    Box #[width: (wifi ? 20 : 0), height: 24]
-                    Box #[width: 24, height: 24, radius: 12, bg: 0xFFFFFF]
-                }
+                Text("Docs {docs}") #[typo: t.labelLg, color: t.cobalt500, width: 100]
             }
-            Text("Wi-Fi") #[font: body, color: 0xCAC4D0, size: 16, width: 200]
-        }
 
-        Row #[gap: 12, align: center] {
-            Box #[
-                ..ring,
-                a11y_role: checkbox,
-                a11y_checked: agree,
-                width: 28,
-                height: 28,
-                radius: 6,
-                align: center,
-                justify: center,
-                bg: (agree ? 0x6750A4 : 0x2A2A36),
-                tap => agree = !agree,
-            ] {
-                when agree {
-                    Box #[width: 12, height: 12, radius: 3, bg: 0xFFFFFF]
-                }
-            }
-            Text("I agree") #[font: body, color: 0xCAC4D0, size: 16, width: 200]
+            Text("Wi-Fi {wifi ? "on" : "off"}, agreed {agree ? "yes" : "no"}") #[
+                typo: t.bodySm,
+                color: t.ink200,
+                width: 312,
+            ]
         }
-
-        Box #[..ring, a11y_role: link, radius: 6, p: 6, width: 120, tap => docs += 1] {
-            Text("Docs {docs}") #[font: body, color: 0xB69DF8, size: 16, width: 100]
-        }
-
-        Text("Wi-Fi {wifi ? "on" : "off"}, agreed {agree ? "yes" : "no"}") #[
-            font: body,
-            color: 0x938F99,
-            size: 14,
-            width: 312,
-        ]
     }
 }

@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Reference page</title>
+<style>
+  :root {
+    --bg: #11161f;
+    --panel: #1a2230;
+    --border: #2c384e;
+    --ink: #eef2f7;
+    --muted: #98a6bd;
+    --accent: #5b8def;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 15px/1.5 system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 24px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+  nav { display: flex; gap: 16px; }
+  nav a { color: var(--muted); text-decoration: none; }
+  main { max-width: 960px; margin: 0 auto; padding: 24px; }
+  .hero {
+    display: grid;
+    grid-template-columns: 1fr 320px;
+    gap: 20px;
+    padding: 20px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    margin-bottom: 24px;
+  }
+  .hero img { display: block; border-radius: 8px; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 14px;
+    margin-bottom: 24px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+  }
+  .card img { display: block; width: 100%; height: auto; border-radius: 6px; margin-bottom: 8px; }
+  .card h3 { margin: 0 0 6px; font-size: 15px; }
+  .card p { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+  .tags { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tag {
+    padding: 2px 7px;
+    border-radius: 99px;
+    background: #243045;
+    color: var(--accent);
+    font-size: 11px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--panel);
+    border: 1px solid var(--border);
+  }
+  th, td {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    font-size: 13px;
+  }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <strong>Byard Reference Fixture</strong>
+  <nav>
+    <a href="#overview">Overview</a>
+    <a href="#articles">Articles</a>
+    <a href="#metrics">Metrics</a>
+  </nav>
+</header>
+<main>
+  <section id="overview" class="hero">
+    <div>
+      <h1>Local Reference Page</h1>
+      <p>
+        This self-contained document exercises text layout, CSS grids, raster
+        images, tables, and a few hundred DOM nodes for web view memory budgets.
+      </p>
+      <ul>
+        <li>Zero external network requests</li>
+        <li>Deterministic layout and decoded images</li>
+        <li id="summary">Loading items...</li>
+      </ul>
+    </div>
+    <img src="/hero.png" width="320" height="180" alt="Hero banner">
+  </section>
+
+  <section id="articles" class="grid">
+    <article class="card">
+      <img src="/card.png" width="160" height="120" alt="Featured card">
+      <h3>Featured Note</h3>
+      <p>Baseline raster decoding and typography sample.</p>
+      <div class="tags"><span class="tag">layout</span><span class="tag">raster</span></div>
+    </article>
+  </section>
+
+  <section id="metrics">
+    <table>
+      <thead>
+        <tr><th>Item</th><th>Category</th><th>Nodes</th><th>Status</th></tr>
+      </thead>
+      <tbody id="metric-rows"></tbody>
+    </table>
+  </section>
+</main>
+<script>
+  (function () {
+    const grid = document.getElementById("articles");
+    const tbody = document.getElementById("metric-rows");
+    const summary = document.getElementById("summary");
+    const categories = ["layout", "compositor", "network", "storage"];
+    let selected = 0;
+
+    for (let i = 1; i <= 40; i++) {
+      const cat = categories[i % categories.length];
+      const card = document.createElement("article");
+      card.className = "card";
+
+      const title = document.createElement("h3");
+      title.textContent = "Entry " + i;
+
+      const body = document.createElement("p");
+      body.textContent = "Synthetic paragraph " + i + " exercising text shaping and box layout.";
+
+      const tags = document.createElement("div");
+      tags.className = "tags";
+      for (const label of [cat, "item-" + (i % 5)]) {
+        const span = document.createElement("span");
+        span.className = "tag";
+        span.textContent = label;
+        tags.appendChild(span);
+      }
+
+      card.append(title, body, tags);
+      card.addEventListener("click", () => {
+        selected += 1;
+        summary.textContent = "40 generated cards, selected " + selected;
+      });
+      grid.appendChild(card);
+
+      if (i <= 12) {
+        const tr = document.createElement("tr");
+        for (const cellText of ["Row " + i, cat, String(i * 7), "ready"]) {
+          const td = document.createElement("td");
+          td.textContent = cellText;
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+    }
+
+    const totalNodes = document.getElementsByTagName("*").length;
+    summary.textContent = totalNodes + " DOM elements, 40 generated cards";
+    window.addEventListener("load", () => {
+      document.title = "Reference ready";
+    });
+  })();
+</script>
+</body>
+</html>

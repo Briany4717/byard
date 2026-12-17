@@ -557,7 +557,7 @@ fn show_overlay(
 fn present_frame(
     id: SurfaceId,
     frame: wgpu::SurfaceTexture,
-    relay: &crate::relay::Relay,
+    changes: &[crate::render::PlatformViewChange],
     relay_frame: &crate::frame::RenderFrame,
     gpu: &mut Gpu,
     adapter: &wgpu::Adapter,
@@ -566,7 +566,6 @@ fn present_frame(
     overlay_memory: &mut crate::render::OverlayMemory,
     presenter: &mut dyn crate::render::PlatformPresenter,
 ) -> Result<(), ByardError> {
-    let changes = relay.drain_platform_changes();
     let promoted = relay_frame.promoted();
     // `present` consumes the texture, so the `FnMut` the presenter calls
     // takes it out of the slot: a presenter that forgot to call it would
@@ -606,7 +605,7 @@ fn present_frame(
         );
         presenter.present(
             id,
-            &changes,
+            changes,
             relay_frame.placements(),
             promoted,
             Some(&mut host),
@@ -1595,6 +1594,9 @@ impl Engine {
         if let Some(r) = self.render.as_mut() {
             r.gpu.trim_memory_pressure(level);
         }
+        if let Some(presenter) = self.platform_presenter.as_mut() {
+            presenter.on_memory_pressure(level);
+        }
         if level == crate::MemoryPressure::Critical {
             crate::telemetry::request_heap_trim();
         }
@@ -1858,6 +1860,12 @@ impl Engine {
         self.primary_frame().and_then(|f| f.text_input())
     }
 
+    /// Text around the insertion point in the latest primary frame.
+    #[must_use]
+    pub fn surrounding_text(&self) -> Option<std::sync::Arc<crate::frame::SurroundingText>> {
+        self.primary_frame()?.surrounding()
+    }
+
     /// The pointer cursor resolved by the latest published frame (RFC-0073 §4).
     /// The platform reads it after each redraw and applies it only when it
     /// changes.
@@ -2051,17 +2059,18 @@ impl Engine {
         // A child surface from last frame is released through the presenter
         // even when this frame carries nothing, or closing an overlay that was
         // the only thing moving would leave its swapchain alive.
-        if changes.is_empty()
+        let result = if changes.is_empty()
             && !relay_frame.has_placements()
             && promoted.is_empty()
             && overlays.is_empty()
         {
             frame.present();
+            Ok(())
         } else if let Some(presenter) = platform_presenter.as_mut() {
             present_frame(
                 id,
                 frame,
-                relay,
+                &changes,
                 &relay_frame,
                 gpu,
                 adapter,
@@ -2069,13 +2078,18 @@ impl Engine {
                 overlays,
                 overlay_memory,
                 presenter.as_mut(),
-            )?;
+            )
         } else {
             // No presenter: nothing can host the OS view, so the changes
             // are dropped with the frame rather than applied nowhere.
             retain_overlays(gpu, overlays, overlay_memory, id, &[]);
             frame.present();
-        }
+            Ok(())
+        };
+        // The presenter applies changes synchronously. Queue acknowledgements
+        // behind final events even if an overlay failed or no host existed.
+        relay.finish_platform_changes(&changes);
+        result?;
         presented.push(id);
         Ok(())
     }

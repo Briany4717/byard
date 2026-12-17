@@ -1,55 +1,58 @@
-// RFC-0011, custom + layered drop shadows.
+// RFC-0011, custom and layered drop shadows.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/shadows
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/shadows
 //
-// `shadow` accepts a preset token, a named tuple, a positional tuple, or an
-// array of tuples for CSS-style layered shadows. `spread` grows/shrinks the
-// shadow shape before the blur.
+// `shadow` takes a preset token, a named tuple, a positional tuple, or a list
+// of tuples for layered shadows as in CSS. `spread` grows or shrinks the
+// shadow's shape before the blur.
+//
+// What to look for:
+//   1. Each card says how its shadow is written.
+//   2. The named tuple has a negative `spread`, so its shadow is tucked in at
+//      the sides and shows mostly below.
+//   3. The layered card has a tight contact shadow under a soft wide one. The
+//      first in the list paints on top.
+//   4. The shadows are in `t.shadow`, the theme's shadow role, which stays
+//      black in both schemes.
+use kit as k
+
 View Main() {
-    Column #[bg: 0xF2F3F5, p: 40, gap: 32, grow: 1] {
-        // Preset token (unchanged sugar).
-        Box #[bg: 0xFFFFFF, radius: 12, width: 440, height: 72, p: 20, shadow: "md"] {
-            Text("A preset token") #[color: 0x4A4D55, size: 14]
-        }
+    inject Theme as t
 
-        // Named custom shadow, self-describing, any field order.
-        Box #[
-            bg: 0xFFFFFF,
-            radius: 12,
-            width: 440,
-            height: 72,
-            p: 20,
-            shadow: (y: 10, blur: 24, spread: -2, color: 0x33000000),
-        ] {
-            Text("A named tuple") #[color: 0x4A4D55, size: 14]
-        }
+    let card = style { bg: t.paper000, radius: t.radius0, width: 200, height: 96, p: 20 }
+    let label = style { typo: t.bodySm, color: t.ink200 }
 
-        // Positional (x, y, blur, spread, color), terse.
-        Box #[
-            bg: 0xFFFFFF,
-            radius: 12,
-            width: 440,
-            height: 72,
-            p: 20,
-            shadow: (0, 4, 8, 0, 0x40000000),
-        ] {
-            Text("A positional tuple: x, y, blur, spread, colour") #[color: 0x4A4D55, size: 14]
-        }
+    k.Page(title: "Drop shadows", name: "shadows") {
+        Row #[p: 32, gap: 32, grow: 1, align: start] {
+            Column #[gap: 32] {
+                // A preset token (the old shorthand, unchanged).
+                Box #[..card, shadow: "md"] {
+                    Text("A preset token") #[..label]
+                }
 
-        // Layered: a tight contact shadow plus a soft ambient one (Material-like
-        // elevation). First-listed paints on top.
-        Box #[
-            bg: 0xFFFFFF,
-            radius: 12,
-            width: 440,
-            height: 72,
-            shadow: [(y: 1, blur: 2, color: 0x30000000),
-                (y: 12, blur: 28, spread: -4, color: 0x28000000)],
-            p: 20,
-        ] {
-            Text("Two layers, one tight and one wide") #[color: 0x4A4D55, size: 14]
+                // A named tuple: says what each number is, in any order.
+                Box #[..card, shadow: (y: 10, blur: 24, spread: -2, color: t.shadow.alpha(0.2))] {
+                    Text("A named tuple") #[..label]
+                }
+            }
+
+            Column #[gap: 32] {
+                // A positional tuple (x, y, blur, spread, colour): shorter.
+                Box #[..card, shadow: (0, 4, 8, 0, t.shadow.alpha(0.25))] {
+                    Text("A positional tuple: x, y, blur, spread, colour") #[..label]
+                }
+
+                // Layered: a tight contact shadow and a soft wide one, as for
+                // elevation. The first listed paints on top.
+                Box #[
+                    ..card,
+                    shadow: [(y: 1, blur: 2, color: t.shadow.alpha(0.19)),
+                        (y: 12, blur: 28, spread: -4, color: t.shadow.alpha(0.16))],
+                ] {
+                    Text("Two layers, one tight and one wide") #[..label]
+                }
+            }
         }
     }
 }

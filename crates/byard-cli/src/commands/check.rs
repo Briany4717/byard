@@ -31,7 +31,8 @@ pub fn run(file: Option<&Path>, short: bool) -> Result<(), String> {
         style::info(&format!("{n_files} file(s), {n_pkgs} package(s)"));
     }
 
-    let mut diagnostics = check_program_with_theme(&program, manifest.theme.clone());
+    let mut diagnostics =
+        check_program_with_theme(&program, manifest.theme.clone(), &manifest.project_root);
     // `[lints]` in `byard.toml` can switch a warning off by name.
     diagnostics.retain(|d| !manifest.allows(d));
     // A warning is printed and does not fail the check (RFC-0031 §Q5: failing a
@@ -66,19 +67,21 @@ pub fn run(file: Option<&Path>, short: bool) -> Result<(), String> {
 /// see [`byard_project::check`], which the editor's language server runs too.
 #[must_use]
 pub fn check_program(program: &ResolvedProgram) -> Vec<CompileError> {
-    check_program_with_theme(program, byard_compiler::interp::theme::Theme::byard_base())
+    byard_project::check::check_program(program, byard_compiler::interp::theme::Theme::byard_base())
 }
 
 /// Like [`check_program`], but validates against a specific design-token theme
 /// (RFC-0022) so `inject Theme as t` resolves and `t.token` references are
 /// checked against the project's *actual* declared tokens, a custom manifest
-/// token must not be flagged `UnknownThemeToken`.
+/// token must not be flagged `UnknownThemeToken`. `assets` is the project's
+/// directory, which the pictures the check draws are read from.
 #[must_use]
 pub fn check_program_with_theme(
     program: &ResolvedProgram,
     theme: byard_compiler::interp::theme::Theme,
+    assets: &Path,
 ) -> Vec<CompileError> {
-    byard_project::check::check_program(program, theme)
+    byard_project::check::check_program_at(program, theme, assets)
 }
 
 /// Headless parse + semantic validation of one `.byd` source, the

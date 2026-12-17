@@ -64,7 +64,7 @@ fn the_boxes_are_a_switch_a_checkbox_and_a_link_named_for_a_reader() {
     let tree = dump("roles", &[]);
     assert_eq!(
         line(&tree, "Switch"),
-        "Switch \"Wi-Fi\" = on [focusable] @ 24,64 52x32"
+        "Switch \"Wi-Fi\" = on [focusable] @ 32,123 52x32"
     );
     assert!(
         line(&tree, "CheckBox").starts_with("CheckBox \"I agree\" [focusable]"),
@@ -134,6 +134,6 @@ fn the_ring_is_drawn_for_the_keyboard_and_not_for_a_tap() {
 
     // Switched off by a key (ring) and by a tap (no ring): same state, different picture.
     let by_key = png("by-key", &["--key", "Tab", "--key", "Space"]).unwrap();
-    let by_tap = png("by-tap", &["--tap", "40,80"]).unwrap();
+    let by_tap = png("by-tap", &["--tap", "58,139"]).unwrap();
     assert_ne!(by_key, by_tap, "only the keyboard draws the ring");
 }

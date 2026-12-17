@@ -49,7 +49,7 @@ fn a_phone_has_a_bar_and_a_tablet_a_rail() {
     assert!(phone.contains("Navigation \"Sections\" @ 0,"), "{phone}");
     assert!(phone.contains("440x64"), "a bar is full width\n{phone}");
     assert!(
-        tablet.contains("Navigation \"Sections\" @ 0,0 80x"),
+        tablet.contains("Navigation \"Sections\" @ 0,57 80x"),
         "{tablet}"
     );
 }

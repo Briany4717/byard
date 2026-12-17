@@ -4,6 +4,10 @@
 //   cd crates/byard-cli/examples/collapse_header
 //   cargo run -p byard-cli -- dev
 //
+// Or draw it scrolled down by a drag, without a window:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/collapse_header --size 520x720 \
+//       --drag 260,560:260,360 -o collapsed.png
+//
 // What to verify:
 //   Scroll the list down. The header (first child) stays pinned to the top and
 //   paints over the list as it scrolls under it, while its subtitle block fades
@@ -11,7 +15,10 @@
 //   available to the header's children and drives the `opacity`. `collapse_min`
 //   sets the collapsed height, so the fade completes over `header − collapse_min`
 //   px of scroll. Scroll back up and it fades in again.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var sx = 0.0
     var sy = 0.0
 
@@ -42,35 +49,47 @@ View Main() {
     ]
 
     // A phone-sized list in the middle of the window.
-    Column #[bg: 0x0B0C0F, grow: 1, align: center, justify: center] {
-        ScrollView #[
-            collapse_header: true,
-            collapse_min: 66,
-            offset: (sx, sy),
-            width: 360,
-            height: 560,
-        ] {
-            // The header, pinned to the top; its children read `scroll_fraction`.
-            Box #[bg: 0x1C1E25, width: 360, p: (horizontal: 24, vertical: 20)] {
-                Column #[gap: 8] {
-                    Text("Inbox") #[color: 0xE8E9EC, size: 28]
-                    Box #[opacity: 1.0 - scroll_fraction] {
-                        Column #[gap: 4] {
-                            Text("This subtitle fades as you scroll")
-                                #[color: 0xA4A7B0, size: 14]
-                            Text("collapse_header + scroll_fraction")
-                                #[color: 0x6E717A, size: 12]
+    k.Page(title: "Collapsing header", name: "collapse_header") {
+        Column #[p: 32, grow: 1, align: center] {
+            ScrollView #[
+                collapse_header: true,
+                collapse_min: 66,
+                offset: (sx, sy),
+                width: 360,
+                height: 560,
+                bg: t.paper100,
+                border: t.line200,
+                border_width: 1,
+            ] {
+                // The header, pinned to the top; its children read
+                // `scroll_fraction`.
+                Box #[
+                    bg: t.paper000,
+                    width: 360,
+                    border: t.line100,
+                    border_width: 1,
+                    p: (horizontal: 24, vertical: 20),
+                ] {
+                    Column #[gap: 8] {
+                        Text("Inbox") #[typo: t.headlineLg, color: t.ink100]
+                        Box #[opacity: 1.0 - scroll_fraction] {
+                            Column #[gap: 4] {
+                                Text("This subtitle fades as you scroll")
+                                    #[typo: t.bodyMd, color: t.ink200]
+                                Text("collapse_header + scroll_fraction")
+                                    #[typo: t.monoSm, color: t.ink300]
+                            }
                         }
                     }
                 }
-            }
 
-            // The scrolling content.
-            Column #[bg: 0x14151A, p: (horizontal: 8, vertical: 8), gap: 0] {
-                for i, sender in senders {
-                    Column #[width: 344, p: (horizontal: 16, vertical: 12), gap: 2] {
-                        Text(sender) #[color: 0xE8E9EC, size: 15]
-                        Text(subjects[i]) #[color: 0x8E919A, size: 13]
+                // The scrolling content.
+                Column #[p: (horizontal: 8, vertical: 8), gap: 0] {
+                    for i, sender in senders {
+                        Column #[width: 344, p: (horizontal: 16, vertical: 12), gap: 2] {
+                            Text(sender) #[typo: t.labelLg, color: t.ink100]
+                            Text(subjects[i]) #[typo: t.bodySm, color: t.ink200]
+                        }
                     }
                 }
             }

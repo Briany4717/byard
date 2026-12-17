@@ -4,10 +4,13 @@
 //   cargo run -p byard-cli -- dev crates/byard-cli/examples/theme
 //
 // The colours, type scale, and corner radii below come from `byard.toml`
-// `[theme]`, not from hex literals in this file. `inject Theme as t` binds the
-// engine-resolved theme; `t.primary`, `t.titleLarge`, `t.cornerLg` resolve
-// against the *active* scheme. Tapping either control flips `t.dark`, which is a
-// single reactive write that recolours the entire tree.
+// `[theme]`, not from hex literals in this file. The plum tokens are declared
+// in this project's manifest; paper, ink, `t.headlineSm` and `t.radius1` come
+// from the kit's manifest, which this one extends, and resolve the same way.
+// `inject Theme as t` binds the engine-resolved theme; `t.plum`,
+// `t.headlineSm`, `t.radius1` resolve against the *active* scheme. Tapping
+// either control flips `t.dark`, which is a single reactive write that
+// recolours the entire tree.
 //
 // The recolouring is a cross-fade (RFC-0016 animated token transitions), set
 // once by `transition = 300` in byard.toml. What to verify:
@@ -18,39 +21,35 @@
 //   2. Flip it again half way through. The fade turns round from wherever it
 //      had got to, without jumping to either end.
 //   3. Delete the `transition` line and flip: the scheme cuts, as it always did.
+use kit as k
+
 View Main() {
     inject Theme as t
 
-    Column #[bg: t.surface, p: 32, gap: 20, grow: 1] {
-        Text("Theme runtime") #[typo: t.headlineLarge, color: t.onSurface]
-        Text("Colour, type and shape from the manifest, with no hex literals here")
-            #[typo: t.bodyLarge, color: t.onSurfaceVariant]
+    k.Page(title: "Theme runtime", name: "theme") {
+        Column #[p: 32, gap: 24, grow: 1] {
+            Text("Colour, type and shape from the manifest, with no hex literals here")
+                #[typo: t.bodyMd, color: t.ink200, max_width: 640]
 
-        // A filled card painted entirely from tokens.
-        Column #[bg: t.primaryContainer, radius: t.cornerXl, p: 20, gap: 8, max_width: 456] {
-            Text("Primary container") #[typo: t.titleLarge, color: t.onPrimaryContainer]
-            Box #[bg: t.primary, radius: t.cornerMd, p: (8, 16), align_self: start] {
-                Text("Primary") #[typo: t.labelLarge, color: t.onPrimary]
+            // A filled card painted entirely from the plum tokens.
+            Column #[bg: t.plumContainer, radius: t.radius0, p: 24, gap: 8, max_width: 456] {
+                Text("Plum container") #[typo: t.headlineSm, color: t.onPlumContainer]
+                Box #[bg: t.plum, radius: t.radius1, p: (8, 16), align_self: start] {
+                    Text("Plum") #[typo: t.labelLg, color: t.onPlum]
+                }
+                // A tint of a token: the same colour at 16%, so it follows the
+                // theme and the scheme instead of being a hex of its own.
+                Box #[bg: t.plum.alpha(0.16), radius: t.radius1, p: (8, 16), align_self: start] {
+                    Text("Plum at 16%") #[typo: t.labelLg, color: t.onPlumContainer]
+                }
             }
-            // A tint of a token: the same colour at 16%, so it follows the
-            // theme and the scheme instead of being a hex of its own.
-            Box #[bg: t.primary.alpha(0.16), radius: t.cornerMd, p: (8, 16), align_self: start] {
-                Text("Primary at 16%") #[typo: t.labelLarge, color: t.onPrimaryContainer]
-            }
-        }
 
-        // Two ways to switch the scheme, both writing the same reactive flag.
-        Row #[gap: 12, align: center] {
-            Box #[
-                bg: t.surfaceContainer,
-                radius: t.cornerLg,
-                p: (8, 16),
-                tap => t.dark = t.dark ? false : true,
-            ] {
-                Text("Switch scheme") #[typo: t.labelLarge, color: t.onSurface]
+            // Two ways to switch the scheme, both writing the same reactive flag.
+            Row #[gap: 16, align: center] {
+                k.Button(label: "Switch scheme", on_tap: { t.dark = t.dark ? false : true })
+                Toggle #[bind: t.dark, bg: t.signal500, width: 52, height: 32]
+                Text("Scheme: {t.mode}") #[typo: t.bodyMd, color: t.ink200]
             }
-            Toggle #[bind: t.dark, bg: t.primary, width: 52, height: 30]
-            Text("Scheme: {t.mode}") #[typo: t.bodyLarge, color: t.onSurfaceVariant]
         }
     }
 }

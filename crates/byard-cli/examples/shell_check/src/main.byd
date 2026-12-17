@@ -1,57 +1,86 @@
-// RFC-0068: a program to check the Wayland shell backend by hand, on the desktop.
+// RFC-0068: a program to check the Wayland shell backend by hand, on the
+// desktop.
 //
+// Run it on a Wayland desktop (from the repo root):
 //   cargo run -p byard-cli -- dev crates/byard-cli/examples/shell_check
 //
-// Four things, each a surface of its own:
-//   - `check-bar`, against the top edge, reserving its height (windows start below it),
-//     with one button that counts and one that shows the launcher. Nothing else on it
-//     takes the pointer, so a click anywhere else on the bar goes through.
-//   - `check-island`, in the bottom-right corner, as large as its text: it grows when
-//     the count passes three.
-//   - `check-screen`, one small label for each screen, in the bottom-left corner: plug
-//     a screen in (`hyprctl output create headless`) and one appears on it.
-//   - `check-launcher`, centred, in the overlay layer, with `keyboard: exclusive`: it is a
-//     focus scope, so the text field has focus the moment it appears: type at once, and
-//     the keys go to it and to nothing else.
-// Nothing moves on its own, so while you are not pressing anything the program draws
-// and commits nothing.
+// What to look for, four things, each a surface of its own:
+//   1. `check-bar`, against the top edge, reserving its height (windows start
+//      below it), with one button that counts and one that shows the launcher.
+//      Nothing else on it takes the pointer, so a click anywhere else on the
+//      bar goes through.
+//   2. `check-island`, in the bottom right corner, as large as its text: it
+//      grows when the count passes three.
+//   3. `check-screen`, one small label for each screen, in the bottom left
+//      corner: plug a screen in (`hyprctl output create headless`) and one
+//      appears on it.
+//   4. `check-launcher`, centred, in the overlay layer, with
+//      `keyboard: exclusive`: it is a focus scope, so the text field has focus
+//      the moment it appears. Type at once, and the keys go to it and to
+//      nothing else.
+// Nothing moves on its own, so while you are not pressing anything the program
+// draws and commits nothing.
+use kit as k
 
 View Main() {
+    inject Theme as t
     var presses = 0
     var launcher = false
     var typed = ""
 
+    let island = style { bg: t.paper000, border: t.line100, border_width: 1, radius: t.radius0 }
+
     Panel #[edge: top, namespace: "check-bar"] as bar {
         Row #[p: 8, gap: 12, align: center] {
-            Text("check: a bar")
-            Button("Presses: {presses}") => presses += 1
-            Button("Launcher") => launcher = !launcher
+            Row #[..island, height: 44, p: (0, 12), gap: 8, align: center, shrink: 0] {
+                Box #[a11y_hidden: true] {
+                    k.Mark(size: 20.0)
+                }
+                Text("check: a bar") #[typo: t.labelLg, color: t.ink100, wrap: false]
+            }
+            k.Button(label: "Presses: {presses}", on_tap: { presses += 1 }) #[shrink: 0]
+            k.Button(label: "Launcher", primary: true, on_tap: { launcher = !launcher }) #[
+                shrink: 0,
+            ]
             Spacer
-            Text("empty here, clicks go through")
+            Text("empty here, clicks go through") #[typo: t.bodySm, color: t.ink200, max_lines: 1]
         }
     }
 
     Panel #[anchor: (bottom, right), m: 16, namespace: "check-island"] as island {
-        Box #[p: 12, radius: 12, bg: 0xE01C1B22] {
-            Text("{presses < 3 ? "press the button" : "pressed {presses} times"}") #[
-                color: 0xFFFFFFFF,
-            ]
+        Box #[..island, p: 12] {
+            Text("{presses < 3 ? "press the button" : "pressed {presses} times"}")
+                #[typo: t.bodyMd, color: t.ink100]
         }
     }
 
     for s in screens key s.name {
         Panel #[screen: s, anchor: (bottom, left), m: 16, namespace: "check-screen"] {
-            Box #[p: 8, radius: 8, bg: 0xE01C1B22] {
-                Text("{s.name} {s.width}x{s.height} @{s.scale}") #[color: 0xFFFFFFFF]
+            Box #[..island, p: 8] {
+                Text("{s.name} {s.width}x{s.height} @{s.scale}") #[typo: t.monoSm, color: t.ink100]
             }
         }
     }
 
     when launcher {
         Panel #[layer: overlay, keyboard: exclusive, namespace: "check-launcher"] as launch {
-            Column #[p: 12, gap: 8, radius: 12, bg: 0xF01C1B22] {
-                TextField #[bind: typed, placeholder: "type here", width: 280, height: 36]
-                Text("typed: {typed}") #[color: 0xFFFFFFFF]
+            Column #[..island, p: 16, gap: 8] {
+                TextField #[
+                    bind: typed,
+                    placeholder: "type here",
+                    width: 280,
+                    height: 44,
+                    typo: t.bodyMd,
+                    bg: t.paper000,
+                    color: t.ink100,
+                    radius: t.radius0,
+                    p: (horizontal: 12),
+                    border: t.line200,
+                    border_width: 1.5,
+                ] {
+                    on focused { border: t.ink100 }
+                }
+                Text("typed: {typed}") #[typo: t.monoSm, color: t.ink200]
             }
         }
     }

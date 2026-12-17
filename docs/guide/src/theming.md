@@ -211,8 +211,9 @@ View Main() {
 
 A list of anything but four lengths, or a negative radius, is an error in `byard.toml`
 that shows both forms. A four-corner token is a radius and nothing else: where a single
-length is wanted, as in `p:`, it is a type error. The sample `examples/identity` builds
-Byard's own identity this way, with a stem and a body for its buttons.
+length is wanted, as in `p:`, it is a type error. The examples' `kit` package
+(`crates/byard-cli/examples/assets`) builds Byard's own identity this way, with stems
+and a body for its buttons.
 
 ## One colour is enough: seeds
 

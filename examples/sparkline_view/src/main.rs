@@ -532,7 +532,7 @@ mod tests {
         let text = std::fs::read_to_string(&tree).expect("the tree was written");
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(&tree);
-        assert!(text.contains("Weekly activity"), "{text}");
+        assert!(text.contains("A widget written in Rust"), "{text}");
         assert!(text.contains("bar 1: 12"), "{text}");
         assert!(text.contains("bar 7: 33"), "{text}");
         assert_eq!(
@@ -541,21 +541,22 @@ mod tests {
             "760x560 at two pixels each"
         );
 
-        // Between two bars, inside the card: the card's own colour is
-        // (28, 28, 38), and the glow adds blue to it.
-        let lit = image.get_pixel(590, 400).0;
+        // Between two bars, inside the card: the card's own colour is paper,
+        // (251, 250, 247), warm and with less blue than red, and the glow's
+        // cobalt turns it blue.
+        let lit = image.get_pixel(478, 520).0;
         assert!(
-            lit[2] > 60 && lit[2] > lit[0] + 20,
+            lit[0] < 240 && lit[2] > lit[0] + 20,
             "the glow lights the card: {lit:?}"
         );
-        // The dashed mean line is the one yellow thing on screen.
-        let yellow = image
-            .pixels()
-            .filter(|p| p.0[0] > 220 && p.0[1] > 180 && p.0[2] < 160)
+        // The dashed mean line is the one amber thing under the masthead,
+        // whose firefly carries the same amber; the masthead is 57 px tall.
+        let amber = image
+            .enumerate_pixels()
+            .filter(|(_, y, p)| {
+                *y >= 2 * 57 && p.0[0] > 200 && (140..200).contains(&p.0[1]) && p.0[2] < 60
+            })
             .count();
-        assert!(
-            yellow > 500,
-            "the mean line arrived: {yellow} yellow pixels"
-        );
+        assert!(amber > 500, "the mean line arrived: {amber} amber pixels");
     }
 }

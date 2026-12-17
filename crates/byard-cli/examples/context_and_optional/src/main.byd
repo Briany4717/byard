@@ -1,6 +1,21 @@
 // RFC-0065: a tab bar whose tabs read their container's context, an optional
 // colour, a group that keeps its own selection, and an indicator that slides
 // to the selected tab through `it.x`.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/context_and_optional
+//
+// What to look for:
+//   1. The tabs are written as plain children of `Tabs`, yet each one knows
+//      whether it is selected: it reads `TabsStyle`, which `Tabs` provides.
+//   2. Tap another tab and the amber indicator slides under it. Each tab
+//      measures itself (`it.x`, `it.w`) and reports where it is.
+//   3. The two pills are one view. The first is given no colour and falls
+//      back with `??`; the second is given one.
+//   4. The counter binds nothing, so it keeps its own count. Tap it:
+//        cargo run -p byard-cli -- shot crates/byard-cli/examples/context_and_optional \
+//            --tap 100,232 -o tapped.png
+use kit as k
 
 context TabsStyle {
     current: Int = 0
@@ -9,22 +24,27 @@ context TabsStyle {
 }
 
 View Main() {
+    inject Theme as t
     var page = 1
-    Column #[bg: 0x14141C, p: 24, gap: 24, grow: 1] {
-        Tabs(bind: page) {
-            Tab("Flights", 0)
-            Tab("Hotels and stays", 1)
-            Tab("Cars", 2)
+
+    k.Page(title: "Context and optionals", name: "context_and_optional") {
+        Column #[p: 32, gap: 24, grow: 1] {
+            Tabs(bind: page) {
+                Tab("Flights", 0)
+                Tab("Hotels and stays", 1)
+                Tab("Cars", 2)
+            }
+            Row #[gap: 8] {
+                Pill("Default")
+                Pill("Tinted", color: t.signal100)
+            }
+            Counter()
         }
-        Row #[gap: 8] {
-            Pill("Default")
-            Pill("Tinted", color: 0x3B82F6)
-        }
-        Counter()
     }
 }
 
 View Tabs(bind current: Int = 0, content) {
+    inject Theme as t
     var ix: Float = 0.0
     var iw: Float = 0.0
     provide TabsStyle(current: current, select: {|i| current = i }, place: {|i, x, w|
@@ -33,11 +53,13 @@ View Tabs(bind current: Int = 0, content) {
     })
     Column {
         Row { content }
-        Box #[width: iw, height: 3, translate.x: ix, bg: 0x3B82F6]
+        Box #[height: 1, bg: t.line100, align_self: stretch]
+        Box #[width: iw, height: 3, translate.x: ix, mt: -2, bg: t.signal500]
     }
 }
 
 View Tab(label: Str, index: Int) {
+    inject Theme as t
     inject TabsStyle as s
     var tx: Float = 0.0
     var tw: Float = 0.0
@@ -50,18 +72,26 @@ View Tab(label: Str, index: Int) {
             tw = it.w
             s.place(index, tx, tw)
         }
-        Text(label) #[color: index == s.current ? 0xE8E9EC : 0x8A8AA0]
+        Text(label) #[typo: t.labelLg, color: index == s.current ? t.ink100 : t.ink200]
     }
 }
 
 View Pill(label: Str, color: Color? = none) {
-    Box #[bg: color ?? 0x2A2A3A, p: (vertical: 8, horizontal: 16), radius: 16] {
-        Text(label) #[color: 0xE8E9EC]
+    inject Theme as t
+    Box #[
+        bg: color ?? t.paper000,
+        border: t.line100,
+        border_width: 1,
+        radius: t.radius1,
+        p: (vertical: 8, horizontal: 16),
+    ] {
+        Text(label) #[typo: t.labelMd, color: t.ink100]
     }
 }
 
 View Counter(bind n: Int = 0) {
-    Box #[bg: 0x2A2A3A, p: 12, radius: 8, tap => n = n + 1] {
-        Text("Taps: {n}") #[color: 0xE8E9EC]
+    inject Theme as t
+    Box #[bg: t.paper000, radius: t.radius1, p: 12, align_self: start, tap => n = n + 1] {
+        Text("Taps: {n}") #[typo: t.monoSm, color: t.ink100]
     }
 }

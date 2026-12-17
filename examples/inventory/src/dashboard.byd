@@ -22,40 +22,40 @@ View Dashboard(
     let recent = movements.slice(0, 10)
 
     ScrollView #[grow: 1] {
-        Column #[p: (vertical: 24, horizontal: 28), gap: 20] {
+        Column #[p: 32, gap: 24] {
             Heading(title: "Dashboard") {}
 
             Row #[gap: 16] {
                 Tile(label: "SKUs", value: "{products.len}")
                 Tile(label: "Units on hand", value: "{units:,}")
                 Tile(label: "Stock value", value: money(value))
-                Tile(label: "Low stock", value: "{low.len}", tone: low.len > 0 ? t.secondary : 0)
-                Tile(label: "Out of stock", value: "{out.len}", tone: out.len > 0 ? t.error : 0)
+                Tile(label: "Low stock", value: "{low.len}", tone: low.len > 0 ? t.warning500 : 0)
+                Tile(label: "Out of stock", value: "{out.len}", tone: out.len > 0 ? t.danger500 : 0)
             }
 
             Row #[gap: 16, align: start] {
                 Column #[gap: 16, grow: 1, width: 0] {
                     Card {
-                        Text("Stock value by category") #[typo: t.title, color: t.onSurface]
+                        Text("Stock value by category") #[typo: t.headlineSm, color: t.ink100]
                         for i, c in categories() {
                             Row #[gap: 12, align: center] {
-                                Text(c) #[typo: t.body, color: t.onSurfaceVariant, width: 96]
-                                // The biggest category carries the accent; the rest
-                                // are the same hue, quieter, so the eye lands on one bar.
+                                Text(c) #[typo: t.bodyMd, color: t.ink200, width: 96]
+                                // The biggest category is the one amber bar; the rest
+                                // are ink, quieter, so the eye lands on one bar.
                                 Box #[
-                                    bg: totals[i] == biggest ? t.primary : t.primary.alpha(0.4),
-                                    radius: 5,
+                                    bg: totals[i] == biggest ? t.signal500 : t.ink300,
+                                    radius: t.radius0,
                                     height: 18,
                                     width: biggest > 0.0 ? 2.0 + totals[i] / biggest * 260.0 : 2.0,
                                 ]
-                                Text(money(totals[i])) #[typo: t.caption, color: t.onSurface]
+                                Text(money(totals[i])) #[typo: t.monoSm, color: t.ink100]
                             }
                         }
                     }
                     Card {
-                        Text("Last movements") #[typo: t.title, color: t.onSurface]
+                        Text("Last movements") #[typo: t.headlineSm, color: t.ink100]
                         when recent.len == 0 {
-                            Text("Nothing has moved yet") #[typo: t.body, color: t.onSurfaceVariant]
+                            Text("Nothing has moved yet") #[typo: t.bodyMd, color: t.ink200]
                         }
                         for m in recent {
                             MovementLine(m: m, products: products)
@@ -64,27 +64,24 @@ View Dashboard(
                 }
                 Column #[gap: 16, grow: 1, width: 0] {
                     Card {
-                        Text("Needs attention") #[typo: t.title, color: t.onSurface]
+                        Text("Needs attention") #[typo: t.headlineSm, color: t.ink100]
                         when attention.len == 0 {
                             Text("Everything is above its minimum") #[
-                                typo: t.body,
-                                color: t.onSurfaceVariant,
+                                typo: t.bodyMd,
+                                color: t.ink200,
                             ]
                         }
                         for p in attention.slice(0, 8) {
                             Row #[gap: 10, align: center, p: (vertical: 4), tap => on_open(p.id)] {
                                 StockBadge(qty: p.qty, min: p.min)
-                                Text(p.name) #[typo: t.body, color: t.onSurface, grow: 1, basis: 0]
-                                Text("{p.qty} / {p.min}") #[
-                                    typo: t.caption,
-                                    color: t.onSurfaceVariant,
-                                ]
+                                Text(p.name) #[typo: t.bodyMd, color: t.ink100, grow: 1, basis: 0]
+                                Text("{p.qty} / {p.min}") #[typo: t.monoSm, color: t.ink200]
                             }
                         }
                         when attention.len > 8 {
                             Text("and {attention.len - 8} more, see them in Products") #[
-                                typo: t.caption,
-                                color: t.primary,
+                                typo: t.labelMd,
+                                color: t.signal600,
                                 tap => on_low(),
                             ]
                         }
@@ -101,16 +98,16 @@ View MovementLine(m: Movement, products: List<Product>) {
     let product = products.find(p => p.id == m.productId)
     Row #[gap: 10, align: center] {
         Text(signed(m.kind, m.qty)) #[
-            typo: t.label,
+            typo: t.monoSm,
             width: 40,
-            color: m.kind == "out" ? t.secondary : m.kind == "in" ? t.tertiary : t.onSurfaceVariant,
+            color: m.kind == "out" ? t.warning500 : m.kind == "in" ? t.success500 : t.ink200,
         ]
         Text(product.name ?? "Deleted product #{m.productId}") #[
-            typo: t.body,
-            color: t.onSurface,
+            typo: t.bodyMd,
+            color: t.ink100,
             wrap: false,
             grow: 1,
         ]
-        Text(stamp(m.at)) #[typo: t.caption, color: t.onSurfaceVariant, wrap: false]
+        Text(stamp(m.at)) #[typo: t.monoLabel, color: t.ink200, wrap: false]
     }
 }

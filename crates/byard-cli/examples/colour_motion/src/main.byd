@@ -1,74 +1,112 @@
-// RFC-0057: motion on colours and gradients. Tap the chip (or run
-// `byard shot . --tap 100,90 --at 120`) and everything below changes at once:
-// the chip's fill, outline and label, the translucent state layer over it, a
-// gradient, a shadow colour and a canvas fill. Each moves with its own curve.
+// RFC-0057: motion on colours and gradients.
+//
+// Run it (from the repo root):
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/colour_motion
+//
+// Or draw it 120 ms after a tap on the chip, without a window:
+//   cargo run -p byard-cli -- shot crates/byard-cli/examples/colour_motion --tap 120,185 --at 120 -o mid.png
+//
+// What to look for:
+//   1. Tap the chip and everything in the frame changes at once, each with
+//      its own curve: the chip's fill, outline and label, and the translucent
+//      state layer over it.
+//   2. The square on the white surface fades in from transparent black with
+//      no grey fringe: the amber is the amber the whole way.
+//   3. A gradient moves stop by stop to another gradient of the same kind.
+//   4. A hard shadow's colour and a canvas shape's fill move too.
+//
+// Colour is the subject here, so the gradients and the white surface are
+// written as values, inside the frame.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var on = false
 
-    Column #[bg: 0x141218, p: 24, gap: 24, grow: 1] {
-        Text("Tap the chip") #[color: 0xCAC4D0]
+    k.Page(title: "Motion on colours", name: "colour_motion") {
+        Column #[p: 32, gap: 24, grow: 1, align: start] {
+            Text("Tap the chip") #[typo: t.bodyMd, color: t.ink200]
 
-        // A filter chip: container colour, outline and label animate; the
-        // state layer on top is a translucent overlay fading in from clear.
-        ZStack #[
-            width: 168,
-            height: 48,
-            radius: 12,
-            origin: center,
-            bg: on ? 0xFF4A4458 : 0x00000000 with anim.spring(),
-            border: on ? 0x00938F99 : 0xFF938F99 with anim.easeInOut(300ms),
-            border_width: 1,
-            tap => on = !on,
-        ] {
-            Box #[
-                width: 168,
-                height: 48,
-                radius: 12,
-                bg: on ? 0x1FE8DEF8 : 0x00E8DEF8 with anim.easeInOut(300ms),
-            ] {}
-            Column #[width: 168, height: 48, align: center, justify: center] {
-                Text("Selected") #[color: on ? 0xFFE8DEF8 : 0xFFCAC4D0 with anim.easeInOut(300ms)]
+            k.Bracket {
+                Column #[gap: 24] {
+                    // A filter chip: container colour, outline and label
+                    // animate; the state layer on top is a translucent overlay
+                    // fading in from clear.
+                    ZStack #[
+                        width: 168,
+                        height: 48,
+                        radius: t.radius1,
+                        origin: center,
+                        bg: on ? t.ink100 : 0x00000000 with t.springSettle,
+                        border: on ? t.ink100.alpha(0) : t.ink100 with anim.easeInOut(300ms),
+                        border_width: 1.5,
+                        tap => on = !on,
+                    ] {
+                        Box #[
+                            width: 168,
+                            height: 48,
+                            radius: t.radius1,
+                            bg: on ? t.signal500.alpha(0.16) : t.signal500.alpha(0)
+                                with anim.easeInOut(300ms),
+                        ] {}
+                        Column #[width: 168, height: 48, align: center, justify: center] {
+                            Text("Selected") #[
+                                typo: t.labelLg,
+                                color: on ? t.paper100 : t.ink100 with anim.easeInOut(300ms),
+                            ]
+                        }
+                    }
+
+                    // The same transparent-to-colour fade, drawn over a white
+                    // surface: no grey fringe.
+                    Box #[
+                        width: 168,
+                        height: 48,
+                        bg: 0xFFFFFFFF,
+                        border: t.line100,
+                        border_width: 1,
+                    ] {
+                        Box #[
+                            width: 168,
+                            height: 48,
+                            bg: on ? t.signal500 : 0x00000000 with anim.linear(300ms),
+                        ] {}
+                    }
+
+                    // A whole gradient, stop by stop.
+                    Box #[
+                        width: 168,
+                        height: 48,
+                        radius: t.radiusFull,
+                        bg: t.paper200,
+                        gradient: on
+                            ? (angle: 90deg, from: 0xFFE0705A, to: 0xFFF2B36B)
+                            : (angle: 90deg, from: 0xFF4F7FE0, to: 0xFF6FB7D9)
+                            with anim.easeInOut(300ms),
+                    ] {}
+
+                    // A hard shadow's colour and a canvas shape's fill.
+                    Row #[gap: 24, align: center] {
+                        Box #[
+                            width: 120,
+                            height: 48,
+                            bg: t.paper100,
+                            border: t.ink100,
+                            border_width: 1.5,
+                            shadow: (
+                                x: 4,
+                                y: 4,
+                                blur: 0,
+                                color: on ? t.signal500 : t.ink100 with anim.easeInOut(300ms),
+                            ),
+                        ] {}
+                        Canvas #[width: 48, height: 48] {
+                            circle(cx: 24, cy: 24, r: 18,
+                                fill: on ? t.signal500 : t.ink100 with anim.easeInOut(300ms))
+                        }
+                    }
+                }
             }
-        }
-
-        // The same transparent-to-colour fade, drawn over a light surface:
-        // no grey fringe, the lilac is the lilac the whole way.
-        Box #[width: 168, height: 48, radius: 12, bg: 0xFFFFFBFE] {
-            Box #[
-                width: 168,
-                height: 48,
-                radius: 12,
-                bg: on ? 0xFF6750A4 : 0x00000000 with anim.linear(300ms),
-            ] {}
-        }
-
-        // A whole gradient, stop by stop.
-        Box #[
-            width: 168,
-            height: 48,
-            radius: 24,
-            bg: 0xFF000000,
-            gradient: on
-                ? (angle: 90deg, from: 0xFFE0705A, to: 0xFFF2B36B)
-                : (angle: 90deg, from: 0xFF4F7FE0, to: 0xFF6FB7D9)
-                with anim.easeInOut(300ms),
-        ] {}
-
-        // A shadow's colour and a canvas shape's fill.
-        Box #[
-            width: 168,
-            height: 48,
-            radius: 12,
-            bg: 0xFF2B2930,
-            shadow: (
-                y: 6,
-                blur: 16,
-                color: on ? 0x80E0705A : 0x804F7FE0 with anim.easeInOut(300ms),
-            ),
-        ] {}
-        Canvas #[width: 168, height: 48] {
-            circle(cx: 24, cy: 24, r: 18,
-                fill: on ? 0xFFE0705A : 0xFF4F7FE0 with anim.easeInOut(300ms))
         }
     }
 }

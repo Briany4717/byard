@@ -331,7 +331,7 @@ View Main() {
 }
 
 //# case: what-a-pattern-binds-is-not-there-outside-its-arm
-//# error: ImpureFunction
+//# error: UnknownName
 //# diagnostics: 1
 enum Load { idle, failed(message: Str) }
 fn line(l: Load) -> Str => "{why}" + match l { .idle => "", .failed(why) => why }

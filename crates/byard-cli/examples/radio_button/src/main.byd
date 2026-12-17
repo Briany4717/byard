@@ -1,8 +1,7 @@
 // RFC-0018, the `RadioButton` intrinsic.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/radio_button
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/radio_button
 //
 // What to verify visually:
 //   1. Each option is a ring; the selected one adds a filled inner dot in the
@@ -14,26 +13,36 @@
 //      selection to the next option, Up/Left to the previous, wrapping at both
 //      ends (WAI-ARIA radio-group pattern).
 //   4. The "Selected: …" line tracks the choice reactively.
-//   5. The `bg:` on the Pro row is the selected accent (ring + dot), not a slab.
+//   5. The `bg:` on the Pro row is the selected accent (ring + dot), not a slab:
+//      Pro draws in ink, the others in the theme's accent.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var plan = "pro"
 
-    Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1] {
-        Text("Choose a plan") #[color: 0xE6E1E5, size: 20]
+    let option = style { typo: t.bodyLg, color: t.ink100 }
 
-        Row #[gap: 12, align: center] {
-            RadioButton #[value: "free", bind: plan, width: 22, height: 22]
-            Text("Free") #[color: 0xCAC4D0, size: 16]
-        }
-        Row #[gap: 12, align: center] {
-            RadioButton #[value: "pro", bind: plan, bg: 0xD0BCFF, width: 22, height: 22]
-            Text("Pro") #[color: 0xCAC4D0, size: 16]
-        }
-        Row #[gap: 12, align: center] {
-            RadioButton #[value: "team", bind: plan, width: 22, height: 22]
-            Text("Team") #[color: 0xCAC4D0, size: 16]
-        }
+    k.Page(title: "Radio buttons", name: "radio_button") {
+        Column #[p: 32, gap: 16, grow: 1] {
+            Text("Choose a plan") #[typo: t.headlineSm, color: t.ink100]
 
-        Text("Selected: {plan}") #[color: 0x938F99, size: 13]
+            Column #[gap: 8] {
+                Row #[gap: 12, align: center] {
+                    RadioButton #[value: "free", bind: plan, width: 22, height: 22]
+                    Text("Free") #[..option]
+                }
+                Row #[gap: 12, align: center] {
+                    RadioButton #[value: "pro", bind: plan, bg: t.ink100, width: 22, height: 22]
+                    Text("Pro") #[..option]
+                }
+                Row #[gap: 12, align: center] {
+                    RadioButton #[value: "team", bind: plan, width: 22, height: 22]
+                    Text("Team") #[..option]
+                }
+            }
+
+            Text("Selected: {plan}") #[typo: t.monoSm, color: t.ink200]
+        }
     }
 }

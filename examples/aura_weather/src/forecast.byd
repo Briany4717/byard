@@ -1,3 +1,5 @@
+use kit as k
+
 // What the forecast host sends back: the numbers now, the day and the hours.
 type ForecastNow = {
     temperature_2m: Float,
@@ -21,7 +23,7 @@ View ForecastScreen(place: Str, lat: Float, lon: Float) {
     inject Theme as t
     inject Http as http
 
-    // "loading" · "ok" · "error"
+    // "loading", "ok" or "error"
     var state: Str = "loading"
     var message: Str = ""
 
@@ -59,79 +61,74 @@ View ForecastScreen(place: Str, lat: Float, lon: Float) {
             }
     }
 
+    // How many times "Try again" was pressed. The button only counts; the
+    // request is made here, by the screen, so it outlives the error arm the
+    // button sits in.
+    var tries: Int = 0
+
     on mount => load()
-    // Another place was picked: ask again.
-    on change(lat, lon) => load()
+    // Another place was picked, or the person asked again: ask again.
+    on change(lat, lon, tries) => load()
 
     Screen(title: place, subtitle: "Current conditions and the next hours") {
         when state == "loading" {
             Row #[gap: 12, align: center, p: (vertical: 48)] {
+                // The one thing that turns while the request runs.
                 Canvas #[width: 22, height: 22] {
                     arc(cx: 11, cy: 11, r: 9, start: 0deg,
                         sweep: 300deg with anim.linear(900ms, repeat: infinite),
-                        stroke: t.primary, stroke_width: 3)
+                        stroke: t.signal500, stroke_width: 3)
                 }
-                Text("Asking the sky") #[typo: t.body, color: t.onSurfaceVariant]
+                Text("Asking the sky") #[typo: t.bodyMd, color: t.ink200]
             }
         }
 
         when state == "error" {
-            Column #[bg: t.surfaceContainer, radius: 22, p: 20, gap: 8] {
-                Text("The forecast did not arrive") #[typo: t.title, color: t.onSurface]
-                Text(message) #[typo: t.caption, color: t.error]
+            k.Bracket {
+                Text("The forecast did not arrive") #[typo: t.headlineSm, color: t.ink100]
+                Text(message) #[typo: t.bodySm, color: t.danger500]
                 Row #[p: (top: 8)] {
-                    Button("Try again") #[
-                        typo: t.label,
-                        bg: t.primaryContainer,
-                        color: t.onPrimaryContainer,
-                        radius: 18,
-                    ]
-                        => load()
+                    k.Button(label: "Try again", primary: true, on_tap: { tries += 1 })
                 }
             }
         }
 
         when state == "ok" {
-            // The hero: a blue glow from the top edge behind the number.
-            Column #[
-                bg: t.surfaceContainerLow,
-                radius: 28,
-                p: (horizontal: 24, vertical: 20),
-                gap: 2,
-                gradient: (kind: radial, center: (0.5, 0.0), radius: 1.1,
-                    from: t.primary.alpha(0.6), mid: t.primary.alpha(0.2),
-                    to: t.surfaceContainerLow.alpha(0.0)),
-            ] {
-                Text("{temp:.0}°") #[typo: t.hero, color: t.onSurface]
-                Text(describe(code)) #[typo: t.title, color: t.onSurface]
-                Text("High {high:.0}°  ·  Low {low:.0}°") #[typo: t.body, color: t.onSurfaceVariant]
+            // The reading now, on a plate of its own.
+            k.Bracket {
+                Text("{temp:.0}°") #[typo: t.displayLg, color: t.ink100]
+                Text(describe(code)) #[typo: t.headlineSm, color: t.ink100]
+                Text("High {high:.0}°, low {low:.0}°") #[typo: t.monoSm, color: t.ink200]
             }
 
-            Row #[gap: 10] {
+            Row #[gap: 8] {
                 Detail(label: "Feels like", value: "{feels:.0}°")
                 Detail(label: "Humidity", value: "{humidity}%")
                 Detail(label: "Wind", value: "{wind:.0} km/h")
             }
 
-            Text("Next hours") #[typo: t.label, color: t.onSurfaceVariant, p: (top: 6)]
+            Text("Next hours") #[typo: t.labelMd, color: t.ink200, p: (top: 8)]
             ScrollView #[axis: horizontal, height: 92, offset: (hoursX, 0)] {
                 Row #[gap: 8] {
+                    // The hour now is solid ink; the rest are paper.
                     for i, hour in hours {
                         Column #[
                             width: 62,
                             p: (vertical: 14),
                             gap: 6,
-                            radius: 18,
+                            radius: t.radius0,
                             align: center,
-                            bg: i == 0 ? t.primaryContainer : t.surfaceContainer,
+                            bg: i == 0 ? t.ink100 : t.paper000,
+                            border: t.line100,
+                            border_width: i == 0 ? 0.0 : 1.0,
                         ] {
                             Text(i == 0 ? "Now" : hour.formatDate("HH:mm") ?? "")
                                 #[
-                                    typo: t.caption,
-                                    color: i == 0 ? t.onPrimaryContainer : t.onSurfaceVariant,
+                                    typo: i == 0 ? t.labelMd : t.monoLabel,
+                                    color: i == 0 ? t.paper100 : t.ink200,
                                 ]
                             Text("{temps[i]:.0}°")
-                                #[typo: t.title, color: i == 0 ? t.onPrimaryContainer : t.onSurface]
+                                #[typo: t.monoMd, color: i == 0 ? t.paper100 : t.ink100]
                         }
                     }
                 }
@@ -140,11 +137,19 @@ View ForecastScreen(place: Str, lat: Float, lon: Float) {
     }
 }
 
-// One reading under the hero: a small label over its value.
+// One reading under the hero: a small label over its figure.
 View Detail(label: Str, value: Str) {
     inject Theme as t
-    Column #[grow: 1, bg: t.surfaceContainer, radius: 18, p: 14, gap: 4] {
-        Text(label) #[typo: t.caption, color: t.onSurfaceVariant]
-        Text(value) #[typo: t.title, color: t.onSurface]
+    Column #[
+        grow: 1,
+        bg: t.paper000,
+        border: t.line100,
+        border_width: 1,
+        radius: t.radius0,
+        p: 12,
+        gap: 8,
+    ] {
+        Text(label) #[typo: t.bodySm, color: t.ink200]
+        k.Readout(value: value)
     }
 }

@@ -1,3 +1,10 @@
 [project]
 name = "path_in_clip"
 entry = "src/main.byd"
+icon = "../../../../logo.png"
+
+[dependencies]
+kit = { path = "../assets" }
+
+[theme]
+extends = "kit"

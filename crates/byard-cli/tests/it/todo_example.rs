@@ -9,17 +9,15 @@ use std::process::Command;
 use byard_compiler::interp::env::Value;
 use byard_compiler::interp::eval::{Interpreter, RenderNode};
 use byard_compiler::interp::events::EventKind as CompKind;
-use byard_compiler::parser::parse;
 use byard_compiler::symbol::Symbol;
 use byard_core::frame::RenderFrame;
 use byard_core::{EventKind, InputEvent};
 
-const TODO: &str = include_str!("../../examples/todo/src/main.byd");
 const W: f32 = 800.0;
 const H: f32 = 900.0;
 
 fn example_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/todo")
+    crate::example::dir("todo")
 }
 
 #[test]
@@ -90,11 +88,7 @@ fn todos_len(interp: &Interpreter, sig: byard_compiler::interp::env::SignalId) -
 
 #[test]
 fn todo_add_toggle_remove_drives_the_reactive_list() {
-    let parsed = parse(TODO);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let view = parsed.views[0].clone();
-    let mut interp = Interpreter::new();
-    let tree = interp.lower_view(&view, &[]);
+    let (mut interp, tree) = crate::example::start("todo");
     interp.tick();
 
     // Frame 0: register hit rects (list empty ⇒ the only Tap handler is "Add").
@@ -163,8 +157,8 @@ fn todo_add_toggle_remove_drives_the_reactive_list() {
     assert_eq!(todos_len(&interp, todos), 2, "removing one leaves 2 tasks");
 }
 
-/// Renders and returns the "N of M left · K done" readout line (the second
-/// `Text`), so the `let remaining`/`let done` memos can be observed.
+/// Renders and returns the "N of M left, K done" readout line, so the
+/// `let remaining`/`let done` memos can be observed.
 fn count_readout(interp: &mut Interpreter, tree: &[RenderNode]) -> String {
     let mut f = RenderFrame::new();
     interp.render(tree, &mut f, W, H);

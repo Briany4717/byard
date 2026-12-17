@@ -7,8 +7,7 @@
 // the same content.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/incremental
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/incremental
 //
 // ── The one sentence ──────────────────────────────────────────────────────
 //
@@ -20,7 +19,7 @@
 //
 // ── What to verify, in the terminal ───────────────────────────────────────
 //
-//   1. `atlas  retained · N node(s) marked`, the new line. It says which
+//   1. `atlas  retained, N node(s) marked`, the new line. It says which
 //      path the frame took. In steady state it must read `retained`; a
 //      `rebuild` every frame is the thing this example exists to make
 //      visible.
@@ -49,9 +48,9 @@
 //      running off the right edge, that is the bug (RFC-0032 §R5).
 //
 //   6. TAPPING THE COUNTER STILL LANDS ON THE COUNTER. Press "Grow" a few
-//      times: the top box gets taller and everything below it moves down.
-//      Nothing marked those paragraphs dirty, they were pushed by a sibling
-//, and the tap targets move with them anyway, because the spatial grid
+//      times: the grey box gets taller and everything below it moves down.
+//      Nothing marked those paragraphs dirty, they were pushed by a sibling,
+//      and the tap targets move with them anyway, because the spatial grid
 //      is rebuilt from resolved rects rather than from anything this RFC
 //      computes. An element that looks like it moved but answers taps where
 //      it used to be is invisible in a screenshot; this button is how you
@@ -61,61 +60,63 @@
 //      much longer one. Text content is layout-class, so the paragraph grows
 //      and everything below it moves. If text content were misclassified as
 //      paint-only, the string would change and the line count would not.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var count = 0
     var grown = false
     var longer = false
 
     let paras = ["one", "two", "three", "four", "five", "six",
         "seven", "eight", "nine", "ten", "eleven", "twelve"]
-    let chip = style { radius: 18, height: 36, p: (horizontal: 16), color: 0xE6E1E5 }
 
-    ScrollView #[bg: 0x101014, grow: 1] {
-        Column #[p: 24, gap: 12, max_width: 760] {
-            Column #[gap: 4] {
-                Text("Element invalidation") #[color: 0xE8E9EC, size: 22, weight: medium]
+    k.Page(title: "Element invalidation", name: "incremental") {
+        ScrollView #[grow: 1] {
+            Column #[p: 32, gap: 16, max_width: 704] {
                 Text(
                     "Twelve paragraphs that never change, under one thing that changes every frame",
                 )
-                    #[color: 0x9AA0AC, size: 13]
-            }
+                    #[typo: t.bodyMd, color: t.ink200]
 
-            Row #[gap: 16, align: center] {
-                // The only thing in the frame that changes on its own. `rotate` is
-                // a paint-class attribute, so it never marks layout dirty, which
-                // is the invariant RFC-0010 asserted in prose and RFC-0032 turned
-                // into a compile error.
-                Box #[
-                    width: 44,
-                    height: 44,
-                    origin: center,
-                    rotate: 360deg with anim.linear(1400ms, from: 0deg, repeat: infinite),
-                ] {
-                    Canvas #[width: 44, height: 44] {
-                        arc(cx: 22, cy: 22, r: 17, stroke: 0x36323C, stroke_width: 4)
-                        arc(cx: 22, cy: 22, r: 17, start: -90, sweep: 250,
-                            stroke: 0xD0BCFF, stroke_width: 4, cap: round)
+                Row #[gap: 16, align: center] {
+                    // The only thing in the frame that changes on its own. `rotate` is
+                    // a paint-class attribute, so it never marks layout dirty, which
+                    // is the invariant RFC-0010 asserted in prose and RFC-0032 turned
+                    // into a compile error.
+                    Box #[
+                        width: 44,
+                        height: 44,
+                        origin: center,
+                        a11y_hidden: true,
+                        rotate: 360deg with anim.linear(1400ms, from: 0deg, repeat: infinite),
+                    ] {
+                        Canvas #[width: 44, height: 44] {
+                            arc(cx: 22, cy: 22, r: 17, stroke: t.line100, stroke_width: 4)
+                            arc(cx: 22, cy: 22, r: 17, start: -90, sweep: 250,
+                                stroke: t.signal500, stroke_width: 4, cap: round)
+                        }
                     }
+
+                    // Grows a box so every sibling below reflows without being marked.
+                    k.Button(label: grown ? "Shrink" : "Grow", on_tap: { grown = !grown })
+                    k.Button(label: longer ? "Shorter" : "Longer", on_tap: { longer = !longer })
+                    k.Button(label: "Tapped {count}", primary: true, on_tap: { count++ })
                 }
 
-                // Grows a box so every sibling below reflows without being marked.
-                Button(grown ? "Shrink" : "Grow") #[..chip, bg: 0x2B2930] => grown = !grown
-                Button(longer ? "Shorter" : "Longer") #[..chip, bg: 0x2B2930] => longer = !longer
-                Button("Tapped {count}") #[..chip, bg: 0x4A4458] => count++
-            }
+                // Layout-class: its height is a value, so changing it marks this node
+                // and Taffy reflows everything below. Nothing else is marked.
+                Box #[width: 200, height: grown ? 110 : 30, radius: t.radius1, bg: t.paper200] {}
 
-            // Layout-class: its height is a value, so changing it marks this node
-            // and Taffy reflows everything below. Nothing else is marked.
-            Box #[width: 200, height: grown ? 110 : 30, radius: 10, bg: 0x2B2930] {}
-
-            Column #[gap: 8] {
-                Text(longer
-                        ? "Text content is layout-class, and this is the row the whole RFC turns on: the string that reaches the frame is hashed alongside the font size and the offered width, so an edit marks this leaf and Taffy re-measures it, and only it. Everything below moves; nothing above is touched; no other paragraph is re-shaped."
-                        : "Text content is layout-class. Press \"Longer\".")
-                    #[color: 0xCCD2E0, size: 14]
-                for p in paras {
-                    Text("Paragraph {p}, this text never changes. It is measured once, shaped once, and then skipped on every frame after that, which is where the twenty-fold difference on this scene comes from. It wraps, and it must stay wrapped across a retained frame.")
-                        #[color: 0x8E8B94, size: 13]
+                Column #[gap: 8] {
+                    Text(longer
+                            ? "Text content is layout-class, and this is the row the whole RFC turns on: the string that reaches the frame is hashed alongside the font size and the offered width, so an edit marks this leaf and Taffy re-measures it, and only it. Everything below moves; nothing above is touched; no other paragraph is re-shaped."
+                            : "Text content is layout-class. Press \"Longer\".")
+                        #[typo: t.bodyMd, color: t.ink100]
+                    for p in paras {
+                        Text("Paragraph {p}, this text never changes. It is measured once, shaped once, and then skipped on every frame after that, which is where the twenty-fold difference on this scene comes from. It wraps, and it must stay wrapped across a retained frame.")
+                            #[typo: t.bodySm, color: t.ink200]
+                    }
                 }
             }
         }

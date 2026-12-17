@@ -29,7 +29,7 @@ fn the_answer_reaches_the_hero_the_details_and_the_hours() {
     let shown = app.texts();
 
     // The hero, rounded; the WMO code 3 in words; the day's range.
-    for text in ["30°", "Overcast", "High 33°  ·  Low 17°"] {
+    for text in ["30°", "Overcast", "High 33°, low 17°"] {
         assert!(app.shows(text), "{text} in {shown:?}");
     }
     // The details, each rounded the way it is read.
@@ -67,5 +67,9 @@ fn a_failed_request_says_so_and_trying_again_asks_again() {
     );
     app.answer_all();
     assert_eq!(server.requests().len(), 2, "and asks the server again");
-    assert!(app.shows("The forecast did not arrive"));
+    assert!(
+        app.shows("The forecast did not arrive"),
+        "{:?}",
+        app.texts()
+    );
 }

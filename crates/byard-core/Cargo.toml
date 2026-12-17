@@ -122,6 +122,8 @@ dialogs = ["dep:rfd", "runtime-io"]
 notifications = ["runtime-io"]
 # RFC-0069 §10b: zero-copy external GPU textures (`IOSurface`, `dmabuf`,
 # DXGI shared handle). Opt-in; nothing of it is compiled when off.
+# External textures that participate in platform-view placement.
+platform-textures = ["external-textures"]
 external-textures = [
     "dep:objc2",
     "dep:objc2-core-foundation",

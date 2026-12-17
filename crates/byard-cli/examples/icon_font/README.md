@@ -5,7 +5,7 @@ the program uses.
 
 ```sh
 cargo run -p byard-cli -- shot crates/byard-cli/examples/icon_font -o icons.png
-cargo run -p byard-cli -- shot crates/byard-cli/examples/icon_font --tap 48,470 -o liked.png
+cargo run -p byard-cli -- shot crates/byard-cli/examples/icon_font --tap 80,480 -o liked.png
 ```
 
 `fonts/ByardIcons.ttf` is a 3 KB variable font with eight shapes, made by

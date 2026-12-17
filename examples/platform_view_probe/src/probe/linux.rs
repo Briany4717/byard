@@ -21,15 +21,16 @@ pub(super) enum Paint {
 impl Paint {
     /// Makes the painter that fits `host`'s kind, or says why none does.
     pub(super) fn new(host: &Host<'_>) -> Result<Self, PlatformViewError> {
-        match host.parent().kind() {
-            HostKind::Subsurface => {
-                wayland::Paint::new(host).map(|paint| Self::Wayland(Box::new(paint)))
-            }
-            HostKind::ChildWindow => x11::Paint::new(host).map(|paint| Self::X11(Box::new(paint))),
-            HostKind::Layer => Err(PlatformViewError::Unsupported(
-                "Linux hosts a platform view in a wl_subsurface or an X11 child window".into(),
-            )),
+        let kind = host.parent().kind();
+        if kind == HostKind::Subsurface {
+            return wayland::Paint::new(host).map(|paint| Self::Wayland(Box::new(paint)));
         }
+        if kind == HostKind::ChildWindow {
+            return x11::Paint::new(host).map(|paint| Self::X11(Box::new(paint)));
+        }
+        Err(PlatformViewError::Unsupported(
+            "Linux hosts a platform view in a wl_subsurface or an X11 child window".into(),
+        ))
     }
 
     /// Fills the host with `color` and rings it with `border`.

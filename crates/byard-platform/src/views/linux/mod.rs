@@ -346,6 +346,12 @@ impl Backend {
         ))
     }
 
+    #[cfg(feature = "platform-textures")]
+    pub(super) fn wayland_host(&self, surface: SurfaceId) -> bool {
+        self.source(surface)
+            .is_some_and(|s| matches!(s.hosting, Hosting::Wayland))
+    }
+
     pub(super) fn make_host(&mut self, surface: SurfaceId) -> Option<HostView> {
         let at = self.windows.iter().position(|w| w.surface == surface)?;
         let scale = Rc::clone(&self.windows[at].scale);
@@ -498,6 +504,8 @@ impl Backend {
         match host {
             Some(HostView::X11(host)) => host.focus(),
             Some(HostView::Wayland(_)) => {}
+            #[cfg(feature = "platform-textures")]
+            Some(HostView::Texture) => {}
             None => {
                 if let Some(library) = &self.x11 {
                     x11::focus_window(library, window);
@@ -555,6 +563,8 @@ impl Backend {
 pub(super) enum HostView {
     Wayland(Box<wayland::HostView>),
     X11(x11::HostView),
+    #[cfg(feature = "platform-textures")]
+    Texture,
 }
 
 impl HostView {
@@ -562,6 +572,8 @@ impl HostView {
         match self {
             Self::Wayland(host) => host.place(placement),
             Self::X11(host) => host.place(placement),
+            #[cfg(feature = "platform-textures")]
+            Self::Texture => {}
         }
     }
 
@@ -569,6 +581,8 @@ impl HostView {
         match self {
             Self::Wayland(host) => host.after_present(),
             Self::X11(host) => host.after_present(),
+            #[cfg(feature = "platform-textures")]
+            Self::Texture => {}
         }
     }
 
@@ -576,6 +590,11 @@ impl HostView {
         match self {
             Self::Wayland(host) => host.parent(),
             Self::X11(host) => host.parent(),
+            #[cfg(feature = "platform-textures")]
+            Self::Texture => HostParent::new(
+                std::ptr::NonNull::dangling(),
+                byard_core::render::HostKind::ExternalTexture,
+            ),
         }
     }
 
@@ -583,6 +602,8 @@ impl HostView {
         match self {
             Self::Wayland(host) => host.remove(),
             Self::X11(host) => host.remove(),
+            #[cfg(feature = "platform-textures")]
+            Self::Texture => {}
         }
     }
 
@@ -592,6 +613,8 @@ impl HostView {
         match self {
             Self::X11(host) => Some(host),
             Self::Wayland(_) => None,
+            #[cfg(feature = "platform-textures")]
+            Self::Texture => None,
         }
     }
 }
@@ -711,6 +734,14 @@ mod tests {
 
         fn destroy(&mut self, _: &mut byard_core::render::Host<'_>) {
             LOG.lock().unwrap().push("destroy".to_string());
+        }
+
+        fn on_memory_pressure(
+            &mut self,
+            level: byard_core::MemoryPressure,
+            _: &mut byard_core::render::Host<'_>,
+        ) {
+            LOG.lock().unwrap().push(format!("pressure {level:?}"));
         }
     }
 
@@ -936,6 +967,132 @@ mod tests {
             emitter: byard_core::render::PlatformEmitter::new(id, surface, InputSender::new(input)),
         };
         (change, input_rx)
+    }
+
+    #[cfg(feature = "platform-textures")]
+    #[test]
+    fn web_shell_texture_view_gets_a_wayland_child() {
+        let _guard = test_guard();
+        let Some(w) = WaylandWindow::open() else {
+            return;
+        };
+        let mut hosts = crate::views::Hosts::default();
+        let window = WindowContext::new(&w.source, SurfaceId::MAIN, 1.0);
+        hosts.attach(&window);
+        let (change, _rx) = create(
+            byard_core::render::PlatformViewId::new(1),
+            "WebView",
+            SurfaceId::MAIN,
+        );
+        let byard_core::render::PlatformViewChange::Create { emitter, .. } = change else {
+            unreachable!()
+        };
+        let emitter = emitter.with_texture(Some(byard_core::render::PlatformTexture::default()));
+        let child = hosts.make_view_host(SurfaceId::MAIN, &emitter).unwrap();
+        assert!(matches!(child, HostView::Wayland(_)));
+        child.remove();
+        hosts.detach(&window);
+    }
+
+    #[cfg(feature = "platform-textures")]
+    #[test]
+    fn wayland_subsurface_presenter_initializes_from_compositor_feedback_and_switches() {
+        use byard_core::frame::{Rect, RenderFrame};
+        use byard_core::render::{
+            ExternalSupport, PlatformPresentation, PlatformTexture, PlatformViewId,
+        };
+        use std::sync::Arc;
+
+        let _guard = test_guard();
+        let Some(mut w) = WaylandWindow::open() else {
+            return;
+        };
+        let Some((adapter, _turn)) = byard_test_gpu::adapter() else {
+            return;
+        };
+        let Ok((device, _queue)) =
+            pollster::block_on(byard_core::engine::request_device_with_external_textures(
+                adapter,
+                &wgpu::DeviceDescriptor {
+                    required_limits: byard_core::engine::device_limits(adapter),
+                    ..Default::default()
+                },
+            ))
+        else {
+            return;
+        };
+        let support = Arc::new(ExternalSupport::from_adapter_and_device(adapter, &device));
+        let Some(gpu) = support.dma_buf_support.as_ref() else {
+            return;
+        };
+        let texture = PlatformTexture::default();
+        let mut frame = RenderFrame::new();
+        frame.set_external_support(Some(Arc::clone(&support)));
+        frame.sync_platform_texture_support(&texture);
+
+        let scale = Rc::new(Cell::new(2.0));
+        let mut host = w.wayland.make_host(&w.source.surface, scale);
+        let Some(subsurface) = host.init_presenter(&texture) else {
+            host.remove();
+            w.wayland.roundtrip();
+            return;
+        };
+        assert_ne!(subsurface.feedback().formats, []);
+        assert!(
+            subsurface
+                .feedback()
+                .formats
+                .iter()
+                .all(|pair| gpu.formats.contains(pair))
+        );
+
+        let mut placement =
+            Placement::new(PlatformViewId::new(1), Rect::new(10.0, 20.0, 120.0, 80.0));
+        placement.presentation = PlatformPresentation::Subsurface;
+        host.place(&placement);
+        w.source.surface.commit();
+        host.after_present();
+        w.wayland.roundtrip();
+
+        placement.presentation = PlatformPresentation::ExternalTexture;
+        host.place(&placement);
+        w.source.surface.commit();
+        host.after_present();
+        w.wayland.roundtrip();
+
+        placement.presentation = PlatformPresentation::Subsurface;
+        host.place(&placement);
+        w.source.surface.commit();
+        host.after_present();
+        w.wayland.roundtrip();
+
+        host.remove();
+        w.wayland.roundtrip();
+    }
+
+    #[cfg(feature = "platform-textures")]
+    #[test]
+    fn x11_texture_view_uses_external_texture_host() {
+        let _guard = test_guard();
+        let Some(x) = x11::TestWindow::open(400, 300) else {
+            return;
+        };
+        let mut hosts = crate::views::Hosts::default();
+        let window = WindowContext::new(&x.window, SurfaceId::MAIN, 1.0);
+        hosts.attach(&window);
+        let (change, _rx) = create(
+            byard_core::render::PlatformViewId::new(2),
+            "WebView",
+            SurfaceId::MAIN,
+        );
+        let byard_core::render::PlatformViewChange::Create { emitter, .. } = change else {
+            unreachable!()
+        };
+        let emitter = emitter.with_texture(Some(byard_core::render::PlatformTexture::default()));
+        let child = hosts.make_view_host(SurfaceId::MAIN, &emitter).unwrap();
+        assert!(matches!(child, HostView::Texture));
+        child.remove();
+        hosts.detach(&window);
     }
 
     fn promoted(id: u32, rect: [f32; 4]) -> PromotedOverlay {
@@ -1450,5 +1607,36 @@ mod tests {
         assert!(hosts.backend.context(SurfaceId::MAIN).is_some());
         w.wayland.roundtrip();
         hosts.detach(&main);
+    }
+
+    #[test]
+    fn memory_pressure_reaches_live_platform_views() {
+        use byard_core::WindowView as _;
+        use byard_core::render::PlatformPresenter as _;
+        let _guard = test_guard();
+        let Some(mut w) = WaylandWindow::open() else {
+            return;
+        };
+        byard_core::render::platform::register::<HostStub>();
+        let main = WindowContext::new(&w.source, SurfaceId::MAIN, 1.0);
+        let shared = crate::views::PlatformViewsShared::new();
+        let mut views = crate::views::PlatformViews::new(shared.clone());
+        views.window_attached(&main);
+        let (a, _ra) = create(
+            byard_core::render::PlatformViewId::new(10),
+            "LinuxHostStub",
+            SurfaceId::MAIN,
+        );
+        let mut shared_presenter = shared.clone();
+        shared_presenter.present(SurfaceId::MAIN, &[a], &[], &[], None, &mut || {});
+        LOG.lock().unwrap().clear();
+        shared_presenter.on_memory_pressure(byard_core::MemoryPressure::Moderate);
+        shared_presenter.on_memory_pressure(byard_core::MemoryPressure::Critical);
+        assert_eq!(
+            LOG.lock().unwrap().as_slice(),
+            ["pressure Moderate", "pressure Critical"]
+        );
+        views.window_destroyed(&main);
+        w.wayland.roundtrip();
     }
 }

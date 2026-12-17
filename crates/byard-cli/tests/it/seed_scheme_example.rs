@@ -3,15 +3,12 @@
 //! schemes. "A palette was derived" would pass for one nobody can read; this
 //! measures what the example actually paints.
 
-use byard_compiler::interp::eval::Interpreter;
-use byard_compiler::interp::theme::Theme;
-use byard_compiler::parser::parse;
 use byard_core::frame::RenderFrame;
 use std::path::PathBuf;
 use std::process::Command;
 
 fn example_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/seed_scheme")
+    crate::example::dir("seed_scheme")
 }
 
 #[test]
@@ -25,16 +22,18 @@ fn seed_scheme_example_checks_clean() {
     assert!(out.status.success(), "check failed:\n{stdout}");
 }
 
-/// The theme the example's `byard.toml` describes: its seed, applied to base.
-fn theme() -> Theme {
+/// The seed the example's `byard.toml` declares. The theme the test draws
+/// with is the one the app loads from that manifest: the kit's, with the seed
+/// applied over it.
+fn seed() -> String {
     let manifest: toml::Table = std::fs::read_to_string(example_dir().join("byard.toml"))
         .unwrap()
         .parse()
         .unwrap();
-    let seed = manifest["theme"]["seed"].as_str().expect("a seed");
-    let mut theme = Theme::byard_base();
-    theme.apply_seed(i64::from_str_radix(seed.trim_start_matches('#'), 16).unwrap());
-    theme
+    manifest["theme"]["seed"]
+        .as_str()
+        .expect("a seed")
+        .to_string()
 }
 
 /// WCAG relative luminance of a linear colour, which is what the frame holds.
@@ -44,14 +43,11 @@ fn luminance(c: [f32; 4]) -> f32 {
 
 #[test]
 fn every_label_is_readable_on_what_it_sits_on_in_both_schemes() {
-    let src = std::fs::read_to_string(example_dir().join("src/main.byd")).unwrap();
-    let parsed = parse(&src);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let mut interp = Interpreter::new();
-    interp.set_theme(theme());
-    let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
-    interp.load_views(&parsed.views);
-    let tree = interp.lower_view(&parsed.views[0], &known);
+    assert!(
+        seed().starts_with('#'),
+        "the example derives its roles from a seed"
+    );
+    let (mut interp, tree) = crate::example::start("seed_scheme");
     assert!(interp.errors().is_empty(), "{:?}", interp.errors());
 
     for dark in [false, true] {

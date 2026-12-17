@@ -208,12 +208,18 @@ fn stdin_is_formatted_to_stdout() {
             .stderr(Stdio::piped())
             .spawn()
             .expect("run byard");
-        child
+        // byard may refuse its arguments and exit without reading stdin;
+        // the write then meets a closed pipe, and the exit status, not the
+        // write, is what the test checks.
+        match child
             .stdin
             .take()
             .expect("a piped stdin")
             .write_all(input.as_bytes())
-            .expect("write the source");
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            result => result.expect("write the source"),
+        }
         child.wait_with_output().expect("byard's output")
     };
 

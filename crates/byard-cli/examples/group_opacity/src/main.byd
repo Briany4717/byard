@@ -1,8 +1,7 @@
 // RFC-0011 T4, group opacity: a translucent container is faded as one picture.
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/group_opacity
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/group_opacity
 //
 // Opacity used to be multiplied into every primitive a container drew. That is
 // only right while none of them overlap, and they nearly always do: a card's
@@ -23,78 +22,55 @@
 //      the blue. That seam is exactly what the left card does not have.
 //   3. Press "Fade" to animate the left card's opacity. It stays one picture
 //      at every value, and the stripe behind it shows through evenly.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var faded = true
 
-    Column #[bg: 0x0E1116, p: 32, gap: 16, grow: 1] {
-        Column #[gap: 4] {
-            Text("Group opacity") #[color: 0xE7ECF2, size: 20]
-            Text("RFC-0011") #[color: 0x69737F, size: 13]
-        }
-        Button("Fade") #[
-            bg: 0x2A3442,
-            radius: 8,
-            height: 36,
-            p: (horizontal: 16),
-            align_self: start,
-            color: 0xE7ECF2,
-        ] => faded = !faded
+    let caption = style { typo: t.labelMd, color: t.ink200 }
+    let disc = style { width: 80, height: 80, radius: t.radiusFull }
 
-        ZStack #[alignment: top_start] {
-            // A stripe behind both cards, so "see-through" has something to
-            // be seen through to.
-            Box #[bg: 0xF2B705, width: 440, height: 24, m: (top: 60)] {}
-            Row #[gap: 40] {
-                Column #[gap: 8] {
-                    Text("opacity on the card") #[color: 0x9AA3AE, size: 12]
-                    Box #[
-                        bg: 0x1C2430,
-                        radius: 14,
-                        p: 10,
-                        opacity: (faded ? 0.5 : 1.0) with anim.spring(),
-                    ] {
-                        ZStack #[width: 180, height: 120] {
-                            Box #[
-                                width: 80,
-                                height: 80,
-                                radius: 40,
-                                bg: 0xE8543F,
-                                m: (left: 30, top: 20),
-                            ] {}
-                            Box #[
-                                width: 80,
-                                height: 80,
-                                radius: 40,
-                                bg: 0x4A6FD0,
-                                m: (left: 70, top: 20),
-                            ] {}
+    k.Page(title: "Group opacity", name: "group_opacity") {
+        Column #[p: 32, gap: 16, grow: 1] {
+            k.Button(label: "Fade", primary: true, on_tap: { faded = !faded })
+
+            ZStack #[alignment: top_start] {
+                // A stripe behind both cards, so "see-through" has something to
+                // be seen through to.
+                Box #[bg: t.signal500, width: 440, height: 24, m: (top: 60)] {}
+                Row #[gap: 40] {
+                    Column #[gap: 8] {
+                        Text("opacity on the card") #[..caption]
+                        Box #[
+                            bg: t.paper000,
+                            radius: t.radius1,
+                            p: 10,
+                            opacity: (faded ? 0.5 : 1.0) with t.springSettle,
+                        ] {
+                            ZStack #[width: 180, height: 120] {
+                                Box #[..disc, bg: t.danger500, m: (left: 30, top: 20)] {}
+                                Box #[..disc, bg: t.cobalt500, m: (left: 70, top: 20)] {}
+                            }
                         }
                     }
-                }
-                Column #[gap: 8] {
-                    Text("opacity on each child") #[color: 0x9AA3AE, size: 12]
-                    // No `opacity` on this card. Its background is a leaf of
-                    // its own at half opacity, and each circle carries its own
-                    // 0.5, which is exactly what multiplying a card's opacity
-                    // into every primitive used to produce.
-                    ZStack #[width: 200, height: 140] {
-                        Box #[bg: 0x1C2430, radius: 14, width: 200, height: 140, opacity: 0.5] {}
-                        Box #[
-                            width: 80,
-                            height: 80,
-                            radius: 40,
-                            bg: 0xE8543F,
-                            opacity: 0.5,
-                            m: (left: 40, top: 30),
-                        ] {}
-                        Box #[
-                            width: 80,
-                            height: 80,
-                            radius: 40,
-                            bg: 0x4A6FD0,
-                            opacity: 0.5,
-                            m: (left: 80, top: 30),
-                        ] {}
+                    Column #[gap: 8] {
+                        Text("opacity on each child") #[..caption]
+                        // No `opacity` on this card. Its background is a leaf of
+                        // its own at half opacity, and each circle carries its own
+                        // 0.5, which is exactly what multiplying a card's opacity
+                        // into every primitive used to produce.
+                        ZStack #[width: 200, height: 140] {
+                            Box #[
+                                bg: t.paper000,
+                                radius: t.radius1,
+                                width: 200,
+                                height: 140,
+                                opacity: 0.5,
+                            ] {}
+                            Box #[..disc, bg: t.danger500, opacity: 0.5, m: (left: 40, top: 30)] {}
+                            Box #[..disc, bg: t.cobalt500, opacity: 0.5, m: (left: 80, top: 30)] {}
+                        }
                     }
                 }
             }

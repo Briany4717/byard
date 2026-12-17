@@ -9,7 +9,6 @@
 
 use byard_compiler::interp::env::Value;
 use byard_compiler::interp::eval::Interpreter;
-use byard_compiler::parser::parse;
 use byard_compiler::symbol::Symbol;
 use byard_core::frame::RenderFrame;
 use byard_core::{EventKind, InputEvent};
@@ -17,7 +16,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn example_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/transform_stack")
+    crate::example::dir("transform_stack")
 }
 
 #[test]
@@ -34,13 +33,7 @@ fn transform_stack_example_checks_clean() {
 
 #[test]
 fn at_a_tilt_the_button_is_pressed_where_it_is_drawn() {
-    let src = std::fs::read_to_string(example_dir().join("src/main.byd")).unwrap();
-    let parsed = parse(&src);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let mut interp = Interpreter::new();
-    let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
-    interp.load_views(&parsed.views);
-    let tree = interp.lower_view(&parsed.views[0], &known);
+    let (mut interp, tree) = crate::example::start("transform_stack");
     assert!(interp.errors().is_empty(), "{:?}", interp.errors());
 
     let angle = interp.var_signal(&Symbol::intern("angle")).unwrap();

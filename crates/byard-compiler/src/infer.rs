@@ -682,20 +682,42 @@ fn view_names(views: &[ViewDecl]) -> HashSet<Symbol> {
     names
 }
 
-/// Tells, as `impure`, that a function or a constant reads at `span` a name it
-/// cannot reach, once for the mistake. A name that may already have been told
-/// as unknown is told as one or the other: as out of reach where a view holds
-/// it or nothing is spelt like it, and otherwise as the misspelling, which
-/// says what was meant. Anything else told there is the mistake itself.
-/// Returns whether `impure` was told.
-fn out_of_reach(errors: &mut Vec<CompileError>, held: bool, impure: CompileError) -> bool {
+/// Tells, as `impure`, that a function or a constant reads at `span` the name
+/// `read`, which it cannot reach, once for the mistake. Where a view holds the
+/// name it is out of reach, and told as `impure`, in place of the unknown name
+/// the body may already have been told. Where nothing holds it, it is a
+/// mistake in the name, not in where it is read, unless it is one of the
+/// language's own, such as the clock: told as impure, it sent
+/// people looking for state the function reaches when the call was to a
+/// function that does not exist. It is told as unknown, if the body was not
+/// already. Anything else told there is the mistake itself.
+/// Returns whether anything was told.
+fn out_of_reach(
+    errors: &mut Vec<CompileError>,
+    read: &Symbol,
+    held: bool,
+    impure: CompileError,
+) -> bool {
     let span = impure.span();
     let said = errors.iter().position(|e| e.span() == span);
     match said.map(|at| (at, &errors[at])) {
-        Some((at, CompileError::UnknownName { hint, .. })) if held || hint.is_none() => {
+        Some((at, CompileError::UnknownName { .. })) if held => {
             errors.remove(at);
         }
         Some(_) => return false,
+        // The language's own names, such as the clock, are out of reach, not
+        // unknown.
+        None if !held
+            && !BUILT_IN_NAMES.contains(&read.as_str())
+            && !BUILT_IN_CALLS.contains(&read.as_str()) =>
+        {
+            errors.push(CompileError::UnknownName {
+                span,
+                name: read.as_str().to_string(),
+                hint: None,
+            });
+            return true;
+        }
         None => {}
     }
     errors.push(impure);
@@ -903,7 +925,7 @@ fn check_top_fns(
             if !keyword
                 && !params.contains(&name)
                 && !names.contains(&name)
-                && out_of_reach(checker.errors, held.contains(&name), impure(span))
+                && out_of_reach(checker.errors, &name, held.contains(&name), impure(span))
             {
                 break;
             }
@@ -925,7 +947,7 @@ fn check_top_fns(
             {
                 // A parameter written later is not a view's to hold.
                 let theirs = held.contains(&name) && !params.contains(&name);
-                out_of_reach(checker.errors, theirs, impure(span));
+                out_of_reach(checker.errors, &name, theirs, impure(span));
             }
         }
         checker.type_vars.clear();
@@ -1097,15 +1119,19 @@ fn check_consts(
             }
             // What it writes, or the first name it reads and cannot reach,
             // with whether a view holds that name.
+            // A write is out of reach whatever it names, so it counts as held.
             let impure = effect_span(&decl.init)
-                .map(|span| (span, true))
+                .map(|span| (decl.name.clone(), span, true))
                 .or_else(|| {
                     crate::consts::free_reads(&decl.init)
                         .into_iter()
                         .find(|(name, _)| {
                             !matches!(name.as_str(), "true" | "false") && !allowed.contains(name)
                         })
-                        .map(|(name, span)| (span, held.contains(&name)))
+                        .map(|(name, span)| {
+                            let held = held.contains(&name);
+                            (name, span, held)
+                        })
                 });
             (
                 written.unwrap_or(found),
@@ -1119,12 +1145,12 @@ fn check_consts(
             )
         };
         out.found(found);
-        if let Some((span, held)) = impure {
+        if let Some((read, span, held)) = impure {
             let error = CompileError::ImpureConstant {
                 span,
                 name: decl.name.as_str().to_string(),
             };
-            out_of_reach(&mut out.errors, held, error);
+            out_of_reach(&mut out.errors, &read, held, error);
         }
         types.insert(decl.name.clone(), ty);
     }
@@ -3061,12 +3087,17 @@ impl Checker<'_> {
             }
             Member::Inject { ty, name, span } => {
                 let resolved = self.resolve_type(ty);
-                // A name that is no context but is nearly one is a misspelt
+                // A name that is no context but is a typo of one is a misspelt
                 // one. (A capability, a controller or `Theme` is resolved when
-                // the view runs.)
+                // the view runs, so a name only somewhat like a context may well
+                // be a controller.)
                 if let Type::Named { name: ctx, .. } = ty {
                     if !self.contexts.contains_key(ctx) && ctx.as_str() != "Theme" {
-                        let hint = self.context_hint(ctx);
+                        let hint = crate::util::typo_of(
+                            ctx.as_str(),
+                            self.contexts.keys().map(Symbol::as_str),
+                        )
+                        .map(str::to_string);
                         if hint.is_some() {
                             self.errors.push(CompileError::UnknownContext {
                                 span: *span,

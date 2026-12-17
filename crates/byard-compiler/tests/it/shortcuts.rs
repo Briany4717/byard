@@ -210,6 +210,28 @@ fn a_held_chord_fires_once_unless_it_repeats() {
 }
 
 #[test]
+fn ctrl_tab_reaches_a_shortcut_instead_of_moving_focus() {
+    let mut app = App::start(
+        "View Main() {\n    var hits = 0\n    var back = 0\n    \
+         shortcut \"ctrl+Tab\" => hits = hits + 1\n    \
+         shortcut \"ctrl+shift+Tab\" => back = back + 1\n    \
+         Column {\n        Button(\"One\") => hits = hits\n        \
+         Button(\"Two\") => hits = hits\n    }\n}\n",
+    );
+    app.key("Tab");
+    assert_eq!(
+        app.var("hits"),
+        Value::Int(0),
+        "plain Tab still moves focus"
+    );
+    app.key("ctrl+Tab");
+    app.key("ctrl+Tab");
+    app.key("ctrl+shift+Tab");
+    assert_eq!(app.var("hits"), Value::Int(2));
+    assert_eq!(app.var("back"), Value::Int(1));
+}
+
+#[test]
 fn the_innermost_mounted_shortcut_wins() {
     let mut app = App::start(
         "View Main() {\n    var hits = \"\"\n    var shown = true\n    \

@@ -38,8 +38,8 @@ fn the_pictures_in_the_header_draw() {
     let mut bytes = Vec::new();
     for (name, extra) in [
         ("rest", vec![]),
-        ("hold", vec!["--hold", "164,60", "--at", "1000"]),
-        ("chip", vec!["--tap", "60,140", "--at", "1000"]),
+        ("hold", vec!["--hold", "154,113", "--at", "1000"]),
+        ("chip", vec!["--tap", "60,207", "--at", "1000"]),
     ] {
         let out = dir.join(format!("{name}.png"));
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_byard-cli"));

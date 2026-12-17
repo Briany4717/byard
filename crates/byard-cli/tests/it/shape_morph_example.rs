@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn example_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/shape_morph")
+    crate::example::dir("shape_morph")
 }
 
 /// `byard check <project-dir>` on the shape-morph example reports no errors.
@@ -34,23 +34,20 @@ fn shape_morph_example_checks_clean() {
 ///
 /// Read off the frame's fills: the example has two body-path morphs, this one
 /// and the resampled heart and star below it, and each draws one fill, so the
-/// upper fill is this morph. The triangle's tip reaches x = 92 on the canvas
+/// upper fill is this morph. The firefly in the page's masthead, above the
+/// example, is drawn with fills too, and is left out. The triangle's tip reaches x = 92 on the canvas
 /// and the bars stop at 90, which is how the two ends are told apart.
 #[test]
 fn the_play_pause_paths_morph_when_tapped() {
     use byard_compiler::interp::env::Value;
     use byard_compiler::interp::eval::Interpreter;
-    use byard_compiler::parser::parse;
     use byard_compiler::symbol::Symbol;
     use byard_core::frame::RenderFrame;
 
-    let src = std::fs::read_to_string(example_dir().join("src/main.byd")).unwrap();
-    let parsed = parse(&src);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let mut interp = Interpreter::new();
-    let known: Vec<&str> = parsed.views.iter().map(|v| v.name.as_str()).collect();
-    interp.load_views(&parsed.views);
-    let tree = interp.lower_view(&parsed.views[0], &known);
+    /// The bottom of the page's masthead.
+    const MASTHEAD_BOTTOM: f32 = 57.0;
+
+    let (mut interp, tree) = crate::example::start("shape_morph");
     assert!(interp.errors().is_empty(), "{:?}", interp.errors());
 
     let right_edge = |interp: &mut Interpreter, ms: u32| {
@@ -58,7 +55,11 @@ fn the_play_pause_paths_morph_when_tapped() {
         interp.tick();
         let mut frame = RenderFrame::new();
         interp.render(&tree, &mut frame, 720.0, 900.0);
-        let fills = frame.fills();
+        let fills: Vec<_> = frame
+            .fills()
+            .iter()
+            .filter(|f| f.mesh.bounds[1] >= MASTHEAD_BOTTOM)
+            .collect();
         assert_eq!(
             fills.len(),
             2,

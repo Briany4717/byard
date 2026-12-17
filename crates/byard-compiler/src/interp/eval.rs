@@ -34,7 +34,9 @@
 //!   self-measurement and the accessibility tree.
 
 mod access;
+mod action_cache;
 mod animation;
+mod fn_cache;
 pub(crate) use animation::gradient_stop_count;
 mod canvas;
 mod commands;
@@ -514,6 +516,8 @@ enum FnOrigin {
     Function,
     Action { inst: u32, row: u32 },
     Callback(env::Captured),
+    // A function argument also captures per-call names from the argument stack.
+    Argument(env::Captured, Vec<(Symbol, Symbol)>),
 }
 
 type FnEntry = (Vec<Symbol>, Expr, FnOrigin);
@@ -1006,6 +1010,14 @@ pub struct Interpreter {
     /// Names bound as parameters of a multi-parameter lambda while its body is
     /// being lowered; `lower_ident` reads them from [`LAMBDA_ARGS`].
     lambda_params: Vec<Symbol>,
+    /// How many keys of a keyed `for` are being lowered right now. A key is
+    /// one expression run once per item, so a call in it is made per item.
+    key_depth: u32,
+    /// Names bound as parameters of the shared function body being lowered;
+    /// `lower_ident` reads them by slot index from `fn_cache`.
+    fn_params: Vec<Symbol>,
+    /// `fn_table` entries currently being lowered, to guard against cycles.
+    inlining_ids: Vec<u32>,
     /// The parameters of the functions being inlined right now, each with the
     /// memo of the argument it was called with. A controller call written
     /// inside one reads them when it is placed, so its arms see what the
@@ -1025,6 +1037,11 @@ pub struct Interpreter {
     /// The user-view call path the lowering walk is inside right now, stamped
     /// on every node it creates (`RenderNode::inst`). `0` at the root.
     cur_inst: u32,
+    /// Handlers lowered on an earlier frame, handed out again while nothing
+    /// they were lowered from has changed.
+    action_cache: action_cache::ActionCache,
+    /// Shared compiled function bodies keyed by `fn_table` id.
+    fn_cache: fn_cache::FnCache,
     /// Every call path seen so far, interned: what keeps an instance's id the
     /// same through a hot reload.
     instances: Instances,
@@ -1368,6 +1385,19 @@ pub(super) struct PlatformState {
     /// Elements already warned about, by name and layout index: once at run
     /// time, not once a frame.
     pub(super) drawn_under_warned: std::collections::HashSet<(String, u32)>,
+    /// Handlers awaiting the host's destroy acknowledgement, queued after
+    /// any final events (like `session`) emitted by `PlatformView::destroy`.
+    pub(super) retired_handlers:
+        std::collections::VecDeque<(PlatformViewId, Vec<(String, super::events::Action)>)>,
+    /// The view a press began on, by slot: its moves and its release go to it
+    /// wherever the pointer is, until the release (RFC-0075 §4).
+    pub(super) captured:
+        std::collections::HashMap<(byard_core::SurfaceId, byard_core::platform::PointerId), usize>,
+    /// Texture-capable platform views painted during the main tree walk,
+    /// whose presenter choice (`Subsurface` vs `ExternalTexture`) is resolved
+    /// once the rest of the main tree has emitted over them.
+    #[cfg(feature = "platform-textures")]
+    pending_texture_views: Vec<platform_views::PendingTextureView>,
 }
 
 /// What the logic side keeps about one platform-view element (RFC-0069 §2).
@@ -1386,6 +1416,11 @@ pub(super) struct PlatformEntry {
     /// The wake slot behind the [`Wake`](byard_core::Wake) its OS half holds.
     pub(super) wake_slot: std::sync::Arc<byard_core::relay::WakeSlot>,
     /// The prop values already sent, so only changes are queued.
+    #[cfg(feature = "platform-textures")]
+    pub(super) texture: Option<byard_core::render::PlatformTexture>,
+    /// Which presentation mode this view used on the most recent frame.
+    #[cfg(feature = "platform-textures")]
+    pub(super) presentation: byard_core::render::PlatformPresentation,
     pub(super) sent: Vec<(Symbol, HostValue)>,
     /// This frame's lowered handlers, by declared event name.
     pub(super) handlers: Vec<(String, super::events::Action)>,
@@ -1406,6 +1441,10 @@ pub(super) struct PlatformEntry {
     /// The commands the program sent this view, formatted as `name(args)`, in
     /// the order they were sent. What `byard test` asserts.
     pub(super) commands: Vec<String>,
+    /// Where the view takes input this frame, and how many event handlers
+    /// had been registered when it was drawn, so one drawn over it is hit
+    /// first (RFC-0069 §5, §6). `None` while it is not drawn.
+    pub(super) hit: Option<(crate::interp::intrinsics::Rect, usize)>,
 }
 
 /// Per-tick wake state tracked by [`Interpreter`].
@@ -1679,6 +1718,12 @@ impl Interpreter {
         self.editions.at(at) >= crate::edition::Edition::E2027
     }
 
+    /// Whether `name` is currently bound by a lambda, block `let`, `for`, or
+    /// shared function parameter.
+    pub(super) fn is_local_param(&self, name: &Symbol) -> bool {
+        self.lambda_params.contains(name) || self.fn_params.contains(name)
+    }
+
     /// Builds the user-`View` registry (RFC-0007 §1) from a whole file's
     /// views and stores it on the interpreter, so subsequent `lower_view`/
     /// `lower_element` calls can recognize and expand user-view calls.
@@ -1686,6 +1731,8 @@ impl Interpreter {
     /// unguarded-cycle `RecursiveView` (RFC-0007 §4), which are also
     /// recorded in [`Interpreter::errors`].
     pub fn load_views(&mut self, views: &[ViewDecl]) -> Vec<CompileError> {
+        self.action_cache.clear();
+        self.fn_cache.clear();
         self.faults.clear();
         self.faults.follow(&mut self.ctx);
         // Every view carries the same program-wide function table; register
@@ -2357,6 +2404,23 @@ impl Interpreter {
         self.ctx.read_memo(scope)
     }
 
+    /// How many handlers have been lowered and kept so far. Each one is
+    /// lowered when it is first drawn, or drawn among names that hold
+    /// something new; a frame that changed nothing a handler was lowered
+    /// among adds none.
+    #[must_use]
+    pub fn actions_lowered(&self) -> u64 {
+        self.action_cache.lowered()
+    }
+
+    /// How many times a function body has been lowered so far. A shareable
+    /// function is lowered once and reused across call sites, so repeated
+    /// calls add none.
+    #[must_use]
+    pub fn functions_lowered(&self) -> u64 {
+        self.fn_cache.lowered()
+    }
+
     /// Walks a render tree, projecting it into a `byard-core`
     /// [`RenderFrame`](byard_core::frame::RenderFrame) using Taffy layout via
     /// `byard-core`'s [`LayoutAtlas`](byard_core::atlas::layout::LayoutAtlas).
@@ -2371,6 +2435,7 @@ impl Interpreter {
         self.wake_state.pending_frame |= fw;
         self.wake_state.pending_view |= vw;
         self.wake_state.last_tick_woken = false;
+        self.action_cache.next_frame();
         if self.main_hidden {
             return;
         }
@@ -2468,6 +2533,8 @@ impl Interpreter {
         self.clear_rendered_platform_slots();
         if let Some(p) = &mut self.platform {
             p.painted.clear();
+            #[cfg(feature = "platform-textures")]
+            p.pending_texture_views.clear();
         }
         self.overlay_paint_depth = 0;
         // Persistent textures of views that unmounted since the last frame are
@@ -2841,6 +2908,12 @@ impl Interpreter {
         // settles in one go rather than iterating.
         self.apply_match_widths(&overlay_layouts, width, height);
 
+        // Decide per-view presenter (`Subsurface` vs `ExternalTexture`) once
+        // all non-overlay content of the main tree has been emitted, before
+        // overlays check `overlaps_platform_view`.
+        #[cfg(feature = "platform-textures")]
+        self.resolve_platform_presenters(frame);
+
         // RFC-0017 overlay phase: emit each overlay's children *after* the main
         // tree, so their emission-order depth is nearer and they composite on
         // top (the shared depth buffer resolves cross-layer order, no separate
@@ -3061,6 +3134,7 @@ impl Interpreter {
     /// names), then lowers its top-level elements into a render tree, handling
     /// `when`/`for` structural members.
     pub fn lower_view(&mut self, view: &ViewDecl, known_views: &[&str]) -> Vec<RenderNode> {
+        self.action_cache.clear();
         // RFC-0032 §R4: another view is another tree, and last frame's build
         // order says nothing about it. The same view lowered again (the HUD's
         // periodic refresh) keeps its eligibility: its structure is compared

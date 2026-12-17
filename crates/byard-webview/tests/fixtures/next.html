@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Second fixture</title>
+<style>
+  body { background: #376027; color: white; margin: 3rem; font: 20px sans-serif; }
+</style>
+<h1>Second fixture</h1>
+<p>Reloads: <output id="visits"></output></p>
+<script>
+  const visits = Number(sessionStorage.getItem("visits") || "0") + 1;
+  sessionStorage.setItem("visits", visits);
+  document.querySelector("#visits").textContent = visits;
+</script>
+</html>

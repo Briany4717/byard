@@ -2,67 +2,85 @@
 // `indeterminate`, `dragging`) and combined selectors (`on focused+hover`).
 //
 // Run it (from the repo root):
-//   cd crates/byard-cli/examples/style_states
-//   cargo run -p byard-cli -- dev
+//   cargo run -p byard-cli -- dev crates/byard-cli/examples/style_states
 //
-// What to verify:
-//   1. `checked`, tap the checkbox: its fill switches to purple via
-//      `on checked`, with no `when/else` duplication of the element.
-//   2. `selected`, the first card is `selected` while the box is ticked and
-//      styles itself via `on selected`; hovering any card adds the `on hover`
-//      tint.
-//   3. Combined `on focused+hover`, focus the field (click it) and hover it:
-//      the outline is brighter than focused-only or hovered-only.
-//   4. `invalid`, the second field has `invalid: true`, so `on invalid`
-//      paints an error outline and text colour.
+// What to look for:
+//   1. `checked`: press the checkbox and its fill switches to cobalt through
+//      `on checked`, with no `when`/`else` copy of the element.
+//   2. `selected`: the first card is `selected` while the box is ticked and
+//      styles itself through `on selected`. Hovering a card darkens its edge
+//      through `on hover`, and a selected card under the pointer takes
+//      `on selected+hover`.
+//   3. Combined `on focused+hover`: focus the first field (click it) and hover
+//      it, and the edge turns cobalt, unlike focused only or hovered only.
+//   4. `invalid`: the second field has `invalid: true`, so `on invalid` paints
+//      an error edge and text colour.
+use kit as k
+
 View Main() {
+    inject Theme as t
     var accept = true
     var texto = "Hi"
 
     let check_style = style {
-        bg: 0x00000000, border: 0x938F99, border_width: 2
-        on checked { bg: 0x6750A4, border: 0x6750A4 }
-        on hover { border: 0xD0BCFF }
+        bg: t.paper000, border: t.ink200, border_width: 2, radius: t.radius1
+        on checked { bg: t.cobalt500, border: t.cobalt500 }
+        on hover { border: t.ink100 }
         on disabled { opacity: 0.38 }
     }
 
-    // Spread onto a `Box`, so only Box/Decoration props here (no `color`, that
-    // belongs to the Text child).
+    // Spread onto a `Box`, so only Box and decoration props here (no `color`,
+    // which belongs to the Text child).
     let card_style = style {
-        bg: 0x1E1E2A, radius: 12, p: 16
-        on selected { bg: 0x381E72 }
-        on hover { bg: 0x2A2A3A }
-        on selected+hover { bg: 0x4A2E7A }
+        bg: t.paper000, radius: t.radius0, p: 16, border: t.line100, border_width: 1
+        on selected { bg: t.signal100, border: t.signal500 }
+        on hover { border: t.ink200 }
+        on selected+hover { border: t.ink100 }
     }
 
     let field_style = style {
-        bg: 0x1E1E2A, radius: 8, p: 12, border: 0x49454F, border_width: 1, color: 0xE6E1E5
-        on hover { border: 0x8A80B0 }
-        on focused { border: 0x6750A4, border_width: 2 }
-        on focused+hover { border: 0xD0BCFF, border_width: 2 }
-        on invalid { border: 0xB3261E, color: 0xF2B8B5 }
+        bg: t.paper000, radius: t.radius0, p: 12, height: 44
+        border: t.line200, border_width: 1.5, color: t.ink100, typo: t.bodyMd
+        on hover { border: t.ink200 }
+        on focused { border: t.ink100, border_width: 2 }
+        on focused+hover { border: t.cobalt500, border_width: 2 }
+        on invalid { border: t.danger500, color: t.danger500 }
     }
 
-    Column #[bg: 0x14141C, p: 32, gap: 16, grow: 1] {
-        Text("Style states") #[color: 0xE6E1E5, size: 20, weight: medium]
+    k.Page(title: "Style states", name: "style_states") {
+        Column #[p: 32, gap: 16, grow: 1] {
+            // `checked` (driven by the bound value).
+            Row #[gap: 12, align: center] {
+                Checkbox #[..check_style, bind: accept, width: 22, height: 22]
+                Text("Press the box: the fill switches through `on checked`")
+                    #[typo: t.bodyMd, color: t.ink100]
+            }
 
-        // `checked` (driven by the bound value).
-        Row #[gap: 12, align: center] {
-            Checkbox #[..check_style, bind: accept, width: 22, height: 22]
-            Text("Tap the box, the fill switches via `on checked`")
-                #[color: 0xCAC4D0, size: 14]
-        }
+            // `selected` (a prop every element takes) and `on selected+hover`.
+            Column #[gap: 8] {
+                Box #[max_width: 316, ..card_style, selected: accept] {
+                    Text("Selected card, `on selected`") #[typo: t.bodyMd, color: t.ink100]
+                }
+                Box #[max_width: 316, ..card_style] {
+                    Text("Unselected card: hover it") #[typo: t.bodyMd, color: t.ink200]
+                }
+            }
 
-        // `selected` (universal prop) + `on selected+hover`.
-        Box #[max_width: 316, ..card_style, selected: accept] {
-            Text("Selected card, `on selected`") #[color: 0xD0BCFF, size: 14]
+            // Combined `on focused+hover`, and `on invalid`.
+            Column #[gap: 8] {
+                TextField #[
+                    ..field_style,
+                    bind: texto,
+                    placeholder: "Focus and hover me",
+                    width: 316,
+                ]
+                TextField #[
+                    ..field_style,
+                    placeholder: "This field is invalid",
+                    invalid: true,
+                    width: 316,
+                ]
+            }
         }
-        Box #[max_width: 316, ..card_style] {
-            Text("Unselected card: hover it") #[color: 0x938F99, size: 14]
-        }
-
-        // Combined `on focused+hover`, plus `on invalid`.
-        TextField #[..field_style, bind: texto, placeholder: "Focus and hover me", width: 316]
-        TextField #[..field_style, placeholder: "This field is invalid", invalid: true, width: 316]
     }
 }

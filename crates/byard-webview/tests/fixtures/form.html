@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Form</title>
+<style>
+  body { background: #275b9b; height: 1200px; }
+  input, p, a { position: fixed; left: 8px; margin: 0; }
+  input { top: 8px; }
+  p { top: 40px; font: 18px/24px monospace; }
+  a { top: 80px; line-height: 24px; }
+</style>
+<input oninput="document.title = this.value">
+<p>Selectable text</p>
+<a href="/next.html">Open</a>
+<script>
+  addEventListener("mouseup", () => {
+    if (getSelection().toString().includes("elect")) document.title = "Selected";
+  });
+  addEventListener("scroll", () => {
+    if (scrollY > 0) document.title = "Scrolled";
+  });
+</script>

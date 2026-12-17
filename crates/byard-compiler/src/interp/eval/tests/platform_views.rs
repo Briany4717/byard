@@ -4,6 +4,7 @@
 //! drawing, and it is destroyed when the tree is lowered again.
 
 use super::*;
+use byard_core::raw_window_handle as handles;
 use byard_core::render::{
     Host, Image, NativeProp, NativePropType, PlatformView, PlatformViewChange, PlatformViewError,
     PlatformViewInfo, PlatformViewMeta,
@@ -12,13 +13,16 @@ use byard_core::render::{
 #[derive(Default)]
 struct Probe {
     label: String,
+    session: String,
 }
 
 impl byard_core::render::NativeProps for Probe {
     fn set_prop(&mut self, name: &str, value: &byard_core::bridge::HostValue) {
-        if name == "label" {
-            if let byard_core::bridge::HostValue::Str(s) = value {
-                self.label.clone_from(s);
+        if let byard_core::bridge::HostValue::Str(s) = value {
+            match name {
+                "label" => self.label.clone_from(s),
+                "session" => self.session.clone_from(s),
+                _ => {}
             }
         }
     }
@@ -28,17 +32,45 @@ impl PlatformView for Probe {
     fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
         Ok(())
     }
+
+    fn destroy(&mut self, host: &mut Host<'_>) {
+        host.emitter().emit(
+            "session",
+            byard_core::bridge::HostValue::Str("final-blob".into()),
+        );
+    }
+}
+
+struct TestWindow;
+
+impl handles::HasWindowHandle for TestWindow {
+    fn window_handle(&self) -> Result<handles::WindowHandle<'_>, handles::HandleError> {
+        Err(handles::HandleError::NotSupported)
+    }
+}
+
+impl handles::HasDisplayHandle for TestWindow {
+    fn display_handle(&self) -> Result<handles::DisplayHandle<'_>, handles::HandleError> {
+        Err(handles::HandleError::NotSupported)
+    }
 }
 
 impl PlatformViewMeta for Probe {
     const INFO: PlatformViewInfo = PlatformViewInfo {
         name: "Probe",
-        props: &[NativeProp {
-            name: "label",
-            ty: NativePropType::Str,
-            layout: false,
-        }],
-        events: &["picked"],
+        props: &[
+            NativeProp {
+                name: "label",
+                ty: NativePropType::Str,
+                layout: false,
+            },
+            NativeProp {
+                name: "session",
+                ty: NativePropType::Str,
+                layout: false,
+            },
+        ],
+        events: &["picked", "session"],
         commands: &[byard_core::render::NativeCommand {
             name: "doThing",
             args: &[NativePropType::Int],
@@ -602,6 +634,7 @@ fn an_event_from_the_view_reaches_the_elements_handler() {
             Probe #[picked(v) => count = v]
         }",
     );
+    interp.tick();
     render(&mut interp, &tree);
     let view = interp
         .platform
@@ -1143,4 +1176,632 @@ fn a_platform_view_command_before_its_element_still_reaches_the_view() {
         )),
         "{changes:?}"
     );
+}
+
+#[test]
+fn a_platform_view_prop_and_event_can_share_a_name() {
+    let (mut interp, tree, rx) = wired(
+        "View V() {
+            var saved = \"\"
+            Probe #[session(s) => saved = s, session: \"init\"]
+        }",
+    );
+    assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+    render(&mut interp, &tree);
+    let changes = drain(&rx);
+    assert!(
+        changes.iter().any(|c| matches!(
+            c,
+            PlatformViewChange::Props { name, value, .. }
+                if name == "session" && *value == HostValue::Str("init".to_string())
+        )),
+        "expected session prop change: {changes:?}"
+    );
+    let view = interp
+        .platform
+        .as_ref()
+        .and_then(|p| p.views.iter().flatten().next())
+        .map(|e| e.id)
+        .expect("mounted");
+    interp.dispatch_events(&[byard_core::InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind: byard_core::EventKind::PlatformEvent,
+        payload: Some(byard_core::InputPayload::Platform {
+            view,
+            event: "session".to_string(),
+            value: HostValue::Str("next".to_string()),
+        }),
+        ..byard_core::InputEvent::default()
+    }]);
+    let saved = signal(&mut interp, "saved");
+    assert_eq!(interp.ctx.read_signal(saved), Value::Str("next".into()));
+}
+
+fn retired_count(interp: &Interpreter) -> usize {
+    interp.platform.as_ref().unwrap().retired_handlers.len()
+}
+
+const RETIRING_PROBE: &str = "View V() {
+            var items = [1]
+            var saved = \"\"
+            Column {
+                for i in items key i {
+                    Probe #[session(s) => saved = s, session: \"init\"]
+                }
+            }
+        }";
+
+#[test]
+fn an_event_from_a_retired_platform_view_reaches_its_handler() {
+    use byard_core::render::{HostKind, HostParent, PhysicalSize};
+
+    let (mut interp, tree, rx, input, sender) = wired_input(RETIRING_PROBE);
+    interp.tick();
+    render(&mut interp, &tree);
+    let mut host = drain(&rx)
+        .into_iter()
+        .find_map(|change| {
+            let PlatformViewChange::Create {
+                surface,
+                emitter,
+                wake,
+                ..
+            } = change
+            else {
+                return None;
+            };
+            Some(Host::new(
+                HostParent::new(std::ptr::NonNull::dangling(), HostKind::Layer),
+                byard_core::WindowContext::new(&TestWindow, surface, 1.0),
+                PhysicalSize::default(),
+                emitter,
+                wake,
+            ))
+        })
+        .expect("mounted");
+    let view = host.emitter().view();
+    let mut probe = Probe::default();
+    probe.create(&mut host).unwrap();
+    let items = signal(&mut interp, "items");
+    interp.ctx.write_signal(items, Value::List(vec![]));
+    interp.tick();
+    render(&mut interp, &tree);
+    let changes = drain(&rx);
+    assert!(
+        changes
+            .iter()
+            .any(|c| matches!(c, PlatformViewChange::Destroy { view: v } if *v == view)),
+        "unmounting should emit Destroy: {changes:?}"
+    );
+    // A slow presenter can be several frames behind the logic thread.
+    for _ in 0..5 {
+        interp.tick();
+        render(&mut interp, &tree);
+    }
+    probe.destroy(&mut host);
+    assert!(sender.finish_platform_changes(&changes));
+    interp.dispatch_events(&input.try_iter().collect::<Vec<_>>());
+    let saved = signal(&mut interp, "saved");
+    assert_eq!(
+        interp.ctx.read_signal(saved),
+        Value::Str("final-blob".into())
+    );
+    assert_eq!(retired_count(&interp), 0);
+}
+
+#[test]
+fn retired_handlers_receive_final_events_before_other_windows_release_them() {
+    let (mut interp, tree, rx, input, sender) = wired_input(
+        r#"View V() {
+            var items = [1]
+            var saved = ""
+            Window #[width: 300, height: 200] {}
+            Window #[width: 300, height: 200] {
+                for i in items key i {
+                    Probe #[session(s) => saved = s, session: "init"]
+                }
+            }
+        }"#,
+    );
+    interp.enable_surfaces();
+    interp.tick();
+    interp.render_surfaces(
+        &tree,
+        &mut byard_core::frame::RenderFrame::new,
+        &mut Vec::new(),
+    );
+    let emitter = drain(&rx)
+        .into_iter()
+        .find_map(|change| match change {
+            PlatformViewChange::Create { emitter, .. } => Some(emitter),
+            _ => None,
+        })
+        .unwrap();
+    assert_ne!(emitter.surface(), byard_core::SurfaceId::MAIN);
+    let items = signal(&mut interp, "items");
+    interp.ctx.write_signal(items, Value::List(vec![]));
+    interp.tick();
+    interp.render_surfaces(
+        &tree,
+        &mut byard_core::frame::RenderFrame::new,
+        &mut Vec::new(),
+    );
+    // Start the main window's input group before the secondary window's.
+    sender.send(byard_core::InputEvent::default());
+    emitter.emit("session", byard_core::bridge::HostValue::Str("last".into()));
+    assert!(sender.finish_platform_changes(&drain(&rx)));
+    interp.dispatch_events(&input.try_iter().collect::<Vec<_>>());
+    let saved = signal(&mut interp, "saved");
+    assert_eq!(interp.ctx.read_signal(saved), Value::Str("last".into()));
+    assert_eq!(retired_count(&interp), 0);
+}
+
+#[test]
+fn retired_handlers_wait_only_for_outstanding_destroys() {
+    let (mut interp, tree, rx, input, sender) = wired_input(RETIRING_PROBE);
+    let items = signal(&mut interp, "items");
+    for id in 1..=101 {
+        interp
+            .ctx
+            .write_signal(items, Value::List(vec![Value::Int(id)]));
+        interp.tick();
+        render(&mut interp, &tree);
+        let changes = drain(&rx);
+        assert_eq!(sender.finish_platform_changes(&changes), id > 1);
+        assert_eq!(retired_count(&interp), usize::from(id > 1));
+        interp.dispatch_events(&input.try_iter().collect::<Vec<_>>());
+        assert_eq!(retired_count(&interp), 0);
+    }
+}
+
+#[test]
+fn retired_handlers_are_capped_if_the_host_stalls() {
+    let (mut interp, tree, rx) = wired(RETIRING_PROBE);
+    let items = signal(&mut interp, "items");
+    for id in 1..=101 {
+        interp
+            .ctx
+            .write_signal(items, Value::List(vec![Value::Int(id)]));
+        interp.tick();
+        render(&mut interp, &tree);
+        let _ = drain(&rx);
+        assert!(retired_count(&interp) <= 32);
+    }
+    assert_eq!(retired_count(&interp), 32);
+}
+
+#[test]
+fn commands_and_events_prefer_the_visible_platform_view_sharing_an_anchor() {
+    let (mut interp, tree, rx) = wired(
+        "View V() {
+            var active = 1
+            var noted = \"\"
+            Column {
+                Box #[width: 300, height: 30, tap => page.doThing(7)] {}
+                for id in [1, 2] key id {
+                    when id == active {
+                        Probe #[width: 100, height: 100, session(s) => noted = \"{id}:{s}\", session: \"init\"] as page
+                    }
+                }
+            }
+        }",
+    );
+    interp.tick();
+    render(&mut interp, &tree);
+    let _ = drain(&rx);
+
+    let active = signal(&mut interp, "active");
+    interp.ctx.write_signal(active, Value::Int(2));
+    interp.tick();
+    render(&mut interp, &tree);
+
+    let visible_id = interp
+        .platform
+        .as_ref()
+        .and_then(|p| {
+            p.views
+                .iter()
+                .flatten()
+                .find(|e| e.shown.as_ref().is_some_and(|s| s.visible))
+                .map(|e| e.id)
+        })
+        .expect("second view is visible");
+    let _ = drain(&rx);
+
+    // Commands route to the visible view rather than the hidden first slot.
+    let tap_event = |kind| byard_core::platform::InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind,
+        pos: (10.0, 10.0),
+        ..byard_core::InputEvent::default()
+    };
+    interp.dispatch_events(&[
+        tap_event(byard_core::platform::EventKind::PointerDown),
+        tap_event(byard_core::platform::EventKind::PointerUp),
+    ]);
+    interp.tick();
+    let changes = drain(&rx);
+    assert!(
+        changes
+            .iter()
+            .any(|c| matches!(c, PlatformViewChange::Command { view, name, .. } if *view == visible_id && name == "doThing")),
+        "command should target visible view {visible_id:?}: {changes:?}"
+    );
+    assert_eq!(
+        interp.platform_commands("page").unwrap(),
+        ["doThing(7)"],
+        "platform_commands should inspect the visible view"
+    );
+
+    // Test-harness event emission also targets the visible view.
+    interp
+        .emit_platform_event("page", "session", HostValue::Str("updated".to_string()))
+        .expect("emit on visible page");
+    let noted = signal(&mut interp, "noted");
+    assert_eq!(
+        interp.ctx.read_signal(noted),
+        Value::Str("2:updated".into())
+    );
+}
+
+/// Input routed to a view that draws into Byard's surfaces (RFC-0075 §4).
+#[cfg(feature = "platform-textures")]
+mod routed_input {
+    use super::*;
+
+    /// A view whose pixels Byard draws, as a web page's are.
+    #[derive(Default)]
+    struct Pane;
+
+    impl byard_core::render::NativeProps for Pane {
+        fn set_prop(&mut self, _name: &str, _value: &byard_core::bridge::HostValue) {}
+    }
+
+    impl PlatformView for Pane {
+        fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
+            Ok(())
+        }
+
+        fn uses_external_texture() -> bool {
+            true
+        }
+    }
+
+    impl PlatformViewMeta for Pane {
+        const INFO: PlatformViewInfo = PlatformViewInfo {
+            name: "Pane",
+            props: &[],
+            events: &[],
+            commands: &[],
+        };
+
+        fn create() -> Box<dyn PlatformView> {
+            Box::new(Self)
+        }
+    }
+
+    /// A page of a pane at (0, 0), 200 by 100, a button under it, and a
+    /// shortcut that counts its presses.
+    const PAGE: &str = "View V() {
+        var hits = 0
+        shortcut \"mod+t\" => hits += 1
+        Column #[gap: 0] {
+            Pane #[width: 200, height: 100]
+            Button(\"b\") #[width: 50, height: 30] => {}
+        }
+    }";
+
+    fn wired_pane(
+        src: &str,
+    ) -> (
+        Interpreter,
+        Vec<RenderNode>,
+        byard_core::relay::PlatformChangeSender,
+    ) {
+        byard_core::render::platform::register::<Pane>();
+        let (mut interp, tree, rx) = wired(src);
+        render(&mut interp, &tree);
+        drain(&rx);
+        (interp, tree, rx)
+    }
+
+    /// What the pane was given, as (kind, position, key).
+    fn inputs(
+        rx: &byard_core::relay::PlatformChangeSender,
+    ) -> Vec<(byard_core::EventKind, (f32, f32), Option<String>)> {
+        drain(rx)
+            .into_iter()
+            .filter_map(|c| match c {
+                PlatformViewChange::Input { event, .. } => {
+                    let key = match &event.payload {
+                        Some(byard_core::InputPayload::Key(k)) => Some(k.clone()),
+                        _ => None,
+                    };
+                    Some((event.kind, event.pos, key))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn ctrl_key(name: &str) -> byard_core::InputEvent {
+        let mut ev = key_event(byard_core::EventKind::KeyDown, name, false);
+        ev.mods.ctrl = true;
+        ev
+    }
+
+    /// `name` with the key `mod` names in a shortcut: Command on macOS,
+    /// Control elsewhere.
+    fn mod_key(name: &str) -> byard_core::InputEvent {
+        let mut ev = key_event(byard_core::EventKind::KeyDown, name, false);
+        if cfg!(target_os = "macos") {
+            ev.mods.meta = true;
+        } else {
+            ev.mods.ctrl = true;
+        }
+        ev
+    }
+
+    #[test]
+    fn each_finger_keeps_its_own_capture_and_page_coordinates() {
+        use byard_core::EventKind::{PointerDown, PointerMove, PointerUp};
+        let (mut interp, tree, rx) = wired_pane(
+            "View V() {
+            Column #[gap: 0] {
+                Pane #[width: 200, height: 50]
+                Pane #[width: 200, height: 50]
+            }
+        }",
+        );
+        let touch = |kind, id, y| {
+            let mut ev = pointer(kind, 10., y, 20);
+            ev.pointer = byard_core::platform::PointerId(id);
+            ev
+        };
+        interp.dispatch_events(&[
+            touch(PointerDown, 1, 10.),
+            touch(PointerDown, 2, 70.),
+            touch(PointerUp, 1, 80.),
+            touch(PointerMove, 2, 40.),
+            touch(PointerUp, 2, 40.),
+        ]);
+        render(&mut interp, &tree);
+        assert_eq!(
+            inputs(&rx),
+            [
+                (PointerDown, (10., 10.), None),
+                (PointerDown, (10., 20.), None),
+                (PointerUp, (10., 80.), None),
+                (PointerMove, (10., -10.), None),
+                (PointerUp, (10., -10.), None)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_focused_pane_receives_composition_events() {
+        let (mut interp, tree, rx) = wired_pane(PAGE);
+        interp.dispatch_events(&[press(30., 40.)]);
+        render(&mut interp, &tree);
+        drain(&rx);
+        interp.dispatch_events(&[byard_core::ImeEvent::Commit("日本".into())
+            .into_input(100)
+            .unwrap()]);
+        render(&mut interp, &tree);
+        assert_eq!(
+            inputs(&rx),
+            [(
+                byard_core::EventKind::CompositionCommit,
+                (0., 0.),
+                Some("日本".into())
+            )]
+        );
+    }
+
+    #[test]
+    fn a_press_on_the_view_is_its_own_in_its_own_coordinates_until_the_release() {
+        let (mut interp, tree, rx) = wired_pane(PAGE);
+        interp.dispatch_events(&[press(30.0, 40.0)]);
+        render(&mut interp, &tree);
+        assert_eq!(
+            inputs(&rx),
+            [(byard_core::EventKind::PointerDown, (30.0, 40.0), None)]
+        );
+        // Dragged out of the view, the press is still the view's.
+        interp.dispatch_events(&[
+            pointer(byard_core::EventKind::PointerMove, 250.0, 150.0, 20),
+            pointer(byard_core::EventKind::PointerUp, 250.0, 150.0, 30),
+        ]);
+        render(&mut interp, &tree);
+        assert_eq!(
+            inputs(&rx),
+            [
+                (byard_core::EventKind::PointerMove, (250.0, 150.0), None),
+                (byard_core::EventKind::PointerUp, (250.0, 150.0), None),
+            ]
+        );
+        // Released, a move outside it is not.
+        interp.dispatch_events(&[pointer(
+            byard_core::EventKind::PointerMove,
+            250.0,
+            150.0,
+            40,
+        )]);
+        render(&mut interp, &tree);
+        assert_eq!(inputs(&rx), []);
+    }
+
+    #[test]
+    fn a_press_on_the_view_gives_it_focus_and_then_its_keys() {
+        let (mut interp, tree, rx) = wired_pane(PAGE);
+        interp.dispatch_events(&[press(30.0, 40.0)]);
+        render(&mut interp, &tree);
+        let (_, elem) = probe(&interp);
+        assert_eq!(interp.router.focused(), Some(elem));
+        drain(&rx);
+
+        interp.dispatch_events(&[
+            key_event(byard_core::EventKind::KeyDown, "a", false),
+            key_event(byard_core::EventKind::KeyUp, "a", false),
+        ]);
+        render(&mut interp, &tree);
+        assert_eq!(
+            inputs(&rx),
+            [
+                (byard_core::EventKind::KeyDown, (0.0, 0.0), Some("a".into())),
+                (byard_core::EventKind::KeyUp, (0.0, 0.0), Some("a".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_programs_shortcut_comes_before_the_view_and_a_chord_it_lacks_goes_on() {
+        let (mut interp, tree, rx) = wired_pane(PAGE);
+        interp.dispatch_events(&[press(30.0, 40.0)]);
+        render(&mut interp, &tree);
+        drain(&rx);
+
+        interp.dispatch_events(&[mod_key("t")]);
+        render(&mut interp, &tree);
+        let hits = signal(&mut interp, "hits");
+        assert_eq!(interp.ctx.read_signal(hits), Value::Int(1));
+        assert_eq!(inputs(&rx), [], "the shortcut took it");
+
+        // Ctrl+C is the page's: copying its selection.
+        interp.dispatch_events(&[ctrl_key("c")]);
+        render(&mut interp, &tree);
+        assert_eq!(
+            inputs(&rx),
+            [(byard_core::EventKind::KeyDown, (0.0, 0.0), Some("c".into()))]
+        );
+    }
+
+    #[test]
+    fn tab_moves_byards_focus_out_of_the_view() {
+        let (mut interp, tree, rx) = wired_pane(PAGE);
+        interp.dispatch_events(&[press(30.0, 40.0)]);
+        render(&mut interp, &tree);
+        let (_, elem) = probe(&interp);
+        drain(&rx);
+        interp.dispatch_events(&[key_event(byard_core::EventKind::KeyDown, "Tab", false)]);
+        render(&mut interp, &tree);
+        assert_ne!(interp.router.focused(), Some(elem));
+        assert_eq!(inputs(&rx), []);
+    }
+
+    #[test]
+    fn a_press_beside_the_view_is_not_its_own() {
+        let (mut interp, tree, rx) = wired_pane(PAGE);
+        interp.dispatch_events(&[press(25.0, 115.0)]);
+        render(&mut interp, &tree);
+        assert_eq!(inputs(&rx), []);
+    }
+
+    #[test]
+    fn subsurface_view_receives_routed_input_ime_and_respects_overlays() {
+        use byard_core::frame::{Rect, SurroundingText};
+        use byard_core::render::PlatformPresentation;
+
+        byard_core::render::platform::register::<Pane>();
+        let (mut interp, tree, rx) = wired(
+            "View V() {
+                var overlay_hits = 0
+                Column #[gap: 0] {
+                    Box #[width: 300, height: 40, bg: 0x111111] {}
+                    Pane #[width: 200, height: 100]
+                }
+                Overlay #[open: true, modal: false] {
+                    Box #[at: (x: 100, y: 60), width: 60, height: 40, bg: 0x223344, tap => overlay_hits += 1] {}
+                }
+            }",
+        );
+        let _ = render(&mut interp, &tree);
+        let texture = drain(&rx)
+            .into_iter()
+            .find_map(|change| match change {
+                PlatformViewChange::Create { emitter, .. } => emitter.texture().cloned(),
+                _ => None,
+            })
+            .expect("texture presenter");
+        texture.set_subsurface_caps(true, false);
+        texture.set_text_input(Some((
+            Rect::new(12.0, 18.0, 2.0, 16.0),
+            SurroundingText::new("abc", 3, 3).map(std::sync::Arc::new),
+        )));
+
+        let frame = render(&mut interp, &tree);
+        assert_eq!(frame.placements().len(), 1);
+        assert_eq!(
+            frame.placements()[0].presentation,
+            PlatformPresentation::Subsurface
+        );
+        assert!(
+            !frame.promoted().is_empty(),
+            "overlay over subsurface pane must promote"
+        );
+        drain(&rx);
+
+        // Press over the overlay goes to the overlay, not to the subsurface view.
+        interp.dispatch_events(&[
+            press(120.0, 75.0),
+            pointer(byard_core::EventKind::PointerUp, 120.0, 75.0, 20),
+        ]);
+        let _ = render(&mut interp, &tree);
+        let overlay_hits = signal(&mut interp, "overlay_hits");
+        assert_eq!(interp.ctx.read_signal(overlay_hits), Value::Int(1));
+        assert_eq!(inputs(&rx), []);
+
+        // Press, move, wheel, and release over the uncovered subsurface region
+        // arrive in view-local coordinates (offset by (0, 40)), and focus gives
+        // the view IME caret/surrounding forwarding and key/composition events.
+        let mut wheel = pointer(byard_core::EventKind::Wheel, 25.0, 65.0, 30);
+        wheel.delta = (0.0, -12.0);
+        let mut touch_down = pointer(byard_core::EventKind::PointerDown, 50.0, 90.0, 40);
+        touch_down.pointer = byard_core::platform::PointerId(7);
+        interp.dispatch_events(&[
+            press(25.0, 65.0),
+            pointer(byard_core::EventKind::PointerMove, 35.0, 80.0, 25),
+            wheel,
+            pointer(byard_core::EventKind::PointerUp, 35.0, 80.0, 35),
+            touch_down,
+        ]);
+        let frame = render(&mut interp, &tree);
+        assert_eq!(
+            frame.text_input().map(|t| (t.caret.x, t.caret.y)),
+            Some((12.0, 58.0))
+        );
+        assert_eq!(
+            frame.surrounding().as_deref(),
+            SurroundingText::new("abc", 3, 3).as_ref()
+        );
+        assert_eq!(
+            inputs(&rx),
+            [
+                (byard_core::EventKind::PointerDown, (25.0, 25.0), None),
+                (byard_core::EventKind::PointerMove, (35.0, 40.0), None),
+                (byard_core::EventKind::Wheel, (25.0, 25.0), None),
+                (byard_core::EventKind::PointerUp, (35.0, 40.0), None),
+                (byard_core::EventKind::PointerDown, (50.0, 50.0), None),
+            ]
+        );
+
+        interp.dispatch_events(&[
+            key_event(byard_core::EventKind::KeyDown, "x", false),
+            byard_core::ImeEvent::Commit("ok".into())
+                .into_input(50)
+                .unwrap(),
+        ]);
+        let _ = render(&mut interp, &tree);
+        assert_eq!(
+            inputs(&rx),
+            [
+                (byard_core::EventKind::KeyDown, (0.0, 0.0), Some("x".into())),
+                (
+                    byard_core::EventKind::CompositionCommit,
+                    (0.0, 0.0),
+                    Some("ok".into()),
+                ),
+            ]
+        );
+    }
 }

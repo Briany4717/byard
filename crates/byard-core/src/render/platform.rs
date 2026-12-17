@@ -185,6 +185,13 @@ impl std::fmt::Debug for OverlayHost<'_> {
 }
 
 impl PlatformViewId {
+    /// Namespace for the textures of platform views, distinct from native views.
+    #[cfg(feature = "platform-textures")]
+    #[must_use]
+    pub fn texture_view_id(self) -> super::NativeViewId {
+        super::NativeViewId::new((1_u64 << 63) | u64::from(self.index()))
+    }
+
     /// The id `index` names.
     #[must_use]
     pub const fn new(index: u32) -> Self {
@@ -330,6 +337,59 @@ impl PlatformClip {
     }
 }
 
+/// How a platform view is presented for a given frame (RFC-0075 §4, Q2).
+#[cfg(feature = "platform-textures")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlatformPresentation {
+    /// Attached to the platform view's `wl_subsurface` on Wayland so the
+    /// compositor displays it with zero copies and without waking Byard.
+    #[default]
+    Subsurface,
+    /// Imported as an external texture into Byard's GPU frame (on X11, or
+    /// when non-overlay content, transforms, or shaped clips cover it).
+    ExternalTexture,
+}
+
+/// Inputs to [`choose_presenter`] for a single platform view frame.
+#[cfg(feature = "platform-textures")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent compositing constraints"
+)]
+pub struct PresenterConditions {
+    /// Whether the window host supports zero-copy dmabuf subsurface presentation.
+    pub host_supports_subsurface: bool,
+    /// Whether any non-overlay Byard primitive overlaps the view's visible rect.
+    pub covered_by_content: bool,
+    /// Whether a paint transform (rotation or non-unit scale) applies to the view.
+    pub has_transform: bool,
+    /// Whether a rounded or path clip cuts the view.
+    pub has_shaped_clip: bool,
+    /// Whether partial opacity requires Byard GPU compositing because the
+    /// compositor lacks `wp_alpha_modifier_v1`.
+    pub needs_alpha_compositing: bool,
+}
+
+/// Chooses the per-view presenter for one frame (RFC-0075 §4, Q2).
+///
+/// Uses the Wayland subsurface when the host supports it and nothing requires
+/// Byard to composite the page itself; otherwise selects external textures.
+#[cfg(feature = "platform-textures")]
+#[must_use]
+pub const fn choose_presenter(conditions: PresenterConditions) -> PlatformPresentation {
+    if conditions.host_supports_subsurface
+        && !conditions.covered_by_content
+        && !conditions.has_transform
+        && !conditions.has_shaped_clip
+        && !conditions.needs_alpha_compositing
+    {
+        PlatformPresentation::Subsurface
+    } else {
+        PlatformPresentation::ExternalTexture
+    }
+}
+
 /// Where one platform view goes this frame (RFC-0069 §3).
 ///
 /// Written by the layout/paint pass into the surface's frame for every
@@ -351,6 +411,9 @@ pub struct Placement {
     pub opacity: f32,
     /// Whether the element is shown at all this frame.
     pub visible: bool,
+    /// Which presentation path the main-thread host should use for this view.
+    #[cfg(feature = "platform-textures")]
+    pub presentation: PlatformPresentation,
 }
 
 impl Placement {
@@ -363,6 +426,8 @@ impl Placement {
             clip: None,
             opacity: 1.0,
             visible: true,
+            #[cfg(feature = "platform-textures")]
+            presentation: PlatformPresentation::Subsurface,
         }
     }
 
@@ -410,6 +475,9 @@ pub enum HostKind {
     ChildWindow,
     /// A `wl_subsurface` on Wayland.
     Subsurface,
+    /// A view composited by Byard from external GPU textures.
+    #[cfg(feature = "platform-textures")]
+    ExternalTexture,
 }
 
 /// A picture a platform view can hand to a headless run (RFC-0069 §11).
@@ -529,7 +597,8 @@ impl HostParent {
     }
 
     /// The raw pointer, to be cast to the platform's type inside the
-    /// platform view's own `unsafe` block.
+    /// platform view's own `unsafe` block. Texture hosts carry a sentinel
+    /// pointer and publish buffers through [`Host::emitter`].
     #[must_use]
     pub const fn as_ptr(self) -> NonNull<std::ffi::c_void> {
         self.ptr
@@ -573,6 +642,8 @@ pub struct PlatformEmitter {
     view: PlatformViewId,
     surface: crate::SurfaceId,
     input: crate::relay::InputSender,
+    #[cfg(feature = "platform-textures")]
+    texture: Option<super::PlatformTexture>,
 }
 
 impl PlatformEmitter {
@@ -587,7 +658,24 @@ impl PlatformEmitter {
             view,
             surface,
             input,
+            #[cfg(feature = "platform-textures")]
+            texture: None,
         }
+    }
+
+    /// Attaches the texture presenter for a view that draws into Byard.
+    #[cfg(feature = "platform-textures")]
+    #[must_use]
+    pub fn with_texture(mut self, texture: Option<super::PlatformTexture>) -> Self {
+        self.texture = texture;
+        self
+    }
+
+    /// The presenter for an external texture view, if this view has one.
+    #[cfg(feature = "platform-textures")]
+    #[must_use]
+    pub const fn texture(&self) -> Option<&super::PlatformTexture> {
+        self.texture.as_ref()
     }
 
     /// The surface the view is placed in, which its events belong to.
@@ -691,6 +779,8 @@ pub struct Host<'a> {
     emitter: PlatformEmitter,
     wake: Wake,
     focus_left: Option<FocusDirection>,
+    #[cfg(all(target_os = "linux", feature = "external-textures"))]
+    subsurface: Option<super::PlatformSubsurface>,
 }
 
 impl<'a> Host<'a> {
@@ -710,7 +800,25 @@ impl<'a> Host<'a> {
             emitter,
             wake,
             focus_left: None,
+            #[cfg(all(target_os = "linux", feature = "external-textures"))]
+            subsurface: None,
         }
+    }
+
+    /// Attaches the Wayland subsurface presenter for zero-copy dmabuf commits.
+    #[cfg(all(target_os = "linux", feature = "external-textures"))]
+    #[must_use]
+    pub fn with_subsurface(mut self, subsurface: Option<super::PlatformSubsurface>) -> Self {
+        self.subsurface = subsurface;
+        self
+    }
+
+    /// The Wayland subsurface presenter for this view, when hosted on Wayland
+    /// with dmabuf support.
+    #[cfg(all(target_os = "linux", feature = "external-textures"))]
+    #[must_use]
+    pub const fn subsurface(&self) -> Option<&super::PlatformSubsurface> {
+        self.subsurface.as_ref()
     }
 
     /// The OS view Byard made for this platform view, to attach the real one
@@ -786,6 +894,12 @@ pub trait PlatformPresenter {
         host: Option<&mut OverlayHost<'_>>,
         present: &mut dyn FnMut(),
     );
+
+    /// Forwards a system memory-pressure notification to every live platform view
+    /// (RFC-0072 §4, RFC-0075 §6).
+    fn on_memory_pressure(&mut self, level: crate::MemoryPressure) {
+        let _ = level;
+    }
 }
 
 /// The GPU bytes the promoted-overlay child surfaces hold (RFC-0072 §1).
@@ -860,6 +974,16 @@ pub trait PlatformView: NativeProps + 'static {
     /// refused; the message is what the developer is told.
     fn create(&mut self, host: &mut Host<'_>) -> Result<(), PlatformViewError>;
 
+    /// Whether this type uses an external texture in place of an OS child.
+    #[cfg(feature = "platform-textures")]
+    #[must_use]
+    fn uses_external_texture() -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
     /// The host changed size, in physical pixels.
     fn resized(&mut self, size: PhysicalSize, host: &mut Host<'_>) {
         let _ = (size, host);
@@ -890,9 +1014,31 @@ pub trait PlatformView: NativeProps + 'static {
         false
     }
 
+    /// Byard's focus left the view (RFC-0069 §7). An OS view loses first
+    /// responder without being told; a view that draws into Byard and takes
+    /// its keys from it, such as a web page, is told here so its own focus
+    /// (a caret, a focused field) goes too.
+    fn blur(&mut self, host: &mut Host<'_>) {
+        let _ = host;
+    }
+
     /// A command from the program reached the view (RFC-0070 §4).
     fn command(&mut self, name: &str, args: &HostValue, host: &mut Host<'_>) {
         let _ = (name, args, host);
+    }
+
+    /// An event Byard routed to the view (RFC-0069 §5, RFC-0075 §4).
+    ///
+    /// A view whose pixels are on Byard's surfaces, a texture or a subsurface
+    /// of Byard's connection, has no input of its own: the OS gives every
+    /// event over it to Byard. Byard hit-tests as usual, overlays first, and
+    /// gives the view what lands on it: a pointer event with `pos` in the
+    /// view's own logical pixels, the moves and release of a press that began
+    /// on it wherever they are, and, while its element has focus, the keys no
+    /// shortcut took. An OS view that gets its input from the OS never sees
+    /// one, and the default ignores it.
+    fn input(&mut self, event: &crate::platform::InputEvent, host: &mut Host<'_>) {
+        let _ = (event, host);
     }
 
     /// The commands this view exposes to `byld` (RFC-0070 §4), empty for a
@@ -937,6 +1083,11 @@ pub trait PlatformView: NativeProps + 'static {
     fn destroy(&mut self, host: &mut Host<'_>) {
         let _ = host;
     }
+
+    /// System memory pressure reached `level` (RFC-0072 §4, RFC-0075 §6).
+    fn on_memory_pressure(&mut self, level: crate::MemoryPressure, host: &mut Host<'_>) {
+        let _ = (level, host);
+    }
 }
 
 /// Everything the compiler needs to treat a platform view as an element
@@ -969,6 +1120,8 @@ pub trait PlatformViewMeta: PlatformView {
 struct Entry {
     info: PlatformViewInfo,
     factory: fn() -> Box<dyn PlatformView>,
+    #[cfg(feature = "platform-textures")]
+    texture: bool,
 }
 
 /// The registered platform views, in registration order.
@@ -994,6 +1147,8 @@ pub fn register<V: PlatformViewMeta>() -> bool {
     registry.push(Entry {
         info,
         factory: <V as PlatformViewMeta>::create,
+        #[cfg(feature = "platform-textures")]
+        texture: V::uses_external_texture(),
     });
     true
 }
@@ -1057,6 +1212,8 @@ pub fn declare(
             commands: Box::leak(commands.into_boxed_slice()),
         },
         factory: || Box::new(StandIn),
+        #[cfg(feature = "platform-textures")]
+        texture: false,
     });
     true
 }
@@ -1069,6 +1226,17 @@ pub fn info(name: &str) -> Option<PlatformViewInfo> {
         .iter()
         .find(|e| e.info.name == name)
         .map(|e| e.info)
+}
+
+/// Whether the registered view supplies textures to Byard instead of an OS child.
+#[cfg(feature = "platform-textures")]
+#[must_use]
+pub fn uses_external_texture(name: &str) -> bool {
+    REGISTRY.read().is_ok_and(|registry| {
+        registry
+            .iter()
+            .any(|entry| entry.info.name == name && entry.texture)
+    })
 }
 
 /// Every registered platform view's name, in registration order.
@@ -1132,6 +1300,15 @@ pub enum PlatformViewChange {
         /// Which view.
         view: PlatformViewId,
     },
+    /// An event over the view, or a key while it has focus, for its
+    /// [`PlatformView::input`] (RFC-0075 §4). Positions are in the view's own
+    /// logical pixels.
+    Input {
+        /// Which view.
+        view: PlatformViewId,
+        /// The event, boxed: it is much larger than the other changes.
+        event: Box<crate::platform::InputEvent>,
+    },
     /// The program sent a command to the view (RFC-0070 §4).
     Command {
         /// Which view.
@@ -1158,6 +1335,7 @@ impl PlatformViewChange {
             | Self::Focus { view, .. }
             | Self::Blur { view }
             | Self::Command { view, .. }
+            | Self::Input { view, .. }
             | Self::Destroy { view } => *view,
         }
     }
@@ -1568,6 +1746,54 @@ mod tests {
         assert_eq!(
             PhysicalSize::from_logical(10.5, 20.5, 2.0),
             PhysicalSize::new(21, 41)
+        );
+    }
+
+    #[cfg(feature = "platform-textures")]
+    #[test]
+    fn choose_presenter_picks_subsurface_only_when_unobstructed_and_untransformed() {
+        let base = PresenterConditions {
+            host_supports_subsurface: true,
+            covered_by_content: false,
+            has_transform: false,
+            has_shaped_clip: false,
+            needs_alpha_compositing: false,
+        };
+        assert_eq!(choose_presenter(base), PlatformPresentation::Subsurface);
+        assert_eq!(
+            choose_presenter(PresenterConditions {
+                host_supports_subsurface: false,
+                ..base
+            }),
+            PlatformPresentation::ExternalTexture
+        );
+        assert_eq!(
+            choose_presenter(PresenterConditions {
+                covered_by_content: true,
+                ..base
+            }),
+            PlatformPresentation::ExternalTexture
+        );
+        assert_eq!(
+            choose_presenter(PresenterConditions {
+                has_transform: true,
+                ..base
+            }),
+            PlatformPresentation::ExternalTexture
+        );
+        assert_eq!(
+            choose_presenter(PresenterConditions {
+                has_shaped_clip: true,
+                ..base
+            }),
+            PlatformPresentation::ExternalTexture
+        );
+        assert_eq!(
+            choose_presenter(PresenterConditions {
+                needs_alpha_compositing: true,
+                ..base
+            }),
+            PlatformPresentation::ExternalTexture
         );
     }
 }

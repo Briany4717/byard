@@ -539,8 +539,11 @@ impl Project {
         let manifest = Manifest::discover(path).map_err(|e| e.to_string())?;
         manifest.require_app(what).map_err(|e| e.to_string())?;
         let (program, _) = resolve_project(&manifest).map_err(|e| e.to_string())?;
-        let diagnostics =
-            crate::commands::check::check_program_with_theme(&program, manifest.theme.clone());
+        let diagnostics = crate::commands::check::check_program_with_theme(
+            &program,
+            manifest.theme.clone(),
+            &manifest.project_root,
+        );
         if !diagnostics.is_empty() {
             crate::commands::check::print_diagnostics(&diagnostics, &program.source_map, false);
         }

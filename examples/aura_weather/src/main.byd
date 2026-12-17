@@ -1,3 +1,5 @@
+use kit as k
+
 // A place the geocoder answers with: the fields the search reads. A place at
 // sea has no country, so the reply may leave it out.
 type Place = { name: Str, country: Str?, latitude: Float, longitude: Float }
@@ -6,9 +8,21 @@ type GeoReply = { results: List<Place>? }
 // What the app kept of the last place chosen. Nothing, the first time.
 type SavedPlace = { name: Str?, latitude: Float?, longitude: Float? }
 
-// Aura Weather: the app shell. A search field, five screens in a tab host, a
-// tab bar, and the theme's two typefaces. Each screen lives in its own file
-// beside this one.
+// Aura Weather: the app shell. A top bar with Byard's firefly, a search
+// field, five screens in a tab host and a tab bar, dressed in the examples'
+// kit. Each screen lives in its own file beside this one.
+//
+// Run it (from the repo root):
+//   cargo run -p aura-weather
+//
+// What to look for:
+//   1. The firefly and the app's name in the top bar, over a hairline.
+//   2. Type at least two letters in the search field: the places found hang
+//      from the field, as wide as it is. Pick one and every screen asks again.
+//   3. The tab bar switches the screens; the open tab is solid ink.
+//   4. Switch the system between light and dark: paper and ink swap, and the
+//      map turns to its night colours.
+
 View Main() {
     inject Theme as t
     inject Http as http
@@ -79,23 +93,37 @@ View Main() {
         open = false
     }
 
-    let tabButton = style {
-        radius: 18, p: (vertical: 8, horizontal: 14), color: t.onSurfaceVariant
-        on selected { bg: t.primaryContainer, color: t.onPrimaryContainer }
-    }
+    // A tab is a quiet label on paper; the open one is solid ink.
+    let tabButton = style { radius: t.radius1, p: (vertical: 8, horizontal: 14), typo: t.labelMd }
 
-    Column #[bg: t.background, grow: 1] {
-        Row #[p: (top: 20, horizontal: 24)] {
+    Column #[bg: t.paper100, grow: 1] {
+        Column {
+            Row #[height: 56, p: (0, 24), gap: 12, align: center] {
+                Box #[a11y_hidden: true] {
+                    k.Mark(size: 24.0)
+                }
+                Text("Aura Weather") #[
+                    typo: t.headlineSm,
+                    color: t.ink100,
+                    grow: 1,
+                    a11y_role: heading,
+                ]
+            }
+            Box #[height: 1, bg: t.line100, align_self: stretch] {}
+        }
+        Row #[p: (top: 16, horizontal: 24)] {
             TextField #[
                 bind: query,
                 placeholder: "Search for a city",
                 grow: 1,
                 height: 44,
-                bg: t.surfaceContainer,
-                radius: 22,
+                bg: t.paper000,
+                border: t.line200,
+                border_width: 1.5,
+                radius: t.radius0,
                 p: (horizontal: 18),
-                typo: t.body,
-                color: t.onSurface,
+                typo: t.bodyMd,
+                color: t.ink100,
             ] as searchField
         }
         NavHost(active: tab) #[grow: 1, transition: fade] {
@@ -105,16 +133,42 @@ View Main() {
             tab "trends" { TrendsScreen(place: place, lat: lat, lon: lon) }
             tab "map" { MapScreen(place: place, lat: lat, lon: lon) }
         }
-        Row #[bg: t.surfaceContainer, p: (vertical: 10, horizontal: 12), gap: 4, align: center] {
-            Button("Now") #[..tabButton, typo: t.label, selected: tab == "forecast"]
+        Box #[height: 1, bg: t.line100, align_self: stretch] {}
+        Row #[bg: t.paper100, p: (vertical: 10, horizontal: 12), gap: 4, align: center] {
+            Button("Now") #[
+                ..tabButton,
+                selected: tab == "forecast",
+                bg: tab == "forecast" ? t.ink100 : t.paper100,
+                color: tab == "forecast" ? t.paper100 : t.ink200,
+            ]
                 => tab = "forecast"
-            Button("10 days") #[..tabButton, typo: t.label, selected: tab == "outlook"]
+            Button("10 days") #[
+                ..tabButton,
+                selected: tab == "outlook",
+                bg: tab == "outlook" ? t.ink100 : t.paper100,
+                color: tab == "outlook" ? t.paper100 : t.ink200,
+            ]
                 => tab = "outlook"
-            Button("Air") #[..tabButton, typo: t.label, selected: tab == "air"]
+            Button("Air") #[
+                ..tabButton,
+                selected: tab == "air",
+                bg: tab == "air" ? t.ink100 : t.paper100,
+                color: tab == "air" ? t.paper100 : t.ink200,
+            ]
                 => tab = "air"
-            Button("Trends") #[..tabButton, typo: t.label, selected: tab == "trends"]
+            Button("Trends") #[
+                ..tabButton,
+                selected: tab == "trends",
+                bg: tab == "trends" ? t.ink100 : t.paper100,
+                color: tab == "trends" ? t.paper100 : t.ink200,
+            ]
                 => tab = "trends"
-            Button("Map") #[..tabButton, typo: t.label, selected: tab == "map"]
+            Button("Map") #[
+                ..tabButton,
+                selected: tab == "map",
+                bg: tab == "map" ? t.ink100 : t.paper100,
+                color: tab == "map" ? t.paper100 : t.ink200,
+            ]
                 => tab = "map"
         }
     }
@@ -128,34 +182,37 @@ View Main() {
                 anchor_edge: below,
                 anchor_gap: 6,
                 width: match(searchField),
-                bg: t.surfaceContainerHigh,
-                radius: 18,
+                bg: t.paper000,
+                border: t.line200,
+                border_width: 1.5,
+                radius: t.radius0,
                 p: 6,
                 dismiss => open = false,
             ] {
                 when searching && found.len == 0 {
                     Text("Looking for {query}") #[
-                        typo: t.caption,
-                        color: t.onSurfaceVariant,
+                        typo: t.bodySm,
+                        color: t.ink200,
                         p: (vertical: 10, horizontal: 12),
                     ]
                 }
                 when !searching && found.len == 0 {
                     Text("No place by that name") #[
-                        typo: t.caption,
-                        color: t.onSurfaceVariant,
+                        typo: t.bodySm,
+                        color: t.ink200,
                         p: (vertical: 10, horizontal: 12),
                     ]
                 }
                 for hit in found {
                     Column #[
                         p: (vertical: 8, horizontal: 12),
-                        radius: 12,
+                        radius: t.radius1,
                         gap: 2,
                         tap => choose(hit.name, hit.latitude, hit.longitude),
                     ] {
-                        Text(hit.name) #[typo: t.body, color: t.onSurface]
-                        Text(hit.country ?? "") #[typo: t.caption, color: t.onSurfaceVariant]
+                        on hover { bg: t.paper200 }
+                        Text(hit.name) #[typo: t.bodyMd, color: t.ink100]
+                        Text(hit.country ?? "") #[typo: t.bodySm, color: t.ink200]
                     }
                 }
             }
@@ -166,10 +223,10 @@ View Main() {
 // A screen's frame: the padding and the heading every screen shares.
 View Screen(title: Str, subtitle: Str, content) {
     inject Theme as t
-    Column #[p: (horizontal: 24, vertical: 28), gap: 16, grow: 1] {
+    Column #[p: (horizontal: 24, vertical: 24), gap: 16, grow: 1] {
         Column #[gap: 2] {
-            Text(title) #[typo: t.headline, color: t.onSurface]
-            Text(subtitle) #[typo: t.caption, color: t.onSurfaceVariant]
+            Text(title) #[typo: t.headlineMd, color: t.ink100, a11y_role: heading]
+            Text(subtitle) #[typo: t.bodySm, color: t.ink200]
         }
         content
     }

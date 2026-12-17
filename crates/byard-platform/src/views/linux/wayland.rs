@@ -47,6 +47,8 @@ use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 
+#[cfg(feature = "platform-textures")]
+mod dmabuf;
 use super::Fallback;
 use super::plan;
 
@@ -214,6 +216,8 @@ impl Wayland {
             alpha,
             scale,
             last: RefCell::new(None),
+            #[cfg(feature = "platform-textures")]
+            presenter: None,
             synchronized: Cell::new(false),
         }
     }
@@ -234,14 +238,36 @@ pub(in crate::views) struct HostView {
     last: RefCell<Option<plan::Subsurface>>,
     /// Whether a move is waiting for the parent's commit.
     synchronized: Cell<bool>,
+    #[cfg(feature = "platform-textures")]
+    presenter: Option<std::sync::Arc<dmabuf::Presenter>>,
 }
 
 impl HostView {
+    #[cfg(feature = "platform-textures")]
+    pub(in crate::views) fn init_presenter(
+        &mut self,
+        texture: &byard_core::render::PlatformTexture,
+    ) -> Option<byard_core::render::PlatformSubsurface> {
+        self.viewport.as_ref()?;
+        let presenter =
+            dmabuf::Presenter::new(&self.conn, &self.surface, texture, self.alpha.is_some())?;
+        self.presenter = Some(presenter.clone());
+        Some(byard_core::render::PlatformSubsurface::new(presenter))
+    }
+
     /// Puts the host where `placement` says, in synchronised mode so the move
     /// lands with the frame that presents Byard's content.
     pub(super) fn place(&self, placement: &Placement) {
         let plan = plan::subsurface(placement, self.scale.get());
-        if self.last.borrow().as_ref() == Some(&plan) {
+        #[cfg(feature = "platform-textures")]
+        let switching = self.presenter.as_ref().is_some_and(|p| {
+            use byard_core::render::SubsurfaceBackend as _;
+            p.is_active()
+                != (placement.presentation == byard_core::render::PlatformPresentation::Subsurface)
+        });
+        #[cfg(not(feature = "platform-textures"))]
+        let switching = false;
+        if !switching && self.last.borrow().as_ref() == Some(&plan) {
             return;
         }
         // The position is parent state anyway; sync also holds the viewport
@@ -263,7 +289,11 @@ impl HostView {
             }
             viewport.set_destination(plan.destination.0, plan.destination.1);
         }
-        if plan.shown {
+        #[cfg(feature = "platform-textures")]
+        let accept_input = plan.shown && self.presenter.is_none();
+        #[cfg(not(feature = "platform-textures"))]
+        let accept_input = plan.shown;
+        if accept_input {
             self.surface.set_input_region(None);
         } else {
             let region = self.compositor.create_region(&self.queue, ());
@@ -274,7 +304,22 @@ impl HostView {
             alpha.set_multiplier(plan.alpha_multiplier);
         }
         if self.surface.version() >= 3 {
-            self.surface.set_buffer_scale(plan.buffer_scale);
+            #[cfg(feature = "platform-textures")]
+            let buffer_scale = if self.presenter.is_some() {
+                // With wp_viewport active, keep buffer_scale at 1 so physical
+                // wp_viewport source rects do not have to divide evenly by an
+                // integer buffer scale.
+                1
+            } else {
+                plan.buffer_scale
+            };
+            #[cfg(not(feature = "platform-textures"))]
+            let buffer_scale = plan.buffer_scale;
+            self.surface.set_buffer_scale(buffer_scale);
+        }
+        #[cfg(feature = "platform-textures")]
+        if let Some(presenter) = &self.presenter {
+            presenter.switch(placement.presentation);
         }
         self.surface.commit();
         *self.last.borrow_mut() = Some(plan);
@@ -298,6 +343,10 @@ impl HostView {
     }
 
     pub(super) fn remove(&self) {
+        #[cfg(feature = "platform-textures")]
+        if let Some(presenter) = &self.presenter {
+            presenter.stop();
+        }
         if let Some(alpha) = &self.alpha {
             alpha.destroy();
         }

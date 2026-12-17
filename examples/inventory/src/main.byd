@@ -2,6 +2,20 @@
 // place the data lives: the catalogue, the movement log and the settings are
 // `var`s here, passed down to the screens as parameters and changed through
 // the actions below, which also save them.
+//
+// Run it (from the repo root):
+//   cargo run -p stockroom
+//
+// What to look for:
+//   1. The top bar: Byard's firefly, the app's name and its four screens; the
+//      open one is solid ink.
+//   2. The dashboard's tiles: a count that needs attention is in the warning
+//      or danger colour, with its name under it.
+//   3. Open a product and receive some stock: the dialog sits on a hard
+//      shadow, and Confirm is a dashed outline until the quantity is right.
+//   4. Switch the system between light and dark: paper and ink swap.
+
+use kit as k
 
 // A product on the shelves. `location` may be left out.
 type Product = {
@@ -194,29 +208,51 @@ View Main() {
         productsPath = "/product/{id}"
     }
 
-    let tabButton = style {
-        radius: 18, p: (vertical: 8, horizontal: 16), color: t.onSurfaceVariant, typo: t.label
-        on selected { bg: t.primaryContainer, color: t.onPrimaryContainer }
-    }
+    // A screen's button in the top bar: a quiet label, solid ink when open.
+    let tabButton = style { radius: t.radius1, p: (vertical: 8, horizontal: 16), typo: t.labelMd }
 
-    Column #[bg: t.background, grow: 1] {
-        Row #[bg: t.surfaceContainer, p: (vertical: 10, horizontal: 20), gap: 6, align: center] {
-            Text("Stockroom") #[typo: t.title, color: t.onSurface, m: (right: 16)]
-            Button("Dashboard") #[..tabButton, selected: tab == "dashboard"] => {
+    Column #[bg: t.paper100, grow: 1] {
+        Row #[bg: t.paper100, p: (vertical: 10, horizontal: 20), gap: 6, align: center] {
+            Box #[a11y_hidden: true] {
+                k.Mark(size: 24.0)
+            }
+            Text("Stockroom") #[typo: t.labelLg, color: t.ink100, m: (right: 16)]
+            Button("Dashboard") #[
+                ..tabButton,
+                selected: tab == "dashboard",
+                bg: tab == "dashboard" ? t.ink100 : t.paper100,
+                color: tab == "dashboard" ? t.paper100 : t.ink200,
+            ] => {
                 lowFilter = false
                 tab = "dashboard"
             }
-            Button("Products") #[..tabButton, selected: tab == "products"] => tab = "products"
-            Button("Movements") #[..tabButton, selected: tab == "movements"] => tab = "movements"
-            Button("Settings") #[..tabButton, selected: tab == "settings"] => tab = "settings"
+            Button("Products") #[
+                ..tabButton,
+                selected: tab == "products",
+                bg: tab == "products" ? t.ink100 : t.paper100,
+                color: tab == "products" ? t.paper100 : t.ink200,
+            ] => tab = "products"
+            Button("Movements") #[
+                ..tabButton,
+                selected: tab == "movements",
+                bg: tab == "movements" ? t.ink100 : t.paper100,
+                color: tab == "movements" ? t.paper100 : t.ink200,
+            ] => tab = "movements"
+            Button("Settings") #[
+                ..tabButton,
+                selected: tab == "settings",
+                bg: tab == "settings" ? t.ink100 : t.paper100,
+                color: tab == "settings" ? t.paper100 : t.ink200,
+            ] => tab = "settings"
             Spacer
             when problem != "" {
-                Text(problem) #[typo: t.caption, color: t.error]
+                Text(problem) #[typo: t.bodySm, color: t.danger500]
             }
         }
+        Box #[height: 1, bg: t.line100, align_self: stretch] {}
 
         when !loaded {
-            Text("Loading the stockroom") #[typo: t.body, color: t.onSurfaceVariant, m: 24]
+            Text("Loading the stockroom") #[typo: t.bodyMd, color: t.ink200, m: 24]
         }
         when loaded {
             NavHost(active: tab) #[grow: 1, transition: fade] {

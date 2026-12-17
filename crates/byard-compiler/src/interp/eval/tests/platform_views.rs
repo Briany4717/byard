@@ -1406,6 +1406,18 @@ mod routed_input {
         ev
     }
 
+    /// `name` with the key `mod` names in a shortcut: Command on macOS,
+    /// Control elsewhere.
+    fn mod_key(name: &str) -> byard_core::InputEvent {
+        let mut ev = key_event(byard_core::EventKind::KeyDown, name, false);
+        if cfg!(target_os = "macos") {
+            ev.mods.meta = true;
+        } else {
+            ev.mods.ctrl = true;
+        }
+        ev
+    }
+
     #[test]
     fn each_finger_keeps_its_own_capture_and_page_coordinates() {
         use byard_core::EventKind::{PointerDown, PointerMove, PointerUp};
@@ -1525,7 +1537,7 @@ mod routed_input {
         render(&mut interp, &tree);
         drain(&rx);
 
-        interp.dispatch_events(&[ctrl_key("t")]);
+        interp.dispatch_events(&[mod_key("t")]);
         render(&mut interp, &tree);
         let hits = signal(&mut interp, "hits");
         assert_eq!(interp.ctx.read_signal(hits), Value::Int(1));

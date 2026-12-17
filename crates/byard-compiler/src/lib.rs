@@ -26,6 +26,7 @@ pub mod edit;
 pub mod edition;
 pub mod explain;
 pub mod fmt;
+pub mod highlight;
 pub mod icons;
 pub mod infer;
 pub mod interp;

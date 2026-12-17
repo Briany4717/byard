@@ -3414,8 +3414,17 @@ impl Interpreter {
             Expr::Lambda { params, body, .. } if params.is_empty() => body.as_ref(),
             other => other,
         };
+        let place = self.action_place(payload_name.as_ref());
+        if let Some(kept) = self.action_cache.find(expr, &place, &self.env) {
+            return Ok(kept);
+        }
+        let (errors, diagnostics, edits) = (
+            self.errors.len(),
+            self.bridge.diagnostics.borrow().len(),
+            self.ctx.edits(),
+        );
         let mut compute = self.in_action_position(|s| s.lower_expr(expr, payload_name.as_ref()));
-        Ok(Box::new(move |ctx, payload| {
+        let action: Action = Box::new(move |ctx, payload| {
             CURRENT_PAYLOAD.with(|cell| {
                 *cell.borrow_mut() = payload.cloned();
             });
@@ -3425,7 +3434,30 @@ impl Interpreter {
             CURRENT_PAYLOAD.with(|cell| {
                 *cell.borrow_mut() = None;
             });
-        }))
+        });
+        let pure = self.errors.len() == errors
+            && self.bridge.diagnostics.borrow().len() == diagnostics
+            && self.ctx.edits() == edits;
+        Ok(if pure {
+            self.action_cache.keep(expr, place, &self.env, action)
+        } else {
+            action
+        })
+    }
+
+    /// Where an action is being lowered, besides the names in sight.
+    fn action_place(&self, payload: Option<&Symbol>) -> super::action_cache::Place {
+        super::action_cache::Place {
+            payload: payload.cloned(),
+            inst: self.cur_inst,
+            row: self.anim_slot.row,
+            leave: self.anim_slot.leave,
+            action_depth: self.bridge.action_depth,
+            pure_depth: self.pure_depth,
+            lambda_params: self.lambda_params.clone(),
+            inlining: self.inlining.clone(),
+            inlined_params: self.inlined_params.clone(),
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 #![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 //! What the language costs, phase by phase: lexing, parsing, checking,
-//! formatting, the first frame of a program, and a frame after a write.
+//! formatting, the first frame of a program, a frame with nothing changed,
+//! and a frame after a write.
 //!
 //! Run with `cargo bench -p byard-compiler --bench language`.
 //!
@@ -98,6 +99,47 @@ fn busy(items: usize) -> String {
     Column {{
         Text("{{n}} {{total}} {{named}}")
         Box #[width: total % 97 + named, height: 10, bg: 0x6750A4]
+    }}
+}}
+"#
+    )
+}
+
+/// A list of `rows` rows, each with handlers that call functions which call
+/// others, the way an app's handlers hand their work to its actions: what a
+/// frame costs when nothing it draws changed.
+fn handlers(rows: usize) -> String {
+    format!(
+        r#"type Row = {{ id: Int, name: Str, done: Bool, hits: Int }}
+
+fn mark(rows: List<Row>, id: Int, done: Bool) -> List<Row> =>
+    rows.map(r => r.id == id ? {{ ..r, done: done, hits: r.hits + 1 }} : r)
+
+fn rename(rows: List<Row>, id: Int, name: Str) -> List<Row> =>
+    rows.map(r => r.id == id ? {{ ..r, name: name.trim() == "" ? r.name : name.trim() }} : r)
+
+fn summary(rows: List<Row>) -> Str =>
+    "{{rows.filter(r => r.done).len}} of {{rows.len}} done, {{rows.reduce(0, (a, r) => a + r.hits)}} hits"
+
+View Main() {{
+    var rows: List<Row> = (0..{rows}).map(i => {{ id: i, name: "row {{i}}", done: false, hits: 0 }})
+    var status = ""
+    let toggle = (row: Row) => {{
+        rows = mark(rows, row.id, !row.done)
+        status = summary(rows)
+    }}
+    let retitle = (row: Row) => {{
+        rows = rename(rows, row.id, "{{row.name}}!")
+        status = summary(rows)
+    }}
+    Column {{
+        Text(status)
+        for row in rows key row.id {{
+            Row #[gap: 4, tap => toggle(row), double_tap => retitle(row)] {{
+                Text(row.name)
+                Button(row.done ? "undo" : "done") => toggle(row)
+            }}
+        }}
     }}
 }}
 "#
@@ -208,6 +250,22 @@ fn main() {
         let mut running = Running::start(&checked);
         bench(
             &format!("a frame with nothing changed, {views} views"),
+            budget,
+            || {
+                running.frame();
+            },
+        );
+    }
+    for rows in [20, 200] {
+        let checked = check(&handlers(rows));
+        assert!(
+            checked.errors.is_empty(),
+            "the benchmark's program does not check: {:?}",
+            checked.errors
+        );
+        let mut running = Running::start(&checked);
+        bench(
+            &format!("a frame with nothing changed, {rows} rows of handlers"),
             budget,
             || {
                 running.frame();

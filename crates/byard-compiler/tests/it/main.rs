@@ -53,6 +53,7 @@ mod input_for_composed_controls;
 mod input_hit_test;
 mod instrumentation;
 mod interaction_styles;
+mod kept_handlers;
 mod keyboard_focus;
 mod keyed_for;
 mod lambda_items;

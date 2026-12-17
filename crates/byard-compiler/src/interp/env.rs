@@ -187,6 +187,28 @@ pub struct Env<'p> {
 /// invocation of it.
 pub type Captured = std::sync::Arc<[(Symbol, Value)]>;
 
+/// Everything a lowering could find in an [`Env`]: two environments with
+/// equal snapshots lower the same expression to the same closures.
+///
+/// The bindings are kept as segments shared with other snapshots: the
+/// handlers of a screen are lowered among the same bindings, nested a block
+/// or a `for` row deeper or shallower, so most of what one snapshot holds,
+/// the next one holds too.
+#[derive(Debug)]
+pub struct EnvSnapshot {
+    segments: Vec<Captured>,
+    ambient: Vec<(Symbol, Value)>,
+    base: Option<Captured>,
+}
+
+/// Binding segments shared by snapshots, each with the place in the
+/// bindings it starts at.
+pub type Segments = Vec<(usize, Captured)>;
+
+/// The fewest bindings a segment is split off for; a shorter match is not
+/// worth a segment of its own.
+const SHARED_SEGMENT_MIN: usize = 16;
+
 /// What [`Env::enter_closure`] set aside, to be handed back to
 /// [`Env::leave_closure`].
 #[derive(Debug)]
@@ -305,6 +327,80 @@ impl<'p> Env<'p> {
                 span,
                 name: ty.as_str().to_string(),
             })
+    }
+
+    /// What a lowering could find here, or `None` when this environment
+    /// reaches into a parent's, which a snapshot does not follow.
+    ///
+    /// The bindings are taken from the front, a segment of `shared` at a
+    /// time: the longest one that starts at this place and matches them
+    /// whole. When one matches only part of the way, that part becomes a
+    /// segment of its own, and what follows a new one.
+    #[must_use]
+    pub fn lowering_snapshot(&self, shared: &mut Segments) -> Option<EnvSnapshot> {
+        if self.parent.is_some() {
+            return None;
+        }
+        let mut segments = Vec::new();
+        let mut at = 0;
+        while at < self.bindings.len() {
+            let rest = &self.bindings[at..];
+            let common = |seg: &Captured| seg.iter().zip(rest).take_while(|(a, b)| a == b).count();
+            let here = shared
+                .iter()
+                .filter(|(start, _)| *start == at)
+                .map(|(_, seg)| seg);
+            let (mut whole, mut part): (Option<&Captured>, usize) = (None, 0);
+            for seg in here {
+                let matched = common(seg);
+                if matched == seg.len() && whole.is_none_or(|w| w.len() < seg.len()) {
+                    whole = Some(seg);
+                }
+                part = part.max(matched);
+            }
+            let segment = if let Some(seg) = whole {
+                std::sync::Arc::clone(seg)
+            } else {
+                let len = if part >= SHARED_SEGMENT_MIN {
+                    part
+                } else {
+                    rest.len()
+                };
+                let made: Captured = rest[..len].iter().cloned().collect();
+                shared.push((at, std::sync::Arc::clone(&made)));
+                made
+            };
+            at += segment.len();
+            segments.push(segment);
+        }
+        Some(EnvSnapshot {
+            segments,
+            ambient: self.ambient.clone(),
+            base: self.base.clone(),
+        })
+    }
+
+    /// Whether a lowering here would find exactly what `snapshot` holds.
+    ///
+    /// The newest bindings are compared first: a `for` row or an inlined
+    /// parameter is pushed last, and it is what differs most often.
+    #[must_use]
+    pub fn lowers_like(&self, snapshot: &EnvSnapshot) -> bool {
+        let len: usize = snapshot.segments.iter().map(|seg| seg.len()).sum();
+        let held = snapshot
+            .segments
+            .iter()
+            .rev()
+            .flat_map(|seg| seg.iter().rev());
+        self.parent.is_none()
+            && self.bindings.len() == len
+            && self.bindings.iter().rev().eq(held)
+            && self.ambient == snapshot.ambient
+            && match (&self.base, &snapshot.base) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b) || a == b,
+                _ => false,
+            }
     }
 
     /// The number of bindings currently in this environment (not counting

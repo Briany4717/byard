@@ -38,7 +38,13 @@ pub struct Shot {
     wall_clock: Option<String>,
     every_frame: bool,
     preview: Option<String>,
+    /// Device pixels per logical pixel; `None` is [`DEFAULT_SCALE`].
+    scale: Option<f32>,
 }
+
+/// The device pixels per logical pixel of a shot that does not say, a dense
+/// display's.
+const DEFAULT_SCALE: f32 = 2.0;
 
 impl Shot {
     /// Runs the app for `run_ms` milliseconds, then takes the picture.
@@ -53,6 +59,7 @@ impl Shot {
             wall_clock: None,
             every_frame: false,
             preview: None,
+            scale: None,
         }
     }
 
@@ -67,6 +74,17 @@ impl Shot {
     #[must_use]
     pub fn preview(mut self, address: impl Into<String>) -> Self {
         self.preview = Some(address.into());
+        self
+    }
+
+    /// Draws `scale` device pixels per logical pixel instead of two, so the
+    /// picture is the app's size times `scale`. `1.0` is a plain display's
+    /// picture, to set beside a screenshot taken on one. A scale that is not
+    /// a positive finite number makes [`App::shot`] fail before anything is
+    /// drawn.
+    #[must_use]
+    pub const fn scale(mut self, scale: f32) -> Self {
+        self.scale = Some(scale);
         self
     }
 
@@ -244,17 +262,25 @@ fn gpu(what: &str, detail: impl std::fmt::Display) -> ByardError {
 
 impl App {
     /// Renders the app to a PNG at `out` after the taps and the stretch of
-    /// running `plan` describes, at the size given to [`size`](App::size) and
-    /// two device pixels per logical pixel.
+    /// running `plan` describes, at the size given to [`size`](App::size) (a
+    /// preview's own size when [`Shot::preview`] names one) and two device
+    /// pixels per logical pixel, or the scale [`Shot::scale`] gives.
     ///
     /// # Errors
     ///
     /// Whatever [`run`](App::run) would report before opening its window (a
     /// [`ByardError::Project`], or a [`ByardError::Compile`] with its
     /// diagnostics printed), a [`ByardError::Compile`] for a view that only
-    /// fails once it is lowered, and [`ByardError::Platform`] if there is no
-    /// GPU to draw with or the file cannot be written.
+    /// fails once it is lowered, and [`ByardError::Platform`] if the scale is
+    /// not a positive finite number, there is no GPU to draw with or the file
+    /// cannot be written.
     pub fn shot(self, out: impl AsRef<Path>, plan: &Shot) -> Result<(), ByardError> {
+        let scale = plan.scale.unwrap_or(DEFAULT_SCALE);
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(ByardError::Platform(format!(
+                "Shot::scale: {scale} is not a positive number"
+            )));
+        }
         let Mounted {
             mut interp,
             tree,
@@ -263,7 +289,6 @@ impl App {
             size,
         } = self.mounted(plan)?;
 
-        let scale = 2.0_f32;
         let (width, height) = size;
         #[allow(clippy::cast_precision_loss)]
         let (w, h) = (width as f32, height as f32);

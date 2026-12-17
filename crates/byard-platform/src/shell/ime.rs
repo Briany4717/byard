@@ -107,6 +107,14 @@ fn cursor_rectangle(caret: byard_core::frame::Rect) -> (i32, i32, i32, i32) {
     )
 }
 
+fn send_context(input: &ZwpTextInputV3, context: Option<&byard_core::frame::SurroundingText>) {
+    if let Some(c) = context {
+        input.set_surrounding_text(c.text.clone(), c.cursor, c.anchor);
+    } else {
+        input.set_surrounding_text(String::new(), 0, 0);
+    }
+}
+
 impl Shell {
     /// Binds `zwp_text_input_manager_v3`, when the compositor offers it. The
     /// manager has no events of its own.
@@ -147,6 +155,7 @@ impl Shell {
             input.set_content_type(ContentHint::None, ContentPurpose::Normal);
             if let Some(surf) = self.surfs.get(id) {
                 if let Some(rect) = surf.ime {
+                    send_context(input, surf.surrounding.as_deref());
                     let (x, y, w, h) = cursor_rectangle(rect);
                     input.set_cursor_rectangle(x, y, w, h);
                 }
@@ -205,9 +214,11 @@ impl Shell {
             let Some(surf) = self.surfs.get_mut(id) else {
                 continue;
             };
-            if surf.ime == want {
+            let context = want.and_then(|_| self.host.surrounding_text(id));
+            if surf.ime == want && surf.surrounding == context {
                 continue;
             }
+            surf.surrounding = context;
             let prev = std::mem::replace(&mut surf.ime, want);
             let inputs: Vec<ZwpTextInputV3> = surf.text_inputs.clone();
             for input in inputs {
@@ -215,6 +226,7 @@ impl Shell {
                     (None, Some(rect)) => {
                         input.enable();
                         input.set_content_type(ContentHint::None, ContentPurpose::Normal);
+                        send_context(&input, surf.surrounding.as_deref());
                         let (x, y, w, h) = cursor_rectangle(rect);
                         input.set_cursor_rectangle(x, y, w, h);
                         input.commit();
@@ -224,6 +236,7 @@ impl Shell {
                         input.commit();
                     }
                     (Some(_), Some(rect)) => {
+                        send_context(&input, surf.surrounding.as_deref());
                         let (x, y, w, h) = cursor_rectangle(rect);
                         input.set_cursor_rectangle(x, y, w, h);
                         input.commit();

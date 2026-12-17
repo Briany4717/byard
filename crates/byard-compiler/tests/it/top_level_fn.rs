@@ -169,13 +169,46 @@ fn a_helper_that_writes_or_reads_outside_its_parameters_is_rejected() {
         let program = resolve(&[
             (
                 "main.byd",
-                "View Main() {\n var count = 0\n Text(\"{count}\") }",
+                "View Main() {\n var count = 0\n inject Http as http\n Text(\"{count}\") }",
             ),
             ("helpers.byd", helper),
         ]);
         assert!(
             kinds(&program).contains(&"ImpureFunction"),
             "{helper}: {:?}",
+            program.errors
+        );
+    }
+}
+
+#[test]
+fn a_helper_that_calls_a_function_nothing_declares_is_told_the_name_is_unknown() {
+    let program = resolve(&[
+        ("main.byd", "View Main() { Text(\"{twice(2)}\") }"),
+        ("helpers.byd", "fn twice(x: Int) -> Int => missing(x) * 2"),
+    ]);
+    let kinds = kinds(&program);
+    assert!(kinds.contains(&"UnknownName"), "{:?}", program.errors);
+    assert!(!kinds.contains(&"ImpureFunction"), "{:?}", program.errors);
+}
+
+#[test]
+fn a_helper_that_returns_a_call_to_a_function_nothing_declares_is_told_the_name_is_unknown() {
+    // The call is the result itself, directly or as one branch of `?:`.
+    for body in ["missing(x)", "x == 0 ? 1 : missing(x)"] {
+        let program = resolve(&[
+            ("main.byd", "View Main() { Text(\"{twice(2)}\") }"),
+            ("helpers.byd", &format!("fn twice(x: Int) -> Int => {body}")),
+        ]);
+        let kinds = kinds(&program);
+        assert!(
+            kinds.contains(&"UnknownName"),
+            "{body}: {:?}",
+            program.errors
+        );
+        assert!(
+            !kinds.contains(&"ImpureFunction"),
+            "{body}: {:?}",
             program.errors
         );
     }
@@ -281,4 +314,31 @@ fn a_helper_can_reduce_with_a_two_parameter_lambda() {
     ]);
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     assert_eq!(render(&program), ["6"]);
+}
+
+#[test]
+fn a_for_key_that_calls_a_helper_gives_each_item_its_own_key() {
+    // The key is computed for every item from one lowered expression, so a
+    // call in it must be made again for each item, not kept from the first.
+    let program = resolve(&[(
+        "main.byd",
+        r#"
+enum Engine { duck, google, bing }
+fn name(e: Engine) -> Str =>
+    match e {
+        .duck => "duck",
+        .google => "google",
+        .bing => "bing",
+    }
+View Main() {
+    let engines: List<Engine> = [Engine.duck, Engine.google, Engine.bing]
+    Column {
+        for e in engines key name(e) {
+            Text(name(e))
+        }
+    }
+}
+"#,
+    )]);
+    assert_eq!(render(&program), ["duck", "google", "bing"]);
 }

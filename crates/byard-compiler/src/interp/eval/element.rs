@@ -361,20 +361,30 @@ impl Interpreter {
             // it exactly as it resolves a native view, so this is an element
             // like any other; only its instance lives on the main thread.
             name if byard_core::render::platform::info(name).is_some() => {
-                // RFC-0069 §4: say what the OS view cannot follow exactly,
-                // once per attribute, naming it and the platform.
-                let mut approx = self.platform_approx.clone();
-                approx.extend(approximation_flags(&attrs, false));
-                approx.sort_unstable();
-                approx.dedup();
-                for attribute in approx {
-                    self.errors
-                        .push(crate::diagnostics::CompileError::PlatformViewApproximated {
-                            span: el.span,
-                            view: name.to_string(),
-                            attribute: attribute.to_string(),
-                            platform: std::env::consts::OS.to_string(),
-                        });
+                // Views backed by external textures switch out of the
+                // subsurface when rotated, scaled, or shaped-clipped, so those
+                // attributes are composited accurately rather than approximated.
+                #[cfg(feature = "platform-textures")]
+                let texture_backed = byard_core::render::platform::uses_external_texture(name);
+                #[cfg(not(feature = "platform-textures"))]
+                let texture_backed = false;
+                if !texture_backed {
+                    // RFC-0069 §4: say what the OS view cannot follow exactly,
+                    // once per attribute, naming it and the platform.
+                    let mut approx = self.platform_approx.clone();
+                    approx.extend(approximation_flags(&attrs, false));
+                    approx.sort_unstable();
+                    approx.dedup();
+                    for attribute in approx {
+                        self.errors.push(
+                            crate::diagnostics::CompileError::PlatformViewApproximated {
+                                span: el.span,
+                                view: name.to_string(),
+                                attribute: attribute.to_string(),
+                                platform: std::env::consts::OS.to_string(),
+                            },
+                        );
+                    }
                 }
                 let slot = self.mount_platform_view(name, el.anchor_name.clone(), el.span);
                 RenderNode::Platform {
@@ -843,7 +853,9 @@ impl Interpreter {
                     let key_item = self.ctx.create_signal(Value::Unit);
                     let base = self.env.len();
                     self.env.push(var.clone(), Value::Signal(key_item));
+                    self.key_depth += 1;
                     let key_fn = self.lower_expr(key, None);
+                    self.key_depth -= 1;
                     self.env.truncate(base);
                     Box::new(super::layout::KeyedFor {
                         key_item,

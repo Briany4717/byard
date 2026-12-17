@@ -2226,11 +2226,16 @@ impl Interpreter {
         }
     }
 
-    /// Whether a call made here runs once per item of a lambda (or per event),
-    /// so its arguments must be evaluated at each call: a memo would keep the
-    /// first item's value.
+    /// Whether a call made here runs once per item of a lambda or of a `for`
+    /// key (or per event), or once per run of an action, so its arguments
+    /// must be evaluated at each call: a memo would keep the first item's
+    /// value, and in an action it would keep the first run's answer for
+    /// anything that is not a signal, such as `now()`.
     fn per_call(&self, payload_name: Option<&Symbol>) -> bool {
-        payload_name.is_some() || !self.lambda_params.is_empty()
+        payload_name.is_some()
+            || !self.lambda_params.is_empty()
+            || self.bridge.action_depth > 0
+            || self.key_depth > 0
     }
 
     /// Wraps a function body so its parameters are read from the
@@ -2355,8 +2360,9 @@ impl Interpreter {
             return Box::new(|_| Value::Unit);
         }
         if !params.is_empty() && self.per_call(payload_name) {
-            // Called inside a lambda or an event handler: the arguments depend
-            // on the item, so they are evaluated at each call, not memoised.
+            // Called inside a lambda, an event handler or an action: the
+            // arguments depend on the item or the run, so they are evaluated
+            // at each call, not memoised.
             let mut given: Vec<Lowered> = Vec::new();
             let mut names: Vec<Symbol> = Vec::new();
             for (i, (param, arg)) in params.iter().zip(&ordered).enumerate() {

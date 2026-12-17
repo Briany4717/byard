@@ -1267,6 +1267,26 @@ impl PlatformHost for Host {
         );
     }
 
+    fn on_pointer_moved(
+        &mut self,
+        surface: byard_core::SurfaceId,
+        x: f32,
+        y: f32,
+        pointer: byard_core::PointerId,
+    ) {
+        let mut event = byard_core::InputEvent::new(
+            surface,
+            byard_core::EventKind::PointerMove,
+            (x, y),
+            (0., 0.),
+            None,
+            now_ms(),
+            self.mods,
+        );
+        event.pointer = pointer;
+        self.push_event(event);
+    }
+
     fn on_cursor_moved(&mut self, surface: byard_core::SurfaceId, x: f32, y: f32) {
         self.push_on(
             surface,
@@ -1347,6 +1367,18 @@ impl PlatformHost for Host {
             engine.latest_frame_for(surface)?.text_input()
         } else {
             engine.text_input()
+        }
+    }
+
+    fn surrounding_text(
+        &self,
+        surface: byard_core::SurfaceId,
+    ) -> Option<std::sync::Arc<byard_core::frame::SurroundingText>> {
+        let engine = self.engine.as_ref()?;
+        if self.multi {
+            engine.latest_frame_for(surface)?.surrounding()
+        } else {
+            engine.surrounding_text()
         }
     }
 

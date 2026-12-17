@@ -557,7 +557,7 @@ fn show_overlay(
 fn present_frame(
     id: SurfaceId,
     frame: wgpu::SurfaceTexture,
-    relay: &crate::relay::Relay,
+    changes: &[crate::render::PlatformViewChange],
     relay_frame: &crate::frame::RenderFrame,
     gpu: &mut Gpu,
     adapter: &wgpu::Adapter,
@@ -566,7 +566,6 @@ fn present_frame(
     overlay_memory: &mut crate::render::OverlayMemory,
     presenter: &mut dyn crate::render::PlatformPresenter,
 ) -> Result<(), ByardError> {
-    let changes = relay.drain_platform_changes();
     let promoted = relay_frame.promoted();
     // `present` consumes the texture, so the `FnMut` the presenter calls
     // takes it out of the slot: a presenter that forgot to call it would
@@ -606,7 +605,7 @@ fn present_frame(
         );
         presenter.present(
             id,
-            &changes,
+            changes,
             relay_frame.placements(),
             promoted,
             Some(&mut host),
@@ -1595,6 +1594,9 @@ impl Engine {
         if let Some(r) = self.render.as_mut() {
             r.gpu.trim_memory_pressure(level);
         }
+        if let Some(presenter) = self.platform_presenter.as_mut() {
+            presenter.on_memory_pressure(level);
+        }
         if level == crate::MemoryPressure::Critical {
             crate::telemetry::request_heap_trim();
         }
@@ -1858,6 +1860,12 @@ impl Engine {
         self.primary_frame().and_then(|f| f.text_input())
     }
 
+    /// Text around the insertion point in the latest primary frame.
+    #[must_use]
+    pub fn surrounding_text(&self) -> Option<std::sync::Arc<crate::frame::SurroundingText>> {
+        self.primary_frame()?.surrounding()
+    }
+
     /// The pointer cursor resolved by the latest published frame (RFC-0073 §4).
     /// The platform reads it after each redraw and applies it only when it
     /// changes.
@@ -2061,7 +2069,7 @@ impl Engine {
             present_frame(
                 id,
                 frame,
-                relay,
+                &changes,
                 &relay_frame,
                 gpu,
                 adapter,

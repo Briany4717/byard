@@ -36,6 +36,8 @@ pub mod ctx;
 #[cfg(feature = "external-textures")]
 pub mod external;
 pub mod platform;
+#[cfg(feature = "platform-textures")]
+mod platform_texture;
 pub mod registry;
 pub mod view;
 
@@ -52,6 +54,11 @@ pub use ctx::{
     PipelineHandle, RenderCtx, TextureDesc, TextureFormat, TextureHandle, TextureKey, TextureLost,
     TextureRequest, TextureSource,
 };
+#[cfg(all(target_os = "linux", feature = "external-textures"))]
+pub use external::{
+    CompositorDmaBufFeedback, PlatformSubsurface, SubsurfaceBackend, SubsurfaceCallbacks,
+    SubsurfaceCommit,
+};
 #[cfg(feature = "external-textures")]
 pub use external::{
     DmaBufPlane, ExternalBackend, ExternalChain, ExternalFd, ExternalKey, ExternalSource,
@@ -64,6 +71,10 @@ pub use platform::{
     PlatformEmitter, PlatformPresenter, PlatformView, PlatformViewChange, PlatformViewError,
     PlatformViewId, PlatformViewInfo, PlatformViewMeta, PromotedOverlay,
 };
+#[cfg(feature = "platform-textures")]
+pub use platform::{PlatformPresentation, PresenterConditions, choose_presenter};
+#[cfg(feature = "platform-textures")]
+pub use platform_texture::PlatformTexture;
 pub use registry::{
     DeclaredCommand, DeclaredProp, NativeCommand, NativeProp, NativePropType, NativeViewInfo,
     NativeViewMeta,
@@ -101,5 +112,8 @@ pub use crate::encoder::decorated_box::DecoratedBoxPipeline;
 pub use crate::encoder::pipeline::{BatchDraw, PipelineCtx, RenderPipeline, SegmentDraw};
 /// The instance records the core pipelines draw.
 pub use crate::frame::{BoxInstance, CanvasShape, DecoratedBox, Transform};
-/// The event vocabulary [`Event`] carries and the cursor shapes [`EventCtx`] takes.
-pub use crate::platform::{CursorIcon, EventKind, InputPayload};
+/// The event vocabulary [`Event`] carries and the cursor shapes [`EventCtx`] takes,
+/// and the whole event [`PlatformView::input`] is given.
+pub use crate::platform::{
+    CursorIcon, EventKind, InputEvent, InputPayload, KeyModifiers, PointerButton,
+};

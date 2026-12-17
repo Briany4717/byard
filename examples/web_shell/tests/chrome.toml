@@ -10,9 +10,9 @@ size = "1100x760"
 name = "the shell opens on the first tab, with the second asleep"
 steps = [
     { expect = [
-        'Tab "byard.dev"',
+        'Tab "example.com"',
         'Tab "docs.rs/byard"',
-        'TextInput "Address" = "https://byard.dev"',
+        'TextInput "Address" = "https://example.com/"',
         '2 tabs, 1 asleep',
     ] },
 ]
@@ -73,11 +73,11 @@ name = "back walks the history of the active tab"
 steps = [
     { tap = 'TextInput "Address"' },
     { key = "mod+a" },
-    { type = "example.com" },
+    { type = "wikipedia.org" },
     { key = "Enter" },
     { tap = 'Button "Back"' },
 ]
-expect = ['TextInput "Address" = "https://byard.dev"']
+expect = ['TextInput "Address" = "https://example.com/"']
 
 [[test]]
 name = "sleeping the active tab from the menu keeps its address"
@@ -88,5 +88,134 @@ steps = [
 expect = [
     'Label "This tab is asleep"',
     '2 tabs, 2 asleep',
-    'TextInput "Address" = "https://byard.dev"',
+    'TextInput "Address" = "https://example.com/"',
 ]
+
+[[test]]
+name = "the live page updates the chrome and takes navigation commands"
+steps = [
+    { emit = { view = "page", event = "navigated", value = "https://example.com/loaded" } },
+    { emit = { view = "page", event = "title", value = "Loaded page" } },
+    { emit = { view = "page", event = "progress", value = 1.0 } },
+    { expect = [
+        'Tab "Loaded page"',
+        'TextInput "Address" = "https://example.com/loaded"',
+        'Label "ready"',
+    ] },
+    { tap = 'Button "Back"' },
+    { tap = 'Button "Forward"' },
+    { tap = 'Button "Reload page"' },
+    { expect_commands = { view = "page", calls = ["back()", "forward()", "reload()"] } },
+]
+
+[[test]]
+name = "a slept event puts the active tab to sleep and waking restores it"
+steps = [
+    { emit = { view = "page", event = "session", value = "c2F2ZWQtc2Vzc2lvbg==" } },
+    { emit = { view = "page", event = "slept" } },
+    { expect = [
+        'Label "This tab is asleep"',
+        'Label "asleep"',
+        '2 tabs, 2 asleep',
+    ] },
+    { tap = 'Button "Wake it"' },
+]
+expect = [
+    'TextInput "Address" = "https://example.com/"',
+    '2 tabs, 1 asleep',
+    'Label "ready"',
+]
+
+[[test]]
+name = "wake tab in the menu wakes a sleeping tab"
+steps = [
+    { tap = 'Button "Menu"' },
+    { tap = 'Button "Sleep tab"' },
+    { expect = ['Label "This tab is asleep"', '2 tabs, 2 asleep'] },
+    { tap = 'Button "Menu"' },
+    { tap = 'Button "Wake tab"' },
+]
+expect = [
+    'TextInput "Address" = "https://example.com/"',
+    '2 tabs, 1 asleep',
+    'Label "ready"',
+]
+
+[[test]]
+name = "a page opens its target in a new tab"
+steps = [
+    { emit = { view = "page", event = "open_tab", value = "https://example.com/child" } },
+]
+expect = ['TextInput "Address" = "https://example.com/child"', '3 tabs, 2 asleep']
+
+[[test]]
+name = "the context menu opens the link in a new tab"
+steps = [
+    { emit = { view = "page", event = "context", value = { x = 12, y = 24, link = "https://example.com/link", image = "", selection = false } } },
+    { tap = 'Button "Open link in new tab"' },
+]
+expect = ['TextInput "Address" = "https://example.com/link"', '3 tabs, 2 asleep']
+
+[[test]]
+name = "downloads report completion in the status bar"
+steps = [
+    { emit = { view = "page", event = "download_started", value = { id = 5, url = "http://localhost/file", suggested_name = "sample.txt" } } },
+    { expect = ['Label "Downloading sample.txt"'] },
+    { emit = { view = "page", event = "download_finished", value = { id = 5, path = "/Downloads/sample.txt" } } },
+]
+expect = ['Label "Saved /Downloads/sample.txt"']
+
+[[test]]
+name = "find both ways, clear the search and change zoom"
+steps = [
+    { tap = 'TextInput "Find in page"' },
+    { type = "needle" },
+    { tap = 'Button "Next"' },
+    { emit = { view = "page", event = "found", value = 2 } },
+    { expect = ['Label "2 found"'] },
+    { tap = 'Button "Prev"' },
+    { tap = 'Button "Clear"' },
+    { expect_commands = { view = "page", calls = ['find("needle", false)', 'find("needle", true)', 'find_clear()'] } },
+    { tap = 'Button "-"' },
+]
+expect = ['Label "75%"']
+
+[[test]]
+name = "the page reports its transport and load errors"
+steps = [
+    { emit = { view = "page", event = "security", value = true } },
+    { expect = ['Label "Secure"'] },
+    { emit = { view = "page", event = "load_failed", value = { url = "http://missing.invalid", reason = "Missing host" } } },
+]
+expect = ['Label "Missing host"']
+
+[[test]]
+name = "the menu sends the editing commands to the page"
+steps = [
+    { emit = { view = "page", event = "context", value = { x = 20, y = 20, link = "", image = "", selection = false } } },
+    { tap = 'Button "Select all"' },
+    { emit = { view = "page", event = "context", value = { x = 20, y = 20, link = "", image = "", selection = false } } },
+    { tap = 'Button "Copy"' },
+    { emit = { view = "page", event = "context", value = { x = 20, y = 20, link = "", image = "", selection = false } } },
+    { tap = 'Button "Paste"' },
+    { expect_commands = { view = "page", calls = ['select_all()', 'copy()', 'paste()'] } },
+]
+
+[[test]]
+name = "a favicon event updates the active tab icon"
+steps = [
+    { emit = { view = "page", event = "favicon", value = "logo.png" } },
+]
+expect = ['Tab "example.com"']
+
+[[test]]
+name = "downloads show progress, cancel and report failure"
+steps = [
+    { emit = { view = "page", event = "download_started", value = { id = 9, url = "http://localhost/slow", suggested_name = "slow.bin" } } },
+    { emit = { view = "page", event = "download_progress", value = { id = 9, fraction = 0.5 } } },
+    { expect = ['Label "Downloading 50%"', 'Button "Cancel"'] },
+    { tap = 'Button "Cancel"' },
+    { expect_commands = { view = "page", calls = ['cancel_download(9)'] } },
+    { emit = { view = "page", event = "download_failed", value = { id = 9, reason = "Cancelled" } } },
+]
+expect = ['Label "Cancelled"']

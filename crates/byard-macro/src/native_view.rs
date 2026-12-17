@@ -66,14 +66,6 @@ fn expand_impl(attr: TokenStream, item: TokenStream, platform: bool) -> TokenStr
             };
             let is_prop = field.attrs.iter().any(|a| a.path().is_ident("prop"));
             let is_event = field.attrs.iter().any(|a| a.path().is_ident("event"));
-            if is_prop && is_event {
-                return syn::Error::new_spanned(
-                    &field.ident,
-                    "a field is either a `#[prop]` or an `#[event]`, not both",
-                )
-                .to_compile_error()
-                .into();
-            }
             if is_prop {
                 let layout = field.attrs.iter().any(|a| {
                     a.path().is_ident("prop")
@@ -81,7 +73,11 @@ fn expand_impl(attr: TokenStream, item: TokenStream, platform: bool) -> TokenStr
                             .is_ok_and(|arg| arg == "layout")
                 });
                 match prop_type(&field.ty) {
-                    Some(ty) => props.push(Prop { ident, ty, layout }),
+                    Some(ty) => props.push(Prop {
+                        ident: ident.clone(),
+                        ty,
+                        layout,
+                    }),
                     None => {
                         return syn::Error::new_spanned(
                             &field.ty,
@@ -92,7 +88,8 @@ fn expand_impl(attr: TokenStream, item: TokenStream, platform: bool) -> TokenStr
                         .into();
                     }
                 }
-            } else if is_event {
+            }
+            if is_event {
                 events.push(ident.to_string());
             }
             // The marker attributes are ours; the struct that comes out the

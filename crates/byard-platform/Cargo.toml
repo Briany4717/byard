@@ -155,6 +155,8 @@ x11-dl = "2.21"
 # where the pointer is (QueryPointer) while a file hovers and when it drops,
 # and the event routes there. Core protocol only, no extensions.
 x11rb = { version = "0.13", default-features = false }
+# DRM/syncobj ioctls and mmap for Wayland dmabuf feedback and explicit sync.
+libc = { version = "0.2", default-features = false, features = ["std"], optional = true }
 # The AT-SPI adapter of a surface on the shell backend (RFC-0068 §8). The same
 # crate `accesskit_winit` uses underneath.
 accesskit_unix = { version = "0.24", default-features = false, optional = true }
@@ -169,6 +171,8 @@ accesskit_unix = { version = "0.24", default-features = false, optional = true }
 # the tree through wgpu, so this names features rather than a new crate. Opt-in
 # with the rest of the notification backend (`system`).
 [features]
+external-textures = ["byard-core/external-textures", "dep:libc"]
+platform-textures = ["external-textures", "byard-core/platform-textures"]
 default = []
 # RFC-0073 §5, §6: the parts of the `System` capability that carry code or
 # dependencies. Opt-in, so an app that never uses `System` links none of it

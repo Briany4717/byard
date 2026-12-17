@@ -188,6 +188,7 @@ impl KeyModifiers {
             "tab" => "Tab".to_string(),
             "escape" | "esc" => "Escape".to_string(),
             "space" => " ".to_string(),
+            k if function_key(k).is_some() => k.to_ascii_uppercase(),
             _ if key.chars().count() == 1 => key.to_string(),
             "" => return Err(format!("`{chord}` names no key")),
             _ => {
@@ -295,6 +296,12 @@ fn display_key(key: &str) -> String {
     }
 }
 
+/// The number of a function key named `f1` to `f24` (any case), or `None`.
+fn function_key(key: &str) -> Option<u8> {
+    let n: u8 = key.strip_prefix(['f', 'F'])?.parse().ok()?;
+    (1..=24).contains(&n).then_some(n)
+}
+
 /// The named keys a chord accepts besides a single character, as the parser
 /// spells them. Also what a "did you mean" suggestion is chosen from.
 pub const NAMED_KEYS: &[&str] = &[
@@ -313,11 +320,23 @@ pub const NAMED_KEYS: &[&str] = &[
     "Tab",
     "Escape",
     "Space",
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "F10",
+    "F11",
+    "F12",
 ];
 
 /// The key names a command line accepts, as an error lists them.
 const KEY_NAMES: &str = "Left, Right, Up, Down, Home, End, PageUp, PageDown, Insert, Backspace, \
-     Delete, Enter, Tab, Escape or Space (an arrow also as ArrowLeft and so on)";
+     Delete, Enter, Tab, Escape, Space or F1 to F24 (an arrow also as ArrowLeft and so on)";
 
 /// A mouse/pointer button, expressed without depending on any windowing
 /// crate's types, mirrors the variants `winit::event::MouseButton` exposes
@@ -1619,6 +1638,12 @@ pub trait PlatformHost {
     /// Defaults to a no-op.
     fn on_cursor_moved(&mut self, _surface: crate::SurfaceId, _x: f32, _y: f32) {}
 
+    /// Motion from a specific contact. Hosts that track only the cursor
+    /// receive it through the usual cursor callback.
+    fn on_pointer_moved(&mut self, surface: crate::SurfaceId, x: f32, y: f32, _pointer: PointerId) {
+        self.on_cursor_moved(surface, x, y);
+    }
+
     /// Whether a press at `(x, y)` of `surface` starts a window drag
     /// (RFC-0073 §1): the latest frame says it landed on a `drag_region` with
     /// no element taking the press over it. A host asks this on the press,
@@ -1707,6 +1732,14 @@ pub trait PlatformHost {
     ///
     /// Defaults to `None`: a host that does not opt in never enables the IME.
     fn text_input(&self, _surface: crate::SurfaceId) -> Option<crate::frame::TextInputState> {
+        None
+    }
+
+    /// Text around the focused insertion point, if supplied by the view.
+    fn surrounding_text(
+        &self,
+        _surface: crate::SurfaceId,
+    ) -> Option<std::sync::Arc<crate::frame::SurroundingText>> {
         None
     }
 
@@ -2360,6 +2393,17 @@ mod tests {
             .is_dev_chord()
         );
         assert!(!KeyModifiers::default().is_dev_chord());
+    }
+
+    #[test]
+    fn function_keys_are_named_as_the_platform_names_them() {
+        assert_eq!(KeyChord::parse("F5").unwrap().key, "F5");
+        assert_eq!(KeyChord::parse("f11").unwrap().key, "F11");
+        assert_eq!(KeyChord::parse("shift+F24").unwrap().key, "F24");
+        assert_eq!(KeyChord::parse("mod+f").unwrap().key, "f");
+        assert!(KeyChord::parse("F25").is_err());
+        assert!(KeyChord::parse("F0").is_err());
+        assert_eq!(KeyChord::parse("F5").unwrap().label(), "F5");
     }
 
     #[test]

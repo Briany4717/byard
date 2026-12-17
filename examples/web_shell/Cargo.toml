@@ -14,6 +14,7 @@ name = "web_shell"
 
 [dependencies]
 byard = { path = "../../crates/byard" }
+byard-webview = { path = "../../crates/byard-webview" }
 
 [lints]
 workspace = true

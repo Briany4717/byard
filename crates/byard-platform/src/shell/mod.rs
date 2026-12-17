@@ -282,6 +282,7 @@ struct Surf {
     /// The caret the IME is allowed at: `Some` when the surface's frame has a
     /// focused text field, which turns the IME on; `None` turns it off.
     ime: Option<byard_core::frame::Rect>,
+    surrounding: Option<std::sync::Arc<byard_core::frame::SurroundingText>>,
     /// Whether the compositor last configured this window as maximised.
     maximized: bool,
     /// The last press on a drag region, so a second one nearby toggles
@@ -1591,6 +1592,7 @@ impl Surf {
             region_sent: region::Plan::Whole,
             text_inputs: Vec::new(),
             ime: None,
+            surrounding: None,
             maximized: false,
             last_drag_press: None,
         }

@@ -14,6 +14,33 @@ use byard_core::relay::{InputSender, PlatformChangeSender, WakeSlot};
 use byard_core::render::{
     Placement, PlatformClip, PlatformEmitter, PlatformViewChange, PlatformViewId,
 };
+#[cfg(feature = "platform-textures")]
+use byard_core::render::{PlatformPresentation, PresenterConditions, choose_presenter};
+
+#[cfg(feature = "platform-textures")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent visibility and compositing constraints"
+)]
+pub(super) struct PendingTextureView {
+    pub(super) slot: usize,
+    pub(super) view_id: PlatformViewId,
+    pub(super) name: String,
+    pub(super) anchor: Option<Symbol>,
+    pub(super) placeholder_lines: Vec<String>,
+    pub(super) drawn: byard_core::frame::Rect,
+    pub(super) visible_rect: byard_core::frame::Rect,
+    pub(super) clip: Option<PlatformClip>,
+    pub(super) active_clip_shape: Option<byard_core::render::ClipShape>,
+    pub(super) opacity: f32,
+    pub(super) shown: bool,
+    pub(super) headless: bool,
+    pub(super) has_transform: bool,
+    pub(super) has_shaped_clip: bool,
+    pub(super) start_mark: byard_core::frame::LayerMark,
+    pub(super) depth: f32,
+    pub(super) texture: byard_core::render::PlatformTexture,
+}
 
 use super::{Interpreter, Lowered, PlatformEntry, PlatformState, Value};
 use crate::diagnostics::CompileError;
@@ -83,6 +110,15 @@ impl Interpreter {
             surface: byard_core::SurfaceId::MAIN,
             created: false,
             wake_slot: std::sync::Arc::new(WakeSlot::new()),
+            #[cfg(feature = "platform-textures")]
+            texture: byard_core::render::platform::uses_external_texture(name)
+                .then(byard_core::render::PlatformTexture::default),
+            #[cfg(feature = "platform-textures")]
+            presentation: if byard_core::render::platform::uses_external_texture(name) {
+                PlatformPresentation::ExternalTexture
+            } else {
+                PlatformPresentation::Subsurface
+            },
             sent: Vec::new(),
             handlers: Vec::new(),
             shown: None,
@@ -91,6 +127,7 @@ impl Interpreter {
             elem: None,
             focused: false,
             commands: Vec::new(),
+            hit: None,
         }));
         slot
     }
@@ -125,12 +162,15 @@ impl Interpreter {
         let view = entry.id;
         let wake = wake_hub.wake_for(&entry.wake_slot);
         entry.created = true;
+        let emitter = PlatformEmitter::new(view, surface, input);
+        #[cfg(feature = "platform-textures")]
+        let emitter = emitter.with_texture(entry.texture.clone());
         let change = PlatformViewChange::Create {
             view,
             name: name.to_string(),
             surface,
             wake,
-            emitter: PlatformEmitter::new(view, surface, input),
+            emitter,
         };
         if let Some(tx) = p.tx.as_ref() {
             tx.send(change);
@@ -145,7 +185,10 @@ impl Interpreter {
             return;
         };
         for prop in info.props {
-            let Some(attr) = attrs.iter().find(|a| a.name.as_str() == prop.name) else {
+            let Some(attr) = attrs
+                .iter()
+                .find(|a| a.name.as_str() == prop.name && matches!(a.kind, AttrKind::Prop { .. }))
+            else {
                 continue;
             };
             let AttrKind::Prop { value } = &attr.kind else {
@@ -242,15 +285,7 @@ impl Interpreter {
         let pending: Vec<PendingPlatformCommand> =
             std::mem::take(&mut *self.pending_platform_commands.borrow_mut());
         for command in pending {
-            let slot = self.platform.as_ref().and_then(|p| {
-                p.views.iter().position(|e| {
-                    e.as_ref().is_some_and(|e| {
-                        e.anchor.as_ref().is_some_and(|a| a == &command.anchor)
-                            || e.type_name == command.anchor.as_str()
-                    })
-                })
-            });
-            let Some(slot) = slot else {
+            let Some(slot) = self.platform_slot_named(command.anchor.as_str()) else {
                 // The element unmounted between the action and the drain: a
                 // command to a gone view has nowhere to land.
                 continue;
@@ -348,12 +383,24 @@ impl Interpreter {
             .collect()
     }
 
+    fn platform_slot_named(&self, view: &str) -> Option<usize> {
+        let views = &self.platform.as_ref()?.views;
+        let matches = |e: &PlatformEntry| {
+            e.anchor.as_ref().is_some_and(|a| a.as_str() == view) || e.type_name == view
+        };
+        views
+            .iter()
+            .position(|e| {
+                e.as_ref()
+                    .filter(|entry| matches(entry))
+                    .is_some_and(|entry| entry.shown.as_ref().is_some_and(|p| p.visible))
+            })
+            .or_else(|| views.iter().position(|e| e.as_ref().is_some_and(matches)))
+    }
+
     fn platform_entry_named(&self, view: &str) -> Result<&PlatformEntry, String> {
-        self.platform
-            .as_ref()
-            .into_iter()
-            .flat_map(|p| p.views.iter().flatten())
-            .find(|e| e.anchor.as_ref().is_some_and(|a| a.as_str() == view) || e.type_name == view)
+        self.platform_slot_named(view)
+            .and_then(|slot| self.platform.as_ref()?.views.get(slot)?.as_ref())
             .ok_or_else(|| {
                 let names = self.platform_view_names();
                 if names.is_empty() {
@@ -392,10 +439,14 @@ impl Interpreter {
         opacity: f32,
         transform: byard_core::frame::Transform,
     ) {
+        let drawn_at = self.router.handler_count();
         let Some(p) = &mut self.platform else {
             return;
         };
         p.rendered_slots.push(slot);
+        if let Some(entry) = p.views.get_mut(slot).and_then(Option::as_mut) {
+            entry.hit = Some((hit_rect, drawn_at));
+        }
         let Some(info) = byard_core::render::platform::info(name) else {
             return;
         };
@@ -403,6 +454,12 @@ impl Interpreter {
             return;
         };
         let view_id = entry.id;
+        #[cfg(feature = "platform-textures")]
+        let texture = entry.texture.clone();
+        #[cfg(feature = "platform-textures")]
+        let texture_backed = texture.is_some();
+        #[cfg(not(feature = "platform-textures"))]
+        let texture_backed = false;
         if entry.wake_slot.take_dirty() {
             self.wake_state.last_tick_woken = true;
         }
@@ -448,6 +505,11 @@ impl Interpreter {
             radii: c.radii,
         });
         let exact_extras = cfg!(any(target_os = "macos", target_os = "windows"));
+        let has_transform = transform.rotate != 0.0
+            || (transform.scale[0] - 1.0).abs() > f32::EPSILON
+            || (transform.scale[1] - 1.0).abs() > f32::EPSILON;
+        let has_shaped_clip =
+            active.is_some_and(|c| c.mask.is_some() || c.radii.iter().any(|&r| r > 0.0));
         let approximated = if active.is_some_and(|c| c.mask.is_some()) {
             Some("clip(path)")
         } else if transform.rotate != 0.0 {
@@ -463,7 +525,7 @@ impl Interpreter {
         } else {
             None
         };
-        if let Some(attribute) = approximated {
+        if !texture_backed && let Some(attribute) = approximated {
             let already = self
                 .platform
                 .as_ref()
@@ -488,40 +550,7 @@ impl Interpreter {
             }
         }
 
-        let placement = Placement {
-            view: view_id,
-            rect: byard_core::frame::Rect::new(drawn.x, drawn.y, drawn.w, drawn.h),
-            clip,
-            opacity,
-            visible: drawn.w > 0.0 && drawn.h > 0.0,
-        };
-        let shown = placement.is_shown();
-        let visible_rect = placement.visible_rect();
-        let changed = self
-            .platform
-            .as_ref()
-            .and_then(|p| p.views.get(slot))
-            .and_then(Option::as_ref)
-            .is_none_or(|e| e.shown != Some(placement.clone()));
-        let visible = drawn.w > 0.0 && drawn.h > 0.0;
-        if changed {
-            if let Some(entry) = self
-                .platform
-                .as_mut()
-                .and_then(|p| p.views.get_mut(slot))
-                .and_then(Option::as_mut)
-            {
-                entry.shown = Some(placement.clone());
-                entry.rect = Some(placement.rect);
-            }
-            frame.push_placement(placement);
-        }
-        if visible {
-            // What is drawn after this and overlaps it is under it (RFC-0069
-            // §6).
-            self.platform_mut().painted.push((name.to_string(), drawn));
-        }
-
+        let placement_rect = byard_core::frame::Rect::new(drawn.x, drawn.y, drawn.w, drawn.h);
         let anchor = self
             .platform
             .as_ref()
@@ -540,30 +569,90 @@ impl Interpreter {
                 view_id,
             );
         }
-        // Headless there is no window, so no OS view can be made (RFC-0069
-        // §11): the element draws a placeholder, or the picture the view's
-        // `snapshot` returns, in its own rect (clipped like the OS view would
-        // be) instead.
-        if self
+        let headless = self
             .platform
             .as_ref()
             .and_then(|p| p.input.as_ref())
-            .is_none()
-            && shown
+            .is_none();
+
+        #[cfg(feature = "platform-textures")]
+        if self.overlay_paint_depth == 0
+            && let Some(texture) = texture
         {
-            self.paint_platform_placeholder(
+            let probe = Placement {
+                view: view_id,
+                rect: placement_rect,
+                clip,
+                opacity,
+                visible: drawn.w > 0.0 && drawn.h > 0.0,
+                presentation: PlatformPresentation::Subsurface,
+            };
+            let shown = probe.is_shown();
+            if shown {
+                self.publish_platform_text_input(frame, elem, &texture, drawn);
+            }
+            let visible_rect = probe.visible_rect();
+            let placeholder_lines = if shown && (headless || !texture.has_subsurface_frame()) {
+                self.collect_placeholder_lines(name, attrs, anchor.as_ref())
+            } else {
+                Vec::new()
+            };
+            let depth = frame.reserve_depth();
+            let start_mark = frame.current_layer_mark();
+            let active_clip_shape = frame.current_clip_shape();
+            self.platform_mut()
+                .pending_texture_views
+                .push(PendingTextureView {
+                    slot,
+                    view_id,
+                    name: name.to_string(),
+                    anchor,
+                    placeholder_lines,
+                    drawn: placement_rect,
+                    visible_rect,
+                    clip,
+                    active_clip_shape,
+                    opacity,
+                    shown,
+                    headless,
+                    has_transform,
+                    has_shaped_clip,
+                    start_mark,
+                    depth,
+                    texture,
+                });
+        } else {
+            self.paint_non_deferred_platform_view(
                 frame,
                 slot,
+                view_id,
+                elem,
                 name,
                 attrs,
-                anchor,
-                crate::interp::intrinsics::Rect::new(
-                    visible_rect.x,
-                    visible_rect.y,
-                    visible_rect.width,
-                    visible_rect.height,
-                ),
+                anchor.as_ref(),
+                drawn,
+                placement_rect,
+                clip,
                 opacity,
+                headless,
+                texture,
+            );
+        }
+        #[cfg(not(feature = "platform-textures"))]
+        {
+            let _ = (elem, has_transform, has_shaped_clip);
+            self.paint_non_deferred_platform_view(
+                frame,
+                slot,
+                view_id,
+                name,
+                attrs,
+                anchor.as_ref(),
+                drawn,
+                placement_rect,
+                clip,
+                opacity,
+                headless,
             );
         }
 
@@ -591,45 +680,289 @@ impl Interpreter {
         }
     }
 
+    #[cfg(feature = "platform-textures")]
+    fn publish_platform_text_input(
+        &self,
+        frame: &mut byard_core::frame::RenderFrame,
+        elem: Option<u32>,
+        texture: &byard_core::render::PlatformTexture,
+        drawn: crate::interp::intrinsics::Rect,
+    ) {
+        if elem.is_some()
+            && elem == self.router.focused()
+            && let Some((mut caret, context)) = texture.text_input()
+        {
+            caret.x += drawn.x;
+            caret.y += drawn.y;
+            frame.set_text_input(byard_core::frame::TextInputState { caret });
+            frame.set_surrounding(context);
+        }
+    }
+
     /// Draws what stands in for an OS view in a run with no window (RFC-0069
     /// §11): the view's [`snapshot`](byard_core::render::PlatformView::snapshot)
     /// when it returns one, else a faint panel with the element's name and its
     /// `str` props, at the element's rect.
     #[allow(clippy::too_many_arguments)]
-    fn paint_platform_placeholder(
+    fn paint_non_deferred_platform_view(
         &mut self,
         frame: &mut byard_core::frame::RenderFrame,
         slot: usize,
+        view_id: PlatformViewId,
+        #[cfg(feature = "platform-textures")] elem: Option<u32>,
         name: &str,
         attrs: &[Attr],
-        anchor: Option<Symbol>,
-        rect: crate::interp::intrinsics::Rect,
+        anchor: Option<&Symbol>,
+        drawn: crate::interp::intrinsics::Rect,
+        placement_rect: byard_core::frame::Rect,
+        clip: Option<PlatformClip>,
         opacity: f32,
+        headless: bool,
+        #[cfg(feature = "platform-textures")] texture: Option<byard_core::render::PlatformTexture>,
     ) {
-        let id = self
+        #[cfg(feature = "platform-textures")]
+        let texture_backed = texture.is_some();
+        #[cfg(not(feature = "platform-textures"))]
+        let texture_backed = false;
+        let placement = Placement {
+            clip,
+            opacity,
+            visible: drawn.w > 0.0 && drawn.h > 0.0,
+            #[cfg(feature = "platform-textures")]
+            presentation: if texture_backed {
+                PlatformPresentation::ExternalTexture
+            } else {
+                PlatformPresentation::Subsurface
+            },
+            ..Placement::new(view_id, placement_rect)
+        };
+        let shown = placement.is_shown();
+        let visible_rect = placement.visible_rect();
+        let changed = self
             .platform
             .as_ref()
             .and_then(|p| p.views.get(slot))
             .and_then(Option::as_ref)
-            .map(|e| e.id);
+            .is_none_or(|e| e.shown != Some(placement.clone()));
+        let visible = drawn.w > 0.0 && drawn.h > 0.0;
+        if changed {
+            if let Some(entry) = self
+                .platform
+                .as_mut()
+                .and_then(|p| p.views.get_mut(slot))
+                .and_then(Option::as_mut)
+            {
+                entry.shown = Some(placement.clone());
+                entry.rect = Some(placement.rect);
+            }
+            frame.push_placement(placement);
+        }
+        if visible && !texture_backed {
+            // What is drawn after this and overlaps it is under it (RFC-0069
+            // §6).
+            self.platform_mut().painted.push((name.to_string(), drawn));
+        }
+
+        #[cfg(feature = "platform-textures")]
+        let placeholder = if shown && let Some(texture) = texture {
+            self.publish_platform_text_input(frame, elem, &texture, drawn);
+            let layout = byard_core::render::Layout::new([drawn.x, drawn.y, drawn.w, drawn.h]);
+            !frame.render_platform_texture(view_id, &texture, layout)
+        } else {
+            headless
+        };
+        #[cfg(not(feature = "platform-textures"))]
+        let placeholder = headless;
+        if shown && placeholder {
+            let lines = self.collect_placeholder_lines(name, attrs, anchor);
+            self.paint_platform_placeholder_lines(
+                frame,
+                Some(view_id),
+                name,
+                lines,
+                crate::interp::intrinsics::Rect::new(
+                    visible_rect.x,
+                    visible_rect.y,
+                    visible_rect.width,
+                    visible_rect.height,
+                ),
+                opacity,
+            );
+        }
+    }
+
+    #[cfg(feature = "platform-textures")]
+    pub(super) fn resolve_platform_presenters(
+        &mut self,
+        frame: &mut byard_core::frame::RenderFrame,
+    ) {
+        let Some(p) = &mut self.platform else {
+            return;
+        };
+        if p.pending_texture_views.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut p.pending_texture_views);
+        for ptv in pending {
+            frame.sync_platform_texture_support(&ptv.texture);
+            let covered_by_content =
+                ptv.shown && frame.has_content_over(ptv.start_mark, ptv.visible_rect);
+            let mode = choose_presenter(PresenterConditions {
+                host_supports_subsurface: ptv.texture.subsurface_capable(),
+                covered_by_content,
+                has_transform: ptv.has_transform,
+                has_shaped_clip: ptv.has_shaped_clip,
+                needs_alpha_compositing: ptv.opacity < 1.0 - f32::EPSILON
+                    && !ptv.texture.subsurface_supports_alpha(),
+            });
+            let placement = Placement {
+                view: ptv.view_id,
+                rect: ptv.drawn,
+                clip: ptv.clip,
+                opacity: ptv.opacity,
+                visible: ptv.drawn.width > 0.0 && ptv.drawn.height > 0.0,
+                presentation: mode,
+            };
+            let changed = self
+                .platform
+                .as_ref()
+                .and_then(|p| p.views.get(ptv.slot))
+                .and_then(Option::as_ref)
+                .is_none_or(|e| e.shown != Some(placement.clone()));
+            if let Some(entry) = self
+                .platform
+                .as_mut()
+                .and_then(|p| p.views.get_mut(ptv.slot))
+                .and_then(Option::as_mut)
+            {
+                entry.presentation = mode;
+                if changed {
+                    entry.shown = Some(placement.clone());
+                    entry.rect = Some(placement.rect);
+                }
+            }
+            if changed {
+                frame.push_placement(placement);
+            }
+            let prev_mode = ptv.texture.presentation();
+            ptv.texture.set_presentation(mode);
+            match mode {
+                PlatformPresentation::ExternalTexture => {
+                    let layout = byard_core::render::Layout::new([
+                        ptv.drawn.x,
+                        ptv.drawn.y,
+                        ptv.drawn.width,
+                        ptv.drawn.height,
+                    ]);
+                    let drew = ptv.shown
+                        && frame.insert_platform_texture_at(
+                            ptv.start_mark.native as usize,
+                            ptv.depth,
+                            ptv.active_clip_shape,
+                            ptv.view_id,
+                            &ptv.texture,
+                            layout,
+                        );
+                    if ptv.shown && !drew {
+                        let lines = if ptv.placeholder_lines.is_empty() {
+                            default_placeholder_lines(&ptv.name, ptv.anchor.as_ref())
+                        } else {
+                            ptv.placeholder_lines
+                        };
+                        self.paint_platform_placeholder_lines(
+                            frame,
+                            Some(ptv.view_id),
+                            &ptv.name,
+                            lines,
+                            crate::interp::intrinsics::Rect::new(
+                                ptv.visible_rect.x,
+                                ptv.visible_rect.y,
+                                ptv.visible_rect.width,
+                                ptv.visible_rect.height,
+                            ),
+                            ptv.opacity,
+                        );
+                    }
+                }
+                PlatformPresentation::Subsurface => {
+                    if prev_mode == PlatformPresentation::ExternalTexture {
+                        frame.retire_platform_texture(ptv.view_id, &ptv.texture);
+                    }
+                    if ptv.shown
+                        && (ptv.headless
+                            || (!ptv.texture.has_subsurface_frame()
+                                && !ptv.texture.has_pending_handoff()))
+                    {
+                        let lines = if ptv.placeholder_lines.is_empty() {
+                            default_placeholder_lines(&ptv.name, ptv.anchor.as_ref())
+                        } else {
+                            ptv.placeholder_lines
+                        };
+                        self.paint_platform_placeholder_lines(
+                            frame,
+                            Some(ptv.view_id),
+                            &ptv.name,
+                            lines,
+                            crate::interp::intrinsics::Rect::new(
+                                ptv.visible_rect.x,
+                                ptv.visible_rect.y,
+                                ptv.visible_rect.width,
+                                ptv.visible_rect.height,
+                            ),
+                            ptv.opacity,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn collect_placeholder_lines(
+        &mut self,
+        name: &str,
+        attrs: &[Attr],
+        anchor: Option<&Symbol>,
+    ) -> Vec<String> {
+        let mut lines = default_placeholder_lines(name, anchor);
+        if let Some(info) = byard_core::render::platform::info(name) {
+            for prop in info.props {
+                if prop.ty == byard_core::render::NativePropType::Str
+                    && let Some(value) = self.eval_str_prop(attrs, prop.name)
+                {
+                    lines.push(format!("{}: {value}", prop.name));
+                }
+            }
+        }
+        lines
+    }
+
+    fn paint_platform_placeholder_lines(
+        &mut self,
+        frame: &mut byard_core::frame::RenderFrame,
+        id: Option<PlatformViewId>,
+        name: &str,
+        lines: Vec<String>,
+        rect: crate::interp::intrinsics::Rect,
+        opacity: f32,
+    ) {
         // A linked Rust view may know how to draw itself; a stand-in never
         // does. Asking costs one registry lookup per headless frame.
-        if let Some(view) = byard_core::render::platform::create(name) {
-            if let Some(image) = view.snapshot() {
-                let Some(id) = id else { return };
-                let src = format!("platform-snapshot:{}", id.index());
-                frame.push_texture(byard_core::frame::TextureSampler {
-                    rect: [rect.x, rect.y, rect.w, rect.h],
-                    src: src.clone(),
-                    fit: byard_core::frame::ImageFit::Fill,
-                    radii: [0.0; 4],
-                    smooth: 0.0,
-                    opacity,
-                    dirty: true,
-                });
-                self.pending_snapshots.insert(src, image);
-                return;
-            }
+        if let Some(view) = byard_core::render::platform::create(name)
+            && let Some(image) = view.snapshot()
+        {
+            let Some(id) = id else { return };
+            let src = format!("platform-snapshot:{}", id.index());
+            frame.push_texture(byard_core::frame::TextureSampler {
+                rect: [rect.x, rect.y, rect.w, rect.h],
+                src: src.clone(),
+                fit: byard_core::frame::ImageFit::Fill,
+                radii: [0.0; 4],
+                smooth: 0.0,
+                opacity,
+                dirty: true,
+            });
+            self.pending_snapshots.insert(src, image);
+            return;
         }
         frame.push_instance(byard_core::frame::BoxInstance {
             rect: [rect.x, rect.y, rect.w, rect.h],
@@ -638,22 +971,6 @@ impl Interpreter {
             transform: byard_core::frame::Transform::IDENTITY,
             smooth: 0.0,
         });
-        let mut title = name.to_string();
-        if let Some(anchor) = anchor {
-            title.push_str(" \"");
-            title.push_str(anchor.as_str());
-            title.push('"');
-        }
-        let mut lines = vec![title];
-        if let Some(info) = byard_core::render::platform::info(name) {
-            for prop in info.props {
-                if prop.ty == byard_core::render::NativePropType::Str {
-                    if let Some(value) = self.eval_str_prop(attrs, prop.name) {
-                        lines.push(format!("{}: {value}", prop.name));
-                    }
-                }
-            }
-        }
         let mut color = super::intrinsics::color_rgba_auto(self.theme.on_surface());
         color[3] *= 0.6 * opacity;
         let family = self.resolve_family(&[]);
@@ -703,8 +1020,11 @@ impl Interpreter {
             if entry.surface != self.current_surface || drawn {
                 continue;
             }
-            // Not in the tree this frame, so focus does not reach it.
+            // Not in the tree this frame, so neither focus nor the pointer
+            // reaches it.
+            p.captured.retain(|_, target| *target != slot);
             entry.elem = None;
+            entry.hit = None;
             let Some(shown) = entry.shown.clone() else {
                 continue;
             };
@@ -732,9 +1052,6 @@ impl Interpreter {
     /// tap, and reaches the element that owns the view by the view's id.
     #[inline(never)]
     pub(super) fn dispatch_platform_event(&mut self, event: &byard_core::InputEvent) {
-        let Some(p) = &self.platform else {
-            return;
-        };
         let Some(byard_core::InputPayload::Platform {
             view,
             event: name,
@@ -743,25 +1060,190 @@ impl Interpreter {
         else {
             return;
         };
-        let Some(slot) = p
-            .views
-            .iter()
-            .position(|e| e.as_ref().is_some_and(|e| e.id == *view))
-        else {
-            return;
-        };
         let value = host_to_value(value);
         let Self { platform, ctx, .. } = self;
-        let Some(entry) = platform
-            .as_mut()
-            .and_then(|p| p.views.get_mut(slot))
-            .and_then(Option::as_mut)
-        else {
+        let Some(p) = platform.as_mut() else {
             return;
         };
-        if let Some((_, action)) = entry.handlers.iter_mut().find(|(n, _)| n == name) {
-            action(ctx, Some(&value));
+        if let Some(entry) = p.views.iter_mut().flatten().find(|e| e.id == *view) {
+            if let Some((_, action)) = entry.handlers.iter_mut().find(|(n, _)| n == name) {
+                action(ctx, Some(&value));
+            }
+        } else if let Some((_, handlers)) = p.retired_handlers.iter_mut().find(|(id, _)| id == view)
+        {
+            if let Some((_, action)) = handlers.iter_mut().find(|(n, _)| n == name) {
+                action(ctx, Some(&value));
+            }
         }
+    }
+
+    /// Gives each platform view the events that are its own (RFC-0069 §5,
+    /// RFC-0075 §4), and marks them in `consumed` so nothing behind it gets
+    /// them too.
+    ///
+    /// A press over a view, unless something drawn over it takes presses
+    /// there, goes to the view in its own coordinates, and so do the moves
+    /// and the release that follow it, wherever the pointer goes. A move or a
+    /// scroll over a view, with no press held elsewhere, is the view's as
+    /// well. While the view's element has focus, its keys but Tab go to it
+    /// too, but a
+    /// chord with Ctrl, Alt or Meta, or a function key, is offered to the
+    /// program's shortcuts first: the app's own commands, such as a new tab,
+    /// come before the page's.
+    #[inline(never)]
+    pub(super) fn dispatch_to_platform_views(
+        &mut self,
+        events: &[byard_core::InputEvent],
+        consumed: &mut [bool],
+    ) {
+        use byard_core::EventKind as Kind;
+        use byard_core::platform::InputPayload;
+
+        let Some(p) = &self.platform else {
+            return;
+        };
+        if !p
+            .views
+            .iter()
+            .flatten()
+            .any(|e| e.hit.is_some() && routed(e))
+        {
+            return;
+        }
+        let surface = self.current_surface;
+        for (i, ev) in events.iter().enumerate() {
+            if consumed[i] {
+                continue;
+            }
+            let pointer = (surface, ev.pointer);
+            let captured = self
+                .platform
+                .as_ref()
+                .and_then(|p| p.captured.get(&pointer).copied());
+            let target = match ev.kind {
+                Kind::PointerDown
+                | Kind::PointerUp
+                | Kind::PointerMove
+                | Kind::Wheel
+                | Kind::Scroll => {
+                    if let Some(slot) = captured {
+                        Some(slot)
+                    } else if ev.kind == Kind::PointerUp {
+                        None
+                    } else {
+                        self.platform_view_at(ev.pos, surface)
+                    }
+                }
+                Kind::KeyDown
+                | Kind::KeyUp
+                | Kind::TextInput
+                | Kind::Composition
+                | Kind::CompositionCommit
+                | Kind::CompositionEnd => {
+                    let focused = self.router.focused();
+                    let slot = self.platform.as_ref().and_then(|p| {
+                        p.views.iter().position(|e| {
+                            e.as_ref().is_some_and(|e| {
+                                e.surface == surface
+                                    && e.hit.is_some()
+                                    && routed(e)
+                                    && e.elem.is_some()
+                                    && e.elem == focused
+                            })
+                        })
+                    });
+                    match (slot, ev.kind, ev.payload.as_ref()) {
+                        (Some(_), Kind::KeyDown, Some(InputPayload::Key(key)))
+                            if (ev.mods.ctrl
+                                || ev.mods.alt
+                                || ev.mods.meta
+                                || is_function_key(key))
+                                && self.fire_shortcut(ev.mods, key) =>
+                        {
+                            consumed[i] = true;
+                            None
+                        }
+                        // Tab moves Byard's focus, in and out of the view
+                        // (RFC-0069 §7): a view that draws into Byard cannot
+                        // say when Tab leaves its last control.
+                        (Some(_), Kind::KeyDown | Kind::KeyUp, Some(InputPayload::Key(key)))
+                            if key == "Tab" =>
+                        {
+                            None
+                        }
+                        (Some(_), Kind::KeyUp, Some(InputPayload::Key(key))) => {
+                            // The router never sees this release, so the
+                            // chord is made fresh here.
+                            self.shortcut_key_up(key);
+                            slot
+                        }
+                        // The page makes its own text from the keys it gets.
+                        (Some(_), Kind::TextInput, _) => {
+                            consumed[i] = true;
+                            None
+                        }
+                        _ => slot,
+                    }
+                }
+                _ => None,
+            };
+            let Some(slot) = target else {
+                continue;
+            };
+            let Some(entry) = self
+                .platform
+                .as_mut()
+                .and_then(|p| p.views.get_mut(slot))
+                .and_then(Option::as_mut)
+            else {
+                continue;
+            };
+            let Some((rect, _)) = entry.hit else {
+                continue;
+            };
+            let view = entry.id;
+            let mut event = ev.clone();
+            if ev.kind.is_positional() {
+                event.pos = (ev.pos.0 - rect.x, ev.pos.1 - rect.y);
+            }
+            consumed[i] = true;
+            if let Some(p) = self.platform.as_mut() {
+                match ev.kind {
+                    Kind::PointerDown => {
+                        p.captured.insert(pointer, slot);
+                    }
+                    Kind::PointerUp => {
+                        p.captured.remove(&pointer);
+                    }
+                    _ => {}
+                }
+            }
+            self.send_platform_change(PlatformViewChange::Input {
+                view,
+                event: Box::new(event),
+            });
+        }
+    }
+
+    /// The platform view drawn at `pos` on `surface`, by slot, unless an
+    /// element drawn over it takes presses there.
+    fn platform_view_at(&self, pos: (f32, f32), surface: byard_core::SurfaceId) -> Option<usize> {
+        let platform = self.platform.as_ref()?;
+        let (px, py) = pos;
+        platform
+            .views
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, e)| {
+                let e = e.as_ref()?;
+                let (r, drawn_at) = e.hit?;
+                let inside = px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h;
+                (e.surface == surface && inside && routed(e)).then_some((slot, drawn_at))
+            })
+            // The one drawn last is on top.
+            .max_by_key(|&(_, drawn_at)| drawn_at)
+            .filter(|&(_, drawn_at)| !self.router.claims_pointer_from(pos, drawn_at))
+            .map(|(slot, _)| slot)
     }
 
     /// Follows focus into and out of platform views (RFC-0069 §7): the OS
@@ -853,13 +1335,29 @@ impl Interpreter {
     /// view, and the slot is left empty so later slots keep their indices.
     #[inline(never)]
     pub(super) fn retire_platform_view(&mut self, slot: usize) {
-        let id = self
+        let retired = self
             .platform
             .as_mut()
             .and_then(|p| p.views.get_mut(slot))
             .and_then(Option::take)
-            .map(|e| e.id);
-        if let Some(view) = id {
+            .map(|entry| {
+                #[cfg(feature = "platform-textures")]
+                if entry.texture.is_some() {
+                    self.pending_texture_releases
+                        .push(entry.id.texture_view_id());
+                }
+                (entry.id, entry.handlers)
+            });
+        if let Some((view, handlers)) = retired {
+            if let Some(p) = self.platform.as_mut() {
+                p.captured.retain(|_, target| *target != slot);
+                if !handlers.is_empty() {
+                    if p.retired_handlers.len() >= 32 {
+                        p.retired_handlers.pop_front();
+                    }
+                    p.retired_handlers.push_back((view, handlers));
+                }
+            }
             self.send_platform_change(PlatformViewChange::Destroy { view });
         }
     }
@@ -871,8 +1369,17 @@ impl Interpreter {
         let Some(p) = &mut self.platform else {
             return;
         };
+        p.retired_handlers.clear();
+        p.captured.clear();
+        #[cfg(feature = "platform-textures")]
+        p.pending_texture_views.clear();
         let gone: Vec<PlatformEntry> = p.views.drain(..).flatten().collect();
         for entry in gone {
+            #[cfg(feature = "platform-textures")]
+            if entry.texture.is_some() {
+                self.pending_texture_releases
+                    .push(entry.id.texture_view_id());
+            }
             self.send_platform_change(PlatformViewChange::Destroy { view: entry.id });
         }
     }
@@ -893,6 +1400,12 @@ impl Interpreter {
         };
         for entry in p.views.iter().flatten() {
             if entry.surface != self.current_surface {
+                continue;
+            }
+            #[cfg(feature = "platform-textures")]
+            if entry.texture.is_some()
+                && entry.presentation == PlatformPresentation::ExternalTexture
+            {
                 continue;
             }
             let live = frame.placements().iter().rev().find(|p| p.view == entry.id);
@@ -1004,4 +1517,38 @@ fn host_text(value: &HostValue) -> String {
         }
         HostValue::Bytes(bytes) => format!("bytes({})", bytes.len()),
     }
+}
+
+/// Whether `key` names a function key, `F1` to `F24`, which a page does not
+/// get before the program's shortcuts.
+fn is_function_key(key: &str) -> bool {
+    key.strip_prefix('F')
+        .and_then(|n| n.parse::<u8>().ok())
+        .is_some_and(|n| (1..=24).contains(&n))
+}
+
+/// Whether Byard routes input to this view (RFC-0075 §4): one that draws into
+/// Byard's surfaces. An OS view gets its input from the OS, and offers back
+/// the keys it does not take (RFC-0069 §10c), so routing those to it again
+/// would loop.
+fn routed(entry: &PlatformEntry) -> bool {
+    #[cfg(feature = "platform-textures")]
+    {
+        entry.texture.is_some()
+    }
+    #[cfg(not(feature = "platform-textures"))]
+    {
+        let _ = entry;
+        false
+    }
+}
+
+fn default_placeholder_lines(name: &str, anchor: Option<&Symbol>) -> Vec<String> {
+    let mut title = name.to_string();
+    if let Some(anchor) = anchor {
+        title.push_str(" \"");
+        title.push_str(anchor.as_str());
+        title.push('"');
+    }
+    vec![title]
 }

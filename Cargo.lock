@@ -722,6 +722,7 @@ dependencies = [
  "byard-test-gpu",
  "crossbeam-channel",
  "image",
+ "libc",
  "objc2 0.5.2",
  "objc2 0.6.4",
  "objc2-app-kit 0.2.2",
@@ -765,6 +766,24 @@ name = "byard-test-gpu"
 version = "0.2.0-beta.1"
 dependencies = [
  "pollster 0.4.0",
+ "wgpu",
+]
+
+[[package]]
+name = "byard-webview"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard",
+ "byard-compiler",
+ "byard-core",
+ "byard-platform",
+ "byard-test-gpu",
+ "crossbeam-channel",
+ "image",
+ "libc",
+ "libloading",
+ "pollster 0.4.0",
+ "toml",
  "wgpu",
 ]
 
@@ -5087,6 +5106,7 @@ dependencies = [
  "byard-compiler",
  "byard-core",
  "byard-project",
+ "byard-webview",
  "crossbeam-channel",
  "toml",
 ]

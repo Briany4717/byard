@@ -62,6 +62,15 @@ struct StandaloneEntry {
     pending: Option<(ImportedSlot, u64)>,
 }
 
+/// Why the external texture store asks the GPU queue to notify a producer.
+#[derive(Clone, Copy)]
+pub enum BufferCompletion {
+    /// The submission first sampled the buffer.
+    Rendered,
+    /// Byard has finished sampling the buffer and returned it to the producer.
+    Released,
+}
+
 struct ChainEntry {
     chain: Arc<ExternalChainInner>,
     slots: Vec<Option<ImportedSlot>>,
@@ -179,12 +188,28 @@ impl ExternalTextureStore {
         source: &ExternalSource,
         chain: &Arc<ExternalChainInner>,
     ) {
-        let Ok(imported) = import_slot(device, layout, sampler, format, source) else {
-            chain.mark_lost();
-            self.chains.remove(&chain_id);
-            self.lost_notices.push(chain_id);
-            self.changed = true;
+        if chain.is_lost()
+            || (chain.retains_active_buffer()
+                && self
+                    .chains
+                    .get(&chain_id)
+                    .and_then(|entry| entry.slots.get(slot))
+                    .is_some_and(Option::is_some))
+        {
             return;
+        }
+        let imported = match import_slot(device, layout, sampler, format, source) {
+            Ok(imported) => imported,
+            Err(error) => {
+                if chain.retains_active_buffer() {
+                    eprintln!("byard: external platform view: {error}");
+                }
+                chain.mark_lost();
+                self.chains.remove(&chain_id);
+                self.lost_notices.push(chain_id);
+                self.changed = true;
+                return;
+            }
         };
         let entry = self.chains.entry(chain_id).or_insert_with(|| ChainEntry {
             chain: Arc::clone(chain),
@@ -198,8 +223,8 @@ impl ExternalTextureStore {
         entry.slots[slot] = Some(imported);
     }
 
-    /// Checks pending standalone fences and chain loss flags non-blockingly.
-    pub fn poll_pending(&mut self) {
+    /// Checks pending standalone fences, lost chains, and released chains non-blockingly.
+    pub fn poll_pending(&mut self, queue: &wgpu::Queue) {
         let mut to_remove = Vec::new();
         for (&id, entry) in &mut self.standalone {
             if let Some((slot, target_val)) = entry.pending.take() {
@@ -224,10 +249,17 @@ impl ExternalTextureStore {
         }
 
         let mut lost_chains = Vec::new();
+        let mut released_chains = Vec::new();
         for (&id, entry) in &self.chains {
-            if entry.chain.is_lost() {
+            if entry.chain.is_released() {
+                released_chains.push(id);
+            } else if entry.chain.is_lost() {
                 lost_chains.push(id);
             }
+        }
+        for id in released_chains {
+            self.release(id, queue);
+            self.changed = true;
         }
         for id in lost_chains {
             self.chains.remove(&id);
@@ -237,13 +269,12 @@ impl ExternalTextureStore {
     }
 
     /// Resolves `chain_id` non-blockingly to its newest completed buffer,
-    /// pushing any newly selected buffer to `pending_releases` for
-    /// `Queue::on_submitted_work_done`.
+    /// recording the producer notifications for `Queue::on_submitted_work_done`.
     pub fn resolve_chain(
         &mut self,
         chain_id: PersistentTextureId,
         device: &wgpu::Device,
-        pending_releases: &mut Vec<(Arc<ExternalChainInner>, usize)>,
+        pending_completions: &mut Vec<(Arc<ExternalChainInner>, usize, BufferCompletion)>,
     ) {
         let Some(entry) = self.chains.get_mut(&chain_id) else {
             return;
@@ -308,12 +339,43 @@ impl ExternalTextureStore {
             }
 
             if let Some((seq, idx)) = chosen {
+                if entry.chain.retains_active_buffer() {
+                    if let Some(previous) = entry.active_slot {
+                        pending_completions.push((
+                            Arc::clone(&entry.chain),
+                            previous,
+                            BufferCompletion::Released,
+                        ));
+                    }
+                    // Any candidate older than `seq` was skipped without being
+                    // sampled and can never be chosen once `active_seq` advances.
+                    for &(cand_seq, cand_idx, _) in &candidates[..count] {
+                        if cand_idx != idx && Some(cand_idx) != entry.active_slot && cand_seq < seq
+                        {
+                            pending_completions.push((
+                                Arc::clone(&entry.chain),
+                                cand_idx,
+                                BufferCompletion::Released,
+                            ));
+                        }
+                    }
+                    pending_completions.push((
+                        Arc::clone(&entry.chain),
+                        idx,
+                        BufferCompletion::Rendered,
+                    ));
+                } else {
+                    pending_completions.push((
+                        Arc::clone(&entry.chain),
+                        idx,
+                        BufferCompletion::Released,
+                    ));
+                }
                 entry.active_seq = seq;
                 entry.active_slot = Some(idx);
                 state.active_slot = Some(idx);
                 state.active_seq = seq;
                 self.changed = true;
-                pending_releases.push((Arc::clone(&entry.chain), idx));
             }
         }
 
@@ -326,9 +388,40 @@ impl ExternalTextureStore {
     }
 
     /// Releases a single texture or chain belonging to `id`.
-    pub fn release(&mut self, id: PersistentTextureId) {
-        self.standalone.remove(&id);
-        self.chains.remove(&id);
+    pub fn release(&mut self, id: PersistentTextureId, queue: &wgpu::Queue) {
+        if self.standalone.remove(&id).is_some() {
+            self.changed = true;
+        }
+        if let Some(entry) = self.chains.remove(&id) {
+            self.changed = true;
+            if entry.chain.retains_active_buffer() {
+                let mut to_release = [None; 8];
+                let mut count = 0_usize;
+                if let Some(slot) = entry.active_slot {
+                    to_release[count] = Some(slot);
+                    count += 1;
+                }
+                {
+                    let state = entry.chain.lock_state();
+                    for (idx, sub) in state.slots.iter().enumerate() {
+                        if count >= to_release.len() {
+                            break;
+                        }
+                        if sub.seq > entry.active_seq && Some(idx) != entry.active_slot {
+                            to_release[count] = Some(idx);
+                            count += 1;
+                        }
+                    }
+                }
+                if count > 0 {
+                    queue.on_submitted_work_done(move || {
+                        for slot in to_release.into_iter().take(count).flatten() {
+                            entry.chain.notify_released(slot);
+                        }
+                    });
+                }
+            }
+        }
     }
 
     /// Releases every external texture and chain owned by `view` at unmount.

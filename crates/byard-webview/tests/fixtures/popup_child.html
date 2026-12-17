@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Popup Child</title>
+<style>
+  body { background: #6b3b2b; color: white; margin: 2rem; font: 18px sans-serif; }
+</style>
+<p>child</p>
+<script>
+  window.__childRan = true;
+  if (window.opener && window.opener.document) {
+    const msg = window.opener.document.getElementById("msg");
+    if (msg) {
+      msg.textContent = "from-child";
+    }
+  }
+</script>
+</html>

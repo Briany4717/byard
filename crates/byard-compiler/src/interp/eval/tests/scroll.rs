@@ -1954,3 +1954,59 @@ fn scroll_fraction_passes_through_a_when_to_a_view() {
         "faded from {a0} to {a1}"
     );
 }
+
+#[test]
+fn windowed_equal_rows_rebind_absolute_indices_without_growing_the_pool() {
+    let items = vec!["7"; 10_000].join(",");
+    let src = format!(
+        r#"View V() {{
+        var y: Float = 0.0
+        ScrollView #[width: 200, height: 100, row_height: 20, windowed: true, offset: (0, y)] {{
+            Column {{ for i, v in [{items}] {{ Row #[height: 20] {{ Text("{{i}}:{{v}}") }} }} }}
+        }}
+    }}"#
+    );
+    let parsed = parse(&src);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    let tree = interp.lower_view(&parsed.views[0], &[]);
+    let y = interp.var_signal(&Symbol::intern("y")).unwrap();
+    let mut frame = byard_core::frame::RenderFrame::new();
+    let mut initial = None;
+    for first in [0, 5000, 9995, 0] {
+        interp.write_var(y, Value::Float(f64::from(first * 20)));
+        interp.tick();
+        frame.clear();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+        assert!(
+            frame.texts().iter().any(|t| t.text == format!("{first}:7")),
+            "{:?}",
+            frame.texts().iter().map(|t| &t.text).collect::<Vec<_>>()
+        );
+        assert!(interp.for_pools[0].bodies.len() <= 12);
+        let counts = (interp.signal_count(), interp.live_scope_count());
+        assert_eq!(*initial.get_or_insert(counts), counts);
+    }
+}
+
+#[test]
+fn windowed_stateful_views_keep_their_own_slots() {
+    let parsed = parse(
+        r#"View Cell(v: Int) { var count = 0 Row #[height: 20] { Text("{v}:{count}") } }
+        View V() { ScrollView #[width: 200, height: 20, row_height: 20, windowed: true] {
+            Column { for v in [1,2,3,4,5,6,7,8,9,10,11,12,13,14] { Cell(v: v) } }
+        } }"#,
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    interp.load_views(&parsed.views);
+    let tree = interp.lower_view(&parsed.views[1], &["V"]);
+    interp.tick();
+    interp.render(
+        &tree,
+        &mut byard_core::frame::RenderFrame::new(),
+        400.0,
+        300.0,
+    );
+    assert_eq!(interp.for_pools[0].bodies.len(), 14);
+}

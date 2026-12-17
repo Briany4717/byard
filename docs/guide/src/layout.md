@@ -296,13 +296,20 @@ Each axis is moved by the pointer when it is written as a `var`, in `offset: (x,
 `offset: (y: y)` or on its own as `offset.y: y`. An axis written as any other value is
 where the program puts it.
 
-For a long list, add `windowed: true` and `row_height`. Only the rows in view are
-built. Every row must then be exactly `row_height` tall, margins included, because
+For a long list, add `windowed: true` and `row_height`. Byard lays out and
+paints the visible rows plus a few on either side. Every row must then be exactly `row_height` tall, margins included, because
 the window works out which rows are visible by multiplying. Put spacing in the
 row's own height or margin, not the container's `gap`. The list fills whatever
 size the view ends up with, so `grow: 1` works as well as a `height`. Windowing is
 for a list that scrolls up and down: a `ScrollView` with `axis: horizontal` or
 `both` builds all of its content.
+
+For a vertical `ScrollView` containing a single `Column` with one unkeyed
+`for`, Byard can also reuse mounted rows as they scroll into view. Use a
+single stateless root per item, such as a `Row` of labels. In
+`for i, item in items`, `i` always refers to the full list. Keyed rows and
+rows with local state, focusable controls or animations keep their own
+instances. When filtering the list, reset the offset to return to the top.
 
 The keyboard reaches everything in a `ScrollView`, in view or not: Tab and Shift+Tab
 go through the controls in order, and the view scrolls to show the one that takes focus.

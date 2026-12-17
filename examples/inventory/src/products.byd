@@ -17,6 +17,9 @@ View ProductList(
     var sortCol: Str = "name"
     var sortDesc: Bool = false
 
+    var scrollY: Float = 0.0
+    on change(query, category, lowOnly, sortCol, sortDesc) => scrollY = 0.0
+
     let q = query.trim().toLower()
     let matched = products.filter(p =>
             (category == "" || p.category == category)
@@ -89,7 +92,7 @@ View ProductList(
             when rows.len == 0 {
                 Text("No product matches") #[typo: t.bodyMd, color: t.ink200, m: 24]
             }
-            ScrollView #[grow: 1, windowed: true, row_height: 44] {
+            ScrollView #[grow: 1, offset: (0, scrollY), windowed: true, row_height: 44] {
                 Column {
                     for p in rows {
                         ProductRow(p: p, on_open: on_open)

@@ -1482,7 +1482,7 @@ impl Interpreter {
                             // RFC-0018: count the expanded rows (a reactive `for`
                             // is one node that expands to N), mirroring the build.
                             let n = self.expand_concrete(rows, pools).len();
-                            self.scroll_window(attrs, n)
+                            self.list_window(attrs, rows, pools, n)
                         }
                         _ => None,
                     }
@@ -1534,7 +1534,7 @@ impl Interpreter {
                     // RFC-0018: expand a reactive `for` (or literal rows) and
                     // paint only the windowed slice, mirroring the build pass.
                     let rows = self.expand_concrete(children, pools);
-                    let rows = &rows[win.start..win.end];
+                    let rows = win.visible(&rows);
                     let left_out = self.left_out(
                         rows,
                         *flat_idx,

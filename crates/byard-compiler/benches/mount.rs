@@ -1,5 +1,5 @@
-//! Allocation profile for a keyed list of components. Run with
-//! `cargo bench -p byard-compiler --bench mount`. Only the payload changes
+//! Allocation profile for keyed and windowed lists. Run with
+//! `cargo bench -p byard-compiler --bench mount`. Within each pair only the payload changes
 //! between runs. The extra bytes expose copies of data the UI never displays.
 //! Use the uninstrumented language and Stockroom benchmarks for timings.
 
@@ -68,23 +68,26 @@ fn measure<T>(phase: &str, run: impl FnOnce() -> T) -> T {
     result
 }
 
-fn profile(payload: usize) -> usize {
+fn profile(payload: usize, windowed: bool) -> usize {
+    let list = if windowed {
+        r"ScrollView #[height: 800, windowed: true, row_height: 20] {
+            Column { for row in rows { Cell(row.label) } }
+        }"
+    } else {
+        "Column { for row in rows key row.id { Cell(row.label) } }"
+    };
     println!("1000 rows, {payload} bytes of payload per row");
     let source = format!(
         r#"
 View Cell(label: Str) {{
-    Row {{
+    Row #[height: 20] {{
         Text(label)
         Text("details")
     }}
 }}
 View Main() {{
     let rows = (0..1000).map(i => {{ id: i, label: "row {{i}}", payload: "{}" }})
-    Column {{
-        for row in rows key row.id {{
-            Cell(row.label)
-        }}
-    }}
+    {list}
 }}
 "#,
         "x".repeat(payload)
@@ -118,18 +121,25 @@ View Main() {{
             interp.render(&tree, &mut frame, 1280.0, 800.0);
             last_bytes = counting_alloc::counts().1 - start;
         });
-        assert_eq!(frame.texts().len(), 2000);
+        if windowed {
+            assert!((80..=100).contains(&frame.texts().len()));
+        } else {
+            assert_eq!(frame.texts().len(), 2000);
+        }
     }
     last_bytes
 }
 
 fn main() {
     println!("Warm up shared caches");
-    profile(8);
-    let small = profile(8);
-    let large = profile(1032);
-    println!(
-        "Unchanged frame, extra payload bytes allocated: {}",
-        large.saturating_sub(small)
-    );
+    profile(8, false);
+    for windowed in [false, true] {
+        println!("windowed={windowed}");
+        let small = profile(8, windowed);
+        let large = profile(1032, windowed);
+        println!(
+            "Unchanged frame, extra payload bytes allocated: {}",
+            large.saturating_sub(small)
+        );
+    }
 }

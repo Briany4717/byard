@@ -8,6 +8,9 @@ View MovementLog(products: List<Product>, movements: List<Movement>) {
     var kind: Str = ""
     var query: Str = ""
 
+    var scrollY: Float = 0.0
+    on change(query, kind) => scrollY = 0.0
+
     let q = query.trim().toLower()
     // The ids of the products the text names, so a row need not look it up.
     let named = products.filter(p => p.name.toLower().contains(q) || p.sku.toLower().contains(q)).map(
@@ -52,7 +55,7 @@ View MovementLog(products: List<Product>, movements: List<Movement>) {
             when shown.len == 0 {
                 Text("No movement matches") #[typo: t.bodyMd, color: t.ink200, m: 24]
             }
-            ScrollView #[grow: 1, windowed: true, row_height: 40] {
+            ScrollView #[grow: 1, offset: (0, scrollY), windowed: true, row_height: 40] {
                 Column {
                     for m in shown {
                         MovementRow(m: m, products: products)

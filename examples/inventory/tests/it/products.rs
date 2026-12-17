@@ -108,3 +108,29 @@ fn a_row_opens_the_product_and_back_returns_to_the_list() {
     app.tap("< Products");
     assert!(app.shows("60 of 60"), "{:?}", app.texts());
 }
+
+#[test]
+fn scrolling_rebinds_product_taps_and_search_returns_to_the_top() {
+    let (_sb, mut app) = products();
+    let pos = app.find("Cabinet knob");
+    app.step(&[byard_core::InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind: byard_core::platform::EventKind::Wheel,
+        pos,
+        delta: (0.0, -100.0),
+        ..Default::default()
+    }]);
+    app.settle();
+    assert!(!app.shows("Cabinet knob"), "{:?}", app.texts());
+    assert!(app.shows("Utility knife"), "{:?}", app.texts());
+    app.tap("Utility knife");
+    assert!(
+        app.shows("< Products") && app.shows("TL-034"),
+        "{:?}",
+        app.texts()
+    );
+    app.tap("< Products");
+    app.tap("Search by name or SKU");
+    app.type_text("bolt");
+    assert!(app.shows("Hex bolt M6"));
+}

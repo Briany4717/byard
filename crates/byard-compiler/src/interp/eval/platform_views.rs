@@ -1052,6 +1052,12 @@ impl Interpreter {
     /// tap, and reaches the element that owns the view by the view's id.
     #[inline(never)]
     pub(super) fn dispatch_platform_event(&mut self, event: &byard_core::InputEvent) {
+        if let Some(byard_core::InputPayload::PlatformDestroyed { view }) = &event.payload {
+            if let Some(p) = &mut self.platform {
+                p.retired_handlers.retain(|(id, _)| id != view);
+            }
+            return;
+        }
         let Some(byard_core::InputPayload::Platform {
             view,
             event: name,
@@ -1346,12 +1352,12 @@ impl Interpreter {
                     self.pending_texture_releases
                         .push(entry.id.texture_view_id());
                 }
-                (entry.id, entry.handlers)
+                (entry.id, entry.created, entry.handlers)
             });
-        if let Some((view, handlers)) = retired {
+        if let Some((view, created, handlers)) = retired {
             if let Some(p) = self.platform.as_mut() {
                 p.captured.retain(|_, target| *target != slot);
-                if !handlers.is_empty() {
+                if created && !handlers.is_empty() {
                     if p.retired_handlers.len() >= 32 {
                         p.retired_handlers.pop_front();
                     }

@@ -4,6 +4,7 @@
 //! drawing, and it is destroyed when the tree is lowered again.
 
 use super::*;
+use byard_core::raw_window_handle as handles;
 use byard_core::render::{
     Host, Image, NativeProp, NativePropType, PlatformView, PlatformViewChange, PlatformViewError,
     PlatformViewInfo, PlatformViewMeta,
@@ -30,6 +31,27 @@ impl byard_core::render::NativeProps for Probe {
 impl PlatformView for Probe {
     fn create(&mut self, _host: &mut Host<'_>) -> Result<(), PlatformViewError> {
         Ok(())
+    }
+
+    fn destroy(&mut self, host: &mut Host<'_>) {
+        host.emitter().emit(
+            "session",
+            byard_core::bridge::HostValue::Str("final-blob".into()),
+        );
+    }
+}
+
+struct TestWindow;
+
+impl handles::HasWindowHandle for TestWindow {
+    fn window_handle(&self) -> Result<handles::WindowHandle<'_>, handles::HandleError> {
+        Err(handles::HandleError::NotSupported)
+    }
+}
+
+impl handles::HasDisplayHandle for TestWindow {
+    fn display_handle(&self) -> Result<handles::DisplayHandle<'_>, handles::HandleError> {
+        Err(handles::HandleError::NotSupported)
     }
 }
 
@@ -1195,10 +1217,11 @@ fn a_platform_view_prop_and_event_can_share_a_name() {
     assert_eq!(interp.ctx.read_signal(saved), Value::Str("next".into()));
 }
 
-#[test]
-fn an_event_from_a_retired_platform_view_reaches_its_handler() {
-    let (mut interp, tree, rx) = wired(
-        "View V() {
+fn retired_count(interp: &Interpreter) -> usize {
+    interp.platform.as_ref().unwrap().retired_handlers.len()
+}
+
+const RETIRING_PROBE: &str = "View V() {
             var items = [1]
             var saved = \"\"
             Column {
@@ -1206,17 +1229,39 @@ fn an_event_from_a_retired_platform_view_reaches_its_handler() {
                     Probe #[session(s) => saved = s, session: \"init\"]
                 }
             }
-        }",
-    );
+        }";
+
+#[test]
+fn an_event_from_a_retired_platform_view_reaches_its_handler() {
+    use byard_core::render::{HostKind, HostParent, PhysicalSize};
+
+    let (mut interp, tree, rx, input, sender) = wired_input(RETIRING_PROBE);
     interp.tick();
     render(&mut interp, &tree);
-    let view = interp
-        .platform
-        .as_ref()
-        .and_then(|p| p.views.iter().flatten().next())
-        .map(|e| e.id)
+    let mut host = drain(&rx)
+        .into_iter()
+        .find_map(|change| {
+            let PlatformViewChange::Create {
+                surface,
+                emitter,
+                wake,
+                ..
+            } = change
+            else {
+                return None;
+            };
+            Some(Host::new(
+                HostParent::new(std::ptr::NonNull::dangling(), HostKind::Layer),
+                byard_core::WindowContext::new(&TestWindow, surface, 1.0),
+                PhysicalSize::default(),
+                emitter,
+                wake,
+            ))
+        })
         .expect("mounted");
-    let _ = drain(&rx);
+    let view = host.emitter().view();
+    let mut probe = Probe::default();
+    probe.create(&mut host).unwrap();
     let items = signal(&mut interp, "items");
     interp.ctx.write_signal(items, Value::List(vec![]));
     interp.tick();
@@ -1228,22 +1273,101 @@ fn an_event_from_a_retired_platform_view_reaches_its_handler() {
             .any(|c| matches!(c, PlatformViewChange::Destroy { view: v } if *v == view)),
         "unmounting should emit Destroy: {changes:?}"
     );
-    // Simulate a final `session` event emitted by PlatformView::destroy().
-    interp.dispatch_events(&[byard_core::InputEvent {
-        surface: byard_core::SurfaceId::MAIN,
-        kind: byard_core::EventKind::PlatformEvent,
-        payload: Some(byard_core::InputPayload::Platform {
-            view,
-            event: "session".to_string(),
-            value: HostValue::Str("final-blob".to_string()),
-        }),
-        ..byard_core::InputEvent::default()
-    }]);
+    // A slow presenter can be several frames behind the logic thread.
+    for _ in 0..5 {
+        interp.tick();
+        render(&mut interp, &tree);
+    }
+    probe.destroy(&mut host);
+    assert!(sender.finish_platform_changes(&changes));
+    interp.dispatch_events(&input.try_iter().collect::<Vec<_>>());
     let saved = signal(&mut interp, "saved");
     assert_eq!(
         interp.ctx.read_signal(saved),
         Value::Str("final-blob".into())
     );
+    assert_eq!(retired_count(&interp), 0);
+}
+
+#[test]
+fn retired_handlers_receive_final_events_before_other_windows_release_them() {
+    let (mut interp, tree, rx, input, sender) = wired_input(
+        r#"View V() {
+            var items = [1]
+            var saved = ""
+            Window #[width: 300, height: 200] {}
+            Window #[width: 300, height: 200] {
+                for i in items key i {
+                    Probe #[session(s) => saved = s, session: "init"]
+                }
+            }
+        }"#,
+    );
+    interp.enable_surfaces();
+    interp.tick();
+    interp.render_surfaces(
+        &tree,
+        &mut byard_core::frame::RenderFrame::new,
+        &mut Vec::new(),
+    );
+    let emitter = drain(&rx)
+        .into_iter()
+        .find_map(|change| match change {
+            PlatformViewChange::Create { emitter, .. } => Some(emitter),
+            _ => None,
+        })
+        .unwrap();
+    assert_ne!(emitter.surface(), byard_core::SurfaceId::MAIN);
+    let items = signal(&mut interp, "items");
+    interp.ctx.write_signal(items, Value::List(vec![]));
+    interp.tick();
+    interp.render_surfaces(
+        &tree,
+        &mut byard_core::frame::RenderFrame::new,
+        &mut Vec::new(),
+    );
+    // Start the main window's input group before the secondary window's.
+    sender.send(byard_core::InputEvent::default());
+    emitter.emit("session", byard_core::bridge::HostValue::Str("last".into()));
+    assert!(sender.finish_platform_changes(&drain(&rx)));
+    interp.dispatch_events(&input.try_iter().collect::<Vec<_>>());
+    let saved = signal(&mut interp, "saved");
+    assert_eq!(interp.ctx.read_signal(saved), Value::Str("last".into()));
+    assert_eq!(retired_count(&interp), 0);
+}
+
+#[test]
+fn retired_handlers_wait_only_for_outstanding_destroys() {
+    let (mut interp, tree, rx, input, sender) = wired_input(RETIRING_PROBE);
+    let items = signal(&mut interp, "items");
+    for id in 1..=101 {
+        interp
+            .ctx
+            .write_signal(items, Value::List(vec![Value::Int(id)]));
+        interp.tick();
+        render(&mut interp, &tree);
+        let changes = drain(&rx);
+        assert_eq!(sender.finish_platform_changes(&changes), id > 1);
+        assert_eq!(retired_count(&interp), usize::from(id > 1));
+        interp.dispatch_events(&input.try_iter().collect::<Vec<_>>());
+        assert_eq!(retired_count(&interp), 0);
+    }
+}
+
+#[test]
+fn retired_handlers_are_capped_if_the_host_stalls() {
+    let (mut interp, tree, rx) = wired(RETIRING_PROBE);
+    let items = signal(&mut interp, "items");
+    for id in 1..=101 {
+        interp
+            .ctx
+            .write_signal(items, Value::List(vec![Value::Int(id)]));
+        interp.tick();
+        render(&mut interp, &tree);
+        let _ = drain(&rx);
+        assert!(retired_count(&interp) <= 32);
+    }
+    assert_eq!(retired_count(&interp), 32);
 }
 
 #[test]

@@ -38,16 +38,11 @@ const RUNS: usize = 3;
 const CHILD: &str = "STOCKROOM_BUDGET_CHILD";
 const REPORT: &str = "stockroom-budget:";
 
-/// The work the list costs with 2000 products, as the interpreter counts it,
-/// locked in at today's value so row virtualization can lower it.
-///
-/// A keystroke creates no signals today, so the first limit is 0 and a rise
-/// means it started to. The second is the reactive scopes alive with the list
-/// open (about 17 a row, all 2000 rows): the work every keystroke walks and
-/// rebuilds, which building only the rows in view should cut by a large
-/// factor. When it does, lower the limit in the same change.
+/// Typing reuses existing signals. The 2000-product catalogue opens with
+/// about 464 live scopes at the test viewport. Allow some room for new
+/// controls while catching a return to mounting all 2000 product views.
 const SIGNALS_PER_KEYSTROKE: usize = 0;
-const LIVE_SCOPES_WITH_LIST_OPEN: usize = 34440;
+const LIVE_SCOPES_WITH_LIST_OPEN: usize = 600;
 
 struct Measured {
     open_ms: u64,

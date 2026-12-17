@@ -470,6 +470,9 @@ impl Interpreter {
                 };
                 self.platform_approx.truncate(approx_base);
                 let (children, bound_sig) = lowered;
+                if el.name.as_str() == "ScrollView" && state_blocks.is_empty() && !collapse {
+                    self.enable_row_recycling(&attrs, &children);
+                }
                 RenderNode::Box {
                     name: el.name.clone(),
                     attrs,
@@ -868,6 +871,7 @@ impl Interpreter {
                 });
                 let env_snapshot = self.capture_env_snapshot();
                 let pool = self.alloc_for_pool(ForPool {
+                    recycling: None,
                     list: list_scope,
                     item_var: var.clone(),
                     index_var: index.clone(),

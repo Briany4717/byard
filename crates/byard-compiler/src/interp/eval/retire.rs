@@ -126,6 +126,7 @@ impl Interpreter {
         f.slots = None;
         f.len = 0;
         f.leaving_to = 0;
+        f.recycling = None;
         let keyed = f.keyed.take();
         self.free_for_pools.push(pool);
         // A keyed `for` has a position signal per row as well.

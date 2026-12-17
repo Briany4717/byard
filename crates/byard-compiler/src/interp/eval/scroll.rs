@@ -12,7 +12,7 @@ use super::animation::pack_curve;
 use super::{Interpreter, RenderNode};
 use crate::Symbol;
 use crate::interp::env::{SignalId, Value};
-use crate::parser::ast::{Attr, AttrKind};
+use crate::parser::ast::{Attr, AttrKind, Expr, Member};
 
 /// RFC-0021 pull-to-refresh geometry, in logical px. The pull region resists with
 /// a diminishing-returns curve that asymptotes to [`PULL_MAX`]; releasing past
@@ -123,8 +123,10 @@ pub(super) struct SnapAnim {
 /// the content extent (and thus the scroll clamp) and every visible row's
 /// position stay exact. Computed identically in the build and render passes from
 /// the same offset, so the parallel flat-id cursor stays aligned.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct WindowSpec {
+    /// The mounted rows already start at `start`, rather than at zero.
+    recycled: bool,
     /// Index of the first materialised row.
     pub(super) start: usize,
     /// One past the last materialised row (`start..end` is the live slice).
@@ -133,6 +135,24 @@ pub(super) struct WindowSpec {
     pub(super) row_height: f32,
     /// Total row count, so the trailing spacer covers `n − end` rows.
     pub(super) n: usize,
+}
+
+impl WindowSpec {
+    pub(super) fn visible<T>(self, rows: &[T]) -> &[T] {
+        if self.recycled {
+            rows
+        } else {
+            &rows[self.start..self.end]
+        }
+    }
+}
+
+/// The pool stores local slots. Spacers and an explicit loop index still
+/// refer to positions in the full collection.
+#[derive(Default)]
+pub(super) struct RecycledRows {
+    pub(super) window: Option<WindowSpec>,
+    indices: Vec<SignalId>,
 }
 
 /// Shifts a hit rect by the accumulated scroll displacement and clips it to
@@ -292,7 +312,7 @@ impl Interpreter {
         }
         #[allow(clippy::cast_precision_loss)]
         let row_height = self.eval_px_prop(sv_attrs, "row_height").unwrap_or(0.0);
-        if row_height <= 0.0 {
+        if !row_height.is_finite() || row_height <= 0.0 {
             return None;
         }
         // The rows to build are chosen before layout has run, so the viewport's
@@ -309,11 +329,12 @@ impl Interpreter {
 
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let first = (offset_y / row_height).floor().max(0.0) as usize;
-        let start = first.saturating_sub(OVERSCAN);
+        let start = first.saturating_sub(OVERSCAN).min(child_count);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let span = (viewport_h / row_height).ceil() as usize + 2 * OVERSCAN + 1;
+        let span = ((viewport_h / row_height).ceil() as usize).saturating_add(2 * OVERSCAN + 1);
         let end = start.saturating_add(span).min(child_count);
         Some(WindowSpec {
+            recycled: false,
             start,
             end,
             row_height,
@@ -1084,5 +1105,183 @@ impl Interpreter {
             self.begin_pull_settle(elem, if r { PULL_REST } else { 0.0 });
             self.refreshing_seen.insert(elem, r);
         }
+    }
+}
+
+/// A recycled slot must never give one item another item's state. Accept
+/// simple presentation trees, including stateless user views, and leave
+/// everything else on the ordinary positional or keyed mount path.
+fn reusable_attrs(attrs: &[Attr]) -> bool {
+    attrs.iter().all(|attr| match &attr.kind {
+        AttrKind::Event { .. } => attr.name.as_str() == "tap",
+        AttrKind::Prop { value } => {
+            !matches!(value, Expr::Animated { .. })
+                && !matches!(
+                    attr.name.as_str(),
+                    "focused" | "autofocus" | "layout_motion"
+                )
+        }
+        AttrKind::Spread {
+            value: Expr::StyleValue { attrs, states, .. },
+        } => {
+            reusable_attrs(attrs)
+                && states.iter().all(|s| {
+                    s.states == [crate::parser::ast::StyleStateKind::Hover]
+                        && s.remote.is_empty()
+                        && reusable_attrs(&s.attrs)
+                })
+        }
+        AttrKind::Spread { .. } => false,
+    })
+}
+
+impl Interpreter {
+    /// Require one concrete root per item. A bounded walk also rejects
+    /// recursive views without expanding an arbitrarily large call graph.
+    fn reusable_body(&self, body: &[Member], root: bool, budget: &mut usize) -> bool {
+        let mut roots = 0;
+        for member in body {
+            let Some(left) = budget.checked_sub(1) else {
+                return false;
+            };
+            *budget = left;
+            match member {
+                Member::Inject { .. } | Member::Let { .. } => {}
+                Member::When { then, els, .. } if !root => {
+                    if !self.reusable_body(then, false, budget)
+                        || !self.reusable_body(els.as_deref().unwrap_or_default(), false, budget)
+                    {
+                        return false;
+                    }
+                }
+                Member::Element(el) if el.anchor_name.is_none() && reusable_attrs(&el.attrs) => {
+                    roots += 1;
+                    if self.is_user_view_call(el) {
+                        let Some(view) = self.view_table.get(&el.name) else {
+                            return false;
+                        };
+                        if !el.children.is_empty()
+                            || view.params.iter().any(super::instance::is_slot_param)
+                            || !self.reusable_body(&view.body, root, budget)
+                        {
+                            return false;
+                        }
+                    } else if !matches!(
+                        el.name.as_str(),
+                        "Box" | "Column" | "Row" | "Text" | "Spacer"
+                    ) || !self.reusable_body(&el.children, false, budget)
+                    {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        !root || roots == 1
+    }
+
+    pub(super) fn enable_row_recycling(&mut self, attrs: &[Attr], children: &[RenderNode]) {
+        let [
+            RenderNode::Box {
+                children: rows,
+                name,
+                ..
+            },
+        ] = children
+        else {
+            return;
+        };
+        let [RenderNode::For { pool, .. }] = rows.as_slice() else {
+            return;
+        };
+        if name.as_str() == "Column"
+            && self.for_pools[*pool].keyed.is_none()
+            && attrs.iter().any(|a| a.name.as_str() == "windowed")
+            && self.reusable_body(&self.for_pools[*pool].body, true, &mut 128)
+        {
+            self.for_pools[*pool].recycling = Some(Box::default());
+        }
+    }
+
+    /// Choose the slice before lowering rows. Layout and paint must use
+    /// this exact window, even when adjacent items have equal values.
+    pub(super) fn prepare_row_window(
+        &mut self,
+        attrs: &[Attr],
+        children: &[RenderNode],
+        env: &[(Symbol, Value)],
+    ) -> bool {
+        let [RenderNode::Box { children: rows, .. }] = children else {
+            return false;
+        };
+        let [RenderNode::For { pool, list }] = rows.as_slice() else {
+            return false;
+        };
+        if self.for_pools[*pool].recycling.is_none() {
+            return false;
+        }
+        let window = if !self.has_surfaces()
+            && let Some(Value::List(items)) = self.ctx.binding_ref(*list)
+        {
+            let count = items.len();
+            let base = self.env.len();
+            for (name, v) in env {
+                self.env.push(name.clone(), v.clone());
+            }
+            let window = self.scroll_window(attrs, count).map(|w| WindowSpec {
+                recycled: true,
+                ..w
+            });
+            self.env.truncate(base);
+            window
+        } else {
+            None
+        };
+        let Some(rows) = &mut self.for_pools[*pool].recycling else {
+            return false;
+        };
+        if rows.window == window {
+            return false;
+        }
+        rows.window = window;
+        let start = window.map_or(0, |w| w.start);
+        for (local, &signal) in rows.indices.iter().enumerate() {
+            let position = Value::Int(i64::try_from(start + local).unwrap_or(i64::MAX));
+            if self.ctx.peek_signal_ref(signal) != &position {
+                self.ctx.write_signal(signal, position);
+            }
+        }
+        true
+    }
+
+    pub(super) fn recycled_index(&mut self, pool: usize) -> Option<SignalId> {
+        let f = &mut self.for_pools[pool];
+        f.index_var.as_ref()?;
+        let recycled = f.recycling.as_mut()?;
+        let local = f.bodies.len();
+        if let Some(&index) = recycled.indices.get(local) {
+            return Some(index);
+        }
+        let absolute = recycled.window.map_or(0, |w| w.start) + local;
+        let index = self
+            .ctx
+            .create_signal(Value::Int(i64::try_from(absolute).unwrap_or(i64::MAX)));
+        recycled.indices.push(index);
+        Some(index)
+    }
+
+    pub(super) fn list_window(
+        &mut self,
+        attrs: &[Attr],
+        rows: &[RenderNode],
+        pools: super::layout::Pools<'_>,
+        count: usize,
+    ) -> Option<WindowSpec> {
+        if let [RenderNode::For { pool, .. }] = rows
+            && let Some(window) = pools.fors[*pool].recycling.as_ref().and_then(|r| r.window)
+        {
+            return Some(window);
+        }
+        self.scroll_window(attrs, count)
     }
 }

@@ -154,6 +154,8 @@ pub(super) struct Leaving {
 /// reused across frames; each slot's element value lives in `item_slots[i]`,
 /// which the driver rewrites from the current list before painting.
 pub(super) struct ForPool {
+    /// Present only for a single reusable row in a vertical windowed list.
+    pub(super) recycling: Option<Box<super::scroll::RecycledRows>>,
     /// The binding of the list, which says which rows are on screen.
     pub(super) list: ScopeId,
     /// The loop variable name, bound to each slot's signal when lowering a body.
@@ -945,7 +947,8 @@ impl Interpreter {
                             .get(self.for_pools[*pool].bodies.len())
                             .copied();
                         let slot = reused.unwrap_or_else(|| self.ctx.create_signal(Value::Unit));
-                        let (body_nodes, scopes) = self.lower_for_body(*pool, slot, None);
+                        let index = self.recycled_index(*pool);
+                        let (body_nodes, scopes) = self.lower_for_body(*pool, slot, index);
                         // Index `*pool` is still valid (nested lowering only
                         // appended higher indices).
                         if reused.is_none() {
@@ -1022,8 +1025,13 @@ impl Interpreter {
                     name,
                     children,
                     uid,
+                    attrs,
+                    env_snapshot,
                     ..
                 } => {
+                    if name.as_str() == "ScrollView" {
+                        dirtied |= self.prepare_row_window(attrs, children, env_snapshot);
+                    }
                     let moved = self.reconcile_structure(children, depth + 1);
                     // RFC-0068 §5: a window whose own structure moved has to be
                     // drawn again, and only that one. A single-surface program
@@ -1056,7 +1064,13 @@ impl Interpreter {
     fn changed_rows(&self, pool: usize, list: ScopeId) -> Option<Vec<Value>> {
         use std::borrow::Cow;
         let rows: Cow<'_, [Value]> = match self.ctx.binding_ref(list) {
-            Some(Value::List(items)) => Cow::Borrowed(items),
+            Some(Value::List(items)) => {
+                let visible = self.for_pools[pool]
+                    .recycling
+                    .as_ref()
+                    .and_then(|r| r.window);
+                Cow::Borrowed(visible.map_or(items.as_slice(), |w| &items[w.start..w.end]))
+            }
             Some(Value::Set(set)) => Cow::Borrowed(set.items()),
             Some(value @ Value::Map(_)) => {
                 Cow::Owned(super::expr::rows_of(value.clone()).unwrap_or_default())
@@ -2087,7 +2101,7 @@ impl Interpreter {
                 // the concrete row nodes, then window over them, so
                 // virtualization still lays out only the visible slice.
                 let rows = self.expand_concrete(rows_raw, pools);
-                if let Some(win) = self.scroll_window(attrs, rows.len()) {
+                if let Some(win) = self.list_window(attrs, rows_raw, pools, rows.len()) {
                     let mut temp_flat = Vec::new();
                     let list_id = self.build_windowed_list(
                         list_name,
@@ -2409,7 +2423,7 @@ impl Interpreter {
         temp.push(top);
         child_ids.push(top);
         let enclosing = self.anim_slot;
-        for row in &rows[win.start..win.end] {
+        for row in win.visible(rows) {
             self.anim_slot = row.slot;
             let id = self.build_layout_tree(row.node, pools, &mut temp)?;
             child_ids.push(id);

@@ -422,3 +422,41 @@ fn gpu_accounting_tracks_targets_and_returns_to_zero_on_drop() {
         "dropping Gpu returns all tracked GPU bytes to baseline"
     );
 }
+
+/// Run each sample in a fresh process to isolate peak RSS and GPU counters.
+#[test]
+#[ignore = "manual comparison of one renderer per window versus shared targets"]
+fn profile_applet_targets() {
+    let (device, queue, _turn) = try_device().expect("profiling requires a GPU");
+    let count = std::env::var("BYARD_TEST_APPLETS")
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    let shared = std::env::var_os("BYARD_TEST_SHARED").is_some();
+    let mut renderers = Vec::new();
+    let mut textures = Vec::new();
+    let before = byard_core::gpu::total_bytes();
+    let start = std::time::Instant::now();
+    for i in 0..count {
+        if !shared || i == 0 {
+            renderers.push(gpu(&device, &queue, 256));
+        }
+        let renderer = renderers.last_mut().unwrap();
+        let target = if shared && i > 0 {
+            renderer.add_target(256, 256, 1.0)
+        } else {
+            renderer.first_target()
+        };
+        let tex = texture(&device, 256);
+        renderer
+            .render_target(target, &tex, &text_frame(&format!("Widget {i}")))
+            .unwrap();
+        textures.push(tex);
+    }
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    eprintln!(
+        "targets={count} shared={shared} us={} gpu_bytes={}",
+        start.elapsed().as_micros(),
+        byard_core::gpu::total_bytes() - before
+    );
+}

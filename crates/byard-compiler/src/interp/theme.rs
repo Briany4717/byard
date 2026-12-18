@@ -25,6 +25,7 @@
 //! everything else falls through to `byard-base`.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 /// A font weight, resolved from a manifest `weight = "…"` string or the M3
 /// defaults. The numeric value is the CSS/OpenType weight axis (100–900).
@@ -75,6 +76,21 @@ impl FontWeight {
             Self::SemiBold => 600,
             Self::Bold => 700,
             Self::Black => 900,
+        }
+    }
+
+    /// Maps a numeric `OpenType` weight axis value (`100..=900`) to the
+    /// corresponding weight, defaulting to regular for unsupported values.
+    #[must_use]
+    pub fn from_axis(axis: u16) -> Self {
+        match axis {
+            100 => Self::Thin,
+            300 => Self::Light,
+            500 => Self::Medium,
+            600 => Self::SemiBold,
+            700 => Self::Bold,
+            900 => Self::Black,
+            _ => Self::Regular,
         }
     }
 }
@@ -474,13 +490,13 @@ pub struct Theme {
     /// Theme name (`[theme].name`), for diagnostics.
     pub name: String,
     /// `scheme name → (camelCase token → 0xRRGGBB)`.
-    schemes: BTreeMap<String, BTreeMap<String, i64>>,
+    schemes: Arc<BTreeMap<String, BTreeMap<String, i64>>>,
     /// `camelCase token → typography`.
-    typography: BTreeMap<String, TypoToken>,
+    typography: Arc<BTreeMap<String, TypoToken>>,
     /// `camelCase token → corner radii`.
-    shapes: BTreeMap<String, ShapeToken>,
+    shapes: Arc<BTreeMap<String, ShapeToken>>,
     /// `camelCase token → spring or duration` (RFC-0053).
-    motion: BTreeMap<String, MotionToken>,
+    motion: Arc<BTreeMap<String, MotionToken>>,
     /// Declared font families (RFC-0022 §3, RFC-0034): the name written in
     /// `[assets.fonts]` → the loaded face.
     ///
@@ -549,6 +565,11 @@ impl Theme {
     /// palette, the M3 type scale, and the 0/4/8/12/16/28 shape scale.
     #[must_use]
     pub fn byard_base() -> Self {
+        static BASE: OnceLock<Theme> = OnceLock::new();
+        BASE.get_or_init(Self::build_base).clone()
+    }
+
+    fn build_base() -> Self {
         let mut schemes = BTreeMap::new();
         schemes.insert(
             SCHEME_LIGHT.to_string(),
@@ -618,10 +639,10 @@ impl Theme {
             .collect();
         Self {
             name: "byard-base".to_string(),
-            schemes,
-            typography,
-            shapes,
-            motion,
+            schemes: Arc::new(schemes),
+            typography: Arc::new(typography),
+            shapes: Arc::new(shapes),
+            motion: Arc::new(motion),
             fonts: BTreeMap::new(),
             breakpoints: BTreeMap::new(),
             active_dark: false,
@@ -714,7 +735,7 @@ impl Theme {
     /// damping coefficient the engine's `anim.spring(damping:)` takes. The
     /// token is `springSpatialFast`.
     pub fn set_spring(&mut self, key: &str, stiffness: f32, damping: f32) {
-        self.motion.insert(
+        Arc::make_mut(&mut self.motion).insert(
             motion_token_name("spring", key),
             MotionToken::Spring { stiffness, damping },
         );
@@ -729,7 +750,7 @@ impl Theme {
     /// Declares a duration in milliseconds from a manifest key (`short_2`).
     /// The token is `durationShort2`.
     pub fn set_duration(&mut self, key: &str, ms: u32) {
-        self.motion.insert(
+        Arc::make_mut(&mut self.motion).insert(
             motion_token_name("duration", key),
             MotionToken::Duration(ms),
         );
@@ -850,7 +871,7 @@ impl Theme {
     /// Sets (or overrides) a color token in a scheme. Keys are canonicalized to
     /// `camelCase`. Creates the scheme if absent.
     pub fn set_color(&mut self, scheme: &str, token: &str, rgb: i64) {
-        self.schemes
+        Arc::make_mut(&mut self.schemes)
             .entry(scheme.to_string())
             .or_default()
             .insert(to_camel(token), rgb);
@@ -859,21 +880,19 @@ impl Theme {
     /// Sets (or overrides) a typography token. The key is canonicalized to
     /// `camelCase`.
     pub fn set_typo(&mut self, token: &str, tok: TypoToken) {
-        self.typography.insert(to_camel(token), tok);
+        Arc::make_mut(&mut self.typography).insert(to_camel(token), tok);
     }
 
     /// Sets (or overrides) a shape token. The key is canonicalized to
     /// `camelCase`.
     pub fn set_shape(&mut self, token: &str, radius: f32) {
-        self.shapes
-            .insert(to_camel(token), ShapeToken::Uniform(radius));
+        Arc::make_mut(&mut self.shapes).insert(to_camel(token), ShapeToken::Uniform(radius));
     }
 
     /// Sets (or overrides) a shape token with a radius for each corner, top
     /// left first and clockwise. The key is canonicalized to `camelCase`.
     pub fn set_shape_corners(&mut self, token: &str, corners: [f32; 4]) {
-        self.shapes
-            .insert(to_camel(token), ShapeToken::Corners(corners));
+        Arc::make_mut(&mut self.shapes).insert(to_camel(token), ShapeToken::Corners(corners));
     }
 
     // ── Theme-default accessors (non-reactive; read `active_dark`) ──────────
@@ -959,6 +978,155 @@ impl Default for Theme {
     fn default() -> Self {
         Self::byard_base()
     }
+}
+
+impl Theme {
+    /// Serializes the portable light and dark tokens into a `BYTH` snapshot buffer
+    /// (RFC-0076 Phase 1 / Phase 2).
+    #[must_use]
+    pub fn to_shared_snapshot(&self, generation: u64, dark_mode: bool) -> Vec<u8> {
+        let primary = self.color("primary", dark_mode).unwrap_or(0x0067_50A4);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let accent_argb = 0xFF00_0000_u32 | (primary as u32 & 0x00FF_FFFF);
+        let mut builder = byard_shared::theme_snapshot::ThemeSnapshotBuilder::new(
+            generation,
+            dark_mode,
+            accent_argb,
+        );
+
+        if let Some(light) = self.schemes.get(SCHEME_LIGHT) {
+            for (name, &rgb) in light {
+                builder.push_light_color(name.clone(), rgb_i64_to_rgba(rgb));
+            }
+        }
+        if let Some(dark) = self.schemes.get(SCHEME_DARK) {
+            for (name, &rgb) in dark {
+                builder.push_dark_color(name.clone(), rgb_i64_to_rgba(rgb));
+            }
+        }
+        for (name, shape) in self.shapes.iter() {
+            builder.push_shape(name.clone(), shape.corners(), shape.uniform().is_some());
+        }
+        for (name, motion) in self.motion.iter() {
+            match *motion {
+                MotionToken::Spring { stiffness, damping } => {
+                    builder.push_spring(name.clone(), stiffness, damping);
+                }
+                MotionToken::Duration(ms) => {
+                    builder.push_duration(name.clone(), ms);
+                }
+            }
+        }
+        for (name, typo) in self.typography.iter() {
+            builder.push_typo(
+                name.clone(),
+                typo.family.clone(),
+                typo.size,
+                typo.weight.axis(),
+                typo.tracking,
+                typo.line_height,
+            );
+        }
+
+        builder.build()
+    }
+
+    /// Materializes portable tokens once. Clones share each table until edited.
+    #[must_use]
+    pub fn from_shared_snapshot(
+        mapped: &byard_shared::theme_snapshot::MappedThemeSnapshot,
+    ) -> Self {
+        let mut theme = Self::byard_base();
+        theme.active_dark = mapped.dark_mode();
+
+        let light_map = Arc::make_mut(&mut theme.schemes)
+            .entry(SCHEME_LIGHT.to_string())
+            .or_default();
+        for entry in mapped.light_colors() {
+            if let Some(name) = mapped.string_at(entry.name_off, entry.name_len) {
+                light_map.insert(name.to_string(), rgba_to_rgb_i64(entry.rgba));
+            }
+        }
+
+        let dark_map = Arc::make_mut(&mut theme.schemes)
+            .entry(SCHEME_DARK.to_string())
+            .or_default();
+        for entry in mapped.dark_colors() {
+            if let Some(name) = mapped.string_at(entry.name_off, entry.name_len) {
+                dark_map.insert(name.to_string(), rgba_to_rgb_i64(entry.rgba));
+            }
+        }
+
+        for entry in mapped.shapes() {
+            if let Some(name) = mapped.string_at(entry.name_off, entry.name_len) {
+                let token = if entry.uniform != 0 {
+                    ShapeToken::Uniform(entry.radii[0])
+                } else {
+                    ShapeToken::Corners(entry.radii)
+                };
+                Arc::make_mut(&mut theme.shapes).insert(name.to_string(), token);
+            }
+        }
+
+        for entry in mapped.springs() {
+            if let Some(name) = mapped.string_at(entry.name_off, entry.name_len) {
+                Arc::make_mut(&mut theme.motion).insert(
+                    name.to_string(),
+                    MotionToken::Spring {
+                        stiffness: entry.stiffness,
+                        damping: entry.damping_ratio,
+                    },
+                );
+            }
+        }
+
+        for entry in mapped.durations() {
+            if let Some(name) = mapped.string_at(entry.name_off, entry.name_len) {
+                Arc::make_mut(&mut theme.motion)
+                    .insert(name.to_string(), MotionToken::Duration(entry.ms));
+            }
+        }
+
+        for entry in mapped.typos() {
+            if let Some(name) = mapped.string_at(entry.name_off, entry.name_len) {
+                let family = if entry.has_family != 0 {
+                    mapped
+                        .string_at(entry.family_off, entry.family_len)
+                        .map(ToOwned::to_owned)
+                } else {
+                    None
+                };
+                Arc::make_mut(&mut theme.typography).insert(
+                    name.to_string(),
+                    TypoToken {
+                        family,
+                        size: entry.size,
+                        weight: FontWeight::from_axis(entry.weight),
+                        tracking: entry.tracking,
+                        line_height: entry.line_height,
+                    },
+                );
+            }
+        }
+
+        theme
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn rgb_i64_to_rgba(rgb: i64) -> [f32; 4] {
+    let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
+    let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
+    let b = (rgb & 0xFF) as f32 / 255.0;
+    [r, g, b, 1.0]
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn rgba_to_rgb_i64(rgba: [f32; 4]) -> i64 {
+    let r = (rgba[0].clamp(0.0, 1.0) * 255.0).round() as i64;
+    let g = (rgba[1].clamp(0.0, 1.0) * 255.0).round() as i64;
+    let b = (rgba[2].clamp(0.0, 1.0) * 255.0).round() as i64;
+    (r << 16) | (g << 8) | b
 }
 
 /// Resolves a typography token name to a font size using the built-in M3 scale
@@ -1087,10 +1255,49 @@ mod tests {
     #[test]
     fn a_theme_without_a_role_falls_back_to_the_base_scheme() {
         let mut t = Theme::byard_base();
-        for scheme in t.schemes.values_mut() {
+        for scheme in Arc::make_mut(&mut t.schemes).values_mut() {
             scheme.remove("surfaceContainer");
         }
         assert_eq!(t.role_color(Role::SurfaceContainer, false), 0x00F1_ECF4);
         assert_eq!(t.role_color(Role::SurfaceContainer, true), 0x001E_2022);
+    }
+
+    #[test]
+    fn base_themes_share_tables_until_a_local_override() {
+        let base = Theme::byard_base();
+        let mut other = Theme::byard_base();
+        assert!(Arc::ptr_eq(&base.schemes, &other.schemes));
+        other.set_color("light", "localAccent", 123);
+        assert_eq!(base.color("localAccent", false), None);
+        assert_eq!(other.color("localAccent", false), Some(123));
+        assert!(Arc::ptr_eq(&base.typography, &other.typography));
+    }
+
+    #[test]
+    fn shared_snapshot_round_trips_base_theme() {
+        let base = Theme::byard_base();
+        let bytes = base.to_shared_snapshot(42, true);
+        let mapped = byard_shared::theme_snapshot::MappedThemeSnapshot::from_bytes(bytes)
+            .expect("valid mapped snapshot");
+        assert_eq!(mapped.generation(), 42);
+        assert!(mapped.dark_mode());
+
+        let restored = Theme::from_shared_snapshot(&mapped);
+        assert!(restored.active_dark);
+        assert_eq!(
+            restored.color("primary", false),
+            base.color("primary", false)
+        );
+        assert_eq!(restored.color("primary", true), base.color("primary", true));
+        assert_eq!(restored.shape("cornerLg"), base.shape("cornerLg"));
+        assert_eq!(restored.typo("titleLarge"), base.typo("titleLarge"));
+        assert_eq!(
+            restored.motion("springSpatialDefault"),
+            base.motion("springSpatialDefault")
+        );
+        assert_eq!(
+            restored.motion("durationMedium1"),
+            base.motion("durationMedium1")
+        );
     }
 }

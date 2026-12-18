@@ -532,6 +532,16 @@ impl App {
         // (RFC-0072 §4).
         byard_core::telemetry::limit_heap_arenas();
         self.check_registrations()?;
+        let program = load_program(&self.entry).map_err(announced)?;
+        self.run_program(program, None)
+    }
+
+    /// Runs an already loaded program, optionally selecting a generated root.
+    pub(crate) fn run_program(
+        self,
+        program: Program,
+        root_name: Option<String>,
+    ) -> Result<(), ByardError> {
         let Program {
             views,
             theme,
@@ -544,7 +554,7 @@ impl App {
             single_instance,
             assets,
             source_map,
-        } = load_program(&self.entry).map_err(announced)?;
+        } = program;
         let window_id = window_id(bundle_id.as_deref(), executable_name().as_deref());
         // Only with `system`: an app that did not ask for it forwards nothing,
         // and a second launch simply starts a second window.
@@ -580,8 +590,15 @@ impl App {
         // controller reply arriving with no input behind it (RFC-0029 §2).
         #[allow(clippy::cast_precision_loss)]
         let (w0, h0) = (width as f32, height as f32);
-        let shape = byard_compiler::surfaces::surface_shape(&views);
+        let shape = root_name
+            .as_deref()
+            .and_then(|name| views.iter().find(|v| v.name.as_str() == name))
+            .map_or_else(
+                || byard_compiler::surfaces::surface_shape(&views),
+                |root| byard_compiler::surfaces::surface_shape_of(&views, root),
+            );
         let host = Host {
+            root_name,
             engine: None,
             views,
             theme: Some(theme),
@@ -916,6 +933,7 @@ pub(crate) fn declares_no_view(source_map: byard_compiler::resolve::SourceMap) -
 /// The `PlatformHost` half: owns the `Engine`, forwards OS input, and starts
 /// the logic thread once the surface exists.
 struct Host {
+    root_name: Option<String>,
     engine: Option<Engine>,
     views: Vec<ViewDecl>,
     /// The project's theme, fonts included (RFC-0022, RFC-0034): taken by the
@@ -1596,6 +1614,7 @@ impl Host {
         // invisible to the view that asked for it (RFC-0028 §3).
         let dispatcher = engine.dispatcher(std::mem::take(&mut self.registry));
         let views = std::mem::take(&mut self.views);
+        let root_name = self.root_name.take();
         let theme = self.theme.take();
         let assets = std::mem::take(&mut self.assets);
         let width_bits = Arc::clone(&self.width_bits);
@@ -1631,14 +1650,18 @@ impl Host {
                 interp.set_theme(theme);
             }
             interp.load_views(&views);
-            if byard_compiler::surfaces::surface_shape(&views).is_multi() {
+            let root = root_name
+                .as_deref()
+                .and_then(|name| views.iter().find(|v| v.name.as_str() == name))
+                .or_else(|| byard_compiler::parser::ast::root_view(&views))
+                .expect("a program with no views is rejected before this");
+            let shape = byard_compiler::surfaces::surface_shape_of(&views, root);
+            if shape.is_multi() {
                 interp.enable_surfaces();
                 interp.set_default_window_title(&title);
                 interp.set_default_namespace(&app_id);
             }
             let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
-            let root = byard_compiler::parser::ast::root_view(&views)
-                .expect("a program with no views is rejected before this");
             let tree = interp.lower_view(root, &known);
             // The program resolved, and lowering can still refuse part of it
             // (an attribute an element does not take). A shipped app has no
@@ -1647,7 +1670,7 @@ impl Host {
                 eprintln!("  {}", error.headline());
             }
             let errors_told = interp.errors().len();
-            let has_panel = byard_compiler::surfaces::surface_shape(&views).has_panel;
+            let has_panel = shape.has_panel;
             interp.tick();
             Box::new(AppRuntime {
                 interp,

@@ -266,6 +266,7 @@ fn blur_pipeline(
     device: &wgpu::Device,
     blur_bgl: &wgpu::BindGroupLayout,
     surface_format: wgpu::TextureFormat,
+    pipeline_cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ByardCore - Blur WGSL Shader"),
@@ -299,7 +300,7 @@ fn blur_pipeline(
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: None,
+        cache: pipeline_cache,
     })
 }
 
@@ -312,6 +313,7 @@ fn composite_pipeline(
     quad_layout: wgpu::VertexBufferLayout<'static>,
     surface_format: wgpu::TextureFormat,
     depth_stencil: wgpu::DepthStencilState,
+    pipeline_cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ByardCore - Backdrop WGSL Shader"),
@@ -357,7 +359,7 @@ fn composite_pipeline(
         depth_stencil: Some(depth_stencil),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: None,
+        cache: pipeline_cache,
     })
 }
 
@@ -375,6 +377,25 @@ pub async fn build_pipelines(
     surface_format: wgpu::TextureFormat,
     depth_stencil: wgpu::DepthStencilState,
 ) -> Result<BackdropPipelines, ByardError> {
+    build_pipelines_with_cache(
+        device,
+        viewport_layout,
+        quad_layout,
+        surface_format,
+        depth_stencil,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn build_pipelines_with_cache(
+    device: &wgpu::Device,
+    viewport_layout: &wgpu::BindGroupLayout,
+    quad_layout: wgpu::VertexBufferLayout<'static>,
+    surface_format: wgpu::TextureFormat,
+    depth_stencil: wgpu::DepthStencilState,
+    pipeline_cache: Option<&wgpu::PipelineCache>,
+) -> Result<BackdropPipelines, ByardError> {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
     let blur_bgl = texture_bgl(device, true);
@@ -388,7 +409,7 @@ pub async fn build_pipelines(
         ..Default::default()
     });
 
-    let blur = blur_pipeline(device, &blur_bgl, surface_format);
+    let blur = blur_pipeline(device, &blur_bgl, surface_format, pipeline_cache);
     let composite = composite_pipeline(
         device,
         viewport_layout,
@@ -396,6 +417,7 @@ pub async fn build_pipelines(
         quad_layout,
         surface_format,
         depth_stencil,
+        pipeline_cache,
     );
 
     if let Some(error) = scope.pop().await {

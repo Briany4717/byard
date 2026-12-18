@@ -487,6 +487,13 @@ impl<S: Shader> ShaderPipeline<S> {
     /// for depth, or when its WGSL does not compile against the layout it
     /// declared.
     pub async fn build(cx: &PipelineCtx<'_>) -> Result<Self, ByardError> {
+        Self::build_with_cache(cx, None).await
+    }
+
+    async fn build_with_cache(
+        cx: &PipelineCtx<'_>,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Result<Self, ByardError> {
         let fail = |reason: String| ByardError::PipelineCompilation {
             pipeline: S::NAME.to_string(),
             reason,
@@ -563,7 +570,7 @@ impl<S: Shader> ShaderPipeline<S> {
                 depth_stencil: Some(super::draw_depth_stencil_no_write()),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache,
             });
 
         let layer_config = match (S::LAYERS, layer_layout) {
@@ -759,16 +766,19 @@ impl<S: Shader> RenderPipeline for ShaderPipeline<S> {
 type Building<'a> = Pin<Box<dyn Future<Output = Result<Box<dyn ErasedPipeline>, ByardError>> + 'a>>;
 
 /// Builds one registered shader's pipeline.
-type Builder = for<'a> fn(&'a PipelineCtx<'a>) -> Building<'a>;
+type Builder = for<'a> fn(&'a PipelineCtx<'a>, Option<&'a wgpu::PipelineCache>) -> Building<'a>;
 
 fn builders() -> &'static Mutex<Vec<(TypeId, Builder)>> {
     static BUILDERS: OnceLock<Mutex<Vec<(TypeId, Builder)>>> = OnceLock::new();
     BUILDERS.get_or_init(Mutex::default)
 }
 
-fn build_erased<'a, S: Shader>(cx: &'a PipelineCtx<'a>) -> Building<'a> {
+fn build_erased<'a, S: Shader>(
+    cx: &'a PipelineCtx<'a>,
+    cache: Option<&'a wgpu::PipelineCache>,
+) -> Building<'a> {
     Box::pin(async move {
-        let pipeline = ShaderPipeline::<S>::build(cx).await?;
+        let pipeline = ShaderPipeline::<S>::build_with_cache(cx, cache).await?;
         Ok(Box::new(pipeline) as Box<dyn ErasedPipeline>)
     })
 }
@@ -792,6 +802,7 @@ pub fn register<S: Shader>() -> bool {
 /// Builds every registered shader's pipeline, in registration order.
 pub(super) async fn build_registered(
     cx: &PipelineCtx<'_>,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> Result<Vec<Box<dyn ErasedPipeline>>, ByardError> {
     let list: Vec<Builder> = builders()
         .lock()
@@ -801,7 +812,7 @@ pub(super) async fn build_registered(
         .collect();
     let mut built = Vec::with_capacity(list.len());
     for build in list {
-        built.push(build(cx).await?);
+        built.push(build(cx, cache).await?);
     }
     Ok(built)
 }

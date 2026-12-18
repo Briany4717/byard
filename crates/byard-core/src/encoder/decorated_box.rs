@@ -170,6 +170,25 @@ pub async fn build_pipeline(
     surface_format: wgpu::TextureFormat,
     depth_stencil: wgpu::DepthStencilState,
 ) -> Result<wgpu::RenderPipeline, ByardError> {
+    build_pipeline_with_cache(
+        device,
+        bind_group_layout,
+        quad_layout,
+        surface_format,
+        depth_stencil,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn build_pipeline_with_cache(
+    device: &wgpu::Device,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    quad_layout: wgpu::VertexBufferLayout<'static>,
+    surface_format: wgpu::TextureFormat,
+    depth_stencil: wgpu::DepthStencilState,
+    pipeline_cache: Option<&wgpu::PipelineCache>,
+) -> Result<wgpu::RenderPipeline, ByardError> {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -223,7 +242,7 @@ pub async fn build_pipeline(
         depth_stencil: Some(depth_stencil),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: None,
+        cache: pipeline_cache,
     });
 
     if let Some(error) = scope.pop().await {

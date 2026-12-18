@@ -10,6 +10,8 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+sys-locale = "0.3"
+byard-shared.workspace = true
 bumpalo = "3"
 taffy = "0.10"
 rustc-hash.workspace = true

@@ -1,6 +1,22 @@
 use super::*;
 use crate::ByardError;
 
+#[test]
+fn initial_reservation_preserves_node_identity_across_rebuilds() {
+    let mut atlas = LayoutAtlas::new();
+    atlas.reserve_initial_nodes(32);
+    let size = LeafSize::new(10.0, 20.0);
+    let first = atlas.add_leaf(size).unwrap();
+    atlas.reserve_initial_nodes(64);
+    assert_eq!(atlas.node_index(first), Some(0));
+
+    atlas.clear();
+    atlas.reserve_initial_nodes(128);
+    let next = atlas.add_leaf(size).unwrap();
+    assert_eq!(atlas.node_index(next), Some(0));
+    assert_eq!(atlas.node_index(first), None);
+}
+
 /// Acceptance criterion: Atlas computes a valid layout for a single
 /// rectangle with a child.
 #[test]

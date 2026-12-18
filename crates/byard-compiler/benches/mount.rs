@@ -97,12 +97,13 @@ fn profile(payload: usize, windowed: bool) -> (usize, usize) {
     let mut last_bytes = 0;
     for (tick, phase) in [(1, "mount after tick"), (2, "settle"), (3, "unchanged")] {
         interp.set_now_ms(tick * 16);
-        frame.clear();
         if tick == 1 {
             measure("initial list tick", || interp.tick());
         }
         let start = counting_alloc::counts().1;
         measure(phase, || {
+            // Include the cost of recycling the previous frame.
+            frame.clear();
             if tick != 1 {
                 interp.tick();
             }

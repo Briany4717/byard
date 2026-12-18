@@ -366,9 +366,9 @@ impl Interpreter {
                         });
                     let attrs = self.pick_keywords(attrs);
                     let attrs = attrs.as_ref();
-                    let text = match self.binding_value(*content) {
-                        Some(Value::Str(s)) => s,
-                        other => other.map_or_else(String::new, |v| v.to_text()),
+                    let text = match self.ctx.binding_ref(*content) {
+                        Some(Value::Str(s)) => frame.copy_text(s),
+                        other => other.map_or_else(String::new, Value::to_text),
                     };
                     // Fall back to theme on-surface color when unset.
                     let color = self

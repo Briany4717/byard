@@ -2897,7 +2897,7 @@ impl Interpreter {
                 byard_core::telemetry::ScopeKind::Interpreter
             );
             let mut flat_idx = 0;
-            for concrete in self.expand_concrete(tree, pools) {
+            for concrete in self.expand_concrete(tree, pools).iter() {
                 let node_id = flat_ids[flat_idx];
                 self.anim_slot = concrete.slot;
                 self.render_node_with_atlas(

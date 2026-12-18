@@ -62,9 +62,9 @@ impl Interpreter {
     /// out of sight, less the ones that stay reachable. Empty when none is left
     /// out.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn left_out(
+    pub(super) fn left_out<'a>(
         &mut self,
-        children: &[Concrete<'_>],
+        children: impl Iterator<Item = Concrete<'a>>,
         start: usize,
         flat_ids: &[AtlasNodeId],
         transform: Transform,
@@ -78,8 +78,7 @@ impl Interpreter {
         let slot = self.anim_slot;
         let mut at = start;
         let rows: Vec<Row<'_>> = children
-            .iter()
-            .map(|&child| {
+            .map(|child| {
                 self.anim_slot = child.slot;
                 let start = at;
                 at += self.flat_len(child.node, pools);

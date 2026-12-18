@@ -1523,10 +1523,6 @@ impl Interpreter {
         );
         let attrs = self.pick_keywords(attrs);
         let attrs: &[Attr] = &attrs;
-        let text = match self.binding_value(content) {
-            Some(Value::Str(s)) => s,
-            other => other.map_or_else(String::new, |v| v.to_text()),
-        };
         let typo_size = self.eval_typo_size(attrs);
         let font_size = self.text_font_size(attrs, typo_size);
         // RFC-0005 default text wrap: `wrap` defaults to `true`. A
@@ -1548,6 +1544,15 @@ impl Interpreter {
         #[allow(clippy::cast_precision_loss)]
         let explicit_w = self.eval_px_prop(attrs, "width");
         let wrap = self.eval_bool_prop(attrs, "wrap") != Some(false);
+        let max_lines = if wrap {
+            self.text_max_lines(attrs)
+        } else {
+            None
+        };
+        let text = match self.ctx.binding_ref(content) {
+            Some(Value::Str(s)) => std::borrow::Cow::Borrowed(s.as_str()),
+            other => std::borrow::Cow::Owned(other.map_or_else(String::new, Value::to_text)),
+        };
         let (nat_w, nat_h) = if wrap && explicit_w.is_none() {
             self.text_measurer
                 .borrow_mut()
@@ -1574,8 +1579,7 @@ impl Interpreter {
             flat_ids.push(id);
             return Ok(id);
         }
-        let max_lines = self.text_max_lines(attrs);
-        let id = self.atlas.add_text_leaf_boxed(
+        let id = self.atlas.add_text_leaf_cow(
             byard_core::atlas::TextLeaf {
                 content: text,
                 font_size,

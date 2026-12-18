@@ -221,3 +221,48 @@ fn two_thousand_products_open_and_search_within_time_budget() {
         all(|m| m.key_ms)
     );
 }
+
+/// Run with `cargo test --release -p stockroom --test budgets -- --ignored
+/// --exact large_catalogue_scroll --nocapture`. Includes input, tick, layout
+/// and paint generation on the CPU. No swap chain or GPU presentation.
+#[test]
+#[ignore = "profiles a 100,000-product catalogue"]
+fn large_catalogue_scroll() {
+    use byard_core::{InputEvent, SurfaceId, platform::EventKind};
+    const COUNT: usize = 100_000;
+    const STEPS: usize = 120;
+    let sb = Sandbox::new();
+    common::write_store_with(&sb, COUNT);
+    let mut app = App::start(&sb);
+    let open = app.tap_timed("Products");
+    app.settle();
+    assert!(app.shows("100000 of 100000"), "{:?}", app.texts());
+    let pos = app.find("Item 00002");
+    let signals = app.interp.signal_count();
+    let mut samples = Vec::with_capacity(STEPS);
+    for i in 0..STEPS {
+        let event = InputEvent {
+            surface: SurfaceId::MAIN,
+            kind: EventKind::Wheel,
+            pos,
+            delta: (0.0, -44.0),
+            time_ms: u64::try_from(i).unwrap() * 16,
+            ..Default::default()
+        };
+        let start = std::time::Instant::now();
+        app.step(&[event]);
+        samples.push(start.elapsed());
+    }
+    assert!(!app.shows("Item 00002"), "the list must actually scroll");
+    samples.sort_unstable();
+    let budget = Duration::from_secs(1) / 60;
+    let over = samples.iter().filter(|&&t| t > budget).count();
+    let p95 = samples[(STEPS * 95).div_ceil(100) - 1];
+    let growth = app.interp.signal_count().saturating_sub(signals);
+    eprintln!("open={open:?} p95={p95:?} over_budget={over}/{STEPS} new_signals={growth}");
+    app.tap("Search by name or SKU");
+    let search = app.keystroke('9');
+    app.settle();
+    assert!(!app.shows("100000 of 100000"));
+    eprintln!("search={search:?}");
+}

@@ -38,15 +38,8 @@ pub(super) struct Placed {
     pub(super) view: usize,
 }
 
-/// One child of a list the walk is about to paint.
-struct Row<'a> {
-    child: Concrete<'a>,
-    /// Where its subtree starts among the frame's layout nodes.
-    start: usize,
-    /// Whether the scroll has put all of it out of sight.
-    clipped: bool,
-    probe: Probe,
-}
+// Keep a typical viewport inline. Longer lists spill without a row limit.
+type RowMask = smallvec::SmallVec<[bool; 64]>;
 
 /// What painting a clipped subtree would make reachable.
 #[derive(Clone, Copy, Default)]
@@ -71,16 +64,20 @@ impl Interpreter {
         transform: Transform,
         clip: Option<byard_core::frame::Rect>,
         pools: Pools<'_>,
-    ) -> Vec<bool> {
+    ) -> RowMask {
         // RFC-0042: a reader moves through content, not through pixels.
         let Some(clip) = clip.filter(|_| !self.access.on) else {
-            return Vec::new();
+            return RowMask::new();
         };
         let slot = self.anim_slot;
         let mut at = start;
-        // A clipped row often has just two labels. Keep their checks inline.
-        let mut rows = smallvec::SmallVec::<[Row<'_>; 2]>::with_capacity(children.size_hint().0);
-        for child in children {
+        let focused = self.router.focused();
+        let mut holder = None;
+        let mut first_visible = None;
+        let mut last_visible = None;
+        let mut omit = RowMask::with_capacity(children.size_hint().0);
+        let mut focusable = RowMask::with_capacity(children.size_hint().0);
+        for (i, child) in children.enumerate() {
             self.anim_slot = child.slot;
             let start = at;
             at += self.flat_len(child.node, pools);
@@ -91,54 +88,44 @@ impl Interpreter {
                 let drawn = self.child_drawn_transform(child.node, id, transform);
                 self.child_fully_clipped(id, drawn, clip)
             });
-            rows.push(Row {
-                child,
-                start,
-                clipped,
-                probe: Probe::default(),
-            });
-        }
-        self.anim_slot = slot;
-        if !rows.iter().any(|r| r.clipped) {
-            return Vec::new();
-        }
-        for row in rows.iter_mut().filter(|r| r.clipped) {
-            row.probe = self.probe(row.child.node, row.child.slot, pools);
-        }
-        self.clipped_out(&rows, flat_ids, pools)
-    }
-
-    /// Clipped rows stay painted if the keyboard needs to reach them.
-    fn clipped_out(
-        &mut self,
-        rows: &[Row<'_>],
-        flat_ids: &[AtlasNodeId],
-        pools: Pools<'_>,
-    ) -> Vec<bool> {
-        let mut omit: Vec<bool> = rows.iter().map(|r| r.clipped && !r.probe.asks).collect();
-        let focused = self.router.focused();
-        let holder = focused.and_then(|elem| {
-            rows.iter().position(|r| {
-                let end = r.start + self.flat_len(r.child.node, pools);
-                flat_ids.get(r.start..end).is_some_and(|ids| {
+            if holder.is_none()
+                && let Some(elem) = focused
+                && flat_ids.get(start..at).is_some_and(|ids| {
                     ids.iter()
                         .any(|&id| self.atlas.node_index(id) == Some(elem))
                 })
-            })
-        });
+            {
+                holder = Some(i);
+            }
+            let probe = if clipped {
+                self.anim_slot = slot;
+                self.probe(child.node, child.slot, pools)
+            } else {
+                first_visible.get_or_insert(i);
+                last_visible = Some(i);
+                Probe::default()
+            };
+            omit.push(clipped && !probe.asks);
+            focusable.push(probe.focusable);
+        }
+        self.anim_slot = slot;
+        if !omit.iter().any(|&hidden| hidden) {
+            return RowMask::new();
+        }
 
+        // Keep clipped keyboard stops near the viewport, focus and both ends.
         let mut take = |range: &mut dyn Iterator<Item = usize>| {
-            for i in range.filter(|&i| rows[i].probe.focusable).take(MARGIN) {
+            for i in range.filter(|&i| focusable[i]).take(MARGIN) {
                 omit[i] = false;
             }
         };
-        let n = rows.len();
+        let n = focusable.len();
         take(&mut (0..n));
         take(&mut (0..n).rev());
-        if let Some(first) = rows.iter().position(|r| !r.clipped) {
+        if let Some(first) = first_visible {
             take(&mut (0..first).rev());
         }
-        if let Some(last) = rows.iter().rposition(|r| !r.clipped) {
+        if let Some(last) = last_visible {
             take(&mut (last + 1..n));
         }
         if let Some(held) = holder {

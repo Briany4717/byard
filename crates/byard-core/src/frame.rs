@@ -4142,6 +4142,8 @@ fn merge_into<T>(
 /// everywhere.
 #[derive(Debug, Default, Clone)]
 pub struct PaintDigest {
+    /// Scratch space for the current frame. Recompute hashes even on reuse.
+    clip_hashes: smallvec::SmallVec<[u64; 4]>,
     solid: Vec<u64>,
     text: Vec<u64>,
     decorated: Vec<u64>,
@@ -4168,6 +4170,7 @@ impl PaintDigest {
     /// a hot reload, a new view, rather than letting positional comparison
     /// silently equate two unrelated primitives that happen to hash the same.
     pub fn reset(&mut self) {
+        self.clip_hashes.clear();
         self.solid.clear();
         self.text.clear();
         self.decorated.clear();
@@ -4195,11 +4198,14 @@ impl PaintDigest {
         // animates, or whose path mask moved, is byte-for-byte the box it was
         // last frame and must still be repainted. Each clip entry is hashed
         // once, here, and folded into every primitive drawn under it.
-        let clip_hashes: Vec<u64> = frame
-            .clips
-            .iter()
-            .map(|c| paint_hash::clip(c, &frame.clip_masks))
-            .collect();
+        let clip_hashes = &mut self.clip_hashes;
+        clip_hashes.clear();
+        clip_hashes.extend(
+            frame
+                .clips
+                .iter()
+                .map(|c| paint_hash::clip(c, &frame.clip_masks)),
+        );
         let under = |clips: &[Option<u16>], i: usize| -> u64 {
             clips
                 .get(i)
@@ -5944,6 +5950,26 @@ mod paint_digest_tests {
             [true],
             "the same box under a different clip must be repainted"
         );
+    }
+
+    #[test]
+    fn clip_hashes_are_refreshed_after_the_clip_table_shrinks() {
+        let clipped = |widths: &[f32]| {
+            let mut frame = RenderFrame::new();
+            for &width in widths {
+                frame.begin_clip(Rect::new(0.0, 0.0, width, 40.0));
+                frame.push_instance(boxed(0.0, RED));
+                frame.end_clip();
+            }
+            frame
+        };
+        let mut digest = PaintDigest::new();
+        digest.apply(&mut clipped(&[10.0, 20.0, 30.0, 40.0, 50.0]));
+        let mut next = clipped(&[10.0, 25.0]);
+        digest.apply(&mut next);
+        assert_eq!(next.instances_dirty(), [false, true]);
+        digest.apply(&mut next);
+        assert_eq!(next.instances_dirty(), [false, false]);
     }
 
     #[test]

@@ -443,9 +443,9 @@ impl Interpreter {
     /// anything else reads as the origin.
     pub(super) fn peek_scroll(&self, sig: SignalId) -> f32 {
         #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-        match self.peek(sig) {
-            Value::Int(n) => n as f32,
-            Value::Float(f) => f as f32,
+        match self.ctx.peek_signal_ref(sig) {
+            Value::Int(n) => *n as f32,
+            Value::Float(f) => *f as f32,
             _ => 0.0,
         }
     }
@@ -454,11 +454,18 @@ impl Interpreter {
     /// kind so a whole-pixel `var off: Int` never becomes a `Float` mid-scroll.
     fn write_scroll(&mut self, sig: SignalId, value: f32) {
         #[allow(clippy::cast_possible_truncation)]
-        let v = match self.peek(sig) {
+        let v = match self.ctx.peek_signal_ref(sig) {
             Value::Int(_) => Value::Int(value.round() as i64),
             _ => Value::Float(f64::from(value)),
         };
-        self.write_var(sig, v);
+        self.set_scroll_offset(sig, v);
+    }
+
+    // Clamping and integer rounding can turn real input into a no-op.
+    fn set_scroll_offset(&mut self, sig: SignalId, value: Value) {
+        if self.ctx.peek_signal_ref(sig) != &value {
+            self.write_var(sig, value);
+        }
     }
 
     /// Whether a wheel of `(dx, dy)` pixels would move `t` on one of its
@@ -622,17 +629,18 @@ impl Interpreter {
             .and_then(|e| self.scroll_vel.get(&e).copied())
             .unwrap_or(0.0);
         // The ordered boundary offsets on this axis.
-        let bounds: Vec<f32> = match t.snap {
+        let bounds: std::borrow::Cow<'_, [f32]> = match t.snap {
             SnapMode::None => return None,
             SnapMode::Page => {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let last = (axis.max / vp).ceil().max(0.0) as usize;
                 #[allow(clippy::cast_precision_loss)]
-                (0..=last)
+                let pages = (0..=last)
                     .map(|i| ((i as f32) * vp).min(axis.max))
-                    .collect()
+                    .collect();
+                std::borrow::Cow::Owned(pages)
             }
-            SnapMode::Item => self.scroll_item_bounds.get(&t.elem?)?.clone(),
+            SnapMode::Item => std::borrow::Cow::Borrowed(self.scroll_item_bounds.get(&t.elem?)?),
         };
         if bounds.is_empty() {
             return None;
@@ -793,8 +801,8 @@ impl Interpreter {
     /// Reflects `page` for every scroll target after this tick's scroll writes
     /// (RFC-0021 continuous pagination).
     pub(super) fn reflect_pages(&mut self) {
-        let targets: Vec<ScrollTarget> = self.scroll_targets.clone();
-        for t in targets {
+        for index in 0..self.scroll_targets.len() {
+            let t = self.scroll_targets[index];
             self.reflect_page(&t);
         }
     }
@@ -813,8 +821,8 @@ impl Interpreter {
         /// Sub-pixel tolerance for "already on a page".
         const EPS: f32 = 0.5;
         let drag_elem = self.scroll_drag.and_then(|d| d.elem);
-        let targets: Vec<ScrollTarget> = self.scroll_targets.clone();
-        for t in targets {
+        for index in 0..self.scroll_targets.len() {
+            let t = self.scroll_targets[index];
             let Some(elem) = t.elem else { continue };
             // A drag in progress, or a glide already running, owns the offset.
             if t.snap == SnapMode::None
@@ -859,8 +867,8 @@ impl Interpreter {
     /// can't fight scrolling. Runs at the top of `render` over the previous
     /// frame's targets.
     pub(super) fn sync_page_offsets(&mut self) {
-        let targets: Vec<ScrollTarget> = self.scroll_targets.clone();
-        for t in targets {
+        for index in 0..self.scroll_targets.len() {
+            let t = self.scroll_targets[index];
             let (Some(psig), Some(elem)) = (t.page_sig, t.elem) else {
                 continue;
             };
@@ -888,8 +896,8 @@ impl Interpreter {
     /// via [`end_reached_fired`](Self::end_reached_fired) until the offset falls
     /// back below the threshold (so appending items re-arms it).
     pub(super) fn fire_end_reached(&mut self) {
-        let targets: Vec<ScrollTarget> = self.scroll_targets.clone();
-        for t in targets {
+        for index in 0..self.scroll_targets.len() {
+            let t = self.scroll_targets[index];
             let (Some(threshold), Some(elem)) = (t.end_threshold, t.elem) else {
                 continue;
             };
@@ -940,7 +948,7 @@ impl Interpreter {
         } else {
             Value::Float(f64::from(next))
         };
-        self.write_var(axis.sig, value);
+        self.set_scroll_offset(axis.sig, value);
     }
 
     /// Draws the default pull-to-refresh indicator (RFC-0021): a light ring
@@ -1093,8 +1101,8 @@ impl Interpreter {
     /// indicator; setting it programmatically (`false → true`) shows it at rest.
     /// Runs at the top of `render` over the previous frame's targets.
     pub(super) fn sync_refreshing(&mut self) {
-        let targets: Vec<ScrollTarget> = self.scroll_targets.clone();
-        for t in targets {
+        for index in 0..self.scroll_targets.len() {
+            let t = self.scroll_targets[index];
             let (Some(sig), Some(elem)) = (t.refreshing_sig, t.elem) else {
                 continue;
             };
@@ -1283,5 +1291,25 @@ impl Interpreter {
             return Some(window);
         }
         self.scroll_window(attrs, count)
+    }
+}
+
+#[cfg(test)]
+mod offset_tests {
+    use super::{Interpreter, ScrollAxis, Value};
+
+    #[test]
+    fn clamped_and_rounded_input_does_not_invalidate_a_scroll_binding() {
+        let mut interp = Interpreter::new();
+        let sig = interp.ctx.create_signal(Value::Int(0));
+        let axis = ScrollAxis { sig, max: 100.0 };
+        let drag = interp.capture_drag_axis(axis);
+        let before = interp.ctx.edits();
+        interp.nudge_scroll(axis, 10.0);
+        interp.write_drag_axis(drag, -0.25);
+        assert_eq!(interp.ctx.edits(), before);
+        interp.write_drag_axis(drag, -0.75);
+        assert_eq!(interp.ctx.edits(), before + 1);
+        assert_eq!(interp.peek(sig), Value::Int(1));
     }
 }

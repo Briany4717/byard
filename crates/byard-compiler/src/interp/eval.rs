@@ -1660,6 +1660,7 @@ impl Interpreter {
         }
         if level == byard_core::MemoryPressure::Critical {
             self.retained.spare_ids = Vec::new();
+            self.retained.spare_children = Vec::new();
             self.vector_jit.evict_offscreen();
         }
         self.run_memory_pressure_effects(level);

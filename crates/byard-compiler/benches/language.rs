@@ -175,6 +175,23 @@ use records::pipeline;
 #[path = "common/rows.rs"]
 mod rows;
 
+fn bench_lists(budget: Duration) {
+    let cells = check(&rows::rows(1032, false));
+    assert!(cells.errors.is_empty(), "{:?}", cells.errors);
+    let mut cells = Running::start(&cells);
+    bench("unchanged frame, 1000 keyed cells", budget, || {
+        cells.frame();
+    });
+    assert_eq!(cells.frame.texts().len(), 2000);
+    let windowed = check(&rows::rows(1032, true));
+    assert!(windowed.errors.is_empty(), "{:?}", windowed.errors);
+    let mut windowed = Running::start(&windowed);
+    bench("unchanged frame, 1000 windowed cells", budget, || {
+        windowed.frame();
+    });
+    assert!((80..=100).contains(&windowed.frame.texts().len()));
+}
+
 fn main() {
     let budget = Duration::from_millis(500);
     let checked = check(&pipeline(1032));
@@ -193,13 +210,7 @@ fn main() {
         running.frame.texts()[0].text,
         format!("200 {} {}", 10 - k, 1990 + k)
     );
-    let cells = check(&rows::rows(1032, false));
-    assert!(cells.errors.is_empty(), "{:?}", cells.errors);
-    let mut cells = Running::start(&cells);
-    bench("unchanged frame, 1000 keyed cells", budget, || {
-        cells.frame();
-    });
-    assert_eq!(cells.frame.texts().len(), 2000);
+    bench_lists(budget);
     for views in [20, 200] {
         let src = program(views);
         let checked = check(&src);

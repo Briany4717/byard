@@ -138,11 +138,11 @@ pub(super) struct WindowSpec {
 }
 
 impl WindowSpec {
-    pub(super) fn visible<T>(self, rows: &[T]) -> &[T] {
+    pub(super) fn visible(self, len: usize) -> std::ops::Range<usize> {
         if self.recycled {
-            rows
+            0..len
         } else {
-            &rows[self.start..self.end]
+            self.start..self.end
         }
     }
 }

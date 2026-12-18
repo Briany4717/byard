@@ -1533,17 +1533,16 @@ impl Interpreter {
                     *flat_idx += 1;
                     // RFC-0018: expand a reactive `for` (or literal rows) and
                     // paint only the windowed slice, mirroring the build pass.
-                    let rows = self.expand_concrete_in(children, pools, self.anim_slot);
-                    let rows = win.visible(&rows);
+                    let rows = self.expand_concrete(children, pools);
                     let left_out = self.left_out(
-                        rows.iter().copied(),
+                        rows.visible(win),
                         *flat_idx,
                         flat_ids,
                         child_transform,
                         child_clip,
                         pools,
                     );
-                    for (i, &row) in rows.iter().enumerate() {
+                    for (i, row) in rows.visible(win).enumerate() {
                         let out = left_out.get(i) == Some(&true);
                         render_child(self, row, out, frame, flat_idx);
                     }

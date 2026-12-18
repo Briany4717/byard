@@ -373,7 +373,21 @@ impl<'a> ChildWalk<'a> {
     }
 
     pub(super) fn iter(&self) -> impl ExactSizeIterator<Item = Concrete<'a>> + '_ {
-        (0..self.len()).map(|i| match self {
+        self.range(0..self.len())
+    }
+
+    pub(super) fn visible(
+        &self,
+        win: WindowSpec,
+    ) -> impl ExactSizeIterator<Item = Concrete<'a>> + '_ {
+        self.range(win.visible(self.len()))
+    }
+
+    fn range(
+        &self,
+        indices: std::ops::Range<usize>,
+    ) -> impl ExactSizeIterator<Item = Concrete<'a>> + '_ {
+        indices.map(|i| match self {
             Self::Rows {
                 pool, index, slot, ..
             } => {
@@ -2273,7 +2287,7 @@ impl Interpreter {
                 // RFC-0018: expand a reactive `for` (or literal rows) to
                 // the concrete row nodes, then window over them, so
                 // virtualization still lays out only the visible slice.
-                let rows = self.expand_concrete_in(rows_raw, pools, self.anim_slot);
+                let rows = self.expand_concrete(rows_raw, pools);
                 if let Some(win) = self.list_window(attrs, rows_raw, pools, rows.len()) {
                     let parent = flat_ids.len();
                     let list_id = self
@@ -2574,7 +2588,7 @@ impl Interpreter {
         &mut self,
         list_name: &Symbol,
         list_attrs: &[Attr],
-        rows: &[Concrete<'_>],
+        rows: &ChildWalk<'_>,
         win: WindowSpec,
         pools: Pools<'_>,
         flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
@@ -2585,13 +2599,13 @@ impl Interpreter {
         #[allow(clippy::cast_precision_loss)]
         let bottom_h = (win.n - win.end) as f32 * win.row_height;
 
-        let mut child_ids = Vec::with_capacity(win.end - win.start + 2);
+        let mut child_ids = self.retained.take_children(win.end - win.start + 2);
         let parent = flat_ids.len();
         let top = self.atlas.add_leaf(LeafSize::new(0.0, top_h))?;
         flat_ids.push(top);
         child_ids.push(top);
         let enclosing = self.anim_slot;
-        for row in win.visible(rows) {
+        for row in rows.visible(win) {
             self.anim_slot = row.slot;
             let built = self.build_layout_tree(row.node, pools, flat_ids);
             self.anim_slot = enclosing;
@@ -2607,6 +2621,7 @@ impl Interpreter {
         // gap would add phantom space around the spacers and desync the window.
         style.gap = 0.0;
         let id = self.atlas.add_container(style, &child_ids)?;
+        self.retained.recycle_children(child_ids);
         flat_ids.insert(parent, id);
         Ok(id)
     }

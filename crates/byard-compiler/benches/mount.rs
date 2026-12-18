@@ -68,30 +68,12 @@ fn measure<T>(phase: &str, run: impl FnOnce() -> T) -> T {
     result
 }
 
+#[path = "common/rows.rs"]
+mod rows;
+
 fn profile(payload: usize, windowed: bool) -> usize {
-    let list = if windowed {
-        r"ScrollView #[height: 800, windowed: true, row_height: 20] {
-            Column { for row in rows { Cell(row.label) } }
-        }"
-    } else {
-        "Column { for row in rows key row.id { Cell(row.label) } }"
-    };
     println!("1000 rows, {payload} bytes of payload per row");
-    let source = format!(
-        r#"
-View Cell(label: Str) {{
-    Row #[height: 20] {{
-        Text(label)
-        Text("details")
-    }}
-}}
-View Main() {{
-    let rows = (0..1000).map(i => {{ id: i, label: "row {{i}}", payload: "{}" }})
-    {list}
-}}
-"#,
-        "x".repeat(payload)
-    );
+    let source = rows::rows(payload, windowed);
     let program = resolve_program_in(
         vec![SourceFile {
             name: "main.byd".into(),

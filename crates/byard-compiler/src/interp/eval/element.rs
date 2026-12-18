@@ -29,15 +29,24 @@ impl Interpreter {
         std::rc::Rc::clone(&self.deferred_names)
     }
 
-    /// The instance environment for a leaf that reads attributes outside the
-    /// walk that lowered it. Empty for one with no attributes, which read
-    /// nothing, so the common bare `Text` pays nothing.
+    /// Capture names used by attributes evaluated at layout or paint time.
+    /// Numeric literals cannot read bindings. Keep the full scope for events,
+    /// state blocks and other expressions, including interpolated strings.
     fn attrs_snapshot(
         &self,
         attrs: &[crate::parser::ast::Attr],
         state_blocks: &[crate::parser::ast::StateBlock],
     ) -> Vec<(Symbol, Value)> {
-        if attrs.is_empty() && state_blocks.is_empty() {
+        if state_blocks.is_empty()
+            && attrs.iter().all(|attr| {
+                matches!(
+                    attr.kind,
+                    crate::parser::ast::AttrKind::Prop {
+                        value: Expr::IntLit(..) | Expr::FloatLit(..) | Expr::AngleLit(..)
+                    }
+                )
+            })
+        {
             Vec::new()
         } else {
             self.capture_env_snapshot()
@@ -482,6 +491,15 @@ impl Interpreter {
                 if el.name.as_str() == "ScrollView" && state_blocks.is_empty() && !collapse {
                     self.enable_row_recycling(&attrs, &children);
                 }
+                // Ordinary layout containers have no commands of their own.
+                // Children capture their own bindings when lowered above.
+                let env_snapshot = if matches!(el.name.as_str(), "Row" | "Column" | "Box")
+                    && el.action.is_none()
+                {
+                    self.attrs_snapshot(&attrs, &state_blocks)
+                } else {
+                    self.capture_env_snapshot()
+                };
                 RenderNode::Box {
                     name: el.name.clone(),
                     attrs,
@@ -490,7 +508,7 @@ impl Interpreter {
                     children,
                     action: el.action.clone(),
                     bound_sig,
-                    env_snapshot: self.capture_env_snapshot(),
+                    env_snapshot,
                     measure,
                     uid,
                     inst: self.cur_inst,

@@ -71,7 +71,7 @@ fn measure<T>(phase: &str, run: impl FnOnce() -> T) -> T {
 #[path = "common/rows.rs"]
 mod rows;
 
-fn profile(payload: usize, windowed: bool) -> usize {
+fn profile(payload: usize, windowed: bool) -> (usize, usize) {
     println!("1000 rows, {payload} bytes of payload per row");
     let source = rows::rows(payload, windowed);
     let program = resolve_program_in(
@@ -93,23 +93,32 @@ fn profile(payload: usize, windowed: bool) -> usize {
     });
     let tree = measure("lower", || interp.lower_view(main, &["Cell", "Main"]));
     let mut frame = RenderFrame::new();
+    let mut mount_bytes = 0;
     let mut last_bytes = 0;
-    for (tick, phase) in [(1, "mount"), (2, "settle"), (3, "unchanged")] {
+    for (tick, phase) in [(1, "mount after tick"), (2, "settle"), (3, "unchanged")] {
         interp.set_now_ms(tick * 16);
         frame.clear();
+        if tick == 1 {
+            measure("initial list tick", || interp.tick());
+        }
         let start = counting_alloc::counts().1;
         measure(phase, || {
-            interp.tick();
+            if tick != 1 {
+                interp.tick();
+            }
             interp.render(&tree, &mut frame, 1280.0, 800.0);
             last_bytes = counting_alloc::counts().1 - start;
         });
+        if tick == 1 {
+            mount_bytes = last_bytes;
+        }
         if windowed {
             assert!((80..=100).contains(&frame.texts().len()));
         } else {
             assert_eq!(frame.texts().len(), 2000);
         }
     }
-    last_bytes
+    (mount_bytes, last_bytes)
 }
 
 #[path = "common/pipeline.rs"]
@@ -191,8 +200,12 @@ fn main() {
     profile_first_frame();
     for windowed in [false, true] {
         println!("windowed={windowed}");
-        let small = profile(8, windowed);
-        let large = profile(1032, windowed);
+        let (small_mount, small) = profile(8, windowed);
+        let (large_mount, large) = profile(1032, windowed);
+        println!(
+            "Mount after tick, extra payload bytes allocated: {}",
+            large_mount.saturating_sub(small_mount)
+        );
         println!(
             "Unchanged frame, extra payload bytes allocated: {}",
             large.saturating_sub(small)

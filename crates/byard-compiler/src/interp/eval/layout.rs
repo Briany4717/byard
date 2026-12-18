@@ -316,6 +316,58 @@ const fn for_group(pool: usize) -> u32 {
     (pool as u32) * 2 + 2
 }
 
+impl ForPool {
+    fn row_slot(&self, i: usize, slot: AnimSlot, pool: usize) -> AnimSlot {
+        // Nested loops have their own element signals for each outer slot.
+        let mut row = self
+            .item_slots
+            .get(i)
+            .map_or(slot, |s| AnimSlot { row: s.0, ..slot });
+        if i >= self.len && row.leave == 0 {
+            row.leave = for_group(pool);
+        }
+        row
+    }
+}
+
+/// A single loop of concrete rows already has a flat order in its pool.
+pub(super) enum ChildWalk<'a> {
+    Rows {
+        pool: &'a ForPool,
+        index: usize,
+        slot: AnimSlot,
+        shown: usize,
+    },
+    Expanded(smallvec::SmallVec<[Concrete<'a>; 2]>),
+}
+
+impl<'a> ChildWalk<'a> {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Rows { shown, .. } => *shown,
+            Self::Expanded(nodes) => nodes.len(),
+        }
+    }
+
+    pub(super) fn iter(&self) -> impl ExactSizeIterator<Item = Concrete<'a>> + '_ {
+        (0..self.len()).map(|i| match self {
+            Self::Rows {
+                pool, index, slot, ..
+            } => {
+                let node = &pool.bodies[i][0];
+                Concrete {
+                    node,
+                    slot: AnimSlot {
+                        inst: node.inst(),
+                        ..pool.row_slot(i, *slot, *index)
+                    },
+                }
+            }
+            Self::Expanded(nodes) => nodes[i],
+        })
+    }
+}
+
 /// Whether any element in `nodes`, or in the branches and rows lowered under
 /// them, has an `on leave` block (RFC-0066 §3).
 fn has_leave_block(nodes: &[RenderNode], pools: &Pools<'_>) -> bool {
@@ -487,11 +539,11 @@ impl Interpreter {
         &self,
         nodes: &'a [RenderNode],
         pools: Pools<'a>,
-    ) -> smallvec::SmallVec<[Concrete<'a>; 2]> {
-        self.expand_concrete_in(nodes, pools, self.anim_slot)
+    ) -> ChildWalk<'a> {
+        self.child_walk(nodes, pools, self.anim_slot)
     }
 
-    /// [`expand_concrete`](Self::expand_concrete) with the enclosing animation
+    /// Materialize a flat list for consumers that need a slice, with the enclosing animation
     /// slot passed explicitly, so a `for` can stamp its rows with theirs.
     ///
     /// A node passes through carrying whatever slot it inherited; a `for` body
@@ -507,6 +559,37 @@ impl Interpreter {
         let mut out = smallvec::SmallVec::with_capacity(nodes.len());
         self.append_concrete(nodes, pools, slot, &mut out);
         out
+    }
+
+    pub(super) fn child_walk<'a>(
+        &self,
+        nodes: &'a [RenderNode],
+        pools: Pools<'a>,
+        slot: AnimSlot,
+    ) -> ChildWalk<'a> {
+        if let [RenderNode::For { pool, list }] = nodes
+            && let Some(rows) = pools.fors.get(*pool)
+        {
+            let shown = rows.len.max(rows.leaving_to).min(rows.bodies.len());
+            // Mixed or conditional bodies still need recursive expansion.
+            if shown > 2
+                && rows.bodies[..shown].iter().all(|body| {
+                    matches!(
+                        body.as_slice(),
+                        [RenderNode::Box { .. } | RenderNode::Text { .. }]
+                    )
+                })
+            {
+                self.ctx.note_scope_read(*list);
+                return ChildWalk::Rows {
+                    pool: rows,
+                    index: *pool,
+                    slot,
+                    shown,
+                };
+            }
+        }
+        ChildWalk::Expanded(self.expand_concrete_in(nodes, pools, slot))
     }
 
     // Flatten directly into the caller's sequence. A branch or row inherits
@@ -579,16 +662,7 @@ impl Interpreter {
                             out.reserve(shown);
                         }
                         for (i, body) in p.bodies.iter().take(shown).enumerate() {
-                            // The slot's own element signal, unique across the
-                            // program, because a nested `for` is lowered once
-                            // per outer slot and gets its own fresh signals.
-                            let mut row = p
-                                .item_slots
-                                .get(i)
-                                .map_or(slot, |s| AnimSlot { row: s.0, ..slot });
-                            if i >= p.len && row.leave == 0 {
-                                row.leave = for_group(*pool);
-                            }
+                            let row = p.row_slot(i, slot, *pool);
                             self.append_concrete(body, pools, row, out);
                         }
                     }
@@ -1452,7 +1526,7 @@ impl Interpreter {
         // must key to the same row there and here or the two passes drive two
         // different animations off one written clause.
         let enclosing = self.anim_slot;
-        for c in concrete {
+        for c in concrete.iter() {
             self.anim_slot = c.slot;
             if let Ok(id) = self.build_layout_tree(c.node, pools, flat_ids) {
                 ids.push(id);
@@ -2173,7 +2247,7 @@ impl Interpreter {
                 // RFC-0018: expand a reactive `for` (or literal rows) to
                 // the concrete row nodes, then window over them, so
                 // virtualization still lays out only the visible slice.
-                let rows = self.expand_concrete(rows_raw, pools);
+                let rows = self.expand_concrete_in(rows_raw, pools, self.anim_slot);
                 if let Some(win) = self.list_window(attrs, rows_raw, pools, rows.len()) {
                     let parent = flat_ids.len();
                     let list_id = self
@@ -2284,7 +2358,7 @@ impl Interpreter {
         )> = Vec::new();
         let mut temp_flat = Vec::new();
         let enclosing = self.anim_slot;
-        for c in concrete {
+        for c in concrete.iter() {
             self.anim_slot = c.slot;
             if let Ok(cid) = self.build_layout_tree(c.node, pools, &mut temp_flat) {
                 if let Some(p) = self.grid_child_placement(c.node) {
@@ -2412,7 +2486,7 @@ impl Interpreter {
         let mut child_ids = ChildIds::with_capacity(concrete.len());
         let mut temp_flat = Vec::new();
         let enclosing = self.anim_slot;
-        for c in concrete {
+        for c in concrete.iter() {
             self.anim_slot = c.slot;
             self.stacked = Stacked::Yes;
             if let Ok(cid) = self.build_layout_tree(c.node, pools, &mut temp_flat) {

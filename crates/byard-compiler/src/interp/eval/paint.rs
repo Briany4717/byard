@@ -1533,10 +1533,10 @@ impl Interpreter {
                     *flat_idx += 1;
                     // RFC-0018: expand a reactive `for` (or literal rows) and
                     // paint only the windowed slice, mirroring the build pass.
-                    let rows = self.expand_concrete(children, pools);
+                    let rows = self.expand_concrete_in(children, pools, self.anim_slot);
                     let rows = win.visible(&rows);
                     let left_out = self.left_out(
-                        rows,
+                        rows.iter().copied(),
                         *flat_idx,
                         flat_ids,
                         child_transform,
@@ -1556,12 +1556,12 @@ impl Interpreter {
                     // header emitted first would sit behind the content. Skip the
                     // header's flat ids, paint the rest, then rewind and paint the
                     // header over them.
-                    let concrete = self.expand_concrete(children, pools);
+                    let concrete = self.expand_concrete_in(children, pools, self.anim_slot);
                     if let Some((&header, rest)) = concrete.split_first() {
                         let header_start = *flat_idx;
                         *flat_idx += self.flat_len(header.node, pools);
                         let left_out = self.left_out(
-                            rest,
+                            rest.iter().copied(),
                             *flat_idx,
                             flat_ids,
                             child_transform,
@@ -1613,14 +1613,14 @@ impl Interpreter {
                     // in the same order the layout pass did.
                     let concrete = self.expand_concrete(children, pools);
                     let left_out = self.left_out(
-                        &concrete,
+                        concrete.iter(),
                         *flat_idx,
                         flat_ids,
                         child_transform,
                         child_clip,
                         pools,
                     );
-                    for (i, &child) in concrete.iter().enumerate() {
+                    for (i, child) in concrete.iter().enumerate() {
                         let out = left_out.get(i) == Some(&true);
                         render_child(self, child, out, frame, flat_idx);
                     }
@@ -1769,7 +1769,10 @@ impl Interpreter {
                     } else {
                         access::Scope::default()
                     };
-                    for child in self.expand_concrete(&p.entries[screen.entry].nodes, pools) {
+                    for child in self
+                        .expand_concrete(&p.entries[screen.entry].nodes, pools)
+                        .iter()
+                    {
                         let child_id = flat_ids[*flat_idx];
                         self.anim_slot = child.slot;
                         self.render_node_with_atlas(

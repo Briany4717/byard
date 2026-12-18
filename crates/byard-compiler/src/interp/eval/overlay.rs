@@ -247,9 +247,9 @@ impl Interpreter {
         // The layout pass visits these same mounted nodes. Count them here
         // to size the first build without a separate walk. Synthesized
         // wrappers and host menus make this a hint, never an identity check.
-        let concrete_nodes = self.expand_concrete_in(nodes, pools, slot);
+        let concrete_nodes = self.child_walk(nodes, pools, slot);
         let mut count = concrete_nodes.len();
-        for concrete in concrete_nodes {
+        for concrete in concrete_nodes.iter() {
             match concrete.node {
                 RenderNode::Overlay {
                     attrs, children, ..

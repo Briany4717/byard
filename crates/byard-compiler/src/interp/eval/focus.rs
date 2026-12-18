@@ -76,7 +76,7 @@ impl Interpreter {
         nodes: &[RenderNode],
         pools: super::layout::Pools<'_>,
     ) -> Option<AccessRole> {
-        for c in self.expand_concrete(nodes, pools) {
+        for c in self.expand_concrete(nodes, pools).iter() {
             let RenderNode::Box {
                 attrs,
                 children,

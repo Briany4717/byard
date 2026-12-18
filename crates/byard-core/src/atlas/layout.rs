@@ -2690,8 +2690,8 @@ impl LayoutAtlas {
     /// The walk is one descent that carries each node's absolute position down
     /// to its children, so it costs O(nodes), not O(nodes × depth).
     fn rebuild_grid(&mut self) {
-        self.grid.clear();
         let Some(root) = self.root else {
+            self.grid.clear();
             return;
         };
 
@@ -2700,18 +2700,20 @@ impl LayoutAtlas {
         let Self {
             tree, grid, walk, ..
         } = self;
-        walk_rects(
-            tree,
-            root.node_id,
-            origin,
-            &mut walk.stack,
-            |index, rect| {
-                grid.insert(
-                    rect,
-                    TargetId::new(index, generation, TargetKind::AtlasNode as u16),
-                );
-            },
-        );
+        grid.refill(|grid| {
+            walk_rects(
+                tree,
+                root.node_id,
+                origin,
+                &mut walk.stack,
+                |index, rect| {
+                    grid.insert(
+                        rect,
+                        TargetId::new(index, generation, TargetKind::AtlasNode as u16),
+                    );
+                },
+            );
+        });
     }
 
     /// The sum of the resolved positions of every ancestor of `node`: where

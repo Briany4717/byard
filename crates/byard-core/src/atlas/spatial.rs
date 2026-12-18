@@ -93,6 +93,22 @@ impl SpatialGrid {
         self.cells.clear();
     }
 
+    /// Rebuild from resolved rectangles in paint order. Dense cells reuse
+    /// their spill buffers, but no target from the old layout survives.
+    pub(super) fn refill(&mut self, insert: impl FnOnce(&mut Self)) {
+        for entries in self.cells.values_mut() {
+            entries.clear();
+        }
+        insert(self);
+        self.cells.retain(|_, entries| {
+            // Release exceptional peaks when the cell becomes sparse again.
+            if entries.spilled() && entries.len() < entries.capacity() / 4 {
+                entries.shrink_to_fit();
+            }
+            !entries.is_empty()
+        });
+    }
+
     /// Returns the number of cells currently holding at least one entry.
     ///
     /// Primarily useful for diagnostics and tests.
@@ -181,6 +197,30 @@ mod tests {
 
     fn make_target(index: u32) -> TargetId {
         TargetId::new(index, 0, TargetKind::AtlasNode as u16)
+    }
+
+    #[test]
+    fn refill_reuses_dense_cells_and_drops_old_targets() {
+        let mut grid = SpatialGrid::new();
+        let rect = Rect::new(0.0, 0.0, 20.0, 20.0);
+        for i in 0..16 {
+            grid.insert(rect, make_target(i));
+        }
+        grid.insert(Rect::new(256.0, 0.0, 20.0, 20.0), make_target(20));
+        let key = SpatialGrid::pack_key(0, 0);
+        let buffer = grid.cells[&key].as_ptr();
+        grid.refill(|grid| {
+            for i in 30..46 {
+                grid.insert(rect, make_target(i));
+            }
+        });
+        assert_eq!(grid.cells[&key].as_ptr(), buffer);
+        assert_eq!(grid.occupied_cells(), 1);
+        assert_eq!(grid.query(257.0, 1.0), None);
+        assert_eq!(grid.query(1.0, 1.0), Some(make_target(45)));
+        grid.refill(|grid| grid.insert(rect, make_target(50)));
+        assert!(!grid.cells[&key].spilled());
+        assert_eq!(grid.query(1.0, 1.0), Some(make_target(50)));
     }
 
     #[test]

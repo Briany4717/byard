@@ -924,9 +924,9 @@ impl Interpreter {
                     }
                 }
                 RenderNode::For { pool, list } => {
-                    let items = self.changed_rows(*pool, *list);
+                    let mut items = self.changed_rows(*pool, *list);
                     if self.for_pools[*pool].keyed.is_some() {
-                        dirtied |= self.reconcile_keyed_for(*pool, items.as_deref());
+                        dirtied |= self.reconcile_keyed_for(*pool, items.as_deref_mut());
                         let live = self.for_pools[*pool].len;
                         let bodies = std::mem::take(&mut self.for_pools[*pool].bodies);
                         for body in bodies.iter().take(live) {
@@ -1097,7 +1097,7 @@ impl Interpreter {
     /// drawn after the live rows while its `on leave` plays. The pool's arrays
     /// end up in the list's order, so everything that walks a pool is
     /// unchanged. Returns whether anything changed.
-    fn reconcile_keyed_for(&mut self, pool: usize, items: Option<&[Value]>) -> bool {
+    fn reconcile_keyed_for(&mut self, pool: usize, items: Option<&mut [Value]>) -> bool {
         let mut dirtied = false;
         if let Some(items) = items {
             dirtied |= self.rematch_keyed_rows(pool, items);
@@ -1119,7 +1119,7 @@ impl Interpreter {
     /// The part of [`reconcile_keyed_for`](Self::reconcile_keyed_for) that runs
     /// when the list is not the one the rows were made for.
     #[allow(clippy::too_many_lines)]
-    fn rematch_keyed_rows(&mut self, pool: usize, items: &[Value]) -> bool {
+    fn rematch_keyed_rows(&mut self, pool: usize, items: &mut [Value]) -> bool {
         use std::collections::{HashMap, HashSet};
         let mut dirtied = false;
         // 1. Each item's key, read in the loop's scope.
@@ -1135,9 +1135,11 @@ impl Interpreter {
             )
         };
         let mut reprs: Vec<KeyRepr> = Vec::with_capacity(items.len());
-        for it in items {
-            self.ctx.reset_signal_silent(key_item, it.clone());
+        for it in items.iter_mut() {
+            self.ctx
+                .reset_signal_silent(key_item, std::mem::replace(it, Value::Unit));
             reprs.push(KeyRepr::of(&key_fn(&mut self.ctx)));
+            *it = self.ctx.take_scratch(key_item);
         }
         self.for_pools[pool]
             .keyed
@@ -1227,7 +1229,8 @@ impl Interpreter {
                     });
                 // Written before the body is lowered, so what a `var` starts
                 // from reads the item it is made for.
-                self.ctx.reset_signal_silent(slot, items[j].clone());
+                self.ctx
+                    .reset_signal_silent(slot, std::mem::replace(&mut items[j], Value::Unit));
                 #[allow(clippy::cast_possible_wrap)]
                 self.ctx.reset_signal_silent(index, Value::Int(pos as i64));
                 let (body, body_scopes) = self.lower_for_body(pool, slot, Some(index));
@@ -1236,7 +1239,7 @@ impl Interpreter {
                 n_slots.push(slot);
                 n_index.push(index);
             }
-            n_keys.push(reprs[j].clone());
+            n_keys.push(std::mem::replace(&mut reprs[j], KeyRepr::Other));
         }
         // The rows that are gone: still going (kept drawn), going now with an
         // `on leave` (kept drawn), or gone.
@@ -1302,7 +1305,11 @@ impl Interpreter {
             self.retire_keyed_rows(pool, from);
         }
         // 5. Rebind what the rows read. An unchanged value writes nothing.
-        for (pos, &(_, j)) in live.iter().enumerate() {
+        for (pos, &(old, j)) in live.iter().enumerate() {
+            // A new row already owns its item and index from step 3.
+            if old.is_none() {
+                continue;
+            }
             let (slot, index) = {
                 let f = &self.for_pools[pool];
                 (
@@ -1311,7 +1318,8 @@ impl Interpreter {
                 )
             };
             if self.ctx.peek_signal_ref(slot) != &items[j] {
-                self.ctx.write_signal(slot, items[j].clone());
+                self.ctx
+                    .write_signal(slot, std::mem::replace(&mut items[j], Value::Unit));
                 dirtied = true;
             }
             #[allow(clippy::cast_possible_wrap)]

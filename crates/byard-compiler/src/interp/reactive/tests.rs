@@ -614,3 +614,62 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn list_projections_share_storage_and_keep_the_last_pulled_value() {
+    let mut ctx = ReactiveCtx::new();
+    let rows = ctx.create_signal(Value::List(vec![int(1)]));
+    let memo = ctx.open_memo(move |c| Value::List(vec![c.read_signal(rows)]));
+    let direct = ctx
+        .bind_source(FrameTarget(0), &Value::Signal(rows))
+        .unwrap();
+    let nested = ctx.bind_source(FrameTarget(1), &Value::Memo(memo)).unwrap();
+    let epoch = ctx.begin_tick();
+    ctx.pull(epoch);
+    assert!(std::ptr::eq(
+        ctx.peek_signal_ref(rows),
+        ctx.binding_ref(direct).unwrap()
+    ));
+    let cached = std::ptr::from_ref(ctx.read_memo_ref(memo));
+    assert_eq!(cached, std::ptr::from_ref(ctx.binding_ref(nested).unwrap()));
+    assert_eq!(ctx.frame_write_count(), 2);
+    assert!(ctx.inspected_writes.get().is_none());
+
+    ctx.write_signal(rows, Value::List(vec![int(2)]));
+    let updated = ctx.read_memo(memo);
+    let old = Value::List(vec![int(1)]);
+    assert_eq!(ctx.binding_ref(direct), Some(&old));
+    assert_eq!(
+        ctx.binding_value(nested),
+        Some(Value::List(vec![old.clone()]))
+    );
+    assert_eq!(ctx.frame_writes()[0], (FrameTarget(0), old));
+
+    let epoch = ctx.begin_tick();
+    ctx.pull(epoch);
+    assert_eq!(ctx.binding_value(nested), Some(updated));
+    assert_eq!(ctx.binding_value(direct), Some(Value::List(vec![int(2)])));
+    ctx.write_signal(rows, Value::List(vec![int(2)]));
+    let epoch = ctx.begin_tick();
+    ctx.pull(epoch);
+    assert_eq!(ctx.frame_writes(), []);
+}
+
+#[test]
+fn inspected_writes_survive_retirement_and_include_later_pulls() {
+    let mut ctx = ReactiveCtx::new();
+    let first = ctx.open_value_binding(FrameTarget(0), |_| Value::List(vec![int(1)]));
+    let epoch = ctx.begin_tick();
+    ctx.pull(epoch);
+    assert_eq!(ctx.frame_writes().len(), 1);
+    ctx.drop_scope(first);
+    ctx.open_value_binding(FrameTarget(1), |_| Value::List(vec![int(2)]));
+    ctx.pull(epoch);
+    assert_eq!(
+        ctx.frame_writes(),
+        &[
+            (FrameTarget(0), Value::List(vec![int(1)])),
+            (FrameTarget(1), Value::List(vec![int(2)])),
+        ]
+    );
+}

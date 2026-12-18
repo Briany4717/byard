@@ -1887,6 +1887,8 @@ pub struct RenderFrame {
 
     /// Text lines populated by the Logic thread each tick.
     texts: Vec<TextLine>,
+    /// Empty string buffers recycled from this frame's previous contents.
+    spare_text: Vec<String>,
 
     /// MSDF vector-glyph instances (RFC-0009 §1, the fifth pipeline).
     vector_instances: Vec<VectorInstance>,
@@ -2453,7 +2455,7 @@ impl RenderFrame {
         self.instances.clear();
         self.decorated.clear();
         self.textures.clear();
-        self.texts.clear();
+        self.recycle_text();
         self.vector_instances.clear();
         self.canvas_shapes.clear();
         self.shape_records.clear();
@@ -2828,6 +2830,39 @@ impl RenderFrame {
         self.textures.push(t);
         self.texture_depths.push(d);
         self.texture_clips.push(c);
+    }
+
+    fn recycle_text(&mut self) {
+        // Keep one frame of short labels. Bound both the buffer storage and
+        // the number of String headers, even after a very large view.
+        const MAX_LABELS: usize = 4096;
+        const MAX_BYTES: usize = 256 * 1024;
+        self.spare_text.clear();
+        self.spare_text.reserve(self.texts.len().min(MAX_LABELS));
+        let mut remaining = MAX_BYTES;
+        // Reverse so a stable draw order reuses the same capacity per line.
+        for mut line in self.texts.drain(..).take(MAX_LABELS).rev() {
+            let capacity = line.text.capacity();
+            if capacity != 0 && capacity <= remaining {
+                remaining -= capacity;
+                line.text.clear();
+                self.spare_text.push(line.text);
+            }
+        }
+    }
+
+    /// Copies a label into an owned string for a [`TextLine`], reusing
+    /// storage from the last [`Self::clear`] when available.
+    #[must_use]
+    pub fn copy_text(&mut self, text: &str) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        let Some(mut buffer) = self.spare_text.pop() else {
+            return text.to_owned();
+        };
+        buffer.push_str(text);
+        buffer
     }
 
     /// Appends a [`TextLine`] to the frame (natural single-line width).
@@ -5751,6 +5786,34 @@ mod paint_digest_tests {
             color: [1.0; 4],
             dirty: true,
         }
+    }
+
+    #[test]
+    fn recycled_labels_keep_capacity_and_replace_their_contents() {
+        let mut frame = RenderFrame::new();
+        frame.push_text(line("first label"));
+        frame.push_text(line("second label"));
+        let first = frame.texts()[0].text.as_ptr();
+        let second = frame.texts()[1].text.as_ptr();
+        frame.clear();
+        assert_eq!(frame.text_count(), 0);
+        let a = frame.copy_text("nuevo");
+        let b = frame.copy_text("β");
+        assert_eq!(a.as_ptr(), first);
+        assert_eq!(b.as_ptr(), second);
+        assert_eq!(a, "nuevo");
+        assert_eq!(b, "β");
+    }
+
+    #[test]
+    fn clearing_an_empty_frame_drops_unused_label_buffers() {
+        let mut frame = RenderFrame::new();
+        frame.push_text(line("short"));
+        frame.push_text(line(&"x".repeat(300_000)));
+        frame.clear();
+        assert_eq!(frame.spare_text.len(), 1);
+        frame.clear();
+        assert_eq!(frame.spare_text.len(), 0);
     }
 
     /// Builds a frame carrying `boxes` and `texts`, and runs it through

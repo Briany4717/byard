@@ -22,6 +22,9 @@ use crate::diagnostics::{CompileError, Span};
 use crate::interp::env::Value;
 use crate::interp::reactive::{ScopeId, Shown, Snapshot};
 
+// A label and a sibling fit inline. Wider containers spill to the heap.
+type ChildIds = smallvec::SmallVec<[byard_core::atlas::layout::AtlasNodeId; 2]>;
+
 /// Whether the element being laid out is the direct child of a `ZStack`, which
 /// places it in one grid cell where `align_self` and `grow` mean "fill the
 /// stack" (RFC-0059).
@@ -1425,11 +1428,11 @@ impl Interpreter {
         nodes: &[RenderNode],
         pools: Pools<'_>,
         flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
-    ) -> Vec<byard_core::atlas::layout::AtlasNodeId> {
+    ) -> ChildIds {
         // The expansion refs borrow `nodes`/`pools`, never `self`, so `&mut self`
         // stays free for `build_layout_tree` below.
         let concrete = self.expand_concrete(nodes, pools);
-        let mut ids = Vec::with_capacity(concrete.len());
+        let mut ids = ChildIds::with_capacity(concrete.len());
         // The instance each child belongs to, exactly as the paint walk does it:
         // a `with` on a *layout* prop is sampled here, one pass before paint, and
         // must key to the same row there and here or the two passes drive two
@@ -2256,7 +2259,7 @@ impl Interpreter {
         flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
         let concrete = self.expand_concrete(children, pools);
-        let mut child_ids = Vec::with_capacity(concrete.len());
+        let mut child_ids = ChildIds::with_capacity(concrete.len());
         let mut placements: Vec<(
             byard_core::atlas::layout::AtlasNodeId,
             byard_core::atlas::GridItemPlacement,
@@ -2388,7 +2391,7 @@ impl Interpreter {
         flat_ids: &mut Vec<byard_core::atlas::layout::AtlasNodeId>,
     ) -> Result<byard_core::atlas::layout::AtlasNodeId, byard_core::atlas::AtlasError> {
         let concrete = self.expand_concrete(children, pools);
-        let mut child_ids = Vec::with_capacity(concrete.len());
+        let mut child_ids = ChildIds::with_capacity(concrete.len());
         let mut temp_flat = Vec::new();
         let enclosing = self.anim_slot;
         for c in concrete {

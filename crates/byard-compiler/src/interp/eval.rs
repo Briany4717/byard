@@ -2738,7 +2738,7 @@ impl Interpreter {
         // no overlay is mounted, so the overlay path is truly zero-cost, the
         // render root stays the plain main container it always was.
         let mut overlays: Vec<(&RenderNode, AnimSlot)> = Vec::new();
-        self.collect_overlays(tree, pools, &mut overlays);
+        let node_hint = self.collect_overlays(tree, pools, &mut overlays);
         if self.access.on && !overlays.is_empty() {
             self.access_note_hidden_overlays(tree, pools);
         }
@@ -2758,7 +2758,7 @@ impl Interpreter {
             && !self.retained.flat_ids.is_empty();
         self.retained.invalidated = false;
 
-        let mut flat_ids = Vec::new();
+        let mut flat_ids = Vec::with_capacity(node_hint);
         let mut overlay_layouts: Vec<OverlayLayout<'_>> = Vec::new();
         let mut root_ids = None;
         let mut retained_used = false;
@@ -2802,6 +2802,7 @@ impl Interpreter {
 
         if !retained_used {
             if !eligible {
+                self.atlas.reserve_initial_nodes(node_hint + 1);
                 self.atlas.clear();
             }
             root_ids = self.build_layout_pass(

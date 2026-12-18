@@ -481,7 +481,7 @@ impl Interpreter {
         &self,
         nodes: &'a [RenderNode],
         pools: Pools<'a>,
-    ) -> Vec<Concrete<'a>> {
+    ) -> smallvec::SmallVec<[Concrete<'a>; 2]> {
         self.expand_concrete_in(nodes, pools, self.anim_slot)
     }
 
@@ -496,8 +496,22 @@ impl Interpreter {
         nodes: &'a [RenderNode],
         pools: Pools<'a>,
         slot: AnimSlot,
-    ) -> Vec<Concrete<'a>> {
-        let mut out = Vec::new();
+    ) -> smallvec::SmallVec<[Concrete<'a>; 2]> {
+        // Keep a label and its sibling inline on the common two-child path.
+        let mut out = smallvec::SmallVec::with_capacity(nodes.len());
+        self.append_concrete(nodes, pools, slot, &mut out);
+        out
+    }
+
+    // Flatten directly into the caller's sequence. A branch or row inherits
+    // its own animation slot but needs no intermediate list of children.
+    fn append_concrete<'a>(
+        &self,
+        nodes: &'a [RenderNode],
+        pools: Pools<'a>,
+        slot: AnimSlot,
+        out: &mut smallvec::SmallVec<[Concrete<'a>; 2]>,
+    ) {
         for n in nodes {
             match n {
                 RenderNode::When { cond, pool } => {
@@ -525,7 +539,7 @@ impl Interpreter {
                                 } else {
                                     slot
                                 };
-                                out.extend(self.expand_concrete_in(branch, pools, at));
+                                self.append_concrete(branch, pools, at, out);
                             }
                         }
                         let branch = if take {
@@ -534,7 +548,7 @@ impl Interpreter {
                             p.els.as_ref()
                         };
                         if let Some(branch) = branch {
-                            out.extend(self.expand_concrete_in(branch, pools, slot));
+                            self.append_concrete(branch, pools, slot, out);
                         }
                     }
                 }
@@ -558,7 +572,7 @@ impl Interpreter {
                             if i >= p.len && row.leave == 0 {
                                 row.leave = for_group(*pool);
                             }
-                            out.extend(self.expand_concrete_in(body, pools, row));
+                            self.append_concrete(body, pools, row, out);
                         }
                     }
                 }
@@ -577,7 +591,6 @@ impl Interpreter {
                 }),
             }
         }
-        out
     }
 
     /// Lowers, once and offline, every branch that lowering leaves for later:
@@ -1492,7 +1505,7 @@ impl Interpreter {
                 bound_sig: None,
             },
         );
-        let attrs = self.pick_keywords(std::borrow::Cow::Owned(attrs.into_owned()));
+        let attrs = self.pick_keywords(attrs);
         let attrs: &[Attr] = &attrs;
         let text = match self.binding_value(content) {
             Some(Value::Str(s)) => s,

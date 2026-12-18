@@ -1273,6 +1273,21 @@ impl LayoutAtlas {
         }
     }
 
+    /// Preallocates storage for the first build, including the root.
+    /// Later builds keep the existing tree and its node generations.
+    pub fn reserve_initial_nodes(&mut self, count: usize) {
+        // Taffy already reserves 16 nodes. Once a node has been issued,
+        // even a cleared tree must keep its slot map to reject stale ids.
+        if count <= 16 || self.nodes_by_index.capacity() != 0 {
+            return;
+        }
+        self.tree = TaffyTree::with_capacity(count);
+        self.nodes_by_index.reserve_exact(count);
+        self.node_kinds.reserve_exact(count);
+        self.layout_fingerprints.reserve_exact(count);
+        self.parents.reserve(count - 1);
+    }
+
     /// Clears the tree but retains internal capacity.
     ///
     /// Increments the internal view generation, which causes any

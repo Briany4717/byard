@@ -228,8 +228,8 @@ impl Interpreter {
         nodes: &'a [RenderNode],
         pools: Pools<'a>,
         out: &mut Vec<(&'a RenderNode, super::animation::AnimSlot)>,
-    ) {
-        self.collect_overlays_in(nodes, pools, self.anim_slot, out, None);
+    ) -> usize {
+        self.collect_overlays_in(nodes, pools, self.anim_slot, out, None)
     }
 
     /// [`collect_overlays`](Self::collect_overlays) from an explicit slot. In a
@@ -243,8 +243,13 @@ impl Interpreter {
         slot: super::animation::AnimSlot,
         out: &mut Vec<(&'a RenderNode, super::animation::AnimSlot)>,
         mut popups: Option<&mut Vec<(&'a RenderNode, super::animation::AnimSlot)>>,
-    ) {
-        for concrete in self.expand_concrete_in(nodes, pools, slot) {
+    ) -> usize {
+        // The layout pass visits these same mounted nodes. Count them here
+        // to size the first build without a separate walk. Synthesized
+        // wrappers and host menus make this a hint, never an identity check.
+        let concrete_nodes = self.expand_concrete_in(nodes, pools, slot);
+        let mut count = concrete_nodes.len();
+        for concrete in concrete_nodes {
             match concrete.node {
                 RenderNode::Overlay {
                     attrs, children, ..
@@ -260,7 +265,7 @@ impl Interpreter {
                         continue;
                     }
                     out.push((concrete.node, concrete.slot));
-                    self.collect_overlays_in(
+                    count += self.collect_overlays_in(
                         children,
                         pools,
                         concrete.slot,
@@ -269,7 +274,7 @@ impl Interpreter {
                     );
                 }
                 RenderNode::Box { children, .. } => {
-                    self.collect_overlays_in(
+                    count += self.collect_overlays_in(
                         children,
                         pools,
                         concrete.slot,
@@ -282,7 +287,7 @@ impl Interpreter {
                 RenderNode::Nav { pool, .. } => {
                     if let Some(p) = pools.navs.get(*pool) {
                         for screen in &p.live {
-                            self.collect_overlays_in(
+                            count += self.collect_overlays_in(
                                 &p.entries[screen.entry].nodes,
                                 pools,
                                 concrete.slot,
@@ -295,6 +300,7 @@ impl Interpreter {
                 _ => {}
             }
         }
+        count
     }
 
     /// Builds one `Overlay`'s layout into the atlas (RFC-0017): each child is

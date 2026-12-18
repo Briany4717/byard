@@ -26,6 +26,8 @@ const MAX_MEASURE_CACHE_ENTRIES: usize = 4096;
 /// after it is measured.
 const SCRATCH_RETAINS_UP_TO: usize = 4096;
 
+type Dimensions = (f32, f32);
+
 /// One cached measurement, with the inputs it answers for.
 ///
 /// Everything that changes a shaped size is in here, and the cache is looked up
@@ -42,6 +44,8 @@ struct CachedMeasure {
     weight: u16,
     family: Option<Box<str>>,
     measured: (f32, f32),
+    /// Word-only layout at zero width, computed from the same shaped glyphs.
+    minimum: Option<(f32, f32)>,
     /// [`TextMeasurer::access_clock`] when this was last asked for.
     last_access: u64,
 }
@@ -69,7 +73,17 @@ struct MeasureKey<'a> {
     family: Option<&'a str>,
 }
 
-impl MeasureKey<'_> {
+impl<'a> MeasureKey<'a> {
+    fn natural(text: &'a str, font_size: f32, weight: u16, family: Option<&'a str>) -> Self {
+        Self {
+            text,
+            font_size_bits: font_size.to_bits(),
+            wrap_width_bits: u32::MAX,
+            weight,
+            family,
+        }
+    }
+
     fn hash64(&self) -> u64 {
         let mut hasher = FxHasher::default();
         self.text.hash(&mut hasher);
@@ -165,6 +179,12 @@ impl TextSizer for TextMeasurer {
         weight: u16,
         family: Option<&str>,
     ) -> (f32, f32) {
+        if let Some(minimum) = self
+            .natural(text, font_size, weight, family)
+            .and_then(|entry| entry.minimum)
+        {
+            return minimum;
+        }
         let key = MeasureKey {
             text,
             font_size_bits: font_size.to_bits(),
@@ -172,7 +192,7 @@ impl TextSizer for TextMeasurer {
             weight,
             family,
         };
-        self.measure_keyed(key.hash64(), &key, font_size, Some(0.0))
+        self.measure_keyed(key.hash64(), &key, font_size, Some(0.0), false)
     }
 
     fn measure(
@@ -183,6 +203,16 @@ impl TextSizer for TextMeasurer {
         weight: u16,
         family: Option<&str>,
     ) -> (f32, f32) {
+        // Width only changes where lines break. A box that fits the widest
+        // natural line already has its exact answer, even for hard breaks.
+        if let Some(width) = max_width
+            && let Some(size) = self
+                .natural(text, font_size, weight, family)
+                .map(|entry| entry.measured)
+            && width >= size.0
+        {
+            return size;
+        }
         self.measure_wrapped(text, font_size, max_width, weight, family)
     }
 }
@@ -217,6 +247,37 @@ impl TextMeasurer {
         self.measure_wrapped(text, font_size, None, weight, family)
     }
 
+    fn natural(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        family: Option<&str>,
+    ) -> Option<&CachedMeasure> {
+        let key = MeasureKey::natural(text, font_size, weight, family);
+        let entry = self
+            .cache
+            .get_mut(&key.hash64())
+            .filter(|e| e.matches(&key))?;
+        self.access_clock = self.access_clock.wrapping_add(1);
+        entry.last_access = self.access_clock;
+        Some(entry)
+    }
+
+    /// Natural size of a wrapping leaf. Save its minimum size while the
+    /// glyphs are still available for the layout engine's intrinsic query.
+    #[must_use]
+    pub fn measure_intrinsic(
+        &mut self,
+        text: &str,
+        font_size: f32,
+        weight: u16,
+        family: Option<&str>,
+    ) -> (f32, f32) {
+        let key = MeasureKey::natural(text, font_size, weight, family);
+        self.measure_keyed(key.hash64(), &key, font_size, None, true)
+    }
+
     /// Like [`measure`](Self::measure), but bounds shaping to `max_width` logical
     /// pixels when `Some`, so the text wraps onto multiple lines and the returned
     /// height reflects the wrapped line count (RFC-0018 text wrap). `None` is the
@@ -242,7 +303,7 @@ impl TextMeasurer {
             weight,
             family,
         };
-        self.measure_keyed(key.hash64(), &key, font_size, max_width)
+        self.measure_keyed(key.hash64(), &key, font_size, max_width, false)
     }
 
     /// [`measure_wrapped`](Self::measure_wrapped) with the key's hash given, so
@@ -253,6 +314,7 @@ impl TextMeasurer {
         key: &MeasureKey<'_>,
         font_size: f32,
         max_width: Option<f32>,
+        intrinsic: bool,
     ) -> (f32, f32) {
         self.access_clock = self.access_clock.wrapping_add(1);
         let now = self.access_clock;
@@ -264,18 +326,7 @@ impl TextMeasurer {
             return entry.measured;
         }
 
-        // At zero width the usual glyph fallback splits every word.
-        // Only the intrinsic query needs word breaks without that fallback.
-        if key.wrap_width_bits == MIN_CONTENT {
-            self.scratch
-                .set_wrap(&mut self.font_system, glyphon::Wrap::Word);
-        }
-        let measured = self.shape(key.text, font_size, max_width, key.weight, key.family);
-        if key.wrap_width_bits == MIN_CONTENT {
-            self.scratch
-                .set_wrap(&mut self.font_system, glyphon::Wrap::WordOrGlyph);
-        }
-
+        let (measured, minimum) = self.measure_miss(key, font_size, max_width, intrinsic);
         // A different key in this slot is replaced, not grown: the cache holds
         // one entry per hash, so a collision is a re-shape for the loser.
         if self.cache.len() >= MAX_MEASURE_CACHE_ENTRIES && !self.cache.contains_key(&hash) {
@@ -290,10 +341,79 @@ impl TextMeasurer {
                 weight: key.weight,
                 family: key.family.map(Box::from),
                 measured,
+                minimum,
                 last_access: now,
             },
         );
         measured
+    }
+
+    fn measure_miss(
+        &mut self,
+        key: &MeasureKey<'_>,
+        font_size: f32,
+        max_width: Option<f32>,
+        intrinsic: bool,
+    ) -> (Dimensions, Option<Dimensions>) {
+        if intrinsic && let Some((natural, minimum)) = self.word_sizes(key, font_size) {
+            return (natural, Some(minimum));
+        }
+        // Size and wrap setters eagerly lay out existing lines. The next
+        // set_text replaces them all, so drop them before changing either.
+        self.scratch.lines.clear();
+        // At zero width the usual glyph fallback splits every word.
+        // Only the intrinsic query needs word breaks without that fallback.
+        if key.wrap_width_bits == MIN_CONTENT {
+            self.scratch
+                .set_wrap(&mut self.font_system, glyphon::Wrap::Word);
+        }
+        let measured = self.shape(key.text, font_size, max_width, key.weight, key.family);
+        let minimum =
+            (intrinsic && is_drawable_size(font_size) && key.text.len() <= SCRATCH_RETAINS_UP_TO)
+                .then(|| self.minimum_from_scratch(font_size, key.family));
+        if key.wrap_width_bits == MIN_CONTENT {
+            self.scratch.lines.clear();
+            self.scratch
+                .set_wrap(&mut self.font_system, glyphon::Wrap::WordOrGlyph);
+        }
+
+        (measured, minimum)
+    }
+
+    /// cosmic-text shapes each word and each separating space independently.
+    /// Reuse those measurements for simple labels. Only accept single-space
+    /// boundaries and words with no possible internal line break. Anything
+    /// requiring bidi resolution or more complex breaks uses the full line.
+    fn word_sizes(&mut self, key: &MeasureKey<'_>, size: f32) -> Option<(Dimensions, Dimensions)> {
+        if !is_drawable_size(size) || key.text.len() > 256 || !key.text.contains(' ') {
+            return None;
+        }
+        let words = key.text.split(' ');
+        if !words.clone().all(|word| {
+            let stem = word
+                .strip_suffix([',', ':', '.', ';', '!', '?'])
+                .unwrap_or(word);
+            !stem.is_empty() && stem.bytes().all(|c| c.is_ascii_alphanumeric())
+        }) {
+            return None;
+        }
+        let mut width = 0.0;
+        let mut widest = 0.0_f32;
+        let mut lines = 0_u16;
+        let (space, height) = self.measure(" ", size, key.weight, key.family);
+        for word in words {
+            let (advance, _) = self.measure(word, size, key.weight, key.family);
+            if advance <= 0.0 {
+                return None;
+            }
+            if lines > 0 {
+                width += space;
+            }
+            width += advance;
+            widest = widest.max(advance);
+            lines += 1;
+        }
+        Some(((width, height), (widest, f32::from(lines) * height)))
     }
 
     /// Drops the half of the cache that was asked for least recently.
@@ -430,6 +550,34 @@ impl TextMeasurer {
             out.push((from, end));
         }
         out
+    }
+
+    fn minimum_from_scratch(&mut self, size: f32, family: Option<&str>) -> (f32, f32) {
+        let fonts = self.fallback.for_family(&mut self.font_system, family);
+        let tab = self.scratch.tab_width();
+        let hinting = self.scratch.hinting();
+        let ellipsize = self.scratch.ellipsize();
+        let mut width = 0.0_f32;
+        let mut count = 0_u32;
+        for line in &mut self.scratch.lines {
+            line.reset_layout();
+            for run in line.layout(
+                fonts,
+                size,
+                Some(0.0),
+                glyphon::Wrap::Word,
+                ellipsize,
+                None,
+                tab,
+                hinting,
+            ) {
+                width = width.max(run.w);
+                count += 1;
+            }
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let height = count.max(1) as f32 * (size * 1.2);
+        (width, height)
     }
 
     /// Shapes `text` through `cosmic-text` and returns its `(width, height)`,
@@ -1005,6 +1153,50 @@ mod tests {
     }
 
     #[test]
+    fn intrinsic_and_fitting_widths_match_independent_layouts() {
+        let mut m = TextMeasurer::new();
+        let mut reference = TextMeasurer::new();
+        for text in [
+            "",
+            "one",
+            "two words",
+            "panel 42: 0 of 8, 1 late",
+            "office ffi 123!",
+            "two words ",
+            "a  b\nc\n",
+            "a\tb",
+            "مرحبا بالعالم",
+            "שלום hello",
+            "日本語 🙂",
+            "a\u{301} ffi",
+        ] {
+            for weight in [400, 700] {
+                let size = 15.5;
+                let natural = m.measure_intrinsic(text, size, weight, None);
+                let count = m.cache_len();
+                assert_eq!(natural, reference.measure(text, size, weight, None));
+                assert_eq!(
+                    m.min_content(text, size, weight, None),
+                    reference.min_content(text, size, weight, None),
+                    "{text:?}"
+                );
+                for width in [natural.0, natural.0 + 100.0, natural.0 * 0.5] {
+                    let measured =
+                        TextSizer::measure(&mut m, text, size, Some(width), weight, None);
+                    assert_eq!(
+                        measured,
+                        reference.measure_wrapped(text, size, Some(width), weight, None),
+                        "{text:?} at {width}"
+                    );
+                    if width >= natural.0 {
+                        assert_eq!(m.cache_len(), count);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn repeated_measures_are_cached() {
         // Re-measuring an unchanged (text, size), which layout does on every
         // render tick, must hit the cache and return an identical result, so a
@@ -1440,13 +1632,17 @@ mod tests {
         let hash = 0xdead_beef_u64;
         for round in 0..3 {
             assert_eq!(
-                m.measure_keyed(hash, &narrow, 16.0, None),
+                m.measure_keyed(hash, &narrow, 16.0, None, false),
                 n,
                 "round {round}"
             );
-            assert_eq!(m.measure_keyed(hash, &wide, 16.0, None), w, "round {round}");
             assert_eq!(
-                m.measure_keyed(hash, &bold_narrow, 16.0, None),
+                m.measure_keyed(hash, &wide, 16.0, None, false),
+                w,
+                "round {round}"
+            );
+            assert_eq!(
+                m.measure_keyed(hash, &bold_narrow, 16.0, None, false),
                 b,
                 "round {round}"
             );

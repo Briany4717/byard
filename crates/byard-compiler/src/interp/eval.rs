@@ -713,6 +713,8 @@ pub struct Interpreter {
     /// call whose name resolves here is a user-view instantiation, not a
     /// container.
     view_table: std::rc::Rc<super::views::ViewTable>,
+    /// The last set of view names captured by a deferred branch or loop.
+    deferred_names: std::rc::Rc<[String]>,
     /// The user views being expanded, bounded by [`MAX_INSTANCE_DEPTH`] to
     /// guard against runaway recursion (RFC-0007 §4). A body lowered later (a
     /// `when` branch, a `for` row, a route) gets back the chain it was written
@@ -1732,6 +1734,7 @@ impl Interpreter {
     /// recorded in [`Interpreter::errors`].
     pub fn load_views(&mut self, views: &[ViewDecl]) -> Vec<CompileError> {
         self.action_cache.clear();
+        self.deferred_names = std::rc::Rc::default();
         self.fn_cache.clear();
         self.faults.clear();
         self.faults.follow(&mut self.ctx);
@@ -2888,6 +2891,10 @@ impl Interpreter {
         // the same expanded concrete node sequence `build_children` laid out, so
         // the flat-id cursor stays in lockstep (RFC-0018).
         if main_id.is_some() {
+            byard_core::profile_scope!(
+                "interp.emit_main",
+                byard_core::telemetry::ScopeKind::Interpreter
+            );
             let mut flat_idx = 0;
             for concrete in self.expand_concrete(tree, pools) {
                 let node_id = flat_ids[flat_idx];
@@ -3027,6 +3034,10 @@ impl Interpreter {
     /// whether anything changed, which keeps the layout tree from being
     /// retained.
     pub(super) fn settle_structure(&mut self, tree: &[RenderNode]) -> bool {
+        byard_core::profile_scope!(
+            "interp.settle_structure",
+            byard_core::telemetry::ScopeKind::Interpreter
+        );
         let mut passes = 0;
         let mut structure_changed = false;
         self.expansion.next_pass();

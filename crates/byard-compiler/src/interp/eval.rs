@@ -1659,6 +1659,7 @@ impl Interpreter {
             measurer.trim_pressure(level);
         }
         if level == byard_core::MemoryPressure::Critical {
+            self.retained.spare_ids = Vec::new();
             self.vector_jit.evict_offscreen();
         }
         self.run_memory_pressure_effects(level);
@@ -2758,7 +2759,8 @@ impl Interpreter {
             && !self.retained.flat_ids.is_empty();
         self.retained.invalidated = false;
 
-        let mut flat_ids = Vec::with_capacity(node_hint);
+        let mut flat_ids = std::mem::take(&mut self.retained.spare_ids);
+        flat_ids.reserve_exact(node_hint);
         let mut overlay_layouts: Vec<OverlayLayout<'_>> = Vec::new();
         let mut root_ids = None;
         let mut retained_used = false;
@@ -2823,7 +2825,7 @@ impl Interpreter {
                 self.when_pools = when_pools;
                 self.nav_pools = nav_pools;
             }
-            self.retained.flat_ids.clear();
+            self.retained.flat_ids = Vec::new();
             self.retained.viewport = None;
             self.retained.shape = None;
             frame.set_atlas_paths(path_delta(
@@ -2880,8 +2882,6 @@ impl Interpreter {
         // paints, so an element written before it can follow.
         self.publish_named_states(&named);
 
-        self.retained.flat_ids.clear();
-        self.retained.flat_ids.extend_from_slice(&flat_ids);
         self.retained.viewport = Some((width, height));
         self.retained.shape = Some(shape);
         self.retained.dark = Some(self.theme_is_dark());
@@ -2915,6 +2915,14 @@ impl Interpreter {
                     pools,
                 );
             }
+        }
+
+        // Paint is done with the new sequence. Rotate the two buffers so the
+        // next walk can compare against it without copying the whole tree.
+        let mut spare = std::mem::replace(&mut self.retained.flat_ids, flat_ids);
+        spare.clear();
+        if spare.capacity() / 4 <= self.retained.flat_ids.len() {
+            self.retained.spare_ids = spare;
         }
 
         // RFC-0036 `width: match(ref)`: the anchors' rects are facts now, so a

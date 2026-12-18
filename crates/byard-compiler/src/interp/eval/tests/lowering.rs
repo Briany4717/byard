@@ -558,3 +558,28 @@ fn static_layout_skips_capture_but_each_child_keeps_its_instance() {
         assert!((texts[3].font_size - 24.0).abs() < f32::EPSILON);
     }
 }
+
+#[test]
+fn layout_rotates_id_buffers_without_changing_retained_order() {
+    let (mut interp, tree) =
+        lower_named(r#"View Main() { Row { Text("one") Text("two") } }"#, "Main");
+    let mut frame = byard_core::frame::RenderFrame::new();
+    let mut draw = |interp: &mut Interpreter| {
+        frame.clear();
+        interp.tick();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+    };
+    draw(&mut interp);
+    let first = interp.retained.flat_ids.as_ptr();
+    let expected = interp.retained.flat_ids.clone();
+    assert_eq!(expected.len(), 3);
+    draw(&mut interp);
+    assert_eq!(interp.retained.spare_ids.as_ptr(), first);
+    draw(&mut interp);
+    assert_eq!(interp.retained.flat_ids.as_ptr(), first);
+    assert_eq!(interp.retained.flat_ids, expected);
+    interp.handle_memory_pressure(byard_core::MemoryPressure::Critical);
+    assert_eq!(interp.retained.spare_ids.capacity(), 0);
+    draw(&mut interp);
+    assert_eq!(interp.retained.flat_ids, expected);
+}

@@ -92,3 +92,8 @@ missing_errors_doc      = "allow"
 # and a debugger still sees every variable.
 [profile.dev.package."*"]
 opt-level = 2
+
+# Optimize the interpreter as one unit so LLVM can share code across the
+# expression and collection paths linked into each application.
+[profile.release.package.byard-compiler]
+codegen-units = 1

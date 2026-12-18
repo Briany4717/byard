@@ -2394,6 +2394,13 @@ impl Interpreter {
     /// (used by intrinsics and by tests).
     pub fn bind_value(&mut self, expr: &Expr) -> ScopeId {
         let target = self.next_target();
+        if let Expr::Ident(name, _) = expr
+            && !self.is_local_param(name)
+            && let Some(source) = self.env.lookup(name)
+            && let Some(scope) = self.ctx.bind_source(target, source)
+        {
+            return scope;
+        }
         let compute = self.lower_expr(expr, None);
         self.ctx.open_value_binding(target, compute)
     }

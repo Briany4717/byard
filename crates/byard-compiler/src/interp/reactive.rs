@@ -30,8 +30,9 @@
 //! borrow checker is satisfied without `RefCell` and a self-read cycle is caught
 //! by the `evaluating` trip-wire (§6) rather than aliasing.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use smallvec::SmallVec;
 
@@ -124,7 +125,36 @@ impl Shown {
 
 /// A computation: re-walked to produce a [`Value`], recording its reads as
 /// subscriptions while it runs.
-type Compute = Box<dyn FnMut(&mut ReactiveCtx) -> Value>;
+type Compute = Box<dyn FnMut(&mut ReactiveCtx) -> Snapshot>;
+
+/// Lists cross the source, projection and write log boundaries unchanged.
+/// Share them until an owned public read. Keep scalars and empty lists inline.
+#[derive(Clone, PartialEq)]
+enum Snapshot {
+    Inline(Value),
+    List(Rc<Value>),
+}
+
+impl Snapshot {
+    fn new(value: Value) -> Self {
+        if matches!(&value, Value::List(items) if !items.is_empty()) {
+            Self::List(Rc::new(value))
+        } else {
+            Self::Inline(value)
+        }
+    }
+
+    fn value(&self) -> &Value {
+        match self {
+            Self::Inline(v) => v,
+            Self::List(v) => v,
+        }
+    }
+}
+
+fn computation(mut compute: impl FnMut(&mut ReactiveCtx) -> Value + 'static) -> Compute {
+    Box::new(move |ctx| Snapshot::new(compute(ctx)))
+}
 
 /// Mounts a `when` branch, returning the scope ids it created (so they can be
 /// dropped on the next toggle).
@@ -160,11 +190,11 @@ enum ScopeKind {
     /// Projects an expression into one `RenderFrame` field.
     ValueBinding {
         target: FrameTarget,
-        last_written: Option<Value>,
+        last_written: Option<Snapshot>,
     },
     /// A `let`/`fn` computed value: pull-based, memoized.
     Memo {
-        cache: Value,
+        cache: Snapshot,
         subs: SmallVec<[ScopeId; 4]>,
         evaluating: bool,
     },
@@ -196,7 +226,7 @@ struct Scope {
 
 /// A reactive source: a value plus the scopes subscribed to it.
 struct SignalCell {
-    value: Value,
+    value: Snapshot,
     subscribers: SmallVec<[ScopeId; 4]>,
     /// The [`ReactiveCtx::seq`] of the last write (RFC-0068 §5: what a surface
     /// asks to know whether something it read has changed since it drew).
@@ -265,7 +295,9 @@ pub struct ReactiveCtx {
     /// Observability for the fixtures: how many frame-field writes the last
     /// pull(s) performed (the value-equality cut means an unchanged projection
     /// records nothing).
-    frame_writes: Vec<(FrameTarget, Value)>,
+    frame_writes: Vec<(FrameTarget, Snapshot)>,
+    /// Materialize the public owned log only when a caller inspects it.
+    inspected_writes: OnceCell<Vec<(FrameTarget, Value)>>,
     /// Cumulative count of *effective* mark visits (a scope dirtied for the
     /// first time), to prove the cascade is idempotent and never exponential.
     mark_effective: u32,
@@ -327,7 +359,7 @@ impl ReactiveCtx {
         self.edits += 1;
         let id = SignalId(self.signals.len() as u32);
         self.signals.push(SignalCell {
-            value: initial,
+            value: Snapshot::new(initial),
             subscribers: SmallVec::new(),
             written: 0,
         });
@@ -424,7 +456,17 @@ impl ReactiveCtx {
     /// of a `for` row that left the list. Marking would dirty scopes that are
     /// not on screen, to compute a value nobody will look at.
     pub fn reset_signal_silent(&mut self, sig: SignalId, value: Value) {
-        self.signals[sig.0 as usize].value = value;
+        self.signals[sig.0 as usize].value = Snapshot::new(value);
+    }
+
+    /// Recover an item after evaluating its key. The scratch signal is private
+    /// to that expression and needs no subscriber notification.
+    pub(super) fn take_scratch(&mut self, sig: SignalId) -> Value {
+        let cell = &mut self.signals[sig.0 as usize];
+        match std::mem::replace(&mut cell.value, Snapshot::Inline(Value::Unit)) {
+            Snapshot::Inline(value) => value,
+            Snapshot::List(value) => Rc::unwrap_or_clone(value),
+        }
     }
 
     /// Opens a computed memo (`let`/`fn`). Starts dirty: its first read
@@ -435,11 +477,11 @@ impl ReactiveCtx {
     ) -> ScopeId {
         self.push_scope(
             ScopeKind::Memo {
-                cache: Value::Unit,
+                cache: Snapshot::Inline(Value::Unit),
                 subs: SmallVec::new(),
                 evaluating: false,
             },
-            Some(Box::new(compute)),
+            Some(computation(compute)),
             None,
         )
     }
@@ -451,12 +493,27 @@ impl ReactiveCtx {
         target: FrameTarget,
         compute: impl FnMut(&mut ReactiveCtx) -> Value + 'static,
     ) -> ScopeId {
+        self.open_projection(target, computation(compute))
+    }
+
+    /// A bare source needs the same dependency tracking as an expression,
+    /// but can pass its immutable list straight to the projection.
+    pub(super) fn bind_source(&mut self, target: FrameTarget, source: &Value) -> Option<ScopeId> {
+        let compute: Compute = match *source {
+            Value::Signal(sig) => Box::new(move |ctx| ctx.signal_snapshot(sig).clone()),
+            Value::Memo(m) => Box::new(move |ctx| ctx.memo_snapshot(m).clone()),
+            _ => return None,
+        };
+        Some(self.open_projection(target, compute))
+    }
+
+    fn open_projection(&mut self, target: FrameTarget, compute: Compute) -> ScopeId {
         let id = self.push_scope(
             ScopeKind::ValueBinding {
                 target,
                 last_written: None,
             },
-            Some(Box::new(compute)),
+            Some(compute),
             None,
         );
         self.dirty_bindings.push(id);
@@ -475,7 +532,7 @@ impl ReactiveCtx {
             ScopeKind::Structural {
                 kind: StructuralKind::When,
             },
-            Some(Box::new(cond)),
+            Some(computation(cond)),
             Some(Mount::When {
                 then: Box::new(then),
                 els,
@@ -498,7 +555,7 @@ impl ReactiveCtx {
             ScopeKind::Structural {
                 kind: StructuralKind::For,
             },
-            Some(Box::new(iter)),
+            Some(computation(iter)),
             Some(Mount::For {
                 item: Box::new(item),
                 children: Vec::new(),
@@ -547,7 +604,7 @@ impl ReactiveCtx {
         s: ScopeId,
         compute: impl FnMut(&mut ReactiveCtx) -> Value + 'static,
     ) {
-        self.computes[s.index()] = Some(Box::new(compute));
+        self.computes[s.index()] = Some(computation(compute));
         self.scopes[s.index()].dirty = true;
     }
 
@@ -560,6 +617,10 @@ impl ReactiveCtx {
 
     /// Track the read even when only a field of the signal is needed.
     pub(super) fn read_signal_ref(&mut self, sig: SignalId) -> &Value {
+        self.signal_snapshot(sig).value()
+    }
+
+    fn signal_snapshot(&mut self, sig: SignalId) -> &Snapshot {
         if let Some((signals, _)) = &mut self.read_log {
             signals.push(sig);
         }
@@ -570,7 +631,7 @@ impl ReactiveCtx {
             self.subscribe_signal(sig, s);
             self.record_dep(s, Dep::Signal(sig));
         }
-        self.peek_signal_ref(sig)
+        &self.signals[sig.0 as usize].value
     }
 
     /// Reads a memo, subscribing the current scope to it and pulling it on
@@ -581,6 +642,10 @@ impl ReactiveCtx {
 
     /// Pull and track the memo before borrowing its current value.
     pub(super) fn read_memo_ref(&mut self, m: ScopeId) -> &Value {
+        self.memo_snapshot(m).value()
+    }
+
+    fn memo_snapshot(&mut self, m: ScopeId) -> &Snapshot {
         if let Some((_, memos)) = &mut self.read_log {
             memos.push(m);
         }
@@ -590,7 +655,7 @@ impl ReactiveCtx {
         // A memo whose screen has been popped reads as nothing, never as the
         // scope that has since taken its slot (see [`ScopeId`]).
         if !self.is_live(m) {
-            return &Value::Unit;
+            return &Snapshot::Inline(Value::Unit);
         }
         if let Some(s) = CURRENT_SCOPE.with(Cell::get) {
             self.subscribe_memo(m, s);
@@ -611,7 +676,7 @@ impl ReactiveCtx {
         }
         match &self.scopes[m.index()].kind {
             ScopeKind::Memo { cache, .. } => cache,
-            _ => &Value::Unit,
+            _ => &Snapshot::Inline(Value::Unit),
         }
     }
 
@@ -627,7 +692,7 @@ impl ReactiveCtx {
 
     /// Compare a slot without subscribing to it or copying its contents.
     pub(super) fn peek_signal_ref(&self, sig: SignalId) -> &Value {
-        &self.signals[sig.0 as usize].value
+        self.signals[sig.0 as usize].value.value()
     }
 
     /// Writes a new value to a signal and runs the synchronous mark cascade
@@ -639,7 +704,7 @@ impl ReactiveCtx {
         }
         self.seq += 1;
         let cell = &mut self.signals[sig.0 as usize];
-        cell.value = value;
+        cell.value = Snapshot::new(value);
         cell.written = self.seq;
         self.mark(sig);
     }
@@ -736,6 +801,7 @@ impl ReactiveCtx {
     pub fn begin_tick(&mut self) -> u32 {
         self.epoch += 1;
         self.frame_writes.clear();
+        self.inspected_writes.take();
         self.epoch
     }
 
@@ -823,12 +889,14 @@ impl ReactiveCtx {
     /// What the value binding `s` last projected.
     fn projected(&self, s: ScopeId) -> Option<&Value> {
         match &self.scope(s)?.kind {
-            ScopeKind::ValueBinding { last_written, .. } => last_written.as_ref(),
+            ScopeKind::ValueBinding { last_written, .. } => {
+                last_written.as_ref().map(Snapshot::value)
+            }
             _ => None,
         }
     }
 
-    fn write_frame_field(&mut self, s: ScopeId, v: Value) {
+    fn write_frame_field(&mut self, s: ScopeId, v: Snapshot) {
         let target = match &self.scopes[s.index()].kind {
             ScopeKind::ValueBinding { target, .. } => *target,
             _ => return,
@@ -844,13 +912,14 @@ impl ReactiveCtx {
             }
             self.seq += 1;
             self.scopes[s.index()].changed = self.seq;
+            self.inspected_writes.take();
             self.frame_writes.push((target, v));
         }
     }
 
     // ── scope evaluation with dynamic-dep clearing (§3) ─────────────────
 
-    fn evaluate_scope(&mut self, s: ScopeId) -> Value {
+    fn evaluate_scope(&mut self, s: ScopeId) -> Snapshot {
         self.supersede(s);
         self.clear_deps(s);
         let mut compute = self.computes[s.index()]
@@ -909,7 +978,7 @@ impl ReactiveCtx {
                 },
                 StructuralKind::When,
             ) => {
-                let take = value.as_bool().unwrap_or(false);
+                let take = value.value().as_bool().unwrap_or(false);
                 if *active != Some(take) {
                     for child in children.drain(..) {
                         self.drop_scope(child);
@@ -929,8 +998,7 @@ impl ReactiveCtx {
                 for child in children.drain(..) {
                     self.drop_scope(child);
                 }
-                let items = value.as_list().map(<[Value]>::to_vec).unwrap_or_default();
-                for it in &items {
+                for it in value.value().as_list().unwrap_or_default() {
                     let mut mounted = item(self, it);
                     children.append(&mut mounted);
                 }
@@ -987,7 +1055,7 @@ impl ReactiveCtx {
         // Replaced, not just flagged dead: a memo's cache or a binding's last
         // value can be a whole list or record.
         scope.kind = ScopeKind::Memo {
-            cache: Value::Unit,
+            cache: Snapshot::Inline(Value::Unit),
             subs: SmallVec::new(),
             evaluating: false,
         };
@@ -1036,7 +1104,7 @@ impl ReactiveCtx {
         }
     }
 
-    fn set_memo_cache(&mut self, m: ScopeId, v: Value) {
+    fn set_memo_cache(&mut self, m: ScopeId, v: Snapshot) {
         if let ScopeKind::Memo { cache, .. } = &mut self.scopes[m.index()].kind {
             *cache = v;
         }
@@ -1141,7 +1209,12 @@ impl ReactiveCtx {
     /// [`ReactiveCtx::begin_tick`].
     #[must_use]
     pub fn frame_writes(&self) -> &[(FrameTarget, Value)] {
-        &self.frame_writes
+        self.inspected_writes.get_or_init(|| {
+            self.frame_writes
+                .iter()
+                .map(|(target, snapshot)| (*target, snapshot.value().clone()))
+                .collect()
+        })
     }
 
     /// Cumulative count of *effective* mark visits (each scope dirtied once),

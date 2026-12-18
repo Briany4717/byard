@@ -3,6 +3,7 @@
 //! See the module-level documentation in [`super`] for the design intent
 //! and lifecycle contract.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -288,9 +289,9 @@ pub struct GridItemPlacement {
 /// available width. `fallback` is the natural single-line size, used only when
 /// `compute` is called without a sizer (e.g. layout-only unit tests).
 #[derive(Debug, Clone)]
-pub struct TextLeaf {
+pub struct TextLeaf<T = String> {
     /// The string to shape.
-    pub content: String,
+    pub content: T,
     /// Font size in logical pixels.
     pub font_size: f32,
     /// Typographic weight on the CSS axis, `100..=900` (RFC-0034). Part of the
@@ -308,6 +309,20 @@ pub struct TextLeaf {
     /// text takes. The measured height is capped at that many lines of the
     /// text's line height, 1.2 times its size.
     pub max_lines: Option<u32>,
+}
+
+impl<T> TextLeaf<T> {
+    fn map_content<U>(self, convert: impl FnOnce(T) -> U) -> TextLeaf<U> {
+        TextLeaf {
+            content: convert(self.content),
+            font_size: self.font_size,
+            weight: self.weight,
+            family: self.family,
+            width: self.width,
+            fallback: self.fallback,
+            max_lines: self.max_lines,
+        }
+    }
 }
 
 /// The box a `Text` leaf takes part in layout with, beyond its content: what
@@ -1416,9 +1431,10 @@ impl LayoutAtlas {
         fingerprint: u64,
         style: Style,
         children: &[AtlasNodeId],
-        text: Option<TextLeaf>,
+        text: Option<TextLeaf<Cow<'_, str>>>,
     ) -> Result<AtlasNodeId, AtlasError> {
         let Some(cursor) = self.retained.as_ref().map(|r| r.cursor) else {
+            let text = text.map(|spec| spec.map_content(Cow::into_owned));
             return self.create_node(kind, fingerprint, style, children, text);
         };
 
@@ -1451,7 +1467,8 @@ impl LayoutAtlas {
             self.layout_fingerprints[cursor] = fingerprint;
             self.restyled.insert(id.node_id);
             if let Some(spec) = text {
-                self.text_specs.insert(id.node_id, spec);
+                self.text_specs
+                    .insert(id.node_id, spec.map_content(Cow::into_owned));
             }
             self.mark_layout_dirty(cursor, id);
         }
@@ -1680,6 +1697,25 @@ impl LayoutAtlas {
     pub fn add_text_leaf_boxed(
         &mut self,
         spec: TextLeaf,
+        boxed: TextBox,
+    ) -> Result<AtlasNodeId, AtlasError> {
+        self.add_text_leaf_cow(spec.map_content(Cow::Owned), boxed)
+    }
+
+    /// Like [`Self::add_text_leaf_boxed`], borrowing content until the atlas
+    /// needs to store a new or changed leaf. An unchanged retained leaf
+    /// keeps its string from the previous build.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the atlas is in the computed state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if placement fails or the retained slot mismatches.
+    pub fn add_text_leaf_cow(
+        &mut self,
+        spec: TextLeaf<Cow<'_, str>>,
         boxed: TextBox,
     ) -> Result<AtlasNodeId, AtlasError> {
         self.assert_building("add_text_leaf");

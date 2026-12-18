@@ -504,3 +504,38 @@ fn a_flex_item_changed_or_dropped_between_retained_builds_is_followed() {
         first_width(&atlas)
     );
 }
+
+#[test]
+fn borrowed_text_survives_its_source_and_tracks_retained_edits() {
+    let mut atlas = LayoutAtlas::new();
+    for (i, label) in ["before", "before", "after"].iter().enumerate() {
+        if i != 0 {
+            atlas.begin_retained_build();
+        }
+        let id = {
+            let source = String::from(*label);
+            atlas
+                .add_text_leaf_cow(
+                    TextLeaf {
+                        content: std::borrow::Cow::Borrowed(&source),
+                        font_size: 14.0,
+                        weight: 400,
+                        family: None,
+                        width: None,
+                        fallback: (10.0, 14.0),
+                        max_lines: None,
+                    },
+                    super::TextBox::default(),
+                )
+                .unwrap()
+        };
+        atlas.set_root(id).unwrap();
+        if i == 0 {
+            atlas.compute(Viewport::new(200.0, 200.0)).unwrap();
+        } else {
+            assert!(atlas.end_retained_build());
+            assert_eq!(atlas.layout_dirty_targets().len(), usize::from(i == 2));
+        }
+        assert_eq!(atlas.text_specs[&id.node_id].content, *label);
+    }
+}

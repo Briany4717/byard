@@ -80,7 +80,7 @@ impl Interpreter {
     /// Measures `text`, wrapping to `max_width` logical pixels when `Some`
     /// (RFC-0018 text wrap). Returns the wrapped `(width, height)`.
     pub(super) fn measure_text_wrapped(
-        &mut self,
+        &self,
         text: &str,
         font_size: f32,
         max_width: Option<f32>,

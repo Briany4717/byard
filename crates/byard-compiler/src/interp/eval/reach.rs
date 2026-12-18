@@ -45,6 +45,7 @@ struct Row<'a> {
     start: usize,
     /// Whether the scroll has put all of it out of sight.
     clipped: bool,
+    probe: Probe,
 }
 
 /// What painting a clipped subtree would make reachable.
@@ -77,54 +78,44 @@ impl Interpreter {
         };
         let slot = self.anim_slot;
         let mut at = start;
-        let rows: Vec<Row<'_>> = children
-            .map(|child| {
-                self.anim_slot = child.slot;
-                let start = at;
-                at += self.flat_len(child.node, pools);
-                // Where it is drawn, not only where it was laid out: its own
-                // `translate` can bring it into view from a slot that is off
-                // screen.
-                let clipped = flat_ids.get(start).is_some_and(|&id| {
-                    let drawn = self.child_drawn_transform(child.node, id, transform);
-                    self.child_fully_clipped(id, drawn, clip)
-                });
-                Row {
-                    child,
-                    start,
-                    clipped,
-                }
-            })
-            .collect();
+        // A clipped row often has just two labels. Keep their checks inline.
+        let mut rows = smallvec::SmallVec::<[Row<'_>; 2]>::with_capacity(children.size_hint().0);
+        for child in children {
+            self.anim_slot = child.slot;
+            let start = at;
+            at += self.flat_len(child.node, pools);
+            // Where it is drawn, not only where it was laid out: its own
+            // `translate` can bring it into view from a slot that is off
+            // screen.
+            let clipped = flat_ids.get(start).is_some_and(|&id| {
+                let drawn = self.child_drawn_transform(child.node, id, transform);
+                self.child_fully_clipped(id, drawn, clip)
+            });
+            rows.push(Row {
+                child,
+                start,
+                clipped,
+                probe: Probe::default(),
+            });
+        }
         self.anim_slot = slot;
         if !rows.iter().any(|r| r.clipped) {
             return Vec::new();
         }
-        let reachable = self.reachable_rows(&rows, flat_ids, pools);
-        rows.iter()
-            .zip(reachable)
-            .map(|(row, reachable)| row.clipped && !reachable)
-            .collect()
+        for row in rows.iter_mut().filter(|r| r.clipped) {
+            row.probe = self.probe(row.child.node, row.child.slot, pools);
+        }
+        self.clipped_out(&rows, flat_ids, pools)
     }
 
-    /// Which of the clipped `rows` are painted all the same, for the keyboard.
-    fn reachable_rows(
+    /// Clipped rows stay painted if the keyboard needs to reach them.
+    fn clipped_out(
         &mut self,
         rows: &[Row<'_>],
         flat_ids: &[AtlasNodeId],
         pools: Pools<'_>,
     ) -> Vec<bool> {
-        let mut paint = vec![false; rows.len()];
-        let probes: Vec<Probe> = rows
-            .iter()
-            .map(|r| {
-                if r.clipped {
-                    self.probe(r.child.node, r.child.slot, pools)
-                } else {
-                    Probe::default()
-                }
-            })
-            .collect();
+        let mut omit: Vec<bool> = rows.iter().map(|r| r.clipped && !r.probe.asks).collect();
         let focused = self.router.focused();
         let holder = focused.and_then(|elem| {
             rows.iter().position(|r| {
@@ -137,8 +128,8 @@ impl Interpreter {
         });
 
         let mut take = |range: &mut dyn Iterator<Item = usize>| {
-            for i in range.filter(|&i| probes[i].focusable).take(MARGIN) {
-                paint[i] = true;
+            for i in range.filter(|&i| rows[i].probe.focusable).take(MARGIN) {
+                omit[i] = false;
             }
         };
         let n = rows.len();
@@ -153,12 +144,9 @@ impl Interpreter {
         if let Some(held) = holder {
             take(&mut (0..held).rev());
             take(&mut (held + 1..n));
-            paint[held] = true;
+            omit[held] = false;
         }
-        for (paint, probe) in paint.iter_mut().zip(&probes) {
-            *paint |= probe.asks;
-        }
-        paint
+        omit
     }
 
     /// Looks through the subtree at `node`, expanded under `slot`, for anything

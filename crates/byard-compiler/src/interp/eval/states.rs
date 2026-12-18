@@ -137,15 +137,18 @@ pub(super) fn inherit_state_motion(base: &mut Vec<Attr>, blocks: &mut [StateBloc
 /// block's `bg:`/`scale:`/… is checked against the intrinsic's §5 contract just
 /// like an inline attribute. Never emitted, rendering keeps base and states
 /// separate so states resolve per-frame against the live mask.
-pub(super) fn attrs_with_states(base: &[Attr], states: &[StateBlock]) -> Vec<Attr> {
+pub(super) fn attrs_with_states<'a>(
+    base: &'a [Attr],
+    states: &[StateBlock],
+) -> std::borrow::Cow<'a, [Attr]> {
     if states.is_empty() {
-        return base.to_vec();
+        return std::borrow::Cow::Borrowed(base);
     }
     let mut all = base.to_vec();
     for sb in states {
         all.extend(sb.attrs.iter().cloned());
     }
-    all
+    std::borrow::Cow::Owned(all)
 }
 
 /// The `StyleState` bit a single [`StyleStateKind`] maps to (RFC-0024).
@@ -759,5 +762,28 @@ impl Interpreter {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod validation_attrs_tests {
+    use super::*;
+    use crate::diagnostics::Span;
+
+    #[test]
+    fn stateless_validation_borrows_base_attributes() {
+        let span = Span::new(0, 0);
+        let base = [Attr {
+            name: Symbol::intern("width"),
+            axis: None,
+            kind: AttrKind::Prop {
+                value: Expr::IntLit(12, span),
+            },
+            span,
+        }];
+        assert!(matches!(
+            attrs_with_states(&base, &[]),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 }

@@ -62,6 +62,11 @@ impl EditionMap {
 type Migration = fn(&str) -> Option<String>;
 
 impl Edition {
+    /// Integer overflow wraps in the baseline edition and saturates from 2027.
+    pub(crate) fn saturates(self) -> bool {
+        self >= Self::E2027
+    }
+
     /// The edition of a project that names none.
     pub const BASELINE: Self = Self::E2026;
     /// The newest edition there is.

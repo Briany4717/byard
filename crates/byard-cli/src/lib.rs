@@ -97,6 +97,9 @@ enum Command {
     },
     /// Bake the AOT vector atlas for the project (RFC-0009 §4).
     Build {
+        /// Emit a strict native Rust view module on stdout instead of baking vectors.
+        #[arg(long)]
+        emit_rust: bool,
         /// Path to a `.byd` file or project dir. Defaults to `byard.toml`.
         file: Option<PathBuf>,
     },
@@ -539,6 +542,13 @@ pub fn main() {
     let matches = <Cli as clap::CommandFactory>::command().get_matches();
     let cli =
         <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let rust_output = matches!(
+        cli.command,
+        Command::Build {
+            emit_rust: true,
+            ..
+        }
+    );
     let result = match cli.command {
         Command::New { name } => commands::new::run(&name),
         Command::Dev {
@@ -565,7 +575,7 @@ pub fn main() {
             }
         }
         Command::Fix { path } => commands::fix::run(path.as_deref()),
-        Command::Build { file } => commands::build::run(file.as_deref()),
+        Command::Build { file, emit_rust } => commands::build::run(file.as_deref(), emit_rust),
         Command::Bundle {
             path,
             bin,
@@ -687,7 +697,11 @@ pub fn main() {
         // An empty message is a silent failure sentinel (e.g. `check` already
         // printed rustc-style diagnostics), just set the exit code.
         if !e.is_empty() {
-            style::err(&e);
+            if rust_output {
+                eprintln!("{e}");
+            } else {
+                style::err(&e);
+            }
         }
         std::process::exit(1);
     }

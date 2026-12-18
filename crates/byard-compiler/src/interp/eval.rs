@@ -1719,7 +1719,7 @@ impl Interpreter {
     /// Whether an `Int` that overflows in what is written at `at` stops at the
     /// end of its range, as the edition of that file says (2027), and not wraps.
     pub(super) fn saturates(&self, at: Span) -> bool {
-        self.editions.at(at) >= crate::edition::Edition::E2027
+        self.editions.at(at).saturates()
     }
 
     /// Whether `name` is currently bound by a lambda, block `let`, `for`, or

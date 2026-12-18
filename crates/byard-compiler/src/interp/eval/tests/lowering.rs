@@ -458,3 +458,42 @@ fn text_methods_follow_the_rules_of_rfc_0047() {
         assert_eq!(shown(expr), want, "{expr}");
     }
 }
+
+#[test]
+fn filtered_projections_preserve_order_and_track_source_and_predicate() {
+    let (mut interp, tree) = lower_named(
+        r#"View V() {
+        var threshold = 1
+        var rows = [{ id: 3, rank: 1 }, { id: 2, rank: 1 }, { id: 4, rank: 0 }]
+        let ids = rows.filter(r => r.id > threshold).map(r => r.id)
+        let ordered = rows.filter(r => r.id > threshold).sortBy(r => r.rank)
+        Text("{ids.len}:{ids[0]}:{ordered[0].id}:{ordered[1].id}:{ordered[2].id}")
+    }"#,
+        "V",
+    );
+    let mut frame = byard_core::frame::RenderFrame::new();
+    let threshold = interp.var_signal(&Symbol::intern("threshold")).unwrap();
+    let rows = interp.var_signal(&Symbol::intern("rows")).unwrap();
+    let mut draw = |interp: &mut Interpreter| {
+        interp.tick();
+        frame.clear();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+        frame.texts()[0].text.clone()
+    };
+    assert_eq!(draw(&mut interp), "3:3:4:3:2");
+    interp.write_var(threshold, Value::Int(2));
+    assert!(draw(&mut interp).starts_with("2:3:4:3:"));
+    interp.write_var(rows, Value::List(vec![]));
+    assert!(draw(&mut interp).starts_with("0:"));
+}
+
+#[test]
+fn nested_list_queries_restore_the_outer_record() {
+    let src = r#"View V() {
+        var rows = [{ id: 2 }, { id: 1 }]
+        let ranks = rows.map(r => rows.filter(s => s.id < r.id).len + r.id)
+        let picked = rows.find(r => r.id == 1)
+        Text("{ranks[0]}:{ranks.get(1)}:{picked.id}:{rows[0].id}")
+    }"#;
+    assert_eq!(first_text(src, "V"), "3:1:1:2");
+}

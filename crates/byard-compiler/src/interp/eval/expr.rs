@@ -14,7 +14,7 @@ use super::{CURRENT_PAYLOAD, IN_ARM, Interpreter, LAMBDA_ARGS, Lowered, RETURNIN
 use crate::diagnostics::{CompileError, Span};
 use crate::interp::env::{AstId, Env, SignalId, Value};
 use crate::interp::events::Action;
-use crate::interp::reactive::untrack;
+use crate::interp::reactive::{Dep, Snapshot, untrack};
 use crate::parser::ast::{
     AssignOp, BinOp, CHANGE_ITEM, Expr, NumFormat, PUT_ITEM, PostfixOp, StrPart, Type, UnOp,
 };
@@ -896,17 +896,24 @@ impl Interpreter {
             // Indexing `base[index]` (RFC-0027 §4). Out-of-range or a
             // non-list/non-int index degrades to `Unit`, never a panic.
             Expr::Index { base, index, .. } => {
-                let mut bc = self.lower_expr(base, payload_name);
-                let mut ic = self.lower_expr(index, payload_name);
                 let graphemes = self.counts_graphemes(expr.span());
                 let (faults, at) = (self.fault_sink(), expr.span());
-                Box::new(move |ctx| {
-                    let (base, index) = (bc(ctx), ic(ctx));
+                let read = move |base: &Value, index: Value| {
                     if let Some(faults) = &faults {
-                        faults.index(&base, &index, graphemes, at);
+                        faults.index(base, &index, graphemes, at);
                     }
-                    index_value(&base, &index, graphemes)
-                })
+                    index_value(base, &index, graphemes)
+                };
+                if let Some(source) = self.direct_source(base, payload_name) {
+                    let mut ic = self.lower_expr(index, payload_name);
+                    return Box::new(move |ctx| {
+                        let snapshot = ctx.source_snapshot(source).clone();
+                        read(snapshot.value(), ic(ctx))
+                    });
+                }
+                let mut bc = self.lower_expr(base, payload_name);
+                let mut ic = self.lower_expr(index, payload_name);
+                Box::new(move |ctx| read(&bc(ctx), ic(ctx)))
             }
             // A record literal `{ ..spread, k: v }` (RFC-0027 §6): the spread's
             // fields seed the record, then written fields append/override, all
@@ -1439,8 +1446,14 @@ impl Interpreter {
                 data_member(value, &field, graphemes)
             };
             match &mut source {
-                Source::Payload => CURRENT_PAYLOAD
-                    .with(|cell| project(cell.borrow().as_ref().unwrap_or(&Value::Unit))),
+                Source::Payload => CURRENT_PAYLOAD.with(|cell| {
+                    project(
+                        cell.borrow()
+                            .as_ref()
+                            .or_else(|| ctx.current_item())
+                            .unwrap_or(&Value::Unit),
+                    )
+                }),
                 Source::Signal(sig) => project(ctx.read_signal_ref(*sig)),
                 Source::Memo(scope) => project(ctx.read_memo_ref(*scope)),
                 Source::Computed(run) => project(&run(ctx)),
@@ -1869,8 +1882,14 @@ impl Interpreter {
     fn lower_ident(&self, name: &Symbol, payload_name: Option<&Symbol>) -> Lowered {
         if let Some(pname) = payload_name {
             if pname == name {
-                return Box::new(move |_| {
-                    CURRENT_PAYLOAD.with(|cell| cell.borrow().clone().unwrap_or(Value::Unit))
+                return Box::new(move |ctx| {
+                    CURRENT_PAYLOAD.with(|cell| {
+                        cell.borrow()
+                            .as_ref()
+                            .or_else(|| ctx.current_item())
+                            .cloned()
+                            .unwrap_or(Value::Unit)
+                    })
                 });
             }
         }
@@ -2867,6 +2886,104 @@ impl Interpreter {
         }
     }
 
+    fn direct_source(&self, base: &Expr, payload: Option<&Symbol>) -> Option<Dep> {
+        let Expr::Ident(name, _) = base else {
+            return None;
+        };
+        if payload == Some(name) || self.is_local_param(name) {
+            return None;
+        }
+        match self.env.lookup(name)? {
+            Value::Signal(sig) => Some(Dep::Signal(*sig)),
+            Value::Memo(m) => Some(Dep::Memo(*m)),
+            _ => None,
+        }
+    }
+
+    /// A direct source already has a shared snapshot. Keep indices through
+    /// filter().map() so the predicate still finishes before any mapping
+    /// begins, without cloning records that neither stage returns.
+    fn lower_shared_list(
+        &mut self,
+        base: &Expr,
+        method: &str,
+        args: &[crate::parser::ast::Arg],
+    ) -> Option<Lowered> {
+        let (source, predicate) = match base {
+            Expr::Call { callee, args, .. } if matches!(method, "map" | "sortBy") => {
+                let Expr::Member { base, field, .. } = callee.as_ref() else {
+                    return None;
+                };
+                if field.as_str() != "filter" {
+                    return None;
+                }
+                let Expr::Lambda { params, body, .. } = &args.first()?.value else {
+                    return None;
+                };
+                (base.as_ref(), Some((params.first(), body)))
+            }
+            _ => (base, None),
+        };
+        let source = self.direct_source(source, None)?;
+        let Expr::Lambda { params, body, .. } = &args.first()?.value else {
+            return None;
+        };
+        let mut filter = predicate.map(|(param, body)| self.lower_value(body, param));
+        let mut run = self.lower_value(body, params.first());
+        let find = method == "find";
+        let map = method == "map";
+        let sort = method == "sortBy";
+        Some(Box::new(move |ctx| {
+            let Snapshot::List(list) = ctx.source_snapshot(source).clone() else {
+                return if find {
+                    Value::Unit
+                } else {
+                    Value::List(Vec::new())
+                };
+            };
+            let Some(items) = list.as_list() else {
+                return Value::Unit;
+            };
+            let outer = ctx.list_item.replace((std::rc::Rc::clone(&list), 0));
+            let payload = CURRENT_PAYLOAD.with(std::cell::RefCell::take);
+            let mut call = |index, body: &mut Lowered| {
+                if let Some((_, i)) = &mut ctx.list_item {
+                    *i = index;
+                }
+                body(ctx)
+            };
+            let result = if sort || map {
+                // Preserve the two evaluation phases, including fault order.
+                let selected = filter.as_mut().map(|predicate| {
+                    (0..items.len())
+                        .filter(|&i| call(i, predicate).as_bool() == Some(true))
+                        .collect::<Vec<_>>()
+                });
+                let len = selected.as_ref().map_or(items.len(), Vec::len);
+                let indices = (0..len).map(|i| selected.as_ref().map_or(i, |v| v[i]));
+                if sort {
+                    let mut keys: Vec<_> = indices.map(|i| (call(i, &mut run), i)).collect();
+                    keys.sort_by(|a, b| value_order(&a.0, &b.0));
+                    Value::List(keys.into_iter().map(|(_, i)| items[i].clone()).collect())
+                } else {
+                    Value::List(indices.map(|i| call(i, &mut run)).collect())
+                }
+            } else {
+                let mut matches = items.iter().enumerate().filter_map(|(i, item)| {
+                    (call(i, &mut run).as_bool() == Some(true)).then_some(item)
+                });
+                if find {
+                    matches.next().cloned().unwrap_or(Value::Unit)
+                } else {
+                    Value::List(matches.cloned().collect())
+                }
+            };
+            CURRENT_PAYLOAD.with(|cell| cell.replace(payload));
+            ctx.list_item = outer;
+            result
+        }))
+    }
+
     /// Lowers a collection method call (RFC-0027 §4). Returns `None` for a
     /// non-collection method name so `anim.*` curve calls and other member calls
     /// keep their existing (non-data) handling.
@@ -2883,6 +3000,21 @@ impl Interpreter {
             if matches!(self.env.lookup(n), Some(Value::Controller(_))))
         {
             return None;
+        }
+        if name.as_str() == "get"
+            && let Some(source) = self.direct_source(base, payload_name)
+        {
+            let mut at = self.lower_expr(&args.first()?.value, payload_name);
+            return Some(Box::new(move |ctx| {
+                let index = at(ctx);
+                index_value(ctx.source_snapshot(source).value(), &index, false)
+            }));
+        }
+        if payload_name.is_none()
+            && matches!(name.as_str(), "map" | "filter" | "find" | "sortBy")
+            && let Some(run) = self.lower_shared_list(base, name.as_str(), args)
+        {
+            return Some(run);
         }
         let mut base_c = self.lower_expr(base, payload_name);
         match name.as_str() {
@@ -3580,7 +3712,7 @@ impl Interpreter {
                         let base = LAMBDA_ARGS.with(|a| {
                             let mut a = a.borrow_mut();
                             let base = a.len();
-                            a.push((acc_name.clone(), acc.clone()));
+                            a.push((acc_name.clone(), acc));
                             a.push((elem_name.clone(), x));
                             base
                         });
@@ -3604,16 +3736,20 @@ impl Interpreter {
                     let Value::List(xs) = base_c(ctx) else {
                         return Value::List(Vec::new());
                     };
-                    let mut out = Vec::with_capacity(xs.len());
-                    for elem in xs {
-                        let (mapped, elem) = with_item(named.as_ref(), elem, || body_c(ctx));
+                    // The receiver is owned. Reuse its storage across stages.
+                    let mut xs = xs;
+                    xs.retain_mut(|item| {
+                        let owned = std::mem::replace(item, Value::Unit);
+                        let (result, original) = with_item(named.as_ref(), owned, || body_c(ctx));
                         if is_map {
-                            out.push(mapped);
-                        } else if mapped.as_bool().unwrap_or(false) {
-                            out.push(elem);
+                            *item = result;
+                            true
+                        } else {
+                            *item = original;
+                            result.as_bool() == Some(true)
                         }
-                    }
-                    Value::List(out)
+                    });
+                    Value::List(xs)
                 }))
             }
             _ => None,

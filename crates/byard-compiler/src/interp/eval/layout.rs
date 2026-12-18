@@ -271,6 +271,8 @@ pub(super) struct RetainedLayout {
     /// Empty storage for the next walk. The last successful sequence must
     /// remain available until the retained build has been checked.
     pub(super) spare_ids: Vec<byard_core::atlas::layout::AtlasNodeId>,
+    /// One empty buffer for wide containers. Inline children never take it.
+    pub(super) spare_children: Vec<byard_core::atlas::layout::AtlasNodeId>,
     /// Viewport of the last successful build, a resize forces a rebuild.
     pub(super) viewport: Option<(f32, f32)>,
     /// How many overlays and how deep each navigation container was, so an
@@ -303,6 +305,27 @@ fn has_lets(members: &[crate::parser::ast::Member]) -> bool {
     members
         .iter()
         .any(|m| matches!(m, crate::parser::ast::Member::Let { .. }))
+}
+
+impl RetainedLayout {
+    fn take_children(&mut self, count: usize) -> ChildIds {
+        if count <= ChildIds::new().inline_size()
+            || self.spare_children.capacity() > count.saturating_mul(4)
+        {
+            return ChildIds::with_capacity(count);
+        }
+        let mut ids = ChildIds::from_vec(std::mem::take(&mut self.spare_children));
+        ids.reserve_exact(count);
+        ids
+    }
+
+    fn recycle_children(&mut self, mut ids: ChildIds) {
+        // A nested build can return its own buffer while the parent is live.
+        if ids.spilled() && ids.capacity() > self.spare_children.capacity() {
+            ids.clear();
+            self.spare_children = ids.into_vec();
+        }
+    }
 }
 
 /// The leaving group of a `when` pool, as [`AnimSlot::leave`](super::animation::AnimSlot)
@@ -447,6 +470,8 @@ impl Interpreter {
                     .with_direction(byard_core::atlas::layout::FlexDir::Column);
             self.atlas.add_container(root_style, &root_children).ok()
         };
+
+        self.retained.recycle_children(root_children);
 
         // The render root: with no overlay it is the main container itself (the
         // pre-RFC-0017 shape, unchanged). With overlays it is a super-root
@@ -1446,7 +1471,7 @@ impl Interpreter {
         // The expansion refs borrow `nodes`/`pools`, never `self`, so `&mut self`
         // stays free for `build_layout_tree` below.
         let concrete = self.expand_concrete(nodes, pools);
-        let mut ids = ChildIds::with_capacity(concrete.len());
+        let mut ids = self.retained.take_children(concrete.len());
         // The instance each child belongs to, exactly as the paint walk does it:
         // a `with` on a *layout* prop is sampled here, one pass before paint, and
         // must key to the same row there and here or the two passes drive two
@@ -1653,6 +1678,7 @@ impl Interpreter {
                         .with_grow(1.0)
                         .with_absolute(!screen.in_flow);
                     let screen_id = self.atlas.add_container(style, &child_ids)?;
+                    self.retained.recycle_children(child_ids);
                     temp_flat.push(screen_id);
                     temp_flat.extend(child_flat);
                     screen_ids.push(screen_id);
@@ -2216,6 +2242,7 @@ impl Interpreter {
                 }
             }
         }
+        self.retained.recycle_children(child_ids);
         // The atlas creates parents last, but paint reads them first.
         // Shift this subtree once within the preallocated frame buffer.
         flat_ids.insert(parent, id);
@@ -2549,4 +2576,24 @@ fn key_text(repr: &KeyRepr) -> String {
         }
     }
     text(repr)
+}
+
+#[cfg(test)]
+mod child_storage_tests {
+    use super::RetainedLayout;
+
+    #[test]
+    fn nested_containers_return_the_largest_child_buffer() {
+        let mut retained = RetainedLayout::default();
+        let outer = retained.take_children(128);
+        let storage = outer.as_ptr();
+        let inner = retained.take_children(16);
+        retained.recycle_children(inner);
+        retained.recycle_children(outer);
+        let inline = retained.take_children(2);
+        assert!(!inline.spilled());
+        let next = retained.take_children(128);
+        assert!(next.is_empty());
+        assert_eq!(next.as_ptr(), storage);
+    }
 }

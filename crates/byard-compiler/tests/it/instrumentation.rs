@@ -143,7 +143,14 @@ fn the_scopes_carry_the_cost_bucket_their_call_site_declared() {
     let (mut interp, tree) = build();
     let samples = profiled_frame(&mut interp, &tree, &[]);
 
-    for name in ["interp.dispatch_events", "interp.tick", "interp.render"] {
+    for name in [
+        "interp.dispatch_events",
+        "interp.tick",
+        "interp.render",
+        "interp.settle_structure",
+        "interp.build_layout",
+        "interp.emit_main",
+    ] {
         assert_eq!(
             scope_kind(samples.sample(name).scope),
             Some(ScopeKind::Interpreter),
@@ -222,7 +229,15 @@ fn the_interpreter_tax_does_not_bill_taffy_to_the_interpreter() {
     let (mut interp, tree) = build();
     let samples = profiled_frame(&mut interp, &tree, &[]);
 
-    let inclusive = samples.0.sum_by_kind(ScopeKind::Interpreter);
+    // The render span already includes its interpreter subphases. Count
+    // each outer span once so the difference isolates nested native work.
+    let inclusive: u64 = samples
+        .0
+        .samples
+        .iter()
+        .filter(|s| s.depth() == 0 && scope_kind(s.scope) == Some(ScopeKind::Interpreter))
+        .map(Sample::duration_ns)
+        .sum();
     let tax = samples.0.interpreter_tax_ns();
     let layout = samples.sample("layout.taffy").duration_ns();
 

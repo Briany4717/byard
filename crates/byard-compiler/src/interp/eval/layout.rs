@@ -20,7 +20,7 @@ use super::text_field::FieldLines;
 use super::{Interpreter, RenderNode};
 use crate::diagnostics::{CompileError, Span};
 use crate::interp::env::Value;
-use crate::interp::reactive::{ScopeId, Shown};
+use crate::interp::reactive::{ScopeId, Shown, Snapshot};
 
 /// Whether the element being laid out is the direct child of a `ZStack`, which
 /// places it in one grid cell where `align_self` and `grow` mean "fill the
@@ -978,10 +978,7 @@ impl Interpreter {
                     // Update each live slot's element value (value-deduped).
                     for (i, item) in items.into_iter().flatten().enumerate() {
                         let slot = self.for_pools[*pool].item_slots[i];
-                        if self.ctx.peek_signal_ref(slot) != &item {
-                            self.ctx.write_signal(slot, item);
-                            dirtied = true;
-                        }
+                        dirtied |= self.ctx.update_row(slot, item);
                     }
                     // RFC-0025: an animation lives and dies with its element,
                     // so a row that just left the list drops its state, a
@@ -996,6 +993,9 @@ impl Interpreter {
                         // RFC-0066: rows with an `on leave` are drawn, inert,
                         // until their motion settles; their state goes then.
                         if self.state_uses.leave && self.rows_leave(*pool, new_len, previous_len) {
+                            for &slot in &self.for_pools[*pool].item_slots[new_len..previous_len] {
+                                self.ctx.detach_row(slot);
+                            }
                             let seq = self.frame_seq;
                             let f = &mut self.for_pools[*pool];
                             if f.leaving_to <= previous_len {
@@ -1074,19 +1074,21 @@ impl Interpreter {
         dirtied
     }
 
-    /// Only take an owned snapshot when row values change. Lowering new
-    /// bodies mutates the context, but the common comparison can borrow both
-    /// the projected list and the live slots. Even with identical items the
-    /// caller must still visit nested bodies and finish leaving animations.
-    fn changed_rows(&self, pool: usize, list: ScopeId) -> Option<Vec<Value>> {
+    /// Compare in place before allocating a change set. A record can stay
+    /// in the projected list while new bodies are lowered and keys evaluated.
+    fn changed_rows(&self, pool: usize, list: ScopeId) -> Option<Vec<Snapshot>> {
         use std::borrow::Cow;
-        let rows: Cow<'_, [Value]> = match self.ctx.binding_ref(list) {
+        let f = &self.for_pools[pool];
+        let snapshot = self.ctx.binding_snapshot(list);
+        let mut start = 0;
+        let rows: Cow<'_, [Value]> = match snapshot.map(Snapshot::value) {
             Some(Value::List(items)) => {
-                let visible = self.for_pools[pool]
-                    .recycling
-                    .as_ref()
-                    .and_then(|r| r.window);
-                Cow::Borrowed(visible.map_or(items.as_slice(), |w| &items[w.start..w.end]))
+                if let Some(w) = f.recycling.as_ref().and_then(|r| r.window) {
+                    start = w.start;
+                    Cow::Borrowed(&items[w.start..w.end])
+                } else {
+                    Cow::Borrowed(items)
+                }
             }
             Some(Value::Set(set)) => Cow::Borrowed(set.items()),
             Some(value @ Value::Map(_)) => {
@@ -1094,14 +1096,29 @@ impl Interpreter {
             }
             _ => Cow::Borrowed(&[]),
         };
-        let f = &self.for_pools[pool];
-        let unchanged = f.len == rows.len()
+        if f.len == rows.len()
             && f.item_slots.len() >= f.len
             && f.item_slots
                 .iter()
                 .zip(rows.iter())
-                .all(|(&slot, item)| self.ctx.peek_signal_ref(slot) == item);
-        (!unchanged).then(|| rows.into_owned())
+                .all(|(&slot, item)| self.ctx.row_is_current(slot, item))
+        {
+            return None;
+        }
+        Some(match (snapshot, rows) {
+            (Some(Snapshot::List(list)), Cow::Borrowed(rows)) => rows
+                .iter()
+                .enumerate()
+                .map(|(i, value)| {
+                    if matches!(value, Value::Record(_)) {
+                        Snapshot::Row(Rc::clone(list), start + i)
+                    } else {
+                        Snapshot::new(value.clone())
+                    }
+                })
+                .collect(),
+            (_, rows) => rows.into_owned().into_iter().map(Snapshot::new).collect(),
+        })
     }
 
     /// Reconciles a keyed `for` (RFC-0068 §4b) against its new list.
@@ -1114,7 +1131,7 @@ impl Interpreter {
     /// drawn after the live rows while its `on leave` plays. The pool's arrays
     /// end up in the list's order, so everything that walks a pool is
     /// unchanged. Returns whether anything changed.
-    fn reconcile_keyed_for(&mut self, pool: usize, items: Option<&mut [Value]>) -> bool {
+    fn reconcile_keyed_for(&mut self, pool: usize, items: Option<&mut [Snapshot]>) -> bool {
         let mut dirtied = false;
         if let Some(items) = items {
             dirtied |= self.rematch_keyed_rows(pool, items);
@@ -1136,7 +1153,7 @@ impl Interpreter {
     /// The part of [`reconcile_keyed_for`](Self::reconcile_keyed_for) that runs
     /// when the list is not the one the rows were made for.
     #[allow(clippy::too_many_lines)]
-    fn rematch_keyed_rows(&mut self, pool: usize, items: &mut [Value]) -> bool {
+    fn rematch_keyed_rows(&mut self, pool: usize, items: &mut [Snapshot]) -> bool {
         use std::collections::{HashMap, HashSet};
         let mut dirtied = false;
         // 1. Each item's key, read in the loop's scope.
@@ -1153,10 +1170,9 @@ impl Interpreter {
         };
         let mut reprs: Vec<KeyRepr> = Vec::with_capacity(items.len());
         for it in items.iter_mut() {
-            self.ctx
-                .reset_signal_silent(key_item, std::mem::replace(it, Value::Unit));
+            self.ctx.swap_row(key_item, it);
             reprs.push(KeyRepr::of(&key_fn(&mut self.ctx)));
-            *it = self.ctx.take_scratch(key_item);
+            self.ctx.swap_row(key_item, it);
         }
         self.for_pools[pool]
             .keyed
@@ -1246,8 +1262,7 @@ impl Interpreter {
                     });
                 // Written before the body is lowered, so what a `var` starts
                 // from reads the item it is made for.
-                self.ctx
-                    .reset_signal_silent(slot, std::mem::replace(&mut items[j], Value::Unit));
+                self.ctx.swap_row(slot, &mut items[j]);
                 #[allow(clippy::cast_possible_wrap)]
                 self.ctx.reset_signal_silent(index, Value::Int(pos as i64));
                 let (body, body_scopes) = self.lower_for_body(pool, slot, Some(index));
@@ -1283,6 +1298,7 @@ impl Interpreter {
                     .is_some_and(|b| has_leave_block(b, &pools))
             };
             if leaves {
+                self.ctx.detach_row(old_slots[o]);
                 started_leaving = true;
                 leaving.push(o);
             } else {
@@ -1334,11 +1350,8 @@ impl Interpreter {
                     f.keyed.as_ref().expect("keyed").index_slots[pos],
                 )
             };
-            if self.ctx.peek_signal_ref(slot) != &items[j] {
-                self.ctx
-                    .write_signal(slot, std::mem::replace(&mut items[j], Value::Unit));
-                dirtied = true;
-            }
+            let item = std::mem::replace(&mut items[j], Snapshot::Inline(Value::Unit));
+            dirtied |= self.ctx.update_row(slot, item);
             #[allow(clippy::cast_possible_wrap)]
             let at = Value::Int(pos as i64);
             if self.ctx.peek_signal(index) != at {

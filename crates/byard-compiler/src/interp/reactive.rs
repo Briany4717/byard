@@ -133,10 +133,13 @@ type Compute = Box<dyn FnMut(&mut ReactiveCtx) -> Snapshot>;
 pub(super) enum Snapshot {
     Inline(Value),
     List(Rc<Value>),
+    /// A record in the immutable list projected for a loop. Only row signals
+    /// and the key scratch slot hold this form, never a cached projection.
+    Row(Rc<Value>, usize),
 }
 
 impl Snapshot {
-    fn new(value: Value) -> Self {
+    pub(super) fn new(value: Value) -> Self {
         if matches!(&value, Value::List(items) if !items.is_empty()) {
             Self::List(Rc::new(value))
         } else {
@@ -144,10 +147,22 @@ impl Snapshot {
         }
     }
 
+    // A direct binding can outlive its row. Pin only the record it reads.
+    fn projection(&self) -> Self {
+        match self {
+            Self::Row(..) => Self::Inline(self.value().clone()),
+            _ => self.clone(),
+        }
+    }
+
     pub(super) fn value(&self) -> &Value {
         match self {
             Self::Inline(v) => v,
             Self::List(v) => v,
+            Self::Row(list, index) => list
+                .as_list()
+                .and_then(|v| v.get(*index))
+                .unwrap_or(&Value::Unit),
         }
     }
 }
@@ -462,13 +477,37 @@ impl ReactiveCtx {
         self.signals[sig.0 as usize].value = Snapshot::new(value);
     }
 
-    /// Recover an item after evaluating its key. The scratch signal is private
-    /// to that expression and needs no subscriber notification.
-    pub(super) fn take_scratch(&mut self, sig: SignalId) -> Value {
-        let cell = &mut self.signals[sig.0 as usize];
-        match std::mem::replace(&mut cell.value, Snapshot::Inline(Value::Unit)) {
-            Snapshot::Inline(value) => value,
-            Snapshot::List(value) => Rc::unwrap_or_clone(value),
+    /// Swap a row into or out of the private key slot without marking readers.
+    pub(super) fn swap_row(&mut self, sig: SignalId, item: &mut Snapshot) {
+        std::mem::swap(&mut self.signals[sig.0 as usize].value, item);
+    }
+
+    /// A record slot is current only if it points into this projection.
+    /// An equal visible window can otherwise pin a replaced list indefinitely.
+    pub(super) fn row_is_current(&self, sig: SignalId, item: &Value) -> bool {
+        let slot = &self.signals[sig.0 as usize].value;
+        match slot {
+            Snapshot::Row(..) => std::ptr::eq(slot.value(), item),
+            _ => slot.value() == item,
+        }
+    }
+
+    /// A retained row must follow the new list even when its value is equal.
+    /// Otherwise a single unchanged record could keep an old list alive.
+    pub(super) fn update_row(&mut self, sig: SignalId, item: Snapshot) -> bool {
+        if self.peek_signal_ref(sig) == item.value() {
+            self.signals[sig.0 as usize].value = item;
+            return false;
+        }
+        self.write_snapshot(sig, item);
+        true
+    }
+
+    /// A leaving row draws its former value until the animation completes.
+    pub(super) fn detach_row(&mut self, sig: SignalId) {
+        let value = &mut self.signals[sig.0 as usize].value;
+        if matches!(value, Snapshot::Row(..)) {
+            *value = value.projection();
         }
     }
 
@@ -516,7 +555,7 @@ impl ReactiveCtx {
     /// but can pass its immutable list straight to the projection.
     pub(super) fn bind_source(&mut self, target: FrameTarget, source: &Value) -> Option<ScopeId> {
         let compute: Compute = match *source {
-            Value::Signal(sig) => Box::new(move |ctx| ctx.signal_snapshot(sig).clone()),
+            Value::Signal(sig) => Box::new(move |ctx| ctx.signal_snapshot(sig).projection()),
             Value::Memo(m) => Box::new(move |ctx| ctx.memo_snapshot(m).clone()),
             _ => return None,
         };
@@ -714,13 +753,17 @@ impl ReactiveCtx {
     /// Writes a new value to a signal and runs the synchronous mark cascade
     /// (the mutation entry point).
     pub fn write_signal(&mut self, sig: SignalId, value: Value) {
+        self.write_snapshot(sig, Snapshot::new(value));
+    }
+
+    fn write_snapshot(&mut self, sig: SignalId, value: Snapshot) {
         self.edits += 1;
         if let Some(log) = &mut self.write_log {
             log.push(sig);
         }
         self.seq += 1;
         let cell = &mut self.signals[sig.0 as usize];
-        cell.value = Snapshot::new(value);
+        cell.value = value;
         cell.written = self.seq;
         self.mark(sig);
     }
@@ -904,10 +947,12 @@ impl ReactiveCtx {
 
     /// What the value binding `s` last projected.
     fn projected(&self, s: ScopeId) -> Option<&Value> {
+        self.projected_snapshot(s).map(Snapshot::value)
+    }
+
+    fn projected_snapshot(&self, s: ScopeId) -> Option<&Snapshot> {
         match &self.scope(s)?.kind {
-            ScopeKind::ValueBinding { last_written, .. } => {
-                last_written.as_ref().map(Snapshot::value)
-            }
+            ScopeKind::ValueBinding { last_written, .. } => last_written.as_ref(),
             _ => None,
         }
     }
@@ -1217,8 +1262,12 @@ impl ReactiveCtx {
 
     /// Borrow the projection with the same read tracking as an owned read.
     pub(super) fn binding_ref(&self, s: ScopeId) -> Option<&Value> {
+        self.binding_snapshot(s).map(Snapshot::value)
+    }
+
+    pub(super) fn binding_snapshot(&self, s: ScopeId) -> Option<&Snapshot> {
         self.note_scope_read(s);
-        self.projected(s)
+        self.projected_snapshot(s)
     }
 
     /// The frame-field writes performed since the last

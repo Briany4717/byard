@@ -673,3 +673,36 @@ fn inspected_writes_survive_retirement_and_include_later_pulls() {
         ]
     );
 }
+
+#[test]
+fn equal_records_change_owners_without_notifying_readers() {
+    use super::Snapshot;
+    use std::rc::Rc;
+
+    let mut ctx = ReactiveCtx::new();
+    let slot = ctx.create_signal(Value::Unit);
+    let record = Value::Record(vec![(crate::symbol::Symbol::intern("id"), int(7))]);
+    let old = Rc::new(Value::List(vec![record.clone(), int(8)]));
+    let weak = Rc::downgrade(&old);
+    assert!(ctx.update_row(slot, Snapshot::Row(old, 0)));
+    let binding = ctx
+        .bind_source(FrameTarget(0), &Value::Signal(slot))
+        .unwrap();
+    let epoch = ctx.begin_tick();
+    ctx.pull(epoch);
+    assert_eq!(ctx.binding_ref(binding), Some(&record));
+
+    let next = Rc::new(Value::List(vec![int(6), record.clone()]));
+    let visible = &next.as_list().unwrap()[1];
+    assert!(!ctx.row_is_current(slot, visible));
+    ctx.start_write_log();
+    assert!(!ctx.update_row(slot, Snapshot::Row(Rc::clone(&next), 1)));
+    assert_eq!(ctx.take_write_log().as_slice(), []);
+    assert!(ctx.row_is_current(slot, visible));
+    assert!(weak.upgrade().is_none());
+
+    ctx.detach_row(slot);
+    assert_eq!(Rc::strong_count(&next), 1);
+    assert_eq!(ctx.peek_signal_ref(slot), &record);
+    assert_eq!(ctx.binding_ref(binding), Some(&record));
+}

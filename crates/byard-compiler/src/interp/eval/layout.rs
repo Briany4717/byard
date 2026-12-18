@@ -256,7 +256,7 @@ pub(super) struct KeyedFor {
 /// What [`Interpreter::render`] remembers between frames so it can decide
 /// whether the layout tree may be retained (RFC-0032 §R4).
 ///
-/// Every field here exists to answer *one* eligibility question, and the
+/// Each eligibility check can veto reuse independently. The
 /// default answer is always "rebuild": a `None`/`false`/mismatched value takes
 /// the full path. New structural mutations that nobody classified therefore
 /// fall on the safe side by construction rather than by review.
@@ -268,6 +268,9 @@ pub(super) struct RetainedLayout {
     /// `next_target_index()` is `nodes_by_index.len()`, so re-deriving them
     /// would silently reassign every id.
     pub(super) flat_ids: Vec<byard_core::atlas::layout::AtlasNodeId>,
+    /// Empty storage for the next walk. The last successful sequence must
+    /// remain available until the retained build has been checked.
+    pub(super) spare_ids: Vec<byard_core::atlas::layout::AtlasNodeId>,
     /// Viewport of the last successful build, a resize forces a rebuild.
     pub(super) viewport: Option<(f32, f32)>,
     /// How many overlays and how deep each navigation container was, so an

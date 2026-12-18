@@ -137,10 +137,39 @@ impl Gpu {
         (phys_w, phys_h, scale): (u32, u32, f64),
         blur_capable: bool,
     ) -> Result<Self, ByardError> {
+        Self::new_with_cache(
+            device,
+            queue,
+            target_format,
+            (phys_w, phys_h, scale),
+            blur_capable,
+            None,
+        )
+        .await
+    }
+
+    /// Builds the shared GPU state using an optional `wgpu::PipelineCache`
+    /// key (RFC-0076 Phase 1).
+    pub async fn new_with_cache(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        target_format: wgpu::TextureFormat,
+        (phys_w, phys_h, scale): (u32, u32, f64),
+        blur_capable: bool,
+        cache_key: Option<byard_shared::pipeline_cache::PipelineCacheKey>,
+    ) -> Result<Self, ByardError> {
         #[allow(clippy::cast_possible_truncation)]
         let scale_f32 = scale as f32;
-        let mut encoder =
-            EncoderSubsystem::init(device, queue, target_format, scale_f32, phys_w, phys_h).await?;
+        let mut encoder = EncoderSubsystem::init_with_cache(
+            device,
+            queue,
+            target_format,
+            scale_f32,
+            phys_w,
+            phys_h,
+            cache_key,
+        )
+        .await?;
         encoder.set_blur_auto_capable(blur_capable);
         // Viewport uniform uses LOGICAL pixels so all instance coordinates can
         // be authored in density-independent units. cast precision loss is
@@ -1112,7 +1141,13 @@ impl Engine {
         // `EncoderSubsystem`'s `GpuTimer` (RFC-0013 "GPU timing") can activate
         // when the backend allows it; `GpuTimer::new` checks the resulting
         // `device.features()` and degrades to unavailable otherwise (P5).
-        let optional_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+        let mut optional_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+        if cfg!(unix)
+            && std::env::var_os("BYARD_PIPELINE_CACHE").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+        {
+            optional_features |= adapter.features() & wgpu::Features::PIPELINE_CACHE;
+        }
         let desc = wgpu::DeviceDescriptor {
             label: Some("ByardCore - Engine Device"),
             required_features: optional_features,
@@ -1145,12 +1180,23 @@ impl Engine {
             info.device_type,
             wgpu::DeviceType::Cpu | wgpu::DeviceType::VirtualGpu
         );
-        let gpu = Gpu::new(
+        let cache_key = optional_features
+            .contains(wgpu::Features::PIPELINE_CACHE)
+            .then(|| byard_shared::pipeline_cache::PipelineCacheKey {
+                byard_version: env!("CARGO_PKG_VERSION").to_string(),
+                backend: format!("{:?}", info.backend),
+                vendor_id: info.vendor,
+                device_id: info.device,
+                driver: info.driver.clone(),
+                driver_info: info.driver_info.clone(),
+            });
+        let gpu = Gpu::new_with_cache(
             device,
             queue,
             target_format,
             (width, height, scale_factor),
             blur_capable,
+            cache_key,
         )
         .await?;
         let key = gpu.first_target();

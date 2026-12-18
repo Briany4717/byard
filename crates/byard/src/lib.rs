@@ -23,12 +23,14 @@
 //! ```
 
 pub mod app;
+pub mod host;
 mod report;
 mod shot;
 pub use shot::Shot;
 
 pub use app::App;
 pub use byard_platform::{MainReply, MainThreadClosed, on_main};
+pub use host::{AppletSpec, HostSession};
 
 /// The native window a view is drawn in (RFC-0069 §1): [`WindowContext`], the
 /// `raw-window-handle` 0.6 handle it carries, the [`Windows`] a main-thread

@@ -646,6 +646,7 @@ version = "0.2.0-beta.1"
 dependencies = [
  "byard-core",
  "byard-project",
+ "byard-shared",
  "bymsdfgen-core",
  "chrono",
  "crossbeam-channel",
@@ -667,6 +668,7 @@ dependencies = [
  "arc-swap",
  "ash",
  "bumpalo",
+ "byard-shared",
  "byard-test-gpu",
  "bytemuck",
  "bytes",
@@ -689,6 +691,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "swash",
+ "sys-locale",
  "taffy",
  "tokio",
  "toml",
@@ -761,6 +764,17 @@ dependencies = [
  "semver",
  "sha2",
  "toml",
+]
+
+[[package]]
+name = "byard-shared"
+version = "0.2.0-beta.1"
+dependencies = [
+ "bytemuck",
+ "directories",
+ "libc",
+ "memmap2",
+ "sha2",
 ]
 
 [[package]]

@@ -193,7 +193,15 @@ fn profile_first_frame() {
     assert_eq!(frame.texts().len(), 1600);
 }
 
+fn profile_theme() {
+    use byard_compiler::interp::theme::Theme;
+    let base = Theme::byard_base();
+    std::hint::black_box(measure("warm base theme", Theme::byard_base));
+    std::hint::black_box(measure("clone theme", || base.clone()));
+}
+
 fn main() {
+    profile_theme();
     profile_pipeline(8);
     profile_pipeline(1032);
     println!("Warm up shared caches");

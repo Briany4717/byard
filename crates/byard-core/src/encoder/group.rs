@@ -71,6 +71,15 @@ impl GroupCompositor {
         format: wgpu::TextureFormat,
         quad_layout: wgpu::VertexBufferLayout<'static>,
     ) -> Result<Self, crate::ByardError> {
+        Self::new_with_cache(device, format, quad_layout, None).await
+    }
+
+    pub(crate) async fn new_with_cache(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        quad_layout: wgpu::VertexBufferLayout<'static>,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> Result<Self, crate::ByardError> {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ByardCore - Group Layout"),
@@ -146,7 +155,7 @@ impl GroupCompositor {
             depth_stencil: Some(super::draw_depth_stencil()),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: pipeline_cache,
         });
         if let Some(error) = scope.pop().await {
             return Err(crate::ByardError::PipelineCompilation {

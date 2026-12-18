@@ -227,7 +227,7 @@ jobs:
       # publishing. The examples are `publish = false` and not listed.
       - name: package
         if: runner.os == 'Linux'
-        run: cargo package --locked --no-verify -p byard-macro -p byard-core -p byard-compiler -p byard-project -p byard-platform -p byard-cli -p byard -p byld-lsp
+        run: cargo package --locked --no-verify -p byard-macro -p byard-shared -p byard-core -p byard-compiler -p byard-project -p byard-platform -p byard-cli -p byard -p byld-lsp
 
   # The resource budgets that are not tests (RFC-0046 sections 3 and 4): the
   # size of the release binary, and the speed of the engine's benchmarks. The
@@ -271,7 +271,7 @@ jobs:
           fi
           # What the benchmarks run: byard-core, the language (byard-compiler)
           # and what they are built from.
-          if grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|crates/byard-core/|crates/byard-compiler/|crates/byard-test-gpu/|third_party/|ci/|\.github/workflows/ci\.yml)' <<< "$changed"; then
+          if grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|crates/byard-shared/|crates/byard-core/|crates/byard-compiler/|crates/byard-test-gpu/|third_party/|ci/|\.github/workflows/ci\.yml)' <<< "$changed"; then
             echo "bench=true" >> "$GITHUB_OUTPUT"
           else
             echo "bench=false" >> "$GITHUB_OUTPUT"

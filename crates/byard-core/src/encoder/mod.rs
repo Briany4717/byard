@@ -640,7 +640,6 @@ impl EncoderSubsystem {
     // five pipelines, the persistent target and the texture cache. Splitting it
     // further would scatter one cohesive setup across helpers with no clarity
     // gain, so the line-count lint is allowed here specifically.
-    #[allow(clippy::too_many_lines)]
     pub async fn init(
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
@@ -649,6 +648,34 @@ impl EncoderSubsystem {
         width: u32,
         height: u32,
     ) -> Result<Self, ByardError> {
+        Self::init_with_cache(
+            device,
+            queue,
+            surface_format,
+            scale_factor,
+            width,
+            height,
+            None,
+        )
+        .await
+    }
+
+    /// Initializes the encoder with an optional shared `wgpu::PipelineCache`
+    /// key (RFC-0076 Phase 1).
+    #[allow(clippy::too_many_lines)]
+    pub async fn init_with_cache(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        surface_format: wgpu::TextureFormat,
+        scale_factor: f32,
+        width: u32,
+        height: u32,
+        cache_key: Option<byard_shared::pipeline_cache::PipelineCacheKey>,
+    ) -> Result<Self, ByardError> {
+        let pipeline_cache_state = cache_key
+            .as_ref()
+            .and_then(|key| load_wgpu_pipeline_cache(&device, key));
+        let pipeline_cache = pipeline_cache_state.as_ref().map(|(cache, _, _)| cache);
         // Static geometry shared by every SolidBox instance.
         let quad_buffer = crate::gpu::Tracked::buffer_init(
             &device,
@@ -736,9 +763,15 @@ impl EncoderSubsystem {
                 mapped_at_creation: false,
             },
         );
-        let clip_masks = clip_mask::ClipMaskAtlas::new(&device, &queue).await?;
-        let groups =
-            group::GroupCompositor::new(&device, surface_format, quad_vertex_layout()).await?;
+        let clip_masks =
+            clip_mask::ClipMaskAtlas::new_with_cache(&device, &queue, pipeline_cache).await?;
+        let groups = group::GroupCompositor::new_with_cache(
+            &device,
+            surface_format,
+            quad_vertex_layout(),
+            pipeline_cache,
+        )
+        .await?;
         let viewport_bind_group = build_viewport_bind_group(
             &device,
             &bind_group_layout,
@@ -761,6 +794,7 @@ impl EncoderSubsystem {
             draw_depth_stencil(),
             "fs_main",
             "ByardCore - SolidBox Render Pipeline",
+            pipeline_cache,
         )
         .await?;
 
@@ -776,6 +810,7 @@ impl EncoderSubsystem {
             draw_depth_stencil_fringe(),
             SOLID_FRINGE_ENTRY,
             "ByardCore - SolidBox Fringe Pipeline",
+            pipeline_cache,
         )
         .await?;
 
@@ -791,6 +826,7 @@ impl EncoderSubsystem {
             clear_depth_stencil(),
             CLEAR_FRAGMENT_ENTRY,
             "ByardCore - SolidBox Clear Pipeline",
+            pipeline_cache,
         )
         .await?;
 
@@ -798,22 +834,29 @@ impl EncoderSubsystem {
 
         // Decorated-box and texture pipelines (RFC-0001 §3.1).
         let (decorated_pipeline, texture_pipeline, texture_bind_group_layout, image_sampler) =
-            build_decorated_texture_pipelines(&device, &bind_group_layout, surface_format).await?;
+            build_decorated_texture_pipelines(
+                &device,
+                &bind_group_layout,
+                surface_format,
+                pipeline_cache,
+            )
+            .await?;
         // The draw half of persistent textures (RFC-0069 §10a): one texture
         // per draw, sampled through the same group-1 layout the image
         // pipeline uses.
-        let texture_quad_pipeline = texture_quad::build_pipeline(
+        let texture_quad_pipeline = texture_quad::build_pipeline_with_cache(
             &device,
             &bind_group_layout,
             &texture_bind_group_layout,
             surface_format,
+            pipeline_cache,
         )
         .await?;
 
         // `VectorMSDF` pipeline (RFC-0009 §1, the fifth pipeline).
         let vector_atlas_layout = vector_msdf::bind_group_layout(&device);
         let vector_sampler = vector_msdf::sampler(&device);
-        let vector_pipeline = vector_msdf::build_pipeline(
+        let vector_pipeline = vector_msdf::build_pipeline_with_cache(
             &device,
             &bind_group_layout,
             &vector_atlas_layout,
@@ -827,13 +870,14 @@ impl EncoderSubsystem {
                 }],
             },
             surface_format,
+            pipeline_cache,
         )
         .await?;
         // `CanvasShape` pipeline (RFC-0020, the sixth pipeline). Transparent
         // geometry (AA strokes/fills), so it uses the no-write depth state,
         // the same opaque/transparent split as `DecoratedBox` (RFC-0017).
         let canvas_records_layout = canvas_shape::records_bind_group_layout(&device);
-        let canvas_pipeline = canvas_shape::build_pipeline(
+        let canvas_pipeline = canvas_shape::build_pipeline_with_cache(
             &device,
             &bind_group_layout,
             &canvas_records_layout,
@@ -848,24 +892,26 @@ impl EncoderSubsystem {
             },
             surface_format,
             draw_depth_stencil_no_write(),
+            pipeline_cache,
         )
         .await?;
         // `CanvasFill` pipeline (RFC-0037, Tier-2 filled paths), registered
         // through the extension ABI like a package's would be (RFC-0039).
         // Transparent geometry, so the same no-write depth state the other
         // anti-aliased pipelines use.
-        let canvas_fill_pipeline = canvas_fill::build_pipeline(
+        let canvas_fill_pipeline = canvas_fill::build_pipeline_with_cache(
             &device,
             &bind_group_layout,
             surface_format,
             draw_depth_stencil_no_write(),
+            pipeline_cache,
         )
         .await?;
         // `Ripple` pipeline (RFC-0023, the seventh pipeline). Transparent
         // geometry (the ink reveal), so it also uses the no-write depth
         // state, its stamped depth places it between an element's
         // background and its children without ever culling either.
-        let ripple_pipeline = ripple::build_pipeline(
+        let ripple_pipeline = ripple::build_pipeline_with_cache(
             &device,
             &bind_group_layout,
             wgpu::VertexBufferLayout {
@@ -879,11 +925,12 @@ impl EncoderSubsystem {
             },
             surface_format,
             draw_depth_stencil_no_write(),
+            pipeline_cache,
         )
         .await?;
         // Backdrop blur + composite pipelines (RFC-0023 §2). The composite is
         // transparent geometry like the decorated pass (no-write depth).
-        let backdrop_pipelines = backdrop::build_pipelines(
+        let backdrop_pipelines = backdrop::build_pipelines_with_cache(
             &device,
             &bind_group_layout,
             wgpu::VertexBufferLayout {
@@ -897,6 +944,7 @@ impl EncoderSubsystem {
             },
             surface_format,
             draw_depth_stencil_no_write(),
+            pipeline_cache,
         )
         .await?;
 
@@ -947,14 +995,25 @@ impl EncoderSubsystem {
         pipelines.register_core(canvas_fill::CanvasFillPipeline::new(canvas_fill_pipeline))?;
         // The shaders packages registered, after every core pipeline and in
         // the order they were registered.
-        let package_pipelines = package_shader::build_registered(&pipeline::PipelineCtx {
-            device: &device,
-            format: surface_format,
-            viewport_layout: &bind_group_layout,
-        })
+        let package_pipelines = package_shader::build_registered(
+            &pipeline::PipelineCtx {
+                device: &device,
+                format: surface_format,
+                viewport_layout: &bind_group_layout,
+            },
+            pipeline_cache,
+        )
         .await?;
         for built in package_pipelines {
             pipelines.register(pipeline::PipelineOrder::Package, built)?;
+        }
+
+        if let (Some((cache, store, previous)), Some(key)) =
+            (pipeline_cache_state, cache_key.as_ref())
+            && let Some(data) = cache.get_data()
+            && previous.as_ref() != Some(&data)
+        {
+            let _ = store.save(key, &data);
         }
 
         #[cfg(feature = "external-textures")]
@@ -4707,6 +4766,7 @@ async fn build_decorated_texture_pipelines(
     device: &wgpu::Device,
     viewport_layout: &wgpu::BindGroupLayout,
     surface_format: wgpu::TextureFormat,
+    pipeline_cache: Option<&wgpu::PipelineCache>,
 ) -> Result<
     (
         wgpu::RenderPipeline,
@@ -4730,23 +4790,25 @@ async fn build_decorated_texture_pipelines(
     // translucent fills), so it *tests* draw-order depth but never *writes* it,
     // otherwise a translucent box or a shadow halo would cull the app text drawn
     // beneath it in the later text pass. Only opaque passes write depth.
-    let decorated_pipeline = decorated_box::build_pipeline(
+    let decorated_pipeline = decorated_box::build_pipeline_with_cache(
         device,
         viewport_layout,
         quad(),
         surface_format,
         draw_depth_stencil_no_write(),
+        pipeline_cache,
     )
     .await?;
 
     let texture_bind_group_layout = texture_sampler::bind_group_layout(device);
     let image_sampler = texture_sampler::sampler(device);
-    let texture_pipeline = texture_sampler::build_pipeline(
+    let texture_pipeline = texture_sampler::build_pipeline_with_cache(
         device,
         viewport_layout,
         &texture_bind_group_layout,
         quad(),
         surface_format,
+        pipeline_cache,
     )
     .await?;
 
@@ -4858,6 +4920,7 @@ async fn build_solid_box_pipeline(
     depth_stencil: wgpu::DepthStencilState,
     fragment_entry: &str,
     debug_name: &str,
+    pipeline_cache: Option<&wgpu::PipelineCache>,
 ) -> Result<wgpu::RenderPipeline, ByardError> {
     // --- GPU VALIDATION ERROR SCOPE (RFC §8) ---
     // Covers create_pipeline_layout + create_shader_module + create_render_pipeline,
@@ -4914,7 +4977,7 @@ async fn build_solid_box_pipeline(
         depth_stencil: Some(depth_stencil),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: None,
+        cache: pipeline_cache,
     });
 
     if let Some(error) = scope.pop().await {
@@ -4925,6 +4988,38 @@ async fn build_solid_box_pipeline(
     }
 
     Ok(pipeline)
+}
+
+/// Loads a validated `wgpu::PipelineCache` from the shared disk store when
+/// `wgpu::Features::PIPELINE_CACHE` is enabled on `device`.
+#[allow(unsafe_code)]
+fn load_wgpu_pipeline_cache(
+    device: &wgpu::Device,
+    key: &byard_shared::pipeline_cache::PipelineCacheKey,
+) -> Option<(
+    wgpu::PipelineCache,
+    byard_shared::pipeline_cache::PipelineCacheStore,
+    Option<Vec<u8>>,
+)> {
+    if std::env::var_os("BYARD_PIPELINE_CACHE").as_deref() != Some(std::ffi::OsStr::new("1"))
+        || !device.features().contains(wgpu::Features::PIPELINE_CACHE)
+    {
+        return None;
+    }
+    let store = byard_shared::pipeline_cache::PipelineCacheStore::default_store()?;
+    byard_shared::paths::ensure_private_dir(store.dir()).ok()?;
+    let cached = store.load(key);
+    // SAFETY: explicit opt-in trusts this user's private cache and its writers.
+    // We only persist get_data() for this adapter. Owner, mode and digest
+    // checks reject foreign files and accidental corruption before driver use.
+    let cache = unsafe {
+        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+            label: Some("ByardCore - Shared Pipeline Cache"),
+            data: cached.as_deref(),
+            fallback: true,
+        })
+    };
+    Some((cache, store, cached))
 }
 
 /// Stages the clear quad's instance and depth (RFC-0033 §G4: the "depth"

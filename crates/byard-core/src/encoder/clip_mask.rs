@@ -172,7 +172,15 @@ impl ClipMaskAtlas {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<Self, crate::ByardError> {
-        let (pipeline, layout) = build_pipeline(device).await?;
+        Self::new_with_cache(device, queue, None).await
+    }
+
+    pub(crate) async fn new_with_cache(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipeline_cache: Option<&wgpu::PipelineCache>,
+    ) -> Result<Self, crate::ByardError> {
+        let (pipeline, layout) = build_pipeline(device, pipeline_cache).await?;
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ByardCore - ClipMask Sampler"),
@@ -496,6 +504,7 @@ impl ClipMaskAtlas {
 /// one validation scope so a shader error is reported as this pipeline's.
 async fn build_pipeline(
     device: &wgpu::Device,
+    pipeline_cache: Option<&wgpu::PipelineCache>,
 ) -> Result<(wgpu::RenderPipeline, wgpu::BindGroupLayout), crate::ByardError> {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
@@ -558,7 +567,7 @@ async fn build_pipeline(
             ..Default::default()
         },
         multiview_mask: None,
-        cache: None,
+        cache: pipeline_cache,
     });
 
     if let Some(error) = scope.pop().await {

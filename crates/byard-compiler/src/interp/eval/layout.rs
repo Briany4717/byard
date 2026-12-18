@@ -1866,6 +1866,7 @@ impl Interpreter {
                 // Taken before the children are built, so only the direct child
                 // of a `ZStack` sees that it is one.
                 let in_stack = std::mem::take(&mut self.stacked) == Stacked::Yes;
+                let subtree_start = flat_ids.len();
                 let out = self.build_box_layout(
                     name,
                     attrs,
@@ -1878,8 +1879,13 @@ impl Interpreter {
                     pools,
                     flat_ids,
                 );
-                if let Ok(id) = &out {
-                    self.apply_flex_item(attrs, *id, in_stack)?;
+                let out = out.and_then(|id| {
+                    self.apply_flex_item(attrs, id, in_stack)?;
+                    Ok(id)
+                });
+                if out.is_err() {
+                    // A rejected subtree contributes no ids to the paint walk.
+                    flat_ids.truncate(subtree_start);
                 }
                 // RFC-0062: an element whose states another names has its value
                 // states (`checked`, `selected`, `invalid`, `disabled`) read here,
@@ -2148,19 +2154,12 @@ impl Interpreter {
                 // virtualization still lays out only the visible slice.
                 let rows = self.expand_concrete(rows_raw, pools);
                 if let Some(win) = self.list_window(attrs, rows_raw, pools, rows.len()) {
-                    let mut temp_flat = Vec::new();
-                    let list_id = self.build_windowed_list(
-                        list_name,
-                        list_attrs,
-                        &rows,
-                        win,
-                        pools,
-                        &mut temp_flat,
-                    )?;
+                    let parent = flat_ids.len();
+                    let list_id = self
+                        .build_windowed_list(list_name, list_attrs, &rows, win, pools, flat_ids)?;
                     let style = self.eval_container_style(name.as_str(), attrs);
                     let id = self.atlas.add_container(style, &[list_id])?;
-                    flat_ids.push(id);
-                    flat_ids.extend(temp_flat);
+                    flat_ids.insert(parent, id);
                     return Ok(id);
                 }
             }
@@ -2175,9 +2174,9 @@ impl Interpreter {
         if name.as_str() == "ZStack" {
             return self.build_zstack(attrs, states, children, pools, flat_ids);
         }
-        let mut temp_flat = Vec::new();
+        let parent = flat_ids.len();
         // RFC-0018: expand reactive `when`/`for` children before layout.
-        let child_ids = self.build_children(children, pools, &mut temp_flat);
+        let child_ids = self.build_children(children, pools, flat_ids);
         // RFC-0061: with the children built, this container's place in the build
         // order is known, which is what names it to the router, so its `on
         // <state>` blocks can move its layout properties.
@@ -2196,8 +2195,9 @@ impl Interpreter {
                 }
             }
         }
-        flat_ids.push(id);
-        flat_ids.extend(temp_flat);
+        // The atlas creates parents last, but paint reads them first.
+        // Shift this subtree once within the preallocated frame buffer.
+        flat_ids.insert(parent, id);
         Ok(id)
     }
 
@@ -2464,19 +2464,20 @@ impl Interpreter {
         let bottom_h = (win.n - win.end) as f32 * win.row_height;
 
         let mut child_ids = Vec::with_capacity(win.end - win.start + 2);
-        let mut temp = Vec::new();
+        let parent = flat_ids.len();
         let top = self.atlas.add_leaf(LeafSize::new(0.0, top_h))?;
-        temp.push(top);
+        flat_ids.push(top);
         child_ids.push(top);
         let enclosing = self.anim_slot;
         for row in win.visible(rows) {
             self.anim_slot = row.slot;
-            let id = self.build_layout_tree(row.node, pools, &mut temp)?;
+            let built = self.build_layout_tree(row.node, pools, flat_ids);
+            self.anim_slot = enclosing;
+            let id = built?;
             child_ids.push(id);
         }
-        self.anim_slot = enclosing;
         let bottom = self.atlas.add_leaf(LeafSize::new(0.0, bottom_h))?;
-        temp.push(bottom);
+        flat_ids.push(bottom);
         child_ids.push(bottom);
 
         let mut style = self.eval_container_style(list_name.as_str(), list_attrs);
@@ -2484,8 +2485,7 @@ impl Interpreter {
         // gap would add phantom space around the spacers and desync the window.
         style.gap = 0.0;
         let id = self.atlas.add_container(style, &child_ids)?;
-        flat_ids.push(id);
-        flat_ids.extend(temp);
+        flat_ids.insert(parent, id);
         Ok(id)
     }
 }

@@ -510,3 +510,51 @@ fn deferred_branches_share_names_only_for_the_same_view_list() {
     assert_eq!(old[1], "First");
     assert_eq!(interp.when_pools[0].known_views[1], "Second");
 }
+
+#[test]
+fn static_layout_skips_capture_but_each_child_keeps_its_instance() {
+    let (mut interp, tree) = lower_named(
+        r#"View Cell(points: Int) {
+            Row #[height: 40] {
+                Text("fixed") #[size: 14]
+                Text("{points}") #[size: points]
+            }
+        }
+        View Main() {
+            Cell(18)
+            Cell(24)
+        }"#,
+        "Main",
+    );
+    assert!(interp.errors.is_empty(), "{:?}", interp.errors);
+    assert_eq!(tree.len(), 2);
+    for row in &tree {
+        let RenderNode::Box {
+            env_snapshot,
+            children,
+            ..
+        } = row
+        else {
+            panic!("expected Row");
+        };
+        assert_eq!(env_snapshot.as_slice(), []);
+        assert!(
+            matches!(&children[0], RenderNode::Text {env_snapshot, ..} if env_snapshot.is_empty())
+        );
+        assert!(
+            matches!(&children[1], RenderNode::Text {env_snapshot, ..} if !env_snapshot.is_empty())
+        );
+    }
+    let mut frame = byard_core::frame::RenderFrame::new();
+    for _ in 0..2 {
+        frame.clear();
+        interp.tick();
+        interp.render(&tree, &mut frame, 400.0, 300.0);
+        let texts = frame.texts();
+        assert_eq!(texts.len(), 4);
+        assert_eq!(texts[1].text, "18");
+        assert_eq!(texts[3].text, "24");
+        assert!((texts[1].font_size - 18.0).abs() < f32::EPSILON);
+        assert!((texts[3].font_size - 24.0).abs() < f32::EPSILON);
+    }
+}

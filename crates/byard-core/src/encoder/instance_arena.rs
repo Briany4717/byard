@@ -30,7 +30,7 @@
 //!
 //! # Shape
 //!
-//! One GPU buffer, one reused CPU-side staging `Vec<u8>`, one `write_buffer`
+//! One GPU buffer, one reused CPU-side staging `Vec<u8>`, at most one bulk `write_buffer`
 //! per frame. Per frame: [`begin_frame`](InstanceArena::begin_frame) →
 //! each pipeline appends its instances and records a [`Region`] →
 //! [`upload`](InstanceArena::upload) → each draw binds its own slice.
@@ -85,8 +85,14 @@ const SLACK_WINDOW_FRAMES: usize = 60;
 /// A persistent, grow-only GPU buffer shared by every instanced pipeline.
 pub struct InstanceArena {
     gpu: crate::gpu::Tracked<wgpu::Buffer>,
-    /// Reused between frames; cleared, never reallocated in steady state.
+    /// Retain the last upload in place so unchanged prefixes need no copy.
     staging: Vec<u8>,
+    /// Length of the prefix staged for this frame.
+    used: usize,
+    /// Late writes and buffer replacement invalidate the cached contents.
+    upload_valid: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    upload_count: usize,
     /// Size of `gpu` in bytes, the session high-water mark.
     capacity: u64,
     /// How many times the GPU buffer has been reallocated this session.
@@ -119,6 +125,10 @@ impl InstanceArena {
         Self {
             gpu,
             staging: Vec::with_capacity(INITIAL_CAPACITY),
+            used: 0,
+            upload_valid: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            upload_count: 0,
             capacity,
             grows_this_session: 0,
             buffer_creations: 1,
@@ -146,9 +156,9 @@ impl InstanceArena {
         )
     }
 
-    /// Starts a frame: discards last frame's staged bytes, keeping capacity.
+    /// Rewind the staging cursor while retaining the previous bytes.
     pub fn begin_frame(&mut self) {
-        self.staging.clear();
+        self.used = 0;
     }
 
     /// Appends `data` as a **vertex** region and returns its location.
@@ -218,10 +228,7 @@ impl InstanceArena {
         if bytes.is_empty() {
             return Region::default();
         }
-        let region = self.reserve_at(bytes.len() as u64, alignment, pad_len);
-        let start = usize_of(region.offset);
-        self.staging[start..start + bytes.len()].copy_from_slice(bytes);
-        region
+        self.reserve_at(bytes.len() as u64, alignment, pad_len, bytes)
     }
 
     /// Reserves `bytes` of **vertex** space without supplying the data yet.
@@ -234,17 +241,17 @@ impl InstanceArena {
     /// any pass opens); the contents arrive later via
     /// [`write_region`](Self::write_region).
     pub fn reserve_vertex(&mut self, bytes: u64) -> Region {
-        self.reserve_at(bytes, VERTEX_ALIGNMENT, false)
+        self.reserve_at(bytes, VERTEX_ALIGNMENT, false, &[])
     }
 
     /// [`reserve_vertex`](Self::reserve_vertex) for a **uniform** region,
     /// padded to the device's reported alignment.
     pub fn reserve_uniform(&mut self, bytes: u64) -> Region {
         let alignment = self.uniform_alignment;
-        self.reserve_at(bytes, alignment, true)
+        self.reserve_at(bytes, alignment, true, &[])
     }
 
-    /// Appends `bytes` of zeroed space at the next `alignment`-aligned offset.
+    /// Stage an aligned region, zeroing gaps, reservations and trailing padding.
     ///
     /// `pad_len` additionally rounds the region's **length** up to `alignment`,
     /// which uniform regions require and vertex regions do not.
@@ -263,7 +270,7 @@ impl InstanceArena {
     /// This is the same failure §G2 predicted, one level down: the offset rule
     /// is the documented one, the size rule is the one that bites, and both
     /// only bite on a backend the author is not developing on.
-    fn reserve_at(&mut self, bytes: u64, alignment: u64, pad_len: bool) -> Region {
+    fn reserve_at(&mut self, bytes: u64, alignment: u64, pad_len: bool, data: &[u8]) -> Region {
         if bytes == 0 {
             return Region::default();
         }
@@ -272,15 +279,34 @@ impl InstanceArena {
         } else {
             bytes
         };
-        let padding = align_padding(self.staging.len() as u64, alignment);
-        let offset = self.staging.len() as u64 + padding;
+        let padding = align_padding(self.used as u64, alignment);
+        let offset = self.used as u64 + padding;
         debug_assert_eq!(
             offset % alignment,
             0,
             "instance arena produced a misaligned region at {offset} \
              (alignment {alignment})"
         );
-        self.staging.resize(usize_of(offset + len), 0);
+        let start = usize_of(offset);
+        let end = usize_of(offset + len);
+        let valid = self.upload_valid.get_mut();
+        // Compare against the last upload only up to the first difference.
+        // A changed layout may put padding where the previous frame had data.
+        if !*valid
+            || end > self.staging.len()
+            || self.staging[start..start + data.len()] != *data
+            || self.staging[self.used..start].iter().any(|&v| v != 0)
+            || self.staging[start + data.len()..end]
+                .iter()
+                .any(|&v| v != 0)
+        {
+            *valid = false;
+            self.staging.truncate(self.used);
+            self.staging.resize(start, 0);
+            self.staging.extend_from_slice(data);
+            self.staging.resize(end, 0);
+        }
+        self.used = end;
         Region { offset, len }
     }
 
@@ -301,17 +327,20 @@ impl InstanceArena {
         if bytes.is_empty() {
             return;
         }
+        self.upload_valid
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         queue.write_buffer(&self.gpu, region.offset, bytes);
     }
 
-    /// Uploads this frame's staged bytes in a single `write_buffer`, growing
-    /// the GPU buffer first if they no longer fit.
+    /// Uploads changed staged bytes in a single `write_buffer`, growing
+    /// the GPU buffer first if they no longer fit. Identical contents can
+    /// remain on the GPU until a late write or buffer replacement occurs.
     ///
     /// **Must be called before any region is bound.** Growth replaces the GPU
     /// buffer, and a draw recorded against the old one would read freed
     /// memory; the debug assertion in [`slice`](Self::slice) is the backstop.
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        let needed = self.staging.len() as u64;
+        let needed = self.used as u64;
         self.recent_peaks[self.recent_cursor] = needed;
         self.recent_cursor = (self.recent_cursor + 1) % SLACK_WINDOW_FRAMES;
         self.recent_count = (self.recent_count + 1).min(SLACK_WINDOW_FRAMES);
@@ -325,12 +354,20 @@ impl InstanceArena {
                 capacity *= 2;
             }
             self.gpu = Self::create_buffer(device, capacity);
+            self.upload_valid
+                .store(false, std::sync::atomic::Ordering::Relaxed);
             self.capacity = capacity;
             self.grows_this_session += 1;
             self.buffer_creations += 1;
         }
-        if needed > 0 {
+        if needed > 0 && !*self.upload_valid.get_mut() {
+            self.staging.truncate(self.used);
             queue.write_buffer(&self.gpu, 0, &self.staging);
+            *self.upload_valid.get_mut() = true;
+            #[cfg(test)]
+            {
+                self.upload_count += 1;
+            }
         }
     }
 
@@ -362,7 +399,7 @@ impl InstanceArena {
     /// Bytes staged so far this frame.
     #[must_use]
     pub fn staged_len(&self) -> u64 {
-        self.staging.len() as u64
+        self.used as u64
     }
 
     /// Current GPU buffer size in bytes, the session high-water mark.
@@ -408,11 +445,14 @@ impl InstanceArena {
         let target = high_water.max(INITIAL_CAPACITY as u64).next_power_of_two();
         let target_cpu = usize_of(target);
         if self.staging.capacity() > target_cpu {
+            self.used = 0;
             self.staging.clear();
             self.staging.shrink_to(target_cpu);
         }
         if self.capacity > target {
             self.gpu = Self::create_buffer(device, target);
+            self.upload_valid
+                .store(false, std::sync::atomic::Ordering::Relaxed);
             self.capacity = target;
             self.buffer_creations += 1;
             return true;
@@ -440,6 +480,45 @@ mod tests {
 
     fn try_device() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>, byard_test_gpu::Turn)> {
         byard_test_gpu::device(crate::engine::device_limits)
+    }
+
+    #[test]
+    fn unchanged_frames_skip_upload_until_contents_are_invalidated() {
+        let Some((device, queue, _turn)) = try_device() else {
+            eprintln!("no GPU adapter, skipping arena test");
+            return;
+        };
+        let mut arena = InstanceArena::new(&device);
+        arena.begin_frame();
+        let region = arena.push_vertex(&[1u32, 2]);
+        arena.upload(&device, &queue);
+        assert_eq!(arena.upload_count, 1);
+
+        arena.begin_frame();
+        let _ = arena.push_vertex(&[1u32, 2]);
+        arena.upload(&device, &queue);
+        assert_eq!(arena.upload_count, 1);
+
+        arena.write_region(&queue, region, bytemuck::cast_slice(&[9u32, 2]));
+        arena.upload(&device, &queue);
+        assert_eq!(arena.upload_count, 2, "late writes invalidate the cache");
+
+        arena.begin_frame();
+        let _ = arena.push_vertex(&[1u32, 3]);
+        arena.upload(&device, &queue);
+        assert_eq!(arena.upload_count, 3, "changed bytes must be uploaded");
+
+        arena.begin_frame();
+        let _ = arena.push_vertex(&[1u32]);
+        arena.upload(&device, &queue);
+        assert_eq!(arena.staged_len(), 4);
+        assert_eq!(arena.upload_count, 3, "the prefix is already resident");
+
+        arena.begin_frame();
+        let _ = arena.reserve_vertex(8);
+        assert_eq!(&arena.staging[..8], &[0; 8]);
+        arena.upload(&device, &queue);
+        assert_eq!(arena.upload_count, 4);
     }
 
     /// RFC-0031 §S4: a storage region's returned index must be an *exact*

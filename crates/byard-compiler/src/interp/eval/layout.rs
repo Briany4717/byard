@@ -563,7 +563,18 @@ impl Interpreter {
                     if let Some(p) = pools.fors.get(*pool) {
                         // RFC-0066: rows past the list's end that are still
                         // going are drawn after the live ones.
-                        let shown = p.len.max(p.leaving_to);
+                        let shown = p.len.max(p.leaving_to).min(p.bodies.len());
+                        // A repeated concrete row usually contributes one node.
+                        // Reserve for the mounted rows only. Conditional bodies
+                        // can all be hidden, so let those grow on demand.
+                        if shown > 0
+                            && matches!(
+                                p.bodies[0].as_slice(),
+                                [RenderNode::Box { .. } | RenderNode::Text { .. }]
+                            )
+                        {
+                            out.reserve(shown);
+                        }
                         for (i, body) in p.bodies.iter().take(shown).enumerate() {
                             // The slot's own element signal, unique across the
                             // program, because a nested `for` is lowered once

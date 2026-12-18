@@ -20,6 +20,15 @@ use crate::parser::ast::{Attr, ElementNode, Expr, LifecycleKind, Member, RemoteS
 use crate::symbol::Symbol;
 
 impl Interpreter {
+    // A program typically passes the same names to every branch. Callers
+    // can also supply a different slice, so check its contents before reuse.
+    fn deferred_views(&mut self, names: &[&str]) -> std::rc::Rc<[String]> {
+        if self.deferred_names.as_ref() != names {
+            self.deferred_names = names.iter().map(|s| (*s).to_owned()).collect();
+        }
+        std::rc::Rc::clone(&self.deferred_names)
+    }
+
     /// The instance environment for a leaf that reads attributes outside the
     /// walk that lowered it. Empty for one with no attributes, which read
     /// nothing, so the common bare `Text` pays nothing.
@@ -810,6 +819,7 @@ impl Interpreter {
             } => {
                 let cond_scope = self.bind_value(cond);
                 let env_snapshot = self.capture_env_snapshot();
+                let known_views = self.deferred_views(known_views);
                 let pool = self.alloc_when_pool(WhenPool {
                     cond: cond_scope,
                     branch_spans: (
@@ -818,7 +828,7 @@ impl Interpreter {
                     ),
                     then_ast: then.as_slice().into(),
                     els_ast: els.as_deref().unwrap_or_default().into(),
-                    known_views: known_views.iter().map(|s| (*s).to_string()).collect(),
+                    known_views,
                     env_snapshot,
                     inst: self.cur_inst,
                     slots: self.slot_stack.last().cloned(),
@@ -870,13 +880,14 @@ impl Interpreter {
                     })
                 });
                 let env_snapshot = self.capture_env_snapshot();
+                let known_views = self.deferred_views(known_views);
                 let pool = self.alloc_for_pool(ForPool {
                     recycling: None,
                     list: list_scope,
                     item_var: var.clone(),
                     index_var: index.clone(),
                     body: body.as_slice().into(),
-                    known_views: known_views.iter().map(|s| (*s).to_string()).collect(),
+                    known_views,
                     env_snapshot,
                     inst: self.cur_inst,
                     slots: self.slot_stack.last().cloned(),

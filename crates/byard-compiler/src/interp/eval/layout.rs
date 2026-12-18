@@ -411,6 +411,10 @@ impl Interpreter {
         Option<byard_core::atlas::layout::AtlasNodeId>,
         byard_core::atlas::layout::AtlasNodeId,
     )> {
+        byard_core::profile_scope!(
+            "interp.build_layout",
+            byard_core::telemetry::ScopeKind::Interpreter
+        );
         let (width, height) = viewport;
         // Refilled by this walk (RFC-0038). Cleared rather than appended to,
         // because a retained build that rolls back runs the walk twice and the
@@ -1505,8 +1509,7 @@ impl Interpreter {
         // choice). `fallback` is the natural size for the no-sizer path.
         let weight = self.resolve_weight(attrs);
         let family = self.resolve_family(attrs);
-        let (nat_w, nat_h) =
-            self.measure_text_wrapped(&text, font_size, None, weight, family.as_deref());
+
         // The layout attributes an element in a `Row` or `Column`
         // takes. A `Text` with none of them never reaches this, so the
         // common leaf stays what it was: no style evaluated, none set.
@@ -1515,7 +1518,16 @@ impl Interpreter {
         let pad_h = boxed.padding.top + boxed.padding.bottom;
         #[allow(clippy::cast_precision_loss)]
         let explicit_w = self.eval_px_prop(attrs, "width");
-        if self.eval_bool_prop(attrs, "wrap") == Some(false) {
+        let wrap = self.eval_bool_prop(attrs, "wrap") != Some(false);
+        let (nat_w, nat_h) = if wrap && explicit_w.is_none() {
+            self.text_measurer
+                .borrow_mut()
+                .get_or_insert_with(byard_core::text::TextMeasurer::new)
+                .measure_intrinsic(&text, font_size, weight, family.as_deref())
+        } else {
+            self.measure_text_wrapped(&text, font_size, None, weight, family.as_deref())
+        };
+        if !wrap {
             // A single line is never reshaped to a width, so `width`
             // is the leaf's width whatever the text measures (the
             // paint pass clips what does not fit), and without one the

@@ -173,11 +173,40 @@ fn profile_pipeline(payload: usize) {
     }
 }
 
+#[path = "common/views.rs"]
+mod views;
+
+fn profile_first_frame() {
+    let program = resolve_program_in(
+        vec![SourceFile {
+            name: "main.byd".into(),
+            source: views::program(200),
+        }],
+        &mut NoPackages,
+        Edition::BASELINE,
+    );
+    assert!(program.errors.is_empty(), "{:?}", program.errors);
+    let known: Vec<_> = program.views.iter().map(|v| v.name.as_str()).collect();
+    let Some(main) = program.views.iter().find(|v| v.name.as_str() == "Main") else {
+        panic!("missing Main");
+    };
+    let mut interp = Interpreter::new();
+    let mut frame = RenderFrame::new();
+    measure("load 200 views", || interp.load_views(&program.views));
+    let tree = measure("lower 200 views", || interp.lower_view(main, &known));
+    measure("initial tick", || interp.tick());
+    measure("settle, layout and emit", || {
+        interp.render(&tree, &mut frame, 1280.0, 800.0);
+    });
+    assert_eq!(frame.texts().len(), 1600);
+}
+
 fn main() {
     profile_pipeline(8);
     profile_pipeline(1032);
     println!("Warm up shared caches");
     profile(8, false);
+    profile_first_frame();
     for windowed in [false, true] {
         println!("windowed={windowed}");
         let small = profile(8, windowed);

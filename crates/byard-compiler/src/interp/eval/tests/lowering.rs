@@ -497,3 +497,16 @@ fn nested_list_queries_restore_the_outer_record() {
     }"#;
     assert_eq!(first_text(src, "V"), "3:1:1:2");
 }
+
+#[test]
+fn deferred_branches_share_names_only_for_the_same_view_list() {
+    let parsed = parse("View V() { when true { Text(\"ok\") } for i in [1] { Text(\"row\") } }");
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let mut interp = Interpreter::new();
+    let _ = interp.lower_view(&parsed.views[0], &["V", "First"]);
+    let old = std::rc::Rc::clone(&interp.when_pools[0].known_views);
+    assert!(std::rc::Rc::ptr_eq(&old, &interp.for_pools[0].known_views));
+    let _ = interp.lower_view(&parsed.views[0], &["V", "Second"]);
+    assert_eq!(old[1], "First");
+    assert_eq!(interp.when_pools[0].known_views[1], "Second");
+}

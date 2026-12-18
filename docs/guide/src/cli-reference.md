@@ -225,7 +225,7 @@ own, and is fixed where it is. A project already on the newest edition says so a
 ## `byard build`
 
 ```text
-byard build [FILE]
+byard build [--emit-rust] [FILE]
 ```
 
 Bakes the project's vector icon atlas: it finds every `VectorIcon` the app uses, turns each into a
@@ -237,6 +237,61 @@ worked out at run time is invisible to this, so list it under `[assets.vectors] 
 | Argument | |
 |----------|-|
 | `[FILE]` | The project or `.byd` file. Defaults to `byard.toml`. |
+| `--emit-rust` | Write an experimental native view module to stdout and skip atlas generation. |
+
+### Compile a view to Rust
+
+The first native backend compiles state, button actions and labels. A Rust host supplies layout,
+drawing and event delivery. The emitted module needs only the Rust standard library. Try this
+as a standalone `counter.byd` file.
+
+```byld
+View Main() {
+    var count = 0
+    Column {
+        Text("Count {count}")
+        Button("+") => count += 1
+        for item in ["A", "B"] key item {
+            Text("{item}: {count}")
+        }
+    }
+}
+```
+
+Run `byard build --emit-rust counter.byd > native.rs`. Check the exit status before using the
+file. An unsupported construct stops compilation with a source location on stderr. Save this
+host as `main.rs` beside the module and run `rustc --edition=2024 main.rs -o counter`.
+
+```rust,ignore
+pub mod native;
+
+fn main() {
+    let mut view = native::View::default();
+    for pass in 0..2 {
+        let mut button = None;
+        view.visit(|node| match node {
+            native::Node::Text { label, .. } => println!("{label}"),
+            native::Node::Button { action, .. } => button = Some(action),
+        });
+        if pass == 0 && let Some(action) = button {
+            let _ = view.tap(action);
+        }
+    }
+}
+```
+
+The executable prints the counter and both rows at 0, then at 1. It can run without the project
+or the Byld source. Consume labels during the callback or format them into owned strings.
+The row identity pairs a loop site with its string key. Button IDs and integer state slots
+are local to a build. `tap` returns `None` for an unknown ID. A known action reports whether
+state changed and the source byte range of any overflow. Integer arithmetic wraps in 2026
+and saturates in 2027. `SCHEMA` identifies the generated interface and `EDITION` the input edition.
+
+Supported inputs have one parameterless view, integer variables initialized from literals and
+one plain `Column`. Its children can be `Text`, `Button` with a literal integer assignment
+(`=`, `+=`, `-=`), or a loop over a nonempty literal list of distinct strings keyed by the
+item with a single `Text` child. Labels accept plain text and unformatted state or key
+interpolation. Attributes, dynamic collections, components and controllers remain unsupported.
 
 ## `byard bundle`
 

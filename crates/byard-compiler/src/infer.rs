@@ -6621,7 +6621,7 @@ fn collect_shortcuts(
 }
 
 /// The span of a member (used for member-level diagnostics).
-fn member_span(member: &Member) -> Span {
+pub(crate) fn member_span(member: &Member) -> Span {
     match member {
         Member::Var { span, .. }
         | Member::Let { span, .. }

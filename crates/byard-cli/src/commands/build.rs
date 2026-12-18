@@ -5,11 +5,8 @@
 //! generates + dedups + MaxRects-packs them into one immutable atlas, and emits
 //! a coordinate table plus the packed texels under `.byard/generated/`.
 //!
-//! The table is written as a standalone `vector_atlas.rs` (a `[BakedGlyph; N]`)
-//! rather than inlined into a transpiled binary, the Prod transpiler
-//! (RFC-0001 §7.3) does not exist yet, so this is the forward-compatible
-//! artifact it will `include!` once it lands. Everything up to that final
-//! hand-off, analysis, guard, generation, packing, emission, is done here.
+//! With `--emit-rust`, emit just the native view module to stdout. The
+//! two modes share resolution and diagnostics.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -20,16 +17,26 @@ use crate::deps::resolve_project;
 use crate::manifest::Manifest;
 use crate::style;
 
-pub fn run(file: Option<&Path>) -> Result<(), String> {
+pub fn run(file: Option<&Path>, emit_rust: bool) -> Result<(), String> {
     let manifest = Manifest::discover(file).map_err(|e| e.to_string())?;
     manifest.require_app("build").map_err(|e| e.to_string())?;
-    style::fact(
-        "Byard",
-        &format!("{}, build (AOT vector atlas)", env!("CARGO_PKG_VERSION")),
-    );
-    style::fact("Entry", &manifest.entry.display().to_string());
-
+    if !emit_rust {
+        style::fact(
+            "Byard",
+            &format!("{}, build (AOT vector atlas)", env!("CARGO_PKG_VERSION")),
+        );
+        style::fact("Entry", &manifest.entry.display().to_string());
+    }
     let (program, _provider) = resolve_project(&manifest).map_err(|e| e.to_string())?;
+    if emit_rust {
+        use std::io::Write as _;
+        let source = byard_compiler::aot::emit_rust(&program)?;
+        return std::io::stdout()
+            .lock()
+            .write_all(source.as_bytes())
+            .map_err(|e| e.to_string());
+    }
+
     let errors = program.errors.iter().filter(|e| !e.is_warning()).count();
     if errors > 0 {
         crate::commands::check::print_diagnostics(&program.errors, &program.source_map, false);
@@ -151,7 +158,7 @@ mod tests {
         .unwrap();
         std::fs::write(src.join("icon.svg"), SQUARE).unwrap();
 
-        run(Some(&dir)).expect("build must succeed on a well-formed project");
+        run(Some(&dir), false).expect("build must succeed on a well-formed project");
 
         let table = std::fs::read_to_string(dir.join(".byard/generated/vector_atlas.rs")).unwrap();
         assert!(
@@ -186,7 +193,7 @@ mod tests {
         )
         .unwrap();
 
-        let err = run(Some(&dir)).expect_err("a dynamic asset must fail the build");
+        let err = run(Some(&dir), false).expect_err("a dynamic asset must fail the build");
         assert!(err.contains("vector asset error"), "{err}");
 
         let _ = std::fs::remove_dir_all(&dir);

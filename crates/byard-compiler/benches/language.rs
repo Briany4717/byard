@@ -222,8 +222,28 @@ impl Running {
     }
 }
 
+#[path = "common/pipeline.rs"]
+mod records;
+use records::pipeline;
+
 fn main() {
     let budget = Duration::from_millis(500);
+    let checked = check(&pipeline(1032));
+    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+    let mut running = Running::start(&checked);
+    let Some(n) = running.interp.var_signal(&Symbol::intern("n")) else {
+        panic!("missing n")
+    };
+    let mut k = 0;
+    bench("filter, project and sort, 2000 records", budget, || {
+        k = (k + 1) % 10;
+        running.interp.write_var(n, Value::Int(k));
+        running.frame();
+    });
+    assert_eq!(
+        running.frame.texts()[0].text,
+        format!("200 {} {}", 10 - k, 1990 + k)
+    );
     for views in [20, 200] {
         let src = program(views);
         let checked = check(&src);

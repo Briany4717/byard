@@ -130,7 +130,52 @@ View Main() {{
     last_bytes
 }
 
+#[path = "common/pipeline.rs"]
+mod records;
+use records::pipeline;
+
+fn profile_pipeline(payload: usize) {
+    use byard_compiler::interp::env::Value;
+    use byard_compiler::symbol::Symbol;
+
+    let program = resolve_program_in(
+        vec![SourceFile {
+            name: "main.byd".into(),
+            source: pipeline(payload),
+        }],
+        &mut NoPackages,
+        Edition::BASELINE,
+    );
+    assert!(program.errors.is_empty(), "{:?}", program.errors);
+    let mut interp = Interpreter::new();
+    interp.load_views(&program.views);
+    let tree = interp.lower_view(&program.views[0], &["Main"]);
+    let Some(n) = interp.var_signal(&Symbol::intern("n")) else {
+        panic!("missing n")
+    };
+    let mut frame = RenderFrame::new();
+    for k in 0..3 {
+        interp.write_var(n, Value::Int(k));
+        frame.clear();
+        let mut update = || {
+            interp.tick();
+            interp.render(&tree, &mut frame, 1280.0, 800.0);
+        };
+        if k == 2 {
+            measure(&format!("pipeline {payload} B"), update);
+        } else {
+            update();
+        }
+        assert_eq!(
+            frame.texts()[0].text,
+            format!("200 {} {}", 10 - k, 1990 + k)
+        );
+    }
+}
+
 fn main() {
+    profile_pipeline(8);
+    profile_pipeline(1032);
     println!("Warm up shared caches");
     profile(8, false);
     for windowed in [false, true] {

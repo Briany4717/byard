@@ -130,7 +130,7 @@ type Compute = Box<dyn FnMut(&mut ReactiveCtx) -> Snapshot>;
 /// Lists cross the source, projection and write log boundaries unchanged.
 /// Share them until an owned public read. Keep scalars and empty lists inline.
 #[derive(Clone, PartialEq)]
-enum Snapshot {
+pub(super) enum Snapshot {
     Inline(Value),
     List(Rc<Value>),
 }
@@ -144,7 +144,7 @@ impl Snapshot {
         }
     }
 
-    fn value(&self) -> &Value {
+    pub(super) fn value(&self) -> &Value {
         match self {
             Self::Inline(v) => v,
             Self::List(v) => v,
@@ -165,7 +165,7 @@ type ItemMount = Box<dyn FnMut(&mut ReactiveCtx, &Value) -> Vec<ScopeId>>;
 
 /// A recorded dependency edge from a scope to a source it read.
 #[derive(Copy, Clone, Eq, PartialEq)]
-enum Dep {
+pub(super) enum Dep {
     Signal(SignalId),
     Memo(ScopeId),
 }
@@ -271,6 +271,9 @@ impl ReadSet {
 /// dirty queues, and the epoch counter (RFC-0004 §12).
 #[derive(Default)]
 pub struct ReactiveCtx {
+    /// A lambda can read a record in a pinned list even if its body pulls
+    /// another memo. The caller restores the outer item after nested calls.
+    pub(super) list_item: Option<(Rc<Value>, usize)>,
     scopes: Vec<Scope>,
     /// Parallel to `scopes`: each scope's computation, taken out while it runs.
     computes: Vec<Option<Compute>>,
@@ -494,6 +497,19 @@ impl ReactiveCtx {
         compute: impl FnMut(&mut ReactiveCtx) -> Value + 'static,
     ) -> ScopeId {
         self.open_projection(target, computation(compute))
+    }
+
+    /// Pin a source while a lambda or index expression re-enters the interpreter.
+    pub(super) fn source_snapshot(&mut self, source: Dep) -> &Snapshot {
+        match source {
+            Dep::Signal(sig) => self.signal_snapshot(sig),
+            Dep::Memo(m) => self.memo_snapshot(m),
+        }
+    }
+
+    pub(super) fn current_item(&self) -> Option<&Value> {
+        let (list, index) = self.list_item.as_ref()?;
+        list.as_list()?.get(*index)
     }
 
     /// A bare source needs the same dependency tracking as an expression,

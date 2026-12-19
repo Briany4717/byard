@@ -197,3 +197,36 @@ fn a_double_click_enters_tile_from_the_dashboard_and_back_selects_it_again() {
         |g| g.shows("in Tile") && !g.shows("stock value"),
     );
 }
+
+#[test]
+fn dragging_a_handle_on_the_canvas_sends_its_travel_and_writes_on_release() {
+    let root: PathBuf = inventory_copy("ui-handle");
+    let file = root.join("src/parts.byd");
+    let original = std::fs::read_to_string(&file).unwrap();
+    let mut glow = design("ui-handle", &root, "src/parts.byd");
+    let at = in_cell(&glow, "360 × 120, light", 128.0);
+    select(&mut glow, at, "in Tile");
+    // The Tile's column has `gap: 4` between its two texts, so its handle
+    // sits between them and a drag down widens it.
+    let found = glow.controls(|n| n.name.as_deref() == Some("gap, 4"));
+    let Some((_, dot)) = found.last() else {
+        panic!("no gap handle; on screen: {:?}", glow.texts());
+    };
+    let from = (dot.x + dot.width * 0.5, dot.y + dot.height * 0.5);
+    let to = (from.0, from.1 + 12.0);
+    glow.hold_and_move(from, to);
+    // Twelve pixels at 100% is twelve: `dragHandle` was given the travel, so
+    // the selection's label shows the value it would write. A handle given
+    // nothing stays at 4.
+    glow.wait_until("the drag was shown", Duration::from_secs(20), |g| {
+        g.shows("gap 16")
+    });
+    glow.release_at(to);
+    glow.wait_until("the release was written", Duration::from_secs(20), |g| {
+        g.document_text(&file).is_some_and(|t| t != original)
+    });
+    assert_eq!(
+        glow.document_text(&file).unwrap(),
+        original.replacen("p: 16,\n        gap: 4,", "p: 16,\n        gap: 16,", 1)
+    );
+}

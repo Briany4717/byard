@@ -82,10 +82,14 @@ impl Interpreter {
     /// view, with optional result arms (RFC-0070 §4). Returns `None` when the
     /// receiver is not one, so the caller falls through to the ordinary
     /// member-call paths.
+    ///
+    /// `payload_name` is the payload of the action the call is written in,
+    /// read by the arguments as by any other expression there.
     pub(super) fn lower_command_call(
         &mut self,
         callee: &Expr,
         args: &[Arg],
+        payload_name: Option<&Symbol>,
         ok: Option<&ResultArm>,
         err: Option<&ResultArm>,
         span: Span,
@@ -183,12 +187,12 @@ impl Interpreter {
         }
 
         if is_platform {
-            return Some(self.lower_platform_command(receiver, method, args, span));
+            return Some(self.lower_platform_command(receiver, method, args, payload_name, span));
         }
 
         let mut arg_computes: Vec<Lowered> = args
             .iter()
-            .map(|a| self.lower_expr(&a.value, None))
+            .map(|a| self.lower_expr(&a.value, payload_name))
             .collect();
         let (arms, capture) = self.lower_result_arms(super::controller::WrittenArms {
             ok,

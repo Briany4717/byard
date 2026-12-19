@@ -384,19 +384,15 @@ View PropRowView(prop: PropRow, file: Str) {
             wrap: false,
             cursor: prop.scrub ? resize_ew : default,
             drag_start => board.gesture = board.gesture + 1,
-            // `e` is read before the `if`: inside its block, the
-            // interpreter reads the event as zero.
             drag(e) => {
-                let moved = e.dx
                 if prop.scrub {
-                    designer.dragHandle(desk.root, prop.name, moved, board.gesture)
+                    designer.dragHandle(desk.root, prop.name, e.dx, board.gesture)
                         err problem => { fail(problem.message) }
                 }
             },
             drag_end(e) => {
-                let moved = e.dx
                 if prop.scrub {
-                    designer.releaseHandle(desk.root, prop.name, moved, board.gesture)
+                    designer.releaseHandle(desk.root, prop.name, e.dx, board.gesture)
                         err problem => { fail(problem.message) }
                 }
             },

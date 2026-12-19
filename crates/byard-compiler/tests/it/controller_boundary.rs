@@ -8,8 +8,8 @@
 //! did not work at all. So each test here drives the real `Relay`, the real
 //! registry and the real `Interpreter`, and asserts on what is rendered.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use byard_compiler::interp::eval::Interpreter;
 use byard_compiler::parser::ast::root_view;
@@ -18,12 +18,18 @@ use byard_core::bridge::{BoxFuture, Controller, ControllerRegistry, Dispatcher, 
 use byard_core::frame::RenderFrame;
 use byard_core::relay::Relay;
 
+/// Every method a controller was reached by and the arguments it was given,
+/// in order.
+type Seen = Arc<Mutex<Vec<(String, Vec<HostValue>)>>>;
+
 /// A controller whose replies the test decides, so a success, a failure and a
 /// slow answer are all reachable without a network.
 struct Echo {
     /// How many times `invoke` has been reached, so "the call was actually
     /// placed" is observable separately from "its reply was applied".
     calls: Arc<AtomicUsize>,
+    /// Every method reached and the arguments it was given.
+    seen: Seen,
 }
 
 impl Controller for Echo {
@@ -37,6 +43,10 @@ impl Controller for Echo {
         args: Vec<HostValue>,
     ) -> BoxFuture<'static, Result<HostValue, HostValue>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((method.to_string(), args.clone()));
         let out = match method {
             "say" => Ok(HostValue::Record(vec![(
                 "text".to_string(),
@@ -63,6 +73,9 @@ struct Harness {
     relay: Relay,
     frame: RenderFrame,
     calls: Arc<AtomicUsize>,
+    seen: Seen,
+    /// The clock the events carry, so a drag's moves are told apart.
+    t: u64,
 }
 
 impl Harness {
@@ -71,9 +84,11 @@ impl Harness {
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let relay = Relay::new().expect("relay");
         let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(Mutex::new(Vec::new()));
         let mut registry = ControllerRegistry::new();
         registry.insert(Arc::new(Echo {
             calls: Arc::clone(&calls),
+            seen: Arc::clone(&seen),
         }));
         let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
 
@@ -89,9 +104,56 @@ impl Harness {
             relay,
             frame: RenderFrame::new(),
             calls,
+            seen,
+            t: 0,
         };
         harness.render();
         harness
+    }
+
+    /// Sends one input event, one tick and one frame after the last.
+    fn send(
+        &mut self,
+        kind: byard_core::platform::EventKind,
+        pos: (f32, f32),
+        payload: Option<byard_core::InputPayload>,
+    ) {
+        self.t += 16;
+        self.interp.dispatch_events(&[byard_core::InputEvent {
+            surface: byard_core::SurfaceId::MAIN,
+            kind,
+            pos,
+            payload,
+            time_ms: self.t,
+            ..byard_core::InputEvent::default()
+        }]);
+        self.interp.tick();
+        self.render();
+    }
+
+    /// Presses at `from`, moves in two steps to `to` and lets go there, one
+    /// event per tick.
+    fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+        use byard_core::platform::EventKind;
+        let mid = (f32::midpoint(from.0, to.0), f32::midpoint(from.1, to.1));
+        self.send(EventKind::PointerMove, from, None);
+        self.send(EventKind::PointerDown, from, None);
+        self.send(EventKind::PointerMove, mid, None);
+        self.send(EventKind::PointerMove, to, None);
+        self.send(EventKind::PointerUp, to, None);
+    }
+
+    /// Waits until the controller has been reached `count` times in all, then
+    /// hands back what each call was given.
+    fn seen_after(&self, count: usize) -> Vec<(String, Vec<HostValue>)> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while self.calls.load(Ordering::SeqCst) < count && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        self.seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn render(&mut self) {
@@ -958,4 +1020,141 @@ View Main() {
     harness.tap(50.0, 40.0);
     assert!(harness.pump());
     assert_eq!(harness.texts()[0], "hi after tap 2");
+}
+
+// ── an action's payload as an argument (RFC-0028 §3, RFC-0003) ───────────
+
+/// A box to drag, with `handler` written on it.
+fn drag_view(handler: &str) -> String {
+    format!(
+        r#"
+View Main() {{
+    inject Echo as echo
+    var flag = true
+    var status = "idle"
+    Column {{
+        Box #[width: 400, height: 200, {handler}] {{}}
+        Text("{{status}}")
+    }}
+}}
+"#
+    )
+}
+
+/// What `say` was given on its first call after a drag from (20, 20) to
+/// (100, 20) over the box `handler` is written on.
+fn said_after_a_drag(handler: &str) -> Vec<HostValue> {
+    let mut harness = Harness::new(&drag_view(handler));
+    assert!(
+        harness.interp.errors().is_empty(),
+        "{:?}",
+        harness.interp.errors()
+    );
+    harness.drag((20.0, 20.0), (100.0, 20.0));
+    let seen = harness.seen_after(1);
+    let (method, args) = seen.first().cloned().unwrap_or_default();
+    assert_eq!(method, "say", "{handler}: {seen:?}");
+    args
+}
+
+#[test]
+fn a_payload_field_reaches_the_controller_as_written() {
+    // The argument used to be lowered without the handler's payload, so `e`
+    // was an unknown name: `e.dx` sent `Unit` and an `f64` parameter saw 0.
+    for handler in [
+        "drag_end(e) => echo.say(e.dx)",
+        "drag_end(e) => { echo.say(e.dx) }",
+        "drag_end(e) => { if flag { echo.say(e.dx) } }",
+        "drag_end(e) => { echo.say(flag ? e.dx : e.dy) }",
+        "drag_end(e) => { echo.say(e.dx) ok r => { status = \"ok\" } }",
+    ] {
+        assert_eq!(
+            said_after_a_drag(handler),
+            [HostValue::Float(80.0)],
+            "{handler}"
+        );
+    }
+}
+
+#[test]
+fn the_whole_payload_reaches_the_controller_as_a_record() {
+    // It used to arrive as the text "e", the name read as an enum token.
+    let args = said_after_a_drag("drag_end(e) => echo.say(e)");
+    let [HostValue::Record(fields)] = args.as_slice() else {
+        panic!("expected one record, got {args:?}");
+    };
+    let dx = fields.iter().find(|(name, _)| name == "dx").map(|(_, v)| v);
+    assert_eq!(dx, Some(&HostValue::Float(80.0)), "{fields:?}");
+}
+
+#[test]
+fn a_changed_fields_text_reaches_the_controller() {
+    use byard_core::platform::EventKind;
+    let mut harness = Harness::new(
+        r#"
+View Main() {
+    inject Echo as echo
+    var q: Str = ""
+    Column {
+        TextField #[bind: q, placeholder: "find", width: 200, height: 40,
+                    change(v) => echo.say(v)]
+    }
+}
+"#,
+    );
+    assert!(
+        harness.interp.errors().is_empty(),
+        "{:?}",
+        harness.interp.errors()
+    );
+    let at = harness
+        .frame
+        .texts()
+        .iter()
+        .find(|t| t.text == "find")
+        .map(|t| (t.x + 2.0, t.y + 4.0))
+        .expect("the placeholder is drawn");
+    harness.send(EventKind::PointerDown, at, None);
+    harness.send(EventKind::PointerUp, at, None);
+    for c in ["a", "b"] {
+        harness.send(
+            EventKind::TextInput,
+            (0.0, 0.0),
+            Some(byard_core::InputPayload::Key(c.to_string())),
+        );
+    }
+    let said: Vec<Vec<HostValue>> = harness
+        .seen_after(2)
+        .into_iter()
+        .map(|(_, args)| args)
+        .collect();
+    assert_eq!(
+        said,
+        [
+            vec![HostValue::Str("a".to_string())],
+            vec![HostValue::Str("ab".to_string())],
+        ]
+    );
+}
+
+#[test]
+fn an_err_arm_reads_its_own_error_under_the_handlers_payload_name() {
+    // The arm binds `e` too, and inside it `e` is the error, while the call's
+    // argument still read the handler's `e`.
+    let mut harness = Harness::new(&drag_view(
+        "drag_end(e) => { echo.fail(e.dx) err e => { status = e.message } }",
+    ));
+    harness.drag((20.0, 20.0), (100.0, 20.0));
+    harness.pump();
+    let seen = harness.seen_after(1);
+    assert_eq!(
+        seen,
+        [("fail".to_string(), vec![HostValue::Float(80.0)])],
+        "the argument is the handler's payload"
+    );
+    assert!(
+        harness.texts().iter().any(|t| t == "nope"),
+        "the arm read the error: {:?}",
+        harness.texts()
+    );
 }

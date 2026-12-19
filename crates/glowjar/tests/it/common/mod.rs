@@ -556,24 +556,38 @@ impl Glow {
 
     /// Presses at `from`, moves to `to` in a few steps, and lets go.
     pub fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
-        let event = |kind, pos, t| InputEvent {
-            surface: byard_core::SurfaceId::MAIN,
-            kind,
-            pos,
-            time_ms: t,
-            ..InputEvent::default()
-        };
+        self.hold_and_move(from, to);
+        self.release_at(to);
+    }
+
+    /// Presses at `from` and moves to `to` in eight steps without letting
+    /// go, so a test can look at the screen in the middle of a drag.
+    pub fn hold_and_move(&mut self, from: (f32, f32), to: (f32, f32)) {
         let t = u64::from(self.now);
-        self.step(&[event(EventKind::PointerDown, from, t)]);
+        self.step(&[Self::pointer(EventKind::PointerDown, from, t)]);
         for i in 1..=8u8 {
             let k = f32::from(i) / 8.0;
             let pos = (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
             let t = u64::from(self.now);
-            self.step(&[event(EventKind::PointerMove, pos, t)]);
+            self.step(&[Self::pointer(EventKind::PointerMove, pos, t)]);
         }
+    }
+
+    /// Lets go of the pointer at `at`, then applies the answers.
+    pub fn release_at(&mut self, at: (f32, f32)) {
         let t = u64::from(self.now);
-        self.step(&[event(EventKind::PointerUp, to, t)]);
+        self.step(&[Self::pointer(EventKind::PointerUp, at, t)]);
         self.answer_all();
+    }
+
+    fn pointer(kind: EventKind, pos: (f32, f32), time_ms: u64) -> InputEvent {
+        InputEvent {
+            surface: byard_core::SurfaceId::MAIN,
+            kind,
+            pos,
+            time_ms,
+            ..InputEvent::default()
+        }
     }
 
     /// Where the text `label` drawn between `top` and `bottom` is, its x and

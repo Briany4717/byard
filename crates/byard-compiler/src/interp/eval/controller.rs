@@ -653,10 +653,16 @@ impl Interpreter {
     /// with optional result arms (RFC-0028 §4). Returns `None` when the
     /// receiver is not a controller, so the caller falls through to the
     /// ordinary member-call paths (collection methods, `anim.*`).
+    ///
+    /// `payload_name` is the payload of the action the call is written in
+    /// (`drag_end(e) => rec.say(e.dx)`), so an argument reads it as any other
+    /// expression in that action does. The arms bind their own payload and
+    /// do not see it.
     pub(super) fn lower_controller_call(
         &mut self,
         callee: &Expr,
         args: &[Arg],
+        payload_name: Option<&Symbol>,
         arms: WrittenArms<'_>,
         call_latest: bool,
         span: Span,
@@ -709,7 +715,7 @@ impl Interpreter {
         }
         let mut arg_computes: Vec<Lowered> = args
             .iter()
-            .map(|a| self.lower_expr(&a.value, None))
+            .map(|a| self.lower_expr(&a.value, payload_name))
             .collect();
 
         let (arms, capture) = self.lower_result_arms(arms);

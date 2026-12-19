@@ -246,11 +246,12 @@ impl Interpreter {
         receiver: &Symbol,
         method: String,
         args: &[Arg],
+        payload_name: Option<&Symbol>,
         span: crate::diagnostics::Span,
     ) -> Lowered {
         let mut arg_computes: Vec<Lowered> = args
             .iter()
-            .map(|a| self.lower_expr(&a.value, None))
+            .map(|a| self.lower_expr(&a.value, payload_name))
             .collect();
         let queue = std::rc::Rc::clone(&self.pending_platform_commands);
         let diagnostics = std::rc::Rc::clone(&self.bridge.diagnostics);

@@ -975,9 +975,14 @@ impl Interpreter {
                     return Box::new(|_| Value::Unit);
                 };
                 let _ = call_span;
-                if let Some(lowered) =
-                    self.lower_command_call(callee, args, ok.as_ref(), err.as_ref(), *span)
-                {
+                if let Some(lowered) = self.lower_command_call(
+                    callee,
+                    args,
+                    payload_name,
+                    ok.as_ref(),
+                    err.as_ref(),
+                    *span,
+                ) {
                     // A command answers once (RFC-0070 §4): `each`/`done`
                     // would be arms that never run.
                     if each.is_some() || done.is_some() {
@@ -994,6 +999,7 @@ impl Interpreter {
                 self.lower_controller_call(
                     callee,
                     args,
+                    payload_name,
                     super::controller::WrittenArms {
                         each: each.as_ref(),
                         done: done.as_ref(),
@@ -2100,7 +2106,9 @@ impl Interpreter {
         // both a `Set`'s and a command's, and the receiver decides. A name
         // bound as a value is not an element, which is what keeps
         // `xs.add(x)` the `Set` method.
-        if let Some(lowered) = self.lower_command_call(callee, args, None, None, callee.span()) {
+        if let Some(lowered) =
+            self.lower_command_call(callee, args, payload_name, None, None, callee.span())
+        {
             return lowered;
         }
         // Collection method calls (RFC-0027 §4): `xs.push(v)`, `.removeAt(i)`,
@@ -2116,6 +2124,7 @@ impl Interpreter {
         if let Some(lowered) = self.lower_controller_call(
             callee,
             args,
+            payload_name,
             super::controller::WrittenArms::default(),
             false,
             callee.span(),

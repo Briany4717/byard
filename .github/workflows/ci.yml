@@ -70,7 +70,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libasound2-dev
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libasound2-dev xvfb libxkbcommon-x11-0
 
       # `--locked` on every cargo invocation that resolves. The lockfile is
       # committed, so a build that needs to change it is a build whose inputs
@@ -116,6 +116,24 @@ jobs:
             a_headless_start_reaches_its_first_frame_within_budget
           run --ignored two_thousand_products_open_and_search_within_time_budget \
             check_scales::a_thousand_calls_cost_little_more_than_ten
+
+      # RFC-0077 §1: `byard dev`, and an app built with `inspect` that asks
+      # for it, list themselves and send a client the tree. Both open a
+      # window, so they are `#[ignore]`d in the run above and run here on a
+      # virtual display with Mesa's software renderer. The same command as
+      # above, so nothing is built again.
+      - name: inspect (against a window)
+        if: runner.os == 'Linux'
+        run: |
+          set -o pipefail
+          xvfb-run -a cargo test --locked --workspace -- --ignored --exact \
+            inspect::byard_dev_can_be_inspected \
+            inspect::the_running_demo_can_be_inspected 2>&1 | tee inspect.log
+          ran="$(grep -oE 'test result: ok\. [0-9]+ passed' inspect.log | awk '{s += $4} END {print s + 0}')"
+          if [ "$ran" -ne 2 ]; then
+            echo "::error title=Inspect::ran $ran of the 2 inspect tests named; one was renamed or moved, so name it again here"
+            exit 1
+          fi
 
       - name: memory budgets (measured against their ceilings)
         shell: bash
@@ -330,6 +348,17 @@ jobs:
           failed=0
           check_binary aura-weather aura_weather_stripped_bytes || failed=1
           check_binary web-shell web_shell_stripped_bytes || failed=1
+          # RFC-0077 §9: an app built without the `inspect` feature links
+          # nothing of the inspect server or its protocol. Counted on the
+          # unstripped binary, whose symbols name their crates.
+          symbols="$(nm -C aura-weather.built | grep -c 'byard_inspect' || true)"
+          ceiling="$(python3 -c "import tomllib; print(tomllib.load(open('ci/budgets.toml', 'rb'))['inspect']['binary_symbols'])")"
+          echo "aura-weather: $symbols symbols of byard_inspect, ceiling $ceiling"
+          echo "\`byard_inspect\` symbols in the release \`aura-weather\`: **$symbols**, ceiling $ceiling." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$symbols" -gt "$ceiling" ]; then
+            echo "::error title=Inspect symbols::the release aura-weather links $symbols symbols of byard_inspect, over the ceiling of $ceiling in ci/budgets.toml [inspect] binary_symbols."
+            failed=1
+          fi
           exit "$failed"
 
       # The benchmarks are the repository's own (crates/byard-core/benches for

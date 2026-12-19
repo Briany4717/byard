@@ -240,3 +240,7 @@ ten_tabs_one_awake_pss = 441_000_000
 # Read by crates/byard-platform/tests/it/frame_budget.rs.
 off_frame_allocations = 0
 steady_frame_allocations = 0
+# Symbols of `byard_inspect` (the server and its protocol) in the unstripped
+# release `aura-weather`, which is built without the `inspect` feature. Read
+# by the `Binary size` step of the `budgets` job in .github/workflows/ci.yml.
+binary_symbols = 0

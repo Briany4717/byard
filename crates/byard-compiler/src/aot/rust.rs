@@ -4,6 +4,103 @@ use std::fmt::Write as _;
 
 pub(super) const SCHEMA: u32 = 3;
 
+const FORMAT_HELPER: &str = r#"
+#[allow(dead_code)]
+enum ByldArg<'a> {
+    Int(i64),
+    Bool(bool),
+    Str(&'a str),
+}
+struct ByldSpec {
+    group: bool,
+    decimals: Option<u8>,
+    width: Option<u16>,
+    zero: bool,
+    align: Option<char>,
+    fill: Option<char>,
+    percent: bool,
+}
+#[allow(clippy::cast_precision_loss)]
+fn byld_format(value: ByldArg<'_>, spec: ByldSpec) -> String {
+    let number = matches!(value, ByldArg::Int(_));
+    let mut text = match value {
+        ByldArg::Int(n) if spec.percent => {
+            let f = n as f64 * 100.0;
+            match spec.decimals {
+                Some(d) => byld_format_fixed(f, d),
+                None => f.to_string(),
+            }
+        }
+        ByldArg::Int(n) => match spec.decimals {
+            Some(d) => byld_format_fixed(n as f64, d),
+            None => n.to_string(),
+        },
+        ByldArg::Bool(b) => b.to_string(),
+        ByldArg::Str(s) => s.to_string(),
+    };
+    if spec.group && number {
+        text = byld_group_thousands(&text);
+    }
+    if spec.percent && number {
+        text.push('%');
+    }
+    byld_pad_to_width(text, spec, number)
+}
+fn byld_format_fixed(f: f64, decimals: u8) -> String {
+    let s = format!("{f:.*}", usize::from(decimals));
+    match s.strip_prefix('-') {
+        Some(abs) if abs.bytes().all(|b| matches!(b, b'0' | b'.')) => abs.to_string(),
+        _ => s,
+    }
+}
+fn byld_pad_to_width(text: String, spec: ByldSpec, number: bool) -> String {
+    let Some(width) = spec.width.map(usize::from) else {
+        return text;
+    };
+    let len = text.chars().count();
+    if len >= width {
+        return text;
+    }
+    let gap = width - len;
+    if spec.zero && number && spec.align.is_none() {
+        let (sign, digits) = match text.strip_prefix('-') {
+            Some(rest) => ("-", rest),
+            None => ("", text.as_str()),
+        };
+        return format!("{sign}{}{digits}", "0".repeat(gap));
+    }
+    let align = spec.align.unwrap_or(if number { '>' } else { '<' });
+    let (left, right) = match align {
+        '<' => (0, gap),
+        '^' => (gap / 2, gap - gap / 2),
+        _ => (gap, 0),
+    };
+    let fill = spec.fill.unwrap_or(' ').to_string();
+    format!("{}{text}{}", fill.repeat(left), fill.repeat(right))
+}
+fn byld_group_thousands(text: &str) -> String {
+    let (sign, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text),
+    };
+    let digits = unsigned.bytes().take_while(u8::is_ascii_digit).count();
+    if digits < 4 {
+        return text.to_string();
+    }
+    let (whole, fraction) = unsigned.split_at(digits);
+    let mut out = String::with_capacity(text.len() + digits / 3);
+    out.push_str(sign);
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (digits - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out.push_str(fraction);
+    out
+}
+"#;
+
 pub(super) fn emit(lower: &Lower<'_>, window: bool) -> String {
     let model = &lower.model;
     let mut out = format!(
@@ -43,6 +140,9 @@ type Style = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 4]>);
 ",
     );
     out.extend(model.statics.iter().map(String::as_str));
+    if lower.expressions.uses_format() {
+        out.push_str(FORMAT_HELPER);
+    }
     out.push_str(&lower.expressions.functions());
     let _ = writeln!(
         out,

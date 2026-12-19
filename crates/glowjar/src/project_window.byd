@@ -1,0 +1,199 @@
+// The Project tool window: the project's files as a tree, with the views of
+// each `.byd` file under it. Its title chooses what it lists: every file,
+// the `.byd` files and their views, or the files open in tabs.
+
+// Whether a row is shown under `expanded`: when every row above it is.
+fn isShown(r: TreeRow, expanded: List<Str>) -> Bool =>
+    r.ancestors.filter(a => !expanded.contains(a)).len == 0
+
+// The ids of the rows above `id` and `id` itself: what has to be expanded
+// for it to be seen.
+fn pathTo(rows: List<TreeRow>, id: Str) -> List<Str> =>
+    (rows.filter(r => r.id == id).get(0)?.ancestors ?? []).push(id)
+
+let scopes = [
+    { id: "project", name: "Project" },
+    { id: "views", name: "Views" },
+    { id: "open", name: "Open Files" },
+]
+
+View ProjectWindow() {
+    inject Theme as t
+    inject Desk as desk
+    inject Metrics as m
+    inject Do as act
+
+    var scopeMenu = false
+    var scroll = 0.0
+
+    let title = scopes.filter(s => s.id == desk.scope).get(0)?.name ?? "Project"
+    let rows = desk.scope == "views"
+        ? desk.rows.filter(
+            r => r.kind == "byd" || (r.kind == "view" && desk.expanded.contains(fileOf(r.id))),
+        )
+        : desk.scope == "open"
+        ? desk.rows.filter(r => desk.tabs.contains(r.id))
+        : desk.rows.filter(r => isShown(r, desk.expanded))
+    // In the flat lists a file is drawn at the first level and a view under it.
+    let flat = desk.scope != "project"
+
+    let toggle = (r: TreeRow) => {
+        desk.expanded = desk.expanded.contains(r.id)
+            ? desk.expanded.filter(x => x != r.id)
+            : desk.expanded.push(r.id)
+        act.saveLayout()
+    }
+
+    let pick = (r: TreeRow) => {
+        desk.selected = r.id
+        if r.kind == "view" {
+            act.openAt(fileOf(r.id), r.line, 1)
+        } else if r.kind == "folder" || r.kind == "project" {
+            toggle(r)
+        } else {
+            act.openFile(r.id)
+        }
+    }
+
+    // Shows the file in the editor in the tree: everything above it is
+    // expanded, it is selected, and the list scrolls to it.
+    let locate = () => {
+        if desk.active != "" {
+            let wanted = pathTo(desk.rows, desk.active)
+            desk.expanded = desk.expanded
+                + wanted.filter(id => !desk.expanded.contains(id) && id != desk.active)
+            desk.selected = desk.active
+            let at = desk.rows.filter(r => isShown(r, desk.expanded)).map(r => r.id).indexOf(
+                desk.active,
+            )
+            scroll = (at.toFloat() * m.row - 3.0 * m.row).max(0.0)
+            act.saveLayout()
+        }
+    }
+
+    Column #[bg: t.island, radius: m.radius, a11y_role: group, a11y_label: "Project tool window"] {
+        ToolHeader(
+            title: title,
+            menu_open: scopeMenu,
+            on_menu: { scopeMenu = !scopeMenu },
+            on_menu_close: { scopeMenu = false },
+            menu: {
+                for s in scopes key s.id {
+                    MenuRow(label: s.name, on: desk.scope == s.id, on_tap: {
+                        desk.scope = s.id
+                        scopeMenu = false
+                        act.saveLayout()
+                    })
+                }
+            },
+            on_hide: {
+                desk.projectOpen = false
+                act.saveLayout()
+            },
+        ) {
+            IconButton(
+                name: "pick",
+                label: "Select the file in the editor",
+                size: 24,
+                enabled: desk.active != "",
+                on_tap: { locate() },
+            )
+            IconButton(name: "collapse", label: "Collapse all", size: 24, on_tap: {
+                desk.expanded = [""]
+                act.saveLayout()
+            })
+        }
+        ScrollView #[grow: 1, windowed: true, row_height: m.row, offset: (0, scroll)] {
+            Column {
+                for r in rows key r.id {
+                    TreeRowView(
+                        row: r,
+                        depth: flat ? (r.kind == "view" ? 1 : 0) : r.depth,
+                        label: flat && r.kind != "view" ? r.id : r.name,
+                        expanded: desk.expanded.contains(r.id),
+                        selected: desk.selected == r.id,
+                        on_pick: { pick(r) },
+                        on_toggle: { toggle(r) },
+                    )
+                }
+            }
+        }
+        when rows.len == 0 && desk.scope == "open" {
+            Text("No file is open.") #[
+                typo: t.ui,
+                color: t.text3,
+                p: (horizontal: 16, vertical: 10),
+            ]
+        }
+        when desk.truncated {
+            Text("Only the first 20,000 entries are listed.") #[
+                typo: t.uiSmall,
+                color: t.warn,
+                p: (horizontal: 16, vertical: 6),
+            ]
+        }
+    }
+}
+
+// One row of the tree: indent, the chevron of a row that opens, its icon,
+// its name, and a quiet hint after it (the project's folder, or the entry).
+View TreeRowView(
+    row: TreeRow,
+    depth: Int,
+    label: Str,
+    expanded: Bool,
+    selected: Bool,
+    on_pick: Fn() = {},
+    on_toggle: Fn() = {},
+) {
+    inject Theme as t
+    inject Metrics as m
+
+    let tint = row.kind == "view" ? t.synClass : (row.kind == "byd" ? t.accent : t.text2)
+    Row #[
+        a11y_role: list_item,
+        a11y_label: label,
+        a11y_selected: selected,
+        a11y_expanded: row.expandable ? expanded : none,
+        height: m.row,
+        p: (left: 10 + depth * 18, right: 8),
+        mx: 6,
+        radius: 4,
+        gap: 4,
+        align: center,
+        bg: selected ? t.selected : t.island,
+        cursor: pointer,
+        tap => on_pick(),
+    ] {
+        on hover { bg: selected ? t.selected : t.hover }
+        Box #[width: 16, height: 16, align: center, justify: center, tap => on_toggle()] {
+            when row.expandable {
+                VectorIcon(icon(expanded ? "chevron-down" : "chevron-right")) #[
+                    size: 12,
+                    color: t.text2,
+                    a11y_hidden: true,
+                ]
+            }
+        }
+        VectorIcon(icon(rowIcon(row.kind))) #[size: 16, color: tint, a11y_hidden: true]
+        Text(label) #[
+            typo: row.kind == "project" ? t.uiStrong : t.ui,
+            color: t.text1,
+            wrap: false,
+            shrink: 0,
+            ml: 2,
+        ]
+        // The hint gives way first: it is cut, the name is not.
+        when row.hint != "" {
+            Text(row.hint) #[
+                typo: t.ui,
+                color: t.text3,
+                max_lines: 1,
+                ml: 6,
+                shrink: 1,
+                basis: 0,
+                grow: 1,
+            ]
+        }
+    }
+}

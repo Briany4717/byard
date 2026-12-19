@@ -1,0 +1,227 @@
+// The small pieces every part of the window is made of: icon buttons, the
+// header of a tool window, the splitters between islands and a menu row.
+
+// The file an icon is drawn from.
+fn icon(name: Str) -> Str => "assets/icons/{name}.svg"
+
+// The icon of a row of the Project tool window, by its kind.
+fn rowIcon(kind: Str) -> Str => match kind {
+    "project" => "folder",
+    "folder" => "folder",
+    "byd" => "file-byd",
+    "toml" => "file-toml",
+    "rust" => "file-rust",
+    "image" => "file-image",
+    "font" => "file-font",
+    "text" => "file-text",
+    "view" => "view",
+    else => "file",
+}
+
+// A square button with an icon, as the toolbar and the stripes have them. It
+// lights up under the pointer, and stays lit while `on`.
+View IconButton(
+    name: Str,
+    label: Str,
+    on: Bool = false,
+    enabled: Bool = true,
+    tint: Int? = none,
+    size: Float = 28,
+    on_tap: Fn() = {},
+) {
+    inject Theme as t
+
+    let ink = !enabled ? t.text3 : (tint ?? (on ? t.text1 : t.text2))
+    Box #[
+        a11y_role: button,
+        a11y_label: label,
+        width: size,
+        height: size,
+        radius: 6,
+        align: center,
+        justify: center,
+        bg: on ? t.stripeOn : t.frame.alpha(0),
+        cursor: enabled ? pointer : default,
+        tap => {
+            if enabled {
+                on_tap()
+            }
+        },
+    ] {
+        on hover { bg: on ? t.stripeOn : (enabled ? t.hover : t.frame.alpha(0)) }
+        VectorIcon(icon(name)) #[size: 16, color: ink, a11y_hidden: true]
+    }
+}
+
+// A button of text and an optional icon, for the toolbar's widgets: the
+// project, the branch, the run configuration.
+View Widget(
+    label: Str,
+    name: Str = "",
+    chevron: Bool = true,
+    strong: Bool = false,
+    interactive: Bool = true,
+    on_tap: Fn() = {},
+    leading: Slot = none,
+) {
+    inject Theme as t
+    inject Metrics as m
+
+    Row #[
+        a11y_role: interactive ? button : group,
+        a11y_label: label,
+        height: m.button + 2,
+        p: (horizontal: 8),
+        gap: 6,
+        radius: 6,
+        align: center,
+        cursor: interactive ? pointer : default,
+        tap => {
+            if interactive {
+                on_tap()
+            }
+        },
+    ] {
+        on hover { bg: interactive ? t.hover : t.frame.alpha(0) }
+        when leading != none { leading }
+        when name != "" {
+            VectorIcon(icon(name)) #[size: 16, color: t.text2, a11y_hidden: true]
+        }
+        Text(label) #[typo: strong ? t.uiStrong : t.ui, color: t.text1, wrap: false]
+        when chevron {
+            VectorIcon(icon("chevron-down")) #[size: 12, color: t.text2, a11y_hidden: true]
+        }
+    }
+}
+
+// The header of a tool window: its title, what it adds on the right, and the
+// button that hides it. With a `menu`, the title is a button that opens it
+// under the title.
+View ToolHeader(
+    title: Str,
+    on_hide: Fn() = none,
+    menu: Slot = none,
+    menu_open: Bool = false,
+    on_menu: Fn() = {},
+    on_menu_close: Fn() = {},
+    content,
+) {
+    inject Theme as t
+    inject Metrics as m
+
+    Row #[height: m.header, p: (left: 12, right: 6), gap: 2, align: center] {
+        when menu != none {
+            Row #[
+                a11y_role: button,
+                a11y_label: "{title}, choose what it shows",
+                a11y_expanded: menu_open,
+                gap: 4,
+                height: 24,
+                p: (horizontal: 4),
+                ml: -4,
+                radius: 4,
+                align: center,
+                cursor: pointer,
+                tap => on_menu(),
+            ] as titleButton {
+                on hover { bg: t.hover }
+                Text(title) #[typo: t.heading, color: t.text1, wrap: false]
+                VectorIcon(icon("chevron-down")) #[size: 12, color: t.text2, a11y_hidden: true]
+            }
+        } else {
+            Text(title) #[typo: t.heading, color: t.text1, wrap: false]
+        }
+        Spacer
+        content
+        when on_hide != none {
+            IconButton(name: "minimize", label: "Hide {title}", size: 24, on_tap: { on_hide() })
+        }
+    }
+
+    when menu != none && menu_open {
+        Overlay #[modal: false] {
+            Column #[
+                width: 200,
+                bg: t.raised,
+                radius: 8,
+                p: 5,
+                border: t.line,
+                border_width: 1,
+                shadow: (y: 6, blur: 20, color: 0x66000000),
+                anchor_to: titleButton,
+                anchor_edge: below,
+                anchor_align: start,
+                anchor_gap: 4,
+                a11y_role: menu,
+                dismiss => on_menu_close(),
+            ] {
+                menu
+            }
+        }
+    }
+}
+
+// The gap between two islands, which a drag moves. `vertical` is a gap
+// between two islands side by side, moved left and right.
+View Splitter(
+    vertical: Bool = true,
+    on_start: Fn() = {},
+    on_move: Fn(Float) = {|_| },
+    on_end: Fn() = {},
+) {
+    inject Metrics as m
+
+    when vertical {
+        Box #[
+            width: m.gap,
+            align_self: stretch,
+            cursor: resize_ew,
+            drag_start => on_start(),
+            drag(e) => on_move(e.dx),
+            drag_end => on_end(),
+        ] {}
+    } else {
+        Box #[
+            height: m.gap,
+            align_self: stretch,
+            cursor: resize_ns,
+            drag_start => on_start(),
+            drag(e) => on_move(e.dy),
+            drag_end => on_end(),
+        ] {}
+    }
+}
+
+// One line of a menu: an icon, a label, and what it does.
+View MenuRow(label: Str, name: Str = "", hint: Str = "", on: Bool = false, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Row #[
+        a11y_role: menu_item,
+        a11y_label: label,
+        a11y_selected: on,
+        height: 28,
+        p: (horizontal: 8),
+        gap: 8,
+        radius: 4,
+        align: center,
+        cursor: pointer,
+        tap => on_tap(),
+    ] {
+        on hover { bg: t.focusedRow }
+        Box #[width: 16, height: 16, align: center, justify: center] {
+            when on {
+                VectorIcon(icon("check")) #[size: 14, color: t.text1, a11y_hidden: true]
+            } else when name != "" {
+                VectorIcon(icon(name)) #[size: 16, color: t.text2, a11y_hidden: true]
+            }
+        }
+        Text(label) #[typo: t.ui, color: t.text1, grow: 1, wrap: false]
+        when hint != "" {
+            Text(hint) #[typo: t.uiSmall, color: t.text3, wrap: false]
+        }
+    }
+}
+
+// "1 warning", "3 warnings".
+fn counted(n: Int, one: Str, many: Str) -> Str => "{n} {n == 1 ? one : many}"

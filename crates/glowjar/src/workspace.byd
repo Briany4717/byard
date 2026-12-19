@@ -1,0 +1,157 @@
+// The window with a project open: the toolbar, the stripes on both sides,
+// the tool windows and the editor on their islands, and the status bar.
+
+View Workspace() {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+
+    // The size an island had when a drag of its splitter began.
+    var from = 0.0
+
+    let toggle = (which: Str) => {
+        if which == "project" { desk.projectOpen = !desk.projectOpen }
+        if which == "structure" { desk.structureOpen = !desk.structureOpen }
+        if which == "problems" { desk.problemsOpen = !desk.problemsOpen }
+        if which == "live" { desk.liveOpen = !desk.liveOpen }
+        act.saveLayout()
+    }
+
+    shortcut "mod+1" => toggle("project")
+    shortcut "mod+7" => toggle("structure")
+    shortcut "mod+6" => toggle("problems")
+    shortcut "mod+8" => toggle("live")
+
+    Column #[grow: 1, bg: t.frame] {
+        Toolbar()
+        Row #[grow: 1] {
+            Stripe(left: true, on_toggle: {|w| toggle(w) })
+            when desk.projectOpen || desk.structureOpen {
+                LeftPane() #[width: desk.leftWidth]
+                Splitter(
+                    on_start: { from = desk.leftWidth },
+                    on_move: {|d| desk.leftWidth = (from + d).max(160).min(window.width - 480) },
+                    on_end: { act.saveLayout() },
+                )
+            }
+            Column #[grow: 1, basis: 0] {
+                Editor() #[grow: 1]
+                when desk.problemsOpen {
+                    Splitter(
+                        vertical: false,
+                        on_start: { from = desk.bottomHeight },
+                        on_move: {|d|
+                            desk.bottomHeight = (from - d).max(80).min(window.height - 260)
+                        },
+                        on_end: { act.saveLayout() },
+                    )
+                    ProblemsWindow() #[height: desk.bottomHeight]
+                }
+            }
+            when desk.liveOpen {
+                Splitter(
+                    on_start: { from = desk.rightWidth },
+                    on_move: {|d| desk.rightWidth = (from - d).max(240).min(window.width - 480) },
+                    on_end: { act.saveLayout() },
+                )
+                LiveWindow() #[width: desk.rightWidth]
+            }
+            Stripe(left: false, on_toggle: {|w| toggle(w) })
+        }
+        StatusBar()
+    }
+}
+
+// Project above, Structure under it. With one of them hidden the other has
+// the whole height.
+View LeftPane() {
+    inject Desk as desk
+    inject Do as act
+
+    var from = 0.0
+
+    Column {
+        when desk.projectOpen {
+            ProjectWindow() #[grow: 1, basis: 0]
+        }
+        when desk.projectOpen && desk.structureOpen {
+            Splitter(
+                vertical: false,
+                on_start: { from = desk.structureHeight },
+                on_move: {|d| desk.structureHeight = (from - d).max(80).min(window.height - 220) },
+                on_end: { act.saveLayout() },
+            )
+            StructureWindow() #[height: desk.structureHeight]
+        } else when desk.structureOpen {
+            StructureWindow() #[grow: 1, basis: 0]
+        }
+    }
+}
+
+// A stripe of tool window buttons. On the left: Project, then Structure
+// under a separator, as it docks under Project, and Problems at the foot,
+// as it docks at the bottom. On the right: Live.
+View Stripe(left: Bool, on_toggle: Fn(Str) = {|_| }) {
+    inject Theme as t
+    inject Desk as desk
+    inject Metrics as m
+
+    let errors = desk.problems.filter(p => p.severity == "error").len
+
+    Column #[width: m.stripe, p: (top: 3, bottom: 2), gap: 8, align: center] {
+        when left {
+            IconButton(
+                name: "project",
+                label: "Project",
+                on: desk.projectOpen,
+                on_tap: { on_toggle("project") },
+            )
+            Box #[width: 18, height: 1, my: 2, bg: t.line] {}
+            IconButton(
+                name: "structure",
+                label: "Structure",
+                on: desk.structureOpen,
+                on_tap: { on_toggle("structure") },
+            )
+            Spacer
+            ZStack #[alignment: top_end] {
+                IconButton(
+                    name: "problems",
+                    label: "Problems",
+                    on: desk.problemsOpen,
+                    on_tap: { on_toggle("problems") },
+                )
+                when errors > 0 {
+                    Box #[
+                        width: 7,
+                        height: 7,
+                        radius: 4,
+                        bg: t.bad,
+                        m: (top: 3, right: 3),
+                        interactive: false,
+                    ] {}
+                }
+            }
+        } else {
+            ZStack #[alignment: top_end] {
+                IconButton(
+                    name: "live",
+                    label: "Live",
+                    on: desk.liveOpen,
+                    on_tap: { on_toggle("live") },
+                )
+                when desk.apps.len > 0 && !desk.liveOpen {
+                    Box #[
+                        width: 7,
+                        height: 7,
+                        radius: 4,
+                        bg: t.good,
+                        m: (top: 3, right: 3),
+                        interactive: false,
+                    ] {}
+                }
+            }
+            Spacer
+        }
+    }
+}

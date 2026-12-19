@@ -1,0 +1,203 @@
+// The file in Code mode: line numbers, a run marker beside each `preview`,
+// and the text coloured by the compiler's own highlighting. Glowjar shows
+// code and does not edit it: Open in editor takes the file, at the caret, to
+// the user's editor.
+
+// Space Mono advances 0.612 of its size for every character, and `code` in
+// byard.toml sets it at 13.
+let monoAdvance = 0.612
+let codeSize = 13.0
+
+View CodeView() {
+    inject Theme as t
+    inject Desk as desk
+    inject Metrics as m
+
+    var scroll = 0.0
+    var height: Float = 0.0
+
+    let digits = "{desk.lines.len}".len
+    let numberWidth = (digits.toFloat() * 8.0 + 6.0).max(26.0)
+    let charWidth = codeSize * monoAdvance
+
+    // A caret moved out of sight, by the tree or by Back, is scrolled into it.
+    on change(desk.caretLine) => {
+        let top = (desk.caretLine - 1).toFloat() * m.line
+        if top < scroll || top + m.line > scroll + height {
+            scroll = (top - height / 3.0).max(0.0)
+        }
+    }
+
+    Column #[a11y_role: group, a11y_label: "{baseName(desk.active)}, read only"] {
+        when desk.sourceProblem != "" {
+            Column #[p: 24, gap: 6] {
+                Text("{baseName(desk.active)} cannot be shown") #[typo: t.uiStrong, color: t.text1]
+                Text(desk.sourceProblem) #[typo: t.ui, color: t.text2]
+            }
+        }
+        ScrollView #[grow: 1, windowed: true, row_height: m.line, offset: (0, scroll)] {
+            on measure => { height = it.h }
+            Column {
+                for line in desk.lines key line.number {
+                    CodeLineView(
+                        line: line,
+                        caret: line.number == desk.caretLine,
+                        number_width: numberWidth,
+                        char_width: charWidth,
+                    )
+                }
+            }
+        }
+    }
+}
+
+// The widget at the top right of the code, as the IDE's inspection widget:
+// how many errors and warnings `byard check` found in this file, or a tick,
+// and arrows to the previous and next of them.
+View FileProblems() {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+
+    let here = desk.problems.filter(p => p.inProject && p.file == desk.active && p.line > 0)
+    let errors = here.filter(p => p.severity == "error").len
+    let warnings = here.len - errors
+    let before = here.filter(p => p.line < desk.caretLine)
+    let after = here.filter(p => p.line > desk.caretLine)
+    // Past the last, the next is the first again, as in the IDE.
+    let previous = before.get(before.len - 1) ?? here.get(here.len - 1)
+    let next = after.get(0) ?? here.get(0)
+
+    Row #[
+        height: 24,
+        p: (horizontal: 4),
+        gap: 2,
+        radius: 6,
+        align: center,
+        bg: t.island,
+        a11y_role: group,
+        a11y_label: here.len == 0
+            ? "No problems in this file"
+            : "{counted(errors, "error", "errors")}, {counted(warnings, "warning", "warnings")} in this file",
+    ] {
+        when desk.checking {
+            Text("Checking") #[typo: t.uiSmall, color: t.text3, p: (horizontal: 4)]
+        } else when here.len == 0 {
+            Box #[width: 20, height: 20, align: center, justify: center] {
+                VectorIcon(icon("check")) #[size: 14, color: t.good, a11y_hidden: true]
+            }
+        } else {
+            when errors > 0 {
+                Row #[gap: 3, align: center, p: (horizontal: 3)] {
+                    VectorIcon(icon("problems")) #[size: 14, color: t.bad, a11y_hidden: true]
+                    Text("{errors}") #[typo: t.uiSmall, color: t.text2]
+                }
+            }
+            when warnings > 0 {
+                Row #[gap: 3, align: center, p: (horizontal: 3)] {
+                    VectorIcon(icon("warning")) #[size: 14, color: t.warn, a11y_hidden: true]
+                    Text("{warnings}") #[typo: t.uiSmall, color: t.text2]
+                }
+            }
+            IconButton(
+                name: "chevron-up",
+                label: "Previous problem",
+                size: 20,
+                on_tap: { act.openAt(desk.active, previous?.line ?? 1, previous?.column ?? 1) },
+            )
+            IconButton(
+                name: "chevron-down",
+                label: "Next problem",
+                size: 20,
+                on_tap: { act.openAt(desk.active, next?.line ?? 1, next?.column ?? 1) },
+            )
+        }
+    }
+}
+
+// One line: its number, its marker, and its runs of text. Pressing it puts
+// the caret where it was pressed.
+View CodeLineView(line: CodeLine, caret: Bool, number_width: Float, char_width: Float) {
+    inject Theme as t
+    inject Desk as desk
+    inject Metrics as m
+    inject Do as act
+
+    fn syn(kind: Str) -> Int => match kind {
+        "keyword" => t.synKeyword,
+        "type" => t.synType,
+        "function" => t.synFunction,
+        "variable" => t.synVariable,
+        "property" => t.synProperty,
+        "string" => t.synString,
+        "number" => t.synNumber,
+        "operator" => t.synOperator,
+        "comment" => t.synComment,
+        "class" => t.synClass,
+        "event" => t.synEvent,
+        else => t.synPlain,
+    }
+
+    let length = line.runs.reduce(0, (n, r) => n + r.text.len)
+
+    Row #[height: m.line, bg: caret ? t.caretLine : t.island, align: center] {
+        Text("{line.number}") #[
+            typo: t.codeSmall,
+            color: caret ? t.gutterOn : t.gutter,
+            width: number_width,
+            shrink: 0,
+            align: end,
+        ]
+        Box #[width: 40, shrink: 0, height: m.line, align: center, justify: center] {
+            when line.preview != "" {
+                Box #[
+                    a11y_role: button,
+                    a11y_label: "Show preview {line.preview}",
+                    width: 20,
+                    height: 20,
+                    radius: 4,
+                    align: center,
+                    justify: center,
+                    cursor: pointer,
+                    tap => {
+                        if desk.mode == "code" {
+                            desk.mode = "split"
+                            act.saveLayout()
+                        }
+                    },
+                ] {
+                    on hover { bg: t.hover }
+                    VectorIcon(icon("run")) #[size: 12, color: t.good, a11y_hidden: true]
+                }
+            }
+        }
+        // A line longer than the editor is cut at its edge, not laid over
+        // what is beside it.
+        Clip #[grow: 1, shrink: 1, basis: 0, height: m.line] {
+            ZStack #[
+                grow: 1,
+                height: m.line,
+                alignment: start,
+                pointer_down(e) => {
+                    desk.caretLine = line.number
+                    desk.caretColumn = ((e.x / char_width).floor() + 1).max(1).min(length + 1)
+                },
+            ] {
+                Row #[height: m.line, align: center] {
+                    for r in line.runs {
+                        Text(r.text) #[typo: t.code, color: syn(r.kind), wrap: false]
+                    }
+                }
+                when caret {
+                    Box #[
+                        width: 2,
+                        height: m.line - 6,
+                        ml: (desk.caretColumn - 1).toFloat() * char_width,
+                        bg: t.text1,
+                        interactive: false,
+                    ] {}
+                }
+            }
+        }
+    }
+}

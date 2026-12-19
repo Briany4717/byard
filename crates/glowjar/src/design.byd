@@ -1,0 +1,120 @@
+// The design canvas (RFC-0078): a preview frame on a plain canvas, with
+// zoom controls at its foot as Android Studio has them. Previews are drawn
+// into the frame by the canvas work that follows this shell; until then the
+// frame says how one is made.
+
+View DesignCanvas() {
+    inject Theme as t
+    inject Desk as desk
+
+    // Below zero: fit the frame to the canvas, as the canvas opens.
+    var zoom = -1.0
+    var width: Float = 0.0
+    var height: Float = 0.0
+
+    let caretLine = desk.lines.get(desk.caretLine - 1)
+    let view = caretLine?.view ?? ""
+    let previews = desk.lines.filter(l => l.preview != "")
+    let frameW = 360.0
+    let frameH = 640.0
+    let fit = ((width - 80.0) / frameW).min((height - 120.0) / frameH).max(0.25).min(2.0)
+    let shown = zoom < 0.0 ? fit : zoom
+    let setZoom = (z: Float) => { zoom = z.max(0.25).min(4.0) }
+
+    // The canvas takes the room it is given and cuts what does not fit: a
+    // frame zoomed past its edges never pushes the editor wider. The stack
+    // inside asks to fill it.
+    Clip #[a11y_role: group, a11y_label: "Design canvas"] {
+        on measure => {
+            width = it.w
+            height = it.h
+        }
+
+        ZStack #[grow: 1, align_self: stretch, bg: t.canvas, alignment: bottom_end] {
+            Column #[grow: 1, align: center, justify: center, gap: 10] {
+                Row #[gap: 6, align: center] {
+                    VectorIcon(icon("view")) #[size: 14, color: t.text3, a11y_hidden: true]
+                    Text(view != "" ? view : baseName(desk.active)) #[
+                        typo: t.uiSmall,
+                        color: t.text2,
+                    ]
+                }
+                Column #[
+                    width: frameW * shown,
+                    height: frameH * shown,
+                    radius: 14 * shown,
+                    bg: t.island,
+                    border: t.line,
+                    border_width: 1,
+                    align: center,
+                    justify: center,
+                    gap: 8,
+                    p: 24,
+                ] {
+                    VectorIcon(icon("design")) #[size: 28, color: t.text3, a11y_hidden: true]
+                    Text(
+                        previews.len == 0
+                            ? "No preview in this file"
+                            : "{previews.len} preview{previews.len == 1 ? "" : "s"} in this file",
+                    ) #[typo: t.uiStrong, color: t.text2, align: center]
+                    Text(previews.len == 0
+                            ? "A preview block beside a view is drawn here."
+                            : "Previews are drawn here once the canvas is in.") #[
+                        typo: t.uiSmall,
+                        color: t.text3,
+                        align: center,
+                    ]
+                }
+            }
+
+            // The zoom, bottom left, and its controls, bottom right.
+            Row #[grow: 1, p: 12, align: end] {
+                Text("{(shown * 100.0).round()}%") #[typo: t.uiSmall, color: t.text3]
+                Spacer
+                Column #[
+                    p: 3,
+                    gap: 2,
+                    bg: t.raised,
+                    radius: 8,
+                    border: t.line,
+                    border_width: 1,
+                    a11y_role: toolbar,
+                    a11y_label: "Zoom",
+                ] {
+                    IconButton(
+                        name: "zoom-in",
+                        label: "Zoom in",
+                        size: 26,
+                        on_tap: { setZoom(shown * 1.25) },
+                    )
+                    IconButton(
+                        name: "zoom-out",
+                        label: "Zoom out",
+                        size: 26,
+                        on_tap: { setZoom(shown / 1.25) },
+                    )
+                    Box #[
+                        a11y_role: button,
+                        a11y_label: "Actual size",
+                        width: 26,
+                        height: 26,
+                        radius: 6,
+                        align: center,
+                        justify: center,
+                        cursor: pointer,
+                        tap => setZoom(1.0),
+                    ] {
+                        on hover { bg: t.hover }
+                        Text("1:1") #[typo: t.uiSmall, color: t.text2]
+                    }
+                    IconButton(
+                        name: "fit",
+                        label: "Zoom to fit",
+                        size: 26,
+                        on_tap: { setZoom(fit) },
+                    )
+                }
+            }
+        }
+    }
+}

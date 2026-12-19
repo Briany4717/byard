@@ -1,0 +1,538 @@
+//! Glowjar, driven the way it runs: the project is read from the crate, the
+//! program goes through the interpreter with the real controller, and taps
+//! land where a person would tap. The controller keeps its data, and reads
+//! its running apps, in folders of the test's own.
+
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use byard_compiler::interp::eval::{Interpreter, RenderNode};
+use byard_core::bridge::Dispatcher;
+use byard_core::encoder::vector_msdf::ATLAS_SIZE;
+use byard_core::frame::RenderFrame;
+use byard_core::platform::{EventKind, InputEvent, InputPayload};
+use byard_core::relay::Relay;
+use glowjar::running::DiscoverySource;
+use glowjar::{Glowjar, Start};
+
+/// The window the tests use unless they say otherwise: the `RustRover`
+/// reference screenshot's size in logical pixels.
+pub const W: f32 = 1280.0;
+pub const H: f32 = 720.0;
+
+/// The repository's root.
+pub fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The inventory example, the project most tests open.
+pub fn inventory() -> PathBuf {
+    repo()
+        .join("examples/inventory")
+        .canonicalize()
+        .unwrap_or_else(|e| panic!("examples/inventory: {e}"))
+}
+
+/// A fresh folder of the test's own, empty, named after `name`.
+pub fn scratch(name: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("glowjar-{name}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A discovery directory of the test's own, made the way an app makes it:
+/// only its user may open it.
+pub fn run_dir(name: &str) -> PathBuf {
+    let dir = scratch(name).join("run");
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&dir).unwrap();
+    dir
+}
+
+/// Writes the discovery file of an app called `app` with process `pid`, the
+/// way an app writes it: under a temporary name, then renamed.
+pub fn announce(run: &Path, app: &str, pid: u32, project: &Path) {
+    let text = serde_json::json!({
+        "protocol": [1, 0],
+        "byard": "0.9.3",
+        "app": app,
+        "pid": pid,
+        "project": project.to_string_lossy(),
+        "entry": "src/main.byd",
+        "endpoint": run.join(format!("{app}-{pid}.sock")).to_string_lossy(),
+    })
+    .to_string();
+    let temp = run.join(format!(".{app}-{pid}.json.tmp"));
+    std::fs::write(&temp, text).unwrap();
+    std::fs::rename(&temp, run.join(format!("{app}-{pid}.json"))).unwrap();
+}
+
+/// Removes the discovery file `announce` wrote, as an app does when it exits.
+pub fn withdraw(run: &Path, app: &str, pid: u32) {
+    std::fs::remove_file(run.join(format!("{app}-{pid}.json"))).unwrap();
+}
+
+/// A process that runs until it is dropped, to stand for an app.
+pub struct Sleeper(std::process::Child);
+
+impl Sleeper {
+    pub fn start() -> Self {
+        Self(
+            std::process::Command::new("sleep")
+                .arg("60")
+                .spawn()
+                .expect("sleep"),
+        )
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// Ends it and waits for it, so its process id names no process.
+    pub fn end(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for Sleeper {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// Glowjar, running headless.
+pub struct Glow {
+    pub interp: Interpreter,
+    tree: Vec<RenderNode>,
+    pub frame: RenderFrame,
+    relay: Relay,
+    now: u32,
+    pub width: f32,
+    pub height: f32,
+    /// The controller's data folder.
+    pub data: PathBuf,
+    /// The discovery directory it reads.
+    pub run: PathBuf,
+    /// Every icon field uploaded so far, by layer and place in the atlas.
+    fields: HashMap<AtlasPlace, Field>,
+}
+
+/// Where an icon's field is in the atlas: its layer, x and y.
+type AtlasPlace = (u32, u32, u32);
+
+/// An icon's distance field: its width, height and RGBA bytes.
+type Field = (u32, u32, Vec<u8>);
+
+impl Glow {
+    /// Glowjar started as `start`, with a data folder and a discovery
+    /// directory of its own, at the default window size.
+    pub fn start(name: &str, start: Start) -> Self {
+        let data = scratch(name).join("data");
+        let run = run_dir(name);
+        Self::start_in(&data, &run, start, W, H)
+    }
+
+    /// Glowjar started as `start`, keeping its data in `data` and reading the
+    /// running apps from `run`, in a window of `width` by `height`.
+    pub fn start_in(data: &Path, run: &Path, start: Start, width: f32, height: f32) -> Self {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
+        let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
+        assert!(program.errors.is_empty(), "{:?}", program.errors);
+
+        let relay = Relay::new().expect("relay");
+        let mut registry = byard_core::cap::default_registry(glowjar::APP_ID);
+        registry.insert(Arc::new(Glowjar::with_source(
+            data,
+            Arc::new(DiscoverySource::at(run)),
+            start,
+        )));
+        let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+
+        let mut interp = Interpreter::new();
+        interp.set_asset_root(&manifest.project_root);
+        interp.set_theme(manifest.theme);
+        interp.set_dispatcher(dispatcher);
+        interp.load_views(&program.views);
+        let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
+        let root = byard_compiler::parser::ast::root_view(&program.views).unwrap();
+        let tree = interp.lower_view(root, &known);
+        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+        let mut glow = Self {
+            interp,
+            tree,
+            frame: RenderFrame::new(),
+            relay,
+            now: 0,
+            width,
+            height,
+            data: data.to_path_buf(),
+            run: run.to_path_buf(),
+            fields: HashMap::new(),
+        };
+        glow.step(&[]);
+        glow.answer_all();
+        glow
+    }
+
+    /// One frame: the events, a tick, and the picture. A fault fails the
+    /// test.
+    pub fn step(&mut self, events: &[InputEvent]) {
+        self.interp.set_now_ms(self.now);
+        self.interp.dispatch_events(events);
+        self.interp.tick();
+        self.frame.clear();
+        self.interp
+            .render(&self.tree, &mut self.frame, self.width, self.height);
+        self.now += 16;
+        for up in self.frame.atlas_uploads() {
+            self.fields.insert(
+                (up.layer, up.x, up.y),
+                (up.width, up.height, up.bytes.clone()),
+            );
+        }
+        let faults = self.interp.take_faults();
+        assert!(faults.is_empty(), "faults: {faults:?}");
+    }
+
+    /// Runs a few frames, so a layout that depends on a measure settles.
+    pub fn settle(&mut self) {
+        for _ in 0..6 {
+            self.step(&[]);
+        }
+    }
+
+    /// Applies every answer that has arrived, then settles. Says whether
+    /// there was one.
+    pub fn apply(&mut self) -> bool {
+        let mut results = Vec::new();
+        while let Some(result) = self.relay.try_recv_io_result() {
+            results.push(result);
+        }
+        let any = !results.is_empty();
+        if any {
+            let _ = self.interp.apply_io_results(results);
+        }
+        self.settle();
+        any
+    }
+
+    /// Waits until every call the views made has been answered. The
+    /// running-apps stream stays open for as long as Glowjar runs, so it is
+    /// the one call left outstanding.
+    pub fn answer_all(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let applied = self.apply();
+            if !applied && self.interp.outstanding_continuations() <= 1 {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "calls still unanswered after 20 s: {}",
+                self.interp.outstanding_continuations()
+            );
+            if !applied {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
+    /// Applies answers as they arrive until `done` holds, or panics after
+    /// `within` saying what it waited for. Gives how long it took.
+    pub fn wait_until(
+        &mut self,
+        what: &str,
+        within: Duration,
+        done: impl Fn(&Self) -> bool,
+    ) -> Duration {
+        let started = Instant::now();
+        loop {
+            self.apply();
+            if done(self) {
+                return started.elapsed();
+            }
+            assert!(
+                started.elapsed() < within,
+                "{what} did not happen within {within:?}; on screen: {:?}",
+                self.texts()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Whatever would wake the logic thread now, applied as the logic thread
+    /// would, and how many wakes that was: each answer the pool delivered,
+    /// and a tick the interpreter asked for because something animates.
+    pub fn wakes(&mut self) -> usize {
+        let mut results = Vec::new();
+        while let Some(result) = self.relay.try_recv_io_result() {
+            results.push(result);
+        }
+        let mut wakes = results.len();
+        if !results.is_empty() {
+            let _ = self.interp.apply_io_results(results);
+            self.step(&[]);
+        } else if self.interp.needs_another_frame() {
+            wakes += 1;
+            self.step(&[]);
+        }
+        wakes
+    }
+
+    pub fn texts(&self) -> Vec<String> {
+        self.frame.texts().iter().map(|t| t.text.clone()).collect()
+    }
+
+    pub fn shows(&self, text: &str) -> bool {
+        self.frame.texts().iter().any(|t| t.text == text)
+    }
+
+    pub fn shows_containing(&self, part: &str) -> bool {
+        self.frame.texts().iter().any(|t| t.text.contains(part))
+    }
+
+    /// A point inside the last text drawn as `label`.
+    pub fn place_of(&self, label: &str) -> (f32, f32) {
+        let line = self
+            .frame
+            .texts()
+            .iter()
+            .rev()
+            .find(|t| t.text == label)
+            .unwrap_or_else(|| panic!("no text {label:?}: {:?}", self.texts()));
+        (line.x + 4.0, line.y + line.font_size * 0.5)
+    }
+
+    /// Taps the last text drawn as `label`, wherever the layout put it.
+    pub fn tap(&mut self, label: &str) {
+        let pos = self.place_of(label);
+        self.tap_at(pos);
+    }
+
+    /// Presses and releases at a point of the window, then lets the answers
+    /// the tap asked for arrive.
+    pub fn tap_at(&mut self, pos: (f32, f32)) {
+        let at = |kind, t| InputEvent {
+            surface: byard_core::SurfaceId::MAIN,
+            kind,
+            pos,
+            time_ms: t,
+            ..InputEvent::default()
+        };
+        let t = u64::from(self.now);
+        self.step(&[
+            at(EventKind::PointerDown, t),
+            at(EventKind::PointerUp, t + 8),
+        ]);
+        self.answer_all();
+    }
+
+    /// Presses and lets go of a key chord, `mod+7`, then lets the answers it
+    /// asked for arrive.
+    pub fn key(&mut self, chord: &str) {
+        let (mods, name) = byard_core::KeyModifiers::parse_chord(chord).unwrap();
+        let down = InputEvent {
+            surface: byard_core::SurfaceId::MAIN,
+            kind: EventKind::KeyDown,
+            payload: Some(InputPayload::Key(name)),
+            time_ms: u64::from(self.now),
+            mods,
+            ..InputEvent::default()
+        };
+        let mut up = down.clone();
+        up.kind = EventKind::KeyUp;
+        up.time_ms += 8;
+        self.step(&[down, up]);
+        self.answer_all();
+    }
+
+    /// Presses at `from`, moves to `to` in a few steps, and lets go.
+    pub fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+        let event = |kind, pos, t| InputEvent {
+            surface: byard_core::SurfaceId::MAIN,
+            kind,
+            pos,
+            time_ms: t,
+            ..InputEvent::default()
+        };
+        let t = u64::from(self.now);
+        self.step(&[event(EventKind::PointerDown, from, t)]);
+        for i in 1..=8u8 {
+            let k = f32::from(i) / 8.0;
+            let pos = (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
+            let t = u64::from(self.now);
+            self.step(&[event(EventKind::PointerMove, pos, t)]);
+        }
+        let t = u64::from(self.now);
+        self.step(&[event(EventKind::PointerUp, to, t)]);
+        self.answer_all();
+    }
+
+    /// Where the text `label` drawn between `top` and `bottom` is, its x and
+    /// baseline y.
+    pub fn text_at(&self, label: &str, top: f32, bottom: f32) -> (f32, f32) {
+        self.frame
+            .texts()
+            .iter()
+            .find(|t| t.text == label && t.y >= top && t.y < bottom)
+            .map_or_else(
+                || panic!("no text {label:?} between {top} and {bottom}"),
+                |t| (t.x, t.y),
+            )
+    }
+
+    /// Waits for the icons in view to be generated and drawn.
+    pub fn icons_ready(&mut self) {
+        for _ in 0..20 {
+            if !self.interp.has_background_work() {
+                break;
+            }
+            self.interp
+                .wait_for_background_work(Duration::from_millis(500));
+            self.settle();
+        }
+        self.settle();
+    }
+
+    /// Writes what this frame draws as JSON, for a picture to be made from it
+    /// where there is no GPU to take a shot: every box, text and icon in
+    /// logical pixels with its paint depth and clip, colours in sRGB, and
+    /// each icon's distance field.
+    // Atlas coordinates are small whole numbers kept in `f32`.
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    pub fn dump(&self, file: &Path) {
+        use serde_json::{Value, json};
+        let f = &self.frame;
+        let clip = |c: Option<&Option<u16>>| -> Value {
+            match c.copied().flatten() {
+                Some(i) => f.clips().get(usize::from(i)).map_or(Value::Null, |r| {
+                    json!([r.rect.x, r.rect.y, r.rect.width, r.rect.height])
+                }),
+                None => Value::Null,
+            }
+        };
+        let place = |b: &byard_core::frame::BoxInstance| {
+            [
+                b.rect[0] + b.transform.translate[0],
+                b.rect[1] + b.transform.translate[1],
+                b.rect[2],
+                b.rect[3],
+            ]
+        };
+        let mut items = Vec::new();
+        for (i, b) in f.instances().iter().enumerate() {
+            items.push(json!({
+                "kind": "box", "rect": place(b), "color": srgb(b.color), "radii": b.radii,
+                "depth": f.solid_depths().get(i), "clip": clip(f.solid_clips().get(i)),
+            }));
+        }
+        for (i, d) in f.decorated().iter().enumerate() {
+            let gradient = d.gradient.as_ref().map(|g| {
+                json!({
+                    "kind": g.kind as u32, "angle": g.angle, "center": g.center,
+                    "radius": g.radius, "from": srgb(g.from), "to": srgb(g.to),
+                })
+            });
+            items.push(json!({
+                "kind": "box", "rect": place(&d.base), "color": srgb(d.base.color),
+                "radii": d.base.radii, "opacity": d.opacity,
+                "border": d.border_width, "border_color": srgb(d.border_color),
+                "shadow": [d.shadow_dx, d.shadow_dy, d.shadow_blur, d.shadow_spread],
+                "shadow_color": srgb(d.shadow_color), "gradient": gradient,
+                "depth": f.decorated_depths().get(i), "clip": clip(f.decorated_clips().get(i)),
+            }));
+        }
+        for (i, t) in f.texts().iter().enumerate() {
+            items.push(json!({
+                "kind": "text", "x": t.x, "y": t.y, "text": t.text, "size": t.font_size,
+                "weight": t.weight, "family": t.family.as_deref(), "color": srgb(t.color),
+                "align": format!("{:?}", t.align), "wrap": f.text_wraps().get(i).copied().flatten(),
+                "max_lines": t.max_lines,
+                "depth": f.text_depths().get(i), "clip": clip(f.text_clips().get(i)),
+            }));
+        }
+        let atlas = ATLAS_SIZE as f32;
+        for (i, v) in f.vector_instances().iter().enumerate() {
+            let key = (
+                v.atlas_layer,
+                (v.atlas_uv_rect[0] * atlas).round() as u32,
+                (v.atlas_uv_rect[1] * atlas).round() as u32,
+            );
+            let field = self.fields.get(&key).map(|(w, h, bytes)| {
+                let mut hex = String::with_capacity(bytes.len() * 2);
+                for b in bytes {
+                    let _ = write!(hex, "{b:02x}");
+                }
+                json!({ "width": w, "height": h, "rgba": hex })
+            });
+            items.push(json!({
+                "kind": "icon", "rect": v.screen_rect, "color": srgb(v.color),
+                "range": v.px_range, "field": field,
+                "depth": v.depth, "clip": clip(f.vector_clips().get(i)),
+            }));
+        }
+        let doc = json!({ "width": self.width, "height": self.height, "items": items });
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, serde_json::to_string(&doc).unwrap()).unwrap();
+    }
+}
+
+/// A linear colour in sRGB bytes.
+// Each channel is clamped to 0..=1 before it is scaled to a byte.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn srgb(c: [f32; 4]) -> [u8; 4] {
+    let enc = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        let s = if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        };
+        (s * 255.0).round() as u8
+    };
+    [
+        enc(c[0]),
+        enc(c[1]),
+        enc(c[2]),
+        (c[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+    ]
+}
+
+/// One integer of `ci/budgets.toml`. A missing file, section or key fails
+/// the test and says which.
+pub fn ceiling(section: &str, key: &str) -> u64 {
+    let path = repo().join("ci/budgets.toml");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("cannot read the budgets file {}: {e}", path.display()));
+    let budgets: toml::Table = text
+        .parse()
+        .unwrap_or_else(|e| panic!("{} is not valid TOML: {e}", path.display()));
+    budgets
+        .get(section)
+        .and_then(|s| s.get(key))
+        .and_then(toml::Value::as_integer)
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or_else(|| {
+            panic!(
+                "{} has no non-negative integer `{key}` under [{section}]",
+                path.display()
+            )
+        })
+}

@@ -1,0 +1,236 @@
+// Search everywhere and Settings: the two panels the toolbar opens over the
+// window.
+
+// The file a tree id names: the id itself, or for a view the part before
+// its `#`.
+fn fileOf(id: Str) -> Str => id.split("#")[0] ?? id
+
+// The folder a file is in, as the tree names it, or the empty text at the
+// top of the project.
+fn folderOf(id: Str) -> Str =>
+    id.split("/").filter(p => p != "").slice(
+        0,
+        (id.split("/").filter(p => p != "").len - 1).max(0),
+    ).join(
+        "/",
+    )
+
+// Stands in for a row where a list may have none.
+let noRow: TreeRow = {
+    id: "",
+    name: "",
+    depth: 0,
+    kind: "",
+    expandable: false,
+    ancestors: [],
+    hint: "",
+    line: 0,
+}
+
+// Every file and view of the project whose name has the query in it, files
+// whose name starts with it first.
+View SearchEverywhere(on_close: Fn() = {}) {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+
+    var query = ""
+    let q = query.trim().toLower()
+    let found = q == "" ? [] : desk.rows
+    .filter(r => r.kind != "folder" && r.kind != "project" && r.name.toLower().contains(q))
+    .sortBy(r => r.name.toLower().startsWith(q) ? 0 : 1)
+    .slice(0, 14)
+
+    let pick = (r: TreeRow) => {
+        on_close()
+        if r.kind == "view" {
+            act.openAt(fileOf(r.id), r.line, 1)
+        } else {
+            act.openFile(r.id)
+        }
+    }
+
+    Overlay #[scrim: 0x33000000, dismiss => on_close()] {
+        Column #[
+            anchor: top,
+            mt: 90,
+            width: 640,
+            bg: t.raised,
+            radius: 10,
+            border: t.line,
+            border_width: 1,
+            shadow: (y: 10, blur: 32, color: 0x80000000),
+            a11y_role: dialog,
+            a11y_label: "Search everywhere",
+        ] {
+            Row #[height: 44, p: (horizontal: 14), gap: 10, align: center] {
+                VectorIcon(icon("search")) #[size: 16, color: t.text2, a11y_hidden: true]
+                TextField #[
+                    bind: query,
+                    autofocus: true,
+                    placeholder: "Files and views of {desk.name}",
+                    grow: 1,
+                    height: 34,
+                    typo: t.ui,
+                    color: t.text1,
+                    a11y_label: "Search",
+                    submit => {
+                        if found.len > 0 {
+                            pick(found[0] ?? noRow)
+                        }
+                    },
+                ]
+            }
+            when found.len > 0 {
+                Box #[height: 1, bg: t.line] {}
+                Column #[p: 5] {
+                    for r in found key r.id {
+                        Row #[
+                            a11y_role: button,
+                            a11y_label: r.name,
+                            height: 30,
+                            p: (horizontal: 10),
+                            gap: 8,
+                            radius: 5,
+                            align: center,
+                            cursor: pointer,
+                            tap => pick(r),
+                        ] {
+                            on hover { bg: t.focusedRow }
+                            VectorIcon(icon(rowIcon(r.kind))) #[
+                                size: 16,
+                                color: r.kind == "view" ? t.synClass : t.text2,
+                                a11y_hidden: true,
+                            ]
+                            Text(r.name) #[typo: t.ui, color: t.text1, wrap: false]
+                            Text(r.kind == "view" ? fileOf(r.id) : folderOf(r.id)) #[
+                                typo: t.uiSmall,
+                                color: t.text3,
+                                wrap: false,
+                                grow: 1,
+                            ]
+                        }
+                    }
+                }
+            } else when q != "" {
+                Box #[height: 1, bg: t.line] {}
+                Text("Nothing in {desk.name} is called that.") #[
+                    typo: t.ui,
+                    color: t.text3,
+                    p: (horizontal: 16, vertical: 12),
+                ]
+            }
+        }
+    }
+}
+
+// The scheme, the density and the command that opens a file in the user's
+// editor. Each change is kept at once.
+View SettingsDialog(on_close: Fn() = {}) {
+    inject Theme as t
+    inject Desk as desk
+    inject Do as act
+
+    var command = desk.editorCommand
+
+    // The command is kept when the panel closes, not at every key.
+    let close = () => {
+        if command != desk.editorCommand {
+            desk.editorCommand = command
+            act.saveSettings()
+        }
+        on_close()
+    }
+
+    Overlay #[dismiss => close()] {
+        Column #[
+            anchor: center,
+            width: 520,
+            bg: t.raised,
+            radius: 10,
+            border: t.line,
+            border_width: 1,
+            p: 20,
+            gap: 18,
+            shadow: (y: 10, blur: 32, color: 0x80000000),
+            a11y_role: dialog,
+            a11y_label: "Settings",
+        ] {
+            Row #[align: center] {
+                Text("Settings") #[typo: t.heading, color: t.text1, grow: 1]
+                IconButton(
+                    name: "close",
+                    label: "Close the settings",
+                    size: 24,
+                    on_tap: { close() },
+                )
+            }
+            SettingRow(title: "Theme") {
+                Choice(label: "Dark", on: t.dark, on_tap: { t.dark = true act.saveSettings() })
+                Choice(label: "Light", on: !t.dark, on_tap: { t.dark = false act.saveSettings() })
+            }
+            SettingRow(title: "Density") {
+                Choice(
+                    label: "Default",
+                    on: desk.density != "compact",
+                    on_tap: { desk.density = "default" act.saveSettings() },
+                )
+                Choice(
+                    label: "Compact",
+                    on: desk.density == "compact",
+                    on_tap: { desk.density = "compact" act.saveSettings() },
+                )
+            }
+            Column #[gap: 6] {
+                Text("Editor") #[typo: t.uiStrong, color: t.text1]
+                TextField #[
+                    bind: command,
+                    placeholder: "code --goto \{file\}:\{line\}:\{column\}",
+                    height: 32,
+                    p: (horizontal: 10),
+                    bg: t.island,
+                    radius: 6,
+                    border: t.line,
+                    border_width: 1,
+                    typo: t.codeSmall,
+                    color: t.text1,
+                    a11y_label: "Editor command",
+                    submit => close(),
+                ]
+                Text("Open in editor runs this, with \{file\}, \{line\} and \{column\} filled in. Empty opens the file with the system's own program.")
+                    #[typo: t.uiSmall, color: t.text3]
+            }
+        }
+    }
+}
+
+View SettingRow(title: Str, content) {
+    inject Theme as t
+
+    Row #[gap: 12, align: center] {
+        Text(title) #[typo: t.uiStrong, color: t.text1, width: 120]
+        Row #[gap: 4, p: 3, bg: t.island, radius: 7] {
+            content
+        }
+    }
+}
+
+View Choice(label: Str, on: Bool, on_tap: Fn() = {}) {
+    inject Theme as t
+
+    Box #[
+        a11y_role: radio,
+        a11y_label: label,
+        a11y_selected: on,
+        height: 26,
+        p: (horizontal: 12),
+        radius: 5,
+        align: center,
+        justify: center,
+        bg: on ? t.selected : t.island,
+        cursor: pointer,
+        tap => on_tap(),
+    ] {
+        Text(label) #[typo: t.ui, color: on ? t.text1 : t.text2]
+    }
+}

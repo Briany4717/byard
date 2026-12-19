@@ -1,0 +1,106 @@
+//! `glowjar [path]` opens the project at `path`, or the start screen.
+//! `glowjar --attach <pid>` attaches to the running app with that process id.
+
+use std::path::PathBuf;
+
+const USAGE: &str = "usage: glowjar [path] [--attach <pid>]";
+
+fn main() -> std::process::ExitCode {
+    if std::env::args().skip(1).any(|a| a == "-h" || a == "--help") {
+        println!("Glowjar, Byard's design and inspection tool.\n{USAGE}");
+        return std::process::ExitCode::SUCCESS;
+    }
+    match parse(std::env::args().skip(1)) {
+        Ok(start) => match glowjar::app(start).run() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("glowjar: {e}");
+                std::process::ExitCode::FAILURE
+            }
+        },
+        Err(message) => {
+            eprintln!("glowjar: {message}\n{USAGE}");
+            std::process::ExitCode::from(2)
+        }
+    }
+}
+
+/// What the arguments ask for.
+fn parse(mut args: impl Iterator<Item = String>) -> Result<glowjar::Start, String> {
+    let mut start = glowjar::Start::default();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--attach" => {
+                let pid = args.next().ok_or("--attach needs a process id")?;
+                let pid = pid
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|p| *p > 0)
+                    .ok_or_else(|| format!("`{pid}` is not a process id"))?;
+                start.attach = Some(pid);
+            }
+            flag if flag.starts_with('-') => return Err(format!("unknown option `{flag}`")),
+            path => {
+                if start.project.is_some() {
+                    return Err("one project at a time".to_string());
+                }
+                // Relative to where Glowjar was started, as a shell user means it.
+                let path = PathBuf::from(path);
+                let path = if path.is_absolute() {
+                    path
+                } else {
+                    std::env::current_dir()
+                        .map_err(|e| e.to_string())?
+                        .join(path)
+                };
+                start.project = Some(path);
+            }
+        }
+    }
+    Ok(start)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Result<glowjar::Start, String> {
+        parse(list.iter().map(|s| (*s).to_string()))
+    }
+
+    #[test]
+    fn a_path_and_a_pid_are_read() {
+        let start = args(&["/p/shop", "--attach", "48211"]).unwrap();
+        assert_eq!(start.project, Some(PathBuf::from("/p/shop")));
+        assert_eq!(start.attach, Some(48211));
+        assert_eq!(args(&[]).unwrap(), glowjar::Start::default());
+    }
+
+    #[test]
+    fn a_relative_path_is_taken_from_the_working_directory() {
+        let start = args(&["examples/inventory"]).unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(start.project, Some(cwd.join("examples/inventory")));
+    }
+
+    #[test]
+    fn bad_arguments_say_what_is_wrong() {
+        assert_eq!(
+            args(&["--attach"]).unwrap_err(),
+            "--attach needs a process id"
+        );
+        assert_eq!(
+            args(&["--attach", "x"]).unwrap_err(),
+            "`x` is not a process id"
+        );
+        assert_eq!(
+            args(&["--attach", "0"]).unwrap_err(),
+            "`0` is not a process id"
+        );
+        assert_eq!(
+            args(&["--verbose"]).unwrap_err(),
+            "unknown option `--verbose`"
+        );
+        assert_eq!(args(&["a", "b"]).unwrap_err(), "one project at a time");
+    }
+}

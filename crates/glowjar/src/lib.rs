@@ -1,11 +1,11 @@
 //! Glowjar, Byard's design and inspection tool (RFC-0077, RFC-0078).
 //!
-//! What the window shows of a project is read here: its files as a tree
-//! ([`tree`]), a file coloured by the compiler for the editor ([`source`]),
-//! what `byard check` says about it ([`problems`]), and the layout and
-//! settings kept between runs ([`layout`]). [`controller`] is what the
-//! views call: the one place that touches the file system, the running
-//! apps and other programs.
+//! The window is written in byld, under `src/`: the toolbar, the tool window
+//! stripes, the Project and Structure tool windows, the editor, the Live tool
+//! window and the status bar, arranged as the `JetBrains` New UI arranges an
+//! IDE. What byld cannot do is in [`controller`]: read the project's files,
+//! colour them with the compiler, keep the layout, and find the apps that are
+//! running.
 //!
 //! The running apps come through [`running::AppSource`], the boundary the
 //! inspect client (RFC-0077 §1, issue G06) plugs into.
@@ -19,3 +19,24 @@ pub mod source;
 pub mod tree;
 
 pub use controller::{Glowjar, Start};
+
+/// Glowjar's application id: its window class, and the name of its data
+/// directory.
+pub const APP_ID: &str = "dev.byard.glowjar";
+
+/// Glowjar as it runs for this user, starting as `start` says.
+#[must_use]
+pub fn app(start: Start) -> byard::App {
+    with(Glowjar::new(byard::data_dir(APP_ID), start))
+}
+
+/// Glowjar with the controller `jar`, for a test that gives it a data
+/// directory and a source of running apps of its own.
+#[must_use]
+pub fn with(jar: Glowjar) -> byard::App {
+    byard::App::new(env!("CARGO_MANIFEST_DIR"))
+        .title("Glowjar")
+        .size(1280, 800)
+        .app_id(APP_ID)
+        .provide(jar)
+}

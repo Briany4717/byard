@@ -262,3 +262,36 @@ fn label<'a>(
         })
         .collect()
 }
+
+/// Emits a complete Rust entry point for the single-window platform host.
+///
+/// The generated executable depends on `byard-platform` and needs neither the
+/// compiler nor the project files at runtime.
+///
+/// # Errors
+/// Returns the same source diagnostics as [`emit_rust`].
+pub fn emit_window(program: &ResolvedProgram) -> Result<String, String> {
+    let mut source = emit_rust(program)?;
+    source.push_str(
+        r#"
+impl byard_platform::aot::View for View {
+    fn draw(&self, column: &mut byard_platform::aot::Column<'_>) {
+        self.visit(|node| match node {
+            Node::Text { label, .. } => column.text(label),
+            Node::Button { label, action } => column.button(label, action),
+        });
+    }
+
+    fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>> {
+        self.tap(action).and_then(|update| update.overflow)
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    byard_platform::aot::run("Byard", 480, 360, View::default())?;
+    Ok(())
+}
+"#,
+    );
+    Ok(source)
+}

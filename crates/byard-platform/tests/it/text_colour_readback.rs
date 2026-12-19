@@ -181,3 +181,53 @@ fn a_glyph_paints_the_colour_a_box_of_the_same_hex_paints() {
         "a fully covered glyph pixel is {brightest:?}, a box of the same hex is {reference:?}"
     );
 }
+
+/// The window host's button and reactive text both reach the GPU. Check only
+/// the text row for the change, so focus styling cannot satisfy the assertion.
+#[test]
+fn native_column_paints_and_updates_the_counter() {
+    use byard_core::{EventKind, InputEvent, LogicRuntime, PointerButton};
+    use byard_platform::aot::{Column, Runtime, View};
+
+    struct Counter(u32);
+    impl View for Counter {
+        fn draw(&self, column: &mut Column<'_>) {
+            column.text(format_args!("Count {}", self.0));
+            column.button(format_args!("Add one"), 0);
+        }
+        fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>> {
+            assert_eq!(action, 0);
+            self.0 += 1;
+            None
+        }
+    }
+
+    let Some((device, queue, _turn)) = try_device() else {
+        eprintln!("no GPU adapter, skipping native column readback");
+        return;
+    };
+    let mut enc = encoder(&device, &queue);
+    let mut runtime = Runtime::new(Counter(0), (SIZE as f32, SIZE as f32));
+    let mut frame = RenderFrame::new();
+    runtime.evaluate_tick(&mut frame, &[], &[]);
+    let first = render(&mut enc, &device, &queue, &frame);
+    let [x, y, w, h] = frame.instances()[1].rect;
+    // Sample inside the button and compare only the first text row.
+    let [red, _, blue] = pixel(&first, 35, 94);
+    assert!(blue > red, "button background missing");
+    let click = |kind| InputEvent {
+        kind,
+        button: Some(PointerButton::Left),
+        pos: (x + w / 2.0, y + h / 2.0),
+        ..Default::default()
+    };
+    frame.clear();
+    runtime.evaluate_tick(
+        &mut frame,
+        &[click(EventKind::PointerDown), click(EventKind::PointerUp)],
+        &[],
+    );
+    let next = render(&mut enc, &device, &queue, &frame);
+    let end = 64 * SIZE as usize * 4;
+    assert!(first[..end] != next[..end], "the label must change");
+}

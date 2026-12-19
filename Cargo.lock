@@ -238,6 +238,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aot-counter"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard-compiler",
+ "byard-core",
+ "byard-platform",
+ "byard-project",
+]
+
+[[package]]
 name = "arboard"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

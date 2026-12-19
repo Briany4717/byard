@@ -225,10 +225,10 @@ own, and is fixed where it is. A project already on the newest edition says so a
 ## `byard build`
 
 ```text
-byard build [--emit-rust] [FILE]
+byard build [--emit-rust | --emit-window] [FILE]
 ```
 
-Bakes the project's vector icon atlas: it finds every `VectorIcon` the app uses, turns each into a
+By default, bakes the project's vector icon atlas: it finds every `VectorIcon` the app uses, turns each into a
 distance-field picture, packs them into one atlas, and writes it to `.byard/generated/`, as
 `vector_atlas.bin` (the texels) and `vector_atlas.rs` (the coordinate table). An icon whose name is
 worked out at run time is invisible to this, so list it under `[assets.vectors] include` in
@@ -238,6 +238,34 @@ worked out at run time is invisible to this, so list it under `[assets.vectors] 
 |----------|-|
 | `[FILE]` | The project or `.byd` file. Defaults to `byard.toml`. |
 | `--emit-rust` | Write an experimental native view module to stdout and skip atlas generation. |
+| `--emit-window` | Write a Rust program with a native window to stdout and skip atlas generation. |
+
+### Run a compiled window
+
+In a checkout of Byard, run `cargo run --locked -p aot-counter`. The example compiles
+`src/main.byd` into Rust in a Cargo build script. Click **Add one** to update the
+counter and both keyed rows. Press Tab to move to **Reset**, then Enter to reset
+the count. Shift+Tab moves backwards. Space also activates a focused button.
+
+The executable links the window host and engine. It can run from another directory
+without the compiler, manifest or Byld sources. The first window backend uses a
+single 480 × 360 window and fixed-height rows. It draws one line per label and
+clips content outside the viewport. It does not implement scrolling, custom
+styles, screen-reader support or the interpreter's full layout rules.
+
+To generate an entry point for your own Cargo binary, add a dependency on the
+matching `byard-platform` crate. In a checkout you can use a path dependency on
+`crates/byard-platform`. Run the following from the workspace root, using a new
+file for the output. Shell redirection truncates an existing file.
+
+```sh
+cargo run -q -p byard-cli -- build --emit-window examples/aot_counter > window.rs
+```
+
+After a successful build, use `window.rs` as the binary's entry point. The
+[example build script](https://github.com/Briany4717/byard/blob/main/examples/aot_counter/build.rs)
+shows how to generate it directly in Cargo's output directory. Both native modes
+accept the same view subset described below and reject unsupported syntax.
 
 ### Compile a view to Rust
 

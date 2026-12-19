@@ -1,0 +1,132 @@
+//! Run with `cargo run -p aot-counter`.
+include!(concat!(env!("OUT_DIR"), "/window.rs"));
+
+#[cfg(test)]
+mod tests {
+    use super::View;
+    use byard_core::frame::RenderFrame;
+    use byard_core::{EventKind, InputEvent, InputPayload, LogicRuntime, PointerButton, PointerId};
+    use byard_platform::aot::Runtime;
+
+    fn draw(runtime: &mut Runtime<View>, events: &[InputEvent]) -> RenderFrame {
+        let mut frame = RenderFrame::new();
+        runtime.evaluate_tick(&mut frame, events, &[]);
+        frame
+    }
+
+    fn pointer(kind: EventKind, pos: (f32, f32)) -> InputEvent {
+        InputEvent {
+            kind,
+            pos,
+            button: Some(PointerButton::Left),
+            ..Default::default()
+        }
+    }
+
+    fn key(name: &str) -> InputEvent {
+        InputEvent {
+            kind: EventKind::KeyDown,
+            payload: Some(InputPayload::Key(name.into())),
+            ..Default::default()
+        }
+    }
+
+    fn labels(frame: &RenderFrame) -> Vec<&str> {
+        frame
+            .texts()
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn compiled_counter_updates_every_label_and_resets_from_the_keyboard() {
+        let mut runtime = Runtime::new(View::default(), (480.0, 360.0));
+        let frame = draw(&mut runtime, &[]);
+        let [x, y, w, h] = frame.instances()[1].rect;
+        let pos = (x + w / 2.0, y + h / 2.0);
+        let frame = draw(
+            &mut runtime,
+            &[
+                pointer(EventKind::PointerDown, pos),
+                pointer(EventKind::PointerUp, pos),
+            ],
+        );
+        assert_eq!(
+            labels(&frame),
+            ["Count 1", "Add one", "Reset", "North: 1", "South: 1"]
+        );
+        let frame = draw(&mut runtime, &[key("Tab"), key("Enter")]);
+        assert_eq!(
+            labels(&frame),
+            ["Count 0", "Add one", "Reset", "North: 0", "South: 0"]
+        );
+        let mut tab = key("Tab");
+        tab.mods.shift = true;
+        let mut repeat = key("Enter");
+        repeat.repeat = true;
+        let frame = draw(&mut runtime, &[tab, key("Space"), repeat]);
+        assert_eq!(labels(&frame)[0], "Count 1");
+    }
+
+    #[test]
+    fn compiled_labels_reuse_frame_buffers() {
+        let mut runtime = Runtime::new(View::default(), (480.0, 360.0));
+        let mut frame = draw(&mut runtime, &[]);
+        let addresses: Vec<_> = frame
+            .texts()
+            .iter()
+            .map(|line| line.text.as_ptr())
+            .collect();
+        frame.clear();
+        runtime.evaluate_tick(&mut frame, &[key("Tab"), key("Enter")], &[]);
+        assert_eq!(labels(&frame)[0], "Count 1");
+        assert!(
+            frame
+                .texts()
+                .iter()
+                .map(|line| line.text.as_ptr())
+                .eq(addresses)
+        );
+    }
+
+    #[test]
+    fn pointer_capture_and_resize_do_not_misroute_an_action() {
+        let mut runtime = Runtime::new(View::default(), (480.0, 360.0));
+        let frame = draw(&mut runtime, &[]);
+        let [x, y, w, h] = frame.instances()[1].rect;
+        let pos = (x + w / 2.0, y + h / 2.0);
+        let down = || pointer(EventKind::PointerDown, pos);
+        let up = || pointer(EventKind::PointerUp, pos);
+        let mut other = up();
+        other.pointer = PointerId(99);
+        let blur = InputEvent {
+            kind: EventKind::WindowFocus,
+            payload: Some(InputPayload::Bool(false)),
+            ..Default::default()
+        };
+        let resize = InputEvent {
+            kind: EventKind::SurfaceResized,
+            pos: (180.0, 360.0),
+            ..Default::default()
+        };
+        let frame = draw(
+            &mut runtime,
+            &[
+                down(),
+                other,
+                blur,
+                up(),
+                down(),
+                pointer(EventKind::PointerUp, (0.0, 0.0)),
+                down(),
+                resize,
+                up(),
+            ],
+        );
+        assert_eq!(labels(&frame)[0], "Count 0");
+        assert!(frame.instances()[1].rect[2] < w);
+        let frame = draw(&mut runtime, &[down(), up()]);
+        assert_eq!(labels(&frame)[0], "Count 0");
+    }
+}

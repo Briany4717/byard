@@ -1,0 +1,11 @@
+View Main() {
+    var count = 0
+    Column {
+        Text("Count {count}")
+        Button("Add one") => count += 1
+        Button("Reset") => count = 0
+        for item in ["North", "South"] key item {
+            Text("{item}: {count}")
+        }
+    }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "aot-counter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+byard-platform.workspace = true
+
+[build-dependencies]
+byard-compiler.workspace = true
+byard-project.workspace = true
+
+[dev-dependencies]
+byard-core.workspace = true
+
+[lints]
+workspace = true

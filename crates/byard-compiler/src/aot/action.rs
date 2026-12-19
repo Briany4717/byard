@@ -106,6 +106,7 @@ impl<'a> Lower<'a> {
                                 &env.values,
                                 Some(elem_kind),
                             )?;
+                            let item = self.expressions.widen(item, Some(elem_kind));
                             if item.kind != elem_kind || item.optional {
                                 return Err(error);
                             }
@@ -147,6 +148,7 @@ impl<'a> Lower<'a> {
                                 &env.values,
                                 Some(elem_kind),
                             )?;
+                            let item = self.expressions.widen(item, Some(elem_kind));
                             if item.kind != elem_kind || item.optional {
                                 return Err(error);
                             }
@@ -174,16 +176,24 @@ impl<'a> Lower<'a> {
                                 &env.values,
                                 Some(elem_kind),
                             )?;
+                            let item = self.expressions.widen(item, Some(elem_kind));
                             if item.kind != elem_kind || item.optional {
                                 return Err(error);
                             }
                             let mut out =
                                 format!("{{ let _i = {}; let _item = ", self.expressions.code(idx));
                             out.push_str(&self.expressions.owned(item));
+                            let elem_expr = format!("{}[_i]", self.expressions.code(slot));
+                            let changed_cond = if elem_kind == Kind::Float {
+                                format!("{elem_expr}.to_bits() != _item.to_bits()")
+                            } else {
+                                self.not_same_bits_expr(elem_kind, &elem_expr, "_item")
+                                    .unwrap_or_else(|| format!("{elem_expr} != _item"))
+                            };
                             let place = self.expressions.code(slot);
                             let _ = writeln!(
                                 out,
-                                "; if let Ok(_i) = usize::try_from(_i) && _i < {place}.len() && {place}[_i] != _item {{ update.changed=true; {place}.to_mut()[_i]=_item; }} }}"
+                                "; if let Ok(_i) = usize::try_from(_i) && _i < {place}.len() && {changed_cond} {{ update.changed=true; {place}.to_mut()[_i]=_item; }} }}"
                             );
                             Ok(out)
                         }
@@ -199,10 +209,13 @@ impl<'a> Lower<'a> {
                 let (place, slot_kind) = self.resolve_place(env, root, &fields, expr.span())?;
                 let expected = if *op == AssignOp::Assign {
                     Some(slot_kind)
+                } else if slot_kind == Kind::Float {
+                    Some(Kind::Float)
                 } else {
                     Some(Kind::Int)
                 };
                 let rhs = self.expressions.compile_in(value, &env.values, expected)?;
+                let rhs = self.expressions.widen(rhs, expected);
                 self.assign_place(&place, slot_kind, *op, rhs, expr)
             }
             Expr::Postfix { target, op, .. } => {
@@ -303,10 +316,13 @@ impl<'a> Lower<'a> {
         }
         let expected = if op == AssignOp::Assign {
             Some(cur)
+        } else if cur == Kind::Float {
+            Some(Kind::Float)
         } else {
             Some(Kind::Int)
         };
         let rhs = self.expressions.compile_in(value, &env.values, expected)?;
+        let rhs = self.expressions.widen(rhs, expected);
         if rhs.optional {
             return Err((
                 value.span(),
@@ -323,10 +339,14 @@ impl<'a> Lower<'a> {
                 self.expressions.code(slot)
             );
             out.push_str(&self.expressions.owned(rhs));
+            let target_expr = format!("{}[_idx]{suffix}", self.expressions.code(slot));
+            let changed = self
+                .not_same_bits_expr(cur, &target_expr, "next")
+                .unwrap_or_else(|| format!("{target_expr}!=next"));
             let list_place = self.expressions.code(slot);
             let _ = writeln!(
                 out,
-                "; if {list_place}[_idx]{suffix}!=next {{ update.changed=true; {list_place}.to_mut()[_idx]{suffix}=next; }} }}"
+                "; if {changed} {{ update.changed=true; {list_place}.to_mut()[_idx]{suffix}=next; }} }}"
             );
             return Ok(out);
         }
@@ -337,8 +357,22 @@ impl<'a> Lower<'a> {
             if cur != rhs.kind {
                 return Err(error);
             }
+            let changed = if cur == Kind::Float {
+                "old.to_bits()!=next.to_bits()"
+            } else {
+                "old!=next"
+            };
             format!(
-                "let old={target_read}; let next={}; if old!=next {{ update.changed=true; {list_place}.to_mut()[_idx]{suffix}=next; }}",
+                "let old={target_read}; let next={}; if {changed} {{ update.changed=true; {list_place}.to_mut()[_idx]{suffix}=next; }}",
+                self.expressions.code(rhs)
+            )
+        } else if cur == Kind::Float {
+            if rhs.kind != Kind::Float {
+                return Err(error);
+            }
+            let op_sym = if op == AssignOp::Add { "+" } else { "-" };
+            format!(
+                "let old={target_read}; let rhs={}; let next=old {op_sym} rhs; if old.to_bits()!=next.to_bits() {{ update.changed=true; {list_place}.to_mut()[_idx]{suffix}=next; }}",
                 self.expressions.code(rhs)
             )
         } else {
@@ -363,6 +397,47 @@ impl<'a> Lower<'a> {
         ))
     }
 
+    fn not_same_bits_expr(&mut self, kind: Kind, lhs: &str, rhs: &str) -> Option<String> {
+        let mut out = String::new();
+        match kind {
+            Kind::List(super::expr::ElemKind::Float) => {
+                self.expressions.mark_list_float_same_bits();
+                let _ = write!(out, "!byld_list_float_same_bits(&({lhs}), &({rhs}))");
+                Some(out)
+            }
+            Kind::Record(rec_id) if self.expressions.record_has_float(rec_id) => {
+                self.expressions.mark_same_bits_record(rec_id);
+                let _ = write!(out, "!byld_same_bits_rec{rec_id}(&({lhs}), &({rhs}))");
+                Some(out)
+            }
+            Kind::List(super::expr::ElemKind::Record(rec_id))
+                if self.expressions.record_has_float(rec_id) =>
+            {
+                self.expressions.mark_same_bits_record(rec_id);
+                let _ = write!(
+                    out,
+                    "!({lhs}.len() == {rhs}.len() && {lhs}.iter().zip({rhs}.iter()).all(|(_a, _b)| byld_same_bits_rec{rec_id}(_a, _b)))"
+                );
+                Some(out)
+            }
+            _ => None,
+        }
+    }
+
+    fn mark_same_bits(&mut self, kind: Kind) {
+        match kind {
+            Kind::List(super::expr::ElemKind::Float) => {
+                self.expressions.mark_list_float_same_bits();
+            }
+            Kind::Record(rec_id) | Kind::List(super::expr::ElemKind::Record(rec_id))
+                if self.expressions.record_has_float(rec_id) =>
+            {
+                self.expressions.mark_same_bits_record(rec_id);
+            }
+            _ => {}
+        }
+    }
+
     fn assign_place(
         &mut self,
         place: &Place,
@@ -382,15 +457,33 @@ impl<'a> Lower<'a> {
             }
             let mut out = String::from("{ let next=");
             out.push_str(&self.expressions.owned(rhs));
+            self.mark_same_bits(slot_kind);
             let place = match place {
                 Place::Slot(val) => self.expressions.code(*val),
                 Place::Field(text) => text.as_str(),
             };
             // Compare before the move so an unchanged value keeps its storage.
-            let _ = writeln!(
-                out,
-                "; if {place}!=next {{ update.changed=true; {place}=next; }} }}"
-            );
+            out.push_str("; if ");
+            match slot_kind {
+                Kind::List(super::expr::ElemKind::Float) => {
+                    let _ = write!(out, "!byld_list_float_same_bits(&({place}), &(next))");
+                }
+                Kind::Record(rec_id) if self.expressions.record_has_float(rec_id) => {
+                    let _ = write!(out, "!byld_same_bits_rec{rec_id}(&({place}), &(next))");
+                }
+                Kind::List(super::expr::ElemKind::Record(rec_id))
+                    if self.expressions.record_has_float(rec_id) =>
+                {
+                    let _ = write!(
+                        out,
+                        "!({place}.len() == next.len() && {place}.iter().zip(next.iter()).all(|(_a, _b)| byld_same_bits_rec{rec_id}(_a, _b)))"
+                    );
+                }
+                _ => {
+                    let _ = write!(out, "{place}!=next");
+                }
+            }
+            let _ = writeln!(out, " {{ update.changed=true; {place}=next; }} }}");
             return Ok(out);
         }
         let place = match place {
@@ -398,6 +491,16 @@ impl<'a> Lower<'a> {
             Place::Field(text) => text.as_str(),
         };
         let value = self.expressions.code(rhs);
+        if slot_kind == Kind::Float {
+            let next = match op {
+                AssignOp::Assign => format!("let next={value};"),
+                AssignOp::Add => format!("let next=old + ({value});"),
+                AssignOp::Sub => format!("let next=old - ({value});"),
+            };
+            return Ok(format!(
+                "{{ let old={place}; {next} update.changed |= old.to_bits()!=next.to_bits(); {place}=next; }}\n"
+            ));
+        }
         let next = if op == AssignOp::Assign {
             format!("let next={value};")
         } else {

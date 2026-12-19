@@ -12,6 +12,7 @@ use crate::symbol::Symbol;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ElemKind {
     Int,
+    Float,
     Bool,
     Str,
     Record(usize),
@@ -21,6 +22,7 @@ impl ElemKind {
     pub(super) fn to_kind(self) -> Kind {
         match self {
             Self::Int => Kind::Int,
+            Self::Float => Kind::Float,
             Self::Bool => Kind::Bool,
             Self::Str => Kind::Str,
             Self::Record(id) => Kind::Record(id),
@@ -30,6 +32,7 @@ impl ElemKind {
     pub(super) fn from_kind(kind: Kind) -> Option<Self> {
         match kind {
             Kind::Int => Some(Self::Int),
+            Kind::Float => Some(Self::Float),
             Kind::Bool => Some(Self::Bool),
             Kind::Str => Some(Self::Str),
             Kind::Record(id) => Some(Self::Record(id)),
@@ -41,6 +44,7 @@ impl ElemKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Kind {
     Int,
+    Float,
     Bool,
     Str,
     Record(usize),
@@ -49,13 +53,18 @@ pub(super) enum Kind {
 
 impl Kind {
     pub(super) fn is_scalar(self) -> bool {
-        matches!(self, Self::Int | Self::Bool | Self::Str)
+        matches!(self, Self::Int | Self::Float | Self::Bool | Self::Str)
+    }
+
+    pub(super) fn is_numeric(self) -> bool {
+        matches!(self, Self::Int | Self::Float)
     }
 
     pub(super) fn from_scalar_type(ty: &Type) -> Option<Self> {
         match ty {
             Type::Named { name, args, .. } if args.is_empty() => match name.as_str() {
                 "Int" => Some(Self::Int),
+                "Float" => Some(Self::Float),
                 "Bool" => Some(Self::Bool),
                 "Str" => Some(Self::Str),
                 _ => None,
@@ -93,6 +102,16 @@ enum Slot {
 
 pub(super) type Scope<'a> = HashMap<Cow<'a, Symbol>, Value>;
 
+const HELPER_FORMAT: u16 = 1 << 0;
+const HELPER_COPY_STR: u16 = 1 << 1;
+const HELPER_SHOW_OPT: u16 = 1 << 2;
+const HELPER_FLOAT_EQ: u16 = 1 << 3;
+const HELPER_LIST_FLOAT_EQ: u16 = 1 << 4;
+const HELPER_LIST_FLOAT_SAME_BITS: u16 = 1 << 5;
+const HELPER_FLOAT_TO_INT: u16 = 1 << 6;
+const HELPER_TEXT_TO_INT: u16 = 1 << 7;
+const HELPER_TEXT_TO_FLOAT: u16 = 1 << 8;
+
 pub(super) struct Expressions<'a> {
     root: &'a ViewDecl,
     codes: Vec<String>,
@@ -113,9 +132,8 @@ pub(super) struct Expressions<'a> {
     depth: usize,
     nodes: usize,
     generated_bytes: usize,
-    uses_format: bool,
-    uses_copy_str: bool,
-    uses_show_opt: bool,
+    helpers: u16,
+    same_bits_records: HashSet<usize>,
 }
 
 impl<'a> Expressions<'a> {
@@ -139,9 +157,8 @@ impl<'a> Expressions<'a> {
             depth: 0,
             nodes: 0,
             generated_bytes: 0,
-            uses_format: false,
-            uses_copy_str: false,
-            uses_show_opt: false,
+            helpers: 0,
+            same_bits_records: HashSet::new(),
         }
     }
 
@@ -204,7 +221,7 @@ impl<'a> Expressions<'a> {
             if value.optional {
                 match value.kind {
                     Kind::Str => {
-                        self.uses_copy_str = true;
+                        self.helpers |= HELPER_COPY_STR;
                         let code = &self.codes[value.code];
                         return Cow::Owned(format!("({code}).as_ref().map(byld_copy_str)"));
                     }
@@ -219,12 +236,12 @@ impl<'a> Expressions<'a> {
                         let code = &self.codes[value.code];
                         return Cow::Owned(format!("({code}).as_ref().map({helper})"));
                     }
-                    Kind::Int | Kind::Bool => {}
+                    Kind::Int | Kind::Float | Kind::Bool => {}
                 }
             } else {
                 match value.kind {
                     Kind::Str => {
-                        self.uses_copy_str = true;
+                        self.helpers |= HELPER_COPY_STR;
                         let code = &self.codes[value.code];
                         return Cow::Owned(format!("byld_copy_str(&({code}))"));
                     }
@@ -239,27 +256,115 @@ impl<'a> Expressions<'a> {
                         let code = &self.codes[value.code];
                         return Cow::Owned(format!("{helper}(&({code}))"));
                     }
-                    Kind::Int | Kind::Bool => {}
+                    Kind::Int | Kind::Float | Kind::Bool => {}
                 }
             }
         }
         Cow::Borrowed(&self.codes[value.code])
     }
 
+    pub fn widen(&mut self, value: Value, expected: Option<Kind>) -> Value {
+        if expected == Some(Kind::Float) && value.kind == Kind::Int {
+            let code = &self.codes[value.code];
+            if value.optional {
+                let text = format!("({code}).map(|_v| _v as f64)");
+                self.value_opt(Kind::Float, text)
+            } else {
+                let text = format!("(({code}) as f64)");
+                self.value(Kind::Float, text)
+            }
+        } else {
+            value
+        }
+    }
+
     pub fn uses_format(&self) -> bool {
-        self.uses_format
+        self.helpers & HELPER_FORMAT != 0
     }
 
     pub fn uses_copy_str(&self) -> bool {
-        self.uses_copy_str
+        self.helpers & HELPER_COPY_STR != 0
     }
 
     pub fn uses_show_opt(&self) -> bool {
-        self.uses_show_opt
+        self.helpers & HELPER_SHOW_OPT != 0
+    }
+
+    pub fn uses_float_eq(&self) -> bool {
+        self.helpers & HELPER_FLOAT_EQ != 0
+    }
+
+    pub fn uses_list_float_eq(&self) -> bool {
+        self.helpers & HELPER_LIST_FLOAT_EQ != 0
+    }
+
+    pub fn uses_list_float_same_bits(&self) -> bool {
+        self.helpers & HELPER_LIST_FLOAT_SAME_BITS != 0
+    }
+
+    pub fn uses_float_to_int(&self) -> bool {
+        self.helpers & HELPER_FLOAT_TO_INT != 0
+    }
+
+    pub fn uses_text_to_int(&self) -> bool {
+        self.helpers & HELPER_TEXT_TO_INT != 0
+    }
+
+    pub fn uses_text_to_float(&self) -> bool {
+        self.helpers & HELPER_TEXT_TO_FLOAT != 0
+    }
+
+    pub fn mark_list_float_same_bits(&mut self) {
+        self.helpers |= HELPER_LIST_FLOAT_SAME_BITS;
+    }
+
+    pub fn same_bits_records(&self) -> &HashSet<usize> {
+        &self.same_bits_records
+    }
+
+    pub fn mark_same_bits_record(&mut self, rec_id: usize) {
+        if self.same_bits_records.insert(rec_id) {
+            let kinds: Vec<Kind> = self.records[rec_id]
+                .fields
+                .iter()
+                .map(|(_, k)| *k)
+                .collect();
+            for kind in kinds {
+                match kind {
+                    Kind::List(ElemKind::Float) => self.helpers |= HELPER_LIST_FLOAT_SAME_BITS,
+                    Kind::Record(inner) | Kind::List(ElemKind::Record(inner))
+                        if self.record_has_float(inner) =>
+                    {
+                        self.mark_same_bits_record(inner);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    pub fn record_has_float(&self, rec_id: usize) -> bool {
+        self.record_has_float_at(rec_id, 0)
+    }
+
+    fn record_has_float_at(&self, rec_id: usize, depth: usize) -> bool {
+        if depth > 64 {
+            return false;
+        }
+        self.records[rec_id]
+            .fields
+            .iter()
+            .any(|(_, kind)| match kind {
+                Kind::Float | Kind::List(ElemKind::Float) => true,
+                Kind::Record(inner) | Kind::List(ElemKind::Record(inner)) => {
+                    self.record_has_float_at(*inner, depth + 1)
+                }
+                _ => false,
+            })
     }
 
     pub fn mark_show_opt(&mut self) {
-        self.uses_show_opt = true;
+        self.helpers |= HELPER_SHOW_OPT;
     }
 
     pub fn copied_records(&self) -> &HashSet<usize> {
@@ -289,6 +394,7 @@ impl<'a> Expressions<'a> {
     pub fn rust_elem_type(&self, elem: ElemKind) -> String {
         match elem {
             ElemKind::Int => "i64".to_owned(),
+            ElemKind::Float => "f64".to_owned(),
             ElemKind::Bool => "bool".to_owned(),
             ElemKind::Str => "Str".to_owned(),
             ElemKind::Record(id) => format!("ByldRec{id}"),
@@ -298,6 +404,7 @@ impl<'a> Expressions<'a> {
     pub fn rust_type(&self, kind: Kind) -> String {
         match kind {
             Kind::Int => "i64".to_owned(),
+            Kind::Float => "f64".to_owned(),
             Kind::Bool => "bool".to_owned(),
             Kind::Str => "Str".to_owned(),
             Kind::Record(id) => format!("ByldRec{id}"),
@@ -443,6 +550,18 @@ impl<'a> Expressions<'a> {
                 self.records.push(RecordInfo { fields });
                 next
             });
+        if self.record_has_float(id) {
+            let field_kinds: Vec<Kind> = self.records[id].fields.iter().map(|(_, k)| *k).collect();
+            for kind in field_kinds {
+                match kind {
+                    Kind::Float => self.helpers |= HELPER_FLOAT_EQ,
+                    Kind::List(ElemKind::Float) => {
+                        self.helpers |= HELPER_FLOAT_EQ | HELPER_LIST_FLOAT_EQ;
+                    }
+                    _ => {}
+                }
+            }
+        }
         self.record_names.insert(name, id);
         Ok(id)
     }
@@ -523,6 +642,7 @@ impl<'a> Expressions<'a> {
         let error = (expr.span(), "unsupported native expression");
         match expr {
             Expr::IntLit(n, _) => Ok(self.value(Kind::Int, format!("({n}_i64)"))),
+            Expr::FloatLit(f, _) => Ok(self.value(Kind::Float, float_literal(*f))),
             Expr::StrLit(parts, _) => self.text(parts, scope),
             Expr::Array(items, span) => self.compile_array(items, *span, scope, expected),
             Expr::Index { base, index, span } => self.compile_index(base, index, *span, scope),
@@ -579,6 +699,13 @@ impl<'a> Expressions<'a> {
                             Ok(self.value(Kind::Int, format!("({code}).{method}()")))
                         }
                     }
+                    (UnOp::Neg, Kind::Float) => {
+                        if value.optional {
+                            Ok(self.value_opt(Kind::Float, format!("({code}).map(|_v| -_v)")))
+                        } else {
+                            Ok(self.value(Kind::Float, format!("(-({code}))")))
+                        }
+                    }
                     _ => Err(error),
                 }
             }
@@ -589,9 +716,16 @@ impl<'a> Expressions<'a> {
                 cond, then, els, ..
             } => {
                 let cond = self.compile_in(cond, scope, None)?;
-                let yes = self.compile_in(then, scope, expected)?;
-                let no = self.compile_in(els, scope, expected.or(Some(yes.kind)))?;
-                if cond.kind != Kind::Bool || yes.kind != no.kind {
+                let mut yes = self.compile_in(then, scope, expected)?;
+                let mut no = self.compile_in(els, scope, expected.or(Some(yes.kind)))?;
+                if cond.kind != Kind::Bool {
+                    return Err(error);
+                }
+                if yes.kind.is_numeric() && no.kind.is_numeric() && yes.kind != no.kind {
+                    yes = self.widen(yes, Some(Kind::Float));
+                    no = self.widen(no, Some(Kind::Float));
+                }
+                if yes.kind != no.kind {
                     return Err(error);
                 }
                 let any_opt = yes.optional || no.optional;
@@ -632,6 +766,17 @@ impl<'a> Expressions<'a> {
                     return Ok(result);
                 }
                 let name = qualified(callee).ok_or(error)?;
+                if name == "__float" {
+                    let [arg] = args.as_slice() else {
+                        return Err(error);
+                    };
+                    let val = self.compile_in(&arg.value, scope, None)?;
+                    return if val.kind.is_numeric() {
+                        Ok(self.widen(val, Some(Kind::Float)))
+                    } else {
+                        Err(error)
+                    };
+                }
                 if args.iter().any(|arg| arg.name.is_some() || arg.bind) {
                     return Err(error);
                 }
@@ -649,6 +794,7 @@ impl<'a> Expressions<'a> {
                         .and_then(|p| p.ty.as_ref());
                     let param_expected = param_ty.map(|ty| self.kind_from_type(ty)).transpose()?;
                     let val = self.compile_in(&arg.value, scope, param_expected)?;
+                    let val = self.widen(val, param_expected);
                     if val.optional {
                         return Err((
                             arg.value.span(),
@@ -689,11 +835,15 @@ impl<'a> Expressions<'a> {
     ) -> Result<Value, Failure> {
         let error = (span, "unsupported native expression");
         if op == BinOp::Otherwise {
-            let left = self.compile_in(lhs, scope, expected)?;
+            let mut left = self.compile_in(lhs, scope, expected)?;
             if !left.optional {
                 return Ok(left);
             }
-            let right = self.compile_in(rhs, scope, expected.or(Some(left.kind)))?;
+            let mut right = self.compile_in(rhs, scope, expected.or(Some(left.kind)))?;
+            if left.kind.is_numeric() && right.kind.is_numeric() && left.kind != right.kind {
+                left = self.widen(left, Some(Kind::Float));
+                right = self.widen(right, Some(Kind::Float));
+            }
             if left.kind != right.kind {
                 return Err(error);
             }
@@ -712,8 +862,8 @@ impl<'a> Expressions<'a> {
                 Ok(self.value(left.kind, text))
             };
         }
-        let left = self.compile_in(lhs, scope, None)?;
-        let right = self.compile_in(rhs, scope, None)?;
+        let mut left = self.compile_in(lhs, scope, None)?;
+        let mut right = self.compile_in(rhs, scope, None)?;
         // `Str + x` and `x + Str` format the scalar side, as the interpreter's
         // concatenation does.
         if op == BinOp::Add
@@ -754,10 +904,166 @@ impl<'a> Expressions<'a> {
             );
             return Ok(self.value(Kind::Str, text));
         }
+        // Mixed numeric promotion (Int <-> Float -> Float) for arithmetic and comparisons.
+        if left.kind.is_numeric()
+            && right.kind.is_numeric()
+            && (left.kind == Kind::Float || right.kind == Kind::Float)
+        {
+            left = self.widen(left, Some(Kind::Float));
+            right = self.widen(right, Some(Kind::Float));
+            if matches!(
+                op,
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+            ) {
+                let sym = match op {
+                    BinOp::Add => "+",
+                    BinOp::Sub => "-",
+                    BinOp::Mul => "*",
+                    BinOp::Div => "/",
+                    BinOp::Rem => "%",
+                    _ => unreachable!(),
+                };
+                let body = if matches!(op, BinOp::Div | BinOp::Rem) {
+                    format!("if _b == 0.0 {{ 0.0 }} else {{ _a {sym} _b }}")
+                } else {
+                    format!("(_a {sym} _b)")
+                };
+                if left.optional || right.optional {
+                    let (a_pre, a_post) = if left.optional {
+                        ("", "")
+                    } else {
+                        ("Some(", ")")
+                    };
+                    let (b_pre, b_post) = if right.optional {
+                        ("", "")
+                    } else {
+                        ("Some(", ")")
+                    };
+                    return Ok(self.value_opt(
+                        Kind::Float,
+                        format!(
+                            "match ({a_pre}{}{a_post}, {b_pre}{}{b_post}) {{ (Some(_a), Some(_b)) => Some({body}), _ => None }}",
+                            self.code(left),
+                            self.code(right),
+                        ),
+                    ));
+                }
+                let text = format!(
+                    "{{ let _a: f64 = {}; let _b: f64 = {}; {body} }}",
+                    self.code(left),
+                    self.code(right)
+                );
+                return Ok(self.value(Kind::Float, text));
+            }
+            if matches!(
+                op,
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+            ) {
+                // Match interpreter eval_compare: when partial_cmp returns None (NaN),
+                // every comparison including `!=` yields false.
+                let cmp_expr = match op {
+                    BinOp::Eq => "_a == _b",
+                    BinOp::Ne => "!_a.is_nan() && !_b.is_nan() && _a != _b",
+                    BinOp::Lt => "_a < _b",
+                    BinOp::Le => "_a <= _b",
+                    BinOp::Gt => "_a > _b",
+                    BinOp::Ge => "_a >= _b",
+                    _ => unreachable!(),
+                };
+                if left.optional || right.optional {
+                    let (a_pre, a_post) = if left.optional {
+                        ("", "")
+                    } else {
+                        ("Some(", ")")
+                    };
+                    let (b_pre, b_post) = if right.optional {
+                        ("", "")
+                    } else {
+                        ("Some(", ")")
+                    };
+                    let none_arm = match op {
+                        BinOp::Eq => "(None, None) => true, _ => false",
+                        BinOp::Ne => "(None, None) => false, _ => true",
+                        _ => "_ => false",
+                    };
+                    return Ok(self.value(
+                        Kind::Bool,
+                        format!(
+                            "match ({a_pre}{}{a_post}, {b_pre}{}{b_post}) {{ (Some(_a), Some(_b)) => {cmp_expr}, {none_arm} }}",
+                            self.code(left),
+                            self.code(right),
+                        ),
+                    ));
+                }
+                let text = format!(
+                    "{{ let _a: f64 = {}; let _b: f64 = {}; {cmp_expr} }}",
+                    self.code(left),
+                    self.code(right)
+                );
+                return Ok(self.value(Kind::Bool, text));
+            }
+            return Err(error);
+        }
         if left.kind != right.kind {
             return Err(error);
         }
         let kind = left.kind;
+        if matches!(op, BinOp::Eq | BinOp::Ne) && kind == Kind::List(ElemKind::Float) {
+            self.helpers |= HELPER_FLOAT_EQ | HELPER_LIST_FLOAT_EQ;
+            let neg = if op == BinOp::Ne { "!" } else { "" };
+            if left.optional || right.optional {
+                let mut text = String::from("match (");
+                if left.optional {
+                    text.push_str(&self.owned(left));
+                } else {
+                    text.push_str("Some(");
+                    text.push_str(&self.owned(left));
+                    text.push(')');
+                }
+                text.push_str(", ");
+                if right.optional {
+                    text.push_str(&self.owned(right));
+                } else {
+                    text.push_str("Some(");
+                    text.push_str(&self.owned(right));
+                    text.push(')');
+                }
+                let (nn, other) = if op == BinOp::Ne {
+                    ("false", "true")
+                } else {
+                    ("true", "false")
+                };
+                let _ = write!(
+                    text,
+                    ") {{ (Some(ref _a), Some(ref _b)) => {neg}byld_list_float_eq(_a, _b), (None, None) => {nn}, _ => {other} }}"
+                );
+                return Ok(self.value(Kind::Bool, text));
+            }
+            let l_bind = if left.place {
+                format!(
+                    "let _a: &std::borrow::Cow<'static, [f64]> = &({});",
+                    self.code(left)
+                )
+            } else {
+                format!(
+                    "let _a: std::borrow::Cow<'static, [f64]> = {}; let _a = &_a;",
+                    self.code(left)
+                )
+            };
+            let r_bind = if right.place {
+                format!(
+                    "let _b: &std::borrow::Cow<'static, [f64]> = &({});",
+                    self.code(right)
+                )
+            } else {
+                format!(
+                    "let _b: std::borrow::Cow<'static, [f64]> = {}; let _b = &_b;",
+                    self.code(right)
+                )
+            };
+            let text = format!("{{ {l_bind} {r_bind} {neg}byld_list_float_eq(_a, _b) }}");
+            return Ok(self.value(Kind::Bool, text));
+        }
         if op == BinOp::Add
             && let Kind::List(elem) = kind
         {
@@ -914,6 +1220,7 @@ impl<'a> Expressions<'a> {
         scope: &Scope<'_>,
         expected: Option<Kind>,
     ) -> Result<Value, Failure> {
+        let all_const = items.iter().all(is_const_item);
         let elem = match expected {
             Some(Kind::List(elem)) => elem,
             Some(_) => return Err((span, "expected a different native type")),
@@ -924,6 +1231,53 @@ impl<'a> Expressions<'a> {
                 let first_val = self.compile_in(first, scope, None)?;
                 if first_val.optional {
                     return Err((first.span(), "lists of optional values are not supported"));
+                }
+                if first_val.kind == Kind::Int {
+                    let mut compiled = Vec::with_capacity(items.len());
+                    compiled.push(first_val);
+                    let mut has_float = false;
+                    for item in &items[1..] {
+                        let val = self.compile_in(item, scope, None)?;
+                        if val.optional {
+                            return Err((
+                                item.span(),
+                                "lists of optional values are not supported",
+                            ));
+                        }
+                        if val.kind == Kind::Float {
+                            has_float = true;
+                        } else if val.kind != Kind::Int {
+                            return Err((item.span(), "list elements must have the same type"));
+                        }
+                        compiled.push(val);
+                    }
+                    let elem = if has_float {
+                        ElemKind::Float
+                    } else {
+                        ElemKind::Int
+                    };
+                    let elem_kind = elem.to_kind();
+                    let mut joined = String::new();
+                    for (i, val) in compiled.into_iter().enumerate() {
+                        let val = self.widen(val, Some(elem_kind));
+                        if i > 0 {
+                            joined.push_str(", ");
+                        }
+                        joined.push_str(&self.owned(val));
+                    }
+                    return if all_const {
+                        let list_name = self.add_static_list(elem, &joined, items.len());
+                        Ok(self.value(
+                            Kind::List(elem),
+                            format!("std::borrow::Cow::Borrowed(&{list_name})"),
+                        ))
+                    } else {
+                        let elem_ty = self.rust_elem_type(elem);
+                        Ok(self.value(
+                            Kind::List(elem),
+                            format!("std::borrow::Cow::<[{elem_ty}]>::Owned(vec![{joined}])"),
+                        ))
+                    };
                 }
                 ElemKind::from_kind(first_val.kind)
                     .ok_or((first.span(), "nested lists are not supported"))?
@@ -937,10 +1291,10 @@ impl<'a> Expressions<'a> {
                 format!("std::borrow::Cow::<[{elem_ty}]>::Borrowed(&[])"),
             ));
         }
-        let all_const = items.iter().all(is_const_item);
         let mut joined = String::new();
         for (i, item) in items.iter().enumerate() {
             let val = self.compile_in(item, scope, Some(elem_kind))?;
+            let val = self.widen(val, Some(elem_kind));
             if val.kind != elem_kind {
                 return Err((item.span(), "list elements must have the same type"));
             }
@@ -1013,7 +1367,20 @@ impl<'a> Expressions<'a> {
         span: Span,
         scope: &Scope<'_>,
     ) -> Result<Option<Value>, Failure> {
-        if !matches!(
+        let is_scalar_method = matches!(
+            method,
+            "abs"
+                | "round"
+                | "floor"
+                | "ceil"
+                | "sin"
+                | "cos"
+                | "sqrt"
+                | "atan2"
+                | "toFloat"
+                | "toInt"
+        );
+        let is_list_method = matches!(
             method,
             "push"
                 | "removeAt"
@@ -1034,13 +1401,17 @@ impl<'a> Expressions<'a> {
                 | "last"
                 | "min"
                 | "max"
-        ) {
+        );
+        if !is_scalar_method && !is_list_method {
             return Ok(None);
         }
         if args.iter().any(|arg| arg.name.is_some() || arg.bind) {
             return Err((span, "unsupported method argument"));
         }
         let base_val = self.compile_in(base, scope, None)?;
+        if is_scalar_method || (matches!(method, "min" | "max") && !args.is_empty()) {
+            return self.compile_scalar_method(base_val, method, args, span, scope);
+        }
         let Kind::List(elem) = base_val.kind else {
             return Err((span, "unsupported native method"));
         };
@@ -1060,10 +1431,8 @@ impl<'a> Expressions<'a> {
         let value = match method {
             "push" => {
                 let [arg] = args else { return Err(err) };
-                let item = need_concrete(
-                    self.compile_in(&arg.value, scope, Some(elem_kind))?,
-                    arg.value.span(),
-                )?;
+                let item = self.compile_in(&arg.value, scope, Some(elem_kind))?;
+                let item = need_concrete(self.widen(item, Some(elem_kind)), arg.value.span())?;
                 if item.kind != elem_kind {
                     return Err(err);
                 }
@@ -1102,10 +1471,8 @@ impl<'a> Expressions<'a> {
                     self.compile_in(&idx_arg.value, scope, Some(Kind::Int))?,
                     idx_arg.value.span(),
                 )?;
-                let item = need_concrete(
-                    self.compile_in(&item_arg.value, scope, Some(elem_kind))?,
-                    item_arg.value.span(),
-                )?;
+                let item = self.compile_in(&item_arg.value, scope, Some(elem_kind))?;
+                let item = need_concrete(self.widen(item, Some(elem_kind)), item_arg.value.span())?;
                 if idx.kind != Kind::Int || item.kind != elem_kind {
                     return Err(err);
                 }
@@ -1126,10 +1493,8 @@ impl<'a> Expressions<'a> {
                     self.compile_in(&idx_arg.value, scope, Some(Kind::Int))?,
                     idx_arg.value.span(),
                 )?;
-                let item = need_concrete(
-                    self.compile_in(&item_arg.value, scope, Some(elem_kind))?,
-                    item_arg.value.span(),
-                )?;
+                let item = self.compile_in(&item_arg.value, scope, Some(elem_kind))?;
+                let item = need_concrete(self.widen(item, Some(elem_kind)), item_arg.value.span())?;
                 if idx.kind != Kind::Int || item.kind != elem_kind {
                     return Err(err);
                 }
@@ -1159,10 +1524,10 @@ impl<'a> Expressions<'a> {
                     return Err(err);
                 }
                 let vec_code = self.vec_from_list(base_val, elem);
-                let cmp = if matches!(elem, ElemKind::Record(_)) {
-                    "std::cmp::Ordering::Equal"
-                } else {
-                    "_a.cmp(_b)"
+                let cmp = match elem {
+                    ElemKind::Record(_) => "std::cmp::Ordering::Equal",
+                    ElemKind::Float => "_a.total_cmp(_b)",
+                    _ => "_a.cmp(_b)",
                 };
                 self.value(
                     Kind::List(elem),
@@ -1239,62 +1604,90 @@ impl<'a> Expressions<'a> {
                 }
                 let bind = self.bind_borrowed_list(base_val);
                 let copy_item = self.copy_item_expr(elem, "_v");
+                let eq_check = if elem == ElemKind::Float {
+                    self.helpers |= HELPER_FLOAT_EQ;
+                    "byld_float_eq(*_y, *_v)"
+                } else {
+                    "_y == _v"
+                };
                 self.value(
                     Kind::List(elem),
                     format!(
-                        "{{ {bind} let mut _out = Vec::new(); for _v in _xs.iter() {{ if !_out.iter().any(|_y| _y == _v) {{ _out.push({copy_item}); }} }} std::borrow::Cow::<[{elem_ty}]>::Owned(_out) }}"
+                        "{{ {bind} let mut _out = Vec::new(); for _v in _xs.iter() {{ if !_out.iter().any(|_y| {eq_check}) {{ _out.push({copy_item}); }} }} std::borrow::Cow::<[{elem_ty}]>::Owned(_out) }}"
                     ),
                 )
             }
             "contains" => {
                 let [arg] = args else { return Err(err) };
-                let needle = need_concrete(
-                    self.compile_in(&arg.value, scope, Some(elem_kind))?,
-                    arg.value.span(),
-                )?;
+                let needle = self.compile_in(&arg.value, scope, Some(elem_kind))?;
+                let needle = need_concrete(self.widen(needle, Some(elem_kind)), arg.value.span())?;
                 if needle.kind != elem_kind {
                     return Err(err);
                 }
                 let mut text = String::from("{ let _needle = ");
                 text.push_str(&self.owned(needle));
                 let bind = self.bind_borrowed_list(base_val);
-                let _ = write!(text, "; {bind} _xs.iter().any(|_x| _x == &_needle) }}");
+                let pred = if elem == ElemKind::Float {
+                    self.helpers |= HELPER_FLOAT_EQ;
+                    "|&_x| byld_float_eq(_x, _needle)"
+                } else {
+                    "|_x| _x == &_needle"
+                };
+                let _ = write!(text, "; {bind} _xs.iter().any({pred}) }}");
                 self.value(Kind::Bool, text)
             }
             "indexOf" => {
                 let [arg] = args else { return Err(err) };
-                let needle = need_concrete(
-                    self.compile_in(&arg.value, scope, Some(elem_kind))?,
-                    arg.value.span(),
-                )?;
+                let needle = self.compile_in(&arg.value, scope, Some(elem_kind))?;
+                let needle = need_concrete(self.widen(needle, Some(elem_kind)), arg.value.span())?;
                 if needle.kind != elem_kind {
                     return Err(err);
                 }
                 let mut text = String::from("{ let _needle = ");
                 text.push_str(&self.owned(needle));
                 let bind = self.bind_borrowed_list(base_val);
+                let pred = if elem == ElemKind::Float {
+                    self.helpers |= HELPER_FLOAT_EQ;
+                    "|&_x| byld_float_eq(_x, _needle)"
+                } else {
+                    "|_x| _x == &_needle"
+                };
                 let _ = write!(
                     text,
-                    "; {bind} _xs.iter().position(|_x| _x == &_needle).and_then(|_i| i64::try_from(_i).ok()).unwrap_or(-1) }}"
+                    "; {bind} _xs.iter().position({pred}).and_then(|_i| i64::try_from(_i).ok()).unwrap_or(-1) }}"
                 );
                 self.value(Kind::Int, text)
             }
             "sum" => {
-                if !args.is_empty() || elem != ElemKind::Int {
-                    return Err((span, "sum requires a list of integers"));
+                if !args.is_empty() {
+                    return Err((span, "sum takes no arguments"));
                 }
-                let add = if self.root.editions.at(span).saturates() {
-                    "saturating_add"
-                } else {
-                    "wrapping_add"
-                };
-                let bind = self.bind_borrowed_list(base_val);
-                self.value(
-                    Kind::Int,
-                    format!(
-                        "{{ {bind} let mut _acc = 0_i64; for &_x in _xs.iter() {{ _acc = _acc.{add}(_x); }} _acc }}"
-                    ),
-                )
+                match elem {
+                    ElemKind::Int => {
+                        let add = if self.root.editions.at(span).saturates() {
+                            "saturating_add"
+                        } else {
+                            "wrapping_add"
+                        };
+                        let bind = self.bind_borrowed_list(base_val);
+                        self.value(
+                            Kind::Int,
+                            format!(
+                                "{{ {bind} let mut _acc = 0_i64; for &_x in _xs.iter() {{ _acc = _acc.{add}(_x); }} _acc }}"
+                            ),
+                        )
+                    }
+                    ElemKind::Float => {
+                        let bind = self.bind_borrowed_list(base_val);
+                        self.value(
+                            Kind::Float,
+                            format!(
+                                "{{ {bind} let mut _acc = 0.0_f64; for &_x in _xs.iter() {{ _acc += _x; }} _acc }}"
+                            ),
+                        )
+                    }
+                    _ => return Err((span, "sum requires a list of numbers")),
+                }
             }
             "join" => {
                 let [arg] = args else { return Err(err) };
@@ -1309,7 +1702,7 @@ impl<'a> Expressions<'a> {
                 text.push_str(&self.owned(sep));
                 let bind = self.bind_borrowed_list(base_val);
                 let push_item = match elem {
-                    ElemKind::Int => {
+                    ElemKind::Int | ElemKind::Float => {
                         "let _ = std::fmt::Write::write_fmt(&mut _out, format_args!(\"{}\", _x));"
                     }
                     ElemKind::Bool => "_out.push_str(if *_x { \"true\" } else { \"false\" });",
@@ -1360,10 +1753,10 @@ impl<'a> Expressions<'a> {
                 let bind = self.bind_borrowed_list(base_val);
                 let copy_item = self.copy_item_expr(elem, "_v");
                 let pick = if method == "max" { "max_by" } else { "min_by" };
-                let cmp = if matches!(elem, ElemKind::Record(_)) {
-                    "std::cmp::Ordering::Equal"
-                } else {
-                    "_a.cmp(_b)"
+                let cmp = match elem {
+                    ElemKind::Record(_) => "std::cmp::Ordering::Equal",
+                    ElemKind::Float => "_a.total_cmp(_b)",
+                    _ => "_a.cmp(_b)",
                 };
                 self.value_opt(
                     elem_kind,
@@ -1373,6 +1766,143 @@ impl<'a> Expressions<'a> {
             _ => return Ok(None),
         };
         Ok(Some(value))
+    }
+
+    fn compile_scalar_method(
+        &mut self,
+        base: Value,
+        method: &str,
+        args: &[crate::parser::ast::Arg],
+        span: Span,
+        scope: &Scope<'_>,
+    ) -> Result<Option<Value>, Failure> {
+        let err = (span, "unsupported native method");
+        let code = &self.codes[base.code];
+        let val = match (base.kind, method) {
+            (Kind::Int, "toFloat") => {
+                if !args.is_empty() {
+                    return Err(err);
+                }
+                self.widen(base, Some(Kind::Float))
+            }
+            (Kind::Str, "toInt") => {
+                if !args.is_empty() {
+                    return Err(err);
+                }
+                self.helpers |= HELPER_TEXT_TO_INT;
+                if base.optional {
+                    let text = format!("({code}).as_ref().and_then(|_v| byld_text_to_int(_v))");
+                    self.value_opt(Kind::Int, text)
+                } else {
+                    let text = format!("byld_text_to_int(&({code}))");
+                    self.value_opt(Kind::Int, text)
+                }
+            }
+            (Kind::Str, "toFloat") => {
+                if !args.is_empty() {
+                    return Err(err);
+                }
+                self.helpers |= HELPER_TEXT_TO_FLOAT;
+                if base.optional {
+                    let text = format!("({code}).as_ref().and_then(|_v| byld_text_to_float(_v))");
+                    self.value_opt(Kind::Float, text)
+                } else {
+                    let text = format!("byld_text_to_float(&({code}))");
+                    self.value_opt(Kind::Float, text)
+                }
+            }
+            (Kind::Float, "round" | "floor" | "ceil") => {
+                if !args.is_empty() {
+                    return Err(err);
+                }
+                self.helpers |= HELPER_FLOAT_TO_INT;
+                if base.optional {
+                    let text = format!("({code}).and_then(|_v| byld_float_to_int(_v.{method}()))");
+                    self.value_opt(Kind::Int, text)
+                } else {
+                    let text = format!("byld_float_to_int(({code}).{method}())");
+                    self.value_opt(Kind::Int, text)
+                }
+            }
+            (Kind::Int, "abs") => {
+                if !args.is_empty() {
+                    return Err(err);
+                }
+                let op = if self.root.editions.at(span).saturates() {
+                    "saturating_abs"
+                } else {
+                    "wrapping_abs"
+                };
+                if base.optional {
+                    let text = format!("({code}).map(|_v| _v.{op}())");
+                    self.value_opt(Kind::Int, text)
+                } else {
+                    let text = format!("({code}).{op}()");
+                    self.value(Kind::Int, text)
+                }
+            }
+            (Kind::Float, "abs") => {
+                if !args.is_empty() {
+                    return Err(err);
+                }
+                if base.optional {
+                    let text = format!("({code}).map(|_v| _v.abs())");
+                    self.value_opt(Kind::Float, text)
+                } else {
+                    let text = format!("({code}).abs()");
+                    self.value(Kind::Float, text)
+                }
+            }
+            (Kind::Int | Kind::Float, "sin" | "cos" | "sqrt") => {
+                if !args.is_empty() {
+                    return Err(err);
+                }
+                let widened = self.widen(base, Some(Kind::Float));
+                let wcode = &self.codes[widened.code];
+                if widened.optional {
+                    let text = format!("({wcode}).map(|_v| _v.{method}())");
+                    self.value_opt(Kind::Float, text)
+                } else {
+                    let text = format!("({wcode}).{method}()");
+                    self.value(Kind::Float, text)
+                }
+            }
+            (Kind::Int | Kind::Float, "atan2") => {
+                let [arg] = args else { return Err(err) };
+                let other = self.compile_in(&arg.value, scope, None)?;
+                if !other.kind.is_numeric() || base.optional || other.optional {
+                    return Err(err);
+                }
+                let lhs = self.widen(base, Some(Kind::Float));
+                let rhs = self.widen(other, Some(Kind::Float));
+                let text = format!("({}).atan2({})", self.codes[lhs.code], self.codes[rhs.code]);
+                self.value(Kind::Float, text)
+            }
+            (Kind::Int | Kind::Float, "min" | "max") => {
+                let [arg] = args else { return Err(err) };
+                let other = self.compile_in(&arg.value, scope, None)?;
+                if !other.kind.is_numeric() || base.optional || other.optional {
+                    return Err(err);
+                }
+                if base.kind == Kind::Int && other.kind == Kind::Int {
+                    let text = format!(
+                        "({}).{method}({})",
+                        self.codes[base.code], self.codes[other.code]
+                    );
+                    self.value(Kind::Int, text)
+                } else {
+                    let lhs = self.widen(base, Some(Kind::Float));
+                    let rhs = self.widen(other, Some(Kind::Float));
+                    let text = format!(
+                        "({}).{method}({})",
+                        self.codes[lhs.code], self.codes[rhs.code]
+                    );
+                    self.value(Kind::Float, text)
+                }
+            }
+            _ => return Err(err),
+        };
+        Ok(Some(val))
     }
 
     fn bind_borrowed_list(&self, list: Value) -> String {
@@ -1386,9 +1916,9 @@ impl<'a> Expressions<'a> {
 
     fn copy_item_expr(&mut self, elem: ElemKind, var: &str) -> String {
         match elem {
-            ElemKind::Int | ElemKind::Bool => format!("*{var}"),
+            ElemKind::Int | ElemKind::Float | ElemKind::Bool => format!("*{var}"),
             ElemKind::Str => {
-                self.uses_copy_str = true;
+                self.helpers |= HELPER_COPY_STR;
                 format!("byld_copy_str({var})")
             }
             ElemKind::Record(id) => {
@@ -1400,11 +1930,11 @@ impl<'a> Expressions<'a> {
 
     fn iter_copy_items(&mut self, elem: ElemKind, list: Value) -> String {
         match elem {
-            ElemKind::Int | ElemKind::Bool => {
+            ElemKind::Int | ElemKind::Float | ElemKind::Bool => {
                 format!("({}).iter().copied()", self.codes[list.code])
             }
             ElemKind::Str => {
-                self.uses_copy_str = true;
+                self.helpers |= HELPER_COPY_STR;
                 format!("({}).iter().map(byld_copy_str)", self.codes[list.code])
             }
             ElemKind::Record(id) => {
@@ -1419,9 +1949,11 @@ impl<'a> Expressions<'a> {
             return format!("({}).into_owned()", self.codes[list.code]);
         }
         match elem {
-            ElemKind::Int | ElemKind::Bool => format!("({}).to_vec()", self.codes[list.code]),
+            ElemKind::Int | ElemKind::Float | ElemKind::Bool => {
+                format!("({}).to_vec()", self.codes[list.code])
+            }
             ElemKind::Str => {
-                self.uses_copy_str = true;
+                self.helpers |= HELPER_COPY_STR;
                 format!(
                     "({}).iter().map(byld_copy_str).collect::<Vec<_>>()",
                     self.codes[list.code]
@@ -1511,6 +2043,7 @@ impl<'a> Expressions<'a> {
                     .record_field(rec_id, name.as_str())
                     .ok_or((value_expr.span(), "unknown record field"))?;
                 let val = self.compile_in(value_expr, scope, Some(field_kind))?;
+                let val = self.widen(val, Some(field_kind));
                 if val.kind != field_kind || val.optional {
                     return Err((value_expr.span(), "record field type mismatch"));
                 }
@@ -1529,7 +2062,7 @@ impl<'a> Expressions<'a> {
                 } else if base.place {
                     match field_kind {
                         Kind::Str => {
-                            self.uses_copy_str = true;
+                            self.helpers |= HELPER_COPY_STR;
                             let _ = write!(init, "f{idx}: byld_copy_str(&_base.f{idx})");
                         }
                         Kind::Record(inner) => {
@@ -1541,7 +2074,7 @@ impl<'a> Expressions<'a> {
                             let helper = list_copy_name(elem);
                             let _ = write!(init, "f{idx}: {helper}(&_base.f{idx})");
                         }
-                        Kind::Int | Kind::Bool => {
+                        Kind::Int | Kind::Float | Kind::Bool => {
                             let _ = write!(init, "f{idx}: _base.f{idx}");
                         }
                     }
@@ -1576,6 +2109,7 @@ impl<'a> Expressions<'a> {
                     .record_field(rec_id, name.as_str())
                     .ok_or((value_expr.span(), "unknown record field"))?;
                 let val = self.compile_in(value_expr, scope, Some(field_kind))?;
+                let val = self.widen(val, Some(field_kind));
                 if val.kind != field_kind || val.optional {
                     return Err((value_expr.span(), "record field type mismatch"));
                 }
@@ -1814,8 +2348,8 @@ impl<'a> Expressions<'a> {
                         self.code(value)
                     );
                 }
-                Kind::Int | Kind::Bool | Kind::Str => {
-                    self.uses_show_opt = true;
+                Kind::Int | Kind::Float | Kind::Bool | Kind::Str => {
+                    self.helpers |= HELPER_SHOW_OPT;
                     let code = self.owned(value);
                     let _ = write!(out, "ByldShowOpt({code})");
                 }
@@ -1843,7 +2377,7 @@ impl<'a> Expressions<'a> {
                 self.mark_shown_record(rec_id, expr.span());
                 let _ = write!(out, "ByldShowRec{rec_id}(&({}))", self.code(value));
             }
-            Kind::Int | Kind::Bool | Kind::Str => {
+            Kind::Int | Kind::Float | Kind::Bool | Kind::Str => {
                 out.push_str(self.code(value));
             }
         }
@@ -1853,9 +2387,9 @@ impl<'a> Expressions<'a> {
     fn mark_copied_list(&mut self, elem: ElemKind) {
         if self.copied_lists.insert(elem) {
             match elem {
-                ElemKind::Str => self.uses_copy_str = true,
+                ElemKind::Str => self.helpers |= HELPER_COPY_STR,
                 ElemKind::Record(rec_id) => self.mark_copied_record(rec_id),
-                ElemKind::Int | ElemKind::Bool => {}
+                ElemKind::Int | ElemKind::Float | ElemKind::Bool => {}
             }
         }
     }
@@ -1869,10 +2403,10 @@ impl<'a> Expressions<'a> {
                 .collect();
             for kind in fields {
                 match kind {
-                    Kind::Str => self.uses_copy_str = true,
+                    Kind::Str => self.helpers |= HELPER_COPY_STR,
                     Kind::Record(inner) => self.mark_copied_record(inner),
                     Kind::List(elem) => self.mark_copied_list(elem),
-                    Kind::Int | Kind::Bool => {}
+                    Kind::Int | Kind::Float | Kind::Bool => {}
                 }
             }
         }
@@ -1904,7 +2438,7 @@ impl<'a> Expressions<'a> {
     /// Format a typed scalar value with an interpolation spec via the shared
     /// private helper, emitting that helper only when used.
     fn write_format_arg(&mut self, value: Value, spec: NumFormat, out: &mut String) {
-        self.uses_format = true;
+        self.helpers |= HELPER_FORMAT;
         let spec_code = format!(
             "ByldSpec {{ group: {}, decimals: {:?}, width: {:?}, zero: {}, align: {:?}, fill: {:?}, percent: {} }}",
             spec.group, spec.decimals, spec.width, spec.zero, spec.align, spec.fill, spec.percent
@@ -1916,6 +2450,12 @@ impl<'a> Expressions<'a> {
                     let _ = write!(
                         out,
                         "byld_format(match ({code}) {{ Some(_v) => ByldArg::Int(_v), None => ByldArg::None }}, {spec_code})"
+                    );
+                }
+                Kind::Float => {
+                    let _ = write!(
+                        out,
+                        "byld_format(match ({code}) {{ Some(_v) => ByldArg::Float(_v), None => ByldArg::None }}, {spec_code})"
                     );
                 }
                 Kind::Bool => {
@@ -1940,6 +2480,9 @@ impl<'a> Expressions<'a> {
         match value.kind {
             Kind::Int => {
                 let _ = write!(out, "ByldArg::Int({code})");
+            }
+            Kind::Float => {
+                let _ = write!(out, "ByldArg::Float({code})");
             }
             Kind::Bool => {
                 let _ = write!(out, "ByldArg::Bool({code})");
@@ -2020,6 +2563,7 @@ impl<'a> Expressions<'a> {
         };
         let expected = ret.map(|ty| self.kind_from_type(ty)).transpose()?;
         let value = self.compile_in(body, &scope, expected)?;
+        let value = self.widen(value, expected);
         if let Some(expected_kind) = expected
             && (expected_kind != value.kind || value.optional)
         {
@@ -2029,11 +2573,26 @@ impl<'a> Expressions<'a> {
     }
 }
 
+fn float_literal(f: f64) -> String {
+    if f.is_nan() {
+        "f64::NAN".to_owned()
+    } else if f.is_infinite() {
+        if f.is_sign_negative() {
+            "f64::NEG_INFINITY".to_owned()
+        } else {
+            "f64::INFINITY".to_owned()
+        }
+    } else {
+        format!("({f:?}_f64)")
+    }
+}
+
 pub(super) fn list_show_name(elem: ElemKind) -> String {
     match elem {
         ElemKind::Str => "ByldShowListStr".to_owned(),
         ElemKind::Record(id) => format!("ByldShowListRec{id}"),
         ElemKind::Int => "ByldShowListInt".to_owned(),
+        ElemKind::Float => "ByldShowListFloat".to_owned(),
         ElemKind::Bool => "ByldShowListBool".to_owned(),
     }
 }
@@ -2043,17 +2602,18 @@ pub(super) fn list_copy_name(elem: ElemKind) -> String {
         ElemKind::Str => "byld_copy_list_str".to_owned(),
         ElemKind::Record(id) => format!("byld_copy_list_rec{id}"),
         ElemKind::Int => "byld_copy_list_int".to_owned(),
+        ElemKind::Float => "byld_copy_list_float".to_owned(),
         ElemKind::Bool => "byld_copy_list_bool".to_owned(),
     }
 }
 
 pub(super) fn is_const_item(expr: &Expr) -> bool {
     match expr {
-        Expr::IntLit(..) => true,
+        Expr::IntLit(..) | Expr::FloatLit(..) => true,
         Expr::Ident(name, _) => matches!(name.as_str(), "true" | "false"),
         Expr::Unary {
             op: UnOp::Neg, rhs, ..
-        } => matches!(rhs.as_ref(), Expr::IntLit(..)),
+        } => matches!(rhs.as_ref(), Expr::IntLit(..) | Expr::FloatLit(..)),
         Expr::Unary {
             op: UnOp::Not, rhs, ..
         } => is_const_item(rhs),

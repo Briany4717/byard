@@ -586,6 +586,7 @@ impl Interpreter {
                             scroll_shift,
                             cull_clip,
                         );
+                        self.note_hit_bounds(elem_idx, self_rect, scroll_shift, cull_clip);
                         self.register_event_attrs(
                             attrs,
                             hit_rect,
@@ -944,6 +945,7 @@ impl Interpreter {
                         scroll_shift,
                         cull_clip,
                     );
+                    self.note_hit_bounds(elem_idx, current_rect, scroll_shift, cull_clip);
 
                     // RFC-0066 §5: `interactive: false` takes the element and
                     // everything in it out of hit-testing, so presses, hover and
@@ -2072,6 +2074,7 @@ impl Interpreter {
                         scroll_shift,
                         cull_clip,
                     );
+                    self.note_hit_bounds(elem_idx, view_rect, scroll_shift, cull_clip);
                     self.native_targets.push(NativeTarget {
                         slot: *slot,
                         elem: elem_idx,
@@ -2389,6 +2392,7 @@ impl Interpreter {
                         scroll_shift,
                         cull_clip,
                     );
+                    self.note_hit_bounds(elem_idx, canvas_rect, scroll_shift, cull_clip);
                     // RFC-0016: an `on hover`/`on pressed` block with no handler
                     // still needs pointer tracking, mirroring the Box path.
                     if let Some(idx) = elem_idx {
@@ -2823,6 +2827,7 @@ impl Interpreter {
             scroll_shift,
             cull_clip,
         );
+        self.note_hit_bounds(elem_idx, view_rect, scroll_shift, cull_clip);
         // RFC-0069 §7: a platform view is one stop in the Tab order, at its
         // place in the tree, and a press on it focuses it like a press on a
         // button. Its element index is kept so the OS focus it reports can be

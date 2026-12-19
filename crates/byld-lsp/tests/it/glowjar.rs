@@ -82,7 +82,7 @@ impl Jar {
         let mut jar = Self::open(dir);
         let welcome = jar.request(
             "byld/hello",
-            json!({ "channel": [1, 0], "client": "glowjar", "version": "test", "project": project }),
+            json!({ "channel": [1, 1], "client": "glowjar", "version": "test", "project": project }),
         );
         (jar, welcome)
     }
@@ -222,7 +222,7 @@ fn glowjar_sees_the_editors_buffers_and_edits_land_in_them() {
     let mut editor = editor(&project);
     editor.open(&file, MAIN);
     let (mut jar, welcome) = Jar::connect(&editor.channel_dir(), &project.0);
-    assert_eq!(welcome["channel"], json!([1, 0]));
+    assert_eq!(welcome["channel"], json!([1, 1]));
     assert_eq!(welcome["server"], "byld-lsp");
     assert_eq!(welcome["editor"]["name"], "Test Editor");
     assert_eq!(welcome["editor"]["applyEdit"], true);
@@ -397,11 +397,11 @@ fn a_glowjar_of_another_major_version_is_refused_naming_both() {
     assert_eq!(refused["code"], -32100);
     assert_eq!(
         refused["message"],
-        "byld-lsp speaks channel 1.0 and Glowjar speaks 2.0"
+        "byld-lsp speaks channel 1.1 and Glowjar speaks 2.0"
     );
     assert_eq!(
         refused["data"],
-        json!({ "server": [1, 0], "client": [2, 0] })
+        json!({ "server": [1, 1], "client": [2, 0] })
     );
     // Before a hello, nothing else is answered.
     let mut early = Jar::open(&editor.channel_dir());
@@ -538,4 +538,90 @@ fn an_editor_can_keep_the_channel_closed() {
     let dir = editor.channel_dir();
     let listed = std::fs::read_dir(&dir).map_or(0, Iterator::count);
     assert_eq!(listed, 0);
+}
+
+#[test]
+fn glowjar_asks_the_language_features_of_the_files_it_edits_itself() {
+    let project = Project::new("language");
+    let file = project.file();
+    let other = project.0.join("src/parts.byd");
+    std::fs::write(&other, "View Part() { Text(\"part\") }\n").unwrap();
+    let mut editor = editor(&project);
+    let (mut jar, welcome) = Jar::connect(&editor.channel_dir(), &project.0);
+    assert_eq!(welcome["channel"], json!([1, 1]));
+
+    // A file the editor does not have open: Glowjar hands it its text, and
+    // the diagnostics come back to Glowjar, not to the editor.
+    let broken = "View Main() {\n    Txt(\"rows\")\n}\n";
+    jar.send(&json!({ "jsonrpc": "2.0", "method": "byld/glowjarOpen",
+        "params": { "uri": uri(&file), "version": 1, "text": broken } }));
+    let diagnostics = jar.notification("byld/diagnostics");
+    assert_eq!(diagnostics["uri"], uri(&file));
+    let found = diagnostics["diagnostics"].as_array().unwrap();
+    assert!(
+        found.iter().any(|d| d["range"]["start"]["line"] == 1),
+        "{found:?}"
+    );
+
+    // Its text is Glowjar's: a second Glowjar is not told it is open.
+    let (mut second, welcome) = Jar::connect(&editor.channel_dir(), &project.0);
+    assert_eq!(welcome["documents"], json!([]));
+    assert_eq!(
+        second.request("byld/documentText", json!({ "uri": uri(&file) })),
+        Value::Null
+    );
+
+    // A change is read again.
+    jar.send(&json!({ "jsonrpc": "2.0", "method": "byld/glowjarChange",
+        "params": { "uri": uri(&file), "version": 2, "text": MAIN } }));
+    let clean = jar.wait(|m| {
+        m["method"] == "byld/diagnostics"
+            && m["params"]["uri"] == uri(&file)
+            && m["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|d| d.iter().all(|d| !crate::client::is_error(d)))
+    });
+    assert_eq!(clean["params"]["uri"], uri(&file));
+
+    // The protocol's own requests answer from that text.
+    let doc = json!({ "uri": uri(&file) });
+    let hover = jar.request(
+        "textDocument/hover",
+        json!({ "textDocument": doc, "position": at(1, 5) }),
+    );
+    assert!(hover.to_string().contains("Column"), "{hover}");
+    let completion = jar.request(
+        "textDocument/completion",
+        json!({ "textDocument": doc, "position": at(2, 8) }),
+    );
+    assert!(completion.to_string().contains("\"Text\""), "{completion}");
+    let help = jar.request(
+        "textDocument/signatureHelp",
+        json!({ "textDocument": doc, "position": at(2, 13) }),
+    );
+    assert!(help.is_object(), "{help}");
+    // A view's name goes to the view.
+    let calls = "View Main() {\n    Part()\n}\n\nView Part() {\n    Text(\"part\")\n}\n";
+    jar.send(&json!({ "jsonrpc": "2.0", "method": "byld/glowjarChange",
+        "params": { "uri": uri(&file), "version": 3, "text": calls } }));
+    let definition = jar.request(
+        "textDocument/definition",
+        json!({ "textDocument": doc, "position": at(1, 6) }),
+    );
+    assert_eq!(definition["range"]["start"]["line"], 4, "{definition}");
+    let format = jar.request(
+        "textDocument/formatting",
+        json!({ "textDocument": doc, "options": { "tabSize": 4, "insertSpaces": true } }),
+    );
+    assert!(format.is_array() || format.is_null(), "{format}");
+
+    // The editor opening it makes its text the editor's again, and closing
+    // it in Glowjar then changes nothing.
+    editor.open(&file, MAIN);
+    assert_eq!(jar.notification("byld/didOpen")["uri"], uri(&file));
+    jar.send(&json!({ "jsonrpc": "2.0", "method": "byld/glowjarChange",
+        "params": { "uri": uri(&file), "version": 4, "text": broken } }));
+    let text = jar.request("byld/documentText", json!({ "uri": uri(&file) }));
+    assert_eq!(text["text"], MAIN);
+    let _ = (other, &mut second);
 }

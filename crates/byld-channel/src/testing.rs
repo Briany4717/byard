@@ -174,6 +174,30 @@ impl FakeServer {
         }
     }
 
+    /// The params of the next notification of `method` from Glowjar.
+    ///
+    /// # Panics
+    ///
+    /// When none comes in time.
+    pub fn notification(&mut self, method: &str) -> Value {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            if let Some(at) = self
+                .pending
+                .iter()
+                .position(|m| matches!(m, Message::Notification(n) if n.method == method))
+            {
+                if let Message::Notification(n) = self.pending.remove(at) {
+                    return n.params;
+                }
+            }
+            match self.next(deadline) {
+                Heard::Message(message) => self.pending.push(message),
+                Heard::Hello(_) => {}
+            }
+        }
+    }
+
     /// Whether Glowjar sent a request of `method` within `wait`.
     pub fn asked_within(&mut self, method: &str, wait: Duration) -> bool {
         let deadline = Instant::now() + wait;

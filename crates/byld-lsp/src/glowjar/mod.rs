@@ -15,11 +15,12 @@
 //! [`SHOW_COMMAND`]: byld_channel::methods::SHOW_COMMAND
 
 pub mod channel;
+pub mod language;
 pub mod launch;
 pub mod setup;
 mod wire;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -27,13 +28,17 @@ use byld_channel::CHANNEL;
 use byld_channel::methods::{self, Closed, Hello, Mismatch, Reveal, Revealed, Show, Shown};
 use crossbeam_channel::Sender;
 use lsp_server::{ErrorCode, Message, Notification, Request, RequestId, Response};
-use lsp_types::{ShowDocumentParams, ShowDocumentResult, TextDocumentContentChangeEvent, Uri};
+use lsp_types::{
+    PublishDiagnosticsParams, ShowDocumentParams, ShowDocumentResult,
+    TextDocumentContentChangeEvent, Uri,
+};
 use serde::Serialize;
 
 use self::channel::{Channel, Event, Id, Outbox};
 use self::setup::Setup;
 use self::wire::{ChangedRef, DocumentRef, WelcomeRef};
 use crate::state::document::{Document, DocumentStore};
+use crate::state::project::ProjectCache;
 
 /// One Glowjar connected to the channel.
 #[derive(Debug)]
@@ -68,6 +73,9 @@ pub struct Bridge {
     /// What a Glowjar the server started is to show once it says hello, by
     /// the file: the last one asked for each.
     to_show: Vec<(PathBuf, Show)>,
+    /// The documents Glowjar edits itself (channel 1.1): their text is
+    /// Glowjar's, not the editor's, so the editor is told nothing of them.
+    glowjars: HashSet<Uri>,
 }
 
 /// The most shows kept for Glowjars that have not said hello yet.
@@ -103,6 +111,7 @@ impl Bridge {
             pending: HashMap::new(),
             next_request: 0,
             to_show: Vec::new(),
+            glowjars: HashSet::new(),
         }
     }
 
@@ -154,8 +163,9 @@ impl Bridge {
         }
     }
 
-    /// The editor opened `doc`.
-    pub fn opened(&self, doc: &Document) {
+    /// The editor opened `doc`: its text is the editor's from now on.
+    pub fn opened(&mut self, doc: &Document) {
+        self.glowjars.remove(&doc.uri);
         if !self.listening() {
             return;
         }
@@ -217,13 +227,37 @@ impl Bridge {
         }
     }
 
+    /// Whether the text of `uri` is Glowjar's: one Glowjar edits itself and
+    /// the editor does not have open.
+    #[must_use]
+    pub fn is_glowjars(&self, uri: &Uri) -> bool {
+        self.glowjars.contains(uri)
+    }
+
+    /// Hands the diagnostics of a document to every Glowjar.
+    pub fn diagnostics(&self, params: &PublishDiagnosticsParams) {
+        if !self.listening() {
+            return;
+        }
+        if let Some(message) = notification(methods::DIAGNOSTICS, params) {
+            self.broadcast(message);
+        }
+    }
+
     /// The editor's settings changed.
     pub fn configure(&mut self, settings: &serde_json::Value) {
         self.setup.configure(settings);
     }
 
-    /// Something happened on the channel.
-    pub fn on_event(&mut self, event: Event, editor: &Sender<Message>, documents: &DocumentStore) {
+    /// Something happened on the channel. Gives the documents whose text
+    /// Glowjar changed, whose diagnostics are owed.
+    pub fn on_event(
+        &mut self,
+        event: Event,
+        editor: &Sender<Message>,
+        documents: &DocumentStore,
+        projects: &ProjectCache,
+    ) -> Vec<Uri> {
         match event {
             Event::Opened(id, outbox) => {
                 self.sessions.insert(
@@ -243,11 +277,50 @@ impl Bridge {
                 });
             }
             Event::Message(id, Message::Request(request)) => {
-                self.request(id, request, editor, documents);
+                self.request(id, request, editor, documents, projects);
             }
-            // Glowjar sends no notification the server acts on, and the
-            // server asks it nothing that it answers.
-            Event::Message(_, Message::Notification(_) | Message::Response(_)) => {}
+            Event::Message(_, Message::Notification(note)) => {
+                return self.glowjar_document(&note, documents);
+            }
+            // The server asks Glowjar nothing that it answers.
+            Event::Message(_, Message::Response(_)) => {}
+        }
+        Vec::new()
+    }
+
+    /// A document Glowjar edits itself, opened, changed or closed. One the
+    /// editor has open keeps the editor's text.
+    fn glowjar_document(&mut self, note: &Notification, documents: &DocumentStore) -> Vec<Uri> {
+        match note.method.as_str() {
+            methods::GLOWJAR_OPEN | methods::GLOWJAR_CHANGE => {
+                let Ok(doc) = serde_json::from_value::<methods::Document>(note.params.clone())
+                else {
+                    eprintln!("[byld-lsp] a {} that does not read", note.method);
+                    return Vec::new();
+                };
+                let editors =
+                    documents.get(&doc.uri).is_some() && !self.glowjars.contains(&doc.uri);
+                if editors {
+                    return Vec::new();
+                }
+                documents.insert(doc.uri.clone(), Some(doc.version), doc.text);
+                self.glowjars.insert(doc.uri.clone());
+                vec![doc.uri]
+            }
+            methods::GLOWJAR_CLOSE => {
+                if let Ok(Closed { uri }) = serde_json::from_value::<Closed>(note.params.clone()) {
+                    if self.glowjars.remove(&uri) {
+                        documents.remove(&uri);
+                        self.diagnostics(&PublishDiagnosticsParams {
+                            uri,
+                            diagnostics: Vec::new(),
+                            version: None,
+                        });
+                    }
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -268,6 +341,7 @@ impl Bridge {
         request: Request,
         editor: &Sender<Message>,
         documents: &DocumentStore,
+        projects: &ProjectCache,
     ) {
         let Request { id, method, params } = request;
         if method == methods::HELLO {
@@ -300,7 +374,9 @@ impl Bridge {
             }
             methods::DOCUMENT_TEXT => match serde_json::from_value::<Closed>(params) {
                 Ok(Closed { uri }) => {
-                    let found = documents.get(&uri);
+                    let found = documents
+                        .get(&uri)
+                        .filter(|_| !self.glowjars.contains(&uri));
                     let reply = answer(id, found.as_deref().map(DocumentRef::of));
                     self.reply(session, reply);
                 }
@@ -316,6 +392,14 @@ impl Bridge {
                     error(id, ErrorCode::InvalidParams as i32, e.to_string()),
                 ),
             },
+            other if methods::LANGUAGE_REQUESTS.contains(&other) => {
+                let reply = match language::answer(other, params, documents, projects) {
+                    Some(Ok(result)) => Message::Response(Response::new_ok(id, result)),
+                    Some(Err((code, message))) => error(id, code, message),
+                    None => error(id, ErrorCode::MethodNotFound as i32, other.to_string()),
+                };
+                self.reply(session, reply);
+            }
             other => {
                 let message = format!("`{other}` is not a method of the channel");
                 self.reply(
@@ -363,7 +447,11 @@ impl Bridge {
             self.sessions.remove(&session);
             return;
         };
-        let open = documents.all();
+        let open: Vec<_> = documents
+            .all()
+            .into_iter()
+            .filter(|doc| !self.glowjars.contains(&doc.uri))
+            .collect();
         let roots: Vec<String> = self
             .setup
             .roots

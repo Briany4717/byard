@@ -38,4 +38,4 @@ pub use byard_inspect_protocol::version::Version;
 /// The version of the channel this crate speaks. A minor version adds
 /// methods and fields; a major version changes what one means, and two
 /// sides of different majors do not talk.
-pub const CHANNEL: Version = Version::new(1, 0);
+pub const CHANNEL: Version = Version::new(1, 1);

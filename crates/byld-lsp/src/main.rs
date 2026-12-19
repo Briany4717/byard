@@ -234,10 +234,24 @@ impl Owed {
         }
     }
 
-    fn pay(&mut self, connection: &Connection, documents: &DocumentStore, projects: &ProjectCache) {
+    /// Gives the diagnostics owed: to the editor, except for the documents
+    /// Glowjar edits itself, and to every Glowjar.
+    fn pay(
+        &mut self,
+        connection: &Connection,
+        documents: &DocumentStore,
+        projects: &ProjectCache,
+        bridge: &Bridge,
+    ) {
         for uri in self.0.drain(..) {
             if let Some(doc) = documents.get(&uri) {
-                publish_diagnostics_safe(connection, &doc, projects, documents);
+                let params = capabilities::diagnostics::compute_project_diagnostics(
+                    &doc, projects, documents,
+                );
+                bridge.diagnostics(&params);
+                if !bridge.is_glowjars(&uri) {
+                    publish(connection, params);
+                }
             }
         }
     }
@@ -284,11 +298,13 @@ fn main_loop(
 
     loop {
         let msg = match next(&connection, glowjar, || {
-            owed.pay(&connection, &document_store, &projects);
+            owed.pay(&connection, &document_store, &projects, &bridge);
         }) {
             Next::Editor(msg) => msg,
             Next::Glowjar(event) => {
-                bridge.on_event(event, &connection.sender, &document_store);
+                for uri in bridge.on_event(event, &connection.sender, &document_store, &projects) {
+                    owed.add(&uri);
+                }
                 continue;
             }
             Next::Done => break,
@@ -717,13 +733,7 @@ fn execute_command(
     }
 }
 
-fn publish_diagnostics_safe(
-    connection: &Connection,
-    doc: &state::document::Document,
-    projects: &ProjectCache,
-    documents: &DocumentStore,
-) {
-    let params = capabilities::diagnostics::compute_project_diagnostics(doc, projects, documents);
+fn publish(connection: &Connection, params: PublishDiagnosticsParams) {
     let notification = Notification::new(PublishDiagnostics::METHOD.to_string(), params);
     if let Err(e) = connection.sender.send(Message::Notification(notification)) {
         eprintln!("[byld-lsp] Error sending PublishDiagnostics notification: {e}");

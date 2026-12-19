@@ -13,6 +13,18 @@
 //! | `byld/reveal` | notification | server, editor plugin | [`Reveal`] |
 //! | `byld/cursor` | notification | editor plugin, server, Glowjar | [`Cursor`] |
 //! | `byld/show` | notification | server, Glowjar | [`Show`] |
+//! | `byld/glowjarOpen` | notification | Glowjar, server | [`Document`] (1.1) |
+//! | `byld/glowjarChange` | notification | Glowjar, server | [`Document`] (1.1) |
+//! | `byld/glowjarClose` | notification | Glowjar, server | [`Closed`] (1.1) |
+//! | `byld/diagnostics` | notification | server, Glowjar | `PublishDiagnosticsParams` (1.1) |
+//! | `textDocument/completion`, `textDocument/hover`, `textDocument/definition`, `textDocument/signatureHelp`, `textDocument/formatting` | request | Glowjar, server | as the language server protocol has them (1.1) |
+//!
+//! Since 1.1 Glowjar edits the files the editor does not have open itself
+//! (RFC-0079 §6): it hands the server their text with `byld/glowjarOpen`
+//! and `byld/glowjarChange`, and asks the server's language features of
+//! them, and of the editor's documents, with the protocol's own requests.
+//! The server answers diagnostics of every document it knows with
+//! `byld/diagnostics`.
 //!
 //! The server also offers the command [`SHOW_COMMAND`] through
 //! `workspace/executeCommand`, with one [`Show`] as its argument: the code
@@ -43,6 +55,25 @@ pub const REVEAL: &str = "byld/reveal";
 pub const CURSOR: &str = "byld/cursor";
 /// A file, view or preview for Glowjar to show.
 pub const SHOW: &str = "byld/show";
+/// A document Glowjar edits itself, with its whole text: one the editor
+/// does not have open (1.1).
+pub const GLOWJAR_OPEN: &str = "byld/glowjarOpen";
+/// The whole text of a document Glowjar edits, after a change (1.1).
+pub const GLOWJAR_CHANGE: &str = "byld/glowjarChange";
+/// A document Glowjar stopped editing: the file on disk speaks for it
+/// again (1.1).
+pub const GLOWJAR_CLOSE: &str = "byld/glowjarClose";
+/// The diagnostics of a document, as `textDocument/publishDiagnostics`
+/// carries them (1.1).
+pub const DIAGNOSTICS: &str = "byld/diagnostics";
+/// The language server protocol's requests Glowjar may send since 1.1.
+pub const LANGUAGE_REQUESTS: [&str; 5] = [
+    "textDocument/completion",
+    "textDocument/hover",
+    "textDocument/definition",
+    "textDocument/signatureHelp",
+    "textDocument/formatting",
+];
 /// The command that opens Glowjar on a file, a view or a preview.
 pub const SHOW_COMMAND: &str = "byld.glowjar.show";
 

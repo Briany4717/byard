@@ -97,7 +97,14 @@ fn stockroom() -> Mirror {
 
 fn outline(rows: &[LiveRow]) -> Vec<String> {
     rows.iter()
-        .map(|r| format!("{}{} {}", "  ".repeat(usize::try_from(r.depth).unwrap()), r.kind, r.name))
+        .map(|r| {
+            format!(
+                "{}{} {}",
+                "  ".repeat(usize::try_from(r.depth).unwrap()),
+                r.kind,
+                r.name
+            )
+        })
         .collect()
 }
 

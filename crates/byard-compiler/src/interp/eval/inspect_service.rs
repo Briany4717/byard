@@ -79,6 +79,22 @@ fn show_value(value: &Value, colour: bool) -> String {
             }
         }
         Value::Unit => "none".to_owned(),
+        Value::Tuple(items) => {
+            // As written: `(horizontal: 12)`, `(4, 8)`.
+            let mut out = String::from("(");
+            for (n, (name, item)) in items.iter().enumerate() {
+                if n > 0 {
+                    out.push_str(", ");
+                }
+                if let Some(name) = name {
+                    out.push_str(name.as_str());
+                    out.push_str(": ");
+                }
+                out.push_str(&show_value(item, colour));
+            }
+            out.push(')');
+            out
+        }
         other => other.shown(),
     }
 }
@@ -439,16 +455,17 @@ impl Interpreter {
         tint([x, y + top, left, h - top - bottom], PADDING);
         tint([x + w - right, y + top, right, h - top - bottom], PADDING);
         // The gaps: what lies between one child's rect and the next one's.
-        let children: Vec<[f32; 4]> = self
+        let mut children = self
             .inspect
             .record
             .elements
             .iter()
             .filter(|e| e.parent == uid)
-            .map(|e| e.rect)
-            .collect();
-        for pair in children.windows(2) {
-            let (first, next) = (pair[0], pair[1]);
+            .map(|e| e.rect);
+        let Some(mut first) = children.next() else {
+            return;
+        };
+        for next in children {
             let (first_right, first_bottom) = (first[0] + first[2], first[1] + first[3]);
             if next[0] >= first_right {
                 tint(
@@ -471,6 +488,7 @@ impl Interpreter {
                     GAP,
                 );
             }
+            first = next;
         }
     }
 }

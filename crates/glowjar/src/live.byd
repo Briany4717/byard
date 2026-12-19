@@ -190,6 +190,10 @@ View Fact(label: Str, value: Str) {
     }
 }
 
+// How wide the wireframe is drawn while an element's attributes share the
+// window with the tree: no taller than 110.
+fn wireframeFit(width: Float, height: Float) -> Float => (110 * width / height).min(260.0)
+
 // An attached app: what its session says of it, its window as a wireframe in
 // the device frame, and its element tree. Until the first tree arrives, and
 // when the session could not start or has ended, what its discovery file
@@ -197,6 +201,8 @@ View Fact(label: Str, value: Str) {
 View LiveAttached(app: RunningApp, framed: Bool) {
     inject Theme as t
     inject Inspector as ins
+    inject Glowjar as jar
+    inject Do as act
 
     let live = ins.status == "live"
     let state = match ins.status {
@@ -239,8 +245,36 @@ View LiveAttached(app: RunningApp, framed: Bool) {
                     wrap: false,
                     a11y_label: "Window size",
                 ]
-                Spacer
                 Text("Protocol {ins.protocol}") #[typo: t.uiSmall, color: t.text3, wrap: false]
+                Spacer
+                IconButton(
+                    name: "pick",
+                    label: ins.picking ? "Stop picking" : "Pick an element in the app",
+                    size: 26,
+                    on: ins.picking,
+                    on_tap: {
+                        let on = !ins.picking
+                        ins.picking = on
+                        jar.pick(ins.key, on)
+                            err e => {
+                                ins.picking = false
+                                act.notify(e.message, "error")
+                            }
+                    },
+                )
+                IconButton(
+                    name: "fit",
+                    label: "Show padding and gaps",
+                    size: 26,
+                    on: ins.outline,
+                    on_tap: {
+                        ins.outline = !ins.outline
+                        if ins.inspected != 0 {
+                            jar.inspectElement(ins.key, ins.inspected, ins.outline)
+                                err e => { act.notify(e.message, "error") }
+                        }
+                    },
+                )
             }
             Column #[align: center, p: (horizontal: 12, bottom: 10)] {
                 Column #[
@@ -252,11 +286,19 @@ View LiveAttached(app: RunningApp, framed: Bool) {
                     a11y_role: group,
                     a11y_label: "Window of {app.app}",
                 ] {
-                    Wireframe(fit: 260)
+                    Wireframe(
+                        fit: ins.inspected != 0 && ins.height > 0
+                            ? wireframeFit(ins.width, ins.height)
+                            : 260,
+                    )
                 }
             }
             Box #[height: 1, bg: t.line] {}
             ElementTree() #[grow: 1, basis: 0]
+            when ins.inspected != 0 {
+                Box #[height: 1, bg: t.line] {}
+                ElementAttributes(project: app.project) #[grow: 1, basis: 0]
+            }
         } else {
             Column #[gap: 6, p: (horizontal: 12, vertical: 8)] {
                 Fact(label: "Process", value: "{app.pid}")

@@ -191,6 +191,8 @@ fn a_watched_element_names_its_layout_and_the_tier_and_place_of_each_value() {
     // Written on the element.
     let width = value("width");
     assert_eq!(width.tier, "inline");
+    // A tuple is shown as it is written.
+    assert_eq!(value("p").value, "(horizontal: 12)");
     for v in &info.style {
         let span = v.span.unwrap_or_else(|| panic!("{} has no place", v.name));
         let written = &app.source[span.start as usize..span.end as usize];

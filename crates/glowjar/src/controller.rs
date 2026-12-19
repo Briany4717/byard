@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::editor::{CommandEditor, Editor};
 use crate::layout::{Layout, Recent, Settings, Shelf};
 use crate::live::{Live, Sessions};
 use crate::problems::{self, Problem};
@@ -96,6 +97,8 @@ struct Parts {
     /// The session with the attached app, which the calls that send to it
     /// share with the stream that reads it.
     sessions: Arc<Sessions>,
+    /// Where "Open in editor" goes.
+    editor: Arc<dyn Editor>,
     start: Start,
 }
 
@@ -122,8 +125,10 @@ impl Glowjar {
         apps: Arc<dyn AppSource>,
         start: Start,
     ) -> Self {
+        let data_dir: PathBuf = data_dir.into();
         Self {
             parts: Arc::new(Parts {
+                editor: Arc::new(CommandEditor::new(Shelf::at(&data_dir))),
                 shelf: Shelf::at(data_dir),
                 apps,
                 sessions: Arc::new(Sessions::new()),
@@ -252,6 +257,55 @@ impl Glowjar {
         )
     }
 
+    /// Inspects the element `handle` of the attached app `key`: its layout
+    /// and style come in the session's stream, and the app outlines it, its
+    /// padding and gaps tinted when `layout`. Handle 0 stops inspecting.
+    #[allow(clippy::needless_pass_by_value)]
+    fn inspect_element(&self, key: String, handle: i64, layout: bool) -> Result<(), Failure> {
+        let handle = u32::try_from(handle)
+            .map_err(|_| Failure::new("inspect", format!("{handle} is not an element")))?;
+        self.parts
+            .sessions
+            .inspect(&key, handle, layout)
+            .map_err(|e| Failure::new("inspect", e))
+    }
+
+    /// Turns picking in the attached app's window on or off.
+    #[allow(clippy::needless_pass_by_value)]
+    fn pick(&self, key: String, on: bool) -> Result<(), Failure> {
+        self.parts
+            .sessions
+            .send(&key, |id| byard_inspect_protocol::ClientMessage::Pick {
+                id,
+                on,
+            })
+            .map(|_| ())
+            .map_err(|e| Failure::new("inspect", e))
+    }
+
+    /// Opens byte `start` of the file `path` of the project at `root` (or of
+    /// one of its packages, when not `editable`) in the user's editor, and
+    /// says what it ran.
+    #[allow(clippy::needless_pass_by_value)]
+    fn reveal(
+        &self,
+        root: String,
+        path: String,
+        editable: bool,
+        start: i64,
+    ) -> Result<String, Failure> {
+        let mut sources = crate::live::sources::Sources::new(Path::new(&root));
+        let file = sources
+            .locate(&path, editable)
+            .ok_or_else(|| Failure::new("not_found", format!("cannot find {path}")))?;
+        let at = u32::try_from(start).unwrap_or(0);
+        let (line, column) = sources.position(&path, editable, at).unwrap_or((1, 1));
+        self.parts
+            .editor
+            .reveal(&file, line, column)
+            .map_err(|e| Failure::new("editor", e))
+    }
+
     /// What `byard check` says about the project at `root`.
     #[allow(clippy::needless_pass_by_value, clippy::unused_self)]
     fn problems(&self, root: String) -> Result<Vec<Problem>, Failure> {
@@ -303,13 +357,11 @@ impl Glowjar {
         column: i64,
     ) -> Result<String, Failure> {
         let path = inside(Path::new(&root), &id)?;
-        let command = self.parts.shelf.settings().editor_command;
-        let argv = editor_argv(&command, &path, line.max(1), column.max(1));
-        if argv.is_empty() {
-            return Err(Failure::new("editor", "the editor command is empty"));
-        }
-        spawn(&argv, None).map_err(|e| Failure::new("editor", e))?;
-        Ok(argv.join(" "))
+        let at = |n: i64| u32::try_from(n.max(1)).unwrap_or(u32::MAX);
+        self.parts
+            .editor
+            .reveal(&path, at(line), at(column))
+            .map_err(|e| Failure::new("editor", e))
     }
 }
 
@@ -330,7 +382,7 @@ pub fn dev_argv(root: &Path, trace: Option<&Path>) -> Vec<String> {
 /// `dir` when given, and gives its process id. The child is waited for on a
 /// thread of its own, so one that ends leaves no zombie and keeps nothing
 /// waiting.
-fn spawn(argv: &[String], dir: Option<&Path>) -> Result<u32, String> {
+pub(crate) fn spawn(argv: &[String], dir: Option<&Path>) -> Result<u32, String> {
     let Some((program, rest)) = argv.split_first() else {
         return Err("there is no command to run".to_string());
     };

@@ -24,6 +24,32 @@ type LiveRow = {
 }
 type LiveFile = { path: Str, editable: Bool }
 
+// A name and its value: a layout input or a resolved box.
+type LiveFact = { name: Str, value: Str }
+
+// One property of the inspected element's style: its value, the tier that
+// set it (RFC-0016) and where it is written. `line` is 0 for a theme default.
+type LiveStyle = {
+    name: Str,
+    value: Str,
+    tier: Str,
+    state: Str,
+    file: Str,
+    editable: Bool,
+    line: Int,
+    start: Int,
+}
+
+// The inspected element: what the layout engine was given and worked out,
+// its style and the states it is in.
+type LiveElement = {
+    handle: Int,
+    inputs: List<LiveFact>,
+    boxes: List<LiveFact>,
+    resolved: List<LiveStyle>,
+    states: List<Str>,
+}
+
 // What the controller streams while Glowjar is attached.
 type Live = {
     key: Str,
@@ -38,7 +64,13 @@ type Live = {
     elements: Int,
     rows: List<LiveRow>,
     files: List<LiveFile>,
+    element: LiveElement,
+    hovered: Int,
+    picked: Int,
+    picks: Int,
 }
+
+let noElement: LiveElement = { handle: 0, inputs: [], boxes: [], resolved: [], states: [] }
 
 // The attached app as the screens read it.
 store Inspector {
@@ -60,6 +92,18 @@ store Inspector {
     // The rows the user closed, by id. A row is open until it is closed, so
     // a tree that grows shows what is new; ids survive a reload.
     closed: List<Str> = []
+    // The element whose layout and style are asked for, 0 for none, and
+    // what the app last sent of it.
+    inspected: Int = 0
+    element: LiveElement = noElement
+    // Whether a press in the app's window picks an element, and the element
+    // under the pointer while it does.
+    picking: Bool = false
+    hovered: Int = 0
+    // How many picks the app has ended; a new one selects what it picked.
+    picks: Int = 0
+    // Whether the app tints the inspected element's padding and gaps.
+    outline: Bool = false
 }
 
 // "1100 × 720", or "" before the size is known.
@@ -80,6 +124,11 @@ View LiveLink(key: Str) {
         ins.rows = []
         ins.files = []
         ins.selected = ""
+        ins.inspected = 0
+        ins.element = noElement
+        ins.picking = false
+        ins.hovered = 0
+        ins.picks = 0
         jar.attachApp(key)
         each reply => {
             let live = reply as Live
@@ -93,6 +142,20 @@ View LiveLink(key: Str) {
             ins.elements = live.elements
             ins.rows = live.rows
             ins.files = live.files
+            ins.element = live.element
+            ins.hovered = live.hovered
+            if live.picks != ins.picks {
+                ins.picks = live.picks
+                ins.picking = false
+                if live.picked != 0 {
+                    let id = "e{live.picked}"
+                    let above = live.rows.filter(r => r.id == id).get(0)?.ancestors ?? []
+                    ins.selected = id
+                    ins.closed = ins.closed.filter(c => !above.contains(c))
+                    ins.inspected = live.picked
+                    jar.inspectElement(key, live.picked, ins.outline)
+                }
+            }
         }
             err e => {
                 ins.status = "failed"
@@ -111,6 +174,7 @@ View Wireframe(fit: Float) {
 
     let scale = ins.width > 0 ? (fit / ins.width).min(1.0) : 1.0
     let picked = ins.rows.filter(r => r.id == ins.selected).get(0)
+    let hovered = ins.rows.filter(r => r.kind == "element" && r.handle == ins.hovered).get(0)
 
     Canvas #[width: ins.width * scale, height: ins.height * scale] {
         rect(x: 0, y: 0, w: ins.width * scale, h: ins.height * scale, fill: t.canvas)
@@ -137,6 +201,16 @@ View Wireframe(fit: Float) {
                 opacity: 0.18,
                 stroke: t.accent,
                 stroke_width: 2,
+            )
+        }
+        when hovered != none {
+            rect(
+                x: (hovered?.x ?? 0) * scale,
+                y: (hovered?.y ?? 0) * scale,
+                w: (hovered?.width ?? 0) * scale,
+                h: (hovered?.height ?? 0) * scale,
+                stroke: t.warn,
+                stroke_width: 1.5,
             )
         }
     }
@@ -207,6 +281,8 @@ View TreeLine(node: LiveRow, depth: Int, searching: Bool) {
     inject Theme as t
     inject Metrics as m
     inject Inspector as ins
+    inject Glowjar as jar
+    inject Do as act
 
     let selected = node.id == ins.selected
     let open = !ins.closed.contains(node.id)
@@ -223,25 +299,36 @@ View TreeLine(node: LiveRow, depth: Int, searching: Bool) {
         align: center,
         bg: selected ? t.selected : t.island,
         cursor: pointer,
-        tap => { ins.selected = node.id },
+        tap => {
+            ins.selected = node.id
+            ins.inspected = node.handle
+            jar.inspectElement(ins.key, node.handle, ins.outline)
+                err e => { act.notify(e.message, "error") }
+        },
     ] {
         on hover { bg: selected ? t.selected : t.hover }
-        Box #[
-            width: 16,
-            height: 16,
-            align: center,
-            justify: center,
-            tap => {
-                ins.closed = open ? ins.closed.push(node.id) : ins.closed.filter(x => x != node.id)
-            },
-        ] {
-            when node.expandable && !searching {
+        when node.expandable && !searching {
+            Box #[
+                width: 16,
+                height: 16,
+                align: center,
+                justify: center,
+                a11y_role: button,
+                a11y_label: open ? "Close {node.name}" : "Open {node.name}",
+                tap => {
+                    ins.closed = open
+                        ? ins.closed.push(node.id)
+                        : ins.closed.filter(x => x != node.id)
+                },
+            ] {
                 VectorIcon(icon(open ? "chevron-down" : "chevron-right")) #[
                     size: 12,
                     color: t.text2,
                     a11y_hidden: true,
                 ]
             }
+        } else {
+            Box #[width: 16, height: 16] {}
         }
         VectorIcon(icon(treeIcon(node.kind))) #[
             size: 16,

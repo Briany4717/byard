@@ -72,3 +72,50 @@ fn glowjar_attached_to_an_app_draws_its_tree() {
         std::fs::copy(&png, keep.join("live-tree.png")).unwrap();
     }
 }
+
+/// Glowjar inspecting an element of an attached app: the element selected in
+/// the tree, outlined in the wireframe, and its attributes under the tree,
+/// each style value with its tier and line. The tap lands where the same
+/// screen, run headless, puts the element's line.
+#[test]
+fn glowjar_inspecting_an_element_draws_its_attributes() {
+    let dir = scratch("shot-attributes");
+    let run = run_dir("shot-attributes");
+    let app = crate::common::InspectedApp::start(&run, "shop", crate::common::SHOP, 1100.0, 720.0);
+    let start = || Start {
+        project: Some(app.root.clone()),
+        attach: Some(std::process::id()),
+    };
+    let line = {
+        let mut glow =
+            crate::common::Glow::start_in(&dir.join("probe"), &run, start(), 1280.0, 720.0);
+        glow.wait_until("the tree", std::time::Duration::from_secs(10), |g| {
+            g.shows("item 1")
+        });
+        glow.line_centre("Text 9V battery")
+    };
+    let jar = Glowjar::with_source(
+        dir.join("data"),
+        Arc::new(DiscoverySource::at(&run)),
+        start(),
+    );
+    let png = dir.join("glowjar-attributes.png");
+    let res = glowjar::with(jar).size(1280, 720).shot(
+        &png,
+        &Shot::after(4000).wait(3000).tap(line.0, line.1).scale(2.0),
+    );
+    if let Err(ByardError::Platform(msg)) = &res {
+        if msg.starts_with("no GPU") {
+            println!("skipped: {msg}");
+            return;
+        }
+    }
+    res.unwrap();
+    let img = image::open(&png).unwrap();
+    assert_eq!((img.width(), img.height()), (2560, 1440));
+    if let Some(keep) = std::env::var_os("GLOWJAR_SHOTS") {
+        let keep = std::path::PathBuf::from(keep);
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::copy(&png, keep.join("inspector-attributes.png")).unwrap();
+    }
+}

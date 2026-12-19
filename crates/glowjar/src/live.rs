@@ -14,11 +14,15 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use byard_inspect_protocol::{
-    ClientHello, ClientMessage, ClientWriter, Feature, Incoming, Instance, Mirror, ROOT, Row,
-    ServerHello, ServerMessage, Watch,
+    ClientHello, ClientMessage, ClientWriter, ElementInfo, Feature, Incoming, Instance, Mirror,
+    Picked, ROOT, Row, ServerHello, ServerMessage, Watch,
 };
 
 use crate::running::AppSource;
+
+pub mod sources;
+
+use sources::Sources;
 
 /// How many messages the reader thread may be ahead of the stream before it
 /// waits, which leaves the app to hold the rest (and, past its own buffer,
@@ -81,6 +85,53 @@ pub struct LiveFile {
     pub editable: bool,
 }
 
+/// One line of a list of facts: a name and its value.
+#[derive(Debug, Clone, PartialEq, Eq, byard::IntoHostValue)]
+pub struct LiveFact {
+    /// What it is.
+    pub name: String,
+    /// Its value, as text.
+    pub value: String,
+}
+
+/// One property of an element's resolved style, and where it was set.
+#[derive(Debug, Clone, PartialEq, Eq, byard::IntoHostValue)]
+pub struct LiveStyle {
+    /// The property: `bg`, `p`, `color`.
+    pub name: String,
+    /// Its value.
+    pub value: String,
+    /// The tier that set it (RFC-0016): `theme`, `style`, `state`, `inline`.
+    pub tier: String,
+    /// For `state`, the block's states; empty otherwise.
+    pub state: String,
+    /// The file it is written in, as the `files` table names it, or empty
+    /// for a theme default.
+    pub file: String,
+    /// Whether that file is the project's own.
+    pub editable: bool,
+    /// The line, from 1, or 0 where it is not known.
+    pub line: i64,
+    /// The byte it starts at, which "Open in editor" takes.
+    pub start: i64,
+}
+
+/// The element being inspected: its layout and resolved style.
+#[derive(Debug, Clone, PartialEq, Eq, Default, byard::IntoHostValue)]
+pub struct LiveElement {
+    /// Its handle, 0 while none is inspected.
+    pub handle: i64,
+    /// The inputs the layout engine was given.
+    pub inputs: Vec<LiveFact>,
+    /// What the layout engine worked out: size, position, padding, border,
+    /// margin, content size.
+    pub boxes: Vec<LiveFact>,
+    /// Its resolved style, each property with its tier and line.
+    pub resolved: Vec<LiveStyle>,
+    /// The interaction states it is in.
+    pub states: Vec<String>,
+}
+
 /// What the Live tool window shows of an attached app.
 #[derive(Debug, Clone, PartialEq, byard::IntoHostValue)]
 pub struct Live {
@@ -109,6 +160,17 @@ pub struct Live {
     pub rows: Vec<LiveRow>,
     /// The files spans index into.
     pub files: Vec<LiveFile>,
+    /// The element being inspected.
+    pub element: LiveElement,
+    /// The element under the pointer while picking in the app's window, 0
+    /// for none.
+    pub hovered: i64,
+    /// The element last picked by a press in the app's window, 0 when
+    /// picking ended without one.
+    pub picked: i64,
+    /// How many times picking has ended, by a press or `Escape`: a view
+    /// that waits for a pick watches this move.
+    pub picks: i64,
 }
 
 impl Live {
@@ -126,6 +188,10 @@ impl Live {
             elements: 0,
             rows: Vec::new(),
             files: Vec::new(),
+            element: LiveElement::default(),
+            hovered: 0,
+            picked: 0,
+            picks: 0,
         }
     }
 }
@@ -137,6 +203,8 @@ struct Session {
     key: String,
     writer: ClientWriter,
     next_id: u64,
+    /// The element whose layout and style are watched, 0 for none.
+    inspected: u32,
 }
 
 /// The one session Glowjar may have, shared by the stream that reads it and
@@ -175,6 +243,52 @@ impl Sessions {
         Ok(id)
     }
 
+    /// Inspects the element `handle` of the app `key` names: watches its
+    /// layout and style, and outlines it in the app's window, its padding and
+    /// gaps tinted when `layout`. Handle 0 stops inspecting.
+    ///
+    /// # Errors
+    ///
+    /// As [`send`](Self::send).
+    pub fn inspect(&self, key: &str, handle: u32, layout: bool) -> Result<(), String> {
+        let previous = self.with_session(key, |s| std::mem::replace(&mut s.inspected, handle))?;
+        if previous != 0 && previous != handle {
+            self.send(key, |id| ClientMessage::Unwatch {
+                id,
+                what: Watch::Element,
+                key: Some(previous),
+            })?;
+        }
+        if handle != 0 {
+            self.send(key, |id| ClientMessage::Watch {
+                id,
+                what: Watch::Element,
+                key: Some(handle),
+            })?;
+        }
+        let keys = if handle == 0 {
+            Vec::new()
+        } else {
+            vec![handle]
+        };
+        self.send(key, |id| ClientMessage::Highlight { id, keys, layout })?;
+        Ok(())
+    }
+
+    /// The element inspected in the app `key` names, 0 for none.
+    fn inspected(&self, key: &str) -> u32 {
+        self.with_session(key, |s| s.inspected).unwrap_or(0)
+    }
+
+    fn with_session<T>(&self, key: &str, f: impl FnOnce(&mut Session) -> T) -> Result<T, String> {
+        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        current
+            .as_mut()
+            .filter(|s| s.key == key)
+            .map(f)
+            .ok_or_else(|| format!("Glowjar is not attached to {key}"))
+    }
+
     /// Whether Glowjar is attached to the app `key` names.
     #[must_use]
     pub fn is_attached(&self, key: &str) -> bool {
@@ -191,6 +305,7 @@ impl Sessions {
             key: key.to_owned(),
             writer,
             next_id: 0,
+            inspected: 0,
         }) {
             // A session left open by a stream that is still going away.
             let _ = old.writer.send(&ClientMessage::Bye);
@@ -346,6 +461,8 @@ struct Tree {
     mirror: Mirror,
     /// Whether the mirror changed since the rows were last made.
     dirty: bool,
+    /// The app's files on disk, for the lines of what it sends.
+    sources: Sources,
 }
 
 impl Tree {
@@ -354,6 +471,7 @@ impl Tree {
         match event {
             Event::Attached { writer, server } => {
                 sessions.open(&live.key, writer);
+                self.sources = Sources::new(std::path::Path::new(&server.project));
                 live.app = server.app;
                 live.byard = server.byard;
                 live.protocol = byard_inspect_protocol::negotiate(
@@ -395,6 +513,7 @@ impl Tree {
     fn message(&mut self, message: ServerMessage, live: &mut Live, sessions: &Sessions) -> bool {
         match message {
             ServerMessage::Files { files } => {
+                self.sources.forget();
                 live.files = files
                     .into_iter()
                     .map(|f| LiveFile {
@@ -427,6 +546,12 @@ impl Tree {
                 }
                 self.dirty = true;
             }
+            ServerMessage::Element(info) => {
+                if info.handle == sessions.inspected(&live.key) {
+                    live.element = self.element(info, &live.files);
+                }
+            }
+            ServerMessage::Picked(picked) => Self::picked(&picked, live),
             ServerMessage::Bye => {
                 live.message = format!("{} closed.", app_name(live));
                 "ended".clone_into(&mut live.status);
@@ -444,6 +569,88 @@ impl Tree {
         false
     }
 
+    /// An element's detail as the window shows it, each value with its line.
+    fn element(&mut self, info: ElementInfo, files: &[LiveFile]) -> LiveElement {
+        let fact = |name: &str, value: String| LiveFact {
+            name: name.to_owned(),
+            value,
+        };
+        let layout = &info.layout;
+        let sides = |s: [f32; 4]| {
+            if s.iter().all(|v| v.to_bits() == s[0].to_bits()) {
+                number(s[0])
+            } else {
+                format!(
+                    "{} {} {} {}",
+                    number(s[0]),
+                    number(s[1]),
+                    number(s[2]),
+                    number(s[3])
+                )
+            }
+        };
+        let pair = |p: [f32; 2], by: &str| format!("{}{by}{}", number(p[0]), number(p[1]));
+        let boxes = vec![
+            fact("size", pair(layout.size, " × ")),
+            fact("position", pair(layout.location, ", ")),
+            fact("padding", sides(layout.padding)),
+            fact("border", sides(layout.border)),
+            fact("margin", sides(layout.margin)),
+            fact("content", pair(layout.content, " × ")),
+        ];
+        let resolved = info
+            .style
+            .into_iter()
+            .map(|v| {
+                let file = v.span.and_then(|s| files.get(s.file as usize));
+                let line = match (file, v.span) {
+                    (Some(f), Some(span)) => self
+                        .sources
+                        .position(&f.path, f.editable, span.start)
+                        .map_or(0, |(line, _)| i64::from(line)),
+                    _ => 0,
+                };
+                LiveStyle {
+                    name: v.name,
+                    value: v.value,
+                    tier: v.tier,
+                    state: v.state.unwrap_or_default(),
+                    file: file.map(|f| f.path.clone()).unwrap_or_default(),
+                    editable: file.is_some_and(|f| f.editable),
+                    line,
+                    start: v.span.map_or(0, |s| i64::from(s.start)),
+                }
+            })
+            .collect();
+        LiveElement {
+            handle: i64::from(info.handle),
+            inputs: info
+                .layout
+                .inputs
+                .into_iter()
+                .map(|(name, value)| LiveFact { name, value })
+                .collect(),
+            boxes,
+            resolved,
+            states: info.states,
+        }
+    }
+
+    /// What picking found.
+    fn picked(picked: &Picked, live: &mut Live) {
+        if picked.press || picked.ended {
+            live.picked = if picked.press {
+                i64::from(picked.handle)
+            } else {
+                0
+            };
+            live.picks += 1;
+            live.hovered = 0;
+        } else {
+            live.hovered = i64::from(picked.handle);
+        }
+    }
+
     /// Brings `live` to the mirror, if it changed.
     fn show(&mut self, live: &mut Live) {
         if !self.dirty {
@@ -456,6 +663,15 @@ impl Tree {
         live.frame = i64::try_from(self.mirror.frame()).unwrap_or(i64::MAX);
         live.elements = i64::try_from(self.mirror.len()).unwrap_or(i64::MAX);
         rows(&self.mirror, &mut live.rows);
+    }
+}
+
+/// A length without a trailing `.0`.
+fn number(value: f32) -> String {
+    if value.fract() == 0.0 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.1}")
     }
 }
 

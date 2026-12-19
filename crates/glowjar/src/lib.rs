@@ -14,6 +14,7 @@
 pub mod canvas;
 pub mod controller;
 pub mod designer;
+pub mod editor;
 pub mod layout;
 pub mod live;
 pub mod problems;

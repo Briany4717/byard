@@ -8,6 +8,7 @@ mod check;
 mod common;
 mod flow;
 mod idle;
+mod inspect;
 mod layout;
 mod live;
 mod overflow;

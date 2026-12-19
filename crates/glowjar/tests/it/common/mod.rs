@@ -165,6 +165,8 @@ impl Glow {
         let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
         assert!(program.errors.is_empty(), "{:?}", program.errors);
 
+        // An app to attach to at start opens its session's stream too.
+        let streams = 1 + usize::from(start.attach.is_some());
         let relay = Relay::new().expect("relay");
         let mut registry = byard_core::cap::default_registry(glowjar::APP_ID);
         registry.insert(Arc::new(Glowjar::with_source(
@@ -207,7 +209,7 @@ impl Glow {
             data: data.to_path_buf(),
             run: run.to_path_buf(),
             fields: HashMap::new(),
-            streams: 1,
+            streams,
         };
         glow.step(&[]);
         glow.answer_all();
@@ -329,6 +331,68 @@ impl Glow {
             self.step(&[]);
         }
         wakes
+    }
+
+    /// A frame drawn with its accessibility tree, and the nodes of it that
+    /// `keep` keeps: each one's name and bounds.
+    pub fn controls(
+        &mut self,
+        keep: impl Fn(&byard_core::access::AccessNode) -> bool,
+    ) -> Vec<(String, byard_core::frame::Rect)> {
+        self.interp.set_now_ms(self.now);
+        self.interp.tick();
+        self.frame.clear();
+        self.frame.set_access_wanted(true);
+        self.interp
+            .render(&self.tree, &mut self.frame, self.width, self.height);
+        self.now += 16;
+        self.frame
+            .access()
+            .map(|tree| {
+                tree.nodes
+                    .iter()
+                    .filter(|n| keep(n))
+                    .filter_map(|n| n.name.clone().map(|name| (name, n.bounds)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The names the accessibility tree gives the nodes whose name starts
+    /// with `start`.
+    pub fn named(&mut self, start: &str) -> Vec<String> {
+        self.controls(|n| {
+            n.name
+                .as_deref()
+                .is_some_and(|name| name.starts_with(start))
+        })
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+    }
+
+    /// The middle of the line of the Live window's element tree named
+    /// `line`: the rightmost list item of that name, since the Live tool
+    /// window is docked on the right.
+    pub fn line_centre(&mut self, line: &str) -> (f32, f32) {
+        let found = self.controls(|n| {
+            n.role == byard_core::access::AccessRole::ListItem && n.name.as_deref() == Some(line)
+        });
+        let Some((_, at)) = found.iter().max_by(|a, b| a.1.x.total_cmp(&b.1.x)) else {
+            panic!("no line {line:?} in the element tree");
+        };
+        (at.x + at.width * 0.5, at.y + at.height * 0.5)
+    }
+
+    /// Taps the control the accessibility tree names `name`: a button that
+    /// shows an icon and no text.
+    pub fn tap_control(&mut self, name: &str) {
+        let found = self.controls(|n| n.name.as_deref() == Some(name));
+        let Some((_, at)) = found.last() else {
+            panic!("no control named {name:?}");
+        };
+        let centre = (at.x + at.width * 0.5, at.y + at.height * 0.5);
+        self.tap_at(centre);
     }
 
     pub fn texts(&self) -> Vec<String> {
@@ -644,21 +708,63 @@ View ProductRow(name: Str) {
 ";
 
 /// An app that can be inspected, run headless as `byard dev` runs one: its
-/// program on a logic thread of its own, drawn every few milliseconds at
-/// `width` by `height` and recorded while a tool watches, with an inspect
-/// server listing it in a discovery directory of the test's.
+/// program on a logic thread of its own at `width` by `height`, with an
+/// inspect server listing it in a discovery directory of the test's. The
+/// thread sleeps until something wakes it, as the engine's does: the inspect
+/// server, input the test sends, a reload, or a frame the program asks for.
 pub struct InspectedApp {
     pub server: byard_inspect::InspectServer,
     pub root: PathBuf,
-    stop: Arc<std::sync::atomic::AtomicBool>,
+    shared: Arc<AppShared>,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// What the test and the app's logic thread share.
+#[derive(Default)]
+struct AppShared {
+    inbox: std::sync::Mutex<AppInbox>,
+    bell: std::sync::Condvar,
+    /// How many times the inspect channel woke the logic thread.
+    wakes: std::sync::atomic::AtomicUsize,
+    /// How many frames the logic thread drew.
+    frames: std::sync::atomic::AtomicUsize,
+    /// What the last frame drew.
+    drawn: std::sync::Mutex<AppDrawn>,
+}
+
+#[derive(Default)]
+struct AppInbox {
+    stop: bool,
+    woken: bool,
+    events: Vec<InputEvent>,
+    /// A new `src/main.byd` to reload.
+    reload: Option<String>,
+}
+
+/// What a frame of the app drew, as far as the tests look at it.
+#[derive(Clone, Debug, Default)]
+pub struct AppDrawn {
+    /// Each text and a point inside it.
+    pub texts: Vec<(String, f32, f32)>,
+    /// Each decorated box: its rect and its border width.
+    pub boxes: Vec<([f32; 4], f32)>,
+    /// How many plain boxes it drew.
+    pub plain: usize,
+}
+
+impl AppShared {
+    fn post(&self, f: impl FnOnce(&mut AppInbox)) {
+        let mut inbox = self.inbox.lock().unwrap();
+        f(&mut inbox);
+        self.bell.notify_one();
+    }
 }
 
 impl InspectedApp {
     /// Writes a project called `app` holding `main` into a folder of the
     /// test's own, and runs it with a server in `run`.
     pub fn start(run: &Path, app: &str, main: &str, width: f32, height: f32) -> Self {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::Ordering;
         let root = scratch(app).join(app);
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(
@@ -667,40 +773,28 @@ impl InspectedApp {
         )
         .unwrap();
         std::fs::write(root.join("src/main.byd"), main).unwrap();
-        let channel = Arc::new(byard_core::inspect::InspectChannel::detached());
+        let shared = Arc::new(AppShared::default());
+        let waker_shared = Arc::clone(&shared);
+        let channel = Arc::new(byard_core::inspect::InspectChannel::new(Arc::new(
+            move || {
+                waker_shared.wakes.fetch_add(1, Ordering::Relaxed);
+                waker_shared.post(|inbox| inbox.woken = true);
+            },
+        )));
         let server = byard_inspect::InspectServer::start(
             byard_inspect::ServerConfig::new(app, &root, "src/main.byd").in_dir(run),
             Arc::clone(&channel),
         )
         .unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_flag = Arc::clone(&stop);
+        let thread_shared = Arc::clone(&shared);
         let project = root.clone();
         let thread = std::thread::spawn(move || {
-            let manifest = byard_project::manifest::Manifest::discover(Some(&project)).unwrap();
-            let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
-            let mut interp = Interpreter::new();
-            interp.enable_inspect(Arc::clone(&channel));
-            interp.set_inspect_sources(&program.source_map, &manifest.source_dir());
-            interp.load_views(&program.views);
-            let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
-            let root_view = byard_compiler::parser::ast::root_view(&program.views).unwrap();
-            let tree = interp.lower_view(root_view, &known);
-            let mut frame = RenderFrame::new();
-            while !stop_flag.load(Ordering::Relaxed) {
-                interp.tick();
-                frame.clear();
-                // What `Relay::acquire_recycled` stamps on every frame.
-                frame.set_inspect_wanted(channel.is_active());
-                interp.render(&tree, &mut frame, width, height);
-                channel.note_presented();
-                std::thread::sleep(Duration::from_millis(4));
-            }
+            logic(&project, &channel, &thread_shared, width, height);
         });
         Self {
             server,
             root,
-            stop,
+            shared,
             thread: Some(thread),
         }
     }
@@ -714,11 +808,140 @@ impl InspectedApp {
             .unwrap()
             .to_owned()
     }
+
+    /// Sends `events` to the app's window.
+    pub fn send(&self, events: Vec<InputEvent>) {
+        self.shared.post(|inbox| inbox.events.extend(events));
+    }
+
+    /// Moves the pointer to `pos` in the app's window and presses there.
+    pub fn press(&self, pos: (f32, f32)) {
+        let at = |kind| InputEvent {
+            surface: byard_core::SurfaceId::MAIN,
+            kind,
+            pos,
+            ..InputEvent::default()
+        };
+        self.send(vec![
+            at(EventKind::PointerMove),
+            at(EventKind::PointerDown),
+            at(EventKind::PointerUp),
+        ]);
+    }
+
+    /// Saves `main` as the app's `src/main.byd` and reloads it, as `byard
+    /// dev` does when the file changes.
+    pub fn reload(&self, main: &str) {
+        std::fs::write(self.root.join("src/main.byd"), main).unwrap();
+        let main = main.to_owned();
+        self.shared.post(|inbox| inbox.reload = Some(main));
+    }
+
+    /// How many times the inspect channel has woken the logic thread.
+    pub fn wakes(&self) -> usize {
+        self.shared.wakes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How many frames the app has drawn.
+    pub fn frames(&self) -> usize {
+        self.shared
+            .frames
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// What the app's last frame drew.
+    pub fn drawn(&self) -> AppDrawn {
+        self.shared.drawn.lock().unwrap().clone()
+    }
+
+    /// Where the app drew the text `text`: a point inside it.
+    pub fn place_of(&self, text: &str) -> (f32, f32) {
+        let drawn = self.drawn();
+        drawn.texts.iter().find(|(t, _, _)| t == text).map_or_else(
+            || panic!("the app drew no {text:?}: {:?}", drawn.texts),
+            |(_, x, y)| (*x, *y),
+        )
+    }
+}
+
+/// The app's logic thread: a frame whenever something woke it, until told to
+/// stop.
+fn logic(
+    project: &Path,
+    channel: &Arc<byard_core::inspect::InspectChannel>,
+    shared: &AppShared,
+    width: f32,
+    height: f32,
+) {
+    use std::sync::atomic::Ordering;
+    let manifest = byard_project::manifest::Manifest::discover(Some(project)).unwrap();
+    let source_dir = manifest.source_dir();
+    let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
+    let mut interp = Interpreter::new();
+    interp.enable_inspect(Arc::clone(channel));
+    interp.set_inspect_sources(&program.source_map, &source_dir);
+    interp.load_views(&program.views);
+    let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
+    let root_view = byard_compiler::parser::ast::root_view(&program.views).unwrap();
+    let mut tree = interp.lower_view(root_view, &known);
+    let mut views = program.views;
+    let mut frame = RenderFrame::new();
+    let mut again = true;
+    loop {
+        let (events, reload) = {
+            let mut inbox = shared.inbox.lock().unwrap();
+            while !inbox.stop
+                && !again
+                && !inbox.woken
+                && inbox.events.is_empty()
+                && inbox.reload.is_none()
+            {
+                inbox = shared.bell.wait(inbox).unwrap();
+            }
+            if inbox.stop {
+                return;
+            }
+            inbox.woken = false;
+            (std::mem::take(&mut inbox.events), inbox.reload.take())
+        };
+        if reload.is_some() {
+            let (next, _) = byard_project::deps::resolve_project(&manifest).unwrap();
+            interp.set_inspect_sources(&next.source_map, &source_dir);
+            if let Some(lowered) =
+                byard_compiler::interp::reload::apply_program(&mut interp, &views, &next.views)
+            {
+                tree = lowered;
+            }
+            views = next.views;
+        }
+        interp.dispatch_events(&events);
+        interp.tick();
+        frame.clear();
+        // What `Relay::acquire_recycled` stamps on every frame.
+        frame.set_inspect_wanted(channel.is_active());
+        interp.render(&tree, &mut frame, width, height);
+        channel.note_presented();
+        shared.frames.fetch_add(1, Ordering::Relaxed);
+        *shared.drawn.lock().unwrap() = AppDrawn {
+            texts: frame
+                .texts()
+                .iter()
+                .map(|t| (t.text.clone(), t.x + 2.0, t.y + t.font_size * 0.5))
+                .collect(),
+            boxes: frame
+                .decorated()
+                .iter()
+                .map(|d| (d.base.rect, d.border_width))
+                .collect(),
+            plain: frame.instances().len(),
+        };
+        again = interp.needs_another_frame();
+    }
 }
 
 impl Drop for InspectedApp {
     fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.shared.post(|inbox| inbox.stop = true);
         if let Some(thread) = self.thread.take() {
             thread.join().unwrap();
         }

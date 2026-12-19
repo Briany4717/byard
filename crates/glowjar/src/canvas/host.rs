@@ -266,7 +266,7 @@ struct Planner {
     again: Sender<Command>,
     show: Option<Show>,
     project: Option<ProjectFiles>,
-    watcher: Option<notify::RecommendedWatcher>,
+    watcher: Option<FileWatch>,
     lanes: Vec<Lane>,
     /// The lane each cell runs on, by id.
     placed: HashMap<String, usize>,
@@ -343,7 +343,7 @@ impl Planner {
         self.watcher = None;
         match ProjectFiles::open(root) {
             Ok(project) => {
-                self.watcher = watch(project.root(), self.again.clone());
+                self.watcher = watch(project.root(), &self.again);
                 self.project = Some(project);
             }
             Err(problem) => {
@@ -534,15 +534,70 @@ impl Planner {
     }
 }
 
+/// How the files of the project on the canvas are watched. Each is held for
+/// its `Drop`, which ends the watch; nothing reads it.
+#[allow(dead_code)]
+enum FileWatch {
+    /// The system's own events (`inotify`, `FSEvents`, `ReadDirectoryChangesW`).
+    Native(notify::RecommendedWatcher),
+    /// A look at the files' times every [`POLL`], where the system has no
+    /// watch left to give (inotify's instances are shared by every program
+    /// of the user).
+    Polling(notify::PollWatcher),
+}
+
+/// How often the files are looked at when they are polled: well under the
+/// time a person takes to look from the editor to the canvas.
+const POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Watches the `.byd` files and the manifest under `root`, sending
-/// [`Command::FilesChanged`] on a change. `None` when the system cannot
-/// watch it: the canvas then redraws when asked.
-fn watch(root: &Path, again: Sender<Command>) -> Option<notify::RecommendedWatcher> {
+/// [`Command::FilesChanged`] on a change: with the system's events, or by
+/// polling when the system cannot watch. `None` when neither can watch it
+/// (the folder is gone): the canvas then redraws when asked.
+fn watch(root: &Path, again: &Sender<Command>) -> Option<FileWatch> {
     use notify::Watcher;
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+    let native = notify::recommended_watcher(changes_to(again.clone()))
+        .and_then(|mut watcher| {
+            watcher
+                .watch(root, notify::RecursiveMode::Recursive)
+                .map(|()| watcher)
+        })
+        .map(FileWatch::Native);
+    match native {
+        Ok(native) => Some(native),
+        Err(_) => poll(root, again).map(FileWatch::Polling),
+    }
+}
+
+/// Watches `root` as [`watch`] does, by looking at its files every [`POLL`].
+fn poll(root: &Path, again: &Sender<Command>) -> Option<notify::PollWatcher> {
+    use notify::Watcher;
+    let mut polling = notify::PollWatcher::new(
+        changes_to(again.clone()),
+        notify::Config::default().with_poll_interval(POLL),
+    )
+    .ok()?;
+    polling.watch(root, notify::RecursiveMode::Recursive).ok()?;
+    Some(polling)
+}
+
+/// The handler that sends [`Command::FilesChanged`] to `again` when a
+/// `.byd` file or the manifest changed, or when the watch itself failed.
+fn changes_to(again: Sender<Command>) -> impl Fn(notify::Result<notify::Event>) + Send + 'static {
+    move |event: notify::Result<notify::Event>| {
         let relevant = match &event {
+            // A save truncates the file, then writes it: inotify folds the
+            // two modifications into one when the first is not read yet, so
+            // the file may be read half written. The close that ends the
+            // write is the one event that always comes after the last byte.
             Ok(e) => {
-                !e.kind.is_access()
+                (!e.kind.is_access()
+                    || matches!(
+                        e.kind,
+                        notify::EventKind::Access(notify::event::AccessKind::Close(
+                            notify::event::AccessMode::Write
+                        ))
+                    ))
                     && e.paths.iter().any(|p| {
                         p.extension().is_some_and(|x| x == "byd")
                             || p.file_name().is_some_and(|n| n == "byard.toml")
@@ -553,8 +608,60 @@ fn watch(root: &Path, again: Sender<Command>) -> Option<notify::RecommendedWatch
         if relevant {
             let _ = again.send(Command::FilesChanged);
         }
-    })
-    .ok()?;
-    watcher.watch(root, notify::RecursiveMode::Recursive).ok()?;
-    Some(watcher)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// The close that ends a save is seen, so a file read while half
+    /// written is read again; a read of a file is not a change.
+    #[test]
+    fn the_close_after_a_write_is_a_change_and_a_read_is_not() {
+        use notify::event::{AccessKind, AccessMode, Event, EventKind};
+        let (again, changes) = crossbeam_channel::unbounded();
+        let handle = changes_to(again);
+        let at = |kind| Ok(Event::new(kind).add_path(PathBuf::from("/p/src/main.byd")));
+        handle(at(EventKind::Access(AccessKind::Close(AccessMode::Write))));
+        assert!(matches!(changes.try_recv(), Ok(Command::FilesChanged)));
+        handle(at(EventKind::Access(AccessKind::Close(AccessMode::Read))));
+        handle(at(EventKind::Access(AccessKind::Open(AccessMode::Any))));
+        assert!(changes.try_recv().is_err());
+    }
+
+    /// Where the system has no watch left, a save is still seen: by polling.
+    #[test]
+    fn polling_sees_a_save_of_a_byd_file_and_not_of_another() {
+        let root = std::env::temp_dir().join(format!("glowjar-poll-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.byd"), "View Main() {}\n").unwrap();
+        std::fs::write(root.join("notes.txt"), "one").unwrap();
+        let (again, changes) = crossbeam_channel::unbounded();
+        let _watch = poll(&root, &again).unwrap();
+        // The first look takes the files' times; a later one sees a change.
+        std::thread::sleep(POLL * 2);
+        std::fs::write(root.join("notes.txt"), "two").unwrap();
+        std::thread::sleep(POLL * 3);
+        assert!(
+            changes.try_recv().is_err(),
+            "a text file is not the project's"
+        );
+        std::fs::write(root.join("src/main.byd"), "View Main() { Text(\"a\") }\n").unwrap();
+        let started = Instant::now();
+        loop {
+            if matches!(changes.try_recv(), Ok(Command::FilesChanged)) {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "the save was not seen"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

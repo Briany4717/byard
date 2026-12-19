@@ -53,20 +53,32 @@ impl<'a> Bindings<'a> {
 struct Model {
     integers: Vec<usize>,
     fields: Vec<(String, String, usize)>,
-    actions: Vec<String>,
+    actions: Vec<(Option<usize>, String)>,
+    rows: Vec<(usize, String)>,
+    sync_rows: String,
     methods: String,
     visit: String,
     layout: Option<(f32, f32)>,
     sites: Vec<(&'static str, Span)>,
 }
 
+struct Row {
+    site: usize,
+    key: String,
+    label_site: usize,
+    source: Value,
+    elem: Kind,
+    slots: Vec<(String, usize)>,
+    interactive: bool,
+}
+
 struct Lower<'a> {
     program: &'a ResolvedProgram,
     expressions: Expressions<'a>,
     model: Model,
-    stack: Vec<Symbol>,
+    stack: Vec<&'a Symbol>,
     dynamic: usize,
-    row: Option<(usize, String)>,
+    row: Option<Row>,
     site: usize,
 }
 
@@ -167,21 +179,29 @@ impl<'a> Lower<'a> {
         call: Option<&'a ElementNode>,
         parent: &Bindings<'a>,
     ) -> Result<(), Failure> {
-        if self.stack.len() >= 64 || self.stack.contains(&view.name) {
+        if self.stack.len() >= 64 || self.stack.contains(&&view.name) {
             return Err((view.span, "recursive or excessively nested view"));
         }
-        self.stack.push(view.name.clone());
+        self.stack.push(&view.name);
         self.model.sites.push(("view", view.span));
         let mut env = Bindings::default();
         let args = call.map_or(&[][..], |el| el.content.as_slice());
         if args.len() > view.params.len() {
             return Err((view.span, "too many component arguments"));
         }
-        for (i, param) in view.params.iter().enumerate() {
+        let sole_bind = view.params.iter().filter(|param| param.bind).count() == 1;
+        let mut positional = args.iter().filter(|arg| arg.name.is_none());
+        for param in &view.params {
+            let position = if param.bind { None } else { positional.next() };
             let arg = args
                 .iter()
-                .find(|a| a.name.as_ref() == Some(&param.name))
-                .or_else(|| args.get(i).filter(|a| a.name.is_none()));
+                .find(|a| {
+                    a.name.as_ref() == Some(&param.name)
+                        || (sole_bind
+                            && param.bind
+                            && a.name.as_ref().is_some_and(|name| name.as_str() == "bind"))
+                })
+                .or(position);
             let mut expected = param
                 .ty
                 .as_ref()
@@ -197,7 +217,9 @@ impl<'a> Lower<'a> {
                     let Expr::Ident(name, _) = &arg.value else {
                         return Err((param.span, "expected a state binding"));
                     };
-                    if !arg.bind || !parent.writable.contains(name) {
+                    let binding = arg.bind
+                        || (sole_bind && arg.name.as_ref().is_some_and(|n| n.as_str() == "bind"));
+                    if !binding || !parent.writable.contains(name) {
                         return Err((param.span, "expected a writable binding"));
                     }
                     env.writable.insert(&param.name);
@@ -290,7 +312,7 @@ impl<'a> Lower<'a> {
         ty: Option<&Type>,
         env: &mut Bindings<'a>,
     ) -> Result<(), Failure> {
-        if self.dynamic != 0 {
+        if self.dynamic != usize::from(self.row.is_some()) {
             return Err((init.span(), "stateful components need a stable mount site"));
         }
         self.model.sites.push(("state", init.span()));
@@ -304,7 +326,19 @@ impl<'a> Lower<'a> {
             return Err((init.span(), "none state requires an optional type"));
         }
         self.expressions.check_val_type(value, ty, false)?;
-        let slot_val = if value.kind == Kind::Int && !value.optional {
+        let slot_val = if let Some(row) = &mut self.row {
+            let slot = row.slots.len();
+            row.slots.push((
+                self.expressions.rust_value_type(value.kind, value.optional),
+                value.code,
+            ));
+            let place = format!("self.rows_{}.state[row_index].{slot}", row.site);
+            if value.optional {
+                self.expressions.place_opt(value.kind, place)
+            } else {
+                self.expressions.place(value.kind, place)
+            }
+        } else if value.kind == Kind::Int && !value.optional {
             let slot = self.model.integers.len();
             self.model.integers.push(value.code);
             self.expressions
@@ -505,22 +539,46 @@ impl<'a> Lower<'a> {
                 let mut nested = env.child();
                 let item_place = self.expressions.place(elem_kind.to_kind(), "*item");
                 nested.values.insert(var, item_place);
-                let pattern = if let Some(index) = index {
+                nested.writable.remove(var);
+                if let Some(index) = index {
                     let idx_val = self.expressions.value(Kind::Int, "(index as i64)");
                     nested.values.insert(index, idx_val);
-                    format!("(index,item) in {source}.enumerate()")
-                } else {
-                    format!("item in {source}")
-                };
-                let _ = writeln!(self.model.visit, "for {pattern} {{");
-                self.row = Some((self.site, row_key));
+                    nested.writable.remove(index);
+                }
+                let site = self.model.sites.len();
+                let mut outer_visit = std::mem::take(&mut self.model.visit);
+                self.row = Some(Row {
+                    site,
+                    key: row_key,
+                    label_site: self.site,
+                    source: iter_val,
+                    elem: elem_kind.to_kind(),
+                    slots: Vec::new(),
+                    interactive: false,
+                });
                 self.dynamic += 1;
                 for child in body {
                     self.member(child, &nested, false)?;
                 }
                 self.dynamic -= 1;
-                self.row = None;
-                self.model.visit.push_str("}\n");
+                let Some(row) = self.row.take() else {
+                    unreachable!()
+                };
+                if row.interactive || !row.slots.is_empty() {
+                    self.mount_rows(&row);
+                    let _ = writeln!(
+                        outer_visit,
+                        "let _items_{site} = &({}); for (row_index, &(item_index, row_token)) in self.rows_{site}.visible.iter().enumerate() {{ let index = row_index; let item = &_items_{site}[item_index];",
+                        self.expressions.code(iter_val)
+                    );
+                } else if index.is_some() {
+                    let _ = writeln!(outer_visit, "for (index,item) in {source}.enumerate() {{");
+                } else {
+                    let _ = writeln!(outer_visit, "for item in {source} {{");
+                }
+                outer_visit.push_str(&self.model.visit);
+                outer_visit.push_str("}\n");
+                self.model.visit = outer_visit;
             }
             _ => {
                 return Err((
@@ -530,6 +588,25 @@ impl<'a> Lower<'a> {
             }
         }
         Ok(())
+    }
+
+    fn mount_rows(&mut self, row: &Row) {
+        let mut ty = String::from("(");
+        let mut init = String::from("(");
+        for (field, code) in &row.slots {
+            let _ = write!(ty, "{field},");
+            let _ = write!(init, "{},", self.expressions.code_by_id(*code));
+        }
+        ty.push(')');
+        init.push(')');
+        self.model.rows.push((row.site, ty));
+        let _ = writeln!(
+            self.model.sync_rows,
+            "self.rows_{}.sync(&({}), |item| {}, || {init});",
+            row.site,
+            self.expressions.code(row.source),
+            row.key,
+        );
     }
 
     fn branch(
@@ -654,7 +731,7 @@ impl<'a> Lower<'a> {
             }
             if value.optional {
                 self.expressions.mark_traits();
-                let _ = write!(args, "ByldShown(&({}))", self.expressions.owned(value));
+                let _ = write!(args, "ByldShown(&({}))", self.expressions.code(value));
             } else {
                 args.push_str(self.expressions.code(value));
             }
@@ -663,17 +740,46 @@ impl<'a> Lower<'a> {
         let label = format!("format_args!({:?}, {args})", "{}".repeat(count));
         let node = match (el.name.as_str(), &el.action) {
             ("Text", None) => {
-                let row = self
-                    .row
-                    .as_ref()
-                    .map_or_else(|| "None".into(), |(id, key)| format!("Some(({id},{key}))"));
+                let row = self.row.as_ref().map_or_else(
+                    || "None".into(),
+                    |row| format!("Some(({},{}))", row.label_site, row.key),
+                );
                 format!("Node::Text {{ label: {label}, row: {row} }}")
             }
-            ("Button", Some(action)) if self.row.is_none() => {
+            ("Button", Some(action)) => {
                 let id = self.model.actions.len();
-                let code = self.action(action, env, 0)?;
-                self.model.actions.push(code);
-                format!("Node::Button {{ label: {label}, action: {id} }}")
+                if self.row.is_some() && self.dynamic != 1 {
+                    return Err((el.span, "row actions need an unconditional mount site"));
+                }
+                let mut code = self.action(action, env, 0)?;
+                let row = self.row.as_mut().map(|row| {
+                    row.interactive = true;
+                    row.site
+                });
+                // The interpreter keeps the action's row input stable until
+                // reconciliation, even if the action writes the backing list.
+                if let Some(row) = &self.row
+                    && code.contains("*item")
+                {
+                    let source = self.expressions.code(row.source);
+                    let item = if self.expressions.needs_copy(row.elem) {
+                        self.expressions.mark_traits();
+                        format!(
+                            "ByldCopy::byld_copy(&({})[item_index])",
+                            self.expressions.code(row.source)
+                        )
+                    } else {
+                        format!("({source})[item_index]")
+                    };
+                    code = format!("let item = &({item}); {code}");
+                }
+                self.model.actions.push((row, code));
+                let action_id = if row.is_some() {
+                    format!("{id} + row_token * ACTION_COUNT")
+                } else {
+                    format!("{id}")
+                };
+                format!("Node::Button {{ label: {label}, action: {action_id} }}")
             }
             _ => {
                 return Err((

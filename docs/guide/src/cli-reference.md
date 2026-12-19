@@ -328,11 +328,13 @@ fn main() {
 The executable prints the counter and both rows at 0, then at 1. It can run without the project
 or the Byld source. Consume labels during the callback or format them into owned strings.
 The row identity pairs a loop site with its `Key` (`Str` borrowed for the callback or `Int`). Button IDs and integer state slots
-are local to a build. `tap` returns `None` for an unknown ID. A known action reports whether
+are local to a build and a mounted view. A row button keeps its ID while its key
+remains mounted, including across reordering. `tap` returns `None` for an unknown
+or retired ID. `View::state()` exposes the fixed integer slots in mount order. A known action reports whether
 state changed and the source byte range of any overflow. Integer arithmetic wraps in 2026
 and saturates in 2027. `SCHEMA` identifies the generated interface and `EDITION` the input edition.
 
-Native schema 4 accepts the following constructs.
+Native schema 5 accepts the following constructs.
 
 - Scalar state and computed bindings with integers, floats (`f64`), booleans
   and strings, plus declared record types (`type Name = { field: Type, ... }`)
@@ -377,8 +379,18 @@ Native schema 4 accepts the following constructs.
   and absent values where the checker accepts them. An action arm can be a
   direct assignment. A brace callback used as an arm is rejected.
 - Components with scalar or record arguments and bindings, `when` branches,
-  `Text` and `Button`. State needs a stable mount outside conditional and
-  repeated content.
+  `Text` and `Button`. Each statically mounted component has independent
+  state. Components and their nested components can also declare state inside
+  a keyed loop. Inserting or reordering rows preserves every retained key's
+  state. Removing or changing a key drops its state, and reintroducing that
+  key creates fresh state. State initializers use constant expressions.
+  Stateful mounts and row buttons need an unconditional mount site. Nested
+  loops are unsupported in native views.
+- A row button can update its component state and write a parent list element
+  by binding the parent list and passing the loop index to the component.
+  For example, call `Editor(i, bind rows: rows)` from
+  `for i, item in rows key item.id` and write `rows[i].count += 1`
+  in the editor's button action.
 - Button assignments (including whole-record assignments, record field writes,
   whole-list assignments and list element writes), float `+=` and `-=`,
   integer increments, decrements, local bindings, conditional blocks and named

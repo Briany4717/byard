@@ -103,6 +103,14 @@ View ProductList(
     }
 }
 
+preview "empty" #[size: (900, 600)] { ProductList(products: []) }
+
+preview "sample" #[size: (900, 700)] { ProductList(products: sampleProducts()) }
+
+preview "low only, dark" #[size: (900, 700), scheme: dark] {
+    ProductList(products: sampleProducts(), low: true)
+}
+
 // One row, exactly 44 pixels tall because the list is windowed.
 View ProductRow(p: Product, on_open: Fn(Int) = {|_| }) {
     inject Theme as t

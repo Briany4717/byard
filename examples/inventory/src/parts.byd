@@ -30,6 +30,14 @@ View Tile(label: Str, value: Str, tone: Int = 0, grow: Int = 1) {
     }
 }
 
+preview "stock value" #[size: (240, 120)] {
+    Tile(label: "Stock value", value: "48 210 kr")
+}
+
+preview "out of stock, dark" #[size: (240, 120), scheme: dark] {
+    Tile(label: "Out of stock", value: "4", tone: 0xFF7AA2)
+}
+
 // A status word in a square tag, outlined in the status colour.
 View Pill(text: Str, tone: Int) {
     inject Theme as t
@@ -44,6 +52,10 @@ View Pill(text: Str, tone: Int) {
         Text(text) #[typo: t.labelSm, color: tone, wrap: false]
     }
 }
+
+preview "out" #[size: (120, 60)] { Pill(text: "Out", tone: 0xB8174A) }
+
+preview "low, dark" #[size: (120, 60), scheme: dark] { Pill(text: "Low", tone: 0xFF8F5C) }
 
 // The badge for a quantity: nothing when there is enough.
 View StockBadge(qty: Int, min: Int) {
@@ -71,6 +83,10 @@ View Chip(label: Str, on: Bool, on_tap: Fn() = {}) {
         selected: on,
     ] => on_tap()
 }
+
+preview "off" #[size: (180, 64)] { Chip(label: "Hardware", on: false) }
+
+preview "on, dark" #[size: (180, 64), scheme: dark] { Chip(label: "Hardware", on: true) }
 
 // A button. `tone` is "primary", "tonal" or "danger". The primary one is the
 // kit's solid ink button and the tonal one its outlined button. A danger

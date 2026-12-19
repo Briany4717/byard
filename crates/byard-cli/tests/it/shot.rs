@@ -4,7 +4,6 @@
 //! Skips when the machine has no GPU adapter, which is the only way the
 //! command itself can fail on a valid project.
 
-#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -710,4 +709,50 @@ fn preview_draws_one_and_size_wins_over_its_own() {
     assert!(!ok);
     assert!(text.contains("Badge/sale"), "{text}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// RFC-0077 §7 on a real project: `byard shot --previews` on Stockroom
+/// writes one picture for each `preview` its sources declare, with none of
+/// its Rust, since a preview runs none of the app's controllers.
+#[test]
+fn the_inventory_example_draws_one_picture_per_preview() {
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/inventory");
+    let declared: usize = std::fs::read_dir(project.join("src"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "byd"))
+        .map(|path| {
+            std::fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .filter(|line| line.starts_with("preview \""))
+                .count()
+        })
+        .sum();
+    assert!(declared >= 4, "Stockroom has {declared} previews");
+    let out = scratch_named("-inventory-previews");
+    let Some((ok, text)) = shot(&[
+        project.as_os_str(),
+        "--previews".as_ref(),
+        out.as_os_str(),
+        "--scale".as_ref(),
+        "1".as_ref(),
+    ]) else {
+        return;
+    };
+    assert!(ok, "{text}");
+    let mut pictures = Vec::new();
+    for view in std::fs::read_dir(&out).unwrap() {
+        for picture in std::fs::read_dir(view.unwrap().path()).unwrap() {
+            pictures.push(picture.unwrap().path());
+        }
+    }
+    assert_eq!(pictures.len(), declared, "{pictures:?}");
+    for view in ["Tile", "Pill", "Chip", "ProductList"] {
+        assert!(
+            pictures.iter().any(|p| p.parent().unwrap().ends_with(view)),
+            "no picture of {view}: {pictures:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(out);
 }

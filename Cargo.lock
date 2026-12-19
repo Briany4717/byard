@@ -4407,6 +4407,7 @@ dependencies = [
  "byard-compiler",
  "byard-core",
  "byard-project",
+ "image",
  "toml",
 ]
 

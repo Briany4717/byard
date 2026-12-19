@@ -23,3 +23,5 @@ byard-compiler = { path = "../../crates/byard-compiler" }
 byard-core     = { path = "../../crates/byard-core" }
 # The budget test reads its ceilings from ci/budgets.toml.
 toml           = { workspace = true }
+# The preview test reads back the pictures it draws.
+image          = { workspace = true, features = ["png"] }

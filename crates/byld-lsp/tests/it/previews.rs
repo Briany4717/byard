@@ -5,7 +5,7 @@
 //! call is a reference of the view it draws, its words are coloured, and
 //! formatting lays it out.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -234,6 +234,41 @@ fn signature_help_shows_the_previewed_views_parameters() {
     let offset = text.rfind("Tile(").unwrap() + "Tile(".len();
     let help = ask("signature", &text, "textDocument/signatureHelp", offset);
     assert_eq!(help["signatures"][0]["label"], json!("Tile(label: Str)"));
+}
+
+/// A preview is shown the way a file of a project is, so the parsing of a
+/// whole example keeps its previews.
+#[test]
+fn the_inventory_parts_outline_lists_their_previews() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/inventory/src/parts.byd")
+        .canonicalize()
+        .unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut client = Client::start(false);
+    client.open(&path, &text);
+    let symbols = client.request(
+        "textDocument/documentSymbol",
+        json!({ "textDocument": { "uri": uri(&path) } }),
+    );
+    let previews: Vec<&str> = symbols
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["detail"] == json!("Preview"))
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        previews,
+        [
+            "Tile/stock value",
+            "Tile/out of stock, dark",
+            "Pill/out",
+            "Pill/low, dark",
+            "Chip/off",
+            "Chip/on, dark"
+        ]
+    );
 }
 
 #[test]

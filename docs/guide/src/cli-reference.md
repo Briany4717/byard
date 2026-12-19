@@ -225,7 +225,7 @@ own, and is fixed where it is. A project already on the newest edition says so a
 ## `byard build`
 
 ```text
-byard build [--emit-rust | --emit-window] [FILE]
+byard build [--emit-rust | --emit-window | --aot] [--source-map PATH] [-o EXE] [FILE]
 ```
 
 By default, bakes the project's vector icon atlas: it finds every `VectorIcon` the app uses, turns each into a
@@ -239,6 +239,24 @@ worked out at run time is invisible to this, so list it under `[assets.vectors] 
 | `[FILE]` | The project or `.byd` file. Defaults to `byard.toml`. |
 | `--emit-rust` | Write an experimental native view module to stdout and skip atlas generation. |
 | `--emit-window` | Write a Rust program with a native window to stdout and skip atlas generation. |
+| `--aot` | Compile a standalone native window executable using the local Byard checkout. |
+| `-o, --output EXE` | Destination for `--aot`. Defaults to `.byard/bin/<project-name>` with the platform executable suffix. |
+| `--source-map PATH` | Write source locations for native output. Available with all three native modes. |
+
+### Build a standalone executable
+
+From a CLI built in a Byard checkout, run
+
+```sh
+byard build --aot -o ./counter examples/aot_counter
+```
+
+The first build compiles the window host with Cargo in release mode. Build
+artifacts are cached in the checkout's `target/` directory. Set `CARGO_TARGET_DIR`
+to choose another Cargo compilation cache. The checkout used to build the CLI must
+remain available during compilation. The resulting executable can run without
+the checkout or Byld project files. Native builds support the subset described
+below and fail on unsupported constructs. They do not bake the vector atlas.
 
 ### Run a compiled window
 
@@ -248,10 +266,9 @@ counter and both keyed rows. Press Tab to move to **Reset**, then Enter to reset
 the count. Shift+Tab moves backwards. Space also activates a focused button.
 
 The executable links the window host and engine. It can run from another directory
-without the compiler, manifest or Byld sources. The first window backend uses a
-single 480 × 360 window and fixed-height rows. It draws one line per label and
-clips content outside the viewport. It does not implement scrolling, custom
-styles, screen-reader support or the interpreter's full layout rules.
+without the compiler, manifest or Byld sources. The window opens at 480 × 360. Wheel and trackpad
+scrolling reveal offscreen rows. Tab moves focus and scrolls the focused button into
+view. The host exposes labels and button actions through the platform's `a11y` feature.
 
 To generate an entry point for your own Cargo binary, add a dependency on the
 matching `byard-platform` crate. In a checkout you can use a path dependency on
@@ -315,16 +332,30 @@ are local to a build. `tap` returns `None` for an unknown ID. A known action rep
 state changed and the source byte range of any overflow. Integer arithmetic wraps in 2026
 and saturates in 2027. `SCHEMA` identifies the generated interface and `EDITION` the input edition.
 
-Supported inputs have one parameterless view, integer variables initialized from literals and
-one plain `Column`. Its children can be `Text`, `Button` with a literal integer assignment
-(`=`, `+=`, `-=`), or a loop over a nonempty literal list of distinct strings keyed by the
-item with a single `Text` child. Labels accept plain text and unformatted state or key
-interpolation. Attributes, dynamic collections, components and controllers remain unsupported.
+Native schema 2 accepts the following constructs.
+
+- Scalar state and computed bindings with integers, booleans and static strings.
+  Pure file-level helpers specialize once per scalar signature. Arithmetic,
+  comparisons, short-circuit logic and conditional expressions compile to Rust.
+- Components with scalar arguments and bindings, `when` branches, `Text` and
+  `Button`. State needs a stable mount outside conditional and repeated content.
+- Button assignments, increments, decrements, local bindings, conditional blocks
+  and named actions without parameters.
+- Keyed string lists with `push` and `removeAt`. Keep keys unique and use
+  noninteractive content inside loops.
+- A root `Column` with literal padding and gap, and literal row width, height,
+  text size and color. A `Row` places labels and buttons in equal-width cells with an optional gap. Nested plain columns flow vertically. Labels use one line.
+
+This backend still lacks general layout, dynamic strings, controllers, navigation,
+async effects, streams and multiple surfaces. Unsupported operations stop the build.
+The optional source map starts with schema and edition, then package names and
+tab-separated site records with kind, global start and end offsets, quoted filename,
+line and column. Keep this file alongside debug symbols for diagnosing an overflow.
 
 ## `byard bundle`
 
 ```text
-byard bundle [OPTIONS] --bin <EXE> [PATH]
+byard bundle [OPTIONS] (--bin <EXE> | --aot) [PATH]
 ```
 
 Packages a built app with its project, to run where its sources are not: a `.app` on macOS, a
@@ -334,7 +365,8 @@ directory elsewhere, or with `--layout linux` a prefix with a launcher entry and
 | Argument or flag | Default | |
 |------------------|---------|-|
 | `[PATH]` | the current project | The project directory or `byard.toml`. |
-| `--bin <EXE>` | required | The app's executable, built, as by `cargo build --release`. |
+| `--aot` | | Compile a native application and bundle the executable without the source project. Uses the same strict backend as `build --aot`. |
+| `--bin <EXE>` | required unless using `--aot` | The app's executable, built, as by `cargo build --release`. |
 | `-o`, `--out <DIR>` | `.byard/bundle/` in the project | Where to write the bundle. |
 | `--layout <LAYOUT>` | the shape your system uses | `app`, a macOS application bundle, `dir`, a directory holding the executable and `project/` beside it, or `linux`, a freedesktop.org prefix with `bin/`, `share/`, a `.desktop` entry, icons and AppStream metainfo. |
 | `--archive` | | Also packs the Linux layout as `<exe>-<version>-linux-<arch>.tar.gz` beside it. Needs `--layout linux`. |

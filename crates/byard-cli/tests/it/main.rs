@@ -8,6 +8,7 @@
 mod accessibility_example;
 mod answer_dialog;
 mod aot;
+mod aot_package;
 mod bindable_params_example;
 mod broken_app;
 mod bundle;

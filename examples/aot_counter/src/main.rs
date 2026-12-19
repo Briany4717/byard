@@ -40,6 +40,27 @@ mod tests {
     }
 
     #[test]
+    fn horizontal_controls_share_bounds_with_the_hit_tester() {
+        let mut runtime = Runtime::new(View::default(), (480.0, 360.0));
+        let frame = draw(&mut runtime, &[]);
+        let [x, y, w, h] = frame.instances()[1].rect;
+        let [right, top, _, _] = frame.instances()[2].rect;
+        assert!((top - y).abs() < f32::EPSILON && right > x + w);
+        assert!((frame.texts()[0].font_size - 20.).abs() < f32::EPSILON);
+        for (left, expected) in [(x, "Count 1"), (x + w + 2.0, "Count 1"), (right, "Count 0")] {
+            let point = (left + 1.0, y + h / 2.0);
+            let frame = draw(
+                &mut runtime,
+                &[
+                    pointer(EventKind::PointerDown, point),
+                    pointer(EventKind::PointerUp, point),
+                ],
+            );
+            assert_eq!(labels(&frame)[0], expected);
+        }
+    }
+
+    #[test]
     fn compiled_counter_updates_every_label_and_resets_from_the_keyboard() {
         let mut runtime = Runtime::new(View::default(), (480.0, 360.0));
         let frame = draw(&mut runtime, &[]);

@@ -60,7 +60,7 @@ fn interpreted(dir: &Path) -> String {
     interp.load_views(&program.views);
     let root = &program.views[0];
     let tree = interp.lower_view(root, &["Main"]);
-    let Member::Element(column) = &root.body[1] else {
+    let Member::Element(column) = root.body.last().unwrap() else {
         panic!("missing column")
     };
     let Member::Element(button) = &column.children[1] else {
@@ -87,7 +87,7 @@ const HOST: &str = r#"
 mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA,1);
+    assert_eq!(native::SCHEMA,2);
     assert_eq!(native::EDITION,std::env::args().nth(1).unwrap());
     let mut view=View::default();
     assert_eq!(view.state(), &[i64::MAX - 1]);
@@ -116,9 +116,13 @@ fn main() {
 
 #[test]
 fn compiled_labels_match_the_interpreter_in_both_editions() {
-    let project = Project::new("parity");
+    parity("parity", SOURCE, HOST);
+}
+
+fn parity(name: &str, source: &str, host: &str) {
+    let project = Project::new(name);
     for edition in ["2026", "2027"] {
-        let result = project.emit(edition, SOURCE);
+        let result = project.emit(edition, source);
         assert!(
             result.status.success(),
             "{}",
@@ -126,7 +130,7 @@ fn compiled_labels_match_the_interpreter_in_both_editions() {
         );
         let expected = interpreted(&project.0);
         fs::write(project.0.join("native.rs"), result.stdout).unwrap();
-        fs::write(project.0.join("main.rs"), HOST).unwrap();
+        fs::write(project.0.join("main.rs"), host).unwrap();
         fs::remove_file(project.0.join("main.byd")).unwrap();
         fs::remove_file(project.0.join("byard.toml")).unwrap();
         let exe = project
@@ -159,7 +163,7 @@ fn unsupported_views_fail_with_a_location_and_no_partial_module() {
     let project = Project::new("unsupported");
     let output = project.emit(
         "2026",
-        "View Main() {\n    Column { Text(\"Hello\") #[width: 80] }\n}",
+        "View Main() {\n    Column { Text(\"Hello\") #[weight: bold] }\n}",
     );
     assert!(!output.status.success());
     assert_eq!(output.stdout, b"");
@@ -175,10 +179,7 @@ fn rejects_duplicate_keys_and_unsupported_actions() {
     let project = Project::new("invalid");
     for (source, reason) in [
         (SOURCE.replace("東京", "A"), "duplicate row key"),
-        (
-            SOURCE.replace("count += 1", "count = count + 1"),
-            "integer assignment",
-        ),
+        (SOURCE.replace("count += 1", "count = [1, 2].len"), "scalar"),
         (SOURCE.replace(" key item", ""), "for item"),
     ] {
         let output = project.emit("2026", &source);
@@ -248,11 +249,121 @@ fn window_mode_emits_an_entry_point_and_rejects_conflicting_modes() {
     assert_eq!(conflict.stdout, b"");
     fs::write(
         file.as_path(),
-        "View Main() { Row { Text(\"unsupported\") } }",
+        "View Main() { Box { Text(\"unsupported\") } }",
     )
     .unwrap();
     let unsupported = build(&[]);
     assert!(!unsupported.status.success());
     assert_eq!(unsupported.stdout, b"");
     assert!(String::from_utf8_lossy(&unsupported.stderr).contains("error[aot]"));
+}
+
+#[test]
+fn compiled_components_and_mutable_lists_match_interpreted_frames() {
+    let source = r#"
+fn twice(n: Int) -> Int => n * 2
+View Main() {
+    var count = 1
+    var active = false
+    var title = "Start"
+    var cities = ["Oslo", "Lima"]
+    let total = twice(count)
+    Column #[p: 16, gap: 8] {
+        Heading(title, total)
+        Button("Change") => {
+            count = count + 2
+            active = !active
+            if active {
+                title = "Done"
+                cities = cities.push("Kyoto")
+            } else {
+                title = "Start"
+                cities = cities.removeAt(2)
+            }
+        }
+        when active {
+            Text("Active {cities.len}")
+        } else {
+            Text("Idle")
+        }
+        for city in cities key city {
+            Text("{city}: {count}")
+        }
+    }
+}
+View Heading(title: Str, total: Int) {
+    Text("{title} {total}") #[size: 20, color: 0x113355]
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node,View};
+fn main() {
+    let mut view=View::default();
+    for turn in 0..3 {
+        if turn!=0 { assert!(view.tap(0).unwrap().changed); }
+        view.visit(|node| match node {
+            Node::Text {label,..} | Node::Button {label,..} => println!("{label}"),
+        });
+    }
+}
+"#;
+    parity("components", source, host);
+}
+
+#[test]
+fn component_bindings_keep_independent_action_targets() {
+    let project = Project::new("bindings");
+    let source = r#"
+View Main() {
+    var a = 1
+    var b = 10
+    Column {
+        Count(bind n: a)
+        Count(bind n: b)
+        Text("{a} {b}")
+    }
+}
+View Count(bind n: Int) {
+    let up = () => { n++ }
+    Button("Inc {n}") => up()
+}
+"#;
+    let output = project.emit("2027", source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut source = String::from_utf8(output.stdout).unwrap();
+    source.push_str(
+        r"
+fn main(){
+    let mut view=View::default();
+    assert_eq!(view.state(), &[1,10]);
+    assert!(view.tap(1).unwrap().changed);
+    assert_eq!(view.state(), &[1,11]);
+    assert!(view.tap(0).unwrap().changed);
+    assert_eq!(view.state(), &[2,11]);
+}
+",
+    );
+    let main = project.0.join("bindings.rs");
+    let exe = project
+        .0
+        .join(format!("bindings{}", std::env::consts::EXE_SUFFIX));
+    fs::write(&main, source).unwrap();
+    let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .args(["--edition=2024", "-Dwarnings"])
+        .arg(main)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(Command::new(exe).status().unwrap().success());
 }

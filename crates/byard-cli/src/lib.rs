@@ -95,14 +95,23 @@ enum Command {
         /// The project directory. Defaults to the current project.
         path: Option<PathBuf>,
     },
-    /// Bake vector assets or emit native Rust for a supported Byld view.
+    /// Bake vector assets or compile a supported Byld view to native code.
     Build {
         /// Emit a strict native Rust view module on stdout instead of baking vectors.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "aot")]
         emit_rust: bool,
         /// Emit a complete Rust entry point for a native Byard window on stdout.
-        #[arg(long, conflicts_with = "emit_rust")]
+        #[arg(long, conflicts_with_all = ["emit_rust", "aot"])]
         emit_window: bool,
+        /// Compile a standalone native executable using the local Byard checkout.
+        #[arg(long)]
+        aot: bool,
+        /// Destination executable for --aot.
+        #[arg(short, long, value_name = "EXE", requires = "aot")]
+        output: Option<PathBuf>,
+        /// Write source locations for the generated native code.
+        #[arg(long, value_name = "PATH")]
+        source_map: Option<PathBuf>,
         /// Path to a `.byd` file or project dir. Defaults to `byard.toml`.
         file: Option<PathBuf>,
     },
@@ -114,8 +123,16 @@ enum Command {
         /// project.
         path: Option<PathBuf>,
         /// The app's executable, built (`cargo build --release`).
-        #[arg(long, value_name = "EXE")]
-        bin: PathBuf,
+        #[arg(
+            long,
+            value_name = "EXE",
+            required_unless_present = "aot",
+            conflicts_with = "aot"
+        )]
+        bin: Option<PathBuf>,
+        /// Compile the app natively and omit the Byld project from the bundle.
+        #[arg(long)]
+        aot: bool,
         /// Where to write the bundle. Defaults to the project's
         /// `.byard/bundle/`.
         #[arg(short, long, value_name = "DIR")]
@@ -575,17 +592,28 @@ pub fn main() {
             file,
             emit_rust,
             emit_window,
+            aot,
+            output: destination,
+            source_map,
         } => {
             use commands::build::Output;
-            let output = if emit_window {
+            let output = if aot {
+                Output::Executable
+            } else if emit_window {
                 Output::Window
             } else if emit_rust {
                 Output::Module
             } else {
                 Output::Atlas
             };
-            commands::build::run(file.as_deref(), output).map_err(|message| {
-                if output == Output::Atlas {
+            commands::build::run_native(
+                file.as_deref(),
+                output,
+                destination.as_deref(),
+                source_map.as_deref(),
+            )
+            .map_err(|message| {
+                if output == Output::Atlas && source_map.is_none() {
                     message
                 } else {
                     // Keep redirected Rust output empty on any failure.
@@ -597,12 +625,13 @@ pub fn main() {
         Command::Bundle {
             path,
             bin,
+            aot: _,
             out,
             layout,
             archive,
         } => commands::bundle::run(
             path.as_deref(),
-            &bin,
+            bin.as_deref(),
             out.as_deref(),
             layout.unwrap_or_else(commands::bundle::Layout::host),
             archive,

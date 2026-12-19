@@ -88,9 +88,31 @@ struct Naming {
     version: String,
 }
 
+fn compile_native(
+    manifest: &Manifest,
+    program: &byard_compiler::resolve::ResolvedProgram,
+) -> Result<PathBuf, String> {
+    let source = byard_compiler::aot::emit_window(program)?;
+    if manifest.name.is_empty()
+        || !manifest
+            .name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err("native bundle names must contain only letters, numbers, '-' and '_'".into());
+    }
+    let compiled = manifest.project_root.join(".byard/bin").join(format!(
+        "{}{}",
+        manifest.name,
+        std::env::consts::EXE_SUFFIX
+    ));
+    super::build::compile_window(&source, &compiled)?;
+    Ok(compiled)
+}
+
 pub fn run(
     file: Option<&Path>,
-    bin: &Path,
+    bin: Option<&Path>,
     out: Option<&Path>,
     layout: Layout,
     archive: bool,
@@ -98,6 +120,15 @@ pub fn run(
     if archive && layout != Layout::Linux {
         return Err("--archive packs the Linux layout: add `--layout linux`".to_string());
     }
+    let (manifest, provider, program) = load(file)?;
+    let native = bin.is_none();
+    let compiled;
+    let bin = if let Some(bin) = bin {
+        bin
+    } else {
+        compiled = compile_native(&manifest, &program)?;
+        &compiled
+    };
     if !bin.is_file() {
         return Err(format!(
             "--bin {}: there is no executable there\n\
@@ -105,7 +136,6 @@ pub fn run(
             bin.display()
         ));
     }
-    let (manifest, provider) = load(file)?;
     let exe = bin
         .file_name()
         .ok_or_else(|| format!("--bin {}: not a file", bin.display()))?
@@ -122,16 +152,25 @@ pub fn run(
         .map(|(name, root)| (name.clone(), root.clone()))
         .collect();
 
-    let written = write_bundle(&manifest, &naming, &deps, bin, &out, layout)?;
+    let written = write_bundle(
+        &manifest,
+        &naming,
+        (!native).then_some(deps.as_slice()),
+        bin,
+        &out,
+        layout,
+    )?;
 
     // Load the copy as the app will, with the checks the original passed.
-    load(Some(&written.project)).map_err(|e| {
-        format!(
-            "the bundle's project does not load: {e}\n\
+    if !native {
+        load(Some(&written.project)).map_err(|e| {
+            format!(
+                "the bundle's project does not load: {e}\n\
              hint: a bundle carries the project directory and its packages; \
              a file named by a path outside them stays behind"
-        )
-    })?;
+            )
+        })?;
+    }
 
     style::fact("Bundle", &written.root.display().to_string());
     style::fact("Name", &naming.name);
@@ -199,7 +238,16 @@ fn tree_files(root: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
 }
 
 /// The project at `path`, resolved, an app's, and free of errors.
-fn load(path: Option<&Path>) -> Result<(Manifest, crate::deps::FsProvider), String> {
+fn load(
+    path: Option<&Path>,
+) -> Result<
+    (
+        Manifest,
+        crate::deps::FsProvider,
+        byard_compiler::resolve::ResolvedProgram,
+    ),
+    String,
+> {
     let manifest = Manifest::discover(path).map_err(|e| e.to_string())?;
     manifest.require_app("bundle").map_err(|e| e.to_string())?;
     let (program, provider) = resolve_project(&manifest).map_err(|e| e.to_string())?;
@@ -208,7 +256,7 @@ fn load(path: Option<&Path>) -> Result<(Manifest, crate::deps::FsProvider), Stri
         crate::commands::check::print_diagnostics(&program.errors, &program.source_map, false);
         return Err(format!("{errors} error(s), fix them before bundling"));
     }
-    Ok((manifest, provider))
+    Ok((manifest, provider, program))
 }
 
 /// The names a bundle carries. With no `[bundle] id` the id is a local one,
@@ -265,7 +313,7 @@ struct IconFontReport {
 fn write_bundle(
     manifest: &Manifest,
     naming: &Naming,
-    deps: &[(String, PathBuf)],
+    deps: Option<&[(String, PathBuf)]>,
     bin: &Path,
     out: &Path,
     layout: Layout,
@@ -301,23 +349,28 @@ fn write_bundle(
     std::fs::create_dir_all(&exe_dir).map_err(|e| io(&exe_dir, &e))?;
     std::fs::copy(bin, exe_dir.join(exe)).map_err(|e| io(bin, &e))?;
 
-    copy_project(&manifest.project_root, &project)?;
-    rewrite_dependencies(&project.join("byard.toml"), |name| {
-        format!(".byard/deps/{name}")
-    })?;
-    if let Some(icon) = &manifest.icon {
-        carry_icon(icon, &manifest.project_root, &project)?;
-    }
-    for (name, dep_root) in deps {
-        let to = project.join(".byard/deps").join(name);
-        copy_project(dep_root, &to)?;
-        rewrite_dependencies(&to.join("byard.toml"), |name| format!("../{name}"))?;
-    }
+    let fonts = if let Some(deps) = deps {
+        copy_project(&manifest.project_root, &project)?;
+        rewrite_dependencies(&project.join("byard.toml"), |name| {
+            format!(".byard/deps/{name}")
+        })?;
+        if let Some(icon) = &manifest.icon {
+            carry_icon(icon, &manifest.project_root, &project)?;
+        }
+        for (name, dep_root) in deps {
+            let to = project.join(".byard/deps").join(name);
+            copy_project(dep_root, &to)?;
+            rewrite_dependencies(&to.join("byard.toml"), |name| format!("../{name}"))?;
+        }
 
-    let fonts = subset_icon_fonts(&project, deps)?;
+        subset_icon_fonts(&project, deps)?
+    } else {
+        Vec::new()
+    };
 
     if layout == Layout::App {
         let resources = root.join("Contents/Resources");
+        std::fs::create_dir_all(&resources).map_err(|e| io(&resources, &e))?;
         let icon_file = match &manifest.icon {
             Some(icon) => {
                 let icns = icns_from(icon)?;
@@ -1419,6 +1472,30 @@ mod tests {
             bare.contains("<summary>Tom &amp; Jerry</summary>"),
             "{bare}"
         );
+    }
+
+    #[test]
+    fn aot_bundles_omit_the_project_in_every_layout() {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/aot_counter");
+        let manifest = Manifest::discover(Some(&project)).unwrap();
+        let dir = std::env::temp_dir().join(format!("byard-native-layouts-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let binary = dir.join("counter");
+        std::fs::write(&binary, b"native").unwrap();
+        for layout in [Layout::App, Layout::Dir, Layout::Linux] {
+            let name = naming(&manifest, "counter", layout);
+            let out = dir.join(format!("{layout:?}"));
+            let written = write_bundle(&manifest, &name, None, &binary, &out, layout).unwrap();
+            assert!(!written.project.exists());
+            let files = tree_files(&written.root).unwrap();
+            assert!(files.iter().any(|(_, data)| data == b"native"));
+            assert!(
+                files
+                    .iter()
+                    .all(|(path, _)| !path.ends_with(".byd") && !path.ends_with("byard.toml"))
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

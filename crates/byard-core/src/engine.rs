@@ -645,6 +645,38 @@ fn present_frame(
     first_error.map_or(Ok(()), Err)
 }
 
+/// Decodes again the image files that changed on disk (dev hot reload) and
+/// uploads the decodes that finished on the relay's I/O pool, on the render
+/// thread and before encoding, so a decoded texture is `Ready` for the frame
+/// about to be drawn.
+fn upload_pending_images(
+    gpu: &mut Gpu,
+    relay: &Relay,
+    image_reload_rx: &crossbeam_channel::Receiver<std::path::PathBuf>,
+) {
+    // Image files changed on disk (dev hot reload): decode them again.
+    // The previous picture keeps drawing meanwhile, and the new decode
+    // wakes the loop again when it lands.
+    while let Ok(path) = image_reload_rx.try_recv() {
+        gpu.encoder.reload_image(&path);
+    }
+
+    // Drain any completed async image decodes and upload them on this
+    // (render) thread before encoding, so a freshly-decoded texture is
+    // `Ready` for this frame. The decode itself already ran on the relay's
+    // I/O pool, only the cheap GPU upload happens here.
+    while let Some(result) = relay.try_recv_decode_result() {
+        match result.downcast::<crate::encoder::DecodedImage>() {
+            Ok(decoded) => gpu.encoder.apply_decoded(*decoded),
+            // A result of some other type is not ours to handle here; drop
+            // it. Since RFC-0028 §7 split the channel by destination this
+            // is unreachable in practice, the logic thread's replies go to
+            // the other half, and it stays as the honest `downcast` arm.
+            Err(_other) => {}
+        }
+    }
+}
+
 /// Releases the child surfaces of overlays that are no longer shown this
 /// frame, and the GPU memory they held (RFC-0069 §6, RFC-0072 §1).
 fn retain_overlays(
@@ -1824,6 +1856,13 @@ impl Engine {
         self.relay.set_access_active(active);
     }
 
+    /// The channel an inspect server reads this app's frame records from
+    /// (RFC-0077 §3), shared with the logic thread that fills them.
+    #[must_use]
+    pub fn inspect_channel(&self) -> Arc<crate::inspect::InspectChannel> {
+        Arc::clone(self.relay.inspect_channel())
+    }
+
     /// The latest frame the logic thread published, whose
     /// [`access`](crate::frame::RenderFrame::access) is the tree to send to
     /// the assistive technology (RFC-0042). A host answers
@@ -2062,27 +2101,7 @@ impl Engine {
             }
         };
 
-        // Image files changed on disk (dev hot reload): decode them again.
-        // The previous picture keeps drawing meanwhile, and the new decode
-        // wakes the loop again when it lands.
-        while let Ok(path) = image_reload_rx.try_recv() {
-            gpu.encoder.reload_image(&path);
-        }
-
-        // Drain any completed async image decodes and upload them on this
-        // (render) thread before encoding, so a freshly-decoded texture is
-        // `Ready` for this frame. The decode itself already ran on the relay's
-        // I/O pool, only the cheap GPU upload happens here.
-        while let Some(result) = relay.try_recv_decode_result() {
-            match result.downcast::<crate::encoder::DecodedImage>() {
-                Ok(decoded) => gpu.encoder.apply_decoded(*decoded),
-                // A result of some other type is not ours to handle here; drop
-                // it. Since RFC-0028 §7 split the channel by destination this
-                // is unreachable in practice, the logic thread's replies go to
-                // the other half, and it stays as the honest `downcast` arm.
-                Err(_other) => {}
-            }
-        }
+        upload_pending_images(gpu, relay, image_reload_rx);
 
         gpu.render_target(target.key, &frame.texture, &relay_frame)?;
         // *This* frame reached the GPU: its dirty bits have been acted on, so
@@ -2136,6 +2155,11 @@ impl Engine {
         // behind final events even if an overlay failed or no host existed.
         relay.finish_platform_changes(&changes);
         result?;
+        // RFC-0077 §1: an inspect server sends at most one change per frame
+        // that reached the screen. One relaxed load while nobody inspects.
+        if id.is_main() {
+            relay.inspect_channel().note_presented();
+        }
         presented.push(id);
         Ok(())
     }

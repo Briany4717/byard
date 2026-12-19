@@ -993,7 +993,10 @@ impl Interpreter {
         // A view sees its own slots and no caller's: one with none has an
         // empty frame, so a name in its body is never a slot it was not given.
         self.slot_stack.push(frame.unwrap_or_default());
+        // RFC-0077 §2: the body's elements are named from this call.
+        let path = self.inspect_enter_instance(self.cur_inst, caller_inst, &el.name, el.span);
         let nodes = self.lower_scope(body, known_views);
+        self.inspect_restore(path);
         self.slot_stack.pop();
         self.ctx_chain = outer_contexts;
         self.cur_inst = caller_inst;

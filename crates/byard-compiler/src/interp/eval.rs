@@ -49,6 +49,7 @@ mod expr;
 mod fault;
 mod focus;
 mod follow;
+mod inspect;
 mod instance;
 mod layout;
 mod measure;
@@ -279,7 +280,8 @@ pub enum RenderNode {
         /// what lets two calls of one view keep their own animations.
         inst: u32,
         /// The identity the run's `as name` gave it (`a11y_described_by`,
-        /// `anchor_to`); `None` for a run that is not tagged.
+        /// `anchor_to`), or the one it was lowered with while inspection is
+        /// enabled (RFC-0077 §2); `None` for a run that is neither.
         uid: Option<u32>,
     },
     /// A flexible gap (layout-only, RFC-0005): absorbs its parent's free space
@@ -293,6 +295,9 @@ pub enum RenderNode {
         /// Fixed at lowering and kept for as long as the node lives, which is
         /// what lets two calls of one view keep their own animations.
         inst: u32,
+        /// This element's identity, fixed when it is lowered: what an inspect
+        /// tool finds it by (RFC-0077 §2).
+        uid: u32,
     },
     /// A texture-sampled image.
     Image {
@@ -311,6 +316,9 @@ pub enum RenderNode {
         /// Fixed at lowering and kept for as long as the node lives, which is
         /// what lets two calls of one view keep their own animations.
         inst: u32,
+        /// This element's identity, fixed when it is lowered: what an inspect
+        /// tool finds it by (RFC-0077 §2).
+        uid: u32,
     },
     /// A package-authored native view (RFC-0039): an element whose drawing,
     /// measurement and event handling are compiled-in Rust rather than an
@@ -346,6 +354,9 @@ pub enum RenderNode {
         /// Fixed at lowering and kept for as long as the node lives, which is
         /// what lets two calls of one view keep their own animations.
         inst: u32,
+        /// This element's identity, fixed when it is lowered: what an inspect
+        /// tool finds it by (RFC-0077 §2).
+        uid: u32,
     },
     /// A platform view (RFC-0069 §2): an element whose OS view lives on the
     /// main thread and which Byard places but never draws.
@@ -365,6 +376,9 @@ pub enum RenderNode {
         slot: usize,
         /// The view instance this node was lowered inside, as on `Native`.
         inst: u32,
+        /// This element's identity, fixed when it is lowered: what an inspect
+        /// tool finds it by (RFC-0077 §2).
+        uid: u32,
     },
     /// An MSDF vector glyph, the `VectorIcon` intrinsic (RFC-0009 §1)
     /// routed to the `VectorMSDF` pipeline.
@@ -380,6 +394,9 @@ pub enum RenderNode {
         /// Fixed at lowering and kept for as long as the node lives, which is
         /// what lets two calls of one view keep their own animations.
         inst: u32,
+        /// This element's identity, fixed when it is lowered: what an inspect
+        /// tool finds it by (RFC-0077 §2).
+        uid: u32,
     },
     /// A `Canvas`, the RFC-0020 programmatic drawing surface. A fixed-size
     /// leaf whose children are *shape commands*, not views: each render tick
@@ -408,6 +425,9 @@ pub enum RenderNode {
         /// Fixed at lowering and kept for as long as the node lives, which is
         /// what lets two calls of one view keep their own animations.
         inst: u32,
+        /// This element's identity, fixed when it is lowered: what an inspect
+        /// tool finds it by (RFC-0077 §2).
+        uid: u32,
     },
     /// An `Overlay`, the RFC-0017 escape-hatch. Its children leave the normal
     /// layout flow and render in the overlay layer, above all main content and
@@ -505,6 +525,13 @@ impl RenderNode {
         }
     }
 }
+
+// RFC-0077 §2: the inspect record sits beside the tree, never inside it.
+// The one thing inspection added to `RenderNode` is a `uid` on the drawn
+// leaves that lacked one, and the enum is no larger for it: its size is set
+// by `Box`. This holds that, at the size it had before inspection existed.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<RenderNode>() <= 312);
 
 /// A lowered reactive computation (see the module docs).
 pub(super) type Lowered = Box<dyn FnMut(&mut ReactiveCtx) -> Value>;
@@ -1320,6 +1347,10 @@ pub struct Interpreter {
     /// RFC-0042: the accessibility tree being built by the paint walk, when
     /// the frame asked for one. Empty, and unallocated, otherwise.
     access: access::AccessScratch,
+    /// RFC-0077: where each element is written and the record of a frame's
+    /// elements, for an inspect tool. Off, and unallocated, unless the host
+    /// called [`enable_inspect`](Self::enable_inspect).
+    inspect: inspect::Inspect,
     /// The surfaces of a program with `Window`s (RFC-0068 §5). `None`, and
     /// nothing else of this feature built, for every program that has one
     /// window.
@@ -2584,6 +2615,8 @@ impl Interpreter {
         // RFC-0042: reads the frame's flag once. Every accessibility hook in
         // the walk below starts with the plain `bool` this leaves behind.
         self.access_begin(frame);
+        // RFC-0077 §3: the same for the inspect record.
+        self.inspect_begin(frame);
         // What hides a whole surface is written outside the tree it walks.
         if self.access.on && self.popup.a11y_hidden {
             self.access.hide();
@@ -2852,6 +2885,7 @@ impl Interpreter {
                 byard_core::atlas::layout::path_counters::snapshot(),
             ));
             self.access_end(frame);
+            self.inspect_end();
             return;
         };
         // Drive layout with the shared text measurer so wrapping `Text` leaves
@@ -3029,6 +3063,7 @@ impl Interpreter {
         // hidden, not destroyed, so it keeps its state.
         self.finish_platform_frame(frame);
         self.access_end(frame);
+        self.inspect_end();
         // RFC-0066: what drew this frame is what "was drawn" means for the
         // next one, so an `on enter` plays when an element comes back.
         if self.state_uses.enter {
@@ -3194,6 +3229,8 @@ impl Interpreter {
         }
         self.check_anchor_refs(view);
         self.check_font_families(view);
+        // RFC-0077 §2: the paths of this tree start at its root.
+        self.inspect_begin_tree(&view.name);
         // The root is outside every call, whatever the last lowering left.
         self.cur_inst = 0;
         self.ctx_chain = None;

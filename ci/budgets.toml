@@ -228,3 +228,15 @@ persistent_reupload_bytes = 0
 blank_tab_pss = 336_000_000
 reference_page_pss = 441_000_000
 ten_tabs_one_awake_pss = 441_000_000
+
+[inspect]
+# What inspection (RFC-0077 section 9) may cost an app, held at zero: these
+# are invariants, not ratchets.
+#
+# Allocations a frame of the frame_budget reference scene makes beyond what
+# the same frame makes in an app that never enabled inspection, with
+# inspection enabled and no tool watching, and with a tool watching once the
+# record's buffers have reached the scene's size.
+# Read by crates/byard-platform/tests/it/frame_budget.rs.
+off_frame_allocations = 0
+steady_frame_allocations = 0

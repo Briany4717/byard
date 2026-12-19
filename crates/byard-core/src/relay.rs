@@ -363,6 +363,11 @@ pub struct Relay {
     /// relaxed load is the entire cost of the accessibility tree while
     /// nothing listens.
     access_active: AtomicBool,
+    /// Where the logic thread hands its frame records to an inspect server,
+    /// and whether one wants them (RFC-0077 §3). Its flag is read once per
+    /// frame in [`acquire_recycled`](Self::acquire_recycled), like
+    /// `access_active`; nothing else of it is touched while nobody inspects.
+    inspect: Arc<crate::inspect::InspectChannel>,
     io_runtime: tokio::runtime::Runtime,
     calls: Arc<Calls>,
     io_result_tx: UnboundedSender<IoResult>,
@@ -690,6 +695,10 @@ impl Relay {
         let (drag_out_tx, drag_out_rx) = crossbeam_channel::unbounded();
         let idle = Arc::new(IdleGate::default());
         let wake_hub = Arc::new(WakeHub::with_idle(Arc::clone(&idle)));
+        let inspect_idle = Arc::clone(&idle);
+        let inspect = Arc::new(crate::inspect::InspectChannel::new(Arc::new(move || {
+            inspect_idle.signal();
+        })));
 
         Ok(Self {
             main: FrameSlot::default(),
@@ -705,6 +714,7 @@ impl Relay {
             recycle_rx,
             shutdown: AtomicBool::new(false),
             access_active: AtomicBool::new(false),
+            inspect,
             io_runtime,
             calls: Arc::default(),
             io_result_tx,
@@ -836,6 +846,9 @@ impl Relay {
         // RFC-0042: the one relaxed load an app pays per frame for being
         // accessible, and all it pays while no assistive technology listens.
         frame.set_access_wanted(self.access_active.load(Ordering::Relaxed));
+        // RFC-0077 §9: the one relaxed load an app pays per frame for being
+        // inspectable, and all it pays while no tool watches.
+        frame.set_inspect_wanted(self.inspect.is_active());
         #[cfg(feature = "external-textures")]
         frame.set_external_support(self.external_support.load_full());
         frame
@@ -858,6 +871,16 @@ impl Relay {
     #[must_use]
     pub fn access_active(&self) -> bool {
         self.access_active.load(Ordering::Relaxed)
+    }
+
+    /// The channel an inspect server reads this app's frame records from
+    /// (RFC-0077 §3). The server turns recording on with
+    /// [`InspectChannel::set_active`](crate::inspect::InspectChannel::set_active),
+    /// which wakes the logic thread as [`set_access_active`](Self::set_access_active)
+    /// does.
+    #[must_use]
+    pub fn inspect_channel(&self) -> &Arc<crate::inspect::InspectChannel> {
+        &self.inspect
     }
 
     /// Publishes `frame` as the new latest frame, atomically replacing
@@ -2755,6 +2778,41 @@ mod tests {
             start.elapsed() < Duration::from_secs(1),
             "a pre-signalled gate must not park"
         );
+    }
+
+    /// RFC-0077 §3 and §9: a tool starting to watch wakes the logic thread
+    /// once, so the next frame is recorded; the frames presented while it
+    /// watches wake the inspect server, never the logic thread.
+    #[test]
+    fn presenting_a_frame_a_tool_watches_does_not_wake_the_logic_thread() {
+        let relay = Relay::new().unwrap();
+        let channel = Arc::clone(relay.inspect_channel());
+        let server_wakes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&server_wakes);
+        channel.set_server_waker(Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }));
+        // Nobody watching: a presented frame costs one load and wakes nobody.
+        channel.note_presented();
+        assert_eq!(server_wakes.load(Ordering::SeqCst), 0);
+        assert!(!relay.idle.park(Duration::from_millis(1)));
+
+        channel.set_active(true);
+        assert!(
+            relay.idle.park(Duration::from_millis(1)),
+            "attaching wakes the logic thread"
+        );
+        assert!(relay.acquire_recycled().inspect_wanted());
+        for _ in 0..100 {
+            channel.note_presented();
+        }
+        assert_eq!(server_wakes.load(Ordering::SeqCst), 100);
+        assert!(
+            !relay.idle.park(Duration::from_millis(20)),
+            "a presented frame woke the logic thread"
+        );
+        channel.set_active(false);
+        assert!(!relay.acquire_recycled().inspect_wanted());
     }
 
     #[test]

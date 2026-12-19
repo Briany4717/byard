@@ -58,6 +58,7 @@ use byard_compiler::symbol::Symbol;
 use byard_core::atlas::layout::path_counters;
 use byard_core::encoder::EncoderSubsystem;
 use byard_core::frame::{RenderFrame, Viewport};
+use byard_core::inspect::InspectChannel;
 
 // ── The ceilings ───────────────────────────────────────────────────────────
 //
@@ -194,9 +195,18 @@ fn try_device() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>, byard_test_gpu::
 }
 
 fn build() -> (Interpreter, Vec<RenderNode>) {
+    build_with(None)
+}
+
+/// [`build`], with inspection enabled before lowering when `inspect` is
+/// given (RFC-0077), as `byard dev` does.
+fn build_with(inspect: Option<&Arc<InspectChannel>>) -> (Interpreter, Vec<RenderNode>) {
     let parsed = parse(SCENE);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     let mut interp = Interpreter::new();
+    if let Some(channel) = inspect {
+        interp.enable_inspect(Arc::clone(channel));
+    }
     let tree = interp.lower_view(&parsed.views[0], &[]);
     assert!(interp.errors().is_empty(), "{:?}", interp.errors());
     interp.tick();
@@ -221,11 +231,28 @@ fn drive_frame(
     target: &wgpu::Texture,
     frame: &mut RenderFrame,
 ) {
-    drive_frame_with(interp, tree, enc, device, queue, target, frame, false);
+    drive_frame_with(
+        interp,
+        tree,
+        enc,
+        device,
+        queue,
+        target,
+        frame,
+        Wanted::default(),
+    );
 }
 
-/// [`drive_frame`], with the accessibility flag as the relay would have
-/// stamped it on the frame (RFC-0042).
+/// What the relay would have stamped on a frame: whether an assistive
+/// technology listens (RFC-0042) and whether an inspect tool watches
+/// (RFC-0077).
+#[derive(Clone, Copy, Default)]
+struct Wanted {
+    access: bool,
+    inspect: bool,
+}
+
+/// [`drive_frame`], with the flags the relay would have stamped on the frame.
 #[allow(clippy::too_many_arguments)]
 fn drive_frame_with(
     interp: &mut Interpreter,
@@ -235,11 +262,12 @@ fn drive_frame_with(
     queue: &wgpu::Queue,
     target: &wgpu::Texture,
     frame: &mut RenderFrame,
-    access: bool,
+    wanted: Wanted,
 ) {
     interp.tick();
     frame.clear();
-    frame.set_access_wanted(access);
+    frame.set_access_wanted(wanted.access);
+    frame.set_inspect_wanted(wanted.inspect);
     interp.render(tree, frame, W, H);
     let cmd = enc.encode_frame_from_relay(target, frame).unwrap();
     queue.submit(std::iter::once(cmd));
@@ -282,6 +310,12 @@ struct Warm {
 /// has reached this scene's high-water mark. Returns `None` with a printed
 /// notice when there is no GPU.
 fn warm_up() -> Option<Warm> {
+    warm_up_with(None)
+}
+
+/// [`warm_up`], with inspection enabled when `inspect` is given. The warm-up
+/// frames do not ask for a record.
+fn warm_up_with(inspect: Option<&Arc<InspectChannel>>) -> Option<Warm> {
     let (device, queue, turn) = try_device()?;
     let mut enc = pollster::block_on(EncoderSubsystem::init(
         Arc::clone(&device),
@@ -294,7 +328,7 @@ fn warm_up() -> Option<Warm> {
     .expect("encoder init");
     enc.update_viewport(Viewport::new(W, H), PHYS_W, PHYS_H, 1.0);
 
-    let (mut interp, tree) = build();
+    let (mut interp, tree) = build_with(inspect);
     let target = make_target(&device);
     let mut frame = RenderFrame::new();
 
@@ -626,7 +660,10 @@ fn a_frame_with_the_accessibility_flag_off_builds_no_tree_and_allocates_nothing_
                 &w.queue,
                 &w.target,
                 &mut w.frame,
-                access,
+                Wanted {
+                    access,
+                    inspect: false,
+                },
             );
         })
         .1
@@ -670,6 +707,234 @@ fn a_frame_with_the_accessibility_flag_off_builds_no_tree_and_allocates_nothing_
         "a frame after the flag went off allocates differently from one that never had it on"
     );
     eprintln!("accessibility: {off} allocations off, {on} on");
+}
+
+// ── Inspection (RFC-0077 §9) ───────────────────────────────────────────────
+
+/// One integer of `ci/budgets.toml`, failing the test when it is missing.
+fn budget(section: &str, key: &str) -> usize {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/budgets.toml");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let budgets: toml::Table = text
+        .parse()
+        .unwrap_or_else(|e| panic!("{} is not valid TOML: {e}", path.display()));
+    budgets
+        .get(section)
+        .and_then(|s| s.get(key))
+        .and_then(toml::Value::as_integer)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or_else(|| {
+            panic!(
+                "{} has no non-negative integer `{key}` under [{section}]",
+                path.display()
+            )
+        })
+}
+
+/// Flips the scene's colour and drives one frame with `wanted`, counting its
+/// allocations. A frame that asked for a record has it taken and given back,
+/// as the server does.
+fn drive_counted(w: &mut Warm, wanted: Wanted, inspect: Option<&InspectChannel>) -> usize {
+    flip(&mut w.interp, "hot");
+    let ((), allocations) = count_allocations(|| {
+        drive_frame_with(
+            &mut w.interp,
+            &w.tree,
+            &mut w.enc,
+            &w.device,
+            &w.queue,
+            &w.target,
+            &mut w.frame,
+            wanted,
+        );
+    });
+    if let Some(channel) = inspect {
+        if let Some(record) = channel.take() {
+            channel.give_back(record);
+        }
+    }
+    allocations
+}
+
+/// RFC-0077 §9, G05 and G06: an app with inspection enabled and no tool
+/// watching pays for it nothing per frame. Its frames record nothing, hold
+/// no storage for a record and allocate exactly what the same scene does in
+/// an app that never enabled inspection.
+#[test]
+fn a_frame_with_inspect_off_records_nothing_and_allocates_nothing_extra() {
+    let mut plain = skip_without_gpu!(warm_up());
+    let channel = Arc::new(InspectChannel::detached());
+    let mut enabled = skip_without_gpu!(warm_up_with(Some(&channel)));
+    assert!(enabled.interp.inspect_enabled());
+    assert!(
+        enabled.interp.inspect_table_len() > 0,
+        "lowering filled the table"
+    );
+
+    let base = drive_counted(&mut plain, Wanted::default(), None);
+    let off = drive_counted(&mut enabled, Wanted::default(), Some(&channel));
+    assert_eq!(
+        channel.published(),
+        0,
+        "a frame nobody asked for was recorded"
+    );
+    assert_eq!(
+        enabled.interp.inspect_record_capacity(),
+        0,
+        "storage for a record was made"
+    );
+    let ceiling = budget("inspect", "off_frame_allocations");
+    let extra = off.saturating_sub(base);
+    eprintln!(
+        "inspect off: {off} allocations, {base} without inspect, {extra} extra (ceiling {ceiling})"
+    );
+    assert!(
+        extra <= ceiling,
+        "a frame of an app with inspection enabled and nobody watching made {extra} more \
+         allocations than the same frame without it ({off} vs {base}); the ceiling is \
+         {ceiling} (ci/budgets.toml [inspect] off_frame_allocations)"
+    );
+}
+
+/// RFC-0077 §3 and §9: with a tool watching, the record reuses its buffers,
+/// so a steady frame that records allocates what one that does not does.
+/// The frames before it, which reach the record's high-water mark, are the
+/// ones that may allocate, and are shown to.
+#[test]
+fn an_attached_steady_frame_allocates_nothing_extra() {
+    let channel = Arc::new(InspectChannel::detached());
+    let mut w = skip_without_gpu!(warm_up_with(Some(&channel)));
+    channel.set_active(true);
+    let on = Wanted {
+        access: false,
+        inspect: true,
+    };
+    let first = drive_counted(&mut w, on, Some(&channel));
+    for _ in 0..4 {
+        drive_counted(&mut w, on, Some(&channel));
+    }
+    assert!(
+        w.interp.inspect_record_capacity() > 0,
+        "the frames were recorded"
+    );
+    let off = drive_counted(&mut w, Wanted::default(), Some(&channel));
+    let published = channel.published();
+    let steady = drive_counted(&mut w, on, Some(&channel));
+    assert_eq!(channel.published(), published + 1, "the frame was recorded");
+    let ceiling = budget("inspect", "steady_frame_allocations");
+    let extra = steady.saturating_sub(off);
+    eprintln!(
+        "inspect attached: {steady} allocations, {off} not recording, {extra} extra \
+         (first recorded frame {first}, ceiling {ceiling})"
+    );
+    assert!(
+        first > off,
+        "the first record allocated nothing, so this test can not fail"
+    );
+    assert!(
+        extra <= ceiling,
+        "a steady recorded frame made {extra} more allocations than one that is not \
+         recorded ({steady} vs {off}); the ceiling is {ceiling} \
+         (ci/budgets.toml [inspect] steady_frame_allocations)"
+    );
+}
+
+/// The interpreter's half of a frame (tick and render, no encoding), for
+/// the inspect budgets on a machine with no GPU: what inspection adds is all
+/// on this side, and a test that a missing adapter skips proves nothing
+/// there.
+struct CpuScene {
+    interp: Interpreter,
+    tree: Vec<RenderNode>,
+    frame: RenderFrame,
+}
+
+impl CpuScene {
+    /// The reference scene, warmed up as [`warm_up`] warms it.
+    fn warm(inspect: Option<&Arc<InspectChannel>>) -> Self {
+        let (interp, tree) = build_with(inspect);
+        let mut scene = Self {
+            interp,
+            tree,
+            frame: RenderFrame::new(),
+        };
+        for _ in 0..6 {
+            scene.drive(false, inspect.map(Arc::as_ref));
+        }
+        scene
+    }
+
+    /// Flips the colour and draws one frame, counting its allocations, then
+    /// takes and gives back a record as the server does.
+    fn drive(&mut self, inspect_wanted: bool, inspect: Option<&InspectChannel>) -> usize {
+        flip(&mut self.interp, "hot");
+        let ((), allocations) = count_allocations(|| {
+            self.interp.tick();
+            self.frame.clear();
+            self.frame.set_inspect_wanted(inspect_wanted);
+            self.interp.render(&self.tree, &mut self.frame, W, H);
+        });
+        if let Some(channel) = inspect {
+            if let Some(record) = channel.take() {
+                channel.give_back(record);
+            }
+        }
+        allocations
+    }
+}
+
+/// [`a_frame_with_inspect_off_records_nothing_and_allocates_nothing_extra`],
+/// for the interpreter alone, which runs without a GPU.
+#[test]
+fn the_interpreter_with_inspect_off_allocates_nothing_extra() {
+    let mut plain = CpuScene::warm(None);
+    let channel = Arc::new(InspectChannel::detached());
+    let mut enabled = CpuScene::warm(Some(&channel));
+    let base = plain.drive(false, None);
+    let off = enabled.drive(false, Some(&channel));
+    assert_eq!(channel.published(), 0);
+    assert_eq!(enabled.interp.inspect_record_capacity(), 0);
+    let ceiling = budget("inspect", "off_frame_allocations");
+    eprintln!(
+        "inspect off, interpreter: {off} allocations, {base} without inspect (ceiling {ceiling} extra)"
+    );
+    assert!(
+        off.saturating_sub(base) <= ceiling,
+        "{off} allocations with inspection enabled and nobody watching, {base} without it; \
+         the ceiling is {ceiling} more (ci/budgets.toml [inspect] off_frame_allocations)"
+    );
+}
+
+/// [`an_attached_steady_frame_allocates_nothing_extra`], for the interpreter
+/// alone, which runs without a GPU.
+#[test]
+fn the_interpreter_recording_a_steady_frame_allocates_nothing_extra() {
+    let channel = Arc::new(InspectChannel::detached());
+    let mut scene = CpuScene::warm(Some(&channel));
+    channel.set_active(true);
+    let first = scene.drive(true, Some(&channel));
+    for _ in 0..4 {
+        scene.drive(true, Some(&channel));
+    }
+    let off = scene.drive(false, Some(&channel));
+    let published = channel.published();
+    let steady = scene.drive(true, Some(&channel));
+    assert_eq!(channel.published(), published + 1);
+    let ceiling = budget("inspect", "steady_frame_allocations");
+    eprintln!(
+        "inspect attached, interpreter: {steady} allocations, {off} not recording \
+         (first recorded frame {first}, ceiling {ceiling} extra)"
+    );
+    assert!(
+        first > off,
+        "the first record allocated nothing, so this test can not fail"
+    );
+    assert!(
+        steady.saturating_sub(off) <= ceiling,
+        "a steady recorded frame made {steady} allocations, one not recorded {off}; \
+         the ceiling is {ceiling} more (ci/budgets.toml [inspect] steady_frame_allocations)"
+    );
 }
 
 // ── The caret's blink (RFC-0041 §6) ────────────────────────────────────────

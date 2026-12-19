@@ -930,6 +930,9 @@ impl Interpreter {
         let (fw, vw) = self.wake_hub.take();
         self.wake_state.pending_frame |= fw;
         self.wake_state.pending_view |= vw;
+        // RFC-0077 §3: a tool that just attached is sent the whole tree, so
+        // the windows are drawn once though nothing in them changed.
+        self.wake_state.pending_frame |= self.inspect_newly_watched();
         self.wake_state.last_tick_woken = false;
         if self.surfaces_are_idle() {
             self.wake_state.pending_view = false;

@@ -51,6 +51,7 @@ mod ime_input;
 mod incremental_paths;
 mod input_for_composed_controls;
 mod input_hit_test;
+mod inspect;
 mod instrumentation;
 mod interaction_styles;
 mod kept_handlers;

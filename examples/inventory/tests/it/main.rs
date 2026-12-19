@@ -7,5 +7,6 @@ mod common;
 mod dashboard;
 mod export;
 mod forms;
+mod inspect;
 mod products;
 mod stock;

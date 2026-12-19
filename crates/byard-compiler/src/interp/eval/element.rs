@@ -198,6 +198,8 @@ impl Interpreter {
             }
         });
         let uid = declared.unwrap_or_else(|| self.fresh_elem_uid());
+        // RFC-0077 §2: where it is written and what it is, for a tool.
+        self.inspect_note(uid, &el.name, el.span);
         let el_children: &[Member] = &el_children;
         match el.name.as_str() {
             "Text" | "Button" if !el.content.is_empty() => {
@@ -212,6 +214,7 @@ impl Interpreter {
                     // nothing to say so.
                     let label_attrs = Self::text_shaping_attrs(&attrs);
                     let label_states = self.button_label_states(uid, &state_blocks);
+                    let label_uid = self.inspect_made("Text", el.span);
                     RenderNode::Box {
                         name: Symbol::intern("Button"),
                         attrs,
@@ -223,7 +226,7 @@ impl Interpreter {
                             content,
                             env_snapshot: Vec::new(),
                             inst: self.cur_inst,
-                            uid: None,
+                            uid: label_uid,
                         }],
                         action: el.action.clone(),
                         bound_sig: None,
@@ -241,7 +244,7 @@ impl Interpreter {
                         content,
                         env_snapshot,
                         inst: self.cur_inst,
-                        uid: el.anchor_name.is_some().then_some(uid),
+                        uid: (el.anchor_name.is_some() || self.inspect.enabled).then_some(uid),
                     }
                 }
             }
@@ -253,6 +256,7 @@ impl Interpreter {
             "Spacer" => RenderNode::Spacer {
                 attrs,
                 inst: self.cur_inst,
+                uid,
             },
             // Image intrinsic → TextureSampler pipeline.
             // Syntax: Image("path.jpg") #[fit: .cover, width: 200, height: 150]
@@ -269,6 +273,7 @@ impl Interpreter {
                     src,
                     env_snapshot,
                     inst: self.cur_inst,
+                    uid,
                 }
             }
             // VectorIcon intrinsic → VectorMSDF pipeline. Content is an
@@ -285,6 +290,7 @@ impl Interpreter {
                     src,
                     env_snapshot,
                     inst: self.cur_inst,
+                    uid,
                 }
             }
             // RFC-0020: the `Canvas` drawing surface. Its children are shape
@@ -305,6 +311,7 @@ impl Interpreter {
                     action: el.action.clone(),
                     env_snapshot: self.capture_env_snapshot(),
                     inst: self.cur_inst,
+                    uid,
                 }
             }
             // RFC-0068 §2: a `Window`, a surface of its own. Its content is
@@ -412,6 +419,7 @@ impl Interpreter {
                     env_snapshot: self.capture_env_snapshot(),
                     slot,
                     inst: self.cur_inst,
+                    uid,
                 }
             }
             // RFC-0039: a package's native view. Reached here because the
@@ -442,6 +450,7 @@ impl Interpreter {
                     env_snapshot: self.capture_env_snapshot(),
                     slot,
                     inst: self.cur_inst,
+                    uid,
                 }
             }
             _ => {
@@ -481,7 +490,10 @@ impl Interpreter {
                     let mut kids = self.lower_members(&el_children[..1], known_views);
                     self.collapse_depth -= 1;
                     self.env.truncate(snap);
-                    kids.extend(self.lower_members(&el_children[1..], known_views));
+                    // The rest are counted after the first, as one list, so
+                    // each keeps its place in the path (RFC-0077 §2).
+                    let first = u32::from(Self::inspect_counts(&el_children[0]));
+                    kids.extend(self.lower_members_from(&el_children[1..], known_views, first));
                     (kids, Some(frac))
                 } else {
                     (self.lower_members(el_children, known_views), None)
@@ -641,9 +653,29 @@ impl Interpreter {
         members: &[Member],
         known_views: &[&str],
     ) -> Vec<RenderNode> {
+        self.lower_members_from(members, known_views, 0)
+    }
+
+    /// [`lower_members`](Self::lower_members), for members that come after
+    /// `first` others of the same parent: each member's place in its
+    /// parent, which is a step of an element's structural path (RFC-0077
+    /// §2), counts from there.
+    pub(super) fn lower_members_from(
+        &mut self,
+        members: &[Member],
+        known_views: &[&str],
+        first: u32,
+    ) -> Vec<RenderNode> {
         let mut nodes = Vec::new();
+        let mut index = first;
         for m in members {
+            let path = self.inspect_member_path(m, index);
+            if Self::inspect_counts(m) {
+                index += 1;
+            }
+            let saved = path.map(|p| std::mem::replace(&mut self.inspect.path, p));
             self.lower_member_into(m, known_views, &mut nodes);
+            self.inspect_restore(saved);
         }
         nodes
     }
@@ -859,6 +891,7 @@ impl Interpreter {
                     last_take: None,
                     leaving: None,
                 });
+                self.inspect_when_pool(pool);
                 out.push(RenderNode::When {
                     cond: cond_scope,
                     pool,
@@ -919,6 +952,7 @@ impl Interpreter {
                     leaving_since: 0,
                     keyed,
                 });
+                self.inspect_for_pool(pool);
                 out.push(RenderNode::For {
                     pool,
                     list: list_scope,

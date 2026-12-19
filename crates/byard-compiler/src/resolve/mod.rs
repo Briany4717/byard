@@ -94,6 +94,18 @@ pub struct MapEntry {
     pub base: u32,
     /// The file's source text.
     pub source: String,
+    /// The package the file belongs to: [`ROOT_PACKAGE`] for a file of the
+    /// project itself, a dependency's name otherwise.
+    pub package: String,
+}
+
+impl MapEntry {
+    /// Whether the file belongs to the project being built, not to a package
+    /// it depends on.
+    #[must_use]
+    pub fn is_project(&self) -> bool {
+        self.package == ROOT_PACKAGE
+    }
 }
 
 /// Maps program-wide spans back to `(file, local span)`, the multi-file
@@ -106,13 +118,24 @@ pub struct SourceMap {
 impl SourceMap {
     /// Registers `source` under `file`, returning the base offset its spans
     /// were rebased by.
-    fn add(&mut self, file: String, source: String) -> u32 {
+    fn add(&mut self, file: String, source: String, package: &str) -> u32 {
         let base = self
             .entries
             .last()
             .map_or(0, |e| e.base + e.source.len() as u32 + 1);
-        self.entries.push(MapEntry { file, base, source });
+        self.entries.push(MapEntry {
+            file,
+            base,
+            source,
+            package: package.to_string(),
+        });
         base
+    }
+
+    /// Every file of the program, in the order their spans are laid out.
+    #[must_use]
+    pub fn entries(&self) -> &[MapEntry] {
+        &self.entries
     }
 
     /// The entry containing `span`, plus the span rebased back to file-local
@@ -633,7 +656,7 @@ impl Resolver<'_> {
 
         for file in files {
             let parsed = parse_in(&file.source, edition);
-            let base = self.map.add(file.name, file.source);
+            let base = self.map.add(file.name, file.source, name);
             self.editions.push(base, edition);
 
             for mut err in parsed.errors {

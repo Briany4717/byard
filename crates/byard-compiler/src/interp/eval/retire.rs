@@ -55,6 +55,7 @@ impl Interpreter {
     /// the node, which is why they are not counted again here.
     pub(super) fn retire_nodes(&mut self, nodes: Vec<RenderNode>) {
         for node in nodes {
+            self.inspect_forget(&node);
             match node {
                 RenderNode::Box {
                     children, measure, ..

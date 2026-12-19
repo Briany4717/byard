@@ -482,6 +482,9 @@ impl Interpreter {
                     children.push(RenderNode::Spacer {
                         attrs: vec![Self::menu_int("grow", 1, span)],
                         inst: self.cur_inst,
+                        // Made here, not written: no inspect entry, so a
+                        // tool sees the item that holds it.
+                        uid: self.fresh_elem_uid(),
                     });
                 }
                 if let Some(chord) = chord {

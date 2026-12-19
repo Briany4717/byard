@@ -367,6 +367,28 @@ impl BundleConfig {
 }
 
 impl Manifest {
+    /// Where the project's own `.byd` files are named from, relative to
+    /// [`project_root`](Self::project_root) and with `/` between parts:
+    /// `src` for the usual layout, empty when the entry sits at the root.
+    ///
+    /// The resolver names a project file from the entry's directory
+    /// (`main.byd`); this prefix turns that name into one a tool finds from
+    /// the project root (`src/main.byd`, RFC-0077 §2).
+    #[must_use]
+    pub fn source_dir(&self) -> String {
+        let Some(dir) = self.entry.parent() else {
+            return String::new();
+        };
+        let Ok(relative) = dir.strip_prefix(&self.project_root) else {
+            return String::new();
+        };
+        relative
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
     /// Whether `[lints]` switches this diagnostic off: a warning of a kind it
     /// sets to `"allow"`. An error is never one, whatever the table says.
     #[must_use]

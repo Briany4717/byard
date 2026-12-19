@@ -790,7 +790,7 @@ impl Interpreter {
                         .keyed
                         .is_some()
                         .then(|| self.ctx.create_signal(Value::Int(0)));
-                    let (nodes, scopes) = self.lower_for_body(i, slot, index_slot);
+                    let (nodes, scopes) = self.lower_for_body(i, slot, index_slot, None);
                     // Held as the pool's one pooled body, with `len` still 0:
                     // it is never drawn, and the nested pools it registered
                     // stay reachable for the next sweep.
@@ -886,7 +886,9 @@ impl Interpreter {
         // The scopes the branch opens are recorded, so a route popped with this
         // `when` in it can retire them.
         self.ctx.push_scope_tracker();
+        let path = self.inspect_enter_branch(pool, take);
         let nodes = self.lower_body_members(&ast, &known_refs, true);
+        self.inspect_restore(path);
         let scopes = self.ctx.pop_scope_tracker();
         self.ctx
             .shown_while(&scopes, self.when_pools[pool].cond, Shown::Branch(take));
@@ -903,12 +905,15 @@ impl Interpreter {
 
     /// Lowers the next body of a `for` pool (index `bodies.len()`), reading its
     /// element from `slot`. Shared with the offline pass, like
-    /// [`lower_when_branch`](Self::lower_when_branch).
+    /// [`lower_when_branch`](Self::lower_when_branch). `keyed_row` is the
+    /// inspect hash of a keyed row's key (RFC-0077 §2: a keyed row is named
+    /// by its key, a plain row by its position); `None` for a plain row.
     pub(super) fn lower_for_body(
         &mut self,
         pool: usize,
         slot: crate::interp::env::SignalId,
         index_slot: Option<crate::interp::env::SignalId>,
+        keyed_row: Option<u64>,
     ) -> (Vec<RenderNode>, Vec<ScopeId>) {
         // Clone the lowering inputs out first so the borrow on `self.for_pools`
         // is released before `lower_members` (which may append *nested* pools).
@@ -946,7 +951,9 @@ impl Interpreter {
         let outer_ctx = std::mem::replace(&mut self.ctx_chain, self.for_pools[pool].ctx.clone());
         let outer_views = std::mem::replace(&mut self.views, self.for_pools[pool].views.clone());
         self.ctx.push_scope_tracker();
+        let path = self.inspect_enter_row(pool, keyed_row, at);
         let body_nodes = self.lower_body_members(&body_ast, &known_refs, false);
+        self.inspect_restore(path);
         let scopes = self.ctx.pop_scope_tracker();
         self.ctx
             .shown_while(&scopes, self.for_pools[pool].list, Shown::Row(at));
@@ -1098,7 +1105,7 @@ impl Interpreter {
                             .copied();
                         let slot = reused.unwrap_or_else(|| self.ctx.create_signal(Value::Unit));
                         let index = self.recycled_index(*pool);
-                        let (body_nodes, scopes) = self.lower_for_body(*pool, slot, index);
+                        let (body_nodes, scopes) = self.lower_for_body(*pool, slot, index, None);
                         // Index `*pool` is still valid (nested lowering only
                         // appended higher indices).
                         if reused.is_none() {
@@ -1398,7 +1405,8 @@ impl Interpreter {
                 self.ctx.swap_row(slot, &mut items[j]);
                 #[allow(clippy::cast_possible_wrap)]
                 self.ctx.reset_signal_silent(index, Value::Int(pos as i64));
-                let (body, body_scopes) = self.lower_for_body(pool, slot, Some(index));
+                let keyed_row = self.inspect_row_key(&reprs[j]);
+                let (body, body_scopes) = self.lower_for_body(pool, slot, Some(index), keyed_row);
                 n_bodies.push(body);
                 n_scopes.push(body_scopes);
                 n_slots.push(slot);

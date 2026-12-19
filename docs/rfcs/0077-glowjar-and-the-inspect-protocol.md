@@ -276,25 +276,37 @@ changes it:
 
 ```json
 {"t":"files","files":[["src/main.byd","project"],["src/parts.byd","project"],
- ["material/src/button.byd","package:material@0.3.1"]]}
+ ["material/src/button.byd","package:material"]]}
 ```
 
 and every span on the wire is `[file index, start, end]` in bytes of that file,
-computed with `SourceMap::locate`. Bytes, not lines, because a line and column depend on
+computed from the file table's bounds. A project file's path is relative to the project
+root: the resolver names it from the entry's directory (`main.byd`), so the host gives
+the interpreter that directory (`Manifest::source_dir`, `src`) to put in front.
+A package file keeps the resolver's name (`material/src/button.byd`) and is marked
+`package:<name>`; the source map knows the package's name, not its version, which a
+client that wants it reads from the project's lockfile. Bytes, not lines, because a line and column depend on
 an encoding (LSP counts UTF-16 units) and the client that needs a position can compute
 it from the file it has. A span in a package file is shown in Glowjar and never offered
 for editing (RFC-0078 §3).
 
 **Elements.** Lowering already gives every box a `uid` (`Interpreter::fresh_elem_uid`,
-stored in `RenderNode::Box` and `RenderNode::Overlay`) and every node an `inst`. Two
-nodes lack an id today: `RenderNode::Text` has `uid: Option<u32>` (set only when a text
-needs one) and `RenderNode::Spacer` has none. With inspect enabled, every text and
-spacer is given one: `Spacer` gains a `uid: u32`. `RenderNode`'s size does not grow,
-because it is set by `Box`, far larger than `Spacer` with one more `u32`; a `const`
-assertion on `size_of::<RenderNode>()` is added beside the enum so that stays true.
+stored in `RenderNode::Box` and `RenderNode::Overlay`) and every node an `inst`. The
+drawn leaves lack an id today: `RenderNode::Text` has `uid: Option<u32>` (set only when
+a text needs one), and `Spacer`, `Image`, `Vector`, `Canvas`, `Native` and `Platform`
+have none, though lowering computes one for each of them and drops it. With inspect
+enabled, every text is given one, and the other six variants gain a `uid: u32`, the one
+lowering already computed. (The first draft of this section named `Spacer` alone; the
+other five are drawn elements a developer can click on in Glowjar just the same, and
+leaving them out would make an image unpickable.) A button's label, a `Text` the
+interpreter makes from the button's string, is given one too, noted as a `Text` at the
+button's span one step below the button's path. `RenderNode`'s size does not grow,
+because it is set by `Box`, far larger than any leaf with one more `u32`; a `const`
+assertion on `size_of::<RenderNode>()` (312 bytes on 64-bit targets) is added beside the
+enum so that stays true.
 
 The record of §3 is kept beside the frame, never inside `RenderNode`; the `uid` above is
-the one field added to it, and only to the one variant that lacked an id.
+the one field added to it, and only to the variants that lacked an id.
 
 With inspect enabled, lowering also fills an `InspectTable` on the interpreter, one
 entry per uid: the element's span, its kind, and its key (below). It is filled where
@@ -318,6 +330,10 @@ element's structural path:
    when it has one (an anchor survives a sibling inserted above it; an index does not).
 3. For each `for` on the way: the item's key under a keyed `for` (RFC-0068 §4b), its
    position under an unkeyed one (that is where an unkeyed `for`'s state follows it).
+   A windowed list that recycles its rows' bodies as it scrolls mounts an unkeyed row
+   in a slot and moves the data through it, so there the position is the slot's, and
+   the element keeps its key while the row it shows changes; a list whose rows must
+   keep their identity as it scrolls is keyed.
 4. For each `when` on the way: the branch taken.
 
 Spans are not part of the key, so an edit above an element does not change it. An edit
@@ -335,10 +351,15 @@ Issue: G13.
 **Recording a frame.** The record is built in the paint walk, behind a flag on the
 frame, exactly as the accessibility tree is:
 
-- `Relay` gains `inspect_active: AtomicBool` and `set_inspect_active`, which the server
-  calls when the first client watches `tree` or turns `pick` on, and when the last
-  stops. It wakes the
-  logic thread with `idle.signal()`, as `set_access_active` does.
+- `Relay` gains an `InspectChannel` (`byard_core::inspect`, `Relay::inspect_channel`),
+  which holds the `active` flag and the slots of "Handing it over" below. The server
+  calls `InspectChannel::set_active` when the first client watches `tree` or turns
+  `pick` on, and when the last stops. It wakes the logic thread with `idle.signal()`,
+  as `set_access_active` does. The flag lives on the channel rather than on `Relay`
+  because the server holds the channel, not the relay. A program with windows draws
+  only the surfaces that changed (RFC-0068 §5), so the interpreter also sees the flag
+  turn on and draws its windows once, or a tool attaching to a still app would wait
+  for its first tree until something moved.
 - `Relay::acquire_recycled` copies it into the frame with
   `RenderFrame::set_inspect_wanted`, beside `set_access_wanted`. That relaxed load is
   what an app with inspect on and nobody watching pays per frame.
@@ -349,9 +370,9 @@ frame, exactly as the accessibility tree is:
 pub struct RecordedElement {
     pub key: ElementKey,   // §2, copied from the InspectTable entry of the uid
     pub uid: u32,
-    pub parent: u32,       // uid of the enclosing box, u32::MAX at the root
+    pub parent: u32,       // uid of the enclosing recorded element, u32::MAX at the root
     pub inst: u32,
-    pub kind: u16,         // an index into the kinds the session has named
+    pub kind: u16,         // an index into Dictionary::names
     pub span: FileSpan,    // file index and bytes, §2
     pub rect: [f32; 4],    // logical px, window space, after transforms
     pub text: TextRef,     // a range into FrameRecord::text, empty for boxes
@@ -361,6 +382,7 @@ pub struct FrameRecord {
     pub frame: u64,
     pub elements: Vec<RecordedElement>,
     pub text: String,
+    pub dictionary: Option<Arc<Dictionary>>,  // what the indices refer to, below
 }
 ```
 
@@ -372,12 +394,19 @@ largest Stockroom screen records 10 KB, in buffers that are reused. (The name
 `SourceMap` is taken by `resolve::SourceMap`, which is why the per-frame thing is a
 record, not a map.)
 
-The record is only built whole on frames that ran layout. A frame that only repaints
-values (RFC-0032's scissored path) moves no rect, and the server keeps the last record.
-Text can change on such a frame (a counter in a box of fixed width): its element is
-already marked dirty for the scissored redraw, and the paint walk records only the
-dirty texts, which the server sends as `text` ops. A frame with nothing dirty records
+Every frame that asks for a record records the whole drawn tree. The paint walk visits
+every node on every frame, the scissored path of RFC-0032 included (it limits what is
+encoded, not what is walked), so recording only the dirty texts would save the
+appends of a walk that runs anyway, and would make the record depend on the
+retained-layout state. The server diffs records by key and sends only what changed, so
+the wire is the same. A tick with nothing to draw publishes no frame and records
 nothing.
+
+The kinds, view names, files and instances an element's indices refer to are kept in a
+`Dictionary` that the record carries as an `Arc`. It is rebuilt only when lowering met
+something new (a reload, a view called for the first time), so a steady frame shares
+the dictionary of the frame before it and the server re-sends names only when its
+generation changes. Only the main surface is recorded.
 
 **Handing it over.** The logic thread owns two `FrameRecord`s and the server one. At
 the end of a recorded frame the logic thread swaps its filled record into a

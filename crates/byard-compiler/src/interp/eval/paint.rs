@@ -183,6 +183,18 @@ impl Interpreter {
                 view,
             });
         }
+        // RFC-0077 §2: the element joins the frame's record where it is drawn.
+        let recorded = if self.inspect.recording {
+            let rect = self
+                .atlas
+                .resolved_rect(atlas_node)
+                .ok()
+                .flatten()
+                .map(|r| [r.x, r.y, r.width, r.height]);
+            self.inspect_enter(node, rect, &inherited_transform)
+        } else {
+            None
+        };
         let around = self.scroll_parent;
         self.render_node_with_atlas_inner(
             node,
@@ -199,6 +211,9 @@ impl Interpreter {
             pools,
         );
         self.scroll_parent = around;
+        if let Some(saved) = recorded {
+            self.inspect_leave(saved);
+        }
         if let Some(was) = was_inert {
             self.router.set_inert(was);
             if self.access.on {
@@ -406,6 +421,11 @@ impl Interpreter {
                     );
                     let transform = inherited_transform.compose(&own);
                     self.hit_where_drawn(&own, &inherited_transform, scroll_shift);
+                    if self.inspect.recording {
+                        let r = [rect.x, rect.y, rect.width, rect.height];
+                        self.inspect_transform(&transform, r);
+                        self.inspect_text(&text);
+                    }
                     let own_group = own.rotate.abs() > f32::EPSILON
                         && frame.begin_group_rotated(
                             1.0,
@@ -707,6 +727,10 @@ impl Interpreter {
                     let transform = inherited_transform.compose(&own_transform);
                     child_transform = transform;
                     self.hit_where_drawn(&own_transform, &inherited_transform, scroll_shift);
+                    if self.inspect.recording {
+                        let r = current_rect;
+                        self.inspect_transform(&transform, [r.x, r.y, r.w, r.h]);
+                    }
                     let bg = self.eval_color_prop(paint_attrs, "bg");
                     let radii = self.resolve_radii(paint_attrs, "radius");
                     // RFC-0031 §S1: the corner profile `radii` are measured

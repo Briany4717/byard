@@ -8,8 +8,6 @@
 //! frames that run while it does, and sent only when they changed. The call
 //! log is `None` until a client watches calls, so a call costs one branch.
 
-use std::time::Instant;
-
 use byard_core::bridge::HostValue;
 use byard_core::inspect::{
     Answer, Binding, BindingKind, CallEvent, CallPhase, FileSpan, InstanceState, LIST_PAGE, Page,
@@ -42,8 +40,9 @@ pub(super) struct StateService {
 
 /// The calls in flight while calls are watched.
 pub(super) struct CallLog {
-    /// When recording started; events are timed from it.
-    started: Instant,
+    /// When recording started, on the engine's telemetry clock, which the
+    /// pool's times are on too; events are timed from it.
+    started_ns: u64,
     /// Each answered call in flight, by its continuation.
     open: FxHashMap<u64, OpenCall>,
     /// The id the next call that nothing answers is given: counted down from
@@ -90,7 +89,7 @@ impl StateService {
             Request::More(page) => self.pages.push(*page),
             Request::Calls(on) => {
                 self.calls = on.then(|| CallLog {
-                    started: Instant::now(),
+                    started_ns: byard_core::telemetry::now_ns(),
                     open: FxHashMap::default(),
                     next_unanswered: u64::MAX,
                 });
@@ -332,7 +331,7 @@ impl Interpreter {
                     .collect(),
             ),
             Value::Fn(_) => Shown::Fn("fn".to_owned()),
-            Value::Controller(id) => Shown::Controller(self.controller_name(*id).to_owned()),
+            Value::Controller(id) => self.shown_controller(*id),
             Value::Theme(sig) => {
                 let dark = matches!(self.peek(*sig), Value::Bool(true));
                 Shown::Theme(if dark { "dark" } else { "light" }.to_owned())
@@ -345,6 +344,28 @@ impl Interpreter {
                 let now = self.read_memo(*scope);
                 self.shown(&now)
             }
+        }
+    }
+
+    /// The controller `id`: its type name, and its fields when it writes
+    /// them (RFC-0077 Q4, with `byard`'s `inspect` feature).
+    fn shown_controller(&self, id: byard_core::bridge::ControllerId) -> Shown {
+        let Some(controller) = self
+            .bridge
+            .dispatcher
+            .as_ref()
+            .and_then(|d| d.registry().get(id))
+        else {
+            return Shown::Controller {
+                name: "controller".to_owned(),
+                fields: Vec::new(),
+            };
+        };
+        let mut fields = byard_core::bridge::FieldsWriter::new();
+        controller.inspect_fields(&mut fields);
+        Shown::Controller {
+            name: controller.type_name().to_owned(),
+            fields: fields.finish(),
         }
     }
 
@@ -389,7 +410,8 @@ impl Interpreter {
             method: method.to_owned(),
             inst,
             span,
-            at_us: micros(log.started),
+            at_us: micros(log.started_ns, byard_core::telemetry::now_ns()),
+            ran: None,
             phase: CallPhase::Dispatched {
                 args: call.args.iter().map(Shown::from_host).collect(),
                 answered: continuation != 0,
@@ -403,8 +425,14 @@ impl Interpreter {
 
     /// Logs what came back for the call `continuation`, while calls are
     /// watched: a stream's item (`last` false), or its end or a call's
-    /// answer (`last` true).
-    pub(super) fn inspect_log_answer(&mut self, continuation: u64, phase: CallPhase, last: bool) {
+    /// answer (`last` true), with when the pool ran it when that is known.
+    pub(super) fn inspect_log_answer(
+        &mut self,
+        continuation: u64,
+        phase: CallPhase,
+        last: bool,
+        pool: Option<byard_core::bridge::PoolTimes>,
+    ) {
         let Some(log) = self.inspect.state.calls.as_mut() else {
             return;
         };
@@ -427,7 +455,13 @@ impl Interpreter {
             method: open.method,
             inst: open.inst,
             span: open.span,
-            at_us: micros(log.started),
+            at_us: micros(log.started_ns, byard_core::telemetry::now_ns()),
+            ran: pool.map(|p| {
+                [
+                    micros(log.started_ns, p.started_ns),
+                    micros(log.started_ns, p.finished_ns),
+                ]
+            }),
             phase,
         };
         if let Some(channel) = self.inspect.channel.as_ref() {
@@ -436,9 +470,10 @@ impl Interpreter {
     }
 }
 
-/// Microseconds since `started`.
-fn micros(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX)
+/// Microseconds from `started_ns` to `at_ns` on the telemetry clock; 0 for
+/// a time before the log started.
+const fn micros(started_ns: u64, at_ns: u64) -> u64 {
+    at_ns.saturating_sub(started_ns) / 1_000
 }
 
 /// The largest character boundary of `text` at or before `at`.

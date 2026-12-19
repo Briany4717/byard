@@ -56,7 +56,16 @@ pub(crate) fn to_json(shown: &Shown) -> Value {
                 .collect::<Vec<_>>()
         }),
         Shown::Fn(name) => json!({ "fn": name }),
-        Shown::Controller(name) => json!({ "controller": name }),
+        Shown::Controller { name, fields } if fields.is_empty() => json!({ "controller": name }),
+        Shown::Controller { name, fields } => json!({
+            "controller": name,
+            "fields": fields
+                .iter()
+                .map(|(field, v)| json!([field, to_json(v)]))
+                .collect::<Vec<_>>()
+        }),
+        Shown::Locked => json!({ "locked": true }),
+        Shown::Opaque(type_name) => json!({ "opaque": type_name }),
         Shown::Theme(scheme) => json!({ "theme": scheme }),
         Shown::Bytes(len) => json!({ "bytes": len }),
     }
@@ -145,6 +154,7 @@ pub(crate) fn call_info(event: &CallEvent) -> CallInfo {
         inst: event.inst,
         span: event.span.and_then(crate::diff::span),
         at_us: event.at_us,
+        ran: event.ran,
         phase: phase.to_owned(),
         args,
         value,
@@ -179,6 +189,30 @@ mod tests {
                 Shown::Int(12)
             )])),
             json!({"tuple": [["horizontal", 12]]})
+        );
+    }
+
+    #[test]
+    fn a_controller_goes_out_with_its_fields_when_it_shows_them() {
+        let bare = Shown::Controller {
+            name: "Echo".into(),
+            fields: Vec::new(),
+        };
+        assert_eq!(to_json(&bare), json!({"controller": "Echo"}));
+        let full = Shown::Controller {
+            name: "Stockroom".into(),
+            fields: vec![
+                ("count".into(), Shown::Int(3)),
+                ("lock".into(), Shown::Locked),
+                ("db".into(), Shown::Opaque("Pool".into())),
+            ],
+        };
+        assert_eq!(
+            to_json(&full),
+            json!({
+                "controller": "Stockroom",
+                "fields": [["count", 3], ["lock", {"locked": true}], ["db", {"opaque": "Pool"}]]
+            })
         );
     }
 

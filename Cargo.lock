@@ -744,6 +744,7 @@ name = "byard-macro"
 version = "0.2.0-beta.1"
 dependencies = [
  "byard",
+ "byard-core",
  "pollster 0.4.0",
  "proc-macro2",
  "quote",

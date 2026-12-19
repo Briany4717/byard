@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use byard_compiler::interp::eval::Interpreter;
 use byard_compiler::parser::parse;
-use byard_core::bridge::{BoxFuture, Controller, ControllerRegistry, Dispatcher, HostValue};
+use byard_core::bridge::{
+    BoxFuture, Controller, ControllerRegistry, Dispatcher, FieldsWriter, HostValue,
+};
 use byard_core::frame::RenderFrame;
 use byard_core::inspect::{
     Answer, BindingKind, CallPhase, InspectChannel, InstanceState, PageRequest, Request, Shown,
@@ -16,12 +18,19 @@ use byard_core::inspect::{
 use byard_core::platform::{EventKind, InputEvent};
 use byard_core::relay::Relay;
 
-/// Answers `say(x)` with `x` and `fail()` with an error.
-struct Echo;
+/// Answers `say(x)` with `x` and `fail()` with an error, and shows its one
+/// field to an inspect tool as `#[byard_controller]` writes them.
+struct Echo {
+    greeting: String,
+}
 
 impl Controller for Echo {
     fn type_name(&self) -> &'static str {
         "Echo"
+    }
+
+    fn inspect_fields(&self, out: &mut FieldsWriter) {
+        out.field("greeting", &self.greeting);
     }
 
     fn invoke(
@@ -80,7 +89,9 @@ impl App {
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let relay = Relay::new().expect("relay");
         let mut registry = ControllerRegistry::new();
-        registry.insert(Arc::new(Echo));
+        registry.insert(Arc::new(Echo {
+            greeting: "hi".to_owned(),
+        }));
         let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
         let channel = Arc::new(InspectChannel::detached());
         let mut interp = Interpreter::new();
@@ -192,7 +203,13 @@ fn a_watched_instance_sends_its_bindings_and_again_when_one_changes() {
     assert_eq!(value(root, "double"), (&Shown::Int(0), BindingKind::Let));
     assert_eq!(
         value(root, "echo"),
-        (&Shown::Controller("Echo".into()), BindingKind::Inject)
+        (
+            &Shown::Controller {
+                name: "Echo".into(),
+                fields: vec![("greeting".into(), Shown::text("hi"))]
+            },
+            BindingKind::Inject
+        )
     );
     // Nothing changed: nothing more is sent.
     app.frame(&[]);
@@ -344,6 +361,18 @@ fn calls_are_logged_with_their_arguments_and_answers_only_while_watched() {
     assert_eq!(calls[0].call, calls[1].call, "the answer names its call");
     assert!(calls[1].at_us >= calls[0].at_us);
     assert!(calls[0].span.is_some());
+    // An answer says when the pool ran the call: after it was dispatched and
+    // before the logic thread applied what it gave back.
+    assert_eq!(calls[0].ran, None, "a dispatch has no pool times");
+    for (dispatched, answer) in [(&calls[0], &calls[1]), (&calls[2], &calls[3])] {
+        let [started, finished] = answer.ran.expect("an answer has its pool times");
+        assert!(
+            dispatched.at_us <= started && started <= finished && finished <= answer.at_us,
+            "dispatched {} ran {started}..{finished} applied {}",
+            dispatched.at_us,
+            answer.at_us
+        );
+    }
 
     app.ask(Request::Calls(false));
     app.tap(45.0);

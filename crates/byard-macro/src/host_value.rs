@@ -79,6 +79,12 @@ pub fn into_host_value(input: &DeriveInput) -> syn::Result<TokenStream> {
     let generics = bounded(input, &quote!(::byard::bridge::IntoHostValue));
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     let name = &input.ident;
+    let inspect = {
+        let keys: Vec<(&syn::Ident, &str)> =
+            fields.iter().map(|f| (f.ident, f.key.as_str())).collect();
+        let bounded = bounded(input, &quote!(::byard::bridge::InspectValue));
+        crate::inspect::record(input, &bounded, &keys)
+    };
     let encodes = fields.iter().map(|f| {
         let (ident, key) = (f.ident, &f.key);
         quote! {
@@ -94,6 +100,7 @@ pub fn into_host_value(input: &DeriveInput) -> syn::Result<TokenStream> {
                 ::byard::bridge::HostValue::Record(::std::vec![ #(#encodes,)* ])
             }
         }
+        #inspect
     })
 }
 

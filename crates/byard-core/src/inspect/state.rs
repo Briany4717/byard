@@ -55,8 +55,18 @@ pub enum Shown {
     Tuple(Vec<(Option<String>, Shown)>),
     /// A function or a lambda, by what it is called.
     Fn(String),
-    /// An injected controller, by its type's name.
-    Controller(String),
+    /// An injected controller: its type's name, and its fields by value when
+    /// the app was built with `byard`'s `inspect` feature (RFC-0077 Q4).
+    Controller {
+        /// The controller's type name.
+        name: String,
+        /// Its fields, in declaration order; empty when it shows none.
+        fields: Vec<(String, Shown)>,
+    },
+    /// A value the app holds a lock on, which an inspector does not wait for.
+    Locked,
+    /// A value Byard cannot show, by its type's name.
+    Opaque(String),
     /// The injected theme, by its scheme.
     Theme(String),
     /// Bytes a controller returned, by their length.
@@ -224,6 +234,9 @@ pub struct CallEvent {
     pub span: Option<FileSpan>,
     /// Microseconds since the app started recording calls.
     pub at_us: u64,
+    /// For the answer of a one-shot call: when the pool started and finished
+    /// running it, in microseconds since the app started recording calls.
+    pub ran: Option<[u64; 2]>,
     /// What happened.
     pub phase: CallPhase,
 }

@@ -120,6 +120,12 @@ impl Interpreter {
         let mut requests = std::mem::take(&mut self.inspect.service.requests);
         channel.take_requests(&mut requests);
         for request in requests.drain(..) {
+            // A call log times each call on the pool too (RFC-0077 §5).
+            if let (Request::Calls(on), Some(dispatcher)) =
+                (&request, self.bridge.dispatcher.as_mut())
+            {
+                dispatcher.time_calls(*on);
+            }
             let Some(request) = self.inspect.state.take(request) else {
                 self.inspect.service.repaint = true;
                 continue;

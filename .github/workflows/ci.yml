@@ -220,6 +220,12 @@ jobs:
       - name: test (external-textures)
         run: cargo test --locked -p byard-core -p byard --features byard-core/external-textures,byard/external-textures
 
+      # `--workspace` turns `byard-macro/inspect` on (controller-demo builds
+      # `byard` with `inspect`), so what the macros write without it, which
+      # must stay what it was (RFC-0077 Q4), is tested with the crate alone.
+      - name: test (byard-macro without inspect)
+        run: cargo test --locked -p byard-macro
+
       # Documentation is code: an intra-doc link that points at nothing, or at
       # a private item, renders as plain text in the docs and nobody notices.
       # One platform is enough, as the links do not change with the target.

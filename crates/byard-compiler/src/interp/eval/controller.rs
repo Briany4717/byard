@@ -37,7 +37,7 @@ use std::rc::Rc;
 
 use byard_core::bridge::{
     CallHandle, ControllerId, ControllerReply, Dispatcher, HostValue, StreamEnd, StreamError,
-    StreamItem, TimerHandle, TimerTick,
+    StreamItem, TimedReply, TimerHandle, TimerTick,
 };
 use byard_core::inspect::{CallPhase, Shown};
 use byard_core::relay::IoResult;
@@ -1095,7 +1095,24 @@ impl Interpreter {
                             Ok(value) => CallPhase::Done(Shown::from_host(value)),
                             Err(error) => CallPhase::Failed(Shown::from_host(error)),
                         };
-                        self.inspect_log_answer(reply.continuation_id, phase, true);
+                        self.inspect_log_answer(reply.continuation_id, phase, true, None);
+                    }
+                    applied |= self.resume(reply.continuation_id, reply.result);
+                    continue;
+                }
+                Err(other) => other,
+            };
+            // RFC-0077 §5: what the dispatcher sends in place of a reply
+            // while a tool logs calls, with when the pool ran the call.
+            let result = match result.downcast::<TimedReply>() {
+                Ok(timed) => {
+                    let TimedReply { reply, pool } = *timed;
+                    if self.inspect.state.calls.is_some() {
+                        let phase = match &reply.result {
+                            Ok(value) => CallPhase::Done(Shown::from_host(value)),
+                            Err(error) => CallPhase::Failed(Shown::from_host(error)),
+                        };
+                        self.inspect_log_answer(reply.continuation_id, phase, true, Some(pool));
                     }
                     applied |= self.resume(reply.continuation_id, reply.result);
                     continue;
@@ -1112,7 +1129,7 @@ impl Interpreter {
                     }
                     if self.inspect.state.calls.is_some() {
                         let phase = CallPhase::Item(Shown::from_host(&item.item));
-                        self.inspect_log_answer(item.continuation_id, phase, false);
+                        self.inspect_log_answer(item.continuation_id, phase, false, None);
                     }
                     applied |= self.stream_item(*item);
                     continue;
@@ -1126,6 +1143,7 @@ impl Interpreter {
                             end.continuation_id,
                             CallPhase::Done(Shown::Unit),
                             true,
+                            None,
                         );
                     }
                     applied |= self.stream_end(*end);
@@ -1137,7 +1155,7 @@ impl Interpreter {
                 Ok(error) => {
                     if self.inspect.state.calls.is_some() {
                         let phase = CallPhase::Failed(Shown::from_host(&error.error));
-                        self.inspect_log_answer(error.continuation_id, phase, true);
+                        self.inspect_log_answer(error.continuation_id, phase, true, None);
                     }
                     applied |= self.stream_error(*error);
                     continue;

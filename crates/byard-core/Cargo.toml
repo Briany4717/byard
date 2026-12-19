@@ -171,3 +171,7 @@ harness = false
 [[bench]]
 name = "text"
 harness = false
+
+[[bench]]
+name = "bridge"
+harness = false

@@ -14,8 +14,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+pub mod inspect;
 mod stream;
 
+pub use inspect::{FieldsWriter, InspectFields, InspectValue, ValueWriter};
 pub use stream::{
     BoxStream, Feed, STREAM_QUEUE, Sender, Stream, StreamClosed, StreamEnd, StreamError,
     StreamItem, feed, next_item,
@@ -372,6 +374,16 @@ pub trait Controller: Send + Sync {
     fn abandoned_on_exit(&self, _method: &str) -> bool {
         false
     }
+
+    /// Writes the controller's fields for an inspect tool (RFC-0077 Q4). By
+    /// default it writes none; `#[byard_controller]` overrides it, with
+    /// `byard`'s `inspect` feature, for a controller whose struct is marked
+    /// too. Called on the logic thread while a tool watches a view that
+    /// injects the controller, so it must not block: [`InspectValue`] reads a
+    /// lock with `try_lock`.
+    fn inspect_fields(&self, out: &mut FieldsWriter) {
+        let _ = out;
+    }
 }
 
 /// A `Copy` index into the [`ControllerRegistry`]. Read only on the logic thread
@@ -461,6 +473,26 @@ pub struct ControllerReply {
     pub result: Result<HostValue, HostValue>,
 }
 
+/// When the pool started and finished running a call, in nanoseconds on the
+/// engine's telemetry clock ([`crate::telemetry::now_ns`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PoolTimes {
+    /// When the pool first polled the call's future.
+    pub started_ns: u64,
+    /// When the future answered.
+    pub finished_ns: u64,
+}
+
+/// A [`ControllerReply`] with the pool's times, sent in its place while the
+/// dispatcher times its calls ([`Dispatcher::time_calls`]), for an inspect
+/// tool's call log (RFC-0077 §5).
+pub struct TimedReply {
+    /// The reply.
+    pub reply: ControllerReply,
+    /// When the pool ran the call.
+    pub pool: PoolTimes,
+}
+
 /// An armed timer, cancelled when this handle is dropped (RFC-0029 §5).
 ///
 /// Cancellation on drop rather than an explicit `stop()` because the failure
@@ -543,6 +575,9 @@ pub struct Dispatcher {
     registry: ControllerRegistry,
     handle: tokio::runtime::Handle,
     tx: crate::relay::IoSender,
+    /// Whether calls are sent back as a [`TimedReply`], while an inspect tool
+    /// logs them.
+    timed: bool,
 }
 
 impl Dispatcher {
@@ -557,7 +592,16 @@ impl Dispatcher {
             registry,
             handle,
             tx,
+            timed: false,
         }
+    }
+
+    /// Times each call on the pool from now on, and sends it back as a
+    /// [`TimedReply`] (`on`), or stops (RFC-0077 §5). Off, a call is placed
+    /// exactly as it would be without inspection: the choice is one branch
+    /// when the call is placed.
+    pub const fn time_calls(&mut self, on: bool) {
+        self.timed = on;
     }
 
     /// The registered controllers, so the interpreter can seed one ambient
@@ -679,16 +723,35 @@ impl Dispatcher {
         // start in whatever order the pool picks them up, so two calls made one
         // after the other could reach the controller the other way round.
         let call = controller.invoke(method, args);
-        let task = self.handle.spawn(async move {
-            let result = call.await;
-            drop(held);
-            // The relay may already be gone on shutdown; a dropped send is
-            // correct then, there is no logic thread left to apply it.
-            let _ = tx.send(Box::new(ControllerReply {
-                continuation_id,
-                result,
-            }));
-        });
+        let task = if self.timed {
+            self.handle.spawn(async move {
+                let started_ns = crate::telemetry::now_ns();
+                let result = call.await;
+                let finished_ns = crate::telemetry::now_ns();
+                drop(held);
+                let _ = tx.send(Box::new(TimedReply {
+                    reply: ControllerReply {
+                        continuation_id,
+                        result,
+                    },
+                    pool: PoolTimes {
+                        started_ns,
+                        finished_ns,
+                    },
+                }));
+            })
+        } else {
+            self.handle.spawn(async move {
+                let result = call.await;
+                drop(held);
+                // The relay may already be gone on shutdown; a dropped send is
+                // correct then, there is no logic thread left to apply it.
+                let _ = tx.send(Box::new(ControllerReply {
+                    continuation_id,
+                    result,
+                }));
+            })
+        };
         if complete {
             CallHandle::detached()
         } else {

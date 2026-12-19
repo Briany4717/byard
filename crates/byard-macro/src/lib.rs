@@ -30,8 +30,11 @@ use syn::{DeriveInput, Fields, Item, ReturnType, Type, parse_macro_input};
 
 mod command_view;
 mod host_value;
+mod inspect;
 mod names;
 mod native_view;
+#[cfg(test)]
+mod snapshots;
 
 /// Derives `::byard::bridge::FromHostValue` for a struct with named fields: a
 /// `HostValue::Record` becomes the struct, each field read by name through its
@@ -176,7 +179,7 @@ pub fn platform_view(attr: TokenStream, item: TokenStream) -> TokenStream {
 pub fn byard_controller(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let parsed = parse_macro_input!(item as Item);
     match parsed {
-        Item::Struct(s) => expand_struct(&Item::Struct(s)),
+        Item::Struct(s) => expand_struct(&s).into(),
         Item::Impl(i) => expand_impl(&i).into(),
         other => syn::Error::new_spanned(
             other,
@@ -188,10 +191,7 @@ pub fn byard_controller(_attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 /// Emits a controller struct unchanged plus its field-metadata inherent `impl`.
-fn expand_struct(item: &Item) -> TokenStream {
-    let Item::Struct(input) = item else {
-        unreachable!("expand_struct only called for a struct");
-    };
+fn expand_struct(input: &syn::ItemStruct) -> proc_macro2::TokenStream {
     let name = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
@@ -210,6 +210,7 @@ fn expand_struct(item: &Item) -> TokenStream {
 
     let field_names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
     let field_types: Vec<&str> = entries.iter().map(|(_, t)| t.as_str()).collect();
+    let inspect_fields = inspect::controller_struct(input);
 
     let expanded = quote! {
         #input
@@ -232,9 +233,11 @@ fn expand_struct(item: &Item) -> TokenStream {
                     .map(|(_, t)| *t)
             }
         }
+
+        #inspect_fields
     };
 
-    TokenStream::from(expanded)
+    expanded
 }
 
 /// What a function of a `#[byard_controller] impl` is to the macro.
@@ -452,6 +455,7 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
             }
         }
     });
+    let inspect_fields = inspect::controller_impl();
     quote! {
         #errors
         // A controller method is `async` because the boundary is async, not
@@ -494,6 +498,7 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
             }
 
             #invoke_stream
+            #inspect_fields
         }
     }
 }

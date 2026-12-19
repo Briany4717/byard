@@ -6,7 +6,9 @@
 //! `Float` that is not finite (`{"float": "NaN"}`), a map (`{"map": [[k, v],
 //! …]}`), a record (`{"record": [[name, v], …]}`), a tuple (`{"tuple":
 //! [[name or null, v], …]}`), a function (`{"fn": name}`), a controller
-//! (`{"controller": name}`), the theme (`{"theme": scheme}`) and bytes
+//! (`{"controller": name}`, with `"fields": [[name, v], …]` when it shows
+//! them, since 1.3), a value the app holds a lock on (`{"locked": true}`),
+//! one Byard cannot show, by its type (`{"opaque": name}`), the theme (`{"theme": scheme}`) and bytes
 //! (`{"bytes": len}`). A list, a map or a text that was cut to its first page
 //! is an object with the page and `"len"`: `{"list": […], "len": 5000}`,
 //! `{"str": "…", "len": 9000}`. [`show`] writes any of them as a person reads
@@ -80,6 +82,11 @@ pub struct CallInfo {
     pub span: Option<Span>,
     /// Microseconds since the app started logging calls.
     pub at_us: u64,
+    /// For the answer of a one-shot call, when the pool started and finished
+    /// running it, in microseconds since the app started logging calls.
+    /// Since 1.3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran: Option<[u64; 2]>,
     /// `dispatched`, `item`, `done` or `failed`.
     pub phase: String,
     /// The arguments, for `dispatched`.
@@ -140,6 +147,16 @@ fn write(value: &Value, out: &mut String) {
         Value::Array(items) => list(items, None, out),
         Value::Object(object) => {
             let len = object.get("len").and_then(Value::as_u64);
+            // A controller with its fields, since 1.3: `Stockroom { products:
+            // [...] }`.
+            if let (Some(Value::String(name)), Some(Value::Array(fields))) =
+                (object.get("controller"), object.get("fields"))
+            {
+                out.push_str(name);
+                out.push(' ');
+                pairs_of(fields, Shape::Record, None, out);
+                return;
+            }
             if let Some((key, inner)) = object.iter().find(|(k, _)| k.as_str() != "len") {
                 match (key.as_str(), inner) {
                     ("int" | "float", Value::String(s)) => out.push_str(s),
@@ -164,6 +181,12 @@ fn write(value: &Value, out: &mut String) {
                     ("controller" | "theme", Value::String(name)) => out.push_str(name),
                     ("bytes", Value::Number(n)) => {
                         let _ = write!(out, "{n} bytes");
+                    }
+                    ("locked", _) => out.push_str("locked"),
+                    ("opaque", Value::String(name)) => {
+                        out.push('<');
+                        out.push_str(name);
+                        out.push('>');
                     }
                     _ => out.push_str(&inner.to_string()),
                 }
@@ -258,6 +281,12 @@ mod tests {
             "9007199254740993"
         );
         assert_eq!(show(&json!({"controller": "Inventory"})), "Inventory");
+        assert_eq!(
+            show(
+                &json!({"controller": "Inventory", "fields": [["count", 3], ["lock", {"locked": true}], ["db", {"opaque": "Pool"}]]})
+            ),
+            "Inventory { count: 3, lock: locked, db: <Pool> }"
+        );
     }
 
     #[test]

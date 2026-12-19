@@ -71,8 +71,9 @@ system = ["byard-platform/system"]
 # attaches to, to see what the app draws and where each element is written.
 # Opt-in, and meant for development: an app built without it has no inspect
 # code in its binary, and `App::inspect` does not exist. `byard dev` always
-# has it.
-inspect = ["dep:byard-inspect"]
+# has it. It also has `#[byard_controller]` and `#[derive(IntoHostValue)]`
+# write a controller's fields for the tool (RFC-0077 Q4).
+inspect = ["dep:byard-inspect", "byard-macro/inspect"]
 # RFC-0069 §10b: zero-copy external GPU textures (`IOSurface`, `dmabuf`,
 # DXGI shared handle). Opt-in; nothing of it is compiled when off.
 external-textures = ["byard-core/external-textures", "byard-platform/external-textures"]

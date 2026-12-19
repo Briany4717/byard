@@ -280,7 +280,10 @@ names no binding is `refused` with `not_found`. The server offers `tree`, `state
 `calls`, `write` and `pick`; `telemetry` and `trace` are not served yet.
 
 *As built (1.3):* version 1.3 adds `telemetry`, `reload`, `fault`, `pressure` and
-`traced` (§6), and the server offers `telemetry`.
+`traced` (§6), and the server offers `telemetry`. It also adds, all optional so a 1.2
+client reads them as before: `ran` on a `call` (when the pool started and finished it,
+§5), `fields` on a controller's value (Q4), and two values, `{"locked": true}` for one
+the app holds a lock on and `{"opaque": name}` for one Byard cannot show.
 
 **Refusals.** A `refused` names its `reason` and what it was about: `protocol` (with
 `server` and `client`, then the connection closes), `clients` and `line` (with `limit`,
@@ -618,6 +621,18 @@ is paged with `more` whose `of` is `state.<instance>.<name>`. The call log recor
 on the logic thread, the dispatch with its arguments, each stream item, and the answer
 or the error, each timed from when the log was turned on; the pool's own start and
 finish times are not recorded yet. Controller fields (Q4) are not shown yet.
+
+*As built (G14, the rest):* while a client watches calls, the dispatcher times each
+one-shot call on the pool (`Dispatcher::time_calls`): the task reads the telemetry
+clock before and after the controller's future and sends its reply as a `TimedReply`
+with both times, and the answer's `call` carries them as `ran`, in the log's
+microseconds, so Glowjar shows how long a call waited for the pool and how long it ran
+there. The log itself is now timed on the same clock. With no client watching calls,
+the dispatcher spawns the same task it spawned before; `benches/bridge.rs` in
+`byard-core` places a batch of calls and takes their replies, with and without a tool,
+for the bench comparison to watch. A stream's items carry no pool times. A call
+cancelled by its `when` is not recorded as cancelled yet. Controller fields: Q4's as
+built.
 
 ### 6. Telemetry, reloads and faults
 
@@ -1300,6 +1315,21 @@ the macro's output is the same as today, byte for byte, which a test in
 `crates/byard-macro/tests/it/controller.rs` holds. `Debug` (b) would force a bound on
 every controller for a tool, and its text is not a value Glowjar can page or compare.
 Names only (a) answers "what is in it" with nothing. Lists are paged as values are (§5).
+
+*As built (G14):* the trait method is `InspectFields::write_fields`, not
+`inspect_fields`, so a type that is both a controller and has the struct's impl never
+has two methods of one name in scope. A field without `InspectValue` is written by its
+type's name from `std::any::type_name`, without paths (`Arc<Socket>`), rather than by
+its `BYARD_FIELDS` entry, which names only the outer type (`Arc`). `#[derive(IntoHostValue)]`
+and `#[derive(HostValue)]` also emit `InspectValue` for the record with the feature, under
+the field names the record has, so a controller's list of its own records shows by
+value. The output with the feature off is held token for token by `snapshots.rs` in
+`byard-macro`'s sources (the expansion functions are private to the proc-macro crate)
+against files in `crates/byard-macro/tests/snapshots`, and with the feature on against
+files of its own; `--workspace` turns the feature on through `controller-demo`, so the
+`test (byard-macro without inspect)` step of CI runs the crate on its own. A controller
+value is shown as `Stockroom { products: [...], socket: <Arc<Socket>> }`, and Glowjar
+lists its fields under the injected name as rows of their own.
 
 ### Q5, what a preview does with a controller it cannot run
 

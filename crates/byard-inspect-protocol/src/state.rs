@@ -122,7 +122,7 @@ const SHOWN_MAX: usize = 120;
 
 /// A value as a person reads it: `3`, `"Fuse"`, `[1, 2, 3]`, `{ name: Ada }`,
 /// `(horizontal: 12)`, with a cut list or text marked with how long it is,
-/// and the whole cut to about [`SHOWN_MAX`] characters.
+/// and the whole cut to about 120 characters.
 #[must_use]
 pub fn show(value: &Value) -> String {
     let mut out = String::new();

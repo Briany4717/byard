@@ -13,7 +13,7 @@
 //! [`InspectValue`] when its type has it and its type's name otherwise, and
 //! the `impl` form overrides [`Controller::inspect_fields`] to call that
 //! implementation when there is one. The choice is made per field, at compile
-//! time, by autoref specialization: [`Probe`] and the traits of
+//! time, by autoref specialization: [`Probe`](specialize::Probe) and the traits of
 //! [`specialize`]. Without the feature none of this is emitted, and a
 //! controller shows its type's name and its methods' calls.
 //!

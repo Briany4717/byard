@@ -17,6 +17,9 @@
 //! - [`codec`]: JSON lines: [`encode_line`], [`decode_client`],
 //!   [`decode_server`], the [`LineBuffer`] that splits a stream into lines,
 //!   and the writers the server streams its frames with.
+//! - [`discovery`]: where an app says it can be inspected, and the list of
+//!   apps that are running.
+//! - [`client`]: a blocking [`Client`].
 //!
 //! A session goes: the server sends its `hello`; the client answers with its
 //! own; the server refuses a client of another major version and closes, or
@@ -26,16 +29,21 @@
 //! know, and the server answers a message it does not know with `unknown`, so
 //! a minor version adds without breaking anyone.
 
+pub mod client;
 pub mod codec;
+pub mod discovery;
 pub mod message;
 pub mod mirror;
+mod sys;
 pub mod tree;
 pub mod version;
 
+pub use client::{Client, ClientError};
 pub use codec::{
     DecodeError, EncodeError, Incoming, LineBuffer, LineTooLong, MAX_LINE, decode_client,
     decode_server, encode_line,
 };
+pub use discovery::{Discovery, Found, discovery_dir};
 pub use message::{
     ClientHello, ClientMessage, Feature, Reason, Refused, ServerHello, ServerMessage, Watch,
 };

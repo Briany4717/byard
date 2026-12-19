@@ -76,6 +76,14 @@ serde_json        = "1.0.150"
 # RFC-0077: the inspect protocol's messages. Already in the tree (serde_json,
 # the language server), so this names it once for the crates that derive.
 serde             = { version = "1.0.228", features = ["derive"] }
+# RFC-0077 §1: the user's uid, for the inspect socket's directory, and whether
+# the process a discovery file names still runs. Already in the tree (through
+# the file watcher).
+rustix            = { version = "1.1.4", default-features = false, features = ["std", "process"] }
+# RFC-0077 §1: the inspect pipe's security descriptor and the client's check
+# of the process that serves it, on Windows. Already in the tree
+# (byard-platform); each crate turns on the parts it calls.
+windows           = { version = "0.62", default-features = false }
 toml              = "1"
 semver            = "1.0.28"
 sha2              = "0.10"

@@ -1,4 +1,5 @@
 pub mod code_actions;
+pub mod code_lens;
 pub mod color;
 pub mod completion;
 pub mod definition;

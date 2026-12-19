@@ -853,16 +853,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "byld-channel"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard-inspect-protocol",
+ "lsp-server",
+ "lsp-types",
+ "rustix 1.1.4",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+ "windows",
+]
+
+[[package]]
 name = "byld-lsp"
 version = "0.2.0-beta.1"
 dependencies = [
  "byard-compiler",
+ "byard-inspect-protocol",
  "byard-project",
+ "byld-channel",
+ "crossbeam-channel",
  "dashmap",
  "lsp-server",
  "lsp-types",
  "serde",
  "serde_json",
+ "tokio",
  "toml",
  "url",
 ]

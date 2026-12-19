@@ -14,6 +14,8 @@
 
 /// LSP Capabilities implementation.
 pub mod capabilities;
+/// The second channel, Glowjar's, and what it relays (RFC-0077 §8).
+pub mod glowjar;
 /// Semantic symbol index and resolution.
 pub mod semantic;
 /// Concurrent document state store.
@@ -23,23 +25,26 @@ pub mod syntax;
 
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
 use lsp_types::notification::{
-    DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument, DidOpenTextDocument,
-    DidSaveTextDocument, Notification as _, PublishDiagnostics,
+    DidChangeConfiguration, DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument,
+    DidOpenTextDocument, DidSaveTextDocument, Notification as _, PublishDiagnostics,
 };
 use lsp_types::request::{
-    CodeActionRequest, ColorPresentationRequest, Completion, DocumentColor, DocumentSymbolRequest,
-    FoldingRangeRequest, Formatting, GotoDefinition, HoverRequest, PrepareRenameRequest,
-    RangeFormatting, References, Rename, Request as _, SemanticTokensFullRequest,
-    SignatureHelpRequest,
+    CodeActionRequest, CodeLensRequest, ColorPresentationRequest, Completion, DocumentColor,
+    DocumentSymbolRequest, ExecuteCommand, FoldingRangeRequest, Formatting, GotoDefinition,
+    HoverRequest, PrepareRenameRequest, RangeFormatting, References, Rename, Request as _,
+    SemanticTokensFullRequest, SignatureHelpRequest,
 };
 use lsp_types::{
-    CodeActionOptions, CodeActionProviderCapability, ColorProviderCapability, CompletionOptions,
-    FoldingRangeProviderCapability, HoverProviderCapability, OneOf, PublishDiagnosticsParams,
-    RenameOptions, SemanticTokensFullOptions, SemanticTokensOptions,
-    SemanticTokensServerCapabilities, ServerCapabilities, SignatureHelpOptions,
-    TextDocumentSyncCapability, TextDocumentSyncKind,
+    CodeActionOptions, CodeActionProviderCapability, CodeLensOptions, ColorProviderCapability,
+    CompletionOptions, ExecuteCommandOptions, FoldingRangeProviderCapability,
+    HoverProviderCapability, OneOf, PublishDiagnosticsParams, RenameOptions,
+    SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensServerCapabilities,
+    ServerCapabilities, SignatureHelpOptions, TextDocumentSyncCapability, TextDocumentSyncKind,
 };
 
+use glowjar::Bridge;
+use glowjar::channel::Event;
+use glowjar::setup::Setup;
 use state::document::DocumentStore;
 use state::project::ProjectCache;
 
@@ -99,6 +104,15 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 resolve_provider: None,
                 work_done_progress_options: lsp_types::WorkDoneProgressOptions::default(),
             })),
+            // "Open in Glowjar" above each view and preview, and the command
+            // it runs, which the server serves (RFC-0077 §8).
+            code_lens_provider: Some(CodeLensOptions {
+                resolve_provider: Some(false),
+            }),
+            execute_command_provider: Some(ExecuteCommandOptions {
+                commands: vec![byld_channel::methods::SHOW_COMMAND.to_string()],
+                work_done_progress_options: lsp_types::WorkDoneProgressOptions::default(),
+            }),
             ..Default::default()
         },
         server_info: Some(lsp_types::ServerInfo {
@@ -116,7 +130,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     };
 
     let mut client_watches_files = false;
+    let mut setup = Setup::default();
     if let Ok(init_p) = serde_json::from_value::<lsp_types::InitializeParams>(params) {
+        setup = Setup::from_params(&init_p);
         eprintln!(
             "[byld-lsp] Client connected: {:?}",
             init_p.client_info.map(|c| c.name)
@@ -142,7 +158,18 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if client_watches_files {
         watch_project_files(&connection);
     }
-    main_loop(connection)?;
+    // Glowjar's channel. The editor is served whether or not it opens.
+    let (events, glowjar_events) = crossbeam_channel::unbounded();
+    let mut bridge = Bridge::new(setup);
+    match bridge.open(events) {
+        Ok(()) => {
+            if let Some(endpoint) = bridge.endpoint() {
+                eprintln!("[byld-lsp] Glowjar can connect at {endpoint}");
+            }
+        }
+        Err(why) => eprintln!("[byld-lsp] Glowjar's channel is closed: {why}"),
+    }
+    main_loop(connection, bridge, &glowjar_events)?;
 
     io_threads.join()?;
     eprintln!("[byld-lsp] Server shut down cleanly.");
@@ -216,22 +243,55 @@ impl Owed {
     }
 }
 
+/// What the main loop takes next: a message from the editor or an event of
+/// Glowjar's channel.
+enum Next {
+    Editor(Message),
+    Glowjar(Event),
+    /// The editor's connection closed.
+    Done,
+}
+
+/// The next thing to handle, waiting for one only when nothing is there:
+/// the moment the owed diagnostics are given.
+fn next(
+    connection: &Connection,
+    glowjar: &crossbeam_channel::Receiver<Event>,
+    paying: impl FnOnce(),
+) -> Next {
+    if let Ok(msg) = connection.receiver.try_recv() {
+        return Next::Editor(msg);
+    }
+    if let Ok(event) = glowjar.try_recv() {
+        return Next::Glowjar(event);
+    }
+    paying();
+    crossbeam_channel::select! {
+        recv(connection.receiver) -> msg => msg.map_or(Next::Done, Next::Editor),
+        recv(glowjar) -> event => event.map_or(Next::Done, Next::Glowjar),
+    }
+}
+
 #[allow(clippy::unnecessary_wraps)]
-fn main_loop(connection: Connection) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn main_loop(
+    connection: Connection,
+    mut bridge: Bridge,
+    glowjar: &crossbeam_channel::Receiver<Event>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let document_store = DocumentStore::new();
     let projects = ProjectCache::new();
     let mut owed = Owed::default();
 
     loop {
-        let msg = if let Ok(msg) = connection.receiver.try_recv() {
-            msg
-        } else {
-            // Nothing is waiting: this is the moment the owed answers are given.
+        let msg = match next(&connection, glowjar, || {
             owed.pay(&connection, &document_store, &projects);
-            match connection.receiver.recv() {
-                Ok(msg) => msg,
-                Err(_) => break,
+        }) {
+            Next::Editor(msg) => msg,
+            Next::Glowjar(event) => {
+                bridge.on_event(event, &connection.sender, &document_store);
+                continue;
             }
+            Next::Done => break,
         };
         match msg {
             Message::Request(req) => {
@@ -240,7 +300,7 @@ fn main_loop(connection: Connection) -> Result<(), Box<dyn std::error::Error + S
                     return Ok(());
                 }
 
-                dispatch_request(&connection, &document_store, &projects, req);
+                dispatch_request(&connection, &document_store, &projects, &mut bridge, req);
             }
             Message::Notification(not) => match not.method.as_str() {
                 DidOpenTextDocument::METHOD => {
@@ -252,6 +312,7 @@ fn main_loop(connection: Connection) -> Result<(), Box<dyn std::error::Error + S
                             Some(params.text_document.version),
                             params.text_document.text,
                         );
+                        bridge.opened(&doc);
                         owed.add(&doc.uri);
                     } else {
                         eprintln!("[byld-lsp] Failed to parse DidOpenTextDocument params");
@@ -262,12 +323,19 @@ fn main_loop(connection: Connection) -> Result<(), Box<dyn std::error::Error + S
                         serde_json::from_value::<lsp_types::DidChangeTextDocumentParams>(not.params)
                     {
                         let uri = params.text_document.uri;
+                        let version = params.text_document.version;
+                        let forward = bridge.change(&uri, version, &params.content_changes);
                         match document_store.apply_changes(
                             &uri,
-                            Some(params.text_document.version),
+                            Some(version),
                             params.content_changes,
                         ) {
-                            Ok(()) => owed.add(&uri),
+                            Ok(()) => {
+                                if let Some(message) = forward {
+                                    bridge.send(message);
+                                }
+                                owed.add(&uri);
+                            }
                             Err(err) => eprintln!("[byld-lsp] {err}: {}", uri.as_str()),
                         }
                     } else {
@@ -290,6 +358,7 @@ fn main_loop(connection: Connection) -> Result<(), Box<dyn std::error::Error + S
                     {
                         let uri = params.text_document.uri;
                         document_store.remove(&uri);
+                        bridge.closed(&uri);
                         owed.0.retain(|u| u != &uri);
 
                         let clear_params = PublishDiagnosticsParams {
@@ -305,6 +374,12 @@ fn main_loop(connection: Connection) -> Result<(), Box<dyn std::error::Error + S
                         owed.add_all(&document_store);
                     }
                 }
+                byld_channel::methods::CURSOR => bridge.cursor(not.params),
+                DidChangeConfiguration::METHOD => {
+                    if let Some(settings) = not.params.get("settings") {
+                        bridge.configure(settings);
+                    }
+                }
                 "exit" => {
                     eprintln!("[byld-lsp] Exit notification received.");
                     return Ok(());
@@ -313,7 +388,11 @@ fn main_loop(connection: Connection) -> Result<(), Box<dyn std::error::Error + S
                     eprintln!("[byld-lsp] Ignored notification: {}", not.method);
                 }
             },
-            Message::Response(_) => {}
+            Message::Response(response) => {
+                // The editor's answers to the server's own requests (its
+                // watchers' registration) need nothing more.
+                let _ = bridge.on_response(response, &connection.sender);
+            }
         }
     }
 
@@ -324,9 +403,31 @@ fn dispatch_request(
     connection: &Connection,
     document_store: &DocumentStore,
     projects: &ProjectCache,
+    bridge: &mut Bridge,
     req: Request,
 ) {
     match req.method.as_str() {
+        CodeLensRequest::METHOD => {
+            let (id, params) = match cast_request::<CodeLensRequest>(req) {
+                Ok(res) => res,
+                Err((id, err)) => {
+                    return send_invalid_params(connection, id, CodeLensRequest::METHOD, err);
+                }
+            };
+            let lenses = document_store
+                .get(&params.text_document.uri)
+                .map(|doc| capabilities::code_lens::handle_code_lens(&doc));
+            send_response(connection, Response::new_ok(id, lenses));
+        }
+        ExecuteCommand::METHOD => {
+            let (id, params) = match cast_request::<ExecuteCommand>(req) {
+                Ok(res) => res,
+                Err((id, err)) => {
+                    return send_invalid_params(connection, id, ExecuteCommand::METHOD, err);
+                }
+            };
+            send_response(connection, execute_command(bridge, id, params));
+        }
         HoverRequest::METHOD => {
             let (id, params) = match cast_request::<HoverRequest>(req) {
                 Ok(res) => res,
@@ -578,6 +679,41 @@ fn dispatch_request(
             );
             send_response(connection, err_response);
         }
+    }
+}
+
+/// Runs a command the server offers: only `byld.glowjar.show`.
+fn execute_command(
+    bridge: &mut Bridge,
+    id: lsp_server::RequestId,
+    params: lsp_types::ExecuteCommandParams,
+) -> Response {
+    if params.command != byld_channel::methods::SHOW_COMMAND {
+        return Response::new_err(
+            id,
+            ErrorCode::InvalidParams as i32,
+            format!("byld-lsp has no command `{}`", params.command),
+        );
+    }
+    let show = params
+        .arguments
+        .into_iter()
+        .next()
+        .map(serde_json::from_value::<byld_channel::methods::Show>);
+    match show {
+        Some(Ok(show)) => match bridge.show(show) {
+            Ok(shown) => Response::new_ok(id, shown),
+            Err((code, message)) => Response::new_err(id, code, message),
+        },
+        Some(Err(e)) => Response::new_err(id, ErrorCode::InvalidParams as i32, e.to_string()),
+        None => Response::new_err(
+            id,
+            ErrorCode::InvalidParams as i32,
+            format!(
+                "`{}` takes a file to show",
+                byld_channel::methods::SHOW_COMMAND
+            ),
+        ),
     }
 }
 

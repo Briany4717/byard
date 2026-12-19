@@ -14,13 +14,23 @@ byard-compiler.workspace = true
 # The project on disk and the check `byard check` runs, so the editor and the
 # command agree on what a project is and what is wrong with it.
 byard-project.workspace = true
-lsp-server = "0.7.9"
-lsp-types = "0.97.0"
+lsp-server.workspace = true
+lsp-types.workspace = true
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json.workspace = true
 dashmap = "6.1"
 toml.workspace = true
-url = "2.5.8"
+# The channel Glowjar connects to (RFC-0077 §8): its messages, framing,
+# discovery file and endpoint.
+byld-channel.workspace = true
+# The discovery folder's check, shared with the inspect protocol.
+byard-inspect-protocol.workspace = true
+# The main loop waits on the editor and on the channel at once (`select!`);
+# lsp-server's connection is a crossbeam channel already.
+crossbeam-channel.workspace = true
+# The channel's endpoint runs on a current-thread runtime of its own thread.
+tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "time", "macros"] }
+url.workspace = true
 
 [lints]
 workspace = true

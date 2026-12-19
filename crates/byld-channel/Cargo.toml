@@ -1,0 +1,45 @@
+[package]
+name = "byld-channel"
+description = "The channel between byld-lsp and Glowjar: its messages, framing, discovery files and a local transport only the same user can open"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# The discovery directory and its check, and the `[major, minor]` version,
+# which the channel shares with the inspect protocol (RFC-0077 §1).
+byard-inspect-protocol.workspace = true
+# The messages are the language server's own (base protocol, JSON-RPC), and
+# their positions, ranges and edits are its types.
+lsp-server.workspace = true
+lsp-types.workspace = true
+serde.workspace = true
+url.workspace = true
+serde_json.workspace = true
+# The endpoint is read and written on a current-thread runtime: a named pipe
+# on Windows takes a read and a write at once only with overlapped I/O, which
+# tokio gives on every platform alike.
+tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "time", "macros"] }
+
+# The user's uid, for the directory's owner and every peer's.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
+
+# The pipe's security descriptor: the current user's SID, from the process
+# token, as an SDDL string.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true

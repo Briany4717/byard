@@ -985,6 +985,43 @@ is attached at all, Glowjar edits files on disk itself (written to a temporary f
 renamed) and keeps its own undo list, and only for files no editor has open, which it
 cannot know without the server, so it asks the first time.
 
+*As built (G16, the server):* the channel's code is a crate of its own, `byld-channel`
+(messages, framing, discovery, transport, positions), which `byld-lsp` and Glowjar both
+depend on. Four things differ from the text above, each found on contact with the code:
+
+- The files go in a folder of their own, `byard/lsp/` (made and checked by the same
+  `prepare_dir`), as `lsp-<pid>.json` and `lsp-<pid>.sock`, not beside the apps':
+  `discovery::scan` reads every `.json` of the apps' folder as an app's file and reports
+  any other as a problem. The file names the channel version, the server's version, its
+  pid, the workspace's folders (`roots`, from `workspaceFolders` or `rootUri`), the
+  editor's name and the endpoint.
+- The endpoint runs on a current-thread tokio runtime on a thread of its own, the same
+  shape as the inspect server, with the same Unix and Windows rules (a socket of mode
+  `0600` with every peer's uid checked; a named pipe `byld-lsp-<pid>-<16 hex>` made as the
+  first instance, refusing remote clients, with a DACL for the user's SID, and checked by
+  Glowjar with `GetNamedPipeServerProcessId`). So the framing is the base protocol's,
+  written once more over tokio's streams in `byld_channel::frame`, with
+  `lsp_server::Message` as the type: a named pipe takes a read and a write at once only
+  with overlapped I/O, which `Message::read`'s blocking reader cannot give. The main loop
+  waits on the editor and the channel with `select!` and never on a connection.
+- Glowjar says `byld/hello` first (`channel`, `client`, `version`, and its `project`), and
+  the answer carries every open document with its text and version, rather than a
+  `byld/didOpen` for each after it: one answer, so no change can fall between the list
+  and the first `byld/didChange`. A hello of another major is refused with code `-32100`
+  and a message naming both versions; any other request before a hello with `-32101`.
+  Changes are forwarded after the server applied them, the same ranges in the same
+  order, and are not sent at all while no Glowjar has said hello.
+- The editor's options come in `initializationOptions.glowjar` (`path`, `cursor`,
+  `reveal`, and `channel: false` to keep the endpoint closed); a later
+  `workspace/didChangeConfiguration` with `byld.glowjar.path` changes the path. The
+  server serves "Open in Glowjar" itself, as the command `byld.glowjar.show` in its
+  `executeCommandProvider`, so the lens works in an editor with no Byard plugin: it
+  sends `byld/show` to the connected Glowjar whose project holds the file, or starts
+  Glowjar on the file (`glowjar <file>`, in a process group of its own, with nothing on
+  its standard streams) from the configured path, next to `byld-lsp`, on `PATH` or in
+  cargo's `bin` folder, and sends it the `byld/show` once it says hello; or it fails
+  with code `-32102` and a message naming `cargo install glowjar --version <version>`.
+
 **Plugins.** The VS Code extension and the JetBrains plugin each gain a command,
 **Open in Glowjar** (it runs `byard jar` in the workspace), a setting for the Glowjar
 executable next to `byld.lsp.serverPath` (`byld.glowjar.path`, empty for `byard jar`'s

@@ -27,6 +27,8 @@ members = [
     # and the server a running app inspects itself through.
     "crates/byard-inspect-protocol",
     "crates/byard-inspect",
+    # RFC-0077 §8: the channel between byld-lsp and Glowjar, shared by both.
+    "crates/byld-channel",
     # Glowjar, the design and inspection tool (RFC-0077, RFC-0078): an app
     # written in byld with a Rust controller.
     "crates/glowjar",
@@ -72,6 +74,7 @@ byard-project  = { path = "crates/byard-project", version = "0.2.0-beta.1" }
 byard-shared   = { path = "crates/byard-shared", version = "0.2.0-beta.1" }
 byard-inspect  = { path = "crates/byard-inspect", version = "0.2.0-beta.1" }
 byard-inspect-protocol = { path = "crates/byard-inspect-protocol", version = "0.2.0-beta.1" }
+byld-channel   = { path = "crates/byld-channel", version = "0.2.0-beta.1" }
 wgpu              = "29.0"
 pollster          = "0.4"
 crossbeam-channel = "0.5"
@@ -102,6 +105,13 @@ notify            = "8"
 # acceptance tests of RFC-0077 turn on `xtest` to press and type in an app's
 # window through the X server, as a person's input arrives.
 x11rb             = { version = "0.13", default-features = false }
+# The language server's types and messages: byld-lsp speaks them to the
+# editor, and byld-channel to Glowjar (RFC-0077 §8), so both name one version.
+lsp-server        = "0.7.9"
+lsp-types         = "0.97.0"
+# `file:` URIs and the paths they name, as an editor writes them on every
+# platform.
+url               = "2.5.8"
 
 [workspace.lints.rust]
 unsafe_code     = "deny"

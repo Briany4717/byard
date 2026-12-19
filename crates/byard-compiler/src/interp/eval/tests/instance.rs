@@ -540,6 +540,36 @@ fn var_text_binding_updates_after_mutation_and_tick() {
 }
 
 #[test]
+fn block_action_reads_its_own_lets() {
+    let parsed = parse(
+        "View C() {\n var title = \"a\"\n Text(\"{title}\")\n \
+         Button(\"+\") => {\n let next = title + \"b\"\n title = next + next\n }\n}",
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let view = &parsed.views[0];
+    let mut interp = Interpreter::new();
+    let Member::Var { name, init, .. } = &view.body[0] else {
+        panic!("expected var");
+    };
+    interp.define_var(name.clone(), init);
+    let bind = interp.bind_value(&element(&view.body[1]).content[0].value);
+    let action = element(&view.body[2]).action.as_ref().unwrap();
+    interp.eval_action(action).unwrap();
+    interp.tick();
+    assert_eq!(
+        interp.binding_value(bind),
+        Some(Value::Str("abab".to_string()))
+    );
+    // The binding ends with the block, so it does not leak into the next run.
+    interp.eval_action(action).unwrap();
+    interp.tick();
+    assert_eq!(
+        interp.binding_value(bind),
+        Some(Value::Str("ababbababb".to_string()))
+    );
+}
+
+#[test]
 fn let_memo_recomputes_when_its_source_changes() {
     let parsed = parse(
         "View C() {\n var count = 0\n let doubled = count\n Text(\"{doubled}\")\n Button(\"+\") => count++\n}",

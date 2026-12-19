@@ -118,6 +118,17 @@ struct Entry {
     info: NativeViewInfo,
     factory: fn() -> Box<dyn NativeView>,
     access_role: crate::access::AccessRole,
+    origin: Origin,
+}
+
+/// Where an entry came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// A view written in Rust, by its type.
+    Rust(std::any::TypeId),
+    /// A stand-in declared from a manifest, for a view whose Rust is not
+    /// linked.
+    Declared,
 }
 
 /// The registered views, in registration order.
@@ -125,17 +136,28 @@ static REGISTRY: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
 
 /// Registers `V` so `byld` can name it (RFC-0039).
 ///
-/// Registering the same name twice replaces nothing and adds nothing: the
-/// first registration wins and this returns `false`, because an app that
-/// registers two different views under one name has an ambiguity the engine
-/// cannot resolve for it, and silently picking one would make which widget
-/// appears depend on link order.
+/// Registering two different views under one name replaces nothing and adds
+/// nothing: the first registration wins and this returns `false`, because an
+/// app that registers two different views under one name has an ambiguity
+/// the engine cannot resolve for it, and silently picking one would make
+/// which widget appears depend on link order. Registering the same view
+/// again (a second app in the same process, as tests run) is `true` and
+/// changes nothing, and a view registered where a manifest only declared it
+/// (a stand-in, [`declare`]) takes the stand-in's place: the Rust that draws
+/// it is now linked.
 pub fn register<V: NativeViewMeta>() -> bool {
     let Ok(mut registry) = REGISTRY.write() else {
         return false;
     };
-    if registry.iter().any(|e| e.info.name == V::INFO.name) {
-        return false;
+    let origin = Origin::Rust(std::any::TypeId::of::<V>());
+    if let Some(at) = registry.iter().position(|e| e.info.name == V::INFO.name) {
+        match registry[at].origin {
+            same if same == origin => return true,
+            Origin::Declared => {
+                registry.remove(at);
+            }
+            Origin::Rust(_) => return false,
+        }
     }
     let mut info = V::INFO;
     // The commands are the Rust type's, read off the view itself: the catalog
@@ -146,6 +168,7 @@ pub fn register<V: NativeViewMeta>() -> bool {
         info,
         factory: V::create,
         access_role: V::ACCESS_ROLE,
+        origin,
     });
     true
 }
@@ -252,6 +275,7 @@ pub fn declare(
         },
         factory: || Box::new(StandIn),
         access_role: crate::access::AccessRole::Group,
+        origin: Origin::Declared,
     });
     true
 }
@@ -425,5 +449,51 @@ mod tests {
             "two views cannot share a name; the second registration is refused"
         );
         assert!(names().contains(&"RegistryProbe"));
+    }
+
+    struct Late;
+
+    impl NativeProps for Late {}
+
+    impl NativeView for Late {
+        fn render(&mut self, _layout: Layout, _cx: &mut RenderCtx<'_>) {}
+    }
+
+    impl NativeViewMeta for Late {
+        const INFO: NativeViewInfo = NativeViewInfo {
+            name: "RegistryLate",
+            props: &[],
+            events: &[],
+            commands: &[],
+        };
+        const ACCESS_ROLE: crate::access::AccessRole = crate::access::AccessRole::Button;
+        fn create() -> Box<dyn NativeView> {
+            Box::new(Self)
+        }
+    }
+
+    #[test]
+    fn a_view_registered_again_or_after_its_stand_in_is_the_real_one() {
+        // A manifest declared it before the app's Rust registered it.
+        assert!(declare("RegistryLate", &[], &[], &[]));
+        assert_eq!(
+            access_role("RegistryLate"),
+            Some(crate::access::AccessRole::Group)
+        );
+        assert!(
+            register::<Late>(),
+            "the real view takes the stand-in's place"
+        );
+        assert_eq!(
+            access_role("RegistryLate"),
+            Some(crate::access::AccessRole::Button)
+        );
+        // A second app in the process registers the same view.
+        assert!(register::<Late>());
+        assert!(
+            !declare("RegistryLate", &[], &[], &[]),
+            "a stand-in never replaces it"
+        );
+        assert_eq!(names().iter().filter(|n| **n == "RegistryLate").count(), 1);
     }
 }

@@ -22,8 +22,8 @@ use byard_compiler::Token;
 use byard_compiler::diagnostics::Span;
 use byard_compiler::parser::ParsedFile;
 use byard_compiler::parser::ast::{
-    Arg, Arm, Attr, AttrKind, ConstDecl, ElementNode, EnumDecl, Expr, FnDecl, Member, Param,
-    Pattern, RecordDecl, ResultArm, StrPart, Type, ViewDecl,
+    AnswerPattern, Arg, Arm, Attr, AttrKind, ConstDecl, ElementNode, EnumDecl, Expr, FnDecl,
+    Member, Param, Pattern, PreviewDecl, RecordDecl, ResultArm, StrPart, Type, ViewDecl,
 };
 
 use crate::syntax::tokens::Tokens;
@@ -352,6 +352,25 @@ impl Builder<'_> {
         for view in &parsed.views {
             self.view(view);
         }
+        for preview in &parsed.previews {
+            self.preview(preview);
+        }
+    }
+
+    /// A preview (RFC-0077 §7): what its answers give, and its call, which
+    /// is a use of the view it draws like any other call.
+    fn preview(&mut self, preview: &PreviewDecl) {
+        self.push();
+        for answer in &preview.answers {
+            for pattern in &answer.patterns {
+                if let AnswerPattern::Value(expr) = pattern {
+                    self.expr(expr);
+                }
+            }
+            self.expr(answer.result.value());
+        }
+        self.element(&preview.call);
+        self.pop();
     }
 
     fn record(&mut self, decl: &RecordDecl) {

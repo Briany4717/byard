@@ -10,6 +10,7 @@ mod examples;
 mod folding;
 mod package_language;
 mod package_names;
+mod previews;
 mod project;
 mod references;
 mod signature_help;

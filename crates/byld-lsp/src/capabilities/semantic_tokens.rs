@@ -3,7 +3,8 @@
 use byard_compiler::Symbol;
 use byard_compiler::diagnostics::Span;
 use byard_compiler::parser::ast::{
-    Attr, AttrKind, ElementNode, Expr, Member, Param, StrPart, ViewDecl,
+    AnswerPattern, AnswerResult, Attr, AttrKind, ElementNode, Expr, Member, Param, PreviewDecl,
+    StrPart, ViewDecl,
 };
 use lsp_types::{
     SemanticToken, SemanticTokenModifier, SemanticTokenType, SemanticTokens, SemanticTokensLegend,
@@ -119,6 +120,11 @@ pub fn handle_semantic_tokens(doc: &Document) -> Option<SemanticTokensResult> {
     // 3. Views and their members
     for view in &doc.parsed.views {
         collect_view_tokens(view, &doc.content, &mut raw_tokens);
+    }
+
+    // Previews (RFC-0077 §7).
+    for preview in &doc.parsed.previews {
+        collect_preview_tokens(preview, &doc.content, &mut raw_tokens);
     }
 
     // Sort tokens by start position to ensure proper delta encoding
@@ -463,6 +469,101 @@ fn collect_fn_tokens(
         });
     }
     collect_expr_tokens(body, out);
+}
+
+/// A preview (RFC-0077 §7): `preview`, `answer` and the words of a clause
+/// (`after`, `ok`, `err`, `items`, `every`) as keywords, the answered
+/// controller as a class and its method as a function, and the options,
+/// values and call as anywhere else. The clause's words are contextual and
+/// have no node of their own, so each is found in the stretch of text the
+/// grammar puts it in, where no other word can be.
+fn collect_preview_tokens(preview: &PreviewDecl, content: &str, out: &mut Vec<RawToken>) {
+    let keyword = |span: Span| RawToken {
+        span,
+        token_type: 0, // KEYWORD
+        modifiers: 0,
+    };
+    out.push(keyword(Span::new(
+        preview.span.start,
+        preview.span.start + PREVIEW.len() as u32,
+    )));
+    collect_attr_tokens(&preview.attrs, out);
+    for answer in &preview.answers {
+        out.push(keyword(Span::new(
+            answer.span.start,
+            answer.span.start + ANSWER.len() as u32,
+        )));
+        let target = answer.target_span;
+        let controller_end = target.start + answer.controller.as_str().len() as u32;
+        out.push(RawToken {
+            span: Span::new(target.start, controller_end),
+            token_type: 9, // CLASS
+            modifiers: 0,
+        });
+        out.push(RawToken {
+            span: Span::new(
+                target
+                    .end
+                    .saturating_sub(answer.method.as_str().len() as u32),
+                target.end,
+            ),
+            token_type: 2, // FUNCTION
+            modifiers: 0,
+        });
+        let mut after_patterns = target.end;
+        for pattern in &answer.patterns {
+            match pattern {
+                AnswerPattern::Any(span) => after_patterns = span.end,
+                AnswerPattern::Value(value) => {
+                    after_patterns = value.span().end;
+                    collect_expr_tokens(value, out);
+                }
+            }
+        }
+        let value = answer.result.value();
+        let value_span = value.span();
+        if answer.after_ms.is_some()
+            && let Some(span) = word_between(content, after_patterns, value_span.start, "after")
+        {
+            out.push(keyword(span));
+        }
+        let opener = match &answer.result {
+            AnswerResult::Ok(_) => "ok",
+            AnswerResult::Err(_) => "err",
+            AnswerResult::Items { .. } => "items",
+        };
+        if let Some(span) = word_between(content, after_patterns, value_span.start, opener) {
+            out.push(keyword(span));
+        }
+        collect_expr_tokens(value, out);
+        if let AnswerResult::Items {
+            every_ms: Some(_), ..
+        } = &answer.result
+            && let Some(span) = word_between(content, value_span.end, answer.span.end, "every")
+        {
+            out.push(keyword(span));
+        }
+    }
+    collect_element_tokens(&preview.call, out);
+}
+
+/// The word that opens a preview.
+const PREVIEW: &str = "preview";
+/// The word that opens an `answer` clause.
+const ANSWER: &str = "answer";
+
+/// Where the last whole word `word` is in `content` between byte `from` and
+/// byte `to`.
+fn word_between(content: &str, from: u32, to: u32, word: &str) -> Option<Span> {
+    let text = content.get(from as usize..to as usize)?;
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let at = text.rmatch_indices(word).map(|(at, _)| at).find(|&at| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + word.len()..].chars().next();
+        !before.is_some_and(is_word) && !after.is_some_and(is_word)
+    })?;
+    let start = from + at as u32;
+    Some(Span::new(start, start + word.len() as u32))
 }
 
 fn collect_element_tokens(el: &ElementNode, out: &mut Vec<RawToken>) {

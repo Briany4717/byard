@@ -7,13 +7,23 @@ use lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position};
 
 use crate::semantic::symbols::{PackageIndex, qualified_target};
 use crate::state::document::Document;
-use crate::syntax::ast_utils::{HoverTarget, find_hover_target};
+use crate::syntax::ast_utils::{HoverTarget, find_hover_target, span_contains};
 
 /// Handles a hover request at a specific document position.
 #[must_use]
 pub fn handle_hover(doc: &Document, pos: Position) -> Option<Hover> {
     let offset = doc.line_index.position_to_offset(&doc.content, pos)?;
-    let target = find_hover_target(&doc.parsed.views, offset);
+    if let Some(docs) = preview_hover_docs(doc, offset) {
+        return Some(Hover {
+            contents: HoverContents::Markup(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: docs,
+            }),
+            range: None,
+        });
+    }
+    let target =
+        preview_call_target(doc, offset).or_else(|| find_hover_target(&doc.parsed.views, offset));
     // A constant, an enum or one of its cases (RFC-0055), unless the cursor is
     // on an element or an attribute name, which can be spelled the same
     // (`gap: gap`).
@@ -58,6 +68,60 @@ pub fn handle_hover(doc: &Document, pos: Position) -> Option<Hover> {
             value: docs,
         }),
         range: None,
+    })
+}
+
+/// What a hover on a preview's name or on one of its `answer` clauses says
+/// (RFC-0077 §7): the preview's address and its options, or what the clause
+/// answers and what the call would do unanswered.
+fn preview_hover_docs(doc: &Document, offset: usize) -> Option<String> {
+    let preview = doc
+        .parsed
+        .previews
+        .iter()
+        .find(|p| span_contains(p.span, offset))?;
+    if span_contains(preview.name_span, offset) {
+        let head = doc
+            .content
+            .get(preview.span.start as usize..preview.body_span.start as usize)?
+            .trim_end();
+        let address = format!("{}/{}", preview.call.name, preview.name);
+        return Some(format!(
+            "```byld\n{head}\n```\n\nThe preview `{address}`: the view `{}` with sample \
+             values, drawn by `byard shot --preview \"{address}\"`. A preview is never part \
+             of a shipped app.",
+            preview.call.name
+        ));
+    }
+    let answer = preview
+        .answers
+        .iter()
+        .find(|a| span_contains(a.target_span, offset))?;
+    let target = format!("{}.{}", answer.controller, answer.method);
+    let unanswered = match answer.controller.as_str() {
+        "Store" => "Unanswered, it reads and writes an empty store kept in memory.",
+        "Json" => "Unanswered, it runs as it does in the app.",
+        _ => "Unanswered, it does not run: it stays pending and is listed as not run.",
+    };
+    let methods = byard_compiler::preview::capability_methods(answer.controller.as_str())
+        .map(|methods| format!(" The capability's methods: `{}`.", methods.join("`, `")))
+        .unwrap_or_default();
+    Some(format!(
+        "```byld\nanswer {target}\n```\n\nWhat a call of `{target}` gives while this \
+         preview runs; the first clause that matches the call's arguments answers it. \
+         {unanswered}{methods}"
+    ))
+}
+
+/// The view a preview draws, when the cursor is on the name of its call.
+fn preview_call_target(doc: &Document, offset: usize) -> Option<HoverTarget> {
+    let preview = doc
+        .parsed
+        .previews
+        .iter()
+        .find(|p| span_contains(p.call.spans.name, offset))?;
+    Some(HoverTarget::Intrinsic {
+        name: preview.call.name.to_string(),
     })
 }
 

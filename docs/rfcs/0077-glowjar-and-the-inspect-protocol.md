@@ -11,7 +11,7 @@
      into §7.
 - **Author(s):** Briany4717
 - **Created:** 2026-12-17
-- **Last updated:** 2026-12-17
+- **Last updated:** 2026-12-19
 - **Depends on:** RFC-0002 (the interpreter), RFC-0006 (the CLI and the dev runner),
   RFC-0007 (user view instances), RFC-0013 (telemetry), RFC-0028 (the controller
   boundary), RFC-0030 (the HUD and owner attribution), RFC-0042 (the accessibility
@@ -723,6 +723,21 @@ persistent texture (RFC-0069 §10a) with a new `RenderCtx::draw_frame(key, &Rend
 size)`. That method runs the same encoder the window uses, into the texture, on the
 device Glowjar already has: no second device, no copy across processes, and no external
 texture (RFC-0069 §10b is for textures from another device or API).
+
+*As built (G09):* the method is `RenderCtx::draw_frame(key, frame, size, dest)`. `frame`
+is an `Option<&Arc<RenderFrame>>`: the preview thread hands a frame once, when it rendered
+a new one, and every frame after that draws the texture as it was left, which costs the
+quad and nothing more. `size` is a `FrameSize`, the frame's logical size and the scale to
+draw at relative to the window (the canvas's zoom; the encoder multiplies it by the
+window's own scale, so a zoomed preview's text is drawn at the zoom rather than stretched;
+a side past 4096 pixels lowers the scale). The encoder
+gives each such texture a surface of its own among its targets, the state a second
+window has, shares every pipeline and atlas with the window, encodes the frame into it
+and submits it before the window's frame, in one round with it. The texture is kept in
+the surface's format. A native view is made from `Default` by the registry, so it is
+given the preview thread through `App::share` and takes it in `attach` with
+`AttachCtx::shared`: a value shared per app, not per process, so two apps in one process
+(two tests) do not see each other's.
 
 *As built (G08):* what Glowjar calls to draw one is the same short path `byard shot
 --preview` takes. `resolve_program` fills `ResolvedProgram::previews`; a preview is

@@ -72,6 +72,7 @@ mod native_view_commands;
 mod native_view_element;
 mod native_view_input;
 mod native_view_keyboard;
+mod native_view_shared;
 mod native_view_texture;
 mod native_view_wake;
 mod navigation;

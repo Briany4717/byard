@@ -214,6 +214,20 @@ impl TextureFormat {
         }
     }
 
+    /// The format of this enum that `format` is, if it is one: what a frame
+    /// drawn into a texture is kept in, the format of the surface it is shown
+    /// on ([`RenderCtx::draw_frame`]).
+    #[must_use]
+    pub(crate) const fn from_wgpu(format: wgpu::TextureFormat) -> Option<Self> {
+        match format {
+            wgpu::TextureFormat::Rgba8UnormSrgb => Some(Self::Rgba8Srgb),
+            wgpu::TextureFormat::Rgba8Unorm => Some(Self::Rgba8Unorm),
+            wgpu::TextureFormat::Bgra8UnormSrgb => Some(Self::Bgra8Srgb),
+            wgpu::TextureFormat::Bgra8Unorm => Some(Self::Bgra8Unorm),
+            _ => None,
+        }
+    }
+
     /// The `wgpu` format the engine allocates this as.
     #[must_use]
     pub(crate) const fn to_wgpu(self) -> wgpu::TextureFormat {
@@ -249,6 +263,69 @@ impl TextureDesc {
         (self.size.0 as u64)
             .saturating_mul(self.size.1 as u64)
             .saturating_mul(self.format.bytes_per_pixel() as u64)
+    }
+}
+
+/// The size a frame is drawn at into a texture ([`RenderCtx::draw_frame`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameSize {
+    /// The frame's own size in logical pixels: what it was rendered for.
+    pub logical: (f32, f32),
+    /// How many of the window's logical pixels one of the frame's takes: the
+    /// zoom it is shown at. The engine multiplies it by the window's own
+    /// scale, so the texture has a pixel for every pixel it covers on screen
+    /// and its text stays sharp at any zoom.
+    pub scale: f32,
+}
+
+impl FrameSize {
+    /// The largest side, in physical pixels, a frame is drawn at. A frame
+    /// asked for larger is drawn at a lower scale, so a zoomed preview never
+    /// asks the device for a texture it cannot make.
+    pub const MAX_SIDE: u32 = 4096;
+
+    /// `logical` pixels shown at `scale` window pixels each.
+    #[must_use]
+    pub const fn new(logical: (f32, f32), scale: f32) -> Self {
+        Self { logical, scale }
+    }
+
+    /// This size on a window whose own scale is `window`: the texture's
+    /// pixels per logical pixel of the frame.
+    #[must_use]
+    pub fn on_window(self, window: f32) -> Self {
+        Self {
+            logical: self.logical,
+            scale: self.scale * window,
+        }
+    }
+
+    /// The scale actually drawn at: `scale`, lowered until neither side
+    /// passes [`MAX_SIDE`](Self::MAX_SIDE); `0` for a size or scale that
+    /// is not a positive finite number, which draws nothing.
+    #[must_use]
+    pub fn effective_scale(&self) -> f32 {
+        let (w, h) = self.logical;
+        let ok = |v: f32| v.is_finite() && v > 0.0;
+        if !(ok(w) && ok(h) && ok(self.scale)) {
+            return 0.0;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let max = Self::MAX_SIDE as f32;
+        self.scale.min(max / w).min(max / h)
+    }
+
+    /// The texture's size in physical pixels, `(0, 0)` when nothing is drawn.
+    #[must_use]
+    pub fn physical(&self) -> (u32, u32) {
+        let scale = self.effective_scale();
+        if scale <= 0.0 {
+            return (0, 0);
+        }
+        // Bounded by `MAX_SIDE` above, and at least one pixel.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let side = |v: f32| ((v * scale).ceil() as u32).clamp(1, Self::MAX_SIDE);
+        (side(self.logical.0), side(self.logical.1))
     }
 }
 
@@ -364,6 +441,20 @@ pub enum OwnedTextureSource {
         /// Tightly packed pixels for that rectangle, row-major.
         pixels: Vec<u8>,
     },
+    /// Draw `frame` into the persistent texture `key` of `view`, made at
+    /// `size` in the surface's own format (RFC-0077 §7): the encoder runs on
+    /// the frame as it runs on a window's, into that texture, before the
+    /// frame that asked is drawn.
+    Frame {
+        /// The view that owns the texture.
+        view: NativeViewId,
+        /// Its key within that view.
+        key: TextureKey,
+        /// The frame to draw, shared with whatever rendered it.
+        frame: std::sync::Arc<crate::frame::RenderFrame>,
+        /// The size to draw it at.
+        size: FrameSize,
+    },
     /// Release the persistent texture `key` of `view` (RFC-0069 §10a).
     Release {
         /// The view that owned it.
@@ -456,6 +547,17 @@ impl OwnedTextureSource {
                 key: *key,
                 rect: *rect,
                 pixels: pixels.clone(),
+            }),
+            Self::Frame {
+                view,
+                key,
+                frame,
+                size,
+            } => Some(Self::Frame {
+                view: *view,
+                key: *key,
+                frame: std::sync::Arc::clone(frame),
+                size: *size,
             }),
             Self::Release { view, key } => Some(Self::Release {
                 view: *view,
@@ -954,6 +1056,61 @@ impl<'frame> RenderCtx<'frame> {
         self.batches.set_last_texture(PersistentTextureId {
             view: self.view,
             key: texture.key(),
+        });
+    }
+
+    /// Draws `frame` into the persistent texture `key` and shows the texture
+    /// in `dest` (RFC-0077 §7).
+    ///
+    /// The engine runs the same encoder a window's frame goes through, into
+    /// the texture, on the device it already has, before the frame this view
+    /// is part of is drawn: a view that shows another program's picture (a
+    /// preview of a view) draws it this way rather than as pixels it read
+    /// back. With `frame` `None`, the texture is drawn as the last frame left
+    /// it, which costs nothing on the GPU but the quad. A texture the engine
+    /// evicted is said so through
+    /// [`NativeView::on_texture_lost`](super::NativeView::on_texture_lost),
+    /// and the view hands the frame again.
+    ///
+    /// Text and shapes are drawn at `size`'s scale times the window's, so a
+    /// frame shown zoomed is drawn at the zoom rather than stretched.
+    pub fn draw_frame(
+        &mut self,
+        key: TextureKey,
+        frame: Option<&std::sync::Arc<crate::frame::RenderFrame>>,
+        size: FrameSize,
+        dest: Layout,
+    ) {
+        if size.physical() == (0, 0) {
+            return;
+        }
+        self.textures.push(TextureRequest {
+            id: 0,
+            source: match frame {
+                Some(frame) => OwnedTextureSource::Frame {
+                    view: self.view,
+                    key,
+                    frame: std::sync::Arc::clone(frame),
+                    size,
+                },
+                None => OwnedTextureSource::Touch {
+                    view: self.view,
+                    key,
+                },
+            },
+        });
+        let handle = self.pipeline::<crate::encoder::texture_quad::TextureQuadPipeline>();
+        self.emit(
+            handle,
+            &[crate::encoder::texture_quad::TextureQuadInstance::new(
+                dest.rect,
+                // The texture is the frame's own size, so it fills `dest`.
+                [1.0, 1.0, 0.0, 0.0],
+            )],
+        );
+        self.batches.set_last_texture(PersistentTextureId {
+            view: self.view,
+            key,
         });
     }
 

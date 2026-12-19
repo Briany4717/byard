@@ -420,6 +420,7 @@ impl App {
             let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
             interp.set_dispatcher(dispatcher);
         }
+        interp.set_native_shared(self.shared);
         interp.set_asset_root(assets);
         // `after` and `every` count the shot's own frames, not the real time
         // they take to draw.

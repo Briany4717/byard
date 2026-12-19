@@ -1138,6 +1138,9 @@ pub struct Interpreter {
     /// Shared wake state for [`Wake`](byard_core::Wake) handles handed to
     /// native views in `attach`.
     wake_hub: std::sync::Arc<byard_core::relay::WakeHub>,
+    /// What the app shares with its native views, handed to each in
+    /// `attach` (RFC-0077 §7).
+    native_shared: byard_core::render::Shared,
     /// Per-tick wake flags for the interpreter.
     wake_state: WakeState,
     /// Native-view slots painted during the current surface's render walk.
@@ -1975,6 +1978,12 @@ impl Interpreter {
     /// never remounts. Returns `true` if a cached asset matched `path`.
     pub fn invalidate_vector_asset(&mut self, path: &std::path::Path) -> bool {
         self.vector_jit.invalidate_path(path)
+    }
+
+    /// Sets what the app shares with its native views: each view mounted
+    /// after this can take a value of it in `attach` (RFC-0077 §7).
+    pub fn set_native_shared(&mut self, shared: byard_core::render::Shared) {
+        self.native_shared = shared;
     }
 
     /// Sets the project's directory, which a relative path given to `Image`

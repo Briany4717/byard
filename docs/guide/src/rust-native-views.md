@@ -242,6 +242,19 @@ impl NativeView for Thumbnail {
   next time it has the pixels. The engine budgets them per view, so one view with many
   pictures does not spend every other view's share.
 
+A view can also show another Byard frame, such as a preview of a view rendered on a thread
+of the app's own: `cx.draw_frame(key, Some(&frame), FrameSize::new((w, h), scale), rect)`
+hands an `Arc<RenderFrame>` to the engine, which draws it into the texture with the same
+encoder a window uses, before the window's frame, and shows it in `rect`. `zoom` is how
+many of the window's logical pixels one of the frame's takes; the engine multiplies it by the
+window's own scale, so text stays sharp at any zoom. Pass `None` for the frame on the frames after, and the texture is
+drawn as it was left.
+
+A view is made from `Default`, so what it needs from the rest of the app (the thread that
+renders those frames) is shared with `App::share(Arc::new(thing))` and taken in `attach`
+with `cx.shared::<Thing>()`. Each app has its own set; a view of an app that shared
+nothing gets `None`.
+
 ## Sharing GPU memory without a copy (`external-textures`)
 
 When another renderer (a web engine, a video decoder, a camera, or a separate GPU

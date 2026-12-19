@@ -79,6 +79,7 @@ pub mod clip_mask;
 pub mod decorated_box;
 #[cfg(feature = "external-textures")]
 pub mod external_texture;
+mod frame_texture;
 pub mod gpu_timer;
 pub mod group;
 pub mod instance_arena;
@@ -611,6 +612,9 @@ pub struct EncoderSubsystem {
     /// same round (the glyph atlas trim, the image cache's eviction) waits for
     /// [`end_round`](Self::end_round).
     round_open: bool,
+    /// The surfaces frames are drawn into for native views (RFC-0077 §7),
+    /// by the texture they end in.
+    frame_targets: frame_texture::FrameTargets,
 }
 
 impl EncoderSubsystem {
@@ -1101,6 +1105,7 @@ impl EncoderSubsystem {
             parked: Vec::new(),
             next_target_key: 1,
             round_open: false,
+            frame_targets: frame_texture::FrameTargets::default(),
         })
     }
 
@@ -1804,7 +1809,10 @@ impl EncoderSubsystem {
                             *desc,
                         );
                     }
-                    crate::render::OwnedTextureSource::Touch { view, key } => {
+                    // Drawn into its texture before this frame was encoded;
+                    // here it is only used, like a touch.
+                    crate::render::OwnedTextureSource::Frame { view, key, .. }
+                    | crate::render::OwnedTextureSource::Touch { view, key } => {
                         self.persistent_textures
                             .touch(crate::render::PersistentTextureId {
                                 view: *view,
@@ -1833,11 +1841,13 @@ impl EncoderSubsystem {
                             key: *key,
                         };
                         self.persistent_textures.release(id);
+                        self.release_frame_target(id);
                         #[cfg(feature = "external-textures")]
                         self.external_textures.release(id, &self.queue);
                     }
                     crate::render::OwnedTextureSource::ReleaseView { view } => {
                         self.persistent_textures.release_view(*view);
+                        self.release_frame_targets_of(*view);
                         #[cfg(feature = "external-textures")]
                         self.external_textures.release_view(*view);
                     }
@@ -1962,9 +1972,11 @@ impl EncoderSubsystem {
         // sampled it: a write is occasional, a stale image is forever.
         #[cfg(feature = "external-textures")]
         let persistent_changed = self.persistent_textures.changed_this_frame()
-            || self.external_textures.changed_this_frame();
+            || self.external_textures.changed_this_frame()
+            || self.frame_targets.take_drawn();
         #[cfg(not(feature = "external-textures"))]
-        let persistent_changed = self.persistent_textures.changed_this_frame();
+        let persistent_changed =
+            self.persistent_textures.changed_this_frame() || self.frame_targets.take_drawn();
 
         if self.t.persistent.is_none() {
             self.t.persistent = Some(PersistentTarget::new(
@@ -2380,38 +2392,56 @@ impl EncoderSubsystem {
         // the failure the font-agreement rule (see `FontTable`) forbids: every
         // string laid out to the wrong width, nothing visibly broken.
         self.text_pipeline.register_fonts(frame.fonts());
-        let cmd = self.encode_frame_with_decorations(
-            target,
-            frame.instances(),
-            frame.texts(),
-            frame.decorated(),
-            frame.textures(),
-            frame.vector_instances(),
-            CanvasPools {
-                shapes: frame.canvas_shapes(),
-                records: frame.shape_records(),
-                fills: frame.fills(),
-                fill_depths: frame.fill_depths(),
-            },
-            frame.ripples(),
-            frame.atlas_uploads(),
-            (frame.backdrops(), frame.backdrop_marks()),
-            frame_draw_depths(frame),
-            frame_clips(frame),
-            FrameDirty {
-                instances: frame.instances_dirty(),
-                // A rotated group's changed regions are known upright, not
-                // where its rotation puts them on screen: draw such a frame whole.
-                full: frame.wants_full_redraw() || frame.has_rotated_group(),
-            },
-            frame.layer_marks(),
-            frame.groups(),
-            NativeFrameData {
-                batches: frame.native_batches(),
-                textures: frame.native_textures(),
-            },
-            frame.dev_base(),
-        )?;
+        // Frames native views draw into textures (RFC-0077 §7) are drawn
+        // first, so this frame samples what they drew. In one round with it,
+        // so the glyph atlas and the image cache keep what both use.
+        let own_round = !self.round_open
+            && frame
+                .native_textures()
+                .iter()
+                .any(|r| matches!(r.source, crate::render::OwnedTextureSource::Frame { .. }));
+        if own_round {
+            self.begin_round();
+        }
+        let drawn = self.draw_requested_frames(frame.native_textures());
+        let cmd = drawn.and_then(|()| {
+            self.encode_frame_with_decorations(
+                target,
+                frame.instances(),
+                frame.texts(),
+                frame.decorated(),
+                frame.textures(),
+                frame.vector_instances(),
+                CanvasPools {
+                    shapes: frame.canvas_shapes(),
+                    records: frame.shape_records(),
+                    fills: frame.fills(),
+                    fill_depths: frame.fill_depths(),
+                },
+                frame.ripples(),
+                frame.atlas_uploads(),
+                (frame.backdrops(), frame.backdrop_marks()),
+                frame_draw_depths(frame),
+                frame_clips(frame),
+                FrameDirty {
+                    instances: frame.instances_dirty(),
+                    // A rotated group's changed regions are known upright, not
+                    // where its rotation puts them on screen: draw such a frame whole.
+                    full: frame.wants_full_redraw() || frame.has_rotated_group(),
+                },
+                frame.layer_marks(),
+                frame.groups(),
+                NativeFrameData {
+                    batches: frame.native_batches(),
+                    textures: frame.native_textures(),
+                },
+                frame.dev_base(),
+            )
+        });
+        if own_round {
+            self.end_round();
+        }
+        let cmd = cmd?;
         self.t.last_relay_version = frame.version();
         Ok(cmd)
     }

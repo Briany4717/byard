@@ -269,13 +269,24 @@ pub trait NativeProps {
 /// logic thread (RFC-0070 §3).
 pub struct AttachCtx<'a> {
     wake: &'a Wake,
+    shared: Option<&'a super::Shared>,
 }
 
 impl<'a> AttachCtx<'a> {
-    /// Creates an attach context carrying `wake`.
+    /// Creates an attach context carrying `wake`, with nothing shared.
     #[must_use]
     pub const fn new(wake: &'a Wake) -> Self {
-        Self { wake }
+        Self { wake, shared: None }
+    }
+
+    /// Creates an attach context carrying `wake` and the values the app
+    /// shares with its native views (RFC-0077 §7).
+    #[must_use]
+    pub const fn with_shared(wake: &'a Wake, shared: &'a super::Shared) -> Self {
+        Self {
+            wake,
+            shared: Some(shared),
+        }
     }
 
     /// Returns a [`Wake`] handle that asks for a frame, or for this native
@@ -283,6 +294,13 @@ impl<'a> AttachCtx<'a> {
     #[must_use]
     pub fn wake(&self) -> Wake {
         self.wake.clone()
+    }
+
+    /// The value of type `T` the app shared with its native views, if it
+    /// shared one (`App::share`).
+    #[must_use]
+    pub fn shared<T: std::any::Any + Send + Sync>(&self) -> Option<std::sync::Arc<T>> {
+        self.shared?.get::<T>()
     }
 }
 

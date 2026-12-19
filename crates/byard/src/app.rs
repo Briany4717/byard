@@ -106,6 +106,8 @@ pub struct App {
     /// [`reserved`](Self::reserved) is: a builder step that returns `Self`
     /// cannot fail, and a name collision is too consequential to drop.
     duplicate_views: Vec<&'static str>,
+    /// What the app shares with its native views ([`App::share`]).
+    pub(crate) shared: byard_core::render::Shared,
     /// Whether the running app follows its project's files: see
     /// [`hot_reload`](App::hot_reload).
     hot_reload: bool,
@@ -166,6 +168,7 @@ impl App {
             size: (1280, 720),
             reserved: Vec::new(),
             duplicate_views: Vec::new(),
+            shared: byard_core::render::Shared::new(),
             hot_reload: false,
             #[cfg(feature = "inspect")]
             inspect: false,
@@ -351,6 +354,20 @@ impl App {
             return self;
         }
         self.provided.push(Arc::new(controller));
+        self
+    }
+
+    /// Shares `value` with the app's native views: a view takes it in
+    /// [`NativeView::attach`](byard_core::render::NativeView::attach) with
+    /// `cx.shared::<T>()` (RFC-0077 §7). One value per type; sharing a type
+    /// again replaces the first.
+    ///
+    /// For a view that draws what another part of the app computes, such as
+    /// frames rendered on a thread of the app's own. A view's data still
+    /// comes from byld through its props, and its I/O through a controller.
+    #[must_use]
+    pub fn share<T: std::any::Any + Send + Sync>(mut self, value: Arc<T>) -> Self {
+        self.shared.insert(value);
         self
     }
 
@@ -648,6 +665,7 @@ impl App {
                 hook: self.on_fault,
             },
             on_memory_pressure: self.on_memory_pressure,
+            shared: self.shared,
             #[cfg(feature = "inspect")]
             inspect: self.inspect.then(|| crate::inspect::Inspect::new(place)),
             mods: byard_core::KeyModifiers::default(),
@@ -1020,6 +1038,9 @@ struct Host {
     /// Optional Rust memory-pressure callback: taken by the logic thread when
     /// it starts.
     on_memory_pressure: Option<MemoryPressureHook>,
+    /// What the app shares with its native views: taken by the logic thread
+    /// when it starts.
+    shared: byard_core::render::Shared,
     /// The inspect server, when the app asked for one (RFC-0077): started with
     /// the engine, dropped when the app exits, which tells every tool `bye`.
     #[cfg(feature = "inspect")]
@@ -1699,6 +1720,7 @@ impl Host {
         let app_id = self.app_id.clone();
         let faults = std::mem::take(&mut self.faults);
         let on_memory_pressure = self.on_memory_pressure.take();
+        let shared = std::mem::take(&mut self.shared);
 
         let platform_channels =
             has_platform.then(|| (engine.platform_change_sender(), engine.input_sender()));
@@ -1720,6 +1742,7 @@ impl Host {
                 interp.set_memory_pressure_hook(hook);
             }
             interp.set_dispatcher(dispatcher);
+            interp.set_native_shared(shared);
             interp.set_asset_root(assets);
             // Copy, cut and paste in a `TextField` (RFC-0041 §3). Opens
             // nothing until the first of them is used.

@@ -272,7 +272,7 @@ impl Interpreter {
         if let Some(mut view) = byard_core::render::registry::create(name) {
             let wake_slot = std::sync::Arc::new(byard_core::relay::WakeSlot::new());
             let wake = self.wake_hub.wake_for(&wake_slot);
-            let cx = byard_core::render::AttachCtx::new(&wake);
+            let cx = byard_core::render::AttachCtx::with_shared(&wake, &self.native_shared);
             view.attach(&cx);
             self.native_views.push(Some(NativeEntry {
                 view,

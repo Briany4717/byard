@@ -95,6 +95,7 @@ where
 struct TreeOut<'i, N, E> {
     id: Option<u64>,
     frame: u64,
+    window: Option<[f32; 2]>,
     names: Seq<N>,
     instances: &'i [Instance],
     elements: Seq<E>,
@@ -106,12 +107,15 @@ where
     E: Iterator<Item = Element<'e>> + Clone,
 {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut s = serializer.serialize_struct("Tree", 6)?;
+        let mut s = serializer.serialize_struct("Tree", 7)?;
         s.serialize_field("t", "tree")?;
         if let Some(id) = self.id {
             s.serialize_field("id", &id)?;
         }
         s.serialize_field("frame", &self.frame)?;
+        if let Some(window) = &self.window {
+            s.serialize_field("window", window)?;
+        }
         s.serialize_field("names", &self.names)?;
         s.serialize_field("instances", self.instances)?;
         s.serialize_field("elements", &self.elements)?;
@@ -120,8 +124,9 @@ where
 }
 
 /// Appends a `tree` message to `out` as one line: the answer to the `watch`
-/// `id`, when it answers one, with the whole names table, every instance and
-/// every element, a parent before its children.
+/// `id`, when it answers one, the window's size when it is known, with the
+/// whole names table, every instance and every element, a parent before its
+/// children.
 ///
 /// # Errors
 ///
@@ -129,6 +134,7 @@ where
 pub fn write_tree<'n, 'e, N, E>(
     id: Option<u64>,
     frame: u64,
+    window: Option<[f32; 2]>,
     names: N,
     instances: &[Instance],
     elements: E,
@@ -144,6 +150,7 @@ where
         &TreeOut {
             id,
             frame,
+            window,
             names: Seq(names.into_iter()),
             instances,
             elements: Seq(elements.into_iter()),
@@ -155,6 +162,7 @@ where
 /// The fields of an `ops` message, as [`write_ops`] takes them.
 struct OpsOut<'i, N, O> {
     frame: u64,
+    window: Option<[f32; 2]>,
     names: Option<Seq<N>>,
     instances: Option<&'i [Instance]>,
     ops: Seq<O>,
@@ -166,9 +174,12 @@ where
     O: Iterator<Item = Op<'o>> + Clone,
 {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut s = serializer.serialize_struct("Ops", 5)?;
+        let mut s = serializer.serialize_struct("Ops", 6)?;
         s.serialize_field("t", "ops")?;
         s.serialize_field("frame", &self.frame)?;
+        if let Some(window) = &self.window {
+            s.serialize_field("window", window)?;
+        }
         if let Some(names) = &self.names {
             s.serialize_field("names", names)?;
         }
@@ -180,8 +191,8 @@ where
     }
 }
 
-/// Appends an `ops` message to `out` as one line: the names appended to the
-/// table (left out when there are none), every instance when they changed,
+/// Appends an `ops` message to `out` as one line: the window's size when it
+/// changed, the names appended to the table (left out when there are none), every instance when they changed,
 /// and the operations in the order [`Op`] gives.
 ///
 /// # Errors
@@ -189,6 +200,7 @@ where
 /// As [`encode_line`].
 pub fn write_ops<'n, 'o, N, O>(
     frame: u64,
+    window: Option<[f32; 2]>,
     names: N,
     instances: Option<&[Instance]>,
     ops: O,
@@ -204,6 +216,7 @@ where
     encode_line(
         &OpsOut {
             frame,
+            window,
             names: (names.len() > 0).then_some(Seq(names)),
             instances,
             ops: Seq(ops.into_iter()),
@@ -456,6 +469,7 @@ mod tests {
             }),
             rect: [1.0, 2.0, 3.0, 4.0],
             text: Cow::Borrowed(text),
+            row: None,
         }
     }
 
@@ -484,6 +498,7 @@ mod tests {
         let tree = Tree {
             id: Some(4),
             frame: 7,
+            window: Some([1100.0, 720.5]),
             names: vec!["Column".into(), "Text".into()],
             instances: vec![Instance {
                 id: 1,
@@ -491,12 +506,19 @@ mod tests {
                 view: 0,
                 call: None,
             }],
-            elements: vec![element(1, ""), element(2, "Low \"stock\"")],
+            elements: vec![
+                element(1, ""),
+                Element {
+                    row: Some(crate::tree::Row { of: None, slot: 2 }),
+                    ..element(2, "Low \"stock\"")
+                },
+            ],
         };
         let mut streamed = Vec::new();
         write_tree(
             tree.id,
             tree.frame,
+            tree.window,
             tree.names.iter().map(String::as_str),
             &tree.instances,
             tree.elements.iter().cloned(),
@@ -521,6 +543,7 @@ mod tests {
         let cases = [
             Ops {
                 frame: 3,
+                window: Some([800.0, 600.0]),
                 names: vec!["Image".into()],
                 instances: Some(vec![]),
                 ops: vec![Op::Add(element(5, "x")), Op::Remove(2)],
@@ -535,6 +558,7 @@ mod tests {
             let mut streamed = Vec::new();
             write_ops(
                 ops.frame,
+                ops.window,
                 ops.names.iter().map(String::as_str),
                 ops.instances.as_deref(),
                 ops.ops.iter().cloned(),

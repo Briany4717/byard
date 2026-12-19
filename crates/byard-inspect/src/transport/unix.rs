@@ -1,49 +1,12 @@
 //! A Unix socket, mode `0600`, in a directory of mode `0700` that the user
 //! owns, with the uid of every peer checked.
 
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::StartError;
-
-/// Makes `dir` if it is not there, mode `0700`, and checks one that is: a
-/// directory (not a link to one), owned by this user, that grants nothing to
-/// the group or to others. A directory in `/tmp` someone else made first is
-/// how a socket gets hijacked.
-pub(crate) fn prepare_dir(dir: &Path) -> Result<(), StartError> {
-    match DirBuilder::new().mode(0o700).create(dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(source) => {
-            return Err(StartError::Io {
-                what: "create the inspect directory",
-                path: dir.to_path_buf(),
-                source,
-            });
-        }
-    }
-    let meta = fs::symlink_metadata(dir).map_err(|source| StartError::Io {
-        what: "read the inspect directory",
-        path: dir.to_path_buf(),
-        source,
-    })?;
-    let unsafe_dir = |why| StartError::UnsafeDirectory {
-        path: dir.to_path_buf(),
-        why,
-    };
-    if !meta.file_type().is_dir() {
-        return Err(unsafe_dir("it is not a directory"));
-    }
-    if meta.uid() != rustix::process::getuid().as_raw() {
-        return Err(unsafe_dir("another user owns it"));
-    }
-    if meta.mode() & 0o077 != 0 {
-        return Err(unsafe_dir("other users may open it (its mode is not 0700)"));
-    }
-    Ok(())
-}
 
 /// The listening socket. Removed when dropped.
 pub(crate) struct Listener {

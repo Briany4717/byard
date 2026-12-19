@@ -252,3 +252,12 @@ fn a_client_that_never_says_hello_is_closed() {
     line.clear();
     assert_eq!(lines.read_line(&mut line).unwrap(), 0, "then closed");
 }
+
+#[test]
+fn a_client_that_says_bye_is_answered_and_closed() {
+    let app = App::start("bye");
+    let mut client = app.connect(vec![Feature::Tree]);
+    client.send(&ClientMessage::Bye).unwrap();
+    assert_eq!(recv(&mut client), ServerMessage::Bye);
+    assert!(matches!(client.recv(), Err(ClientError::Closed)));
+}

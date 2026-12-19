@@ -242,10 +242,13 @@ async fn read_loop<S: AsyncRead>(
                 }
             };
             answer.clear();
-            respond(line, session, id, features, &mut answer);
+            let next = respond(line, session, id, features, &mut answer);
             if !answer.is_empty() && !outbox.try_push(&answer) {
                 // The client is far behind on what it was sent and still
                 // asking: it is not reading.
+                return;
+            }
+            if next == Next::Leave {
                 return;
             }
         }
@@ -259,14 +262,33 @@ async fn read_loop<S: AsyncRead>(
     }
 }
 
+/// What the reader does after a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    /// Reads the next one.
+    Read,
+    /// Ends the connection: the client said `bye`.
+    Leave,
+}
+
 /// Handles one line the client sent, writing the answer, if any, to
 /// `answer`.
-fn respond(line: &[u8], session: &Session, id: u64, features: &[Feature], answer: &mut Vec<u8>) {
+fn respond(
+    line: &[u8],
+    session: &Session,
+    id: u64,
+    features: &[Feature],
+    answer: &mut Vec<u8>,
+) -> Next {
     let message = match decode_client(line) {
+        Ok(Incoming::Message(ClientMessage::Bye)) => {
+            let _ = encode_line(&ServerMessage::Bye, answer);
+            return Next::Leave;
+        }
         Ok(Incoming::Message(message)) => message,
         Ok(Incoming::Unknown(of)) => {
             let _ = encode_line(&ServerMessage::Unknown { of }, answer);
-            return;
+            return Next::Read;
         }
         Err(e) => {
             let of = match &e {
@@ -274,7 +296,7 @@ fn respond(line: &[u8], session: &Session, id: u64, features: &[Feature], answer
                 DecodeError::NoTag(_) => None,
             };
             let _ = encode_line(&ServerMessage::Refused(Refused::malformed(of)), answer);
-            return;
+            return Next::Read;
         }
     };
     let refused = match &message {
@@ -311,6 +333,7 @@ fn respond(line: &[u8], session: &Session, id: u64, features: &[Feature], answer
         refused.of = refused.of.or_else(|| Some(message.tag().to_owned()));
         let _ = encode_line(&ServerMessage::Refused(refused), answer);
     }
+    Next::Read
 }
 
 #[cfg(test)]

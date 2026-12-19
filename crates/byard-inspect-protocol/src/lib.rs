@@ -38,17 +38,17 @@ mod sys;
 pub mod tree;
 pub mod version;
 
-pub use client::{Client, ClientError};
+pub use client::{Client, ClientError, ClientReader, ClientWriter, Duplicate};
 pub use codec::{
     DecodeError, EncodeError, Incoming, LineBuffer, LineTooLong, MAX_LINE, decode_client,
     decode_server, encode_line,
 };
-pub use discovery::{Discovery, Found, discovery_dir};
+pub use discovery::{DirError, Discovery, Found, Scan, discovery_dir, prepare_dir};
 pub use message::{
     ClientHello, ClientMessage, Feature, Reason, Refused, ServerHello, ServerMessage, Watch,
 };
 pub use mirror::{Mirror, MirrorError};
-pub use tree::{Element, FileEntry, Instance, Op, Ops, Origin, ROOT, Span, Tree};
+pub use tree::{Element, FileEntry, Instance, Op, Ops, Origin, ROOT, Row, Span, Tree};
 pub use version::{PROTOCOL, Version, negotiate};
 
 /// The encoding every side reads, and the only one this version writes.

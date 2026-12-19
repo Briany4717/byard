@@ -5,12 +5,12 @@
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub(crate) use unix::{Listener, bind, prepare_dir};
+pub(crate) use unix::{Listener, bind};
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::{Listener, bind, prepare_dir};
+pub(crate) use windows::{Listener, bind};
 
 // Built and tested on every platform, used only by the pipe.
 #[cfg_attr(not(windows), allow(dead_code))]

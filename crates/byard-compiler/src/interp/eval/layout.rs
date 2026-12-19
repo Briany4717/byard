@@ -955,6 +955,7 @@ impl Interpreter {
         let path = self.inspect_enter_row(pool, keyed_row, at);
         let body_nodes = self.lower_body_members(&body_ast, &known_refs, false);
         self.inspect_restore(path);
+        self.inspect_mark_row(pool, at, &body_nodes);
         let scopes = self.ctx.pop_scope_tracker();
         self.ctx
             .shown_while(&scopes, self.for_pools[pool].list, Shown::Row(at));

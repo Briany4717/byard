@@ -28,7 +28,7 @@ use std::sync::Arc;
 use byard_core::frame::{RenderFrame, Transform};
 use byard_core::inspect::{
     Dictionary, ElementKey, FileSpan, FrameRecord, InspectChannel, NO_FILE, ROOT, RecordedElement,
-    RecordedInstance, SourceFile, SourceOrigin, TextRef,
+    RecordedInstance, RecordedRow, SourceFile, SourceOrigin, TextRef,
 };
 use rustc_hash::FxHashMap;
 
@@ -108,6 +108,8 @@ struct Entry {
     key: u64,
     span: FileSpan,
     kind: u16,
+    /// The `for` row it is the root of, if it is one.
+    row: Option<RecordedRow>,
 }
 
 /// The inspect state of an interpreter (see the module docs).
@@ -125,6 +127,9 @@ pub(super) struct Inspect {
     when_paths: Vec<u64>,
     for_paths: Vec<u64>,
     nav_paths: Vec<u64>,
+    /// Where each `for` pool is written, by pool index, to name the rows its
+    /// bodies are the roots of.
+    for_spans: Vec<FileSpan>,
     /// Every lowered element, by `uid`.
     entries: FxHashMap<u32, Entry>,
     /// Element kinds and view names, interned.
@@ -374,6 +379,7 @@ impl Interpreter {
         self.inspect.entries.clear();
         self.inspect.when_paths.clear();
         self.inspect.for_paths.clear();
+        self.inspect.for_spans.clear();
         self.inspect.nav_paths.clear();
         self.inspect.path = mix(0, Step::Root, name_hash(root.as_str()));
     }
@@ -415,6 +421,7 @@ impl Interpreter {
             key: self.inspect.path,
             span: self.inspect.locate(span),
             kind,
+            row: None,
         };
         self.inspect.entries.insert(uid, entry);
     }
@@ -483,10 +490,46 @@ impl Interpreter {
         }
     }
 
-    /// Remembers the path a `for` pool was written at.
-    pub(super) fn inspect_for_pool(&mut self, pool: usize) {
+    /// Remembers the path a `for` pool was written at, and where (`span`).
+    pub(super) fn inspect_for_pool(&mut self, pool: usize, span: Span) {
         if self.inspect.enabled {
             Inspect::set_pool_path(&mut self.inspect.for_paths, pool, self.inspect.path);
+            let at = self.inspect.locate(span);
+            let spans = &mut self.inspect.for_spans;
+            if spans.len() <= pool {
+                spans.resize(pool + 1, FileSpan::default());
+            }
+            spans[pool] = at;
+        }
+    }
+
+    /// Notes the top nodes lowered for row `slot` of `for` pool `pool` as
+    /// the roots of that row. A row whose top is a `when` or a nested `for`
+    /// has no drawn root of its own, and its elements are not marked.
+    pub(super) fn inspect_mark_row(&mut self, pool: usize, slot: usize, nodes: &[RenderNode]) {
+        if !self.inspect.enabled {
+            return;
+        }
+        let row = RecordedRow {
+            of: self
+                .inspect
+                .for_spans
+                .get(pool)
+                .copied()
+                .unwrap_or(FileSpan {
+                    file: NO_FILE,
+                    start: 0,
+                    end: 0,
+                }),
+            slot: u32::try_from(slot).unwrap_or(u32::MAX),
+        };
+        for node in nodes {
+            if let Some(entry) = node
+                .inspect_uid()
+                .and_then(|uid| self.inspect.entries.get_mut(&uid))
+            {
+                entry.row = Some(row);
+            }
         }
     }
 
@@ -623,6 +666,7 @@ impl Interpreter {
             span: entry.span,
             rect,
             text: TextRef::default(),
+            row: entry.row,
         });
         let saved = (self.inspect.parent, self.inspect.current);
         self.inspect.parent = uid;
@@ -699,6 +743,7 @@ impl Interpreter {
         });
         let mut record = std::mem::take(&mut inspect.record);
         record.frame = self.frame_seq;
+        record.viewport = [self.viewport.0, self.viewport.1];
         record.dictionary = Some(Arc::clone(dictionary));
         inspect.record = channel.publish(record);
         inspect.current = None;

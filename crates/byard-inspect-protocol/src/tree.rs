@@ -172,8 +172,35 @@ impl From<Instance> for (u32, u32, u32, Option<Span>) {
     }
 }
 
+/// Which row of a `for` an element is the root of: `[for, slot]` on the
+/// wire, the `for` by where it is written.
+///
+/// A plain `for` names its rows by position, and a windowed list by the slot
+/// a row is drawn in as it scrolls (RFC-0077 §2, "Keys"); `slot` is that
+/// position, from 0. Since 1.1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "(Option<Span>, u32)", into = "(Option<Span>, u32)")]
+pub struct Row {
+    /// Where the `for` is written, when it is.
+    pub of: Option<Span>,
+    /// The row's position among the rows the `for` draws.
+    pub slot: u32,
+}
+
+impl From<(Option<Span>, u32)> for Row {
+    fn from((of, slot): (Option<Span>, u32)) -> Self {
+        Self { of, slot }
+    }
+}
+
+impl From<Row> for (Option<Span>, u32) {
+    fn from(r: Row) -> Self {
+        (r.of, r.slot)
+    }
+}
+
 /// One drawn element: `[handle, parent, kind, inst, span, rect, text]` on the
-/// wire.
+/// wire, and `row` after them for the root of a `for` row (since 1.1).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Element<'a> {
     /// The element's handle. Never [`ROOT`].
@@ -192,6 +219,8 @@ pub struct Element<'a> {
     pub rect: [f32; 4],
     /// The text it draws, empty for an element that draws none.
     pub text: Cow<'a, str>,
+    /// The `for` row it is the root of, if it is one.
+    pub row: Option<Row>,
 }
 
 impl Element<'_> {
@@ -206,7 +235,14 @@ impl Element<'_> {
             span: self.span,
             rect: self.rect,
             text: Cow::Owned(self.text.into_owned()),
+            row: self.row,
         }
+    }
+
+    /// How many fields it is written with: the seven, and its row when it
+    /// has one.
+    const fn field_count(&self) -> usize {
+        if self.row.is_some() { 8 } else { 7 }
     }
 
     fn serialize_fields<S: SerializeSeq>(&self, seq: &mut S) -> Result<(), S::Error> {
@@ -216,13 +252,17 @@ impl Element<'_> {
         seq.serialize_element(&self.inst)?;
         seq.serialize_element(&self.span)?;
         seq.serialize_element(&self.rect)?;
-        seq.serialize_element(self.text.as_ref())
+        seq.serialize_element(self.text.as_ref())?;
+        if let Some(row) = &self.row {
+            seq.serialize_element(row)?;
+        }
+        Ok(())
     }
 }
 
 impl Serialize for Element<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut seq = serializer.serialize_seq(Some(7))?;
+        let mut seq = serializer.serialize_seq(Some(self.field_count()))?;
         self.serialize_fields(&mut seq)?;
         seq.end()
     }
@@ -251,8 +291,9 @@ impl<'de> Visitor<'de> for ElementVisitor {
     }
 }
 
-/// Reads the seven fields of an element from `seq`, the first at position
-/// `at` (`0` for an element, `1` inside an `add`).
+/// Reads the fields of an element from `seq`, the first at position `at`
+/// (`0` for an element, `1` inside an `add`): the seven, and the row when
+/// it is there and not `null`.
 fn element_fields<'de, A: SeqAccess<'de>>(
     seq: &mut A,
     at: usize,
@@ -265,6 +306,7 @@ fn element_fields<'de, A: SeqAccess<'de>>(
         span: next(seq, at + 4)?,
         rect: next(seq, at + 5)?,
         text: Cow::Owned(next::<A, String>(seq, at + 6)?),
+        row: seq.next_element::<Option<Row>>()?.flatten(),
     })
 }
 
@@ -276,6 +318,10 @@ pub struct Tree {
     pub id: Option<u64>,
     /// The frame it was recorded in.
     pub frame: u64,
+    /// The size of the app's window, `[width, height]` in logical pixels.
+    /// Since 1.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<[f32; 2]>,
     /// The whole names table. Replaces the one the client had.
     pub names: Vec<String>,
     /// Every view instance. Replaces the ones the client had.
@@ -290,6 +336,9 @@ pub struct Tree {
 pub struct Ops {
     /// The frame they bring the client to.
     pub frame: u64,
+    /// The window's new size, when it changed. Since 1.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<[f32; 2]>,
     /// Names appended to the names table, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<String>,
@@ -306,7 +355,10 @@ impl Ops {
     /// Whether this changes nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.names.is_empty() && self.instances.is_none() && self.ops.is_empty()
+        self.window.is_none()
+            && self.names.is_empty()
+            && self.instances.is_none()
+            && self.ops.is_empty()
     }
 }
 
@@ -321,7 +373,7 @@ impl Ops {
 /// 2. `add`: a new element, appended to its parent's children. A parent is
 ///    added before its children.
 /// 3. `parent`: an element moves to the end of another parent's children.
-/// 4. `rect`, `text`, `span`, `inst`: a field of an element changed.
+/// 4. `rect`, `text`, `span`, `inst`, `row`: a field of an element changed.
 /// 5. `order`: a parent's children, in their new order, for a parent whose
 ///    children the operations before it do not already leave in order.
 #[derive(Clone, Debug, PartialEq)]
@@ -340,6 +392,9 @@ pub enum Op<'a> {
     Span(u32, Option<Span>),
     /// `["inst", handle, inst]`.
     Inst(u32, u32),
+    /// `["row", handle, row]`: the `for` row it is the root of, `null` for
+    /// none. Since 1.1.
+    Row(u32, Option<Row>),
     /// `["order", parent, [handles]]`.
     Order(u32, Cow<'a, [u32]>),
     /// An operation this version does not know, by name. A client keeps
@@ -359,6 +414,7 @@ impl Op<'_> {
             Self::Text(..) => "text",
             Self::Span(..) => "span",
             Self::Inst(..) => "inst",
+            Self::Row(..) => "row",
             Self::Order(..) => "order",
             Self::Unknown(name) => name,
         }
@@ -375,6 +431,7 @@ impl Op<'_> {
             Self::Text(h, t) => Op::Text(h, Cow::Owned(t.into_owned())),
             Self::Span(h, s) => Op::Span(h, s),
             Self::Inst(h, i) => Op::Inst(h, i),
+            Self::Row(h, r) => Op::Row(h, r),
             Self::Order(p, hs) => Op::Order(p, Cow::Owned(hs.into_owned())),
             Self::Unknown(name) => Op::Unknown(name),
         }
@@ -384,7 +441,7 @@ impl Op<'_> {
 impl Serialize for Op<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let len = match self {
-            Self::Add(_) => 8,
+            Self::Add(e) => 1 + e.field_count(),
             Self::Remove(_) | Self::Unknown(_) => 2,
             _ => 3,
         };
@@ -408,6 +465,10 @@ impl Serialize for Op<'_> {
             Self::Span(h, s) => {
                 seq.serialize_element(h)?;
                 seq.serialize_element(s)?;
+            }
+            Self::Row(h, r) => {
+                seq.serialize_element(h)?;
+                seq.serialize_element(r)?;
             }
             Self::Order(p, hs) => {
                 seq.serialize_element(p)?;
@@ -452,6 +513,7 @@ impl<'de> Visitor<'de> for OpVisitor {
             "text" => Op::Text(next(&mut seq, 1)?, Cow::Owned(next(&mut seq, 2)?)),
             "span" => Op::Span(next(&mut seq, 1)?, next(&mut seq, 2)?),
             "inst" => Op::Inst(next(&mut seq, 1)?, next(&mut seq, 2)?),
+            "row" => Op::Row(next(&mut seq, 1)?, next(&mut seq, 2)?),
             "order" => Op::Order(
                 next(&mut seq, 1)?,
                 Cow::Owned(next::<A, Vec<u32>>(&mut seq, 2)?),
@@ -481,7 +543,32 @@ mod tests {
             }),
             rect: [28.0, 120.5, 90.0, 18.0],
             text: Cow::Borrowed("Low"),
+            row: None,
         }
+    }
+
+    #[test]
+    fn a_row_root_carries_its_row_and_a_reader_of_1_0_skips_it() {
+        let mut e = element();
+        e.row = Some(Row {
+            of: Some(Span {
+                file: 2,
+                start: 100,
+                end: 140,
+            }),
+            slot: 3,
+        });
+        let json = serde_json::to_string(&e).unwrap();
+        assert!(json.ends_with(r#","Low",[[2,100,140],3]]"#), "{json}");
+        let back: Element<'static> = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, e);
+        let add = serde_json::to_string(&Op::Add(e.clone())).unwrap();
+        let back: Op<'static> = serde_json::from_str(&add).unwrap();
+        assert_eq!(back, Op::Add(e));
+        let moved = Op::Row(4, None);
+        let json = serde_json::to_string(&moved).unwrap();
+        assert_eq!(json, r#"["row",4,null]"#);
+        assert_eq!(serde_json::from_str::<Op<'static>>(&json).unwrap(), moved);
     }
 
     #[test]

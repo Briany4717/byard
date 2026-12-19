@@ -100,12 +100,14 @@ mod tests {
             },
             rect,
             text: TextRef::default(),
+            row: None,
         }
     }
 
     fn record() -> FrameRecord {
         FrameRecord {
             frame: 1,
+            viewport: [0.0, 0.0],
             elements: vec![
                 element(1, ROOT, [0.0, 0.0, 100.0, 100.0]),
                 element(2, 1, [10.0, 10.0, 40.0, 20.0]),

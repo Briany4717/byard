@@ -213,6 +213,7 @@ pub fn record(frame: u64, dict: &Arc<Dictionary>, nodes: &[Node]) -> FrameRecord
                 start,
                 len: u32::try_from(n.text.len()).unwrap(),
             },
+            row: None,
         });
     }
     r

@@ -402,6 +402,9 @@ pub enum ClientMessage {
         /// Where the page starts.
         from: u64,
     },
+    /// The client is leaving: the server answers `bye` and closes the
+    /// connection, so the client's reader ends without a timeout. Since 1.1.
+    Bye,
 }
 
 impl ClientMessage {
@@ -415,6 +418,7 @@ impl ClientMessage {
         "write_var",
         "trace",
         "more",
+        "bye",
     ];
 
     /// The message's `t`.
@@ -429,6 +433,7 @@ impl ClientMessage {
             Self::WriteVar { .. } => "write_var",
             Self::Trace { .. } => "trace",
             Self::More { .. } => "more",
+            Self::Bye => "bye",
         }
     }
 
@@ -436,7 +441,7 @@ impl ClientMessage {
     #[must_use]
     pub fn id(&self) -> Option<u64> {
         match self {
-            Self::Hello(_) => None,
+            Self::Hello(_) | Self::Bye => None,
             Self::Watch { id, .. }
             | Self::Unwatch { id, .. }
             | Self::Pick { id, .. }
@@ -448,11 +453,11 @@ impl ClientMessage {
     }
 
     /// The feature a session needs to send this, or `None` for one that
-    /// needs none (`hello`) or names something unknown.
+    /// needs none (`hello`, `bye`) or names something unknown.
     #[must_use]
     pub fn feature(&self) -> Option<Feature> {
         match self {
-            Self::Hello(_) => None,
+            Self::Hello(_) | Self::Bye => None,
             Self::Watch { what, .. } | Self::Unwatch { what, .. } => what.feature(),
             Self::Pick { .. } | Self::Highlight { .. } => Some(Feature::Pick),
             Self::WriteVar { .. } => Some(Feature::Write),
@@ -507,6 +512,7 @@ mod tests {
                 of: "a".into(),
                 from: 0,
             },
+            ClientMessage::Bye,
         ];
         for m in &messages {
             assert!(ClientMessage::TAGS.contains(&m.tag()));

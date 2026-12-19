@@ -913,6 +913,7 @@ impl Interpreter {
                 iter,
                 key,
                 body,
+                span,
                 ..
             } => {
                 let list_scope = self.bind_value(iter);
@@ -958,7 +959,7 @@ impl Interpreter {
                     leaving_since: 0,
                     keyed,
                 });
-                self.inspect_for_pool(pool);
+                self.inspect_for_pool(pool, *span);
                 out.push(RenderNode::For {
                     pool,
                     list: list_scope,

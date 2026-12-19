@@ -261,6 +261,105 @@ impl<S: Read + Write> Client<S> {
     }
 }
 
+/// A stream that can be opened twice, so one thread reads it while another
+/// writes it: a Unix socket or a named pipe.
+pub trait Duplicate: Sized {
+    /// A second handle on the same stream.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of duplicating it.
+    fn duplicate(&self) -> io::Result<Self>;
+}
+
+#[cfg(unix)]
+impl Duplicate for std::os::unix::net::UnixStream {
+    fn duplicate(&self) -> io::Result<Self> {
+        self.try_clone()
+    }
+}
+
+impl Duplicate for std::fs::File {
+    fn duplicate(&self) -> io::Result<Self> {
+        self.try_clone()
+    }
+}
+
+impl<S: Read + Write + Duplicate> Client<S> {
+    /// Splits the client into a half that waits for messages and a half that
+    /// sends them, for a client that reads on one thread and sends from
+    /// others.
+    ///
+    /// To end a session, send [`ClientMessage::Bye`] from the writer: the
+    /// server answers `bye` and closes, which ends the reader's wait.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::Io`] when the stream cannot be opened a second time.
+    pub fn split(self) -> Result<(ClientReader<S>, ClientWriter<S>), ClientError> {
+        let writer = self.stream.duplicate()?;
+        Ok((
+            ClientReader {
+                stream: self.stream,
+                lines: self.lines,
+                server: self.server,
+            },
+            ClientWriter {
+                stream: writer,
+                out: self.out,
+            },
+        ))
+    }
+}
+
+/// The half of a [`Client`] that waits for the server's messages.
+#[derive(Debug)]
+pub struct ClientReader<S = LocalStream> {
+    stream: S,
+    lines: LineBuffer,
+    server: ServerHello,
+}
+
+impl<S: Read> ClientReader<S> {
+    /// The server's `hello`.
+    #[must_use]
+    pub const fn server(&self) -> &ServerHello {
+        &self.server
+    }
+
+    /// Waits for the next message.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::Closed`] when the server closed the connection, or why
+    /// a line could not be read.
+    pub fn recv(&mut self) -> Result<Incoming<ServerMessage>, ClientError> {
+        read_message(&mut self.stream, &mut self.lines)
+    }
+}
+
+/// The half of a [`Client`] that sends.
+#[derive(Debug)]
+pub struct ClientWriter<S = LocalStream> {
+    stream: S,
+    out: Vec<u8>,
+}
+
+impl<S: Write> ClientWriter<S> {
+    /// Sends one message.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError`] when it cannot be written.
+    pub fn send(&mut self, message: &ClientMessage) -> Result<(), ClientError> {
+        self.out.clear();
+        codec::encode_line(message, &mut self.out).map_err(ClientError::Encode)?;
+        self.stream.write_all(&self.out)?;
+        self.stream.flush()?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,7 +407,7 @@ mod tests {
 
     fn server_hello() -> ServerHello {
         ServerHello {
-            protocol: Version::new(1, 0),
+            protocol: Version::new(1, 1),
             byard: "0.2.0".into(),
             app: "a".into(),
             pid: 1,
@@ -339,7 +438,7 @@ mod tests {
         assert!(matches!(client.recv(), Err(ClientError::Closed)));
         let written = String::from_utf8(client.stream.written).unwrap();
         let lines: Vec<&str> = written.lines().collect();
-        assert!(lines[0].starts_with(r#"{"t":"hello","protocol":[1,0],"client":"test""#));
+        assert!(lines[0].starts_with(r#"{"t":"hello","protocol":[1,1],"client":"test""#));
         assert_eq!(lines[1], r#"{"t":"watch","id":1,"what":"tree"}"#);
     }
 
@@ -362,5 +461,42 @@ mod tests {
             Client::over(script, &hello),
             Err(ClientError::NoHello)
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_split_client_reads_on_one_thread_and_leaves_with_bye() {
+        use std::io::BufRead;
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut stream = theirs;
+            let mut line = Vec::new();
+            codec::encode_line(&ServerMessage::Hello(server_hello()), &mut line).unwrap();
+            stream.write_all(&line).unwrap();
+            let mut reader = io::BufReader::new(stream.try_clone().unwrap());
+            let mut got = Vec::new();
+            for _ in 0..2 {
+                let mut text = String::new();
+                reader.read_line(&mut text).unwrap();
+                got.push(text);
+            }
+            line.clear();
+            codec::encode_line(&ServerMessage::Bye, &mut line).unwrap();
+            stream.write_all(&line).unwrap();
+            got
+        });
+        let hello = ClientHello::new("test", "1", vec![Feature::Tree]);
+        let client = Client::over(ours, &hello).unwrap();
+        let (mut reader, mut writer) = client.split().unwrap();
+        assert_eq!(reader.server().app, "a");
+        writer.send(&ClientMessage::Bye).unwrap();
+        assert!(matches!(
+            reader.recv().unwrap(),
+            Incoming::Message(ServerMessage::Bye)
+        ));
+        let got = server.join().unwrap();
+        assert!(got[0].starts_with(r#"{"t":"hello""#), "{got:?}");
+        assert_eq!(got[1], "{\"t\":\"bye\"}\n");
+        assert!(matches!(reader.recv(), Err(ClientError::Closed)));
     }
 }

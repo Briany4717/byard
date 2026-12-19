@@ -10,7 +10,8 @@ use std::time::Duration;
 use byard_core::inspect::InspectChannel;
 use byard_inspect_protocol::message::ServerHello;
 use byard_inspect_protocol::{
-    CLIENT_BUFFER, Discovery, Feature, JSON, MAX_CLIENTS, PROTOCOL, STALLED_AFTER, discovery,
+    CLIENT_BUFFER, DirError, Discovery, Feature, JSON, MAX_CLIENTS, PROTOCOL, STALLED_AFTER,
+    discovery,
 };
 use tokio::sync::{Notify, oneshot};
 
@@ -188,7 +189,17 @@ impl InspectServer {
             Some(dir) => dir,
             None => discovery::discovery_dir().ok_or(StartError::NoDirectory)?,
         };
-        transport::prepare_dir(&dir)?;
+        discovery::prepare_dir(&dir).map_err(|e| match e {
+            DirError::Io { what, source } => StartError::Io {
+                what,
+                path: dir.clone(),
+                source,
+            },
+            DirError::Unsafe(why) => StartError::UnsafeDirectory {
+                path: dir.clone(),
+                why,
+            },
+        })?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_io()
             .enable_time()

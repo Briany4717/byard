@@ -59,6 +59,16 @@ pub struct TextRef {
     pub len: u32,
 }
 
+/// Which row of a `for` an element is the root of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct RecordedRow {
+    /// Where the `for` is written.
+    pub of: FileSpan,
+    /// The row's position among the rows the `for` draws, from 0: the slot a
+    /// row is lowered into, which a windowed list reuses as it scrolls.
+    pub slot: u32,
+}
+
 /// The `parent` of an element at the root of the record.
 pub const ROOT: u32 = u32::MAX;
 
@@ -84,6 +94,8 @@ pub struct RecordedElement {
     pub rect: [f32; 4],
     /// The text it shows, for a `Text`; empty otherwise.
     pub text: TextRef,
+    /// The `for` row it is the root of, if it is one.
+    pub row: Option<RecordedRow>,
 }
 
 /// One user view instance (RFC-0007 §2, RFC-0077 §2 "View instances").
@@ -158,6 +170,9 @@ impl Dictionary {
 pub struct FrameRecord {
     /// The interpreter's frame counter for the frame this was recorded in.
     pub frame: u64,
+    /// The size of the window the frame was laid out for, `[width, height]`
+    /// in logical pixels.
+    pub viewport: [f32; 2],
     /// The drawn elements, in paint order: a parent before its children.
     pub elements: Vec<RecordedElement>,
     /// The text of every element, back to back.
@@ -171,6 +186,7 @@ impl FrameRecord {
     /// Empties the record, keeping its buffers.
     pub fn clear(&mut self) {
         self.frame = 0;
+        self.viewport = [0.0; 2];
         self.elements.clear();
         self.text.clear();
         self.dictionary = None;
@@ -374,6 +390,7 @@ mod tests {
             span: FileSpan::default(),
             rect: [0.0; 4],
             text: TextRef::default(),
+            row: None,
         });
         r
     }

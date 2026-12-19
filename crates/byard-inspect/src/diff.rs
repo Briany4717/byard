@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use byard_core::inspect::{self, Dictionary, FileSpan, FrameRecord, SourceOrigin};
 use byard_inspect_protocol::codec::{self, EncodeError};
-use byard_inspect_protocol::{Element, FileEntry, Instance, Op, Origin, ROOT, Span};
+use byard_inspect_protocol::{Element, FileEntry, Instance, Op, Origin, ROOT, Row, Span};
 use rustc_hash::FxHashMap;
 
 /// An element's identity across records: its key and which occurrence of
@@ -34,6 +34,7 @@ struct Entry {
     span: Option<Span>,
     rect: [f32; 4],
     text: String,
+    row: Option<Row>,
 }
 
 impl Entry {
@@ -46,6 +47,7 @@ impl Entry {
             span: self.span,
             rect: self.rect,
             text: Cow::Borrowed(&self.text),
+            row: self.row,
         }
     }
 }
@@ -60,6 +62,7 @@ enum Pending {
     Text(u32),
     Span(u32),
     Inst(u32),
+    Row(u32),
     Order(u32),
 }
 
@@ -74,6 +77,13 @@ fn span(s: FileSpan) -> Option<Span> {
     })
 }
 
+fn row(r: Option<inspect::RecordedRow>) -> Option<Row> {
+    r.map(|r| Row {
+        of: span(r.of),
+        slot: r.slot,
+    })
+}
+
 fn same_rect(a: [f32; 4], b: [f32; 4]) -> bool {
     a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
 }
@@ -84,6 +94,10 @@ pub struct TreeState {
     /// How many records have been applied; stamps [`Entry::seen`].
     applied: u64,
     frame: u64,
+    /// The window the last record was laid out for, and whether the last
+    /// frame changed it.
+    window: [f32; 2],
+    window_changed: bool,
     next_handle: u32,
     handles: FxHashMap<Identity, u32>,
     entries: FxHashMap<u32, Entry>,
@@ -155,6 +169,8 @@ impl TreeState {
     pub fn reset(&mut self) {
         self.applied = 0;
         self.frame = 0;
+        self.window = [0.0; 2];
+        self.window_changed = false;
         self.next_handle = 0;
         self.handles.clear();
         self.entries.clear();
@@ -173,6 +189,7 @@ impl TreeState {
     #[must_use]
     pub fn has_changes(&self) -> bool {
         self.files_changed
+            || self.window_changed
             || self.instances_changed
             || self.new_names < self.names.len()
             || !self.pending.is_empty()
@@ -255,6 +272,11 @@ impl TreeState {
     pub fn apply(&mut self, record: &FrameRecord) {
         self.applied += 1;
         self.frame = record.frame;
+        self.window_changed = !same_rect(
+            [self.window[0], self.window[1], 0.0, 0.0],
+            [record.viewport[0], record.viewport[1], 0.0, 0.0],
+        );
+        self.window = record.viewport;
         self.files_changed = false;
         self.instances_changed = false;
         self.new_names = self.names.len();
@@ -378,6 +400,7 @@ impl TreeState {
             let parent = self.parent_of(el, handle);
             let kind = self.kind(el.kind);
             let span = span(el.span);
+            let row = row(el.row);
             let text = record.text_of(el);
             if let Some(e) = self.entries.get_mut(&handle) {
                 if e.parent != parent {
@@ -406,6 +429,10 @@ impl TreeState {
                     e.inst = el.inst;
                     self.updates.push(Pending::Inst(handle));
                 }
+                if e.row != row {
+                    e.row = row;
+                    self.updates.push(Pending::Row(handle));
+                }
             } else {
                 self.entries.insert(
                     handle,
@@ -418,6 +445,7 @@ impl TreeState {
                         span,
                         rect: el.rect,
                         text: text.to_owned(),
+                        row,
                     },
                 );
                 self.children.entry(parent).or_default().push(handle);
@@ -477,6 +505,7 @@ impl TreeState {
             Pending::Text(h) => Op::Text(h, Cow::Borrowed(&entry(h)?.text)),
             Pending::Span(h) => Op::Span(h, entry(h)?.span),
             Pending::Inst(h) => Op::Inst(h, entry(h)?.inst),
+            Pending::Row(h) => Op::Row(h, entry(h)?.row),
             Pending::Order(parent) => Op::Order(
                 parent,
                 Cow::Borrowed(self.children.get(&parent).map_or(&[][..], Vec::as_slice)),
@@ -496,6 +525,7 @@ impl TreeState {
         }
         codec::write_ops(
             self.frame,
+            self.window_changed.then_some(self.window),
             self.names[self.new_names..].iter().map(String::as_str),
             self.instances_changed.then_some(self.instances.as_slice()),
             self.pending.iter().filter_map(|&p| self.op(p)),
@@ -547,6 +577,7 @@ impl TreeState {
         codec::write_tree(
             id,
             self.frame,
+            self.has_frame().then_some(self.window),
             self.names.iter().map(String::as_str),
             &self.instances,
             self.walk
@@ -573,6 +604,7 @@ mod tests {
         kind: u16,
         text: String,
         x: f32,
+        row: Option<u32>,
     }
 
     fn node(key: u64, parent: u64, text: &str) -> Node {
@@ -582,6 +614,7 @@ mod tests {
             kind: u16::from(!text.is_empty()),
             text: text.to_owned(),
             x: 0.0,
+            row: None,
         }
     }
 
@@ -641,6 +674,14 @@ mod tests {
                     start,
                     len: u32::try_from(n.text.len()).unwrap(),
                 },
+                row: n.row.map(|slot| inspect::RecordedRow {
+                    of: FileSpan {
+                        file: 0,
+                        start: 7,
+                        end: 9,
+                    },
+                    slot,
+                }),
             });
         }
         r
@@ -679,6 +720,7 @@ mod tests {
         );
         assert_eq!(mirror.names(), tree.names);
         assert_eq!(mirror.instances(), tree.instances);
+        assert_eq!(mirror.window(), tree.window);
         assert_eq!(state.len(), tree.elements.len());
         ops
     }
@@ -748,6 +790,35 @@ mod tests {
         assert_eq!(
             ops.ops,
             [Op::Rect(1, [4.0, 0.0, 10.0, 10.0]), Op::Text(2, "b".into())]
+        );
+    }
+
+    #[test]
+    fn a_row_and_the_window_are_sent_when_they_change() {
+        let dict = dictionary(1, &["Column", "Text", "Card"]);
+        let mut state = TreeState::new();
+        let mut first = record(1, &dict, &[node(1, 0, ""), node(2, 1, "a")]);
+        first.viewport = [800.0, 600.0];
+        let mut mirror = start(&mut state, &first);
+        assert_eq!(mirror.window(), Some([800.0, 600.0]));
+        let mut row = node(2, 1, "a");
+        row.row = Some(3);
+        let mut second = record(2, &dict, &[node(1, 0, ""), row]);
+        second.viewport = [900.0, 600.0];
+        let Some(ServerMessage::Ops(ops)) = step(&mut state, &mut mirror, &second) else {
+            panic!("ops");
+        };
+        assert_eq!(ops.window, Some([900.0, 600.0]));
+        let of = Some(Span {
+            file: 0,
+            start: 7,
+            end: 9,
+        });
+        assert_eq!(ops.ops, [Op::Row(2, Some(Row { of, slot: 3 }))]);
+        second.frame = 3;
+        assert!(
+            step(&mut state, &mut mirror, &second).is_none(),
+            "the same window and row again send nothing"
         );
     }
 

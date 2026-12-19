@@ -25,16 +25,6 @@ use windows::core::{HSTRING, PWSTR};
 use super::sddl;
 use crate::StartError;
 
-/// Makes the discovery directory if it is not there. `%LOCALAPPDATA%` is the
-/// user's own; the pipe, not the directory, is what is protected.
-pub(crate) fn prepare_dir(dir: &Path) -> Result<(), StartError> {
-    std::fs::create_dir_all(dir).map_err(|source| StartError::Io {
-        what: "create the inspect directory",
-        path: dir.to_path_buf(),
-        source,
-    })
-}
-
 /// A security descriptor made from SDDL, freed when dropped, and the
 /// attributes that point at it.
 struct Security {

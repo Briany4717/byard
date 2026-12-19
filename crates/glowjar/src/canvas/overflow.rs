@@ -172,12 +172,14 @@ mod tests {
             span: FileSpan::default(),
             rect,
             text,
+            row: None,
         }
     }
 
     fn record(elements: Vec<RecordedElement>, text: &str) -> FrameRecord {
         FrameRecord {
             frame: 1,
+            viewport: [0.0, 0.0],
             elements,
             text: text.to_string(),
             dictionary: Some(Arc::new(Dictionary {

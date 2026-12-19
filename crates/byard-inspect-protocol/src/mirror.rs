@@ -84,6 +84,7 @@ impl std::error::Error for MirrorError {}
 #[derive(Clone, Debug, Default)]
 pub struct Mirror {
     frame: u64,
+    window: Option<[f32; 2]>,
     names: Vec<String>,
     instances: Vec<Instance>,
     elements: HashMap<u32, Element<'static>>,
@@ -105,6 +106,7 @@ impl Mirror {
     /// or names one twice.
     pub fn set_tree(&mut self, tree: Tree) -> Result<(), MirrorError> {
         self.frame = tree.frame;
+        self.window = tree.window;
         self.names = tree.names;
         self.instances = tree.instances;
         self.elements.clear();
@@ -123,6 +125,9 @@ impl Mirror {
     /// leaves a child under a removed parent.
     pub fn apply(&mut self, ops: Ops) -> Result<(), MirrorError> {
         self.frame = ops.frame;
+        if ops.window.is_some() {
+            self.window = ops.window;
+        }
         self.names.extend(ops.names);
         if let Some(instances) = ops.instances {
             self.instances = instances;
@@ -187,6 +192,10 @@ impl Mirror {
                 self.element_mut("inst", handle)?.inst = inst;
                 Ok(())
             }
+            Op::Row(handle, row) => {
+                self.element_mut("row", handle)?.row = row;
+                Ok(())
+            }
             Op::Order(parent, order) => {
                 let kids = self.children.entry(parent).or_default();
                 let same = kids.len() == order.len() && {
@@ -239,6 +248,13 @@ impl Mirror {
     #[must_use]
     pub const fn frame(&self) -> u64 {
         self.frame
+    }
+
+    /// The size of the app's window, `[width, height]` in logical pixels,
+    /// once a server of 1.1 or later has said it.
+    #[must_use]
+    pub const fn window(&self) -> Option<[f32; 2]> {
+        self.window
     }
 
     /// The names table.
@@ -339,6 +355,7 @@ mod tests {
             span: None,
             rect: [0.0; 4],
             text: Cow::Borrowed(text),
+            row: None,
         }
     }
 
@@ -380,8 +397,11 @@ mod tests {
             el(4, 0, ""),
         ]))
         .unwrap();
+        assert_eq!(m.window(), None);
+        let row = Some(crate::tree::Row { of: None, slot: 1 });
         m.apply(Ops {
             frame: 2,
+            window: Some([640.0, 480.0]),
             names: vec!["Text".into()],
             instances: None,
             ops: vec![
@@ -390,14 +410,23 @@ mod tests {
                 Op::Parent(2, 4),
                 Op::Parent(3, 4),
                 Op::Text(3, Cow::Borrowed("B")),
+                Op::Row(3, row),
                 Op::Order(4, vec![3, 5, 2].into()),
             ],
         })
         .unwrap();
         assert_eq!(handles(&m), [4, 3, 5, 2]);
+        assert_eq!(m.get(3).and_then(|e| e.row), row);
+        assert_eq!(m.window(), Some([640.0, 480.0]));
         assert_eq!(m.get(3).map(|e| e.text.as_ref()), Some("B"));
         assert_eq!(m.frame(), 2);
         assert_eq!(m.names(), ["Column", "Text"]);
+        m.apply(Ops {
+            frame: 3,
+            ..Ops::default()
+        })
+        .unwrap();
+        assert_eq!(m.window(), Some([640.0, 480.0]), "kept when not sent");
     }
 
     #[test]

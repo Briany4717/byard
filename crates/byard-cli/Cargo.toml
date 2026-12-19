@@ -71,6 +71,8 @@ a11y = ["byard-platform/a11y"]
 byard = { path = "../byard", default-features = false }
 # RFC-0077: a client of `byard dev`'s inspect server.
 byard-inspect-protocol.workspace = true
+# Runs the app as a process and presses and types in its window.
+byard-test-attach = { path = "../byard-test-attach" }
 
 [lints]
 workspace = true

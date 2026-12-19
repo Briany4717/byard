@@ -17,6 +17,9 @@ members = [
     "crates/byard-cli",
     # Test support: one GPU device per test process, used by one test at a time.
     "crates/byard-test-gpu",
+    # Test support: an inspectable app as a process, pressed and typed in
+    # through the display as a person does (RFC-0077's acceptance tests).
+    "crates/byard-test-attach",
     "crates/byard-project",
     "crates/byard-shared",
     "crates/byard-webview",
@@ -95,6 +98,10 @@ semver            = "1.0.28"
 sha2              = "0.10"
 flate2            = "1"
 notify            = "8"
+# The X11 protocol, already in the tree (winit, byard-platform). The
+# acceptance tests of RFC-0077 turn on `xtest` to press and type in an app's
+# window through the X server, as a person's input arrives.
+x11rb             = { version = "0.13", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code     = "deny"

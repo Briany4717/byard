@@ -122,20 +122,24 @@ jobs:
             budgets::a_save_redraws_its_previews_within_budget
 
       # RFC-0077 §1: `byard dev`, and an app built with `inspect` that asks
-      # for it, list themselves and send a client the tree. Both open a
-      # window, so they are `#[ignore]`d in the run above and run here on a
-      # virtual display with Mesa's software renderer. The same command as
-      # above, so nothing is built again.
+      # for it, list themselves and send a client the tree. G14's acceptance
+      # drives the same two apps with a person's input, pressed and typed
+      # through the X server's XTEST extension. All open a window, so they
+      # are `#[ignore]`d in the run above and run here on a virtual display
+      # with Mesa's software renderer. The same command as above, so nothing
+      # is built again.
       - name: inspect (against a window)
         if: runner.os == 'Linux'
         run: |
           set -o pipefail
           xvfb-run -a cargo test --locked --workspace -- --ignored --exact \
             inspect::byard_dev_can_be_inspected \
-            inspect::the_running_demo_can_be_inspected 2>&1 | tee inspect.log
+            inspect::the_running_demo_can_be_inspected \
+            inspect::a_pressed_row_is_picked_and_typing_shows_in_product_lists_state \
+            calls::every_call_is_logged_with_its_arguments_and_answer_and_a_pending_one_stays_pending 2>&1 | tee inspect.log
           ran="$(grep -oE 'test result: ok\. [0-9]+ passed' inspect.log | awk '{s += $4} END {print s + 0}')"
-          if [ "$ran" -ne 2 ]; then
-            echo "::error title=Inspect::ran $ran of the 2 inspect tests named; one was renamed or moved, so name it again here"
+          if [ "$ran" -ne 4 ]; then
+            echo "::error title=Inspect::ran $ran of the 4 inspect tests named; one was renamed or moved, so name it again here"
             exit 1
           fi
 

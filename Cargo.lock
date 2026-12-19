@@ -638,6 +638,7 @@ dependencies = [
  "byard-inspect-protocol",
  "byard-platform",
  "byard-project",
+ "byard-test-attach",
  "clap",
  "crossbeam-channel",
  "flate2",
@@ -815,6 +816,14 @@ dependencies = [
  "libc",
  "memmap2",
  "sha2",
+]
+
+[[package]]
+name = "byard-test-attach"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard-inspect-protocol",
+ "x11rb",
 ]
 
 [[package]]
@@ -1080,6 +1089,8 @@ version = "0.2.0-beta.1"
 dependencies = [
  "byard",
  "byard-inspect-protocol",
+ "byard-test-attach",
+ "serde_json",
  "tokio",
 ]
 

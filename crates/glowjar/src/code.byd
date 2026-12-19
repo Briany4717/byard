@@ -1,51 +1,41 @@
-// The file in Code mode: line numbers, a run marker beside each `preview`,
-// and the text coloured by the compiler's own highlighting. Glowjar shows
-// code and does not edit it: Open in editor takes the file, at the caret, to
-// the user's editor.
-
-// Space Mono advances 0.612 of its size for every character, and `code` in
-// byard.toml sets it at 13.
-let monoAdvance = 0.612
-let codeSize = 13.0
-
-let noCodeLine: CodeLine = {
-    number: 0,
-    runs: [],
-    preview: "",
-    view: "",
-    element: "",
-    sticky: [],
-}
+// The file in Code mode, edited in place (RFC-0079): a `CodeEditor` on the
+// file's document, coloured by the compiler's own highlighting, with its
+// sticky lines and a run marker beside each `preview`. Open in editor still
+// takes the file, at the caret, to the user's editor.
 
 View CodeView() {
     inject Theme as t
     inject Desk as desk
+    inject Glowjar as jar
     inject Metrics as m
+    inject Do as act
 
-    var scroll = 0.0
+    // Where the editor is scrolled, the first line it shows and how wide its
+    // gutter is, for the run markers drawn over the gutter.
+    var scrollY = 0.0
+    var gutter = 0.0
     var height: Float = 0.0
+    // The caret the editor last reported. A caret moved anywhere else (the
+    // Structure window, Back, a problem, the user's editor) is shown in it.
+    var toldLine = 0
+    var toldColumn = 0
 
-    let digits = "{desk.lines.len}".len
-    let numberWidth = (digits.toFloat() * 8.0 + 6.0).max(26.0)
-    let charWidth = codeSize * monoAdvance
-
-    // Sticky lines: the lines of the blocks the first line shown is inside
-    // stay at the top. They cover lines themselves, so the blocks are read
-    // again for the line under them.
-    let top = ((scroll / m.line).floor() ?? 0) + 1
-    let under = (desk.lines[top - 1] ?? noCodeLine).sticky
-    let blocks = (desk.lines[top - 1 + under.len] ?? noCodeLine).sticky
-    let sticky = blocks.filter(n => n < top + blocks.len)
-
-    // A caret moved out of sight, by the tree or by Back, is scrolled into it.
-    on change(desk.caretLine) => {
-        let top = (desk.caretLine - 1).toFloat() * m.line
-        if top < scroll || top + m.line > scroll + height {
-            scroll = (top - height / 3.0).max(0.0)
+    on change(desk.caretLine, desk.caretColumn, desk.docKey) => {
+        if desk.docKey != "" && (desk.caretLine != toldLine || desk.caretColumn != toldColumn) {
+            toldLine = desk.caretLine
+            toldColumn = desk.caretColumn
+            jar.revealInDocument(desk.docKey, desk.caretLine, desk.caretColumn)
         }
     }
 
-    Column #[a11y_role: group, a11y_label: "{baseName(desk.active)}, read only"] {
+    // The previews whose lines are in view, with their run markers.
+    let first = (scrollY / m.line).floor() ?? 0
+    let shown = desk.previews.filter(
+        p => p.line > first && (p.line - 1).toFloat() * m.line < scrollY + height,
+    )
+
+    Column #[a11y_role: group, a11y_label: baseName(desk.active)] {
+        on measure => { height = it.h }
         when desk.sourceProblem != "" {
             Column #[p: 24, gap: 6] {
                 Text("{baseName(desk.active)} cannot be shown") #[typo: t.uiStrong, color: t.text1]
@@ -53,42 +43,93 @@ View CodeView() {
             }
         }
         ZStack #[grow: 1, alignment: top_start] {
-            ScrollView #[grow: 1, windowed: true, row_height: m.line, offset: (0, scroll)] {
-                on measure => { height = it.h }
-                Column {
-                    for line in desk.lines key line.number {
-                        CodeLineView(
-                            line: line,
-                            caret: line.number == desk.caretLine,
-                            number_width: numberWidth,
-                            char_width: charWidth,
-                        )
-                    }
-                }
-            }
-            when sticky.len > 0 && scroll > 0.0 {
-                // Stretched across, and as tall as its lines: a stretched
-                // child of the stack would cover the code.
-                Column #[
+            when desk.docKey != "" {
+                CodeEditor #[
+                    document: desk.docKey,
                     align_self: stretch,
-                    height: sticky.len.toFloat() * m.line + 1.0,
+                    grow: 1,
+                    typo: t.code,
+                    line_height: m.line,
                     bg: t.island,
-                    shadow: (y: 2, blur: 4, color: 0x33000000),
-                    a11y_role: group,
-                    a11y_label: "Sticky lines",
+                    color: t.synPlain,
+                    syntax: (
+                        keyword: t.synKeyword,
+                        type: t.synType,
+                        function: t.synFunction,
+                        variable: t.synVariable,
+                        property: t.synProperty,
+                        string: t.synString,
+                        number: t.synNumber,
+                        operator: t.synOperator,
+                        comment: t.synComment,
+                        class: t.synClass,
+                        event: t.synEvent,
+                    ),
+                    gutter: t.gutter,
+                    gutter_active: t.gutterOn,
+                    gutter_space: 24,
+                    current_line: t.caretLine,
+                    selection: t.selection,
+                    caret_color: t.text1,
+                    found: t.found,
+                    found_current: t.foundCurrent,
+                    error_color: t.bad,
+                    warning_color: t.warn,
+                    sticky_lines: 5,
+                    sticky_bg: t.island,
+                    a11y_label: "{baseName(desk.active)}, code",
+                    caret(c) => {
+                        let moved = c.line != desk.caretLine || desk.caretView == ""
+                        toldLine = c.line
+                        toldColumn = c.column
+                        desk.caretLine = c.line
+                        desk.caretColumn = c.column
+                        if moved {
+                            jar.placeOf(desk.docKey, desk.caretLine)
+                                ok reply => {
+                                    let place = reply as LinePlace
+                                    desk.caretView = place.view
+                                    desk.caretElement = place.element
+                                }
+                        }
+                    },
+                    change(c) => {
+                        let was = desk.modified.contains(desk.active)
+                        if c.modified && !was {
+                            desk.modified = desk.modified.push(desk.active)
+                        } else if !c.modified && was {
+                            desk.modified = desk.modified.filter(id => id != desk.active)
+                        }
+                    },
+                    scroll(s) => {
+                        scrollY = s.y
+                        gutter = s.gutter
+                    },
+                ]
+            }
+            // A run marker beside each `preview`, over the gutter, as the
+            // IDE puts its run icons: a press shows the preview.
+            for p in shown key p.line {
+                Box #[
+                    a11y_role: button,
+                    a11y_label: "Show preview {p.name}",
+                    width: 20,
+                    height: 20,
+                    radius: 4,
+                    ml: (gutter - 22).max(0),
+                    mt: (p.line - 1).toFloat() * m.line - scrollY + (m.line - 20) / 2,
+                    align: center,
+                    justify: center,
+                    cursor: pointer,
+                    tap => {
+                        if desk.mode == "code" {
+                            desk.mode = "split"
+                            act.saveLayout()
+                        }
+                    },
                 ] {
-                    for n in sticky key n {
-                        StickyLine(
-                            line: desk.lines[n - 1] ?? noCodeLine,
-                            number_width: numberWidth,
-                            on_tap: {
-                                desk.caretLine = n
-                                desk.caretColumn = 1
-                                scroll = ((n - 1).toFloat() * m.line - height / 3.0).max(0.0)
-                            },
-                        )
-                    }
-                    Box #[height: 1, bg: t.line] {}
+                    on hover { bg: t.hover }
+                    VectorIcon(icon("run")) #[size: 12, color: t.good, a11y_hidden: true]
                 }
             }
         }
@@ -155,141 +196,6 @@ View FileProblems() {
                 size: 20,
                 on_tap: { act.openAt(desk.active, next?.line ?? 1, next?.column ?? 1) },
             )
-        }
-    }
-}
-
-// One line: its number, its marker, and its runs of text. Pressing it puts
-// the caret where it was pressed.
-View CodeLineView(line: CodeLine, caret: Bool, number_width: Float, char_width: Float) {
-    inject Theme as t
-    inject Desk as desk
-    inject Metrics as m
-    inject Do as act
-
-    fn syn(kind: Str) -> Int => match kind {
-        "keyword" => t.synKeyword,
-        "type" => t.synType,
-        "function" => t.synFunction,
-        "variable" => t.synVariable,
-        "property" => t.synProperty,
-        "string" => t.synString,
-        "number" => t.synNumber,
-        "operator" => t.synOperator,
-        "comment" => t.synComment,
-        "class" => t.synClass,
-        "event" => t.synEvent,
-        else => t.synPlain,
-    }
-
-    let length = line.runs.reduce(0, (n, r) => n + r.text.len)
-
-    Row #[height: m.line, bg: caret ? t.caretLine : t.island, align: center] {
-        Text("{line.number}") #[
-            typo: t.codeSmall,
-            color: caret ? t.gutterOn : t.gutter,
-            width: number_width,
-            shrink: 0,
-            align: end,
-        ]
-        Box #[width: 40, shrink: 0, height: m.line, align: center, justify: center] {
-            when line.preview != "" {
-                Box #[
-                    a11y_role: button,
-                    a11y_label: "Show preview {line.preview}",
-                    width: 20,
-                    height: 20,
-                    radius: 4,
-                    align: center,
-                    justify: center,
-                    cursor: pointer,
-                    tap => {
-                        if desk.mode == "code" {
-                            desk.mode = "split"
-                            act.saveLayout()
-                        }
-                    },
-                ] {
-                    on hover { bg: t.hover }
-                    VectorIcon(icon("run")) #[size: 12, color: t.good, a11y_hidden: true]
-                }
-            }
-        }
-        // A line longer than the editor is cut at its edge, not laid over
-        // what is beside it.
-        Clip #[grow: 1, shrink: 1, basis: 0, height: m.line] {
-            ZStack #[
-                grow: 1,
-                height: m.line,
-                alignment: start,
-                pointer_down(e) => {
-                    desk.caretLine = line.number
-                    desk.caretColumn = ((e.x / char_width).floor() + 1).max(1).min(length + 1)
-                },
-            ] {
-                Row #[height: m.line, align: center] {
-                    for r in line.runs {
-                        Text(r.text) #[typo: t.code, color: syn(r.kind), wrap: false]
-                    }
-                }
-                when caret {
-                    Box #[
-                        width: 2,
-                        height: m.line - 6,
-                        ml: (desk.caretColumn - 1).toFloat() * char_width,
-                        bg: t.text1,
-                        interactive: false,
-                    ] {}
-                }
-            }
-        }
-    }
-}
-
-// A sticky line: the line that opens a block, kept at the top of the code
-// view. A press goes to it.
-View StickyLine(line: CodeLine, number_width: Float, on_tap: Fn() = {}) {
-    inject Theme as t
-    inject Metrics as m
-
-    fn syn(kind: Str) -> Int => match kind {
-        "keyword" => t.synKeyword,
-        "type" => t.synType,
-        "function" => t.synFunction,
-        "variable" => t.synVariable,
-        "property" => t.synProperty,
-        "string" => t.synString,
-        "number" => t.synNumber,
-        "operator" => t.synOperator,
-        "comment" => t.synComment,
-        "class" => t.synClass,
-        "event" => t.synEvent,
-        else => t.synPlain,
-    }
-
-    Row #[
-        height: m.line,
-        align: center,
-        cursor: pointer,
-        a11y_role: button,
-        a11y_label: "Go to line {line.number}",
-        tap => on_tap(),
-    ] {
-        on hover { bg: t.hover }
-        Text("{line.number}") #[
-            typo: t.codeSmall,
-            color: t.gutter,
-            width: number_width,
-            shrink: 0,
-            align: end,
-        ]
-        Box #[width: 40, shrink: 0] {}
-        Clip #[grow: 1, shrink: 1, basis: 0, height: m.line] {
-            Row #[height: m.line, align: center] {
-                for r in line.runs {
-                    Text(r.text) #[typo: t.code, color: syn(r.kind), wrap: false]
-                }
-            }
         }
     }
 }

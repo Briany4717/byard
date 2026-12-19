@@ -40,7 +40,7 @@ fn attached(name: &str, main: &str, settings: Option<&str>) -> (Glow, InspectedA
     glow.wait_until("the app on the start screen", Duration::from_secs(2), |g| {
         g.shows("Attach")
     });
-    glow.streams = 2;
+    glow.streams += 1;
     glow.tap("Attach");
     glow.wait_until("the tree", Duration::from_secs(10), |g| g.shows("Attached"));
     (glow, app)

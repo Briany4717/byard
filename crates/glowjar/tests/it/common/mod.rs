@@ -140,6 +140,8 @@ pub struct Glow {
     /// drives it: the running apps, and the attached app's session once the
     /// test attaches.
     pub streams: usize,
+    /// The files open in Code mode, as the `CodeEditor` shows them.
+    pub buffers: Arc<glowjar::buffers::Buffers>,
 }
 
 /// Where an icon's field is in the atlas: its layer, x and y.
@@ -179,17 +181,20 @@ impl Glow {
 
         // An app to attach to at start opens its session's stream too, and
         // a project open beside an editor link the stream of its status.
-        let streams = 1
+        // The running apps, and what is read of the files in Code mode.
+        let streams = 2
             + usize::from(start.attach.is_some())
             + usize::from(link.is_some() && start.project.is_some());
         let relay = Relay::new().expect("relay");
         let mut registry = byard_core::cap::default_registry(glowjar::APP_ID);
-        registry.insert(Arc::new(Glowjar::with_source_and_link(
+        let jar = Glowjar::with_source_and_link(
             data,
             Arc::new(DiscoverySource::at(run)),
             start,
             link.as_ref().map(Arc::clone),
-        )));
+        );
+        let buffers = jar.buffers();
+        registry.insert(Arc::new(jar));
         // As `glowjar::with` does: the canvas's controller, its preview
         // thread shared with the canvas's native views.
         let clipboard = Box::new(byard_core::clipboard::MemoryClipboard::new());
@@ -197,7 +202,11 @@ impl Glow {
             Some(link) => glowjar::Designer::linked_with_clipboard(link, clipboard),
             None => glowjar::Designer::with_clipboard(clipboard),
         };
+        // As `glowjar::with_parts` does: the files in Code mode, edited by the
+        // canvas in place and shared with the `CodeEditor`.
+        designer.edit_buffers_of(Arc::clone(&buffers));
         let mut shared = byard_core::render::Shared::new();
+        shared.insert(buffers.documents());
         if let Some(host) = designer.host() {
             shared.insert(host);
         }
@@ -233,6 +242,7 @@ impl Glow {
             run: run.to_path_buf(),
             fields: HashMap::new(),
             streams,
+            buffers,
         };
         glow.step(&[]);
         glow.answer_all();
@@ -495,6 +505,16 @@ impl Glow {
             at(EventKind::PointerUp, t + 128, 2),
         ]);
         self.answer_all();
+    }
+
+    /// The text of `file` (a path) as it is open in Code mode, saved or not.
+    pub fn document_text(&self, file: &Path) -> Option<String> {
+        let file = file.canonicalize().ok()?;
+        let key = glowjar::buffers::Buffers::key_of(&file);
+        self.buffers
+            .documents()
+            .get(&key)
+            .map(|doc| doc.snapshot().text)
     }
 
     /// Presses and lets go of a key chord, `mod+7`, then lets the answers it

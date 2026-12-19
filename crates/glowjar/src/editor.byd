@@ -5,6 +5,7 @@
 View Editor() {
     inject Theme as t
     inject Desk as desk
+    inject Glowjar as jar
     inject Metrics as m
     inject Do as act
 
@@ -140,9 +141,14 @@ View Editor() {
                     Box #[height: 1, bg: t.line, my: 4] {}
                     MenuRow(label: "Close all tabs", on_tap: {
                         tabMenu = false
+                        for id in desk.tabs {
+                            jar.closeDocument(desk.root, id)
+                        }
                         desk.tabs = []
                         desk.active = ""
-                        desk.lines = []
+                        desk.docKey = ""
+                        desk.lineCount = 0
+                        desk.modified = []
                         desk.outline = []
                         act.saveLayout()
                     })
@@ -176,12 +182,16 @@ fn extensionOf(id: Str) -> Str => baseName(id).contains(".")
 // front and on the one under the pointer.
 View EditorTab(id: Str, active: Bool, on_open: Fn() = {}, on_close: Fn() = {}) {
     inject Theme as t
+    inject Desk as desk
     inject Metrics as m
+
+    // A file with changes not saved is marked as the IDE marks it.
+    let modified = desk.modified.contains(id)
 
     var hover = false
     Row #[
         a11y_role: tab,
-        a11y_label: baseName(id),
+        a11y_label: modified ? "{baseName(id)}, modified" : baseName(id),
         a11y_selected: active,
         height: m.tabs - 12,
         p: (left: 8, right: 4),
@@ -202,7 +212,11 @@ View EditorTab(id: Str, active: Bool, on_open: Fn() = {}, on_close: Fn() = {}) {
             color: kindOf(id) == "byd" ? t.accent : t.text2,
             a11y_hidden: true,
         ]
-        Text(baseName(id)) #[typo: t.ui, color: active ? t.text1 : t.text2, wrap: false]
+        Text(modified ? "*{baseName(id)}" : baseName(id)) #[
+            typo: t.ui,
+            color: active ? t.text1 : t.text2,
+            wrap: false,
+        ]
         Box #[width: 18, height: 18, radius: 4, align: center, justify: center] {
             when active || hover {
                 Box #[

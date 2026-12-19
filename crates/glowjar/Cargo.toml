@@ -11,9 +11,10 @@ rust-version.workspace = true
 
 [dependencies]
 # `system` for the folder picker; the `byard` command is not linked.
-byard          = { path = "../byard", version = "0.2.0-beta.1", default-features = false, features = ["system"] }
-# The lexer, the parser and the highlighting the editor colours with.
-byard-compiler = { workspace = true }
+byard          = { path = "../byard", version = "0.2.0-beta.1", default-features = false, features = ["system", "code-editor"] }
+# The lexer, the parser and the highlighting the editor colours with, and
+# the code editor's documents (RFC-0079).
+byard-compiler = { workspace = true, features = ["code-editor"] }
 # Reading a project's `byard.toml`.
 byard-project  = { workspace = true }
 # Discovery files, the connection to a running app and its element tree

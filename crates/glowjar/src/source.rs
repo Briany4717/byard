@@ -138,7 +138,7 @@ pub fn read(path: &std::path::Path) -> Result<Source, SourceError> {
 }
 
 /// The language a file is coloured as, from its extension.
-fn language_of(path: &std::path::Path) -> &'static str {
+pub(crate) fn language_of(path: &std::path::Path) -> &'static str {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -208,6 +208,99 @@ pub fn build(text: &str, language: &str) -> Source {
         indent: indent(text),
         language: language.to_string(),
     }
+}
+
+/// What a file says beyond its colours, worked out on the text of a document
+/// as it is typed (RFC-0079 §7): the Structure rows, the previews, the view
+/// and element of each line, its semantic colours and its sticky lines.
+#[derive(Debug, Clone, Default)]
+pub struct Analysis {
+    /// The Structure tool window's rows.
+    pub outline: Vec<OutlineRow>,
+    /// The previews it declares, as `(line from 1, name)`.
+    pub previews: Vec<(usize, String)>,
+    /// The view and the innermost element each line is in, by line from 0.
+    pub places: Vec<(String, String)>,
+    /// The semantic colours of each line, from 0.
+    pub semantic: Vec<Vec<byard_compiler::code::Span>>,
+    /// The lines (from 0) of the blocks each line is inside.
+    pub sticky: Vec<Vec<u32>>,
+    /// `LF` or `CRLF`.
+    pub line_ending: String,
+    /// How a level of its indentation is written.
+    pub indent: String,
+}
+
+/// The [`Analysis`] of `text` in `language`. Linear in the size of the
+/// file, like [`build`], with no runs of text made: the editor colours the
+/// lines it draws itself.
+#[must_use]
+pub fn analyse(text: &str, language: &str) -> Analysis {
+    let starts = line_starts(text);
+    let lines = starts.len();
+    let mut out = Analysis {
+        line_ending: line_ending(text).to_string(),
+        indent: indent(text),
+        ..Analysis::default()
+    };
+    out.sticky = crate::sticky::sticky_lines(text, &starts, language, lines)
+        .into_iter()
+        .map(|l| {
+            l.into_iter()
+                .filter_map(|n| u32::try_from(n - 1).ok())
+                .collect()
+        })
+        .collect();
+    if language != "byld" {
+        out.places = vec![(String::new(), String::new()); lines];
+        out.semantic = vec![Vec::new(); lines];
+        return out;
+    }
+    let parsed = parse(text);
+    let (outline, scopes) = structure(text, &starts, &parsed.views);
+    out.outline = outline;
+    out.previews = previews(text, &starts);
+    let mut sweep = Sweep::new(&scopes);
+    out.places = starts
+        .iter()
+        .enumerate()
+        .map(|(i, &start)| {
+            let end = starts.get(i + 1).map_or(text.len(), |n| n - 1);
+            let body = &text[start..end];
+            let at = start + (body.len() - body.trim_start().len());
+            let (view, element) = sweep.at(at);
+            (view.to_string(), element.to_string())
+        })
+        .collect();
+    let mut semantic = vec![Vec::new(); lines];
+    for h in highlight::semantic(&parsed, text) {
+        let (from, to) = bounds(h.span, text.len());
+        let (line, column) = line_and_column(&starts, from);
+        let mut line = line - 1;
+        let mut col = column;
+        let mut left = to - from;
+        // A name never runs over lines, but a span is cut at line ends all
+        // the same.
+        while left > 0 && line < lines {
+            let end = starts.get(line + 1).map_or(text.len(), |n| n - 1) - starts[line];
+            let take = left.min(end.saturating_sub(col));
+            if take > 0 {
+                semantic[line].push(byard_compiler::code::Span::new(
+                    col,
+                    col + take,
+                    kind_code(&h),
+                ));
+            }
+            left = left.saturating_sub(take + 1);
+            line += 1;
+            col = 0;
+        }
+    }
+    for spans in &mut semantic {
+        spans.sort_by_key(|s| (s.start, s.end));
+    }
+    out.semantic = semantic;
+    out
 }
 
 /// The byte each line of `text` starts at, the first line's 0 first.

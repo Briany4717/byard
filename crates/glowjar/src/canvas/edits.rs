@@ -34,6 +34,13 @@ pub trait Sink: Send + Sync {
     ///
     /// Why it was not made; the file is then as it was.
     fn write(&self, id: &str, before: &str, edits: &[Edit], after: &str) -> Result<(), String>;
+
+    /// Whether file `id`'s edits are undone where they land (a document open
+    /// in Code mode), so the canvas keeps no undo of its own for them.
+    fn owns_undo(&self, id: &str) -> bool {
+        let _ = id;
+        false
+    }
 }
 
 /// The files on disk, under a project's folder.
@@ -240,6 +247,9 @@ impl Editor {
         self.sink
             .write(file, before, &edits, after)
             .map_err(Refused::Io)?;
+        if self.sink.owns_undo(file) {
+            return Ok(());
+        }
         let back = reverse(before, &edits);
         let mut history = self.history();
         history.undo.push(Done {
@@ -406,7 +416,7 @@ fn reverse(before: &str, edits: &[Edit]) -> Vec<Edit> {
 /// `text` with `edits` (in order, none overlapping) made.
 /// The one edit that makes `after` from `before`: the bytes between their
 /// common start and their common end. `None` when they are the same.
-fn difference(before: &str, after: &str) -> Option<Edit> {
+pub(crate) fn difference(before: &str, after: &str) -> Option<Edit> {
     if before == after {
         return None;
     }

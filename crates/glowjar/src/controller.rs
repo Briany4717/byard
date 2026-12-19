@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::buffers::{Buffers, DocInfo, LinePlace};
 use crate::editor::{CommandEditor, Editor};
 use crate::editor_link::view::LinkView;
 use crate::editor_link::{EditorLink, Heard, LinkedEditor, Subscription};
@@ -106,6 +107,8 @@ struct Parts {
     link: Option<Arc<EditorLink>>,
     /// The attached app following the editor's cursor.
     _following: Option<Subscription>,
+    /// The files open in Code mode (RFC-0079 §7).
+    buffers: Arc<Buffers>,
 }
 
 /// Glowjar's controller. Cloned for every call, so what it holds is shared.
@@ -159,6 +162,7 @@ impl Glowjar {
             }
             None => (Arc::new(command), None),
         };
+        let buffers = Arc::new(Buffers::new(link.as_ref().map(Arc::clone)));
         Self {
             parts: Arc::new(Parts {
                 editor,
@@ -168,8 +172,16 @@ impl Glowjar {
                 start,
                 link,
                 _following: following,
+                buffers,
             }),
         }
+    }
+
+    /// The files open in Code mode, whose documents the app shares with its
+    /// `CodeEditor` and the canvas edits in place.
+    #[must_use]
+    pub fn buffers(&self) -> Arc<Buffers> {
+        Arc::clone(&self.parts.buffers)
     }
 }
 
@@ -275,6 +287,77 @@ impl Glowjar {
             .forget(&path)
             .map_err(|e| Failure::new("io", format!("cannot change the recent projects: {e}")))?;
         Ok(self.parts.shelf.recent())
+    }
+
+    /// Opens file `id` of the project at `root` in Code mode, with the caret
+    /// at `line` and `column` (from 1): a file open already shows what was
+    /// typed in it.
+    #[allow(clippy::needless_pass_by_value)]
+    fn open_document(
+        &self,
+        root: String,
+        id: String,
+        line: i64,
+        column: i64,
+    ) -> Result<DocInfo, Failure> {
+        self.parts.buffers.open(&root, &id, line, column)
+    }
+
+    /// What the views show beside a document's text, each time a document
+    /// is read again after a change.
+    fn document_info(&self) -> impl byard::Stream<Item = DocInfo> {
+        let mut info = self.parts.buffers.info();
+        byard::feed(move |tx| async move {
+            while info.changed().await.is_ok() {
+                let now = DocInfo::clone(&info.borrow_and_update());
+                if tx.send(now).await.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
+    /// Puts the caret of document `key` at `line` and `column` (from 1).
+    #[allow(clippy::needless_pass_by_value)]
+    fn reveal_in_document(&self, key: String, line: i64, column: i64) {
+        self.parts.buffers.reveal(&key, line, column);
+    }
+
+    /// The view and the element line `line` (from 1) of document `key` is in.
+    #[allow(clippy::needless_pass_by_value)]
+    fn place_of(&self, key: String, line: i64) -> LinePlace {
+        self.parts.buffers.place(&key, line)
+    }
+
+    /// Writes document `key` to its file. False when the user's editor owns
+    /// it and saves it there.
+    #[allow(clippy::needless_pass_by_value)]
+    fn save_document(&self, key: String) -> Result<bool, Failure> {
+        self.parts.buffers.save(&key)
+    }
+
+    /// Writes every modified document of the project at `root`, and gives
+    /// how many were written.
+    #[allow(clippy::needless_pass_by_value)]
+    fn save_documents(&self, root: String) -> Result<i64, Failure> {
+        self.parts
+            .buffers
+            .save_all(&root)
+            .map(|n| i64::try_from(n).unwrap_or(i64::MAX))
+    }
+
+    /// Closes the document of file `id` of the project at `root`, saved
+    /// first when it is modified.
+    #[allow(clippy::needless_pass_by_value)]
+    fn close_document(&self, root: String, id: String) -> Result<(), Failure> {
+        let key = Buffers::key_in(&root, &id)?;
+        self.parts.buffers.close(&key)
+    }
+
+    /// Closes every document of the project at `root`, those modified saved.
+    #[allow(clippy::needless_pass_by_value)]
+    fn close_documents(&self, root: String) -> Result<(), Failure> {
+        self.parts.buffers.close_all(&root)
     }
 
     /// The running apps, now and each time they change.

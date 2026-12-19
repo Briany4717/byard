@@ -15,6 +15,8 @@ use byard_compiler::edit::Wrapper;
 use byard_core::clipboard::Clipboard;
 use crossbeam_channel::Receiver;
 
+use crate::buffers::sink::BufferSink;
+use crate::buffers::{Buffers, Listening};
 use crate::canvas::code::{CodeLine, code_lines};
 use crate::canvas::edits::{DiskSink, Editor, Refused, Sink};
 use crate::canvas::inspector::{Input, Inspector, InspectorState};
@@ -56,6 +58,11 @@ struct Inner {
     /// Where the edits are noted for Recent Locations, once the app gives
     /// a place.
     noting: OnceLock<Arc<Locations>>,
+    /// The files open in Code mode, which the canvas edits in place and
+    /// draws as they are typed (RFC-0079 §7), once the app gives them.
+    buffers: OnceLock<(Arc<Buffers>, Listening)>,
+    /// The file on the canvas, by id.
+    file: Mutex<String>,
 }
 
 impl Drop for Inner {
@@ -183,6 +190,8 @@ impl Designer {
                 shown,
                 _following: following,
                 noting: OnceLock::new(),
+                buffers: OnceLock::new(),
+                file: Mutex::new(String::new()),
             }),
         }
     }
@@ -191,6 +200,28 @@ impl Designer {
     /// Only the first place given is kept.
     pub fn note_edits_in(&self, locations: Arc<Locations>) {
         let _ = self.inner.noting.set(locations);
+    }
+
+    /// Edits the files open in Code mode through `buffers`, and draws them
+    /// in the previews as they are typed, from now on. Only the first given
+    /// is kept.
+    pub fn edit_buffers_of(&self, buffers: Arc<Buffers>) {
+        let host = self.inner.host.as_ref().ok().map(Arc::downgrade);
+        let shown = Arc::clone(&self.inner.shown);
+        let listening = buffers.listen(Arc::new(move |path, text| {
+            let Some(host) = host.as_ref().and_then(std::sync::Weak::upgrade) else {
+                return;
+            };
+            let root = lock(&shown).as_ref().map(Arc::clone);
+            let Some(id) = root.and_then(|r| crate::editor_link::canvas::id_in(&r, path)) else {
+                return;
+            };
+            host.draw_buffer(&id, text);
+        }));
+        if self.inner.buffers.set((buffers, listening)).is_ok() {
+            // A project already open edits through them from now on.
+            *lock(&self.inner.editor) = None;
+        }
     }
 
     /// The canvas's selection, for its native views.
@@ -256,6 +287,13 @@ impl Designer {
                     Some(link) => Box::new(LinkedSink::new(root, Arc::clone(link))),
                     None => Box::new(DiskSink::new(root)),
                 };
+                // A file open in Code mode is edited in its document.
+                let sink: Box<dyn Sink> = match self.inner.buffers.get() {
+                    Some((buffers, _)) => {
+                        Box::new(BufferSink::new(root, Arc::clone(buffers), sink))
+                    }
+                    None => sink,
+                };
                 let sink: Box<dyn Sink> = match self.inner.noting.get() {
                     Some(locations) => Box::new(NotingSink::new(
                         sink,
@@ -287,7 +325,35 @@ impl Designer {
                 }
             }
         }
+        // What was typed in Code mode before the canvas showed the project.
+        if let (Some((buffers, _)), Ok(host)) = (self.inner.buffers.get(), &self.inner.host) {
+            for (path, text) in buffers.modified() {
+                if let Some(id) = crate::editor_link::canvas::id_in(&root, &path) {
+                    host.draw_buffer(&id, Some(text));
+                }
+            }
+        }
         *shown = Some(Arc::from(root));
+    }
+
+    /// The document of the file on the canvas, when it is open in Code mode
+    /// and Glowjar owns it.
+    fn open_document(&self, root: &str) -> Option<Arc<byard_compiler::code::Document>> {
+        let (buffers, _) = self.inner.buffers.get()?;
+        let file = lock(&self.inner.file).clone();
+        let path = crate::controller::inside(Path::new(root), &file).ok()?;
+        let path = path.canonicalize().unwrap_or(path);
+        let key = Buffers::key_of(&path);
+        if !buffers.owns(&key) {
+            return None;
+        }
+        buffers.documents().get(&key)
+    }
+
+    /// [`open_document`](Self::open_document) of the project on the canvas.
+    fn shown_document(&self) -> Option<Arc<byard_compiler::code::Document>> {
+        let root = lock(&self.inner.shown).as_ref().map(Arc::clone)?;
+        self.open_document(&root.to_string_lossy())
     }
 
     /// Asks the canvas to look at the files again, after an edit.
@@ -335,6 +401,7 @@ impl Designer {
         // editor, so it is open before the first one.
         self.editor(&root);
         self.follow(Path::new(&root));
+        lock(&self.inner.file).clone_from(&file);
         self.running()?.show(Show {
             root: PathBuf::from(root),
             file,
@@ -404,7 +471,13 @@ impl Designer {
                 if read_from != Some(from) {
                     read_from = Some(from);
                     let editor = designer.current_editor();
-                    if tx.send(inspector.state(editor.as_deref())).await.is_err() {
+                    let mut state = inspector.state(editor.as_deref());
+                    // A file open in Code mode undoes through its document.
+                    if let Some(doc) = designer.shown_document() {
+                        (state.can_undo, state.can_redo) =
+                            doc.read(byard_compiler::code::Buffer::can_undo_redo);
+                    }
+                    if tx.send(state).await.is_err() {
                         return;
                     }
                 }
@@ -531,6 +604,11 @@ impl Designer {
     /// Undoes the canvas's last edit, byte for byte.
     #[allow(clippy::needless_pass_by_value)]
     fn undo(&self, root: String) -> Result<(), Failure> {
+        // A file open in Code mode has one undo, its document's.
+        if let Some(doc) = self.open_document(&root) {
+            doc.update(byard_compiler::code::Buffer::undo);
+            return Ok(());
+        }
         self.editor(&root).undo().map_err(Failure::from)?;
         self.redraw();
         Ok(())
@@ -539,6 +617,10 @@ impl Designer {
     /// Makes the last undone edit again.
     #[allow(clippy::needless_pass_by_value)]
     fn redo(&self, root: String) -> Result<(), Failure> {
+        if let Some(doc) = self.open_document(&root) {
+            doc.update(byard_compiler::code::Buffer::redo);
+            return Ok(());
+        }
         self.editor(&root).redo().map_err(Failure::from)?;
         self.redraw();
         Ok(())

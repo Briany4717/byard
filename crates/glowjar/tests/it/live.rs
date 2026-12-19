@@ -22,7 +22,7 @@ fn attached(name: &str, height: f32) -> (Glow, InspectedApp) {
     glow.wait_until("the app on the start screen", Duration::from_secs(2), |g| {
         g.shows("Attach")
     });
-    glow.streams = 2;
+    glow.streams += 1;
     glow.tap("Attach");
     // `item 1` is a line of the element tree alone: the view names show in
     // the project's tool windows too.

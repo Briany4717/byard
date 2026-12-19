@@ -58,7 +58,7 @@ fn attached(name: &str, main: &str, settings: Option<&str>) -> (Glow, InspectedA
     );
     let app = InspectedApp::start(&glow.run, "shop", main, 400.0, 300.0);
     glow.wait_until("the app", Duration::from_secs(2), |g| g.shows("Attach"));
-    glow.streams = 2;
+    glow.streams += 1;
     glow.tap("Attach");
     glow.wait_until("the tree", Duration::from_secs(10), |g| g.shows("Attached"));
     glow.tap_control("Show the frames");

@@ -108,20 +108,28 @@ fn dragging_an_attribute_name_writes_once_and_undo_takes_it_back() {
     // also uses.
     let gap = glow.place_of("gap");
     glow.drag(gap, (gap.0 + 12.0, gap.1));
-    glow.wait_until("the drag was written", Duration::from_secs(20), |_| {
-        std::fs::read_to_string(&file).unwrap() != original
+    // The file is open, so the edit lands in its document, unsaved.
+    glow.wait_until("the drag was written", Duration::from_secs(20), |g| {
+        g.document_text(&file).is_some_and(|t| t != original)
     });
-    let written = std::fs::read_to_string(&file).unwrap();
+    let written = glow.document_text(&file).unwrap();
     assert_eq!(
         written,
         original.replacen("p: 16,\n        gap: 4,", "p: 16,\n        gap: 16,", 1)
     );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    glow.wait_until("the tab is marked", Duration::from_secs(10), |g| {
+        g.shows("*parts.byd")
+    });
     // Undo is the first of the two buttons at the right of the panel's
     // header (its 300 pixels, 10 of padding, two 24 pixel buttons 6 apart).
     let (x, y) = glow.place_of("Attributes");
     glow.tap_at((x - 4.0 - 10.0 + 300.0 - 10.0 - 24.0 - 6.0 - 12.0, y));
-    glow.wait_until("the edit was undone", Duration::from_secs(20), |_| {
-        std::fs::read_to_string(&file).unwrap() == original
+    glow.wait_until("the edit was undone", Duration::from_secs(20), |g| {
+        g.document_text(&file).is_some_and(|t| t == original)
+    });
+    glow.wait_until("the tab is plain again", Duration::from_secs(10), |g| {
+        g.shows("parts.byd") && !g.shows("*parts.byd")
     });
 }
 
@@ -142,14 +150,19 @@ fn an_entry_picked_in_the_palette_is_written_where_the_preview_is_clicked() {
     // In the Tile's padding, under its texts: into its column.
     let at = in_cell(&glow, "360 × 120, light", 128.0);
     glow.tap_at(at);
-    glow.wait_until("the entry was written", Duration::from_secs(20), |_| {
-        std::fs::read_to_string(&file).unwrap() != original
+    glow.wait_until("the entry was written", Duration::from_secs(20), |g| {
+        g.document_text(&file).is_some_and(|t| t != original)
     });
-    let written = std::fs::read_to_string(&file).unwrap();
+    let written = glow.document_text(&file).unwrap();
     assert_eq!(
         written.matches("Spacer").count(),
         original.matches("Spacer").count() + 1
     );
+    // Saving writes it.
+    glow.key("mod+s");
+    glow.wait_until("the file was saved", Duration::from_secs(10), |_| {
+        std::fs::read_to_string(&file).unwrap() == written
+    });
     // A plain click puts the entry down once it is written.
     glow.wait_until("the entry was put down", Duration::from_secs(10), |g| {
         !g.shows_containing("to place Spacer")

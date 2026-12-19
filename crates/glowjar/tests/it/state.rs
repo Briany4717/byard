@@ -84,7 +84,7 @@ fn attached_with(name: &str, gate: Option<Arc<tokio::sync::Semaphore>>) -> (Glow
     registry.insert(Arc::new(Echo { gate }));
     let app = InspectedApp::start_with(&glow.run, "shop", SEARCH, (400.0, 300.0), Some(registry));
     glow.wait_until("the app", Duration::from_secs(2), |g| g.shows("Attach"));
-    glow.streams = 2;
+    glow.streams += 1;
     glow.tap("Attach");
     glow.wait_until("the tree", Duration::from_secs(10), |g| g.shows("Attached"));
     (glow, app)

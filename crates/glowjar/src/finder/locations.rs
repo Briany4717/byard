@@ -231,6 +231,10 @@ impl Sink for NotingSink {
         }
         Ok(())
     }
+
+    fn owns_undo(&self, id: &str) -> bool {
+        self.inner.owns_undo(id)
+    }
 }
 
 /// The line and the column (in characters), both from 1, of byte `at` of

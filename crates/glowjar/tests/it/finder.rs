@@ -188,11 +188,11 @@ fn the_blocks_of_the_first_line_shown_stay_at_the_top() {
     press(&mut glow, "Enter");
     glow.wait_until("the view open", WAIT, |g| g.shows("var query"));
     glow.settle();
-    assert_eq!(
-        glow.named("Go to line"),
-        Vec::<String>::new(),
-        "at the top, none"
-    );
+    // The code's gutter starts right of the numbers' column; at the top,
+    // the view's line is drawn where it is, under the first lines.
+    let (gutter, first) = glow.place_of("1");
+    let (_, fourth) = glow.place_of("4");
+    assert!(fourth > first, "{first} {fourth}");
     // The preview "empty" is written just after the view, so opening it
     // scrolls the code to show the view's last lines, inside its column.
     click(&mut glow, "Search everywhere");
@@ -203,20 +203,26 @@ fn the_blocks_of_the_first_line_shown_stay_at_the_top() {
         !g.shows_containing("Enter to open") && g.shows("106")
     });
     glow.settle();
-    let sticky = glow.named("Go to line");
-    assert_eq!(
-        sticky.first().map(String::as_str),
-        Some("Go to line 4"),
-        "the view's line is kept first: {sticky:?}"
-    );
-    assert!(sticky.len() >= 2, "{sticky:?}");
-    // A press on one goes to it: the view's line, and the top again.
-    click(&mut glow, "Go to line 4");
+    // The view's line is kept at the top of the code, above every line
+    // shown, its number in the gutter.
+    let (_, preview) = glow.place_of("106");
+    let kept: Vec<f32> = glow
+        .frame
+        .texts()
+        .iter()
+        .filter(|t| t.text == "ProductList" && t.x > gutter && t.y + t.font_size < preview)
+        .map(|t| t.y)
+        .collect();
+    assert_eq!(kept.len(), 1, "{:?}", glow.texts());
+    let (x, top) = glow.place_of("4");
+    assert!(top < preview && x < gutter + 40.0, "{x} {top}");
+    // A press on it goes to it: the view's line at the top, nothing kept.
+    glow.tap_at((gutter + 120.0, top));
     glow.settle();
-    assert_eq!(
-        glow.named("Go to line"),
-        Vec::<String>::new(),
-        "{:?}",
-        glow.named("Go to")
-    );
+    glow.wait_until("the view's line", WAIT, |g| {
+        !g.shows("106") && g.shows("12")
+    });
+    let (_, line) = glow.place_of("4");
+    let (_, twelfth) = glow.place_of("12");
+    assert!(line < twelfth);
 }

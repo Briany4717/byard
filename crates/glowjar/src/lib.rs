@@ -11,6 +11,7 @@
 //! between Glowjar and the inspect protocol: it lists the apps, and connects
 //! to one. [`live`] keeps an attached app's element tree from what it sends.
 
+pub mod buffers;
 pub mod canvas;
 pub mod controller;
 pub mod designer;
@@ -76,11 +77,14 @@ pub fn with_designer(jar: Glowjar, designer: Designer) -> byard::App {
 #[must_use]
 pub fn with_parts(jar: Glowjar, designer: Designer, finder: Finder) -> byard::App {
     designer.note_edits_in(finder.locations());
+    designer.edit_buffers_of(jar.buffers());
+    let documents = jar.buffers().documents();
     let app = byard::App::new(env!("CARGO_MANIFEST_DIR"))
         .title("Glowjar")
         .size(1280, 800)
         .app_id(APP_ID)
         .native_view::<canvas::view::PreviewCanvas>()
+        .share(documents)
         .provide(jar)
         .provide(finder);
     // The canvas's native views draw the frames of the controller's preview

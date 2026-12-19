@@ -67,8 +67,8 @@ View EditorLinkItem() {
             }
             if view.moves != moves {
                 moves = view.moves
-                if view.cursor == desk.active && desk.lines.len > 0 {
-                    desk.caretLine = view.cursorLine.max(1).min(desk.lines.len)
+                if view.cursor == desk.active && desk.lineCount > 0 {
+                    desk.caretLine = view.cursorLine.max(1).min(desk.lineCount)
                     desk.caretColumn = view.cursorColumn.max(1)
                 }
             }

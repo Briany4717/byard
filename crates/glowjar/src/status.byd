@@ -9,7 +9,6 @@ View StatusBar() {
     inject Metrics as m
     inject Do as act
 
-    let line = desk.lines.get(desk.caretLine - 1)
     let folders = desk.active == ""
         ? []
         : desk.active.split("/").filter(p => p != "").slice(
@@ -17,8 +16,8 @@ View StatusBar() {
             (desk.active.split("/").filter(p => p != "").len - 1).max(0),
         )
     let crumbs = folders + (desk.active == "" ? [] : [baseName(desk.active)])
-        + ((line?.view ?? "") == "" ? [] : [line?.view ?? ""])
-        + ((line?.element ?? "") == "" ? [] : [line?.element ?? ""])
+        + (desk.caretView == "" ? [] : [desk.caretView])
+        + (desk.caretElement == "" ? [] : [desk.caretElement])
     let errors = desk.problems.filter(p => p.severity == "error").len
     let warnings = desk.problems.len - errors
     let attached = desk.apps.filter(a => a.key == desk.attached).get(0)
@@ -59,7 +58,7 @@ View StatusBar() {
                 act.saveLayout()
             },
         )
-        when desk.active != "" && desk.lines.len > 0 {
+        when desk.active != "" && desk.lineCount > 0 {
             StatusItem(label: "{desk.caretLine}:{desk.caretColumn}")
             StatusItem(label: desk.lineEnding)
             StatusItem(label: desk.encoding)

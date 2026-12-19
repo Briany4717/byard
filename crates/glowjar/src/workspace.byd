@@ -26,7 +26,7 @@ View Workspace() {
     // Where the caret is, for Recent Locations: when it moves, and when a
     // file is shown, whose lines and caret come together (the file's name
     // comes before them, with the caret of the file before).
-    on change(desk.lines, desk.caretLine) => {
+    on change(desk.docKey, desk.caretLine) => {
         finder.visited(desk.root, desk.active, desk.caretLine, desk.caretColumn)
     }
 

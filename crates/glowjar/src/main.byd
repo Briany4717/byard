@@ -108,6 +108,25 @@ type Source = {
     language: Str,
 }
 type Settings = { scheme: Str, density: Str, editorCommand: Str }
+// A file open in Code mode, as the controller reads it: its document's key
+// (its path), its lines, its structure, its previews and what the status
+// bar says of it. Sent again each time the document is read after a change.
+type PreviewMark = { line: Int, name: Str }
+type DocInfo = {
+    key: Str,
+    id: Str,
+    modified: Bool,
+    version: Int,
+    lines: Int,
+    outline: List<OutlineRow>,
+    previews: List<PreviewMark>,
+    lineEnding: Str,
+    encoding: Str,
+    indent: Str,
+    language: Str,
+}
+// The view and the element a line is in.
+type LinePlace = { view: Str, element: Str }
 type Launch = {
     project: Str,
     attach: Int,
@@ -161,8 +180,15 @@ store Desk {
     tabs: List<Str> = []
     active: Str = ""
 
-    // The file in the editor.
-    lines: List<CodeLine> = []
+    // The file in the editor: its document, how many lines it has, the
+    // previews it declares and the view and element of the caret's line.
+    docKey: Str = ""
+    lineCount: Int = 0
+    previews: List<PreviewMark> = []
+    caretView: Str = ""
+    caretElement: Str = ""
+    // The tabs whose files have changes not saved.
+    modified: List<Str> = []
     outline: List<OutlineRow> = []
     lineEnding: Str = "LF"
     encoding: Str = "UTF-8"
@@ -219,6 +245,8 @@ context Do {
     // Asks the app with this process id to stop.
     stop: Fn(Int) = none
     openInEditor: Fn() = none
+    // Writes the file in the editor.
+    save: Fn() = none
     back: Fn() = none
     forward: Fn() = none
 }
@@ -326,26 +354,30 @@ View Main() {
     // Reads file `id` into the editor, with the caret at `line` and
     // `column`. An answer for a file that is no longer in front is dropped.
     let load = (id: Str, line: Int, column: Int) => {
-        jar.source(desk.root, id)
+        jar.openDocument(desk.root, id, line, column)
             ok reply => {
-                let s = reply as Source
+                let d = reply as DocInfo
                 if desk.active == id {
-                    desk.lines = s.lines
-                    desk.outline = s.outline
-                    desk.lineEnding = s.lineEnding
-                    desk.encoding = s.encoding
-                    desk.indent = s.indent
-                    desk.language = s.language
+                    desk.docKey = d.key
+                    desk.lineCount = d.lines
+                    desk.outline = d.outline
+                    desk.previews = d.previews
+                    desk.lineEnding = d.lineEnding
+                    desk.encoding = d.encoding
+                    desk.indent = d.indent
+                    desk.language = d.language
                     desk.sourceProblem = ""
-                    desk.caretLine = line.max(1).min(s.lines.len.max(1))
+                    desk.caretLine = line.max(1).min(d.lines.max(1))
                     desk.caretColumn = column.max(1)
-                    desk.outlineExpanded = s.outline.filter(o => o.depth < 2).map(o => o.id)
+                    desk.outlineExpanded = d.outline.filter(o => o.depth < 2).map(o => o.id)
                 }
             }
             err e => {
                 if desk.active == id {
-                    desk.lines = []
+                    desk.docKey = ""
+                    desk.lineCount = 0
                     desk.outline = []
+                    desk.previews = []
                     desk.language = ""
                     desk.sourceProblem = e.message
                 }
@@ -357,8 +389,8 @@ View Main() {
         if !desk.tabs.contains(id) {
             desk.tabs = desk.tabs.push(id)
         }
-        if desk.active == id && desk.lines.len > 0 {
-            desk.caretLine = line.max(1).min(desk.lines.len)
+        if desk.active == id && desk.lineCount > 0 {
+            desk.caretLine = line.max(1).min(desk.lineCount)
             desk.caretColumn = column.max(1)
         } else {
             desk.active = id
@@ -392,9 +424,14 @@ View Main() {
     let closeFile = (id: Str) => {
         let at = desk.tabs.indexOf(id)
         desk.tabs = desk.tabs.filter(x => x != id)
+        desk.modified = desk.modified.filter(x => x != id)
+        // A file closed with changes is saved: closing never loses them.
+        jar.closeDocument(desk.root, id)
+            err e => { notify(e.message, "error") }
         if desk.active == id {
             desk.active = desk.tabs[at.min(desk.tabs.len - 1)] ?? ""
-            desk.lines = []
+            desk.docKey = ""
+            desk.lineCount = 0
             desk.outline = []
             desk.sourceProblem = ""
             if desk.active != "" {
@@ -434,7 +471,9 @@ View Main() {
                 // A tab whose file has gone since is not opened again.
                 desk.tabs = p.layout.tabs.filter(id => p.rows.filter(r => r.id == id).len > 0)
                 desk.active = ""
-                desk.lines = []
+                desk.docKey = ""
+                desk.lineCount = 0
+                desk.modified = []
                 desk.outline = []
                 desk.problems = []
                 desk.checkProblem = ""
@@ -462,13 +501,17 @@ View Main() {
 
     let closeProject = () => {
         saveLayout()
+        jar.closeDocuments(desk.root)
+            err e => { notify(e.message, "error") }
         jar.launch()
             ok reply => { desk.recent = (reply as Launch).recent }
         desk.root = ""
         desk.rows = []
         desk.tabs = []
         desk.active = ""
-        desk.lines = []
+        desk.docKey = ""
+        desk.lineCount = 0
+        desk.modified = []
         desk.outline = []
         desk.problems = []
         desk.attached = ""
@@ -524,6 +567,10 @@ View Main() {
 
     let run = (trace: Bool) => {
         if desk.root != "" {
+            // What is typed is what runs, as the IDE saves before a run.
+            jar.saveDocuments(desk.root)
+                err e => { notify(e.message, "error") }
+            desk.modified = []
             jar.runApp(desk.root, trace)
                 ok reply => {
                     let started = reply as Started
@@ -548,6 +595,21 @@ View Main() {
         if desk.active != "" {
             jar.openInEditor(desk.root, desk.active, desk.caretLine, desk.caretColumn)
                 ok command => { notify("Ran {command}.", "info") }
+                err e => { notify(e.message, "error") }
+        }
+    }
+
+    let save = () => {
+        if desk.docKey != "" {
+            let id = desk.active
+            jar.saveDocument(desk.docKey)
+                ok written => {
+                    if written {
+                        check()
+                    } else {
+                        notify("{baseName(id)} is open in your editor: it is saved there.", "info")
+                    }
+                }
                 err e => { notify(e.message, "error") }
         }
     }
@@ -579,11 +641,13 @@ View Main() {
         run: {|trace| run(trace) },
         stop: {|pid| stop(pid) },
         openInEditor: { openInEditor() },
+        save: { save() },
         back: { goTo(desk.historyAt - 1) },
         forward: { goTo(desk.historyAt + 1) },
     )
 
     shortcut "mod+o" => openFolder()
+    shortcut "mod+s" => save()
 
     // What Glowjar was started with: a project, an app to attach to, or
     // nothing, which is the start screen.
@@ -602,6 +666,26 @@ View Main() {
                     openProject(l.project)
                 }
             }
+        // A file in Code mode read again after a change: its structure, its
+        // previews and its lines.
+        jar.documentInfo()
+        each reply => {
+            let d = reply as DocInfo
+            // The tab of a file edited from the canvas is marked too.
+            let was = desk.modified.contains(d.id)
+            if d.modified && !was {
+                desk.modified = desk.modified.push(d.id)
+            } else if !d.modified && was {
+                desk.modified = desk.modified.filter(id => id != d.id)
+            }
+            if d.key == desk.docKey {
+                desk.lineCount = d.lines
+                desk.outline = d.outline
+                desk.previews = d.previews
+                desk.indent = d.indent
+                desk.lineEnding = d.lineEnding
+            }
+        }
         jar.runningApps()
         each reply => {
             let listing = reply as Listing

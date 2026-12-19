@@ -90,6 +90,14 @@ View CallLine(call: LiveCall, longest: Int) {
                 ml: 12,
             ]
         }
+        when call.ran >= 0 {
+            Text("waited {call.waited} ms, ran {call.ran} ms on the pool") #[
+                typo: t.uiSmall,
+                color: t.text3,
+                wrap: false,
+                ml: 12,
+            ]
+        }
         Box #[height: 2, radius: 1, bg: t.line, ml: 12] {
             Box #[
                 height: 2,

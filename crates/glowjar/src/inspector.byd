@@ -68,6 +68,8 @@ type LiveCall = {
     at: Int,
     ms: Int,
     items: Int,
+    waited: Int,
+    ran: Int,
 }
 
 // What the controller streams while Glowjar is attached.

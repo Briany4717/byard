@@ -1,8 +1,9 @@
 //! Emit platform-independent state and a shared visitor for both targets.
 use super::Lower;
+use super::expr::Kind;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 3;
+pub(super) const SCHEMA: u32 = 4;
 
 const FORMAT_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -109,6 +110,15 @@ pub(super) fn emit(lower: &Lower<'_>, window: bool) -> String {
     );
     out.push_str(
         r"
+/// Key identifying a repeated row.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Key<'a> {
+    /// A string key borrowed from the view.
+    Str(&'a str),
+    /// An integer key.
+    Int(i64),
+}
 /// One row of the compiled view.
 pub enum Node<'a> {
     /// A noninteractive label.
@@ -116,7 +126,7 @@ pub enum Node<'a> {
         /// Formatted during the visit.
         label: std::fmt::Arguments<'a>,
         /// Loop site and key for repeated rows.
-        row: Option<(usize, &'a str)>,
+        row: Option<(usize, Key<'a>)>,
     },
     /// A tappable row.
     Button {
@@ -139,6 +149,130 @@ pub type Str = std::borrow::Cow<'static, str>;
 type Style = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 4]>);
 ",
     );
+    for (id, rec) in lower.expressions.records().iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "#[allow(dead_code)]\n#[derive(Clone, PartialEq, Eq)]\nstruct ByldRec{id} {{"
+        );
+        for (idx, (_, kind)) in rec.fields.iter().enumerate() {
+            let _ = writeln!(out, "    f{idx}: {},", lower.expressions.rust_type(*kind));
+        }
+        out.push_str("}\n");
+    }
+    for (id, rec) in lower.expressions.records().iter().enumerate() {
+        if !lower.expressions.shown_records().contains(&id) {
+            continue;
+        }
+        let _ = writeln!(out, "struct ByldShowRec{id}<'a>(&'a ByldRec{id});");
+        let _ = writeln!(out, "impl std::fmt::Display for ByldShowRec{id}<'_> {{");
+        let _ = writeln!(
+            out,
+            "    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{"
+        );
+        if rec.fields.is_empty() {
+            let _ = writeln!(out, "        f.write_str(\"{{}}\")");
+        } else {
+            let _ = writeln!(out, "        f.write_str(\"{{ \")?;");
+            for (idx, (field_name, field_kind)) in rec.fields.iter().enumerate() {
+                if idx > 0 {
+                    let _ = writeln!(out, "        f.write_str(\", \")?;");
+                }
+                let _ = writeln!(out, "        f.write_str({field_name:?})?;");
+                let _ = writeln!(out, "        f.write_str(\": \")?;");
+                match field_kind {
+                    Kind::Record(inner) => {
+                        let _ = writeln!(
+                            out,
+                            "        std::fmt::Display::fmt(&ByldShowRec{inner}(&self.0.f{idx}), f)?;"
+                        );
+                    }
+                    _ => {
+                        let _ =
+                            writeln!(out, "        std::fmt::Display::fmt(&self.0.f{idx}, f)?;");
+                    }
+                }
+            }
+            let _ = writeln!(out, "        f.write_str(\" }}\")");
+        }
+        out.push_str("    }\n}\n");
+    }
+    let mut shown_lists: Vec<Kind> = lower.expressions.shown_lists().iter().copied().collect();
+    shown_lists.sort_by_key(|k| match k {
+        Kind::Str => (0, 0),
+        Kind::Int => (1, 0),
+        Kind::Bool => (2, 0),
+        Kind::Record(id) => (3, *id),
+    });
+    for elem in shown_lists {
+        let show_name = super::expr::list_show_name(elem);
+        let elem_ty = lower.expressions.rust_type(elem);
+        let _ = writeln!(out, "struct {show_name}<'a>(&'a [{elem_ty}]);");
+        let _ = writeln!(out, "impl std::fmt::Display for {show_name}<'_> {{");
+        let _ = writeln!(
+            out,
+            "    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{"
+        );
+        let _ = writeln!(out, "        f.write_str(\"[\")?;");
+        let _ = writeln!(out, "        for (i, item) in self.0.iter().enumerate() {{");
+        let _ = writeln!(out, "            if i > 0 {{ f.write_str(\", \")?; }}");
+        match elem {
+            Kind::Record(id) => {
+                let _ = writeln!(
+                    out,
+                    "            std::fmt::Display::fmt(&ByldShowRec{id}(item), f)?;"
+                );
+            }
+            _ => {
+                let _ = writeln!(out, "            std::fmt::Display::fmt(item, f)?;");
+            }
+        }
+        let _ = writeln!(out, "        }}");
+        let _ = writeln!(out, "        f.write_str(\"]\")");
+        out.push_str("    }\n}\n");
+    }
+    if lower.expressions.uses_copy_str() {
+        out.push_str(
+            r"fn byld_copy_str(s: &Str) -> Str {
+    match s {
+        Str::Borrowed(t) => Str::Borrowed(t),
+        Str::Owned(t) => Str::Owned(String::from(t.as_str())),
+    }
+}
+",
+        );
+    }
+    let mut copied_records: Vec<usize> =
+        lower.expressions.copied_records().iter().copied().collect();
+    copied_records.sort_unstable();
+    for id in copied_records {
+        let rec = &lower.expressions.records()[id];
+        if rec.fields.is_empty() {
+            let _ = writeln!(
+                out,
+                "fn byld_copy_rec{id}(_: &ByldRec{id}) -> ByldRec{id} {{ ByldRec{id} {{}} }}"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "fn byld_copy_rec{id}(r: &ByldRec{id}) -> ByldRec{id} {{"
+            );
+            let _ = writeln!(out, "    ByldRec{id} {{");
+            for (idx, (_, field_kind)) in rec.fields.iter().enumerate() {
+                match field_kind {
+                    Kind::Str => {
+                        let _ = writeln!(out, "        f{idx}: byld_copy_str(&r.f{idx}),");
+                    }
+                    Kind::Record(inner) => {
+                        let _ = writeln!(out, "        f{idx}: byld_copy_rec{inner}(&r.f{idx}),");
+                    }
+                    Kind::Int | Kind::Bool => {
+                        let _ = writeln!(out, "        f{idx}: r.f{idx},");
+                    }
+                }
+            }
+            out.push_str("    }\n}\n");
+        }
+    }
     out.extend(model.statics.iter().map(String::as_str));
     if lower.expressions.uses_format() {
         out.push_str(FORMAT_HELPER);
@@ -146,17 +280,26 @@ type Style = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 4]>);
     out.push_str(&lower.expressions.functions());
     let _ = writeln!(
         out,
-        "/// State for one mounted application.\npub struct View {{ state: [i64; {}],",
+        "/// State for one mounted application.\n#[allow(dead_code)]\npub struct View {{ state: [i64; {}],",
         model.integers.len()
     );
     for (name, ty, _) in &model.fields {
         let _ = writeln!(out, "{name}: {ty},");
     }
     out.push_str("}\n#[allow(unused_parens,clippy::derivable_impls)]\nimpl Default for View { fn default() -> Self { Self { state: [");
-    out.push_str(&model.integers.join(","));
+    for (i, &id) in model.integers.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(lower.expressions.code_by_id(id));
+    }
     out.push_str("],");
     for (name, _, init) in &model.fields {
-        let _ = writeln!(out, "{name}: {init},");
+        let code = match init {
+            super::FieldInit::Code(text) => text.as_str(),
+            super::FieldInit::Value(id) => lower.expressions.code_by_id(*id),
+        };
+        let _ = writeln!(out, "{name}: {code},");
     }
     out.push_str(
         r"}

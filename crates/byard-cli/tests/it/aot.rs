@@ -85,9 +85,9 @@ fn interpreted(dir: &Path, turns: usize) -> String {
 
 const HOST: &str = r#"
 mod native;
-use native::{Node, View};
+use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA,3);
+    assert_eq!(native::SCHEMA,4);
     assert_eq!(native::EDITION,std::env::args().nth(1).unwrap());
     let mut view=View::default();
     assert_eq!(view.state(), &[i64::MAX - 1]);
@@ -101,7 +101,7 @@ fn main() {
         let mut keys=Vec::new();
         view.visit(|node| match node {
             Node::Text { label,row } => {
-                if let Some((site,key))=row {keys.push((site,key.to_owned()));}
+                if let Some((site,Key::Str(key)))=row {keys.push((site,key.to_owned()));}
                 println!("{label}");
             }
             Node::Button { label,action } => {
@@ -183,7 +183,10 @@ fn rejects_duplicate_keys_and_unsupported_actions() {
     let project = Project::new("invalid");
     for (source, reason) in [
         (SOURCE.replace("東京", "A"), "duplicate row key"),
-        (SOURCE.replace("count += 1", "count = [1, 2].len"), "scalar"),
+        (
+            SOURCE.replace("count += 1", "count = [1, 2].len"),
+            "native expression",
+        ),
         (SOURCE.replace(" key item", ""), "for item"),
     ] {
         let output = project.emit("2026", &source);
@@ -481,4 +484,426 @@ fn main(){
         String::from_utf8_lossy(&build.stderr)
     );
     assert!(Command::new(exe).status().unwrap().success());
+}
+
+const RECORD_SOURCE: &str = r#"
+type Meta = { tag: Str, active: Bool }
+type Item = { id: Str, name: Str, count: Int, meta: Meta }
+let DEFAULT_ITEM: Item = { id: "d", name: "Default", count: 0, meta: { tag: "new", active: true } }
+fn bump(item: Item) -> Item => { ..item, count: item.count + 1 }
+fn describe(item: Item) -> Str => "{item.name}:{item.count}:{item.meta.tag}:{item.meta.active}"
+View Main() {
+    var step = 0
+    var current: Item = DEFAULT_ITEM
+    var other: Item = { id: "d", name: "Default", count: 0, meta: { tag: "new", active: true } }
+    var items = [
+        { id: "a", name: "Alpha", count: 1, meta: { tag: "t1", active: false } },
+        { id: "b", name: "Beta", count: 9223372036854775806, meta: { tag: "t2", active: true } },
+    ]
+    var emptyList: List<Item> = []
+    var plain = ["x", "y"]
+    let summary = describe(current)
+    Column {
+        ItemBadge(item: current)
+        Button("Step") => {
+            step += 1
+            if step == 1 {
+                current.name = "Updated"
+                current.count += 1
+                current.meta.tag = "edited"
+                current.meta.active = false
+                items = items.push({ id: "c", name: "Gamma", count: 3, meta: { tag: "t3", active: true } })
+                items[1].count += 1
+                items[0].name = "Alpha2"
+                items[99].name = "Missing"
+            } else {
+                if step == 2 {
+                    current = bump(current)
+                    items[1].count += 1
+                    items[0] = { id: "a", name: "Replaced", count: 5, meta: { tag: "r", active: true } }
+                    emptyList = emptyList.push({ id: "e", name: "First", count: 7, meta: { tag: "k", active: false } })
+                } else {
+                    current = other
+                    items = items.removeAt(2)
+                    items = items.removeAt(99)
+                }
+            }
+        }
+        Text("{summary} | {current == other} | {current != other}")
+        Text("{current} | {plain} | {items}")
+        Text("{current:>6} | {items:.2}")
+        for item in items key item.id {
+            Text("{item.id}: {item.name} ({item.count}) [{item.meta.tag}]")
+        }
+        for item in emptyList key item.id {
+            Text("{item.id}={item.name}")
+        }
+    }
+}
+View ItemBadge(item: Item) {
+    Text("{item.id}/{item.meta.tag}/{item.count}")
+}
+"#;
+
+#[test]
+fn records_and_record_lists_match_interpreted_frames() {
+    let project = Project::new("records-inspect");
+    let emitted = project.emit("2027", RECORD_SOURCE);
+    assert!(
+        emitted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emitted.stderr)
+    );
+    let rust = String::from_utf8(emitted.stdout).unwrap();
+    assert!(!rust.contains("struct Item"));
+    assert!(!rust.contains("struct Meta"));
+    assert!(!rust.contains("fn bump"));
+    assert!(!rust.contains("fn describe"));
+    assert!(rust.contains("static LIST_"));
+    assert!(rust.contains("std::borrow::Cow::Borrowed(&LIST_"));
+    drop(project);
+
+    let host = r#"
+pub mod native;
+use native::{Key, Node, View};
+fn main() {
+    assert_eq!(native::SCHEMA, 4);
+    let mut view = View::default();
+    for turn in 0..4 {
+        if turn != 0 {
+            let update = view.tap(0).unwrap();
+            assert_eq!(update.overflow.is_some(), turn == 2);
+            assert!(update.changed);
+        }
+        let mut row_keys = Vec::new();
+        view.visit(|node| match node {
+            Node::Text { label, row } => {
+                if let Some((_, key)) = row {
+                    row_keys.push(match key {
+                        Key::Str(s) => format!("s:{s}"),
+                        Key::Int(n) => format!("i:{n}"),
+                    });
+                }
+                println!("{label}");
+            }
+            Node::Button { label, .. } => println!("{label}"),
+        });
+        let expected_keys: Vec<&str> = match turn {
+            0 => vec!["s:a", "s:b"],
+            1 => vec!["s:a", "s:b", "s:c"],
+            2 => vec!["s:a", "s:b", "s:c", "s:e"],
+            _ => vec!["s:a", "s:b", "s:e"],
+        };
+        assert_eq!(row_keys, expected_keys);
+    }
+}
+"#;
+    parity_turns("records", RECORD_SOURCE, host, 4);
+}
+
+#[test]
+fn integer_keyed_record_lists_match_interpreted_frames() {
+    let source = r#"
+type Entry = { id: Int, label: Str }
+View Main() {
+    var step = 0
+    var rows = [
+        { id: 10, label: "ten" },
+        { id: 20, label: "twenty" },
+    ]
+    Column {
+        Text("len={rows.len}")
+        Button("Step") => {
+            step += 1
+            if step == 1 {
+                rows = rows.push({ id: 30, label: "thirty" })
+                rows[1].label = "TWENTY"
+            } else {
+                rows = rows.removeAt(0)
+            }
+        }
+        for i, row in rows key row.id {
+            Text("{i}: {row.id} {row.label}")
+        }
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Key, Node, View};
+fn main() {
+    let mut view = View::default();
+    for turn in 0..3 {
+        if turn != 0 {
+            assert!(view.tap(0).unwrap().changed);
+        }
+        let mut keys = Vec::new();
+        view.visit(|node| match node {
+            Node::Text { label, row } => {
+                if let Some((_, key)) = row {
+                    keys.push(match key {
+                        Key::Int(n) => n,
+                        Key::Str(_) => panic!("expected integer key"),
+                    });
+                }
+                println!("{label}");
+            }
+            Node::Button { label, .. } => println!("{label}"),
+        });
+        let expected: Vec<i64> = match turn {
+            0 => vec![10, 20],
+            1 => vec![10, 20, 30],
+            _ => vec![20, 30],
+        };
+        assert_eq!(keys, expected);
+    }
+}
+"#;
+    parity("int-keys", source, host);
+}
+
+#[test]
+fn record_field_overflow_matches_both_editions() {
+    let source = r#"
+type Counter = { count: Int, name: Str }
+View Main() {
+    var c: Counter = { count: 9223372036854775806, name: "max" }
+    Column {
+        Text("{c.name}: {c.count}")
+        Button("+") => c.count += 1
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    for turn in 0..3 {
+        if turn > 0 {
+            let update = view.tap(0).unwrap();
+            assert_eq!(update.overflow.is_some(), turn == 2);
+            assert_eq!(update.changed, turn != 2 || native::EDITION == "2026");
+        }
+        view.visit(|node| match node {
+            Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+        });
+    }
+}
+"#;
+    parity("record-overflow", source, host);
+}
+
+#[test]
+fn out_of_order_record_literal_matches_reads_and_equality() {
+    let source = r#"
+type Pair = { first: Int, second: Str }
+View Main() {
+    var p: Pair = { second: "two", first: 2 }
+    var q: Pair = { first: 2, second: "two" }
+    var items: List<Pair> = [{ second: "one", first: 1 }]
+    Column {
+        Text("{p.first}:{p.second} eq={p == q} ne={p != q}")
+        Button("Add") => {
+            p.first += 1
+            items = items.push({ second: "three", first: 3 })
+        }
+        for item in items key item.first {
+            Text("{item.first}={item.second}")
+        }
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    for turn in 0..2 {
+        if turn > 0 {
+            assert!(view.tap(0).unwrap().changed);
+        }
+        view.visit(|node| match node {
+            Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+        });
+    }
+}
+"#;
+    parity_turns("records-unordered", source, host, 2);
+}
+
+#[test]
+fn record_bindings_keep_independent_field_targets() {
+    let project = Project::new("record-bindings");
+    let source = r#"
+type Counter = { count: Int, name: Str }
+View Main() {
+    var a: Counter = { count: 1, name: "a" }
+    var b: Counter = { count: 10, name: "b" }
+    Column {
+        Editor(bind item: a)
+        Editor(bind item: b)
+        Text("{a.name}:{a.count} {b.name}:{b.count}")
+    }
+}
+View Editor(bind item: Counter) {
+    Button("Inc {item.name}") => {
+        item.count++
+        item.name = "hit"
+    }
+}
+"#;
+    let output = project.emit("2027", source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut emitted = String::from_utf8(output.stdout).unwrap();
+    emitted.push_str(
+        r#"
+fn main() {
+    let mut view = View::default();
+    assert!(view.tap(1).unwrap().changed);
+    let mut lines = Vec::new();
+    view.visit(|node| match node {
+        Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
+    });
+    assert_eq!(lines[2], "a:1 hit:11");
+    assert!(view.tap(0).unwrap().changed);
+    lines.clear();
+    view.visit(|node| match node {
+        Node::Text { label, .. } | Node::Button { label, .. } => lines.push(format!("{label}")),
+    });
+    assert_eq!(lines[2], "hit:2 hit:11");
+}
+"#,
+    );
+    let main = project.0.join("record_bindings.rs");
+    let exe = project
+        .0
+        .join(format!("record_bindings{}", std::env::consts::EXE_SUFFIX));
+    fs::write(&main, emitted).unwrap();
+    let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .args(["--edition=2024", "-Dwarnings"])
+        .arg(main)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(Command::new(exe).status().unwrap().success());
+}
+
+const RECORD_REJECTIONS: &[(&str, &str, &str)] = &[
+    (
+        "2027",
+        "type Bad = { x: Float }\nView Main() { var b: Bad = { x: 1.0 }\nColumn { Text(\"x\") } }",
+        "error[aot]",
+    ),
+    (
+        "2027",
+        "type Bad = { x: Int? }\nView Main() { var b: Bad = { x: 1 }\nColumn { Text(\"x\") } }",
+        "error[aot]",
+    ),
+    (
+        "2027",
+        "type Loop = { next: Loop }\nView Main() { var items: List<Loop> = []\nColumn { Text(\"x\") } }",
+        "recursive record",
+    ),
+    (
+        "2027",
+        "type Wrap<T> = { value: T }\nView Main() { var b: Wrap<Float> = { value: 1.0 }\nColumn { Text(\"x\") } }",
+        "error[aot]",
+    ),
+    (
+        "2027",
+        "context Settings { dark: Bool = false }\nView Main() { var t: Settings = { dark: true }\nColumn { Text(\"x\") } }",
+        "context and store",
+    ),
+    (
+        "2027",
+        "View Main() { var p = { x: 1, y: 2 }\nColumn { Text(\"{p.x}\") } }",
+        "no matching type declaration",
+    ),
+    (
+        "2027",
+        "type Item = { id: Str, name: Str }\nView Main() { var items: List<Item> = [{ id: \"a\", name: \"A\" }, { id: \"a\", name: \"B\" }]\nColumn { for item in items key item.id { Text(item.name) } } }",
+        "duplicate row key",
+    ),
+    (
+        "2027",
+        "type Item = { id: Int, name: Str }\nView Main() { var items: List<Item> = [{ id: 1, name: \"A\" }, { id: 1, name: \"B\" }]\nColumn { for item in items key item.id { Text(item.name) } } }",
+        "duplicate row key",
+    ),
+    (
+        "2027",
+        "type Pair = { a: Int, b: Int }\nView Main() { var p: Pair = { a: 1, b: 2 }\nvar q: Pair = { a: 2, b: 1 }\nColumn { Text(\"{p < q}\") } }",
+        "TypeMismatch",
+    ),
+    (
+        "2027",
+        "type Pair = { a: Int, b: Int }\nView Main() { var p: Pair = { a: 1, b: 2 }\nColumn { Text(\"x\" + p) } }",
+        "error[",
+    ),
+    (
+        "2027",
+        "type Item = { id: Str, name: Str }\nView Main() { var i: Item = { id: \"a\", name: \"A\" }\nColumn { Child(item: i) } }\nView Child(item: Item) { Button(\"Mut\") => item.name = \"B\" }",
+        "NotAssignable",
+    ),
+    (
+        "2027",
+        "type Pair = { first: Int, second: Str }\nView Main() { var p: Pair = { second: \"two\", first: 2 }\nColumn { Text(\"{p}\") } }",
+        "declaration order",
+    ),
+    (
+        "2027",
+        "type Item = { id: Bool, name: Str }\nView Main() { var items: List<Item> = [{ id: true, name: \"A\" }]\nColumn { for item in items key item.id { Text(item.name) } } }",
+        "Str or Int",
+    ),
+    (
+        "2027",
+        "type Pair = { a: Int }\nView Main() { var p: Pair = { a: 1 }\nColumn { Button(\"Bad\") => p = { ..p, b: 2 } } }",
+        "UnknownField",
+    ),
+    (
+        "2027",
+        "type Pair = { first: Int, second: Str }\ntype Outer = { pair: Pair }\nView Main() { var o: Outer = { pair: { second: \"two\", first: 2 } }\nColumn { Text(\"{o}\") } }",
+        "declaration order",
+    ),
+];
+
+#[test]
+fn rejects_unsupported_record_features() {
+    let project = Project::new("invalid-records");
+    for &(edition, source, expected) in RECORD_REJECTIONS {
+        let output = project.emit(edition, source);
+        assert!(
+            !output.status.success(),
+            "expected failure for:\n{source}\nstdout:\n{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert_eq!(output.stdout, b"");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            err.contains(expected),
+            "expected {expected:?} in error:\n{err}\nfor:\n{source}"
+        );
+    }
+
+    // In edition 2026 interpolating an out-of-order record yields empty text,
+    // so it matches the interpreter and compiles cleanly.
+    let ok_2026 = project.emit(
+        "2026",
+        "type Pair = { first: Int, second: Str }\nView Main() { var p: Pair = { second: \"two\", first: 2 }\nColumn { Text(\"{p}\") } }",
+    );
+    assert!(
+        ok_2026.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_2026.stderr)
+    );
 }

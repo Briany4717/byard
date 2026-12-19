@@ -1,0 +1,480 @@
+//! The controller Glowjar's views reach with `inject Glowjar as jar`: the one
+//! place that touches the file system, the running apps and other programs.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::discovery::{Listing, PROTOCOL};
+use crate::layout::{Layout, Recent, Settings, Shelf};
+use crate::problems::{self, Problem};
+use crate::running::{AppSource, DiscoverySource};
+use crate::source::{self, Source};
+use crate::tree::{self, TreeRow};
+
+/// What a failed call tells the view: what kind of failure, and a line a
+/// person can read.
+#[derive(Debug, Clone, PartialEq, Eq, byard::IntoHostValue)]
+pub struct Failure {
+    /// `not_found`, `not_text`, `io`, `editor`, `check`, `run` or `stop`.
+    pub kind: String,
+    /// What went wrong, in a sentence.
+    pub message: String,
+}
+
+impl Failure {
+    fn new(kind: &str, message: impl Into<String>) -> Self {
+        Self {
+            kind: kind.to_string(),
+            message: message.into(),
+        }
+    }
+}
+
+/// What Glowjar was started with, and what it needs before its first
+/// screen.
+#[derive(Debug, Clone, PartialEq, Eq, byard::IntoHostValue)]
+pub struct Launch {
+    /// The project to open, or the empty text for the start screen.
+    pub project: String,
+    /// The process to attach to, or 0.
+    pub attach: i64,
+    /// Glowjar's version.
+    pub version: String,
+    /// The inspect protocol it speaks, `1.0`.
+    pub protocol: String,
+    /// The user's settings.
+    pub settings: Settings,
+    /// The projects opened before, newest first.
+    pub recent: Vec<Recent>,
+}
+
+/// An open project.
+#[derive(Debug, Clone, PartialEq, byard::IntoHostValue)]
+pub struct Project {
+    /// Its name: `[project] name`, or its folder's.
+    pub name: String,
+    /// Its folder.
+    pub root: String,
+    /// Its entry file, as a tree id (`src/main.byd`), or the empty text.
+    pub entry: String,
+    /// The branch its repository has checked out, or the empty text.
+    pub branch: String,
+    /// Its files, in the order the Project tool window shows them.
+    pub rows: Vec<TreeRow>,
+    /// Whether the tree was cut short at [`tree::MAX_ROWS`].
+    pub truncated: bool,
+    /// What is wrong with its `byard.toml`, or the empty text.
+    pub problem: String,
+    /// How its window was arranged when it was last open.
+    pub layout: Layout,
+}
+
+/// A run Glowjar started.
+#[derive(Debug, Clone, PartialEq, Eq, byard::IntoHostValue)]
+pub struct Started {
+    /// Its process id.
+    pub pid: i64,
+    /// The command that was run.
+    pub command: String,
+    /// The trace file it writes, or the empty text.
+    pub trace: String,
+}
+
+/// What Glowjar is asked to do when it starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Start {
+    /// The project to open, or the start screen.
+    pub project: Option<PathBuf>,
+    /// The process to attach to.
+    pub attach: Option<u32>,
+}
+
+/// What the controller was made with.
+struct Parts {
+    shelf: Shelf,
+    apps: Arc<dyn AppSource>,
+    start: Start,
+}
+
+/// Glowjar's controller. Cloned for every call, so what it holds is shared.
+#[byard::byard_controller]
+#[derive(Clone)]
+pub struct Glowjar {
+    parts: Arc<Parts>,
+}
+
+impl Glowjar {
+    /// The controller for this user: its data in `data_dir`, the running
+    /// apps from the discovery directory, starting as `start` says.
+    #[must_use]
+    pub fn new(data_dir: impl Into<PathBuf>, start: Start) -> Self {
+        Self::with_source(data_dir, Arc::new(DiscoverySource::for_user()), start)
+    }
+
+    /// The controller with its data in `data_dir` and the running apps from
+    /// `apps`, starting as `start` says.
+    #[must_use]
+    pub fn with_source(
+        data_dir: impl Into<PathBuf>,
+        apps: Arc<dyn AppSource>,
+        start: Start,
+    ) -> Self {
+        Self {
+            parts: Arc::new(Parts {
+                shelf: Shelf::at(data_dir),
+                apps,
+                start,
+            }),
+        }
+    }
+}
+
+#[byard::byard_controller]
+impl Glowjar {
+    /// What Glowjar was started with, its settings and its recent projects.
+    fn launch(&self) -> Launch {
+        let p = &self.parts;
+        Launch {
+            project: p
+                .start
+                .project
+                .as_deref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            attach: p.start.attach.map_or(0, i64::from),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            protocol: format!("{}.{}", PROTOCOL.0, PROTOCOL.1),
+            settings: p.shelf.settings(),
+            recent: p.shelf.recent(),
+        }
+    }
+
+    /// Opens the project at `path`: a project folder, its `byard.toml`, a
+    /// `.byd` file, or any folder. Remembers it among the recent projects.
+    // The controller macro converts only owned arguments.
+    #[allow(clippy::needless_pass_by_value)]
+    fn open_project(&self, path: String) -> Result<Project, Failure> {
+        let given = PathBuf::from(&path);
+        let path = given.canonicalize().map_err(|e| {
+            Failure::new("not_found", format!("cannot open {}: {e}", given.display()))
+        })?;
+        let (root, name, entry, problem) = describe(&path);
+        let entry_rel = entry
+            .as_deref()
+            .and_then(|e| e.strip_prefix(&root).ok())
+            .map(Path::to_path_buf);
+        let (rows, truncated) = tree::walk(&root, &name, entry_rel.as_deref())
+            .map_err(|e| Failure::new("not_found", e.to_string()))?;
+        // A project that cannot be added to the recent list still opens.
+        let _ = self.parts.shelf.remember(&name, &root);
+        let entry = entry_rel
+            .map(|e| {
+                e.components()
+                    .filter_map(|c| c.as_os_str().to_str())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .unwrap_or_default();
+        Ok(Project {
+            layout: self.parts.shelf.layout(&root),
+            branch: branch(&root),
+            name,
+            root: root.to_string_lossy().into_owned(),
+            entry,
+            rows,
+            truncated,
+            problem,
+        })
+    }
+
+    /// The file `id` of the project at `root`, read for the editor.
+    // A controller method takes `&self` whether it needs it or not: it is how
+    // byld calls it.
+    #[allow(clippy::needless_pass_by_value, clippy::unused_self)]
+    fn source(&self, root: String, id: String) -> Result<Source, Failure> {
+        let path = inside(Path::new(&root), &id)?;
+        source::read(&path).map_err(|e| match e {
+            source::SourceError::NotText | source::SourceError::TooLarge(_) => {
+                Failure::new("not_text", e.to_string())
+            }
+            source::SourceError::Unreadable(_) => Failure::new("io", e.to_string()),
+        })
+    }
+
+    /// Keeps `layout` for the project at `root`.
+    #[allow(clippy::needless_pass_by_value)]
+    fn save_layout(&self, root: String, layout: Layout) -> Result<(), Failure> {
+        self.parts
+            .shelf
+            .save_layout(Path::new(&root), &layout)
+            .map_err(|e| Failure::new("io", format!("cannot keep the layout: {e}")))
+    }
+
+    /// Keeps the user's settings.
+    #[allow(clippy::needless_pass_by_value)]
+    fn save_settings(&self, settings: Settings) -> Result<(), Failure> {
+        self.parts
+            .shelf
+            .save_settings(&settings)
+            .map_err(|e| Failure::new("io", format!("cannot keep the settings: {e}")))
+    }
+
+    /// Takes the project at `path` off the recent projects, and gives the
+    /// list that is left.
+    #[allow(clippy::needless_pass_by_value)]
+    fn forget_recent(&self, path: String) -> Result<Vec<Recent>, Failure> {
+        self.parts
+            .shelf
+            .forget(&path)
+            .map_err(|e| Failure::new("io", format!("cannot change the recent projects: {e}")))?;
+        Ok(self.parts.shelf.recent())
+    }
+
+    /// The running apps, now and each time they change.
+    fn running_apps(&self) -> impl byard::Stream<Item = Listing> {
+        crate::running::listings(Arc::clone(&self.parts.apps))
+    }
+
+    /// What `byard check` says about the project at `root`.
+    #[allow(clippy::needless_pass_by_value, clippy::unused_self)]
+    fn problems(&self, root: String) -> Result<Vec<Problem>, Failure> {
+        problems::check(Path::new(&root)).map_err(|e| Failure::new("check", e))
+    }
+
+    /// Starts the project at `root` with `byard dev`, and gives its process
+    /// id. With `trace`, the run writes a trace of every frame to a file in
+    /// Glowjar's data folder, and the answer says where.
+    #[allow(clippy::needless_pass_by_value)]
+    fn run_app(&self, root: String, trace: bool) -> Result<Started, Failure> {
+        let root = PathBuf::from(&root);
+        let trace_file = trace.then(|| self.parts.shelf.trace_file(&root));
+        if let Some(parent) = trace_file.as_deref().and_then(Path::parent) {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                Failure::new("run", format!("cannot make {}: {e}", parent.display()))
+            })?;
+        }
+        let argv = dev_argv(&root, trace_file.as_deref());
+        let child = spawn(&argv, Some(&root)).map_err(|e| Failure::new("run", e))?;
+        Ok(Started {
+            pid: i64::from(child),
+            command: argv.join(" "),
+            trace: trace_file
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        })
+    }
+
+    /// Asks the running app `pid` to stop. Only an app that is listed as
+    /// running is asked, so a stale id never reaches another process.
+    fn stop_app(&self, pid: i64) -> Result<(), Failure> {
+        let listed = self.parts.apps.list();
+        let pid = u32::try_from(pid)
+            .ok()
+            .filter(|pid| listed.apps.iter().any(|a| a.pid == i64::from(*pid)))
+            .ok_or_else(|| Failure::new("stop", format!("no running app has process {pid}")))?;
+        terminate(pid).map_err(|e| Failure::new("stop", e))
+    }
+
+    /// Opens the file `id` of the project at `root` in the user's editor, at
+    /// `line` and `column` (from 1), and says what it ran.
+    #[allow(clippy::needless_pass_by_value)]
+    fn open_in_editor(
+        &self,
+        root: String,
+        id: String,
+        line: i64,
+        column: i64,
+    ) -> Result<String, Failure> {
+        let path = inside(Path::new(&root), &id)?;
+        let command = self.parts.shelf.settings().editor_command;
+        let argv = editor_argv(&command, &path, line.max(1), column.max(1));
+        if argv.is_empty() {
+            return Err(Failure::new("editor", "the editor command is empty"));
+        }
+        spawn(&argv, None).map_err(|e| Failure::new("editor", e))?;
+        Ok(argv.join(" "))
+    }
+}
+
+/// `byard dev` for the project at `root`, writing a trace to `trace` when
+/// there is one.
+#[must_use]
+pub fn dev_argv(root: &Path, trace: Option<&Path>) -> Vec<String> {
+    let mut argv = vec!["byard".to_string(), "dev".to_string()];
+    if let Some(trace) = trace {
+        argv.push("--trace".to_string());
+        argv.push(trace.to_string_lossy().into_owned());
+    }
+    argv.push(root.to_string_lossy().into_owned());
+    argv
+}
+
+/// Starts `argv` with no shell and nothing on its standard streams, in
+/// `dir` when given, and gives its process id. The child is waited for on a
+/// thread of its own, so one that ends leaves no zombie and keeps nothing
+/// waiting.
+fn spawn(argv: &[String], dir: Option<&Path>) -> Result<u32, String> {
+    let Some((program, rest)) = argv.split_first() else {
+        return Err("there is no command to run".to_string());
+    };
+    let mut command = std::process::Command::new(program);
+    command
+        .args(rest)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(pid)
+}
+
+/// Asks process `pid` to end, as closing its window would.
+#[cfg(unix)]
+fn terminate(pid: u32) -> Result<(), String> {
+    let id = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .ok_or_else(|| format!("{pid} is not a process id"))?;
+    rustix::process::kill_process(id, rustix::process::Signal::TERM)
+        .map_err(|e| format!("cannot stop process {pid}: {e}"))
+}
+
+/// Without signals, Glowjar cannot ask another process to end.
+#[cfg(not(unix))]
+fn terminate(pid: u32) -> Result<(), String> {
+    Err(format!(
+        "stopping process {pid} from Glowjar needs signals, which this system does not have"
+    ))
+}
+
+/// The folder, name, entry file and manifest problem of the project at
+/// `path`. A folder without a `byard.toml` opens as a plain folder.
+fn describe(path: &Path) -> (PathBuf, String, Option<PathBuf>, String) {
+    let folder_name = |p: &Path| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("project")
+            .to_string()
+    };
+    match byard_project::manifest::Manifest::discover(Some(path)) {
+        Ok(m) => (m.project_root, m.name, Some(m.entry), String::new()),
+        Err(e) => {
+            let root = if path.is_dir() {
+                path.to_path_buf()
+            } else {
+                path.parent()
+                    .map_or_else(|| path.to_path_buf(), Path::to_path_buf)
+            };
+            let problem = match e {
+                byard_project::ProjectError::NoManifest { .. } => String::new(),
+                other => other.to_string(),
+            };
+            let name = folder_name(&root);
+            (root, name, None, problem)
+        }
+    }
+}
+
+/// The path of tree id `id` under `root`, refusing an id that would leave
+/// it (`..`, an absolute path): the view names files by id, and an id is
+/// never a way out of the project.
+fn inside(root: &Path, id: &str) -> Result<PathBuf, Failure> {
+    let file = id.split('#').next().unwrap_or(id);
+    let mut path = root.to_path_buf();
+    for part in file.split('/') {
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.contains('\\')
+            || part.contains(':')
+        {
+            return Err(Failure::new(
+                "not_found",
+                format!("`{id}` is not a file of the project"),
+            ));
+        }
+        path.push(part);
+    }
+    Ok(path)
+}
+
+/// The command that opens `file` at `line` and `column`: `template` with
+/// `{file}`, `{line}` and `{column}` filled in, split at spaces and run
+/// without a shell, or the system's opener when the template is empty.
+#[must_use]
+pub fn editor_argv(template: &str, file: &Path, line: i64, column: i64) -> Vec<String> {
+    let file = file.to_string_lossy();
+    if template.trim().is_empty() {
+        let opener: &[&str] = if cfg!(target_os = "macos") {
+            &["open"]
+        } else if cfg!(windows) {
+            &["explorer"]
+        } else {
+            &["xdg-open"]
+        };
+        return opener
+            .iter()
+            .map(|s| (*s).to_string())
+            .chain(std::iter::once(file.into_owned()))
+            .collect();
+    }
+    template
+        .split_whitespace()
+        .map(|word| {
+            word.replace("{file}", &file)
+                .replace("{line}", &line.to_string())
+                .replace("{column}", &column.to_string())
+        })
+        .collect()
+}
+
+/// The branch the repository holding `root` has checked out: its name, the
+/// first seven characters of the commit when none is, or the empty text
+/// outside a repository. Read from `HEAD`, without running `git`.
+#[must_use]
+pub fn branch(root: &Path) -> String {
+    let Some(git) = root
+        .ancestors()
+        .map(|d| d.join(".git"))
+        .find(|g| g.exists())
+    else {
+        return String::new();
+    };
+    // A worktree's `.git` is a file naming the real directory.
+    let dir = if git.is_file() {
+        let Ok(text) = std::fs::read_to_string(&git) else {
+            return String::new();
+        };
+        let Some(target) = text.trim().strip_prefix("gitdir:") else {
+            return String::new();
+        };
+        let target = PathBuf::from(target.trim());
+        if target.is_absolute() {
+            target
+        } else {
+            match git.parent() {
+                Some(parent) => parent.join(target),
+                None => target,
+            }
+        }
+    } else {
+        git
+    };
+    let Ok(head) = std::fs::read_to_string(dir.join("HEAD")) else {
+        return String::new();
+    };
+    let head = head.trim();
+    head.strip_prefix("ref: refs/heads/")
+        .map_or_else(|| head.chars().take(7).collect(), str::to_string)
+}
+
+#[cfg(test)]
+mod tests;

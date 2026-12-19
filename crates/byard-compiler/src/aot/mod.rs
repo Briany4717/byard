@@ -12,6 +12,7 @@ use crate::parser::ast::{ElementNode, Expr, Member, StrPart, Type, ViewDecl};
 use crate::resolve::{ResolvedProgram, line_col};
 use crate::symbol::Symbol;
 use expr::{Expressions, Kind, Lists, Scope, Value};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -19,17 +20,22 @@ type Failure = (Span, &'static str);
 
 #[derive(Default, Clone)]
 struct Bindings<'a> {
-    values: Scope,
+    values: Scope<'a>,
     writable: HashSet<Symbol>,
-    lists: Lists,
+    lists: Lists<'a>,
     list_literals: HashMap<usize, &'a [Expr]>,
     callbacks: HashMap<Symbol, &'a Expr>,
 }
 
+enum FieldInit {
+    Code(String),
+    Value(usize),
+}
+
 #[derive(Default)]
 struct Model {
-    integers: Vec<String>,
-    fields: Vec<(String, String, String)>,
+    integers: Vec<usize>,
+    fields: Vec<(String, String, FieldInit)>,
     actions: Vec<String>,
     statics: Vec<String>,
     methods: String,
@@ -190,7 +196,7 @@ impl<'a> Lower<'a> {
                 ));
             }
             self.expressions.check_type(value.kind, param.ty.as_ref())?;
-            env.values.insert(param.name.clone(), value);
+            env.values.insert(Cow::Borrowed(&param.name), value);
         }
         for member in &view.body {
             match member {
@@ -225,11 +231,13 @@ impl<'a> Lower<'a> {
                         let _ = writeln!(
                             self.model.methods,
                             "#[allow(dead_code)] fn computed_{id}(&self) -> {ty} {{ {} }}",
-                            value.owned()
+                            self.expressions.owned(value)
                         );
-                        value = Value::new(value.kind, format!("self.computed_{id}()"));
+                        value = self
+                            .expressions
+                            .value(value.kind, format!("self.computed_{id}()"));
                     }
-                    env.values.insert(name.clone(), value);
+                    env.values.insert(Cow::Borrowed(name), value);
                 }
                 _ => self.member(member, &env, self.stack.len() == 1)?,
             }
@@ -240,7 +248,7 @@ impl<'a> Lower<'a> {
 
     fn state(
         &mut self,
-        name: &Symbol,
+        name: &'a Symbol,
         init: &'a Expr,
         ty: Option<&Type>,
         env: &mut Bindings<'a>,
@@ -278,12 +286,15 @@ impl<'a> Lower<'a> {
             };
             self.model
                 .fields
-                .push((format!("list_{id}"), field_ty, field_init));
-            env.lists.insert(name.clone(), (id, elem_kind));
+                .push((format!("list_{id}"), field_ty, FieldInit::Code(field_init)));
+            env.lists.insert(name, (id, elem_kind));
             env.list_literals.insert(id, items.as_slice());
+            let len_val = self
+                .expressions
+                .value(Kind::Int, format!("(self.list_{id}.len() as i64)"));
             env.values.insert(
-                Symbol::intern(&format!("{}.len", name.as_str())),
-                Value::new(Kind::Int, format!("(self.list_{id}.len() as i64)")),
+                Cow::Owned(Symbol::intern(&format!("{}.len", name.as_str()))),
+                len_val,
             );
             return Ok(());
         }
@@ -297,16 +308,17 @@ impl<'a> Lower<'a> {
             self.model.integers.push(value.code);
             format!("self.state[{slot}]")
         } else {
+            debug_assert!(!value.place);
             self.model.fields.push((
                 format!("slot_{id}"),
                 self.expressions.rust_type(value.kind),
-                value.owned(),
+                FieldInit::Value(value.code),
             ));
             format!("self.slot_{id}")
         };
         env.writable.insert(name.clone());
-        env.values
-            .insert(name.clone(), Value::place(value.kind, place));
+        let slot_val = self.expressions.place(value.kind, place);
+        env.values.insert(Cow::Borrowed(name), slot_val);
         Ok(())
     }
 
@@ -372,7 +384,7 @@ impl<'a> Lower<'a> {
                 if test.kind != Kind::Bool {
                     return Err((cond.span(), "expected a Boolean condition"));
                 }
-                let _ = writeln!(self.model.visit, "if {} {{", test.code);
+                let _ = writeln!(self.model.visit, "if {} {{", self.expressions.code(test));
                 self.dynamic += 1;
                 for child in then {
                     self.member(child, env, false)?;
@@ -467,13 +479,11 @@ impl<'a> Lower<'a> {
                     }
                 };
                 let mut nested = env.clone();
-                nested
-                    .values
-                    .insert(var.clone(), Value::place(elem_kind, format!("*{loop_var}")));
+                let item_place = self.expressions.place(elem_kind, format!("*{loop_var}"));
+                nested.values.insert(Cow::Borrowed(var), item_place);
                 let pattern = if let Some(index) = index {
-                    nested
-                        .values
-                        .insert(index.clone(), Value::new(Kind::Int, "(_index as i64)"));
+                    let idx_val = self.expressions.value(Kind::Int, "(_index as i64)");
+                    nested.values.insert(Cow::Borrowed(index), idx_val);
                     format!("(_index,{loop_var}) in {source}.enumerate()")
                 } else {
                     format!("{loop_var} in {source}")
@@ -498,7 +508,7 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    fn horizontal(&mut self, el: &ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
+    fn horizontal(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
         let error = (
             el.span,
             "expected a Row of Text and Button elements with optional gap",
@@ -525,7 +535,7 @@ impl<'a> Lower<'a> {
 
     fn label(
         &mut self,
-        el: &ElementNode,
+        el: &'a ElementNode,
         env: &Bindings<'a>,
         cell: (u16, u16, f32),
     ) -> Result<(), Failure> {
@@ -540,16 +550,28 @@ impl<'a> Lower<'a> {
             return Err(error);
         }
         let style = layout::style(el)?;
-        let mut parts = Vec::new();
+        let mut args = String::new();
+        let mut count = 0usize;
         if let Expr::StrLit(items, _) = &arg.value {
             for item in items {
-                parts.push(match item {
-                    StrPart::Text(text) => format!("{text:?}"),
-                    StrPart::Interp(expr, spec) => {
-                        self.expressions
-                            .compile_interp(expr, *spec, &env.values, &env.lists)?
+                if count > 0 {
+                    args.push_str(", ");
+                }
+                match item {
+                    StrPart::Text(text) => {
+                        let _ = write!(args, "{text:?}");
                     }
-                });
+                    StrPart::Interp(expr, spec) => {
+                        self.expressions.compile_interp(
+                            expr,
+                            *spec,
+                            &env.values,
+                            &env.lists,
+                            &mut args,
+                        )?;
+                    }
+                }
+                count += 1;
             }
         } else {
             let value = self
@@ -558,13 +580,10 @@ impl<'a> Lower<'a> {
             if value.kind != Kind::Str {
                 return Err(error);
             }
-            parts.push(value.code);
+            args.push_str(self.expressions.code(value));
+            count = 1;
         }
-        let label = format!(
-            "format_args!({:?}, {})",
-            "{}".repeat(parts.len()),
-            parts.join(", ")
-        );
+        let label = format!("format_args!({:?}, {args})", "{}".repeat(count));
         let node = match (el.name.as_str(), &el.action) {
             ("Text", None) => {
                 let row = self
@@ -611,18 +630,20 @@ impl<'a> Lower<'a> {
     /// Place constant record list items in a static array, falling back to an
     /// owned vector only when an element contains a non-constant expression.
     fn record_list(&mut self, items: &[Expr], elem_kind: Kind) -> Result<String, Failure> {
-        let mut compiled = Vec::with_capacity(items.len());
+        let mut joined = String::new();
         let all_const = items.iter().all(expr::is_const_record_item);
-        for item in items {
+        for (i, item) in items.iter().enumerate() {
             let val =
                 self.expressions
                     .compile_in(item, &Scope::new(), &Lists::new(), Some(elem_kind))?;
             if val.kind != elem_kind {
                 return Err((item.span(), "record list item type mismatch"));
             }
-            compiled.push(val.owned());
+            if i > 0 {
+                joined.push_str(", ");
+            }
+            joined.push_str(&self.expressions.owned(val));
         }
-        let joined = compiled.join(", ");
         if all_const {
             let id = self.model.statics.len();
             let rec_ty = self.expressions.rust_type(elem_kind);

@@ -230,6 +230,49 @@ type Style = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 4]>);
         let _ = writeln!(out, "        f.write_str(\"]\")");
         out.push_str("    }\n}\n");
     }
+    if lower.expressions.uses_copy_str() {
+        out.push_str(
+            r"fn byld_copy_str(s: &Str) -> Str {
+    match s {
+        Str::Borrowed(t) => Str::Borrowed(t),
+        Str::Owned(t) => Str::Owned(String::from(t.as_str())),
+    }
+}
+",
+        );
+    }
+    let mut copied_records: Vec<usize> =
+        lower.expressions.copied_records().iter().copied().collect();
+    copied_records.sort_unstable();
+    for id in copied_records {
+        let rec = &lower.expressions.records()[id];
+        if rec.fields.is_empty() {
+            let _ = writeln!(
+                out,
+                "fn byld_copy_rec{id}(_: &ByldRec{id}) -> ByldRec{id} {{ ByldRec{id} {{}} }}"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "fn byld_copy_rec{id}(r: &ByldRec{id}) -> ByldRec{id} {{"
+            );
+            let _ = writeln!(out, "    ByldRec{id} {{");
+            for (idx, (_, field_kind)) in rec.fields.iter().enumerate() {
+                match field_kind {
+                    Kind::Str => {
+                        let _ = writeln!(out, "        f{idx}: byld_copy_str(&r.f{idx}),");
+                    }
+                    Kind::Record(inner) => {
+                        let _ = writeln!(out, "        f{idx}: byld_copy_rec{inner}(&r.f{idx}),");
+                    }
+                    Kind::Int | Kind::Bool => {
+                        let _ = writeln!(out, "        f{idx}: r.f{idx},");
+                    }
+                }
+            }
+            out.push_str("    }\n}\n");
+        }
+    }
     out.extend(model.statics.iter().map(String::as_str));
     if lower.expressions.uses_format() {
         out.push_str(FORMAT_HELPER);
@@ -244,10 +287,19 @@ type Style = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 4]>);
         let _ = writeln!(out, "{name}: {ty},");
     }
     out.push_str("}\n#[allow(unused_parens,clippy::derivable_impls)]\nimpl Default for View { fn default() -> Self { Self { state: [");
-    out.push_str(&model.integers.join(","));
+    for (i, &id) in model.integers.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(lower.expressions.code_by_id(id));
+    }
     out.push_str("],");
     for (name, _, init) in &model.fields {
-        let _ = writeln!(out, "{name}: {init},");
+        let code = match init {
+            super::FieldInit::Code(text) => text.as_str(),
+            super::FieldInit::Value(id) => lower.expressions.code_by_id(*id),
+        };
+        let _ = writeln!(out, "{name}: {code},");
     }
     out.push_str(
         r"}

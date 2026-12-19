@@ -1,5 +1,6 @@
 //! Scalar expressions and pure helpers for native lowering.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -39,50 +40,29 @@ pub(super) struct RecordInfo<'a> {
     pub fields: Vec<(&'a str, Kind)>,
 }
 
-/// A typed Rust expression. Every text value has the generated `Str` type, a
-/// copy-on-write string that borrows literals and owns computed text.
-#[derive(Clone, Debug)]
+/// A typed Rust expression whose code lives in [`Expressions`]. Every text
+/// value has the generated `Str` type, a copy-on-write string that borrows
+/// literals and owns computed text.
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Value {
     pub kind: Kind,
-    pub code: String,
+    pub code: usize,
     /// The code names a field or local that must not be moved out.
     pub place: bool,
 }
 
-impl Value {
-    pub(super) fn new(kind: Kind, code: impl Into<String>) -> Self {
-        Self {
-            kind,
-            code: code.into(),
-            place: false,
-        }
-    }
-
-    pub(super) fn place(kind: Kind, code: impl Into<String>) -> Self {
-        Self {
-            kind,
-            code: code.into(),
-            place: true,
-        }
-    }
-
-    /// Code that yields an owned value. Reading text or records from a place
-    /// clones it, which for text only allocates when the place holds computed
-    /// text.
-    pub(super) fn owned(&self) -> String {
-        if self.place && matches!(self.kind, Kind::Str | Kind::Record(_)) {
-            format!("({}).clone()", self.code)
-        } else {
-            self.code.clone()
-        }
-    }
+#[derive(Clone, Copy)]
+enum Slot {
+    Value(Value),
+    Local(usize),
 }
 
-pub(super) type Scope = HashMap<Symbol, Value>;
-pub(super) type Lists = HashMap<Symbol, (usize, Kind)>;
+pub(super) type Scope<'a> = HashMap<Cow<'a, Symbol>, Value>;
+pub(super) type Lists<'a> = HashMap<&'a Symbol, (usize, Kind)>;
 
 pub(super) struct Expressions<'a> {
     root: &'a ViewDecl,
+    codes: Vec<String>,
     // A helper is specialized once for each set of argument types.
     emitted: Vec<(Kind, String)>,
     cache: HashMap<(bool, usize, Vec<Kind>), usize>,
@@ -94,16 +74,19 @@ pub(super) struct Expressions<'a> {
     shown_records: HashSet<usize>,
     shown_lists: HashSet<Kind>,
     shown_record_spans: Vec<(usize, Span)>,
+    copied_records: HashSet<usize>,
     depth: usize,
     nodes: usize,
     generated_bytes: usize,
     uses_format: bool,
+    uses_copy_str: bool,
 }
 
 impl<'a> Expressions<'a> {
     pub fn new(root: &'a ViewDecl) -> Self {
         Self {
             root,
+            codes: Vec::new(),
             emitted: Vec::new(),
             cache: HashMap::new(),
             active: HashSet::new(),
@@ -114,15 +97,74 @@ impl<'a> Expressions<'a> {
             shown_records: HashSet::new(),
             shown_lists: HashSet::new(),
             shown_record_spans: Vec::new(),
+            copied_records: HashSet::new(),
             depth: 0,
             nodes: 0,
             generated_bytes: 0,
             uses_format: false,
+            uses_copy_str: false,
         }
+    }
+
+    pub fn code(&self, value: Value) -> &str {
+        &self.codes[value.code]
+    }
+
+    pub fn code_by_id(&self, id: usize) -> &str {
+        &self.codes[id]
+    }
+
+    pub fn value(&mut self, kind: Kind, code: impl Into<String>) -> Value {
+        let id = self.codes.len();
+        self.codes.push(code.into());
+        Value {
+            kind,
+            code: id,
+            place: false,
+        }
+    }
+
+    pub fn place(&mut self, kind: Kind, code: impl Into<String>) -> Value {
+        let id = self.codes.len();
+        self.codes.push(code.into());
+        Value {
+            kind,
+            code: id,
+            place: true,
+        }
+    }
+
+    /// Code that yields an owned value. Reading text or records from a place
+    /// uses the generated copy helper so borrowed text never allocates.
+    pub fn owned(&mut self, value: Value) -> Cow<'_, str> {
+        if value.place {
+            match value.kind {
+                Kind::Str => {
+                    self.uses_copy_str = true;
+                    let code = &self.codes[value.code];
+                    return Cow::Owned(format!("byld_copy_str(&({code}))"));
+                }
+                Kind::Record(rec_id) => {
+                    self.mark_copied_record(rec_id);
+                    let code = &self.codes[value.code];
+                    return Cow::Owned(format!("byld_copy_rec{rec_id}(&({code}))"));
+                }
+                Kind::Int | Kind::Bool => {}
+            }
+        }
+        Cow::Borrowed(&self.codes[value.code])
     }
 
     pub fn uses_format(&self) -> bool {
         self.uses_format
+    }
+
+    pub fn uses_copy_str(&self) -> bool {
+        self.uses_copy_str
+    }
+
+    pub fn copied_records(&self) -> &HashSet<usize> {
+        &self.copied_records
     }
 
     pub fn records(&self) -> &[RecordInfo<'a>] {
@@ -294,15 +336,15 @@ impl<'a> Expressions<'a> {
         self.emitted.iter().map(|(_, code)| code.as_str()).collect()
     }
 
-    pub fn compile(&mut self, expr: &Expr, scope: &Scope) -> Result<Value, Failure> {
+    pub fn compile(&mut self, expr: &Expr, scope: &Scope<'_>) -> Result<Value, Failure> {
         self.compile_in(expr, scope, &Lists::new(), None)
     }
 
     pub fn compile_in(
         &mut self,
         expr: &Expr,
-        scope: &Scope,
-        lists: &Lists,
+        scope: &Scope<'_>,
+        lists: &Lists<'_>,
         expected: Option<Kind>,
     ) -> Result<Value, Failure> {
         if self.depth >= 128 || self.nodes >= 100_000 {
@@ -313,7 +355,9 @@ impl<'a> Expressions<'a> {
         let result = self
             .compile_inner(expr, scope, lists, expected)
             .and_then(|value| {
-                self.generated_bytes = self.generated_bytes.saturating_add(value.code.len());
+                self.generated_bytes = self
+                    .generated_bytes
+                    .saturating_add(self.codes[value.code].len());
                 if self.generated_bytes > 16 * 1024 * 1024 {
                     Err((expr.span(), "expressions exceed the compilation limit"))
                 } else {
@@ -327,21 +371,21 @@ impl<'a> Expressions<'a> {
     fn compile_inner(
         &mut self,
         expr: &Expr,
-        scope: &Scope,
-        lists: &Lists,
+        scope: &Scope<'_>,
+        lists: &Lists<'_>,
         expected: Option<Kind>,
     ) -> Result<Value, Failure> {
         let error = (expr.span(), "unsupported native expression");
         match expr {
-            Expr::IntLit(n, _) => Ok(Value::new(Kind::Int, format!("({n}_i64)"))),
+            Expr::IntLit(n, _) => Ok(self.value(Kind::Int, format!("({n}_i64)"))),
             Expr::StrLit(parts, _) => self.text(parts, scope, lists),
             Expr::Ident(name, _) => {
-                if let Some(value) = scope.get(name) {
-                    return Ok(value.clone());
+                if let Some(&value) = scope.get(name) {
+                    return Ok(value);
                 }
                 match name.as_str() {
                     "true" | "false" => {
-                        return Ok(Value::new(Kind::Bool, name.as_str()));
+                        return Ok(self.value(Kind::Bool, name.as_str()));
                     }
                     _ => {}
                 }
@@ -349,15 +393,15 @@ impl<'a> Expressions<'a> {
             }
             Expr::Member { base, field, span } => {
                 if let Some(name) = qualified(expr) {
-                    if let Some(value) = scope.get(&Symbol::intern(&name)) {
-                        return Ok(value.clone());
+                    if let Some(&value) = scope.get(&Symbol::intern(&name)) {
+                        return Ok(value);
                     }
                     if self.root.consts.iter().any(|c| c.name.as_str() == name) {
                         return self.constant(&name, expr);
                     }
                 }
                 let base_val = self.compile_in(base, scope, lists, None)?;
-                self.field_access(&base_val, field.as_str(), *span)
+                self.field_access(base_val, field.as_str(), *span)
             }
             Expr::Record {
                 fields,
@@ -366,19 +410,20 @@ impl<'a> Expressions<'a> {
             } => self.compile_record(fields, spread.as_deref(), *span, scope, lists, expected),
             Expr::Unary { op, rhs, .. } => {
                 let value = self.compile_in(rhs, scope, lists, None)?;
-                let code = value.code;
-                match (op, value.kind) {
-                    (UnOp::Not, Kind::Bool) => Ok(Value::new(Kind::Bool, format!("(!({code}))"))),
+                let code = self.code(value);
+                let text = match (op, value.kind) {
+                    (UnOp::Not, Kind::Bool) => (Kind::Bool, format!("(!({code}))")),
                     (UnOp::Neg, Kind::Int) => {
                         let method = if self.root.editions.at(expr.span()).saturates() {
                             "saturating_neg"
                         } else {
                             "wrapping_neg"
                         };
-                        Ok(Value::new(Kind::Int, format!("({code}).{method}()")))
+                        (Kind::Int, format!("({code}).{method}()"))
                     }
-                    _ => Err(error),
-                }
+                    _ => return Err(error),
+                };
+                Ok(self.value(text.0, text.1))
             }
             Expr::Binary { op, lhs, rhs, .. } => {
                 let left = self.compile_in(lhs, scope, lists, None)?;
@@ -390,20 +435,19 @@ impl<'a> Expressions<'a> {
                     && left.kind.is_scalar()
                     && right.kind.is_scalar()
                 {
-                    return Ok(Value::new(
-                        Kind::Str,
-                        format!(
-                            "Str::Owned(format!(\"{{}}{{}}\", {}, {}))",
-                            left.code, right.code
-                        ),
-                    ));
+                    let text = format!(
+                        "Str::Owned(format!(\"{{}}{{}}\", {}, {}))",
+                        self.code(left),
+                        self.code(right)
+                    );
+                    return Ok(self.value(Kind::Str, text));
                 }
                 if left.kind != right.kind {
                     return Err(error);
                 }
                 let kind = left.kind;
-                let a = left.code;
-                let b = right.code;
+                let a = self.code(left);
+                let b = self.code(right);
                 let saturates = self.root.editions.at(expr.span()).saturates();
                 let arithmetic = match op {
                     BinOp::Add => Some(if saturates {
@@ -427,7 +471,8 @@ impl<'a> Expressions<'a> {
                     if kind != Kind::Int {
                         return Err(error);
                     }
-                    return Ok(Value::new(kind, format!("({a}).{method}({b})")));
+                    let text = format!("({a}).{method}({b})");
+                    return Ok(self.value(kind, text));
                 }
                 if matches!(op, BinOp::Div | BinOp::Rem) && kind == Kind::Int {
                     let method = match op {
@@ -435,12 +480,10 @@ impl<'a> Expressions<'a> {
                         BinOp::Div => "wrapping_div",
                         _ => "wrapping_rem",
                     };
-                    return Ok(Value::new(
-                        kind,
-                        format!(
-                            "{{ let lhs: i64 = {a}; let rhs: i64 = {b}; if rhs == 0 {{ 0 }} else {{ lhs.{method}(rhs) }} }}"
-                        ),
-                    ));
+                    let text = format!(
+                        "{{ let lhs: i64 = {a}; let rhs: i64 = {b}; if rhs == 0 {{ 0 }} else {{ lhs.{method}(rhs) }} }}"
+                    );
+                    return Ok(self.value(kind, text));
                 }
                 let operator = match op {
                     BinOp::Eq => "==",
@@ -453,7 +496,8 @@ impl<'a> Expressions<'a> {
                     BinOp::Or if kind == Kind::Bool => "||",
                     _ => return Err(error),
                 };
-                Ok(Value::new(Kind::Bool, format!("(({a}) {operator} ({b}))")))
+                let text = format!("(({a}) {operator} ({b}))");
+                Ok(self.value(Kind::Bool, text))
             }
             Expr::Ternary {
                 cond, then, els, ..
@@ -464,15 +508,14 @@ impl<'a> Expressions<'a> {
                 if cond.kind != Kind::Bool || yes.kind != no.kind {
                     return Err(error);
                 }
-                Ok(Value::new(
-                    yes.kind,
-                    format!(
-                        "(if {} {{ {} }} else {{ {} }})",
-                        cond.code,
-                        yes.owned(),
-                        no.owned()
-                    ),
-                ))
+                let mut text = String::from("(if ");
+                text.push_str(self.code(cond));
+                text.push_str(" { ");
+                text.push_str(&self.owned(yes));
+                text.push_str(" } else { ");
+                text.push_str(&self.owned(no));
+                text.push_str(" })");
+                Ok(self.value(yes.kind, text))
             }
             Expr::Call { callee, args, .. } => {
                 let name = qualified(callee).ok_or(error)?;
@@ -496,31 +539,32 @@ impl<'a> Expressions<'a> {
                 }
                 let kinds = values.iter().map(|v| v.kind).collect::<Vec<_>>();
                 let id = self.specialize(false, index, kinds, expr)?;
-                let args = values
-                    .iter()
-                    .map(Value::owned)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                Ok(Value::new(
-                    self.emitted[id].0,
-                    format!("byld_scalar_{id}({args})"),
-                ))
+                let mut arg_code = String::new();
+                for (i, &val) in values.iter().enumerate() {
+                    if i > 0 {
+                        arg_code.push_str(", ");
+                    }
+                    arg_code.push_str(&self.owned(val));
+                }
+                let text = format!("byld_scalar_{id}({arg_code})");
+                Ok(self.value(self.emitted[id].0, text))
             }
             _ => Err(error),
         }
     }
 
-    fn field_access(&self, base: &Value, field: &str, span: Span) -> Result<Value, Failure> {
+    fn field_access(&mut self, base: Value, field: &str, span: Span) -> Result<Value, Failure> {
         let Kind::Record(rec_id) = base.kind else {
             return Err((span, "unsupported native expression"));
         };
         let (idx, kind) = self
             .record_field(rec_id, field)
             .ok_or((span, "unknown record field"))?;
-        Ok(Value {
-            kind,
-            code: format!("({}).f{idx}", base.code),
-            place: base.place,
+        let text = format!("({}).f{idx}", self.code(base));
+        Ok(if base.place {
+            self.place(kind, text)
+        } else {
+            self.value(kind, text)
         })
     }
 
@@ -529,8 +573,8 @@ impl<'a> Expressions<'a> {
         fields: &[(Symbol, Expr)],
         spread: Option<&Expr>,
         span: Span,
-        scope: &Scope,
-        lists: &Lists,
+        scope: &Scope<'_>,
+        lists: &Lists<'_>,
         expected: Option<Kind>,
     ) -> Result<Value, Failure> {
         let mut seen = HashSet::new();
@@ -555,9 +599,9 @@ impl<'a> Expressions<'a> {
             let mut overrides: HashMap<usize, usize> = HashMap::new();
             let mut bindings = String::new();
             if base.place {
-                let _ = writeln!(bindings, "let _base = &({});", base.code);
+                let _ = writeln!(bindings, "let _base = &({});", self.code(base));
             } else {
-                let _ = writeln!(bindings, "let _base = {};", base.code);
+                let _ = writeln!(bindings, "let _base = {};", self.code(base));
             }
             for (step, (name, value_expr)) in fields.iter().enumerate() {
                 let (idx, field_kind) = self
@@ -567,27 +611,38 @@ impl<'a> Expressions<'a> {
                 if val.kind != field_kind {
                     return Err((value_expr.span(), "record field type mismatch"));
                 }
-                let _ = writeln!(bindings, "let _f{step} = {};", val.owned());
+                let _ = writeln!(bindings, "let _f{step} = {};", self.owned(val));
                 overrides.insert(idx, step);
             }
-            let rec_fields = &self.records[rec_id].fields;
+            let field_count = self.records[rec_id].fields.len();
             let mut init = String::new();
-            for (idx, (_, field_kind)) in rec_fields.iter().enumerate() {
+            for idx in 0..field_count {
                 if idx > 0 {
                     init.push_str(", ");
                 }
+                let field_kind = self.records[rec_id].fields[idx].1;
                 if let Some(step) = overrides.get(&idx) {
                     let _ = write!(init, "f{idx}: _f{step}");
-                } else if base.place && matches!(field_kind, Kind::Str | Kind::Record(_)) {
-                    let _ = write!(init, "f{idx}: (_base.f{idx}).clone()");
+                } else if base.place {
+                    match field_kind {
+                        Kind::Str => {
+                            self.uses_copy_str = true;
+                            let _ = write!(init, "f{idx}: byld_copy_str(&_base.f{idx})");
+                        }
+                        Kind::Record(inner) => {
+                            self.mark_copied_record(inner);
+                            let _ = write!(init, "f{idx}: byld_copy_rec{inner}(&_base.f{idx})");
+                        }
+                        Kind::Int | Kind::Bool => {
+                            let _ = write!(init, "f{idx}: _base.f{idx}");
+                        }
+                    }
                 } else {
                     let _ = write!(init, "f{idx}: _base.f{idx}");
                 }
             }
-            return Ok(Value::new(
-                Kind::Record(rec_id),
-                format!("{{ {bindings} ByldRec{rec_id} {{ {init} }} }}"),
-            ));
+            let text = format!("{{ {bindings} ByldRec{rec_id} {{ {init} }} }}");
+            return Ok(self.value(Kind::Record(rec_id), text));
         }
 
         if let Some(expected_kind) = expected {
@@ -606,7 +661,7 @@ impl<'a> Expressions<'a> {
                 self.reordered_records.insert(rec_id);
             }
             let is_const = fields.iter().all(|(_, v)| is_const_record_item(v));
-            let mut by_slot = vec![String::new(); field_count];
+            let mut by_slot = vec![Slot::Local(0); field_count];
             let mut bindings = String::new();
             for (step, (name, value_expr)) in fields.iter().enumerate() {
                 let (idx, field_kind) = self
@@ -617,24 +672,32 @@ impl<'a> Expressions<'a> {
                     return Err((value_expr.span(), "record field type mismatch"));
                 }
                 if in_order || is_const {
-                    by_slot[idx] = val.owned();
+                    by_slot[idx] = Slot::Value(val);
                 } else {
-                    let _ = writeln!(bindings, "let _f{step} = {};", val.owned());
-                    by_slot[idx] = format!("_f{step}");
+                    let _ = writeln!(bindings, "let _f{step} = {};", self.owned(val));
+                    by_slot[idx] = Slot::Local(step);
                 }
             }
-            let init = by_slot
-                .iter()
-                .enumerate()
-                .map(|(idx, code)| format!("f{idx}: {code}"))
-                .collect::<Vec<_>>()
-                .join(", ");
+            let mut init = String::new();
+            for (idx, slot) in by_slot.into_iter().enumerate() {
+                if idx > 0 {
+                    init.push_str(", ");
+                }
+                match slot {
+                    Slot::Value(val) => {
+                        let _ = write!(init, "f{idx}: {}", self.owned(val));
+                    }
+                    Slot::Local(step) => {
+                        let _ = write!(init, "f{idx}: _f{step}");
+                    }
+                }
+            }
             let code = if bindings.is_empty() {
                 format!("ByldRec{rec_id} {{ {init} }}")
             } else {
                 format!("{{ {bindings} ByldRec{rec_id} {{ {init} }} }}")
             };
-            return Ok(Value::new(Kind::Record(rec_id), code));
+            return Ok(self.value(Kind::Record(rec_id), code));
         }
 
         // Unannotated record literal: compile fields and match a declared type.
@@ -649,31 +712,39 @@ impl<'a> Expressions<'a> {
         if !in_order {
             self.reordered_records.insert(rec_id);
         }
-        let mut by_slot = vec![String::new(); compiled.len()];
+        let mut by_slot = vec![Slot::Local(0); compiled.len()];
         let mut bindings = String::new();
         for (step, (name, val)) in compiled.iter().enumerate() {
             let (idx, _) = self
                 .record_field(rec_id, name)
                 .ok_or((span, "unknown record field"))?;
             if in_order || is_const {
-                by_slot[idx] = val.owned();
+                by_slot[idx] = Slot::Value(*val);
             } else {
-                let _ = writeln!(bindings, "let _f{step} = {};", val.owned());
-                by_slot[idx] = format!("_f{step}");
+                let _ = writeln!(bindings, "let _f{step} = {};", self.owned(*val));
+                by_slot[idx] = Slot::Local(step);
             }
         }
-        let init = by_slot
-            .iter()
-            .enumerate()
-            .map(|(idx, code)| format!("f{idx}: {code}"))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let mut init = String::new();
+        for (idx, slot) in by_slot.into_iter().enumerate() {
+            if idx > 0 {
+                init.push_str(", ");
+            }
+            match slot {
+                Slot::Value(val) => {
+                    let _ = write!(init, "f{idx}: {}", self.owned(val));
+                }
+                Slot::Local(step) => {
+                    let _ = write!(init, "f{idx}: _f{step}");
+                }
+            }
+        }
         let code = if bindings.is_empty() {
             format!("ByldRec{rec_id} {{ {init} }}")
         } else {
             format!("{{ {bindings} ByldRec{rec_id} {{ {init} }} }}")
         };
-        Ok(Value::new(Kind::Record(rec_id), code))
+        Ok(self.value(Kind::Record(rec_id), code))
     }
 
     fn match_record_shape(
@@ -746,10 +817,7 @@ impl<'a> Expressions<'a> {
             .position(|c| c.name.as_str() == name)
             .ok_or((expr.span(), "unknown native binding"))?;
         let id = self.specialize(true, index, Vec::new(), expr)?;
-        Ok(Value::new(
-            self.emitted[id].0,
-            format!("byld_scalar_{id}()"),
-        ))
+        Ok(self.value(self.emitted[id].0, format!("byld_scalar_{id}()")))
     }
 
     /// A string literal borrows its text; one with interpolations formats a
@@ -758,10 +826,11 @@ impl<'a> Expressions<'a> {
     pub(super) fn text(
         &mut self,
         parts: &[StrPart],
-        scope: &Scope,
-        lists: &Lists,
+        scope: &Scope<'_>,
+        lists: &Lists<'_>,
     ) -> Result<Value, Failure> {
-        let (mut raw, mut pattern, mut args) = (String::new(), String::new(), Vec::new());
+        let (mut raw, mut pattern, mut args) = (String::new(), String::new(), String::new());
+        let mut count = 0usize;
         for part in parts {
             match part {
                 StrPart::Text(text) => {
@@ -770,16 +839,20 @@ impl<'a> Expressions<'a> {
                 }
                 StrPart::Interp(expr, spec) => {
                     pattern.push_str("{}");
-                    args.push(self.compile_interp(expr, *spec, scope, lists)?);
+                    if count > 0 {
+                        args.push_str(", ");
+                    }
+                    self.compile_interp(expr, *spec, scope, lists, &mut args)?;
+                    count += 1;
                 }
             }
         }
-        if args.is_empty() {
-            return Ok(Value::new(Kind::Str, format!("Str::Borrowed({raw:?})")));
+        if count == 0 {
+            return Ok(self.value(Kind::Str, format!("Str::Borrowed({raw:?})")));
         }
-        Ok(Value::new(
+        Ok(self.value(
             Kind::Str,
-            format!("Str::Owned(format!({pattern:?}, {}))", args.join(", ")),
+            format!("Str::Owned(format!({pattern:?}, {args}))"),
         ))
     }
 
@@ -787,39 +860,64 @@ impl<'a> Expressions<'a> {
         &mut self,
         expr: &Expr,
         spec: Option<NumFormat>,
-        scope: &Scope,
-        lists: &Lists,
-    ) -> Result<String, Failure> {
+        scope: &Scope<'_>,
+        lists: &Lists<'_>,
+        out: &mut String,
+    ) -> Result<(), Failure> {
         let shows_collections = self.root.editions.at(expr.span()).saturates();
         if let Expr::Ident(name, _) = expr
             && let Some(&(id, elem_kind)) = lists.get(name)
         {
             if let Some(spec) = spec {
-                let empty = Value::new(Kind::Str, "Str::Borrowed(\"\")");
-                return Ok(self.format_arg(&empty, spec));
+                let empty = self.value(Kind::Str, "Str::Borrowed(\"\")");
+                self.write_format_arg(empty, spec, out);
+                return Ok(());
             }
             if !shows_collections {
-                return Ok("\"\"".to_owned());
+                out.push_str("\"\"");
+                return Ok(());
             }
             if let Kind::Record(rec_id) = elem_kind {
                 self.mark_shown_record(rec_id, expr.span());
             }
             self.shown_lists.insert(elem_kind);
             let show_id = list_show_name(elem_kind);
-            return Ok(format!("{show_id}(&*self.list_{id})"));
+            let _ = write!(out, "{show_id}(&*self.list_{id})");
+            return Ok(());
         }
         let value = self.compile_in(expr, scope, lists, None)?;
         if let Some(spec) = spec {
-            return Ok(self.format_arg(&value, spec));
+            self.write_format_arg(value, spec, out);
+            return Ok(());
         }
         if let Kind::Record(rec_id) = value.kind {
             if !shows_collections {
-                return Ok("\"\"".to_owned());
+                out.push_str("\"\"");
+                return Ok(());
             }
             self.mark_shown_record(rec_id, expr.span());
-            return Ok(format!("ByldShowRec{rec_id}(&({}))", value.code));
+            let _ = write!(out, "ByldShowRec{rec_id}(&({}))", self.code(value));
+            return Ok(());
         }
-        Ok(value.code)
+        out.push_str(self.code(value));
+        Ok(())
+    }
+
+    fn mark_copied_record(&mut self, rec_id: usize) {
+        if self.copied_records.insert(rec_id) {
+            let fields: Vec<Kind> = self.records[rec_id]
+                .fields
+                .iter()
+                .map(|(_, k)| *k)
+                .collect();
+            for kind in fields {
+                match kind {
+                    Kind::Str => self.uses_copy_str = true,
+                    Kind::Record(inner) => self.mark_copied_record(inner),
+                    Kind::Int | Kind::Bool => {}
+                }
+            }
+        }
     }
 
     fn mark_shown_record(&mut self, rec_id: usize, span: Span) {
@@ -841,18 +939,29 @@ impl<'a> Expressions<'a> {
 
     /// Format a typed scalar value with an interpolation spec via the shared
     /// private helper, emitting that helper only when used.
-    pub(super) fn format_arg(&mut self, value: &Value, spec: NumFormat) -> String {
+    fn write_format_arg(&mut self, value: Value, spec: NumFormat, out: &mut String) {
         self.uses_format = true;
-        let arg = match value.kind {
-            Kind::Int => format!("ByldArg::Int({})", value.code),
-            Kind::Bool => format!("ByldArg::Bool({})", value.code),
-            Kind::Str => format!("ByldArg::Str(&{})", value.code),
-            Kind::Record(_) => "ByldArg::Str(\"\")".to_owned(),
-        };
-        format!(
-            "byld_format({arg}, ByldSpec {{ group: {}, decimals: {:?}, width: {:?}, zero: {}, align: {:?}, fill: {:?}, percent: {} }})",
+        let code = &self.codes[value.code];
+        let _ = write!(out, "byld_format(");
+        match value.kind {
+            Kind::Int => {
+                let _ = write!(out, "ByldArg::Int({code})");
+            }
+            Kind::Bool => {
+                let _ = write!(out, "ByldArg::Bool({code})");
+            }
+            Kind::Str => {
+                let _ = write!(out, "ByldArg::Str(&{code})");
+            }
+            Kind::Record(_) => {
+                out.push_str("ByldArg::Str(\"\")");
+            }
+        }
+        let _ = write!(
+            out,
+            ", ByldSpec {{ group: {}, decimals: {:?}, width: {:?}, zero: {}, align: {:?}, fill: {:?}, percent: {} }})",
             spec.group, spec.decimals, spec.width, spec.zero, spec.align, spec.fill, spec.percent
-        )
+        );
     }
 
     fn specialize(
@@ -872,12 +981,14 @@ impl<'a> Expressions<'a> {
         }
         let result = self.emit_helper(constant, index, &key.2, expr);
         self.active.remove(&(constant, index));
-        let (kind, body, params) = result?;
+        let (kind, body_val, params) = result?;
         let id = self.emitted.len();
-        let code = format!(
-            "#[allow(dead_code, unused_parens)]\nfn byld_scalar_{id}({params}) -> {} {{ {body} }}\n",
+        let mut code = format!(
+            "#[allow(dead_code, unused_parens)]\nfn byld_scalar_{id}({params}) -> {} {{ ",
             self.rust_type(kind)
         );
+        code.push_str(&self.owned(body_val));
+        code.push_str(" }\n");
         self.emitted.push((kind, code));
         self.cache.insert(key, id);
         Ok(id)
@@ -889,7 +1000,7 @@ impl<'a> Expressions<'a> {
         index: usize,
         kinds: &[Kind],
         expr: &Expr,
-    ) -> Result<(Kind, String, String), Failure> {
+    ) -> Result<(Kind, Value, String), Failure> {
         let error = (expr.span(), "unsupported helper signature");
         let mut scope = Scope::new();
         let mut params = Vec::new();
@@ -912,7 +1023,8 @@ impl<'a> Expressions<'a> {
                 }
                 let code = format!("_arg_{i}");
                 params.push(format!("{code}: {}", self.rust_type(*kind)));
-                scope.insert(param.name.clone(), Value::place(*kind, code));
+                let val = self.place(*kind, code);
+                scope.insert(Cow::Borrowed(&param.name), val);
             }
             (&decl.body, decl.ret.as_ref())
         };
@@ -923,7 +1035,7 @@ impl<'a> Expressions<'a> {
         {
             return Err(error);
         }
-        Ok((value.kind, value.owned(), params.join(", ")))
+        Ok((value.kind, value, params.join(", ")))
     }
 }
 
@@ -992,8 +1104,8 @@ mod tests {
             .compile(initializer(&view), &Scope::new())
             .expect("scalar");
         assert_eq!(value.kind, Kind::Int);
-        assert!(value.code.contains("&&"));
-        assert!(value.code.contains("if "));
+        assert!(expressions.code(value).contains("&&"));
+        assert!(expressions.code(value).contains("if "));
     }
 
     #[test]
@@ -1003,20 +1115,21 @@ mod tests {
         let value = expressions
             .compile(initializer(&view), &Scope::new())
             .expect("scalar");
-        assert!(value.code.contains("if rhs == 0"));
+        assert!(expressions.code(value).contains("if rhs == 0"));
     }
 
     #[test]
     fn scoped_names_do_not_become_rust_identifiers() {
         let view = view("View Main() { let result = count + 1 }");
         let mut scope = Scope::new();
-        scope.insert(Symbol::intern("count"), Value::place(Kind::Int, "state[0]"));
         let mut expressions = Expressions::new(&view);
+        let slot = expressions.place(Kind::Int, "state[0]");
+        scope.insert(Cow::Owned(Symbol::intern("count")), slot);
         let value = expressions
             .compile(initializer(&view), &scope)
             .expect("scalar");
-        assert!(value.code.contains("state[0]"));
-        assert!(!value.code.contains("count"));
+        assert!(expressions.code(value).contains("state[0]"));
+        assert!(!expressions.code(value).contains("count"));
     }
 
     #[test]
@@ -1028,7 +1141,7 @@ mod tests {
         let value = expressions
             .compile(initializer(&view), &Scope::new())
             .expect("scalar");
-        assert_eq!(value.code.matches("byld_scalar_0(").count(), 2);
+        assert_eq!(expressions.code(value).matches("byld_scalar_0(").count(), 2);
         assert_eq!(
             expressions.functions().matches("fn byld_scalar_0(").count(),
             1
@@ -1050,6 +1163,6 @@ mod tests {
             .compile(initializer(&formatted), &Scope::new())
             .expect("formatted");
         assert!(expressions.uses_format());
-        assert!(value.code.contains("byld_format("));
+        assert!(expressions.code(value).contains("byld_format("));
     }
 }

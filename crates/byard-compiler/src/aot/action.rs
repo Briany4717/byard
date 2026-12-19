@@ -1,13 +1,19 @@
 //! Compile event bodies in statement order. All writes target resolved slots.
 use super::{Bindings, Failure, Kind, Lower, Value};
 use crate::parser::ast::{AssignOp, Expr, PostfixOp};
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
-impl Lower<'_> {
+enum Place {
+    Slot(Value),
+    Field(String),
+}
+
+impl<'a> Lower<'a> {
     pub(super) fn action(
         &mut self,
-        expr: &Expr,
-        env: &Bindings<'_>,
+        expr: &'a Expr,
+        env: &Bindings<'a>,
         depth: usize,
     ) -> Result<String, Failure> {
         let error = (
@@ -34,11 +40,11 @@ impl Lower<'_> {
                             None,
                         )?;
                         let name_code = format!("_local_{}_{}", depth, code.len());
-                        let _ = writeln!(code, "let {name_code} = {};", value.owned());
+                        let _ =
+                            writeln!(code, "let {name_code} = {};", self.expressions.owned(value));
                         local.writable.remove(name);
-                        local
-                            .values
-                            .insert(name.clone(), Value::place(value.kind, name_code));
+                        let local_val = self.expressions.place(value.kind, name_code);
+                        local.values.insert(Cow::Borrowed(name), local_val);
                     } else {
                         code.push_str(&self.action(stmt, &local, depth + 1)?);
                     }
@@ -61,7 +67,10 @@ impl Lower<'_> {
                     .map(|e| self.action(e, env, depth + 1))
                     .transpose()?
                     .unwrap_or_default();
-                Ok(format!("if {} {{ {yes} }} else {{ {no} }}\n", test.code))
+                Ok(format!(
+                    "if {} {{ {yes} }} else {{ {no} }}\n",
+                    self.expressions.code(test)
+                ))
             }
             Expr::Call { callee, args, .. } if args.is_empty() => {
                 let Expr::Ident(name, _) = &**callee else {
@@ -102,7 +111,7 @@ impl Lower<'_> {
                         &env.lists,
                         expected,
                     )?;
-                    let code = item.owned();
+                    let code = self.expressions.owned(item);
                     return match field.as_str() {
                         "push" if item.kind == elem_kind => Ok(format!(
                             "{{ let item = {code}; self.list_{id}.to_mut().push(item); update.changed=true; }}\n"
@@ -128,7 +137,7 @@ impl Lower<'_> {
                 let rhs = self
                     .expressions
                     .compile_in(value, &env.values, &env.lists, expected)?;
-                self.assign_place(&place, slot_kind, *op, &rhs, expr)
+                self.assign_place(&place, slot_kind, *op, rhs, expr)
             }
             Expr::Postfix { target, op, .. } => {
                 let op = if *op == PostfixOp::Inc {
@@ -144,33 +153,35 @@ impl Lower<'_> {
                     return self.assign_list_item(env, root, index_expr, &fields, op, &one, expr);
                 }
                 let (place, slot_kind) = self.resolve_place(env, root, &fields, expr.span())?;
-                self.assign_place(&place, slot_kind, op, &Value::new(Kind::Int, "1i64"), expr)
+                let one_val = self.expressions.value(Kind::Int, "1i64");
+                self.assign_place(&place, slot_kind, op, one_val, expr)
             }
             _ => Err(error),
         }
     }
 
-    fn resolve_place<'b>(
+    fn resolve_place(
         &self,
-        env: &'b Bindings<'_>,
+        env: &Bindings<'_>,
         root: &crate::symbol::Symbol,
         fields: &[&str],
         span: crate::Span,
-    ) -> Result<(std::borrow::Cow<'b, str>, Kind), Failure> {
+    ) -> Result<(Place, Kind), Failure> {
         let error = (span, "expected a writable state slot of the same type");
-        let slot = env.values.get(root).ok_or(error)?;
+        let &slot = env.values.get(root).ok_or(error)?;
         if !env.writable.contains(root) {
             return Err(error);
         }
         let mut cur = slot.kind;
         if fields.is_empty() {
-            return Ok((std::borrow::Cow::Borrowed(slot.code.as_str()), cur));
+            return Ok((Place::Slot(slot), cur));
         }
-        let mut place = String::with_capacity(slot.code.len() + fields.len() * 6);
+        let slot_code = self.expressions.code(slot);
+        let mut place = String::with_capacity(slot_code.len() + fields.len() * 6);
         for _ in 0..fields.len() {
             place.push('(');
         }
-        place.push_str(&slot.code);
+        place.push_str(slot_code);
         for segment in fields {
             let Kind::Record(rec_id) = cur else {
                 return Err(error);
@@ -182,7 +193,7 @@ impl Lower<'_> {
             let _ = write!(place, ").f{idx}");
             cur = next;
         }
-        Ok((std::borrow::Cow::Owned(place), cur))
+        Ok((Place::Field(place), cur))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -233,7 +244,7 @@ impl Lower<'_> {
             }
             format!(
                 "let next={}; if {target_read}!=next {{ update.changed=true; self.list_{id}.to_mut()[_idx]{suffix}=next; }}",
-                rhs.owned()
+                self.expressions.owned(rhs)
             )
         } else if op == AssignOp::Assign {
             if cur != rhs.kind {
@@ -241,7 +252,7 @@ impl Lower<'_> {
             }
             format!(
                 "let old={target_read}; let next={}; if old!=next {{ update.changed=true; self.list_{id}.to_mut()[_idx]{suffix}=next; }}",
-                rhs.code
+                self.expressions.code(rhs)
             )
         } else {
             if cur != Kind::Int || rhs.kind != Kind::Int {
@@ -255,21 +266,23 @@ impl Lower<'_> {
             };
             format!(
                 "let old={target_read}; let rhs={}; let (next,fault)=old.overflowing_{operation}(rhs); {saturate} if fault && update.overflow.is_none() {{ update.overflow=Some({}..{}); }} if old!=next {{ update.changed=true; self.list_{id}.to_mut()[_idx]{suffix}=next; }}",
-                rhs.code, span.start, span.end
+                self.expressions.code(rhs),
+                span.start,
+                span.end
             )
         };
         Ok(format!(
             "if let Ok(_idx) = usize::try_from({}) && _idx < self.list_{id}.len() {{ {body} }}\n",
-            index.code
+            self.expressions.code(index)
         ))
     }
 
     fn assign_place(
-        &self,
-        place: &str,
+        &mut self,
+        place: &Place,
         slot_kind: Kind,
         op: AssignOp,
-        rhs: &Value,
+        rhs: Value,
         expr: &Expr,
     ) -> Result<String, Failure> {
         let span = expr.span();
@@ -281,13 +294,24 @@ impl Lower<'_> {
             if op != AssignOp::Assign {
                 return Err(error);
             }
+            let mut out = String::from("{ let next=");
+            out.push_str(&self.expressions.owned(rhs));
+            let place = match place {
+                Place::Slot(val) => self.expressions.code(*val),
+                Place::Field(text) => text.as_str(),
+            };
             // Compare before the move so an unchanged value keeps its storage.
-            return Ok(format!(
-                "{{ let next={}; if {place}!=next {{ update.changed=true; {place}=next; }} }}\n",
-                rhs.owned()
-            ));
+            let _ = writeln!(
+                out,
+                "; if {place}!=next {{ update.changed=true; {place}=next; }} }}"
+            );
+            return Ok(out);
         }
-        let value = &rhs.code;
+        let place = match place {
+            Place::Slot(val) => self.expressions.code(*val),
+            Place::Field(text) => text.as_str(),
+        };
+        let value = self.expressions.code(rhs);
         let next = if op == AssignOp::Assign {
             format!("let next={value};")
         } else {

@@ -1,8 +1,8 @@
 // The Live tool window, docked on the right as Android Studio docks Running
 // Devices: a tab for each running app, a row of actions, and the app in a
-// device frame. What the app shows comes over the inspect connection
-// (RFC-0077 §3, issue G06); until a client is connected the frame shows what
-// the app's discovery file says.
+// device frame. An app Glowjar is attached to is shown as the inspect
+// connection sends it (RFC-0077 §3): its window, version and element tree.
+// Before that, the frame shows what the app's discovery file says.
 
 View LiveWindow() {
     inject Theme as t
@@ -73,11 +73,11 @@ View LiveWindow() {
                 )
             }
             Box #[height: 1, bg: t.line] {}
-            LiveApp(
-                app: app ?? emptyApp,
-                attached: desk.attached == (app?.key ?? ""),
-                framed: desk.deviceFrame,
-            ) #[grow: 1]
+            when desk.attached != "" && desk.attached == (app?.key ?? "") {
+                LiveAttached(app: app ?? emptyApp, framed: desk.deviceFrame) #[grow: 1]
+            } else {
+                LiveApp(app: app ?? emptyApp, attached: false, framed: desk.deviceFrame) #[grow: 1]
+            }
         } else {
             Column #[grow: 1, align: center, justify: center, gap: 8, p: 24] {
                 VectorIcon(icon("live")) #[size: 32, color: t.text3, a11y_hidden: true]
@@ -171,9 +171,7 @@ View LiveApp(app: RunningApp, attached: Bool, framed: Bool) {
                     Fact(label: "Entry", value: app.entry)
                     Fact(label: "Project", value: app.project)
                 }
-                Text(attached
-                        ? "The window, its size and its elements come over the inspect connection, which this version of Glowjar does not open yet."
-                        : "Attach to follow this app from Glowjar.") #[
+                Text("Attach to follow this app from Glowjar.") #[
                     typo: t.uiSmall,
                     color: t.text3,
                     align: center,
@@ -189,5 +187,83 @@ View Fact(label: Str, value: Str) {
     Row #[gap: 10, align: start] {
         Text(label) #[typo: t.uiSmall, color: t.text3, width: 64]
         Text(value) #[typo: t.uiSmall, color: t.text1, grow: 1, basis: 0, max_lines: 2]
+    }
+}
+
+// An attached app: what its session says of it, its window as a wireframe in
+// the device frame, and its element tree. Until the first tree arrives, and
+// when the session could not start or has ended, what its discovery file
+// says.
+View LiveAttached(app: RunningApp, framed: Bool) {
+    inject Theme as t
+    inject Inspector as ins
+
+    let live = ins.status == "live"
+    let state = match ins.status {
+        "live" => "Attached",
+        "connecting" => "Attaching",
+        "ended" => "Session ended",
+        else => "Not attached",
+    }
+
+    Column #[bg: t.canvas] {
+        Row #[p: (horizontal: 12, vertical: 8), gap: 8, align: center] {
+            Box #[
+                width: 8,
+                height: 8,
+                radius: 4,
+                bg: live ? t.good : (ins.status == "connecting" ? t.warn : t.bad),
+            ] {}
+            Text(app.app) #[typo: t.uiStrong, color: t.text1, wrap: false]
+            Text(state) #[typo: t.uiSmall, color: live ? t.good : t.text3, wrap: false]
+            Spacer
+            Text("Byard {ins.byard == "" ? app.byard : ins.byard}") #[
+                typo: t.uiSmall,
+                color: t.text3,
+                wrap: false,
+            ]
+        }
+        when ins.message != "" {
+            Text(ins.message) #[
+                typo: t.uiSmall,
+                color: live ? t.text2 : t.bad,
+                p: (horizontal: 12, bottom: 6),
+            ]
+        }
+        when live {
+            Row #[p: (horizontal: 12, bottom: 6), gap: 6, align: center] {
+                Text("Window") #[typo: t.uiSmall, color: t.text3, wrap: false]
+                Text(windowSize(ins.width, ins.height)) #[
+                    typo: t.uiSmall,
+                    color: t.text1,
+                    wrap: false,
+                    a11y_label: "Window size",
+                ]
+                Spacer
+                Text("Protocol {ins.protocol}") #[typo: t.uiSmall, color: t.text3, wrap: false]
+            }
+            Column #[align: center, p: (horizontal: 12, bottom: 10)] {
+                Column #[
+                    p: framed ? 8 : 0,
+                    radius: framed ? 18 : 4,
+                    bg: framed ? t.frame : t.canvas,
+                    border: framed ? t.line : t.canvas,
+                    border_width: framed ? 2 : 0,
+                    a11y_role: group,
+                    a11y_label: "Window of {app.app}",
+                ] {
+                    Wireframe(fit: 260)
+                }
+            }
+            Box #[height: 1, bg: t.line] {}
+            ElementTree() #[grow: 1, basis: 0]
+        } else {
+            Column #[gap: 6, p: (horizontal: 12, vertical: 8)] {
+                Fact(label: "Process", value: "{app.pid}")
+                Fact(label: "Protocol", value: app.protocol)
+                Fact(label: "Entry", value: app.entry)
+                Fact(label: "Project", value: app.project)
+            }
+        }
     }
 }

@@ -1,17 +1,85 @@
-//! Where Glowjar learns which apps are running: the boundary the inspect
-//! client plugs into.
+//! Where Glowjar learns which apps are running, and how it reaches one: the
+//! boundary between Glowjar and the inspect protocol.
 //!
-//! [`AppSource`] is all the rest of Glowjar knows of it. Today the one
-//! source is [`DiscoverySource`], which reads the discovery directory of
-//! RFC-0077 §1 and watches it; the inspect client (issue G06) connects to the
-//! endpoints a listing names, and reports through the same trait when one of
-//! them goes away.
+//! [`AppSource`] is all the rest of Glowjar knows of it. The one source a
+//! person uses is [`DiscoverySource`], which reads the discovery directory of
+//! RFC-0077 §1 through the protocol crate (`byard-inspect-protocol`), watches
+//! it, and connects to the endpoint an app lists with the protocol's client.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::discovery::{self, Listing};
+use byard_inspect_protocol::{
+    Client, ClientHello, ClientReader, ClientWriter, Found, PROTOCOL, discovery,
+};
+
+/// A running app, as its discovery file describes it.
+#[derive(Debug, Clone, PartialEq, Eq, byard::IntoHostValue)]
+pub struct RunningApp {
+    /// The file's name without `.json`, `stockroom-48211`: unique among
+    /// the apps running now.
+    pub key: String,
+    /// The app's name.
+    pub app: String,
+    /// Its process id.
+    pub pid: i64,
+    /// The Byard version it was built with.
+    pub byard: String,
+    /// The protocol it speaks, `1.0`.
+    pub protocol: String,
+    /// Whether this Glowjar speaks it: the majors are equal.
+    pub compatible: bool,
+    /// The folder of its project.
+    pub project: String,
+    /// Its entry file, relative to the project folder.
+    pub entry: String,
+    /// The endpoint an inspect client connects to.
+    pub endpoint: String,
+}
+
+impl RunningApp {
+    /// The app a discovery file found by the protocol crate describes.
+    #[must_use]
+    pub fn from_found(found: &Found) -> Self {
+        let d = &found.discovery;
+        Self {
+            key: found
+                .path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map_or_else(|| discovery::file_stem(&d.app, d.pid), str::to_owned),
+            app: d.app.clone(),
+            pid: i64::from(d.pid),
+            byard: d.byard.clone(),
+            protocol: d.protocol.to_string(),
+            compatible: d.protocol.major == PROTOCOL.major,
+            project: d.project.clone(),
+            entry: d.entry.clone(),
+            endpoint: d.endpoint.clone(),
+        }
+    }
+}
+
+/// What a look at the discovery directory found.
+#[derive(Debug, Clone, PartialEq, Eq, Default, byard::IntoHostValue)]
+pub struct Listing {
+    /// The apps running now, by name and then pid.
+    pub apps: Vec<RunningApp>,
+    /// One line for each file that could not be read, or the reason the
+    /// directory itself could not be.
+    pub problems: Vec<String>,
+}
+
+/// A connection to a running app after the handshake: the half that waits
+/// for its messages, and the half that sends to it.
+#[derive(Debug)]
+pub struct Link {
+    /// Reads what the app sends.
+    pub reader: ClientReader,
+    /// Sends requests to the app.
+    pub writer: ClientWriter,
+}
 
 /// How often the apps of a non-empty listing are checked for a process that
 /// died without removing its file (a crash, `kill -9`). An empty listing is
@@ -31,25 +99,38 @@ pub trait AppSource: Send + Sync {
     ///
     /// A line saying why the source cannot be watched.
     fn watch(&self, changed: Notify) -> Result<Box<dyn Send>, String>;
+
+    /// Connects to the running app `key` names (a [`RunningApp::key`]) and
+    /// runs the handshake with `hello`.
+    ///
+    /// # Errors
+    ///
+    /// A line saying why it could not: the app is not listed any more, or
+    /// its endpoint did not answer as an inspect server does.
+    fn attach(&self, key: &str, hello: &ClientHello) -> Result<Link, String>;
 }
 
 /// The callback a watching source calls; it may be called from any thread,
 /// and more often than the listing changes.
 pub type Notify = Arc<dyn Fn() + Send + Sync>;
 
+/// What a source without a directory says.
+const NO_DIRECTORY: &str = "no directory for running apps on this system";
+
 /// The running apps of this user, from the discovery directory.
 #[derive(Debug, Clone)]
 pub struct DiscoverySource {
-    /// The directory, or why there is none.
-    dir: Result<PathBuf, discovery::DiscoveryError>,
+    /// The directory, or `None` on a system that has none.
+    dir: Option<PathBuf>,
 }
 
 impl DiscoverySource {
-    /// The source for this user's discovery directory.
+    /// The source for this user's discovery directory, where apps list
+    /// themselves ([`discovery::discovery_dir`]).
     #[must_use]
     pub fn for_user() -> Self {
         Self {
-            dir: discovery::directory(),
+            dir: discovery::discovery_dir(),
         }
     }
 
@@ -57,28 +138,61 @@ impl DiscoverySource {
     #[must_use]
     pub fn at(dir: impl Into<PathBuf>) -> Self {
         Self {
-            dir: Ok(dir.into()),
+            dir: Some(dir.into()),
         }
     }
 
+    /// A source on a system with no discovery directory.
+    #[must_use]
+    pub const fn nowhere() -> Self {
+        Self { dir: None }
+    }
+
     /// The directory read, after making it if it does not exist and checking
-    /// it can be trusted.
-    fn ready(&self) -> Result<&PathBuf, String> {
-        let dir = self.dir.as_ref().map_err(ToString::to_string)?;
-        discovery::prepare(dir).map_err(|e| e.to_string())?;
+    /// it can be trusted: a directory another user could write to could list
+    /// an endpoint that is not an app's.
+    fn ready(&self) -> Result<&Path, String> {
+        let dir = self.dir.as_deref().ok_or(NO_DIRECTORY)?;
+        discovery::prepare_dir(dir).map_err(|e| format!("the directory {} {e}", dir.display()))?;
         Ok(dir)
+    }
+
+    /// The apps in the directory, and a line for each file that is not a
+    /// discovery file.
+    fn scan(&self) -> Result<discovery::Scan, String> {
+        let dir = self.ready()?;
+        discovery::scan(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))
     }
 }
 
 impl AppSource for DiscoverySource {
     fn list(&self) -> Listing {
-        match self.ready() {
-            Ok(dir) => discovery::scan(dir, &|pid| discovery::liveness(pid)),
+        match self.scan() {
+            Ok(scan) => Listing {
+                apps: scan.found.iter().map(RunningApp::from_found).collect(),
+                problems: scan.problems.iter().map(ToString::to_string).collect(),
+            },
             Err(problem) => Listing {
                 apps: Vec::new(),
                 problems: vec![problem],
             },
         }
+    }
+
+    fn attach(&self, key: &str, hello: &ClientHello) -> Result<Link, String> {
+        let scan = self.scan()?;
+        let found = scan
+            .found
+            .iter()
+            .find(|f| RunningApp::from_found(f).key == key)
+            .ok_or_else(|| format!("{key} is not running any more"))?;
+        let app = &found.discovery.app;
+        let client = Client::attach(&found.discovery, hello)
+            .map_err(|e| format!("cannot attach to {app}: {e}"))?;
+        let (reader, writer) = client
+            .split()
+            .map_err(|e| format!("cannot attach to {app}: {e}"))?;
+        Ok(Link { reader, writer })
     }
 
     fn watch(&self, changed: Notify) -> Result<Box<dyn Send>, String> {

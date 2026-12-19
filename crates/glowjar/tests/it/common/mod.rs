@@ -136,6 +136,10 @@ pub struct Glow {
     pub run: PathBuf,
     /// Every icon field uploaded so far, by layer and place in the atlas.
     fields: HashMap<AtlasPlace, Field>,
+    /// How many streams stay open for as long as Glowjar runs as the test
+    /// drives it: the running apps, and the attached app's session once the
+    /// test attaches.
+    pub streams: usize,
 }
 
 /// Where an icon's field is in the atlas: its layer, x and y.
@@ -203,6 +207,7 @@ impl Glow {
             data: data.to_path_buf(),
             run: run.to_path_buf(),
             fields: HashMap::new(),
+            streams: 1,
         };
         glow.step(&[]);
         glow.answer_all();
@@ -260,14 +265,16 @@ impl Glow {
     }
 
     /// Waits until every call the views made has been answered. The
-    /// running-apps stream stays open for as long as Glowjar runs, and the
-    /// canvas's two (its previews and its selection) for as long as the
-    /// canvas is shown, so those are the calls left outstanding.
+    /// running-apps stream stays open for as long as Glowjar runs, an
+    /// attached app's session for as long as it is attached
+    /// ([`streams`](Self::streams)), and the canvas's two (its previews and
+    /// its selection) for as long as the canvas is shown: those are the calls
+    /// left outstanding.
     pub fn answer_all(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let applied = self.apply();
-            let streams = 1 + 2 * usize::from(self.canvas_shown());
+            let streams = self.streams + 2 * usize::from(self.canvas_shown());
             if !applied && self.interp.outstanding_continuations() <= streams {
                 return;
             }
@@ -420,6 +427,18 @@ impl Glow {
         up.time_ms += 8;
         self.step(&[down, up]);
         self.answer_all();
+    }
+
+    /// Types `text` into whatever has the focus.
+    pub fn type_text(&mut self, text: &str) {
+        let typed = InputEvent {
+            surface: byard_core::SurfaceId::MAIN,
+            kind: EventKind::TextInput,
+            payload: Some(InputPayload::Key(text.to_owned())),
+            time_ms: u64::from(self.now),
+            ..InputEvent::default()
+        };
+        self.step(&[typed]);
     }
 
     /// Presses at `from`, moves to `to` in a few steps, and lets go.
@@ -598,4 +617,110 @@ pub fn ceiling(section: &str, key: &str) -> u64 {
                 path.display()
             )
         })
+}
+
+/// A small program like Stockroom's product list: a view instance, a `for`
+/// and a view called for each of its rows.
+pub const SHOP: &str = "View Main() {
+    Column #[p: 10, gap: 8] {
+        Text(\"Products\")
+        ProductList(names: [\"9V battery\", \"Cable\", \"Fuse\"])
+    }
+}
+
+View ProductList(names: List<Str>) {
+    Column #[gap: 4] {
+        for n in names {
+            ProductRow(name: n)
+        }
+    }
+}
+
+View ProductRow(name: Str) {
+    Row #[p: 4] {
+        Text(name)
+    }
+}
+";
+
+/// An app that can be inspected, run headless as `byard dev` runs one: its
+/// program on a logic thread of its own, drawn every few milliseconds at
+/// `width` by `height` and recorded while a tool watches, with an inspect
+/// server listing it in a discovery directory of the test's.
+pub struct InspectedApp {
+    pub server: byard_inspect::InspectServer,
+    pub root: PathBuf,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl InspectedApp {
+    /// Writes a project called `app` holding `main` into a folder of the
+    /// test's own, and runs it with a server in `run`.
+    pub fn start(run: &Path, app: &str, main: &str, width: f32, height: f32) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let root = scratch(app).join(app);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("byard.toml"),
+            format!("[project]\nname = \"{app}\"\nentry = \"src/main.byd\"\n"),
+        )
+        .unwrap();
+        std::fs::write(root.join("src/main.byd"), main).unwrap();
+        let channel = Arc::new(byard_core::inspect::InspectChannel::detached());
+        let server = byard_inspect::InspectServer::start(
+            byard_inspect::ServerConfig::new(app, &root, "src/main.byd").in_dir(run),
+            Arc::clone(&channel),
+        )
+        .unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let project = root.clone();
+        let thread = std::thread::spawn(move || {
+            let manifest = byard_project::manifest::Manifest::discover(Some(&project)).unwrap();
+            let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
+            let mut interp = Interpreter::new();
+            interp.enable_inspect(Arc::clone(&channel));
+            interp.set_inspect_sources(&program.source_map, &manifest.source_dir());
+            interp.load_views(&program.views);
+            let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
+            let root_view = byard_compiler::parser::ast::root_view(&program.views).unwrap();
+            let tree = interp.lower_view(root_view, &known);
+            let mut frame = RenderFrame::new();
+            while !stop_flag.load(Ordering::Relaxed) {
+                interp.tick();
+                frame.clear();
+                // What `Relay::acquire_recycled` stamps on every frame.
+                frame.set_inspect_wanted(channel.is_active());
+                interp.render(&tree, &mut frame, width, height);
+                channel.note_presented();
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        });
+        Self {
+            server,
+            root,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// The key Glowjar lists it under.
+    pub fn key(&self) -> String {
+        self.server
+            .discovery_file()
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap()
+            .to_owned()
+    }
+}
+
+impl Drop for InspectedApp {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
 }

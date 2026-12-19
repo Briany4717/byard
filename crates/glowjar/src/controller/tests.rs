@@ -173,7 +173,10 @@ fn launch_reports_how_glowjar_was_started() {
     let launch = jar.launch();
     assert_eq!(launch.project, "/p");
     assert_eq!(launch.attach, 48211);
-    assert_eq!(launch.protocol, "1.0");
+    assert_eq!(
+        launch.protocol,
+        byard_inspect_protocol::PROTOCOL.to_string()
+    );
     assert_eq!(launch.settings, Settings::default());
     let _ = std::fs::remove_dir_all(&dir);
 }

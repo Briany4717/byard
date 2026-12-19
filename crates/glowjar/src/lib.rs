@@ -7,14 +7,15 @@
 //! colour them with the compiler, keep the layout, and find the apps that are
 //! running.
 //!
-//! The running apps come through [`running::AppSource`], the boundary the
-//! inspect client (RFC-0077 §1, issue G06) plugs into.
+//! The running apps come through [`running::AppSource`], the boundary
+//! between Glowjar and the inspect protocol: it lists the apps, and connects
+//! to one. [`live`] keeps an attached app's element tree from what it sends.
 
 pub mod canvas;
 pub mod controller;
 pub mod designer;
-pub mod discovery;
 pub mod layout;
+pub mod live;
 pub mod problems;
 pub mod running;
 pub mod source;

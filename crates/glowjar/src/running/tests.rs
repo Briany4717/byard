@@ -51,9 +51,7 @@ fn an_app_that_arrives_is_reported_by_the_watch() {
 
 #[test]
 fn a_source_without_a_directory_says_so() {
-    let source = DiscoverySource {
-        dir: Err(discovery::DiscoveryError::NoDirectory),
-    };
+    let source = DiscoverySource::nowhere();
     let listing = source.list();
     assert_eq!(listing.apps, []);
     assert_eq!(
@@ -61,4 +59,9 @@ fn a_source_without_a_directory_says_so() {
         ["no directory for running apps on this system"]
     );
     assert!(source.watch(Arc::new(|| {})).is_err());
+    let hello = ClientHello::new("glowjar", "0", vec![]);
+    assert_eq!(
+        source.attach("demo-1", &hello).map(|_| ()),
+        Err("no directory for running apps on this system".to_owned())
+    );
 }

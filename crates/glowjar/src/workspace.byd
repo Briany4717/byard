@@ -23,6 +23,10 @@ View Workspace() {
     shortcut "mod+8" => toggle("live")
 
     Column #[grow: 1, bg: t.frame] {
+        // The attached app's session, kept while attached whatever is shown.
+        for attached in [desk.attached].filter(k => k != "") key attached {
+            LiveLink(key: attached)
+        }
         Toolbar()
         Row #[grow: 1] {
             Stripe(left: true, on_toggle: {|w| toggle(w) })

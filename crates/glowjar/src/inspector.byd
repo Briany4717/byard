@@ -1,0 +1,261 @@
+// The attached app, as the inspect connection shows it (RFC-0077 §3): the
+// session that keeps it, its window drawn as a wireframe, and its element
+// tree with the view instances and `for` rows that drew each element.
+
+// One row of the element tree: an element, a view instance it was drawn by,
+// or a row of a `for`. Spans are bytes of a file in `Live.files`.
+type LiveRow = {
+    id: Str,
+    handle: Int,
+    kind: Str,
+    name: Str,
+    detail: Str,
+    depth: Int,
+    ancestors: List<Str>,
+    expandable: Bool,
+    inst: Int,
+    x: Float,
+    y: Float,
+    width: Float,
+    height: Float,
+    file: Int,
+    start: Int,
+    end: Int,
+}
+type LiveFile = { path: Str, editable: Bool }
+
+// What the controller streams while Glowjar is attached.
+type Live = {
+    key: Str,
+    status: Str,
+    message: Str,
+    app: Str,
+    byard: Str,
+    protocol: Str,
+    width: Float,
+    height: Float,
+    frame: Int,
+    elements: Int,
+    rows: List<LiveRow>,
+    files: List<LiveFile>,
+}
+
+// The attached app as the screens read it.
+store Inspector {
+    // The app's key while a session runs, or "".
+    key: Str = ""
+    // "connecting", "live", "ended" or "failed".
+    status: Str = ""
+    message: Str = ""
+    byard: Str = ""
+    protocol: Str = ""
+    width: Float = 0
+    height: Float = 0
+    frame: Int = 0
+    elements: Int = 0
+    rows: List<LiveRow> = []
+    files: List<LiveFile> = []
+    // The row picked in the tree, by id.
+    selected: Str = ""
+    // The rows the user closed, by id. A row is open until it is closed, so
+    // a tree that grows shows what is new; ids survive a reload.
+    closed: List<Str> = []
+}
+
+// "1100 × 720", or "" before the size is known.
+fn windowSize(width: Float, height: Float) -> Str =>
+    width > 0 ? "{width.round()} × {height.round()}" : ""
+
+// Holds the session with the app `key` names for as long as it is mounted:
+// mounted while Glowjar is attached, wherever the Live tool window is.
+// Draws nothing.
+View LiveLink(key: Str) {
+    inject Glowjar as jar
+    inject Inspector as ins
+
+    on mount => {
+        ins.key = key
+        ins.status = "connecting"
+        ins.message = ""
+        ins.rows = []
+        ins.files = []
+        ins.selected = ""
+        jar.attachApp(key)
+        each reply => {
+            let live = reply as Live
+            ins.status = live.status
+            ins.message = live.message
+            ins.byard = live.byard
+            ins.protocol = live.protocol
+            ins.width = live.width
+            ins.height = live.height
+            ins.frame = live.frame
+            ins.elements = live.elements
+            ins.rows = live.rows
+            ins.files = live.files
+        }
+            err e => {
+                ins.status = "failed"
+                ins.message = e.message
+            }
+    }
+
+    Box #[width: 0, height: 0, a11y_hidden: true] {}
+}
+
+// The app's window as its elements' boxes, scaled to `fit` wide, with the
+// row picked in the tree filled.
+View Wireframe(fit: Float) {
+    inject Theme as t
+    inject Inspector as ins
+
+    let scale = ins.width > 0 ? (fit / ins.width).min(1.0) : 1.0
+    let picked = ins.rows.filter(r => r.id == ins.selected).get(0)
+
+    Canvas #[width: ins.width * scale, height: ins.height * scale] {
+        rect(x: 0, y: 0, w: ins.width * scale, h: ins.height * scale, fill: t.canvas)
+        for r in ins.rows {
+            when r.kind == "element" && r.width > 0 && r.height > 0 {
+                rect(
+                    x: r.x * scale,
+                    y: r.y * scale,
+                    w: r.width * scale,
+                    h: r.height * scale,
+                    stroke: t.text3,
+                    stroke_width: 1,
+                    opacity: 0.7,
+                )
+            }
+        }
+        when picked != none {
+            rect(
+                x: (picked?.x ?? 0) * scale,
+                y: (picked?.y ?? 0) * scale,
+                w: (picked?.width ?? 0) * scale,
+                h: (picked?.height ?? 0) * scale,
+                fill: t.accent,
+                opacity: 0.18,
+                stroke: t.accent,
+                stroke_width: 2,
+            )
+        }
+    }
+}
+
+// The rows shown: with no search, every row whose ancestors are all open;
+// with one, the rows whose name or text has it, and the rows above them.
+fn shownRows(rows: List<LiveRow>, closed: List<Str>, query: Str) -> List<LiveRow> =>
+    query == ""
+    ? rows.filter(r => r.ancestors.filter(a => closed.contains(a)).len == 0)
+    : shownMatches(rows, query.toLower())
+
+fn shownMatches(rows: List<LiveRow>, q: Str) -> List<LiveRow> => keepAbove(
+    rows,
+    rows.filter(r => r.name.toLower().contains(q) || r.detail.toLower().contains(q))
+    .flatMap(r => r.ancestors.push(r.id)),
+)
+
+fn keepAbove(rows: List<LiveRow>, keep: List<Str>) -> List<LiveRow> =>
+    rows.filter(r => keep.contains(r.id))
+
+fn treeIcon(kind: Str) -> Str => match kind {
+    "view" => "view",
+    "row" => "for",
+    else => "element",
+}
+
+// The element tree of the attached app.
+View ElementTree() {
+    inject Theme as t
+    inject Metrics as m
+    inject Inspector as ins
+
+    var query = ""
+    let rows = shownRows(ins.rows, ins.closed, query)
+
+    Column #[a11y_role: group, a11y_label: "Elements", bg: t.island] {
+        Row #[height: 34, p: (horizontal: 8), gap: 6, align: center] {
+            VectorIcon(icon("search")) #[size: 14, color: t.text3, a11y_hidden: true]
+            TextField #[
+                bind: query,
+                placeholder: "Views, elements and text",
+                grow: 1,
+                height: 28,
+                typo: t.ui,
+                color: t.text1,
+                a11y_label: "Search the elements",
+            ]
+            Text(counted(ins.elements, "element", "elements")) #[
+                typo: t.uiSmall,
+                color: t.text3,
+                wrap: false,
+            ]
+        }
+        Box #[height: 1, bg: t.line] {}
+        ScrollView #[grow: 1, windowed: true, row_height: m.row] {
+            Column {
+                for r in rows key r.id {
+                    TreeLine(node: r, depth: r.depth, searching: query != "")
+                }
+            }
+        }
+    }
+}
+
+// One row of the element tree.
+View TreeLine(node: LiveRow, depth: Int, searching: Bool) {
+    inject Theme as t
+    inject Metrics as m
+    inject Inspector as ins
+
+    let selected = node.id == ins.selected
+    let open = !ins.closed.contains(node.id)
+
+    Row #[
+        a11y_role: list_item,
+        a11y_label: node.detail == "" ? node.name : "{node.name} {node.detail}",
+        a11y_selected: selected,
+        height: m.row,
+        p: (left: 6 + depth * 14, right: 8),
+        mx: 6,
+        radius: 4,
+        gap: 4,
+        align: center,
+        bg: selected ? t.selected : t.island,
+        cursor: pointer,
+        tap => { ins.selected = node.id },
+    ] {
+        on hover { bg: selected ? t.selected : t.hover }
+        Box #[
+            width: 16,
+            height: 16,
+            align: center,
+            justify: center,
+            tap => {
+                ins.closed = open ? ins.closed.push(node.id) : ins.closed.filter(x => x != node.id)
+            },
+        ] {
+            when node.expandable && !searching {
+                VectorIcon(icon(open ? "chevron-down" : "chevron-right")) #[
+                    size: 12,
+                    color: t.text2,
+                    a11y_hidden: true,
+                ]
+            }
+        }
+        VectorIcon(icon(treeIcon(node.kind))) #[
+            size: 16,
+            color: node.kind == "view" ? t.synClass : (node.kind == "row" ? t.synKeyword : t.text2),
+            a11y_hidden: true,
+        ]
+        Text(node.name) #[
+            typo: t.ui,
+            color: node.kind == "element" ? t.text1 : t.text2,
+            wrap: false,
+            ml: 2,
+        ]
+        when node.detail != "" {
+            Text("\"{node.detail}\"") #[typo: t.uiSmall, color: t.synString, wrap: false, shrink: 1]
+        }
+    }
+}

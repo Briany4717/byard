@@ -4,10 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::discovery::{Listing, PROTOCOL};
 use crate::layout::{Layout, Recent, Settings, Shelf};
+use crate::live::{Live, Sessions};
 use crate::problems::{self, Problem};
-use crate::running::{AppSource, DiscoverySource};
+use crate::running::{AppSource, DiscoverySource, Listing};
 use crate::source::{self, Source};
 use crate::tree::{self, TreeRow};
 
@@ -93,6 +93,9 @@ pub struct Start {
 struct Parts {
     shelf: Shelf,
     apps: Arc<dyn AppSource>,
+    /// The session with the attached app, which the calls that send to it
+    /// share with the stream that reads it.
+    sessions: Arc<Sessions>,
     start: Start,
 }
 
@@ -123,6 +126,7 @@ impl Glowjar {
             parts: Arc::new(Parts {
                 shelf: Shelf::at(data_dir),
                 apps,
+                sessions: Arc::new(Sessions::new()),
                 start,
             }),
         }
@@ -143,7 +147,7 @@ impl Glowjar {
                 .unwrap_or_default(),
             attach: p.start.attach.map_or(0, i64::from),
             version: env!("CARGO_PKG_VERSION").to_string(),
-            protocol: format!("{}.{}", PROTOCOL.0, PROTOCOL.1),
+            protocol: byard_inspect_protocol::PROTOCOL.to_string(),
             settings: p.shelf.settings(),
             recent: p.shelf.recent(),
         }
@@ -233,6 +237,19 @@ impl Glowjar {
     /// The running apps, now and each time they change.
     fn running_apps(&self) -> impl byard::Stream<Item = Listing> {
         crate::running::listings(Arc::clone(&self.parts.apps))
+    }
+
+    /// Attaches to the running app `key` and streams what the Live tool
+    /// window shows of it: its window, version and element tree, each time
+    /// they change. Detaching is dropping the stream (the view that reads it
+    /// goes away), which ends the session.
+    #[byard(latest)]
+    fn attach_app(&self, key: String) -> impl byard::Stream<Item = Live> {
+        crate::live::stream(
+            Arc::clone(&self.parts.apps),
+            Arc::clone(&self.parts.sessions),
+            key,
+        )
     }
 
     /// What `byard check` says about the project at `root`.

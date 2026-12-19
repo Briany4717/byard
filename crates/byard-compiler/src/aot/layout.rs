@@ -1,57 +1,264 @@
-//! Literal layout properties, validated before emitting either artifact.
-use super::Failure;
-use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr};
+//! Layout and paint properties of native nodes, lowered to plain data.
+//!
+//! Every property is evaluated inside the generated visitor, so a property
+//! that reads state follows it on the next visit. A property the interpreter
+//! accepts but this module does not is rejected, never ignored.
+use super::expr::Kind;
+use super::{Bindings, Failure, Lower};
+use crate::parser::ast::{Attr, AttrKind, ElementNode, Expr, StrPart};
+use std::fmt::Write as _;
+
+/// The element a property list belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Role {
+    Container(&'static str),
+    Text,
+    Button,
+    Spacer,
+}
+
+/// A literal keyword such as `center`, as the interpreter reads one.
+fn token(value: &Expr) -> Option<&str> {
+    match value {
+        Expr::Ident(name, _) | Expr::ClassRef(name, _) => Some(name.as_str()),
+        Expr::StrLit(parts, _) => match parts.as_slice() {
+            [StrPart::Text(text)] => Some(text.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 fn prop(attr: &Attr) -> Result<&Expr, Failure> {
-    if let AttrKind::Prop { value } = &attr.kind
-        && attr.axis.is_none()
-    {
-        Ok(value)
+    match &attr.kind {
+        AttrKind::Prop { value } if attr.axis.is_none() => match value {
+            Expr::Animated { .. } => Err((attr.span, "animated properties are not supported")),
+            _ => Ok(value),
+        },
+        _ => Err((attr.span, "expected a plain property")),
+    }
+}
+
+/// Which sides a spacing property writes (top, right, bottom, left), and
+/// whether it is margin.
+fn sides(name: &str) -> Option<(bool, [bool; 4])> {
+    Some(match name {
+        "p" | "padding" => (false, [true; 4]),
+        "pt" | "padding_top" | "padding-top" => (false, [true, false, false, false]),
+        "pr" | "padding_right" | "padding-right" => (false, [false, true, false, false]),
+        "pb" | "padding_bottom" | "padding-bottom" => (false, [false, false, true, false]),
+        "pl" | "padding_left" | "padding-left" => (false, [false, false, false, true]),
+        "m" | "margin" => (true, [true; 4]),
+        "mt" | "margin_top" | "margin-top" => (true, [true, false, false, false]),
+        "mr" | "margin_right" | "margin-right" => (true, [false, true, false, false]),
+        "mb" | "margin_bottom" | "margin-bottom" => (true, [false, false, true, false]),
+        "ml" | "margin_left" | "margin-left" => (true, [false, false, false, true]),
+        "mx" | "margin_x" | "margin_horizontal" | "margin-horizontal" => {
+            (true, [false, true, false, true])
+        }
+        "my" | "margin_y" | "margin_vertical" | "margin-vertical" => {
+            (true, [true, false, true, false])
+        }
+        _ => return None,
+    })
+}
+
+/// Record a field, replacing an earlier write of the same property.
+fn put(fields: &mut Vec<(&'static str, String)>, name: &'static str, body: String) {
+    if let Some(slot) = fields.iter_mut().find(|(have, _)| *have == name) {
+        slot.1 = body;
     } else {
-        Err((attr.span, "expected a literal property"))
+        fields.push((name, body));
     }
 }
 
-fn dimension(attr: &Attr) -> Result<f32, Failure> {
-    let value = match prop(attr)? {
-        Expr::IntLit(n, _) => u16::try_from(*n).ok().map(f32::from),
-        #[allow(clippy::cast_possible_truncation)]
-        Expr::FloatLit(n, _) if (0.0..=65535.0).contains(n) => Some(*n as f32),
-        _ => None,
-    };
-    value.ok_or((
-        attr.span,
-        "expected a finite nonnegative dimension up to 65535",
-    ))
-}
-
-pub(super) fn column(el: &ElementNode) -> Result<(f32, f32), Failure> {
-    let (mut padding, mut gap) = (20., 8.);
-    for attr in &el.attrs {
-        match attr.name.as_str() {
-            "p" | "padding" => padding = dimension(attr)?,
-            "gap" => gap = dimension(attr)?,
-            _ => return Err((attr.span, "unsupported Column property")),
+impl<'a> Lower<'a> {
+    /// A numeric property as an `f32` expression, converted like the
+    /// interpreter converts an integer or float length.
+    fn length(
+        &mut self,
+        attr: &'a Attr,
+        env: &Bindings<'a>,
+        integer_only: bool,
+    ) -> Result<String, Failure> {
+        let expr = prop(attr)?;
+        let value = self.expressions.compile_in(expr, &env.values, None)?;
+        let ok = match value.kind {
+            Kind::Int => true,
+            Kind::Float => !integer_only,
+            _ => false,
+        };
+        if value.optional || !ok {
+            return Err((
+                attr.span,
+                if integer_only {
+                    "expected an integer property"
+                } else {
+                    "expected a numeric property"
+                },
+            ));
         }
+        Ok(format!("({}) as f32", self.expressions.code(value)))
     }
-    Ok((padding, gap))
-}
 
-pub(super) fn style(el: &ElementNode) -> Result<String, Failure> {
-    let (mut width, mut height, mut size, mut color) = (None, None, None, None);
-    for attr in &el.attrs {
-        match attr.name.as_str() {
-            "width" | "w" => width = Some(dimension(attr)?),
-            "height" | "h" => height = Some(dimension(attr)?),
-            "size" => size = Some(dimension(attr)?),
-            "color" => {
-                let Expr::IntLit(n, _) = prop(attr)? else {
-                    return Err((attr.span, "expected a literal color"));
+    fn color(&mut self, attr: &'a Attr, env: &Bindings<'a>) -> Result<String, Failure> {
+        let expr = prop(attr)?;
+        let value = self.expressions.compile_in(expr, &env.values, None)?;
+        if value.optional || value.kind != Kind::Int {
+            return Err((attr.span, "expected a color"));
+        }
+        self.model.colors = true;
+        Ok(format!("byld_color({})", self.expressions.code(value)))
+    }
+
+    /// The `Props` literal of an element, built from its written properties
+    /// in written order, so a later property overrides an earlier one exactly
+    /// as it does in the interpreter.
+    pub(super) fn props(
+        &mut self,
+        el: &'a ElementNode,
+        role: Role,
+        env: &Bindings<'a>,
+    ) -> Result<String, Failure> {
+        let mut fields: Vec<(&'static str, String)> = Vec::new();
+        let mut spacing: [Vec<String>; 2] = [Vec::new(), Vec::new()];
+        let mut row = matches!(role, Role::Container("Row"));
+        let mut has = [false; 2];
+        for attr in &el.attrs {
+            let name = attr.name.as_str();
+            let unsupported = (attr.span, "unsupported native property");
+            if let Some((margin, mask)) = sides(name) {
+                if !matches!(role, Role::Container(_)) {
+                    return Err(unsupported);
+                }
+                let value = self.length(attr, env, false)?;
+                let step = if mask == [true; 4] {
+                    format!("s = [{value}; 4];")
+                } else {
+                    let mut text = format!("{{ let v = {value};");
+                    for (side, on) in mask.iter().enumerate() {
+                        if *on {
+                            let _ = write!(text, " s[{side}] = v;");
+                        }
+                    }
+                    text.push_str(" }");
+                    text
                 };
-                color = Some(crate::interp::intrinsics::color_rgba_auto(*n));
+                spacing[usize::from(margin)].push(step);
+                continue;
             }
-            _ => return Err((attr.span, "unsupported native row property")),
+            match (name, role) {
+                ("width", _) => {
+                    let value = self.length(attr, env, false)?;
+                    put(&mut fields, "width", format!("Some({value})"));
+                }
+                ("height", _) => {
+                    let value = self.length(attr, env, false)?;
+                    put(&mut fields, "height", format!("Some({value})"));
+                }
+                ("gap", Role::Container(_)) => {
+                    let value = self.length(attr, env, false)?;
+                    put(&mut fields, "gap", format!("Some({value})"));
+                }
+                ("grow", Role::Container(_)) => {
+                    let value = self.length(attr, env, true)?;
+                    put(&mut fields, "grow", value);
+                    has[0] = true;
+                }
+                ("grow", Role::Spacer) => {
+                    let value = self.length(attr, env, false)?;
+                    put(&mut fields, "grow", value);
+                    has[0] = true;
+                }
+                ("basis", Role::Container(_) | Role::Spacer) => {
+                    let value = self.length(attr, env, false)?;
+                    put(&mut fields, "basis", format!("Some({value})"));
+                    has[1] = true;
+                }
+                ("align", Role::Container(_)) => {
+                    let word = match token(prop(attr)?) {
+                        Some("start") => "Start",
+                        Some("center") => "Center",
+                        Some("end") => "End",
+                        Some("stretch") => "Stretch",
+                        _ => return Err((attr.span, "expected start, center, end or stretch")),
+                    };
+                    put(&mut fields, "align", format!("Align::{word}"));
+                }
+                ("justify", Role::Container(_)) => {
+                    let word = match token(prop(attr)?) {
+                        Some("start") => "Start",
+                        Some("center") => "Center",
+                        Some("end") => "End",
+                        Some("between") => "Between",
+                        Some("around") => "Around",
+                        Some("evenly") => "Evenly",
+                        _ => {
+                            return Err((
+                                attr.span,
+                                "expected start, center, end, between, around or evenly",
+                            ));
+                        }
+                    };
+                    put(&mut fields, "justify", format!("Justify::{word}"));
+                }
+                ("direction", Role::Container(_)) => {
+                    row = match token(prop(attr)?) {
+                        Some("row") => true,
+                        Some("column") => false,
+                        _ => return Err((attr.span, "expected row or column")),
+                    };
+                }
+                ("bg", Role::Container(_)) => {
+                    let value = self.color(attr, env)?;
+                    put(&mut fields, "bg", format!("Some({value})"));
+                }
+                ("radius", Role::Container(_)) => {
+                    let value = self.length(attr, env, false)?;
+                    put(&mut fields, "radius", format!("[{value}; 4]"));
+                }
+                ("color", Role::Text | Role::Button) => {
+                    let value = self.color(attr, env)?;
+                    put(&mut fields, "color", format!("Some({value})"));
+                }
+                ("size", Role::Text | Role::Button) => {
+                    let value = self.length(attr, env, false)?;
+                    put(&mut fields, "size", format!("Some({value})"));
+                }
+                _ => return Err(unsupported),
+            }
         }
+        let mut literal = String::from("Props { ");
+        if let Role::Container(shape) = role {
+            let _ = write!(literal, "shape: Shape::{shape}, row: {row}, ");
+        }
+        if role == Role::Spacer {
+            if !has[0] {
+                literal.push_str("grow: 1.0, ");
+            }
+            if !has[1] {
+                literal.push_str("basis: Some(0.0), ");
+            }
+        }
+        for (margin, steps) in spacing.iter().enumerate() {
+            if steps.is_empty() {
+                continue;
+            }
+            let field = if margin == 0 {
+                "padding: Some"
+            } else {
+                "margin: "
+            };
+            let _ = write!(literal, "{field}({{ let mut s = [0f32; 4]; ");
+            for step in steps {
+                let _ = write!(literal, "{step} ");
+            }
+            literal.push_str("s }), ");
+        }
+        for (name, body) in &fields {
+            let _ = write!(literal, "{name}: {body}, ");
+        }
+        literal.push_str("..Props::DEFAULT }");
+        Ok(literal)
     }
-    Ok(format!("({width:?},{height:?},{size:?},{color:?})"))
 }

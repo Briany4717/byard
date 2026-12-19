@@ -631,6 +631,9 @@ thread_local! {
 )]
 #[derive(Default)]
 pub struct Interpreter {
+    /// Evaluated container styles of the last layout walk, in build order,
+    /// while recording is on (see [`Interpreter::record_layout`]).
+    layout_records: Option<Vec<String>>,
     ctx: ReactiveCtx,
     env: Env<'static>,
     next_target: u32,
@@ -1626,6 +1629,21 @@ fn deepest_rect_overlap(rects: &[[f32; 4]]) -> usize {
 }
 
 impl Interpreter {
+    /// Starts or stops recording the evaluated style of every `Box`, `Column`
+    /// and `Row` of each layout walk. A walk replaces the previous records.
+    pub fn record_layout(&mut self, on: bool) {
+        self.layout_records = on.then(Vec::new);
+    }
+
+    /// The records of the last layout walk, one line per container in build
+    /// order (children before their parent), or nothing when not recording.
+    pub fn take_layout_records(&mut self) -> Vec<String> {
+        self.layout_records
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
     /// Creates an empty interpreter.
     #[must_use]
     pub fn new() -> Self {

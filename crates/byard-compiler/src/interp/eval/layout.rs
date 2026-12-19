@@ -517,6 +517,9 @@ impl Interpreter {
         self.measure_targets.clear();
         self.elem_uids.clear();
         self.elem_value_states.clear();
+        if let Some(records) = &mut self.layout_records {
+            records.clear();
+        }
         // Expand reactive `when`/`for` at the root, then build each concrete node.
         let root_children = self.build_children(tree, pools, flat_ids);
 
@@ -2317,6 +2320,37 @@ impl Interpreter {
         // <state>` blocks can move its layout properties.
         let attrs = self.with_layout_states(name.as_str(), attrs, states);
         let style = self.eval_container_style(name.as_str(), &attrs);
+        if self.layout_records.is_some() && matches!(name.as_str(), "Box" | "Column" | "Row") {
+            let bg = self.eval_color_prop(&attrs, "bg");
+            let radii = self.resolve_radii(&attrs, "radius");
+            let record = format!(
+                "{name} row={} w={:?} h={:?} gap={:?} pad={:?} mar={:?} align={:?} justify={:?} grow={:?} basis={:?} bg={:?} radii={radii:?}",
+                style.direction == byard_core::atlas::layout::FlexDir::Row,
+                style.width,
+                style.height,
+                style.gap,
+                [
+                    style.padding.top,
+                    style.padding.right,
+                    style.padding.bottom,
+                    style.padding.left
+                ],
+                [
+                    style.margin.top,
+                    style.margin.right,
+                    style.margin.bottom,
+                    style.margin.left
+                ],
+                style.align,
+                style.justify,
+                style.grow,
+                style.basis,
+                bg.map(super::intrinsics::color_rgba_auto),
+            );
+            if let Some(records) = &mut self.layout_records {
+                records.push(record);
+            }
+        }
         let id = self.atlas.add_container(style, &child_ids)?;
         // A collapsing header's height is what it was written as: its measure
         // may not squeeze it when the content below is taller than the view

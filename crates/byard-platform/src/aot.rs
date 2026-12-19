@@ -1,4 +1,4 @@
-//! Window host for the row and column layout of compiled Byld views.
+//! Window host for the layout containers of compiled Byld views.
 //! Only the generated model crosses into the logic thread. All drawing goes
 //! through the regular engine and its frame relay.
 
@@ -12,19 +12,18 @@ use byard_core::{
     ByardError, Engine, EventKind, InputEvent, InputPayload, KeyModifiers, LogicRuntime,
     PlatformHost, PointerButton, PointerId, PointerState, SurfaceId, WindowSize,
 };
-use std::fmt::{Arguments, Write as _};
+mod scene;
+pub use scene::{Align, Column, Justify, Style};
+use scene::{BUTTON_INSET, Kind, Scene};
 
 /// Implemented by the Rust module emitted by `byard build --emit-window`.
 pub trait View: Send + 'static {
-    /// Append rows in source order. Action IDs stay stable for the view's lifetime.
+    /// Stream the view tree in source order. Action IDs stay stable for the view's lifetime.
     fn draw(&self, column: &mut Column<'_>);
     /// Apply a button action, returning the original source span on overflow.
     fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>>;
 }
 
-const PAD: f32 = 20.0;
-const HEIGHT: f32 = 44.0;
-const STEP: f32 = 52.0;
 const BUTTON_ID_BASE: u32 = 1 << 31;
 
 fn button_access_id(action: usize) -> Option<AccessId> {
@@ -48,77 +47,25 @@ struct Row {
     height: f32,
 }
 
-#[derive(Default)]
-struct Style {
-    width: Option<f32>,
-    height: Option<f32>,
-    size: Option<f32>,
-    color: Option<[f32; 4]>,
-}
-
-/// Row builder shared by the hit tester and the GPU frame.
-pub struct Column<'a> {
-    frame: &'a mut RenderFrame,
+/// Paints a placed scene and records what the runtime hit-tests.
+struct Painter<'a> {
+    frame: Option<&'a mut RenderFrame>,
     buttons: &'a mut Vec<Button>,
     rows: &'a mut Vec<Row>,
     size: (f32, f32),
-    y: f32,
     focus: Option<usize>,
     pressed: Option<usize>,
-    padding: f32,
-    gap: f32,
     scroll: f32,
     row: u32,
-    style: Style,
-    measure_only: bool,
-    cell: (u16, u16, f32),
-    line_height: f32,
 }
 
-impl Column<'_> {
-    /// Set the column's padding and spacing between rows.
-    pub fn layout(&mut self, padding: f32, gap: f32) {
-        self.padding = padding.max(0.0);
-        self.gap = gap.max(0.0);
-        self.y = self.padding;
-    }
-
-    /// Place the next item in an equal-width horizontal row, in index order.
-    pub fn cell(&mut self, index: u16, count: u16, gap: f32) {
-        if index < count {
-            self.cell = (index, count, gap.max(0.0));
-        }
-    }
-
-    /// Set dimensions and text styling for the next row.
-    pub fn style(
-        &mut self,
-        width: Option<f32>,
-        height: Option<f32>,
-        size: Option<f32>,
-        color: Option<[f32; 4]>,
-    ) {
-        self.style = Style {
-            width,
-            height,
-            size,
-            color,
+impl Painter<'_> {
+    fn access_node(&mut self, label: &str, action: Option<usize>, row: u32, bounds: Rect) {
+        let Some(frame) = self.frame.as_deref_mut() else {
+            return;
         };
-    }
-
-    /// Add one noninteractive row.
-    pub fn text(&mut self, label: Arguments<'_>) {
-        self.row(label, None);
-    }
-
-    /// Add a focusable button.
-    pub fn button(&mut self, label: Arguments<'_>, action: usize) {
-        self.row(label, Some(action));
-    }
-
-    fn access_node(&mut self, label: Arguments<'_>, action: Option<usize>, row: u32, bounds: Rect) {
-        if self.frame.access_wanted()
-            && let Some(tree) = self.frame.access_mut()
+        if frame.access_wanted()
+            && let Some(tree) = frame.access_mut()
             && let Some(id) = action.map_or(Some(AccessId(row)), button_access_id)
         {
             tree.nodes.push(AccessNode {
@@ -129,7 +76,7 @@ impl Column<'_> {
                 } else {
                     AccessRole::Label
                 },
-                name: Some(label.to_string()),
+                name: Some(label.to_owned()),
                 description: None,
                 value: None,
                 text: None,
@@ -159,24 +106,49 @@ impl Column<'_> {
             }
         }
     }
-    fn row(&mut self, label: Arguments<'_>, action: Option<usize>) {
-        let style = std::mem::take(&mut self.style);
+
+    fn visible(&self, y: f32, height: f32) -> bool {
+        y < self.size.1 && y + height > 0.0
+    }
+
+    fn node(&mut self, scene: &Scene, id: usize) {
+        let item = &scene.items[id];
+        let [x, top, width, height] = scene.rects[id];
+        let y = top - self.scroll;
+        match item.kind {
+            Kind::Spacer => {}
+            Kind::Container => {
+                if let (Some(bg), Some(frame)) = (item.style.bg, self.frame.as_deref_mut())
+                    && width > 0.0
+                    && height > 0.0
+                    && y < self.size.1
+                    && y + height > 0.0
+                {
+                    frame.push_instance(BoxInstance {
+                        rect: [x, y, width, height],
+                        color: bg,
+                        radii: item.style.radius.map(|r| r.max(0.0)),
+                        transform: Transform::IDENTITY,
+                        smooth: 0.0,
+                    });
+                }
+                for &child in &item.children {
+                    self.node(scene, child);
+                }
+            }
+            Kind::Text | Kind::Button(_) => self.label(item, [x, top, width, height]),
+        }
+    }
+
+    fn label(&mut self, item: &scene::Item, [x, top, width, height]: [f32; 4]) {
+        let action = match item.kind {
+            Kind::Button(action) => Some(action),
+            _ => None,
+        };
         let row = self.row;
         self.row = self.row.saturating_add(1);
-        let height = style.height.unwrap_or(HEIGHT).max(0.0);
-        let top = self.y;
         self.rows.push(Row { top, height });
         let y = top - self.scroll;
-        let (index, count, gap) = std::mem::replace(&mut self.cell, (0, 1, 0.0));
-        self.line_height = self.line_height.max(height);
-        if index + 1 == count {
-            self.y += self.line_height + self.gap;
-            self.line_height = 0.0;
-        }
-        let available = (self.size.0 - 2.0 * self.padding - f32::from(count - 1) * gap).max(0.0)
-            / f32::from(count);
-        let width = style.width.unwrap_or(available).clamp(0.0, available);
-        let x = self.padding + f32::from(index) * (available + gap);
         if let Some(id) = action {
             self.buttons.push(Button {
                 top,
@@ -187,19 +159,24 @@ impl Column<'_> {
                 action: id,
             });
         }
-        self.access_node(label, action, row, Rect::new(x, y, width, height));
-        if self.measure_only || y >= self.size.1 || y + height <= 0.0 || width <= 0.0 {
+        self.access_node(&item.label, action, row, Rect::new(x, y, width, height));
+        if !self.visible(y, height) || width <= 0.0 {
             return;
         }
+        let pressed = self.pressed;
+        let focus = self.focus;
+        let Some(frame) = self.frame.as_deref_mut() else {
+            return;
+        };
         if let Some(id) = action {
-            let color = if self.pressed == Some(id) {
+            let color = if pressed == Some(id) {
                 [0.02, 0.05, 0.23, 1.0]
-            } else if self.focus == Some(id) {
+            } else if focus == Some(id) {
                 [0.15, 0.07, 0.52, 1.0]
             } else {
                 [0.03, 0.12, 0.46, 1.0]
             };
-            self.frame.push_instance(BoxInstance {
+            frame.push_instance(BoxInstance {
                 rect: [x, y, width, height],
                 color,
                 radii: [10.0; 4],
@@ -207,22 +184,23 @@ impl Column<'_> {
                 smooth: 0.0,
             });
         }
-        let inset = if action.is_some() { 12.0 } else { 0.0 };
+        let inset = if action.is_some() { BUTTON_INSET } else { 0.0 };
         if width <= 2.0 * inset {
             return;
         }
-        let mut text = self.frame.text_buffer();
-        let _ = text.write_fmt(label);
-        self.frame.push_text_wrapped(
+        let size = item.style.size.unwrap_or(17.0);
+        let mut text = frame.text_buffer();
+        text.push_str(&item.label);
+        frame.push_text_wrapped(
             TextLine {
                 x: x + inset,
-                y: y + ((height - style.size.unwrap_or(17.0)) / 2.0).max(0.0),
+                y: y + ((height - size) / 2.0).max(0.0),
                 text,
-                font_size: style.size.unwrap_or(17.0),
+                font_size: size,
                 weight: if action.is_some() { 600 } else { 400 },
                 family: None,
                 variations: None,
-                color: if let Some(color) = style.color {
+                color: if let Some(color) = item.style.color {
                     color
                 } else if action.is_some() {
                     [1.0; 4]
@@ -321,28 +299,21 @@ impl<V: View> Runtime<V> {
     }
 
     fn refresh_rows(&mut self) {
-        let mut frame = RenderFrame::new();
         self.buttons.clear();
         self.rows.clear();
-        let mut column = Column {
-            frame: &mut frame,
+        let scene = Scene::build(self.size, |column| self.view.draw(column));
+        let mut painter = Painter {
+            frame: None,
             buttons: &mut self.buttons,
             rows: &mut self.rows,
             size: self.size,
-            y: PAD,
             focus: self.focus,
-            pressed: self.pressed.map(|(_, id)| id),
-            padding: PAD,
-            gap: STEP - HEIGHT,
+            pressed: None,
             scroll: self.scroll,
             row: 0,
-            style: Style::default(),
-            cell: (0, 1, 0.0),
-            line_height: 0.,
-            measure_only: true,
         };
-        self.view.draw(&mut column);
-        self.content_height = column.y - column.gap + column.padding;
+        painter.node(&scene, scene.root);
+        self.content_height = scene.rects[scene.root][3];
         self.scroll = self
             .scroll
             .clamp(0.0, (self.content_height - self.size.1).max(0.0));
@@ -501,25 +472,19 @@ impl<V: View> LogicRuntime for Runtime<V> {
             transform: Transform::IDENTITY,
             smooth: 0.0,
         });
-        let mut column = Column {
-            frame,
+        let scene = Scene::build(self.size, |column| self.view.draw(column));
+        let mut painter = Painter {
+            frame: Some(frame),
             buttons: &mut self.buttons,
             rows: &mut self.rows,
             size: self.size,
-            y: PAD,
             focus: self.focus,
             pressed: self.pressed.map(|(_, id)| id),
-            padding: PAD,
-            gap: STEP - HEIGHT,
             scroll: self.scroll,
             row: 0,
-            style: Style::default(),
-            cell: (0, 1, 0.0),
-            line_height: 0.,
-            measure_only: false,
         };
-        self.view.draw(&mut column);
-        self.content_height = column.y - column.gap + column.padding;
+        painter.node(&scene, scene.root);
+        self.content_height = scene.rects[scene.root][3];
         self.scroll = self
             .scroll
             .clamp(0.0, (self.content_height - self.size.1).max(0.0));
@@ -732,14 +697,23 @@ mod tests {
 
     impl View for TestView {
         fn draw(&self, column: &mut Column<'_>) {
-            column.layout(10.0, 5.0);
-            column.text(format_args!("Counter"));
-            column.style(Some(100.0), Some(30.0), None, None);
-            column.button(format_args!("First"), 0);
+            column.open(&Style {
+                padding: Some([10.0; 4]),
+                gap: Some(5.0),
+                ..Style::default()
+            });
+            column.text(format_args!("Counter"), &Style::default());
+            let small = Style {
+                width: Some(100.0),
+                height: Some(30.0),
+                ..Style::default()
+            };
+            column.button(format_args!("First"), 0, &small);
             if self.activated.is_empty() {
-                column.button(format_args!("Conditional"), 1);
+                column.button(format_args!("Conditional"), 1, &Style::default());
             }
-            column.button(format_args!("Last"), 2);
+            column.button(format_args!("Last"), 2, &Style::default());
+            column.close();
         }
 
         fn activate(&mut self, action: usize) -> Option<std::ops::Range<u32>> {

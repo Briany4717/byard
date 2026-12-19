@@ -1,0 +1,376 @@
+//! Tree builder and flex layout for compiled views.
+//!
+//! The generated visitor streams container, label and spacer events into a
+//! [`Column`]; [`Scene`] then places every node. Text is not measured: a
+//! label without an explicit width is sized from its character count, which
+//! is enough to keep a row of buttons readable and deterministic.
+
+use std::fmt::{Arguments, Write as _};
+
+/// Cross-axis alignment of a container's children.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Align {
+    /// Pack against the start of the cross axis.
+    Start,
+    /// Center on the cross axis.
+    Center,
+    /// Pack against the end of the cross axis.
+    End,
+    /// Fill the cross axis.
+    #[default]
+    Stretch,
+}
+
+/// Main-axis distribution of a container's children.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Justify {
+    /// Pack against the start.
+    #[default]
+    Start,
+    /// Center.
+    Center,
+    /// Pack against the end.
+    End,
+    /// Even space between children.
+    Between,
+    /// Even space around children.
+    Around,
+    /// Even space including both ends.
+    Evenly,
+}
+
+/// Layout and paint data of one node, as the generated view wrote it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    /// Whether children flow horizontally.
+    pub row: bool,
+    /// Explicit width in logical pixels.
+    pub width: Option<f32>,
+    /// Explicit height in logical pixels.
+    pub height: Option<f32>,
+    /// Space between children.
+    pub gap: Option<f32>,
+    /// Padding as top, right, bottom, left.
+    pub padding: Option<[f32; 4]>,
+    /// Margin as top, right, bottom, left.
+    pub margin: [f32; 4],
+    /// Cross-axis alignment of children.
+    pub align: Align,
+    /// Main-axis distribution of children.
+    pub justify: Justify,
+    /// Share of the parent's free main-axis space.
+    pub grow: f32,
+    /// Size along the parent's main axis before growing.
+    pub basis: Option<f32>,
+    /// Background fill in linear RGBA.
+    pub bg: Option<[f32; 4]>,
+    /// Corner radii of the background.
+    pub radius: [f32; 4],
+    /// Text color in linear RGBA.
+    pub color: Option<[f32; 4]>,
+    /// Font size.
+    pub size: Option<f32>,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            row: false,
+            width: None,
+            height: None,
+            gap: None,
+            padding: None,
+            margin: [0.0; 4],
+            align: Align::Stretch,
+            justify: Justify::Start,
+            grow: 0.0,
+            basis: None,
+            bg: None,
+            radius: [0.0; 4],
+            color: None,
+            size: None,
+        }
+    }
+}
+
+const PAGE_PADDING: f32 = 20.0;
+const PAGE_GAP: f32 = 8.0;
+/// Height of a label row without an explicit height.
+pub(super) const ROW_HEIGHT: f32 = 44.0;
+/// Horizontal text inset inside a button.
+pub(super) const BUTTON_INSET: f32 = 12.0;
+const GLYPH: f32 = 0.55;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Container,
+    Spacer,
+    Text,
+    Button(usize),
+}
+
+pub(super) struct Item {
+    pub style: Style,
+    pub kind: Kind,
+    pub label: String,
+    pub children: Vec<usize>,
+}
+
+/// Collects the node events of one visit into a tree.
+pub struct Column<'a> {
+    items: &'a mut Vec<Item>,
+    stack: Vec<usize>,
+    roots: Vec<usize>,
+}
+
+impl Column<'_> {
+    fn push(&mut self, style: &Style, kind: Kind, label: String) -> usize {
+        let id = self.items.len();
+        self.items.push(Item {
+            style: *style,
+            kind,
+            label,
+            children: Vec::new(),
+        });
+        match self.stack.last() {
+            Some(&parent) => self.items[parent].children.push(id),
+            None => self.roots.push(id),
+        }
+        id
+    }
+
+    /// Start a container; its children follow until [`close`](Self::close).
+    pub fn open(&mut self, style: &Style) {
+        let id = self.push(style, Kind::Container, String::new());
+        self.stack.push(id);
+    }
+
+    /// End the innermost open container.
+    pub fn close(&mut self) {
+        self.stack.pop();
+    }
+
+    /// Add a flexible gap.
+    pub fn spacer(&mut self, style: &Style) {
+        self.push(style, Kind::Spacer, String::new());
+    }
+
+    /// Add a noninteractive label.
+    pub fn text(&mut self, label: Arguments<'_>, style: &Style) {
+        let mut text = String::new();
+        let _ = text.write_fmt(label);
+        self.push(style, Kind::Text, text);
+    }
+
+    /// Add a focusable button.
+    pub fn button(&mut self, label: Arguments<'_>, action: usize, style: &Style) {
+        let mut text = String::new();
+        let _ = text.write_fmt(label);
+        self.push(style, Kind::Button(action), text);
+    }
+}
+
+/// A placed tree: `rects` holds `[x, y, width, height]` per item in content
+/// coordinates.
+pub(super) struct Scene {
+    pub items: Vec<Item>,
+    pub rects: Vec<[f32; 4]>,
+    pub root: usize,
+}
+
+impl Scene {
+    pub fn build(size: (f32, f32), draw: impl FnOnce(&mut Column<'_>)) -> Self {
+        let mut items = Vec::new();
+        let roots = {
+            let mut column = Column {
+                items: &mut items,
+                stack: Vec::new(),
+                roots: Vec::new(),
+            };
+            draw(&mut column);
+            column.roots
+        };
+        let root = match roots.as_slice() {
+            [only] if items[*only].kind == Kind::Container => *only,
+            _ => {
+                items.push(Item {
+                    style: Style::default(),
+                    kind: Kind::Container,
+                    label: String::new(),
+                    children: roots,
+                });
+                items.len() - 1
+            }
+        };
+        let style = &mut items[root].style;
+        style.padding.get_or_insert([PAGE_PADDING; 4]);
+        style.gap.get_or_insert(PAGE_GAP);
+        let mut scene = Self {
+            rects: vec![[0.0; 4]; items.len()],
+            items,
+            root,
+        };
+        let (natural_width, natural_height) = scene.natural(root);
+        let style = scene.items[root].style;
+        let width = style.width.unwrap_or(size.0).max(0.0);
+        let height = style.height.unwrap_or(natural_height.max(size.1)).max(0.0);
+        let _ = natural_width;
+        scene.place(root, [0.0, 0.0, width, height]);
+        scene
+    }
+
+    fn natural(&self, id: usize) -> (f32, f32) {
+        let item = &self.items[id];
+        let style = &item.style;
+        match item.kind {
+            Kind::Spacer => (0.0, 0.0),
+            Kind::Text | Kind::Button(_) => {
+                let inset = if matches!(item.kind, Kind::Button(_)) {
+                    BUTTON_INSET
+                } else {
+                    0.0
+                };
+                let size = style.size.unwrap_or(17.0).max(0.0);
+                #[allow(clippy::cast_precision_loss)]
+                let estimate = item.label.chars().count() as f32 * size * GLYPH + 2.0 * inset;
+                (
+                    style.width.unwrap_or(estimate).max(0.0),
+                    style.height.unwrap_or(ROW_HEIGHT).max(0.0),
+                )
+            }
+            Kind::Container => {
+                let pad = style.padding.unwrap_or([0.0; 4]).map(|v| v.max(0.0));
+                let gap = style.gap.unwrap_or(0.0).max(0.0);
+                let (mut main, mut cross) = (0.0_f32, 0.0_f32);
+                for (n, &child) in item.children.iter().enumerate() {
+                    let (w, h) = self.outer(child);
+                    let (m, c) = if style.row { (w, h) } else { (h, w) };
+                    main += m + if n > 0 { gap } else { 0.0 };
+                    cross = cross.max(c);
+                }
+                let (w, h) = if style.row {
+                    (main, cross)
+                } else {
+                    (cross, main)
+                };
+                (
+                    style.width.unwrap_or(w + pad[1] + pad[3]).max(0.0),
+                    style.height.unwrap_or(h + pad[0] + pad[2]).max(0.0),
+                )
+            }
+        }
+    }
+
+    /// Natural size plus margin, along `(width, height)`.
+    fn outer(&self, id: usize) -> (f32, f32) {
+        let (w, h) = self.natural(id);
+        let m = self.items[id].style.margin.map(|v| v.max(0.0));
+        (w + m[1] + m[3], h + m[0] + m[2])
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn place(&mut self, id: usize, rect: [f32; 4]) {
+        self.rects[id] = rect;
+        if self.items[id].kind != Kind::Container {
+            return;
+        }
+        let style = self.items[id].style;
+        let children = std::mem::take(&mut self.items[id].children);
+        let pad = style.padding.unwrap_or([0.0; 4]).map(|v| v.max(0.0));
+        let gap = style.gap.unwrap_or(0.0).max(0.0);
+        let inner = [
+            rect[0] + pad[3],
+            rect[1] + pad[0],
+            (rect[2] - pad[1] - pad[3]).max(0.0),
+            (rect[3] - pad[0] - pad[2]).max(0.0),
+        ];
+        let (inner_main, inner_cross) = if style.row {
+            (inner[2], inner[3])
+        } else {
+            (inner[3], inner[2])
+        };
+        let mut bases = Vec::with_capacity(children.len());
+        let mut total = 0.0_f32;
+        let mut weights = 0.0_f32;
+        for (n, &child) in children.iter().enumerate() {
+            let c = &self.items[child];
+            let (w, h) = self.natural(child);
+            let natural = if style.row { w } else { h };
+            let base = match c.kind {
+                Kind::Spacer => c.style.basis.unwrap_or(0.0),
+                _ => c.style.basis.unwrap_or(natural),
+            }
+            .max(0.0);
+            let m = c.style.margin.map(|v| v.max(0.0));
+            let margin_main = if style.row { m[1] + m[3] } else { m[0] + m[2] };
+            bases.push((base, margin_main));
+            total += base + margin_main + if n > 0 { gap } else { 0.0 };
+            weights += c.style.grow.max(0.0);
+        }
+        let free = (inner_main - total).max(0.0);
+        let (lead, between) = if weights > 0.0 {
+            (0.0, 0.0)
+        } else {
+            let n = children.len();
+            #[allow(clippy::cast_precision_loss)]
+            let count = n as f32;
+            match style.justify {
+                Justify::Center => (free / 2.0, 0.0),
+                Justify::End => (free, 0.0),
+                Justify::Between if n > 1 => (0.0, free / (count - 1.0)),
+                Justify::Around if n > 0 => (free / count / 2.0, free / count),
+                Justify::Start | Justify::Between | Justify::Around => (0.0, 0.0),
+                Justify::Evenly => (free / (count + 1.0), free / (count + 1.0)),
+            }
+        };
+        let mut cursor = (if style.row { inner[0] } else { inner[1] }) + lead;
+        for (n, &child) in children.iter().enumerate() {
+            let (base, margin_main) = bases[n];
+            let c = self.items[child].style;
+            let (nat_w, nat_h) = self.natural(child);
+            let m = c.margin.map(|v| v.max(0.0));
+            let main = base
+                + if weights > 0.0 {
+                    free * c.grow.max(0.0) / weights
+                } else {
+                    0.0
+                };
+            let (nat_cross, explicit, margin_lead, margin_cross) = if style.row {
+                (nat_h, c.height, m[0], m[0] + m[2])
+            } else {
+                (nat_w, c.width, m[3], m[1] + m[3])
+            };
+            let is_spacer = self.items[child].kind == Kind::Spacer;
+            let cross = if is_spacer || (explicit.is_none() && style.align == Align::Stretch) {
+                (inner_cross - margin_cross).max(0.0)
+            } else {
+                nat_cross
+            };
+            let slack = (inner_cross - margin_cross - cross).max(0.0);
+            let offset = match style.align {
+                Align::Start | Align::Stretch => 0.0,
+                Align::Center => slack / 2.0,
+                Align::End => slack,
+            };
+            let lead_margin = if style.row { m[3] } else { m[0] };
+            let main_pos = cursor + lead_margin;
+            let cross_pos = (if style.row { inner[1] } else { inner[0] }) + margin_lead + offset;
+            let child_rect = if style.row {
+                [main_pos, cross_pos, main, cross]
+            } else {
+                [cross_pos, main_pos, cross, main]
+            };
+            self.place(child, child_rect);
+            cursor += base
+                + margin_main
+                + gap
+                + between
+                + if weights > 0.0 {
+                    free * c.grow.max(0.0) / weights
+                } else {
+                    0.0
+                };
+        }
+        self.items[id].children = children;
+    }
+}

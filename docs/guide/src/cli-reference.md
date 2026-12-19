@@ -327,35 +327,51 @@ fn main() {
 
 The executable prints the counter and both rows at 0, then at 1. It can run without the project
 or the Byld source. Consume labels during the callback or format them into owned strings.
-The row identity pairs a loop site with its key, borrowed for the callback. Button IDs and integer state slots
+The row identity pairs a loop site with its `Key` (`Str` borrowed for the callback or `Int`). Button IDs and integer state slots
 are local to a build. `tap` returns `None` for an unknown ID. A known action reports whether
 state changed and the source byte range of any overflow. Integer arithmetic wraps in 2026
 and saturates in 2027. `SCHEMA` identifies the generated interface and `EDITION` the input edition.
 
-Native schema 3 accepts the following constructs.
+Native schema 4 accepts the following constructs.
 
-- Scalar state and computed bindings with integers, booleans and strings.
-  Pure file-level helpers specialize once per scalar signature. Arithmetic,
-  comparisons, short-circuit logic and conditional expressions compile to Rust.
-  Interpolated strings and `+` with a string operand build new text, formatting
-  integers and booleans as the interpreter does. Literal text is borrowed, and the
-  generated `Str` type allocates only for computed text. Interpolation formats
-  support fixed decimals (`.N`), thousands grouping (`,`), percentages (`%`),
-  minimum width, zero padding (`0N`), alignment (`<`, `>`, `^`) and fill
+- Scalar state and computed bindings with integers, booleans and strings, plus
+  declared record types (`type Name = { field: Type, ... }`) whose fields are
+  integers, booleans, strings or other supported records. Records support
+  literals, spread updates, field reads (including nested reads), equality,
+  component parameters and bindings, and pure file-level helper parameters and
+  return values. Pure file-level helpers specialize once per argument signature.
+  Arithmetic, comparisons, short-circuit logic and conditional expressions
+  compile to Rust. Interpolated strings and `+` with a string operand build new
+  text, formatting integers and booleans as the interpreter does. Interpolating
+  a record or list writes nothing in edition 2026 and formats it like the
+  interpreter in edition 2027 (records whose literals were written out of
+  declaration order cannot be interpolated in 2027). Literal text is borrowed,
+  and the generated `Str` type allocates only for computed text. Interpolation
+  formats support fixed decimals (`.N`), thousands grouping (`,`), percentages
+  (`%`), minimum width, zero padding (`0N`), alignment (`<`, `>`, `^`) and fill
   characters, matching the interpreter (decimals and percent convert integers
   through `f64`; booleans and strings ignore decimals, grouping and percent and
-  default to left alignment).
-- Components with scalar arguments and bindings, `when` branches, `Text` and
-  `Button`. State needs a stable mount outside conditional and repeated content.
-- Button assignments, increments, decrements, local bindings, conditional blocks
-  and named actions without parameters.
-- Keyed string lists with `push` and `removeAt`, including computed items. Keep keys unique and use
-  noninteractive content inside loops.
+  default to left alignment; records and lists format as empty text before
+  padding).
+- Components with scalar or record arguments and bindings, `when` branches,
+  `Text` and `Button`. State needs a stable mount outside conditional and
+  repeated content.
+- Button assignments (including whole-record assignments, record field writes
+  and list element writes), increments, decrements, local bindings, conditional
+  blocks and named actions without parameters.
+- Keyed lists of strings or supported records (`for item in items key item.id`,
+  where the key is a `Str` or `Int` field) with `push`, `removeAt` and indexed
+  item writes (`items[i] = ...`, `items[i].field = ...`, `items[i].count += 1`),
+  including computed items. Constant literal lists borrow static storage on
+  mount without allocating. Keep keys unique and use noninteractive content
+  inside loops.
 - A root `Column` with literal padding and gap, and literal row width, height,
   text size and color. A `Row` places labels and buttons in equal-width cells with an optional gap. Nested plain columns flow vertically. Labels use one line.
 
-This backend still lacks general layout, records and other composite values, controllers, navigation,
-async effects, streams and multiple surfaces. Unsupported operations stop the build.
+This backend still lacks general layout, floating-point values, optional,
+recursive, and uninstantiated generic records, contexts, maps, sets, enums,
+controllers, navigation, async effects, streams and multiple surfaces.
+Unsupported operations stop the build.
 The optional source map starts with schema and edition, then package names and
 tab-separated site records with kind, global start and end offsets, quoted filename,
 line and column. Keep this file alongside debug symbols for diagnosing an overflow.

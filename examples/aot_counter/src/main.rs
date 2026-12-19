@@ -146,8 +146,16 @@ mod tests {
             ],
         );
         assert_eq!(labels(&frame)[0], "Count 0");
-        assert!(frame.instances()[1].rect[2] < w);
-        let frame = draw(&mut runtime, &[down(), up()]);
+        let [x, _, w, _] = frame.instances()[1].rect;
+        assert!(x + w <= 180.0);
+        let outside = (300.0, y + h / 2.0);
+        let frame = draw(
+            &mut runtime,
+            &[
+                pointer(EventKind::PointerDown, outside),
+                pointer(EventKind::PointerUp, outside),
+            ],
+        );
         assert_eq!(labels(&frame)[0], "Count 0");
     }
 }

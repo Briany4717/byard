@@ -334,7 +334,7 @@ or retired ID. `View::state()` exposes the fixed integer slots in mount order. A
 state changed and the source byte range of any overflow. Integer arithmetic wraps in 2026
 and saturates in 2027. `SCHEMA` identifies the generated interface and `EDITION` the input edition.
 
-Native schema 5 accepts the following constructs.
+Native schema 6 accepts the following constructs.
 
 - Scalar state and computed bindings with integers, floats (`f64`), booleans
   and strings, plus declared record types (`type Name = { field: Type, ... }`)
@@ -415,10 +415,25 @@ Native schema 5 accepts the following constructs.
   when state changes (comparing float bit patterns so `-0.0` updates `0.0`) and
   preserving no-op and overflow rules. Keep keys unique and use noninteractive
   content inside loops.
-- A root `Column` with literal padding and gap, and literal row width, height,
-  text size and color. A `Row` places labels and buttons in equal-width cells with an optional gap. Nested plain columns flow vertically. Labels use one line.
+- Layout containers `Column`, `Row` and `Box`, nested to any depth and mixed
+  with `Text`, `Button`, `Spacer`, `when`, `for` and components. The generated
+  visitor streams `Node::Open`, `Node::Close`, `Node::Spacer`, `Node::Text` and
+  `Node::Button`; every node carries a plain-data `Props` value. Container
+  properties are `width`, `height`, `gap`, `p`/`padding` and `pt`, `pr`, `pb`,
+  `pl`, `m`/`margin` and `mt`, `mr`, `mb`, `ml`, `mx`, `my` (single lengths, not
+  tuples), `align` (`start`, `center`, `end`, `stretch`), `justify` (`start`,
+  `center`, `end`, `between`, `around`, `evenly`), `grow` (integer), `basis`,
+  `direction` (`row` or `column`), `bg` (an integer color) and `radius` (one
+  length). `Spacer` takes `grow` and `basis`. `Text` and `Button` take `width`,
+  `height`, `size` and `color`. Lengths and colors may read state and are
+  recomputed on every visit, so `update.changed` is unchanged by them. A written
+  property later in the list overrides an earlier one, as in the interpreter.
+  The window host places the tree with its own flex layout (labels are not
+  measured; an unsized label is sized from its character count).
+  `wrap`, `row_gap`, `opacity`, animated values, tuple lengths and every other
+  property stop the build with an `error[aot]` diagnostic.
 
-This backend still lacks general layout, nested lists, recursive and
+This backend still lacks nested keyed loops, stateful components inside `when`, non-constant component `var` initializers, grids, scroll views, stacks, recursive and
 uninstantiated generic types, contexts, maps, sets, lambda list methods (`map`, `filter`,
 `reduce`, etc.), anonymous shapes (`enumerate`, `zip`), controllers,
 navigation, async effects, streams and multiple surfaces.

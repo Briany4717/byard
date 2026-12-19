@@ -2,7 +2,7 @@
 use super::Lower;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 5;
+pub(super) const SCHEMA: u32 = 6;
 
 const FORMAT_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -115,6 +115,24 @@ fn byld_group_thousands(text: &str) -> String {
 }
 "#;
 
+const COLOR_HELPER: &str = r"
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, clippy::cast_sign_loss)]
+fn byld_color(hex: i64) -> [f32; 4] {
+    fn linear(byte: u32) -> f32 {
+        let c = (byte & 0xFF) as f32 / 255.0;
+        if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    }
+    let v = hex as u32;
+    let alpha = hex & (1 << 32) != 0 || (hex as u64 & 0xFFFF_FFFF) > 0x00FF_FFFF;
+    [
+        linear(v >> 16),
+        linear(v >> 8),
+        linear(v),
+        if alpha { (v >> 24) as f32 / 255.0 } else { 1.0 },
+    ]
+}
+";
+
 const ROWS: &str = r"
 enum OwnedKey {
     Str(Box<str>),
@@ -190,21 +208,135 @@ pub enum Key<'a> {
     /// An integer key.
     Int(i64),
 }
-/// One row of the compiled view.
+/// The kind of a layout container.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// A vertical stack by default.
+    Column,
+    /// A horizontal stack.
+    Row,
+    /// A general container; vertical unless its direction says otherwise.
+    Box,
+}
+/// Cross-axis alignment of a container's children.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    /// Pack against the start of the cross axis.
+    Start,
+    /// Center on the cross axis.
+    Center,
+    /// Pack against the end of the cross axis.
+    End,
+    /// Fill the cross axis.
+    Stretch,
+}
+/// Main-axis distribution of a container's children.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Justify {
+    /// Pack against the start.
+    Start,
+    /// Center.
+    Center,
+    /// Pack against the end.
+    End,
+    /// Even space between children.
+    Between,
+    /// Even space around children.
+    Around,
+    /// Even space including both ends.
+    Evenly,
+}
+/// Layout and paint data of one node, as written; `None` means unwritten.
+/// Lengths are logical pixels, colors are linear RGBA.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Props {
+    /// Container kind; meaningless on leaves.
+    pub shape: Shape,
+    /// Whether children flow horizontally.
+    pub row: bool,
+    /// Explicit width.
+    pub width: Option<f32>,
+    /// Explicit height.
+    pub height: Option<f32>,
+    /// Space between children.
+    pub gap: Option<f32>,
+    /// Padding as top, right, bottom, left.
+    pub padding: Option<[f32; 4]>,
+    /// Margin as top, right, bottom, left.
+    pub margin: [f32; 4],
+    /// Cross-axis alignment of children.
+    pub align: Align,
+    /// Main-axis distribution of children.
+    pub justify: Justify,
+    /// Share of the parent's free main-axis space.
+    pub grow: f32,
+    /// Size along the parent's main axis before growing.
+    pub basis: Option<f32>,
+    /// Background fill of a container.
+    pub bg: Option<[f32; 4]>,
+    /// Corner radii of the background.
+    pub radius: [f32; 4],
+    /// Text color.
+    pub color: Option<[f32; 4]>,
+    /// Font size.
+    pub size: Option<f32>,
+}
+#[allow(dead_code)]
+impl Props {
+    const DEFAULT: Self = Self {
+        shape: Shape::Column,
+        row: false,
+        width: None,
+        height: None,
+        gap: None,
+        padding: None,
+        margin: [0.0; 4],
+        align: Align::Stretch,
+        justify: Justify::Start,
+        grow: 0.0,
+        basis: None,
+        bg: None,
+        radius: [0.0; 4],
+        color: None,
+        size: None,
+    };
+}
+/// One event of the compiled view tree, in source order.
+#[allow(dead_code)]
 pub enum Node<'a> {
+    /// Start of a container; its children follow until the matching close.
+    Open {
+        /// Layout and paint data.
+        props: &'a Props,
+    },
+    /// End of the innermost open container.
+    Close,
+    /// A flexible gap.
+    Spacer {
+        /// Grow and basis.
+        props: &'a Props,
+    },
     /// A noninteractive label.
     Text {
         /// Formatted during the visit.
         label: std::fmt::Arguments<'a>,
         /// Loop site and key for repeated rows.
         row: Option<(usize, Key<'a>)>,
+        /// Layout and paint data.
+        props: &'a Props,
     },
-    /// A tappable row.
+    /// A tappable label.
     Button {
         /// Formatted during the visit.
         label: std::fmt::Arguments<'a>,
         /// Identifier passed to the tap handler.
         action: usize,
+        /// Layout and paint data.
+        props: &'a Props,
     },
 }
 /// Result of an action.
@@ -217,7 +349,6 @@ pub struct Update {
 /// Text that borrows literals and owns computed strings.
 #[allow(dead_code)]
 pub type Str = std::borrow::Cow<'static, str>;
-type Style = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 4]>);
 ",
     );
     if !model.rows.is_empty() {
@@ -225,6 +356,9 @@ type Style = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 4]>);
     }
     if !model.actions.is_empty() {
         let _ = writeln!(out, "const ACTION_COUNT: usize = {};", model.actions.len());
+    }
+    if model.colors {
+        out.push_str(COLOR_HELPER);
     }
     if lower.expressions.uses_float_eq() {
         out.push_str("fn byld_float_eq(a: f64, b: f64) -> bool { (a - b).abs() < f64::EPSILON }\n");
@@ -304,13 +438,10 @@ impl View {
     /// Fixed integer slots in mount order. Repeated component state is private.
     #[must_use]
     pub fn state(&self) -> &[i64] { &self.state }
-    /// Visit visible nodes in source order.
-    pub fn visit(&self, mut send: impl FnMut(Node<'_>)) {
-        self.walk(|node, _, _| send(node));
-    }
+    /// Visit the view tree in source order.
     // Preserve the exact round-trip representation of computed color channels.
-    #[allow(unused_mut,unused_variables,clippy::unreadable_literal)]
-    fn walk(&self, mut send: impl FnMut(Node<'_>, Style, (u16,u16,f32))) {
+    #[allow(unused_mut,unused_variables,unused_assignments,clippy::double_parens,clippy::unreadable_literal,clippy::cast_precision_loss,clippy::cast_possible_truncation,clippy::needless_borrow,clippy::redundant_closure_call)]
+    pub fn visit(&self, mut send: impl FnMut(Node<'_>)) {
 ",
     );
     out.push_str(&model.visit);
@@ -348,19 +479,51 @@ impl View {
     }
     out.push_str("}\n}\n");
     if window {
-        out.push_str("impl byard_platform::aot::View for View {\nfn draw(&self,column:&mut byard_platform::aot::Column<'_>) {\n");
-        if let Some((pad, gap)) = model.layout {
-            let _ = writeln!(out, "column.layout({pad:?},{gap:?});");
-        }
-        out.push_str(
-            r#"
-        self.walk(|node, (width,height,size,color), (index,count,gap)| {
-            column.cell(index,count,gap);
-            column.style(width,height,size,color);
-            match node {
-                Node::Text { label, .. } => column.text(label),
-                Node::Button { label, action } => column.button(label, action),
+        out.push_str(WINDOW);
+        out.push_str(MAIN);
+    }
+    out
+}
+
+const WINDOW: &str = r"impl byard_platform::aot::View for View {
+    fn draw(&self, column: &mut byard_platform::aot::Column<'_>) {
+        use byard_platform::aot as host;
+        fn style(props: &Props) -> host::Style {
+            host::Style {
+                row: props.row,
+                width: props.width,
+                height: props.height,
+                gap: props.gap,
+                padding: props.padding,
+                margin: props.margin,
+                align: match props.align {
+                    Align::Start => host::Align::Start,
+                    Align::Center => host::Align::Center,
+                    Align::End => host::Align::End,
+                    Align::Stretch => host::Align::Stretch,
+                },
+                justify: match props.justify {
+                    Justify::Start => host::Justify::Start,
+                    Justify::Center => host::Justify::Center,
+                    Justify::End => host::Justify::End,
+                    Justify::Between => host::Justify::Between,
+                    Justify::Around => host::Justify::Around,
+                    Justify::Evenly => host::Justify::Evenly,
+                },
+                grow: props.grow,
+                basis: props.basis,
+                bg: props.bg,
+                radius: props.radius,
+                color: props.color,
+                size: props.size,
             }
+        }
+        self.visit(|node| match node {
+            Node::Open { props } => column.open(&style(props)),
+            Node::Close => column.close(),
+            Node::Spacer { props } => column.spacer(&style(props)),
+            Node::Text { label, props, .. } => column.text(label, &style(props)),
+            Node::Button { label, action, props } => column.button(label, action, &style(props)),
         });
     }
 
@@ -369,12 +532,9 @@ impl View {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+";
+const MAIN: &str = r#"fn main() -> Result<(), Box<dyn std::error::Error>> {
     byard_platform::aot::run("Byard", 480, 360, View::default())?;
     Ok(())
 }
-"#,
-        );
-    }
-    out
-}
+"#;

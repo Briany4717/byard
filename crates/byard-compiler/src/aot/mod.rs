@@ -58,7 +58,7 @@ struct Model {
     sync_rows: String,
     methods: String,
     visit: String,
-    layout: Option<(f32, f32)>,
+    colors: bool,
     sites: Vec<(&'static str, Span)>,
 }
 
@@ -298,7 +298,7 @@ impl<'a> Lower<'a> {
                     }
                     env.values.insert(name, value);
                 }
-                _ => self.member(member, &env, self.stack.len() == 1)?,
+                _ => self.member(member, &env)?,
             }
         }
         self.stack.pop();
@@ -375,40 +375,31 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    fn member(
-        &mut self,
-        member: &'a Member,
-        env: &Bindings<'a>,
-        root: bool,
-    ) -> Result<(), Failure> {
+    fn member(&mut self, member: &'a Member, env: &Bindings<'a>) -> Result<(), Failure> {
         if self.model.sites.len() > 65536 || self.model.visit.len() > 8 * 1024 * 1024 {
             return Err((member_span(member), "compiled view exceeds expansion limit"));
         }
         self.model.sites.push(("node", member_span(member)));
         match member {
-            Member::Element(el) if el.name.as_str() == "Row" => {
-                self.horizontal(el, env)?;
+            Member::Element(el) if matches!(el.name.as_str(), "Row" | "Column" | "Box") => {
+                self.container(el, env)?;
             }
-            Member::Element(el) if el.name.as_str() == "Column" => {
+            Member::Element(el) if el.name.as_str() == "Spacer" => {
                 if !el.content.is_empty()
                     || el.action.is_some()
                     || el.anchor_name.is_some()
-                    || el.children.is_empty()
+                    || !el.children.is_empty()
                 {
-                    return Err((el.span, "expected a nonempty Column"));
+                    return Err((el.span, "expected a bare Spacer"));
                 }
-                if !el.attrs.is_empty() {
-                    if !root || self.model.layout.is_some() || self.site != 0 {
-                        return Err((el.span, "only the root Column may set layout"));
-                    }
-                    self.model.layout = Some(layout::column(el)?);
-                }
-                for child in &el.children {
-                    self.member(child, env, false)?;
-                }
+                let props = self.props(el, layout::Role::Spacer, env)?;
+                let _ = writeln!(
+                    self.model.visit,
+                    "send(Node::Spacer {{ props: &{props} }});"
+                );
             }
             Member::Element(el) if matches!(el.name.as_str(), "Text" | "Button") => {
-                self.label(el, env, (0, 1, 0.0))?;
+                self.label(el, env)?;
             }
             Member::Element(el)
                 if el.attrs.is_empty()
@@ -558,7 +549,7 @@ impl<'a> Lower<'a> {
                 });
                 self.dynamic += 1;
                 for child in body {
-                    self.member(child, &nested, false)?;
+                    self.member(child, &nested)?;
                 }
                 self.dynamic -= 1;
                 let Some(row) = self.row.take() else {
@@ -624,7 +615,7 @@ impl<'a> Lower<'a> {
                 span,
             } = child
             else {
-                self.member(child, &local, false)?;
+                self.member(child, &local)?;
                 continue;
             };
             let expected = ty
@@ -664,37 +655,28 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    fn horizontal(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
-        let error = (
-            el.span,
-            "expected a Row of Text and Button elements with optional gap",
-        );
-        let count = u16::try_from(el.children.len()).map_err(|_| error)?;
-        if count == 0
-            || !el.content.is_empty()
-            || el.action.is_some()
-            || el.anchor_name.is_some()
-            || el.attrs.iter().any(|attr| attr.name.as_str() != "gap")
-        {
-            return Err(error);
+    fn container(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
+        if !el.content.is_empty() || el.action.is_some() || el.anchor_name.is_some() {
+            return Err((
+                el.span,
+                "expected a layout container without content, action or anchor",
+            ));
         }
-        let (_, gap) = layout::column(el)?;
-        for (i, child) in (0..count).zip(&el.children) {
-            let Member::Element(cell) = child else {
-                return Err(error);
-            };
-            self.model.sites.push(("node", cell.span));
-            self.label(cell, env, (i, count, gap))?;
+        let shape = match el.name.as_str() {
+            "Row" => "Row",
+            "Box" => "Box",
+            _ => "Column",
+        };
+        let props = self.props(el, layout::Role::Container(shape), env)?;
+        let _ = writeln!(self.model.visit, "send(Node::Open {{ props: &{props} }});");
+        for child in &el.children {
+            self.member(child, env)?;
         }
+        self.model.visit.push_str("send(Node::Close);\n");
         Ok(())
     }
 
-    fn label(
-        &mut self,
-        el: &'a ElementNode,
-        env: &Bindings<'a>,
-        cell: (u16, u16, f32),
-    ) -> Result<(), Failure> {
+    fn label(&mut self, el: &'a ElementNode, env: &Bindings<'a>) -> Result<(), Failure> {
         let error = (
             el.span,
             "expected a single label without anchors or children",
@@ -705,7 +687,12 @@ impl<'a> Lower<'a> {
         if arg.name.is_some() || arg.bind || el.anchor_name.is_some() || !el.children.is_empty() {
             return Err(error);
         }
-        let style = layout::style(el)?;
+        let role = if el.name.as_str() == "Text" {
+            layout::Role::Text
+        } else {
+            layout::Role::Button
+        };
+        let props = self.props(el, role, env)?;
         let mut args = String::new();
         let mut count = 0usize;
         if let Expr::StrLit(items, _) = &arg.value {
@@ -744,7 +731,7 @@ impl<'a> Lower<'a> {
                     || "None".into(),
                     |row| format!("Some(({},{}))", row.label_site, row.key),
                 );
-                format!("Node::Text {{ label: {label}, row: {row} }}")
+                format!("Node::Text {{ label: {label}, row: {row}, props: &{props} }}")
             }
             ("Button", Some(action)) => {
                 let id = self.model.actions.len();
@@ -779,7 +766,7 @@ impl<'a> Lower<'a> {
                 } else {
                     format!("{id}")
                 };
-                format!("Node::Button {{ label: {label}, action: {action_id} }}")
+                format!("Node::Button {{ label: {label}, action: {action_id}, props: &{props} }}")
             }
             _ => {
                 return Err((
@@ -788,7 +775,7 @@ impl<'a> Lower<'a> {
                 ));
             }
         };
-        let _ = writeln!(self.model.visit, "send({node}, {style}, {cell:?});");
+        let _ = writeln!(self.model.visit, "send({node});");
         self.site += 1;
         Ok(())
     }

@@ -1,0 +1,69 @@
+// What the design canvas shows, as the `Designer` controller sends it: the
+// previews of the file in focus, each in its variants, drawn by Glowjar's
+// preview thread. The `Board` store keeps it, with the canvas's own settings.
+
+// One preview in one variant.
+type PreviewCell = {
+    id: Str,
+    address: Str,
+    view: Str,
+    name: Str,
+    file: Str,
+    group: Str,
+    label: Str,
+    width: Int,
+    height: Int,
+    dark: Bool,
+    madeUp: Bool,
+    madeUpSource: Str,
+    fault: Str,
+    stopped: Str,
+    notRun: List<Str>,
+    frames: Int,
+}
+
+type CanvasState = {
+    version: Int,
+    root: Str,
+    file: Str,
+    problem: Str,
+    problemLine: Int,
+    cells: List<PreviewCell>,
+    pinned: List<Str>,
+    matrix: Str,
+}
+
+store Board {
+    cells: List<PreviewCell> = []
+    file: Str = ""
+    problem: Str = ""
+    problemLine: Int = 0
+    // The sizes every preview is shown at, by preset: own, compact, wide,
+    // phone, tablet, desktop.
+    sizes: Str = "own,wide"
+    // own, light, dark or both.
+    schemes: Str = "both"
+    // The preview shown in every variant, by address.
+    matrix: Str = ""
+    // The previews kept on the canvas whatever file is in focus.
+    pinned: List<Str> = []
+    // The cell the pointer and the keys go to, or none.
+    live: Str = ""
+    // The canvas's zoom; below zero, fit the widest preview.
+    zoom: Float = -1.0
+}
+
+// The addresses of `cells`, each once, in order.
+fn addressesOf(cells: List<PreviewCell>) -> List<Str> =>
+    cells.reduce([], (seen, c) => seen.contains(c.address) ? seen : seen.push(c.address))
+
+// The preset names a sizes setting lists.
+fn hasSize(sizes: Str, preset: Str) -> Bool => sizes.split(",").contains(preset)
+
+// The sizes setting with `preset` taken out, or put in. At least the
+// preview's own size stays.
+fn toggleSize(sizes: Str, preset: Str) -> Str => {
+    let list = sizes.split(",").filter(s => s != "")
+    let next = list.contains(preset) ? list.filter(s => s != preset) : list.push(preset)
+    next.len == 0 ? "own" : next.join(",")
+}

@@ -245,3 +245,11 @@ steady_frame_allocations = 0
 # release `aura-weather`, which is built without the `inspect` feature. Read
 # by the `Binary size` step of the `budgets` job in .github/workflows/ci.yml.
 binary_symbols = 0
+
+[glowjar]
+# Milliseconds from a save of a `.byd` file to every preview of the view it
+# changed drawn again on Glowjar's canvas (RFC-0077 §7, G09): Stockroom's
+# parts.byd, Tile's padding, eight previews. Read by
+# crates/glowjar/tests/it/budgets.rs, the median of nine saves, in the
+# debug build the test suite uses. About 40 ms where it was set.
+preview_redraw_ms = 50

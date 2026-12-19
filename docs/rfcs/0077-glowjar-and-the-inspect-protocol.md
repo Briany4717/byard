@@ -8,7 +8,8 @@
      decides whether §1's JSON lines stay the only encoding (see Q1).
   2. **The preview redraw (§7).** Saving a `.byd` file redraws every preview that
      uses it in under 50 ms on the CI reference machine (G09), measured and written
-     into §7.
+     into §7. *Measured (G09):* 38 to 41 ms, the median of nine saves, in the debug
+     build the test suite uses; see §7, "Redraw on edit".
 - **Author(s):** Briany4717
 - **Created:** 2026-12-17
 - **Last updated:** 2026-12-19
@@ -758,6 +759,20 @@ A preview's interpreter that panics is dropped, never reused: the call is made u
 a button that starts it again. A fault is not a panic; it is shown on the preview with
 its span, as in the app.
 
+*As built (G09):* the "one preview thread" above became a planning thread and up to four
+lanes, one for each core. The planning thread watches the files, resolves the program
+and works out the cells; each cell's interpreter lives on one lane for as long as it
+runs, since an `Interpreter` holds `Rc`s and stays on the thread that made it, and the
+lanes reload their cells side by side. With one thread a save cost the sum of every
+preview it reached (eight previews of `Tile` took 18 to 22 ms of a 45 ms redraw); with
+lanes it costs the slowest lane's share. A lane waits on its channel while none of its
+cells is busy, so an idle canvas wakes no thread. A cell's state (its fault, the calls
+not run, whether it stopped) is kept beside its frame, and the canvas's list of cells is
+made from those in the order the plan gave, under one lock, so a lane that changes a
+cell while the plan is published loses nothing. The headless placeholder of a platform
+view draws its name; a native view the project declares in `[native_views]` draws as
+the registry's stand-in, a faint panel, since its Rust is in the app.
+
 **The grid.** Glowjar shows the previews of the file in focus as a grid. Each can be
 shown at other sizes (presets and a free size), in light and dark, in another locale and
 at another text scale (once the engine has them, see the options above), like Xcode's
@@ -769,10 +784,24 @@ not left empty, because an empty text draws nothing and hides the layout being l
 at), with a button that writes them out as a `preview` block through RFC-0078's
 `InsertPreview` edit, which `byard check` passes and `byard fmt` leaves unchanged.
 
+*As built (G09):* the grid is the file's previews, each in the variants the canvas's
+bar picks (its own size, three quarters and one and a half of its width, and the phone,
+tablet and desktop presets, each light, dark or both; its own size and the wide one, in
+both, by default), and no locale or text scale, which the engine does not have. Two
+more things are Glowjar's settings, not edits. A preview can be shown as a matrix: every
+size in both schemes, labelled, in place of its row. And a preview can be pinned: it
+stays on the canvas, at its own size, above the file's previews, while another file is
+in focus. The made-up values are worked out from the parsed file in focus, added to its
+text for the resolver as a `preview "made up"` block, and drawn as any preview is; a
+parameter with a default or that may be left out is left out, since the view's default
+is a better sample, a `bind` parameter cannot be made up (there is no `var` to bind) and
+says so in place of the cell, as a type that loops or that names a type parameter does.
+
 **Interacting.** A click on a preview makes it live: pointer and key events go to its
 interpreter, so a toggle can be toggled and a field typed into, until `Escape` or a
 click elsewhere. Its `var`s are then the preview's own state, kept across edits as
-below.
+below. *As built (G09):* a preview is made live with the play button above it, not a
+click on it, because a click on a preview is RFC-0078's selection; `Escape` ends it.
 
 **The running app.** With an app attached, the canvas can also show the app's own
 window, from the frames the app already draws, at the app's state. That is the attached
@@ -786,6 +815,29 @@ change keeps each preview's `var`s (a toggled toggle stays toggled), and redraws
 previews whose `affected_views` changed. The target is under 50 ms from save to redrawn
 previews on the CI reference machine (G09); the number is measured and written here
 before this RFC is accepted.
+
+*As built (G09):* a save resolves the project again, every file, with a resolution that
+leaves the lints out (`Resolution::program(edition).without_lints()`, since the canvas
+shows none), not the changed file alone: a preview runs the program as the resolver
+makes it, with the checks that say whether it may be drawn, and reparsing one file
+would leave the cross-file passes to redo by hand. The change is worked out once,
+`diff_program` and `affected_views` from the views the cells last ran to the new ones,
+and handed to every lane; a cell whose preview the change does not reach is not
+reloaded and keeps its frame. Keeping `var`s across the reload needed one change to the
+interpreter: `Interpreter::reload` kept the root view's `var`s, and a preview's call is
+the root, so the state of the views it calls was lost; `keep_instance_state(true)`
+keeps each user view instance's `var`s too, by the view and its place among the
+instances of that view, and drops them when the reload is not reactive-compatible.
+
+Measured by `a_save_redraws_its_previews_within_budget`
+(`crates/glowjar/tests/it/budgets.rs`): Stockroom's `parts.byd`, `Tile`'s padding
+changed and saved, until all eight of its previews (two previews, four variants each)
+drew again, nine saves, the median held to `[glowjar] preview_redraw_ms = 50`. On a
+four-core Linux machine with llvmpipe, in the debug build the test suite uses, the
+median was 38 to 41 ms over three runs. Of that, the resolution is about 24 ms (parsing
+the ten files about 7, the type checks about 9), working out the change about 2, the
+lanes about 10, and the file watcher and the step that hands the frames over the rest.
+Drawing the new frames into their textures is the render thread's, in its next frame.
 
 *As built (G08):* `App::run` drops the previews inside its program loading, so nothing an
 app runs holds them, and `byard::Shot::preview("View/name")` draws one from an app's own
@@ -925,7 +977,7 @@ which prints what it measured next to the ceiling, as the existing budget tests 
 | `[glowjar] idle_logic_wakes_per_second` | `0` | `crates/glowjar/tests/it/budgets.rs`, `an_idle_glowjar_does_not_wake` |
 | `[glowjar] idle_rss_bytes.<os>` | measured when G17 lands | `crates/glowjar/tests/it/budgets.rs`, `glowjar_memory_stays_within_budget`, in the memory budgets step |
 | `[glowjar] stripped_bytes` | measured when G17 lands | the `Binary size` step, on the stripped release `glowjar` |
-| `[glowjar] preview_redraw_ms` | `50` | `crates/glowjar/tests/budgets.rs`, `a_save_redraws_its_previews_within_budget`, ignored in the main run, timed in a child process as Stockroom's budget is |
+| `[glowjar] preview_redraw_ms` | `50` | `crates/glowjar/tests/it/budgets.rs`, `a_save_redraws_its_previews_within_budget`, ignored in the main run and run alone by the budgets step on Linux, like the other times there |
 
 `[binary] aura_weather_stripped_bytes` is not raised. What an app without `inspect`
 links of this RFC is the compiler's side (§10), which the milestone's definition of

@@ -112,6 +112,15 @@ impl Drop for Sleeper {
     }
 }
 
+/// Registers the canvas's native view, once for the process, as
+/// `glowjar::with` does for the app.
+pub fn register_canvas() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        byard_core::render::registry::register::<glowjar::canvas::view::PreviewCanvas>();
+    });
+}
+
 /// Glowjar, running headless.
 pub struct Glow {
     pub interp: Interpreter,
@@ -159,9 +168,19 @@ impl Glow {
             Arc::new(DiscoverySource::at(run)),
             start,
         )));
+        // As `glowjar::with` does: the canvas's controller, its preview
+        // thread shared with the canvas's native views.
+        let designer = glowjar::Designer::new();
+        let mut shared = byard_core::render::Shared::new();
+        if let Some(host) = designer.host() {
+            shared.insert(host);
+        }
+        registry.insert(Arc::new(designer));
+        register_canvas();
         let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
 
         let mut interp = Interpreter::new();
+        interp.set_native_shared(shared);
         interp.set_asset_root(&manifest.project_root);
         interp.set_theme(manifest.theme);
         interp.set_dispatcher(dispatcher);
@@ -229,14 +248,24 @@ impl Glow {
         any
     }
 
+    /// Whether the design canvas is on screen: its bar counts the previews.
+    pub fn canvas_shown(&self) -> bool {
+        self.frame
+            .texts()
+            .iter()
+            .any(|t| t.text.ends_with(" preview") || t.text.ends_with(" previews"))
+    }
+
     /// Waits until every call the views made has been answered. The
-    /// running-apps stream stays open for as long as Glowjar runs, so it is
-    /// the one call left outstanding.
+    /// running-apps stream stays open for as long as Glowjar runs, and the
+    /// canvas's for as long as the canvas is shown, so those are the calls
+    /// left outstanding.
     pub fn answer_all(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let applied = self.apply();
-            if !applied && self.interp.outstanding_continuations() <= 1 {
+            let streams = 1 + usize::from(self.canvas_shown());
+            if !applied && self.interp.outstanding_continuations() <= streams {
                 return;
             }
             assert!(

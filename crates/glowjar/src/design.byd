@@ -1,86 +1,120 @@
-// The design canvas (RFC-0078): a preview frame on a plain canvas, with
-// zoom controls at its foot as Android Studio has them. Previews are drawn
-// into the frame by the canvas work that follows this shell; until then the
-// frame says how one is made.
+// The design canvas (RFC-0077 §7, RFC-0078): the previews of the file in
+// focus, each in the variants the canvas is set to, drawn by Glowjar's
+// preview thread into the `PreviewCanvas` elements. A strip at its top sets
+// the variants; the zoom is at its foot, as Android Studio has it.
 
 View DesignCanvas() {
     inject Theme as t
     inject Desk as desk
+    inject Board as board
+    inject Designer as designer
+    inject Do as act
 
-    // Below zero: fit the frame to the canvas, as the canvas opens.
-    var zoom = -1.0
     var width: Float = 0.0
-    var height: Float = 0.0
 
-    let caretLine = desk.lines.get(desk.caretLine - 1)
-    let view = caretLine?.view ?? ""
-    let previews = desk.lines.filter(l => l.preview != "")
-    let frameW = 360.0
-    let frameH = 640.0
-    let fit = ((width - 80.0) / frameW).min((height - 120.0) / frameH).max(0.25).min(2.0)
-    let shown = zoom < 0.0 ? fit : zoom
-    let setZoom = (z: Float) => { zoom = z.max(0.25).min(4.0) }
+    // The widest preview, which the canvas fits when it opens.
+    let widest = board.cells.reduce(1, (w, c) => w.max(c.width)).toFloat()
+    let fit = ((width - 64.0) / widest).max(0.25).min(1.0)
+    let shown = board.zoom < 0.0 ? fit : board.zoom
+    let setZoom = (z: Float) => { board.zoom = z.max(0.25).min(4.0) }
+    let addresses = addressesOf(board.cells)
+    let pinnedShown = addressesOf(board.cells.filter(c => c.group == "pinned"))
+    let fileShown = addressesOf(board.cells.filter(c => c.group != "pinned"))
 
-    // The canvas takes the room it is given and cuts what does not fit: a
-    // frame zoomed past its edges never pushes the editor wider. The stack
-    // inside asks to fill it.
-    Clip #[a11y_role: group, a11y_label: "Design canvas"] {
-        on measure => {
-            width = it.w
-            height = it.h
+    let ask = () => {
+        if desk.root != "" && desk.active != "" {
+            designer.show(
+                desk.root,
+                desk.active,
+                board.sizes,
+                board.schemes,
+                board.matrix,
+                board.pinned,
+            )
+                err e => { act.notify(e.message, "error") }
         }
+    }
 
-        ZStack #[grow: 1, align_self: stretch, bg: t.canvas, alignment: bottom_end] {
-            Column #[grow: 1, align: center, justify: center, gap: 10] {
-                Row #[gap: 6, align: center] {
-                    VectorIcon(icon("view")) #[size: 14, color: t.text3, a11y_hidden: true]
-                    Text(view != "" ? view : baseName(desk.active)) #[
-                        typo: t.uiSmall,
-                        color: t.text2,
-                    ]
-                }
-                Column #[
-                    width: frameW * shown,
-                    height: frameH * shown,
-                    radius: 14 * shown,
-                    bg: t.island,
-                    border: t.line,
-                    border_width: 1,
-                    align: center,
-                    justify: center,
+    on mount => {
+        ask()
+        designer.canvas()
+        each reply => {
+            let s = reply as CanvasState
+            board.cells = s.cells
+            board.file = s.file
+            board.problem = s.problem
+            board.problemLine = s.problemLine
+        }
+    }
+    on change(desk.active, board.sizes, board.schemes, board.matrix, board.pinned) => ask()
+
+    shortcut "escape" => board.live = ""
+
+    Clip #[a11y_role: group, a11y_label: "Design canvas"] {
+        on measure => { width = it.w }
+
+        Column #[grow: 1, align_self: stretch, bg: t.canvas] {
+            CanvasBar()
+            when board.problem != "" {
+                Row #[
+                    p: (horizontal: 12, vertical: 6),
                     gap: 8,
-                    p: 24,
+                    align: center,
+                    bg: t.bad.alpha(0.12),
                 ] {
-                    VectorIcon(icon("design")) #[size: 28, color: t.text3, a11y_hidden: true]
-                    Text(
-                        previews.len == 0
-                            ? "No preview in this file"
-                            : "{previews.len} preview{previews.len == 1 ? "" : "s"} in this file",
-                    ) #[typo: t.uiStrong, color: t.text2, align: center]
-                    Text(previews.len == 0
-                            ? "A preview block beside a view is drawn here."
-                            : "Previews are drawn here once the canvas is in.") #[
+                    VectorIcon(icon("problems")) #[size: 14, color: t.bad, a11y_hidden: true]
+                    Text(board.problem) #[typo: t.uiSmall, color: t.text1, grow: 1, shrink: 1]
+                    Text("The previews show the last version that worked.") #[
                         typo: t.uiSmall,
                         color: t.text3,
-                        align: center,
+                        wrap: false,
                     ]
                 }
             }
+            ZStack #[grow: 1, alignment: bottom_end] {
+                when addresses.len == 0 {
+                    Column #[grow: 1, align: center, justify: center, gap: 8, p: 24] {
+                        VectorIcon(icon("design")) #[size: 28, color: t.text3, a11y_hidden: true]
+                        Text(desk.language == "byld" ? "No view in this file" : "Not a byld file")
+                            #[typo: t.uiStrong, color: t.text2]
+                        Text("A view's previews are drawn here, and a view with none is drawn with values made up for it.")
+                            #[typo: t.uiSmall, color: t.text3, align: center]
+                    }
+                } else {
+                    ScrollView #[grow: 1, align_self: stretch] {
+                        Column #[p: 24, gap: 28] {
+                            when pinnedShown.len > 0 {
+                                Text("Pinned") #[typo: t.uiSmall, color: t.text3]
+                                for address in pinnedShown key address {
+                                    PreviewGroup(address: address, zoom: shown)
+                                }
+                                Box #[height: 1, bg: t.line] {}
+                            }
+                            for address in fileShown key address {
+                                PreviewGroup(address: address, zoom: shown)
+                            }
+                        }
+                    }
+                }
 
-            // The zoom, bottom left, and its controls, bottom right.
-            Row #[grow: 1, p: 12, align: end] {
-                Text("{(shown * 100.0).round()}%") #[typo: t.uiSmall, color: t.text3]
-                Spacer
+                // The zoom and its controls, bottom right.
                 Column #[
+                    m: 12,
                     p: 3,
                     gap: 2,
                     bg: t.raised,
                     radius: 8,
                     border: t.line,
                     border_width: 1,
+                    align: center,
                     a11y_role: toolbar,
                     a11y_label: "Zoom",
                 ] {
+                    Text("{(shown * 100.0).round()}%") #[
+                        typo: t.uiSmall,
+                        color: t.text3,
+                        p: (vertical: 3),
+                    ]
                     IconButton(
                         name: "zoom-in",
                         label: "Zoom in",
@@ -111,8 +145,264 @@ View DesignCanvas() {
                         name: "fit",
                         label: "Zoom to fit",
                         size: 26,
-                        on_tap: { setZoom(fit) },
+                        on_tap: { board.zoom = -1.0 },
                     )
+                }
+            }
+        }
+    }
+}
+
+// The strip at the top of the canvas: the file, and the variants every
+// preview is shown in.
+View CanvasBar() {
+    inject Theme as t
+    inject Desk as desk
+    inject Board as board
+
+    var menu = false
+
+    let schemesLabel = match board.schemes {
+        "both" => "Light and dark",
+        "own" => "Own scheme",
+        "dark" => "Dark",
+        else => "Light",
+    }
+
+    Column {
+        Row #[height: 34, p: (horizontal: 10), gap: 6, align: center, bg: t.island] {
+            VectorIcon(icon("view")) #[size: 14, color: t.text3, a11y_hidden: true]
+            Text(baseName(desk.active)) #[typo: t.uiSmall, color: t.text2, wrap: false]
+            Text(counted(addressesOf(board.cells).len, "preview", "previews")) #[
+                typo: t.uiSmall,
+                color: t.text3,
+                wrap: false,
+            ]
+            Spacer
+            Widget(label: schemesLabel, name: "matrix", on_tap: { menu = !menu }) as variantsButton
+        }
+        Box #[height: 1, bg: t.line] {}
+    }
+
+    when menu {
+        Overlay #[modal: false] {
+            Column #[
+                width: 260,
+                bg: t.raised,
+                radius: 8,
+                p: 5,
+                border: t.line,
+                border_width: 1,
+                shadow: (y: 6, blur: 20, color: 0x66000000),
+                anchor_to: variantsButton,
+                anchor_edge: below,
+                anchor_align: end,
+                anchor_gap: 4,
+                a11y_role: menu,
+                a11y_label: "Variants",
+                dismiss => menu = false,
+            ] {
+                Text("Schemes") #[typo: t.uiSmall, color: t.text3, p: (horizontal: 8, vertical: 4)]
+                MenuRow(
+                    label: "Light and dark",
+                    on: board.schemes == "both",
+                    on_tap: { board.schemes = "both" },
+                )
+                MenuRow(
+                    label: "Each preview's own",
+                    on: board.schemes == "own",
+                    on_tap: { board.schemes = "own" },
+                )
+                MenuRow(
+                    label: "Light",
+                    on: board.schemes == "light",
+                    on_tap: { board.schemes = "light" },
+                )
+                MenuRow(
+                    label: "Dark",
+                    on: board.schemes == "dark",
+                    on_tap: { board.schemes = "dark" },
+                )
+                Box #[height: 1, bg: t.line, my: 4] {}
+                Text("Sizes") #[typo: t.uiSmall, color: t.text3, p: (horizontal: 8, vertical: 4)]
+                for preset in ["own", "compact", "wide", "phone", "tablet", "desktop"] key preset {
+                    MenuRow(
+                        label: sizeLabel(preset),
+                        on: hasSize(board.sizes, preset),
+                        on_tap: { board.sizes = toggleSize(board.sizes, preset) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn sizeLabel(preset: Str) -> Str => match preset {
+    "own" => "Its own size",
+    "compact" => "Compact, three quarters wide",
+    "wide" => "Wide, half as wide again",
+    "phone" => "Phone, 390 by 844",
+    "tablet" => "Tablet, 820 by 1180",
+    "desktop" => "Desktop, 1280 by 800",
+    else => preset,
+}
+
+// One preview: its name, what can be done with it, and its cells, one per
+// variant, side by side.
+View PreviewGroup(address: Str, zoom: Float) {
+    inject Theme as t
+    inject Desk as desk
+    inject Board as board
+    inject Designer as designer
+    inject Do as act
+
+    let cells = board.cells.filter(c => c.address == address)
+    let first = cells.get(0)
+    let pinned = board.pinned.contains(address)
+    let matrix = board.matrix == address
+    let madeUp = first?.madeUp ?? false
+    let viewName = first?.view ?? address
+
+    Column #[gap: 10, a11y_role: group, a11y_label: address] {
+        Row #[gap: 8, align: center] {
+            Text(viewName) #[typo: t.uiStrong, color: t.text1, wrap: false]
+            Text(first?.name ?? "") #[typo: t.ui, color: t.text2, wrap: false]
+            when madeUp {
+                Box #[p: (horizontal: 6, vertical: 1), radius: 4, border: t.warn, border_width: 1] {
+                    Text("values made up") #[typo: t.uiSmall, color: t.warn, wrap: false]
+                }
+                when (first?.madeUpSource ?? "") != "" {
+                    Widget(
+                        label: "Write preview",
+                        name: "edit",
+                        chevron: false,
+                        on_tap: {
+                            designer.writePreview(desk.root, desk.active, viewName)
+                                ok written => {
+                                    act.notify(
+                                        "A preview of {viewName} was written to {baseName(desk.active)}.",
+                                        "info",
+                                    )
+                                }
+                                err e => { act.notify(e.message, "error") }
+                        },
+                    )
+                }
+            }
+            when (first?.group ?? "") == "pinned" {
+                Text(baseName(first?.file ?? "")) #[typo: t.uiSmall, color: t.text3, wrap: false]
+            }
+            Spacer
+            when !madeUp {
+                IconButton(
+                    name: "matrix",
+                    label: matrix ? "Show the canvas's variants" : "Show every variant",
+                    size: 24,
+                    on: matrix,
+                    on_tap: { board.matrix = matrix ? "" : address },
+                )
+                IconButton(
+                    name: "pin",
+                    label: pinned ? "Unpin" : "Pin",
+                    size: 24,
+                    on: pinned,
+                    on_tap: {
+                        board.pinned = pinned
+                            ? board.pinned.filter(a => a != address)
+                            : board.pinned.push(address)
+                    },
+                )
+            }
+        }
+        Row #[wrap: true, gap: 20, row_gap: 20, align: start] {
+            for cell in cells key cell.id {
+                PreviewCellView(cell: cell, zoom: zoom)
+            }
+        }
+    }
+}
+
+// One cell: the preview drawn at a variant, its label, and what went wrong.
+View PreviewCellView(cell: PreviewCell, zoom: Float) {
+    inject Theme as t
+    inject Board as board
+    inject Designer as designer
+    inject Do as act
+
+    let live = board.live == cell.id
+    let w = cell.width.toFloat() * zoom
+    let h = cell.height.toFloat() * zoom
+    let broken = cell.fault != "" || cell.stopped != ""
+
+    Column #[gap: 6, a11y_role: group, a11y_label: "{cell.address}, {cell.label}"] {
+        Row #[gap: 6, align: center, width: w.max(160)] {
+            Text(cell.label) #[typo: t.uiSmall, color: t.text3, wrap: false, grow: 1, shrink: 1]
+            when cell.notRun.len > 0 {
+                Text("{cell.notRun.len} not run") #[typo: t.uiSmall, color: t.warn, wrap: false]
+            }
+            IconButton(
+                name: live ? "stop" : "play",
+                label: live ? "Stop using the preview" : "Use the preview",
+                size: 22,
+                on: live,
+                enabled: !broken,
+                on_tap: { board.live = live ? "" : cell.id },
+            )
+        }
+        ZStack #[
+            width: w,
+            height: h,
+            bg: cell.dark ? 0x1C1B1F : 0xFFFFFF,
+            border: live ? t.accent : t.line,
+            border_width: live ? 2 : 1,
+            alignment: top_start,
+        ] {
+            PreviewCanvas #[
+                cell: cell.id,
+                zoom: zoom,
+                live: live,
+                focusable: live,
+                width: w,
+                height: h,
+                opacity: board.problem != "" ? 0.45 : 1.0,
+            ]
+            when cell.stopped != "" {
+                Column #[
+                    width: w,
+                    height: h,
+                    p: 12,
+                    gap: 8,
+                    bg: t.island.alpha(0.92),
+                    justify: center,
+                ] {
+                    Text("This preview stopped") #[typo: t.uiStrong, color: t.bad]
+                    Text(cell.stopped) #[typo: t.uiSmall, color: t.text2]
+                    Widget(
+                        label: "Start it again",
+                        name: "refresh",
+                        chevron: false,
+                        on_tap: {
+                            designer.restart(cell.id)
+                                err e => { act.notify(e.message, "error") }
+                        },
+                    )
+                }
+            } else when cell.fault != "" {
+                Column #[
+                    width: w,
+                    height: h,
+                    p: 12,
+                    gap: 6,
+                    bg: t.island.alpha(0.92),
+                    justify: center,
+                ] {
+                    Row #[gap: 6, align: center] {
+                        VectorIcon(icon("problems")) #[size: 14, color: t.bad, a11y_hidden: true]
+                        Text(
+                            cell.madeUp ? "No values could be made up" : "This preview has a fault",
+                        ) #[typo: t.uiStrong, color: t.bad]
+                    }
+                    Text(cell.fault) #[typo: t.uiSmall, color: t.text2]
                 }
             }
         }

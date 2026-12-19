@@ -97,25 +97,28 @@ jobs:
       # same command cannot build anything new, so the step takes seconds:
       # each test binary starts, and runs only the test named. A name that
       # matches nothing would pass while measuring nothing, so each command
-      # must have run both of its tests.
+      # must have run every test it names.
       - name: budgets (measured against their ceilings)
         if: runner.os == 'Linux'
         run: |
           set -o pipefail
           run() {
+            expected="$1"
+            shift
             cargo test --locked --workspace -- --nocapture --exact "$@" 2>&1 | tee budgets.log
             # What the tests print lands between a test's name and its `ok`,
             # so the passes are counted from each binary's summary line.
             ran="$(grep -oE 'test result: ok\. [0-9]+ passed' budgets.log | awk '{s += $4} END {print s + 0}')"
-            if [ "$ran" -ne 2 ]; then
-              echo "::error title=Budgets::ran $ran of the 2 budget tests named; one was renamed or moved, so name it again here"
+            if [ "$ran" -ne "$expected" ]; then
+              echo "::error title=Budgets::ran $ran of the $expected budget tests named; one was renamed or moved, so name it again here"
               exit 1
             fi
           }
-          run budgets::an_idle_app_does_not_wake_the_logic_thread \
+          run 2 budgets::an_idle_app_does_not_wake_the_logic_thread \
             a_headless_start_reaches_its_first_frame_within_budget
-          run --ignored two_thousand_products_open_and_search_within_time_budget \
-            check_scales::a_thousand_calls_cost_little_more_than_ten
+          run 3 --ignored two_thousand_products_open_and_search_within_time_budget \
+            check_scales::a_thousand_calls_cost_little_more_than_ten \
+            budgets::a_save_redraws_its_previews_within_budget
 
       # RFC-0077 §1: `byard dev`, and an app built with `inspect` that asks
       # for it, list themselves and send a client the tree. Both open a

@@ -1,0 +1,144 @@
+//! `PreviewCanvas`, the element Glowjar's canvas draws a preview with
+//! (RFC-0077 §7).
+//!
+//! It shows one cell of the preview thread: the frame the cell last drew,
+//! drawn into a texture of its own by the engine (`RenderCtx::draw_frame`),
+//! at the canvas's zoom. It is woken when the cell draws a new frame, and
+//! hands the frame to the engine once; every frame after draws the texture
+//! as it was left. While `live`, the pointer and the keys it is given go to
+//! the preview.
+
+use std::sync::Arc;
+
+use byard::render::{
+    AttachCtx, Event, EventCtx, FrameSize, Handled, Layout, NativeView, RenderCtx, TextureKey,
+};
+use byard_core::platform::{EventKind, InputEvent};
+
+use super::host::PreviewHost;
+
+/// The one texture a canvas draws into.
+const TEXTURE: TextureKey = TextureKey::new(1);
+
+/// One preview on the canvas.
+#[byard::native_view(name = "PreviewCanvas")]
+#[derive(Default)]
+pub struct PreviewCanvas {
+    /// The cell it shows, by its id.
+    #[prop]
+    cell: String,
+    /// Window pixels per pixel of the preview.
+    #[prop]
+    zoom: f32,
+    /// Whether the pointer and the keys go to the preview.
+    #[prop]
+    live: bool,
+    /// Whether it takes the keyboard: while live.
+    #[prop]
+    focusable: bool,
+    host: Option<Arc<PreviewHost>>,
+    wake: Option<byard::Wake>,
+    /// The cell it asked to be woken for.
+    watching: String,
+    /// The version of the frame the texture holds, 0 for none.
+    shown: u64,
+    /// The zoom the texture was drawn at.
+    drawn_zoom: f32,
+    /// The size of the frame in the texture.
+    size: (f32, f32),
+}
+
+impl PreviewCanvas {
+    /// The zoom, or 1 when none was given.
+    fn zoom(&self) -> f32 {
+        if self.zoom.is_finite() && self.zoom > 0.0 {
+            self.zoom
+        } else {
+            1.0
+        }
+    }
+}
+
+impl NativeView for PreviewCanvas {
+    fn attach(&mut self, cx: &AttachCtx<'_>) {
+        self.host = cx.shared::<PreviewHost>();
+        self.wake = Some(cx.wake());
+    }
+
+    fn render(&mut self, layout: Layout, cx: &mut RenderCtx<'_>) {
+        let Some(host) = self.host.as_ref() else {
+            return;
+        };
+        if self.watching != self.cell {
+            if let Some(wake) = &self.wake {
+                host.watch(&self.cell, wake.clone());
+            }
+            self.watching.clone_from(&self.cell);
+            self.shown = 0;
+        }
+        let zoom = self.zoom();
+        if zoom.to_bits() != self.drawn_zoom.to_bits() {
+            // A new zoom is a texture of another size: the frame is drawn
+            // into it again.
+            self.shown = 0;
+        }
+        match host.frame_after(&self.cell, self.shown) {
+            Some(shown) => {
+                self.shown = shown.version;
+                self.size = shown.size;
+                self.drawn_zoom = zoom;
+                let size = FrameSize::new(shown.size, zoom);
+                cx.draw_frame(
+                    TEXTURE,
+                    Some(&shown.frame),
+                    size,
+                    frame_rect(layout, shown.size, zoom),
+                );
+            }
+            None if self.shown > 0 => {
+                let size = FrameSize::new(self.size, zoom);
+                cx.draw_frame(TEXTURE, None, size, frame_rect(layout, self.size, zoom));
+            }
+            None => {}
+        }
+    }
+
+    fn on_event(&mut self, event: &Event, _layout: Layout, cx: &mut EventCtx) -> Handled {
+        if !self.live {
+            return Handled::No;
+        }
+        let Some(host) = self.host.as_ref() else {
+            return Handled::No;
+        };
+        let zoom = self.zoom();
+        let input = InputEvent {
+            surface: byard_core::SurfaceId::MAIN,
+            kind: event.kind,
+            pos: (event.local.0 / zoom, event.local.1 / zoom),
+            delta: event.delta,
+            payload: event.payload.clone(),
+            mods: event.modifiers,
+            button: event.button,
+            pointer: event.pointer,
+            clicks: event.clicks,
+            physical: event.physical,
+            repeat: event.repeat,
+            ..InputEvent::default()
+        };
+        if matches!(event.kind, EventKind::PointerMove | EventKind::PointerDown) {
+            cx.set_cursor(byard::render::CursorIcon::Default);
+        }
+        host.input(&self.cell, vec![input]);
+        Handled::Yes
+    }
+
+    fn on_texture_lost(&mut self, _key: TextureKey) {
+        self.shown = 0;
+    }
+}
+
+/// Where a frame of `size` logical pixels goes at `zoom`, from the top left
+/// of the element's box.
+fn frame_rect(layout: Layout, size: (f32, f32), zoom: f32) -> Layout {
+    Layout::new([layout.rect[0], layout.rect[1], size.0 * zoom, size.1 * zoom])
+}

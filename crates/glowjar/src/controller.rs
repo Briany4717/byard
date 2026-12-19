@@ -22,7 +22,7 @@ pub struct Failure {
 }
 
 impl Failure {
-    fn new(kind: &str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(kind: &str, message: impl Into<String>) -> Self {
         Self {
             kind: kind.to_string(),
             message: message.into(),
@@ -386,7 +386,7 @@ fn describe(path: &Path) -> (PathBuf, String, Option<PathBuf>, String) {
 /// The path of tree id `id` under `root`, refusing an id that would leave
 /// it (`..`, an absolute path): the view names files by id, and an id is
 /// never a way out of the project.
-fn inside(root: &Path, id: &str) -> Result<PathBuf, Failure> {
+pub(crate) fn inside(root: &Path, id: &str) -> Result<PathBuf, Failure> {
     let file = id.split('#').next().unwrap_or(id);
     let mut path = root.to_path_buf();
     for part in file.split('/') {

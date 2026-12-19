@@ -10,7 +10,9 @@
 //! The running apps come through [`running::AppSource`], the boundary the
 //! inspect client (RFC-0077 §1, issue G06) plugs into.
 
+pub mod canvas;
 pub mod controller;
+pub mod designer;
 pub mod discovery;
 pub mod layout;
 pub mod problems;
@@ -19,6 +21,7 @@ pub mod source;
 pub mod tree;
 
 pub use controller::{Glowjar, Start};
+pub use designer::Designer;
 
 /// Glowjar's application id: its window class, and the name of its data
 /// directory.
@@ -34,9 +37,17 @@ pub fn app(start: Start) -> byard::App {
 /// directory and a source of running apps of its own.
 #[must_use]
 pub fn with(jar: Glowjar) -> byard::App {
-    byard::App::new(env!("CARGO_MANIFEST_DIR"))
+    let designer = Designer::new();
+    let app = byard::App::new(env!("CARGO_MANIFEST_DIR"))
         .title("Glowjar")
         .size(1280, 800)
         .app_id(APP_ID)
-        .provide(jar)
+        .native_view::<canvas::view::PreviewCanvas>()
+        .provide(jar);
+    // The canvas's native views draw the frames of the controller's preview
+    // thread. Without one, the canvas says the previews cannot run.
+    match designer.host() {
+        Some(host) => app.share(host).provide(designer),
+        None => app.provide(designer),
+    }
 }

@@ -20,8 +20,12 @@ byard-project  = { workspace = true }
 serde_json     = { workspace = true }
 # The channel a watch wakes the running-apps stream through, and its recheck.
 tokio          = { workspace = true, features = ["sync", "time"] }
-# Watching the discovery directory (RFC-0077 §1).
+# Watching the discovery directory (RFC-0077 §1) and the project's files.
 notify         = { workspace = true }
+# The engine's frames, records and events the canvas hands its previews.
+byard-core     = { workspace = true }
+# The orders the canvas's planning thread sends its lanes.
+crossbeam-channel = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 # The user id the discovery directory is checked against, and whether a
@@ -31,7 +35,6 @@ rustix = { workspace = true, features = ["process"] }
 # The tests read Glowjar as its runtime does (the project, then the program)
 # and drive it through the interpreter, with no window.
 [dev-dependencies]
-byard-core = { workspace = true }
 # The budget test reads its ceilings from ci/budgets.toml.
 toml       = { workspace = true }
 # The shot test reads the picture it took.

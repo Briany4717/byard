@@ -131,3 +131,10 @@ heading = { size = 13, family = "display", weight = "medium" }
 display = { size = 26, family = "display", weight = "medium" }
 code = { size = 13, family = "mono", weight = "regular" }
 code_small = { size = 12, family = "mono", weight = "regular" }
+
+# The canvas's preview, drawn by the Rust half (crates/glowjar/src/canvas/view.rs).
+[native_views.PreviewCanvas]
+cell = "str"
+zoom = "float"
+live = "bool"
+focusable = "bool"

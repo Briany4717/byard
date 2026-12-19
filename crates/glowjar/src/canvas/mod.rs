@@ -1,0 +1,27 @@
+//! The design canvas (RFC-0077 §7, RFC-0078): the previews of the file in
+//! focus, drawn by Glowjar itself.
+//!
+//! - [`project`] resolves the project with the texts Glowjar holds in place
+//!   of its files.
+//! - [`made_up`] makes values for a view that has no preview.
+//! - [`variants`] says which sizes and schemes a preview is shown in.
+//! - [`host`] plans the cells and hands them to the lanes, the threads
+//!   that run them: one interpreter per preview and variant, reloaded in
+//!   place on a change.
+//! - [`view`] is `PreviewCanvas`, the native view that draws one of them.
+
+pub mod cell;
+pub mod edits;
+pub mod host;
+mod lane;
+pub mod made_up;
+mod outputs;
+mod plan;
+pub mod project;
+pub mod state;
+pub mod variants;
+pub mod view;
+
+pub use host::{PreviewHost, Show, Shown};
+pub use state::{CanvasState, CellState};
+pub use variants::{SizePreset, Variant, VariantSet};

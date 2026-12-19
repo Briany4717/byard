@@ -356,21 +356,34 @@ Native schema 4 accepts the following constructs.
 - Components with scalar or record arguments and bindings, `when` branches,
   `Text` and `Button`. State needs a stable mount outside conditional and
   repeated content.
-- Button assignments (including whole-record assignments, record field writes
-  and list element writes), increments, decrements, local bindings, conditional
-  blocks and named actions without parameters.
-- Keyed lists of strings or supported records (`for item in items key item.id`,
-  where the key is a `Str` or `Int` field) with `push`, `removeAt` and indexed
-  item writes (`items[i] = ...`, `items[i].field = ...`, `items[i].count += 1`),
-  including computed items. Constant literal lists borrow static storage on
-  mount without allocating. Keep keys unique and use noninteractive content
-  inside loops.
+- Button assignments (including whole-record assignments, record field writes,
+  whole-list assignments and list element writes), increments, decrements, local
+  bindings, conditional blocks and named actions without parameters.
+- Lists of integers, booleans, strings or supported records as `var` state,
+  `let` constants, component parameters (including `bind`) and pure file-level
+  helper parameters and return values. Constant literal lists borrow static
+  storage on mount without allocating. Keyed loops accept `Str` or `Int` items
+  (`for x in xs key x`, `for i, x in xs key x`) and record `Str`/`Int` fields
+  (`for item in items key item.id`, `for i, item in items key item.id`). Pure list operations include
+  `.len`, index reads (`xs[i]`, `items[i].field`, matching the interpreter's
+  `none`/empty fallback when out of range), `??` coalescing on optional results,
+  `+` concatenation, `==`/`!=`, `contains`, `indexOf`, `first`, `last`, `get`,
+  `min`, `max`, `sum` (integers, wrapping in 2026 and saturating in 2027),
+  `join`, `reverse`, `sort`, `unique`, `take`, `skip`, `slice`, `push`,
+  `removeAt`, `insertAt` and `updateAt`. Actions mutate lists in place with
+  `push`, `removeAt`, `insertAt`, `updateAt`, indexed writes (`xs[i] = ...`,
+  `xs[i] += n`, `items[i].field = ...`, `items[i].count += 1`) and whole-list
+  assignment (including clearing with `xs = []`), setting `update.changed` only
+  when state changes and preserving no-op and overflow rules. Keep keys unique
+  and use noninteractive content inside loops.
 - A root `Column` with literal padding and gap, and literal row width, height,
   text size and color. A `Row` places labels and buttons in equal-width cells with an optional gap. Nested plain columns flow vertically. Labels use one line.
 
-This backend still lacks general layout, floating-point values, optional,
-recursive, and uninstantiated generic records, contexts, maps, sets, enums,
-controllers, navigation, async effects, streams and multiple surfaces.
+This backend still lacks general layout, floating-point values, nested lists,
+lists of optional values, optional, recursive, and uninstantiated generic
+records, contexts, maps, sets, enums, lambda list methods (`map`, `filter`,
+`reduce`, etc.), anonymous shapes (`enumerate`, `zip`), controllers,
+navigation, async effects, streams and multiple surfaces.
 Unsupported operations stop the build.
 The optional source map starts with schema and edition, then package names and
 tab-separated site records with kind, global start and end offsets, quoted filename,

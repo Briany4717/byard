@@ -11,7 +11,7 @@ use crate::infer::member_span;
 use crate::parser::ast::{ElementNode, Expr, Member, StrPart, Type, ViewDecl};
 use crate::resolve::{ResolvedProgram, line_col};
 use crate::symbol::Symbol;
-use expr::{Expressions, Kind, Lists, Scope, Value};
+use expr::{ElemKind, Expressions, Kind, Scope, Value};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -22,22 +22,15 @@ type Failure = (Span, &'static str);
 struct Bindings<'a> {
     values: Scope<'a>,
     writable: HashSet<Symbol>,
-    lists: Lists<'a>,
     list_literals: HashMap<usize, &'a [Expr]>,
     callbacks: HashMap<Symbol, &'a Expr>,
-}
-
-enum FieldInit {
-    Code(String),
-    Value(usize),
 }
 
 #[derive(Default)]
 struct Model {
     integers: Vec<usize>,
-    fields: Vec<(String, String, FieldInit)>,
+    fields: Vec<(String, String, usize)>,
     actions: Vec<String>,
-    statics: Vec<String>,
     methods: String,
     visit: String,
     layout: Option<(f32, f32)>,
@@ -181,11 +174,18 @@ impl<'a> Lower<'a> {
                     }
                     env.writable.insert(param.name.clone());
                 }
-                self.expressions
-                    .compile_in(&arg.value, &parent.values, &parent.lists, expected)?
+                let val = self
+                    .expressions
+                    .compile_in(&arg.value, &parent.values, expected)?;
+                if param.bind
+                    && let Some(&items) = parent.list_literals.get(&val.code)
+                {
+                    env.list_literals.insert(val.code, items);
+                }
+                val
             } else if let Some(default) = &param.default {
                 self.expressions
-                    .compile_in(default, &env.values, &env.lists, expected)?
+                    .compile_in(default, &env.values, expected)?
             } else {
                 return Err((param.span, "missing component argument"));
             };
@@ -193,6 +193,12 @@ impl<'a> Lower<'a> {
                 return Err((
                     param.span,
                     "optional parameters need an optional native value",
+                ));
+            }
+            if value.optional {
+                return Err((
+                    param.span,
+                    "optional value cannot be passed to a non-optional component parameter",
                 ));
             }
             self.expressions.check_type(value.kind, param.ty.as_ref())?;
@@ -221,21 +227,24 @@ impl<'a> Lower<'a> {
                         .as_ref()
                         .map(|t| self.expressions.kind_from_type(t))
                         .transpose()?;
-                    let mut value =
-                        self.expressions
-                            .compile_in(init, &env.values, &env.lists, expected)?;
+                    let mut value = self.expressions.compile_in(init, &env.values, expected)?;
                     self.expressions.check_type(value.kind, ty.as_ref())?;
                     if self.row.is_none() {
                         let id = self.model.methods.len();
-                        let ty = self.expressions.rust_type(value.kind);
+                        let ret_ty = self.expressions.rust_value_type(value.kind, value.optional);
+                        let is_opt = value.optional;
                         let _ = writeln!(
                             self.model.methods,
-                            "#[allow(dead_code)] fn computed_{id}(&self) -> {ty} {{ {} }}",
+                            "#[allow(dead_code)] fn computed_{id}(&self) -> {ret_ty} {{ {} }}",
                             self.expressions.owned(value)
                         );
-                        value = self
-                            .expressions
-                            .value(value.kind, format!("self.computed_{id}()"));
+                        value = if is_opt {
+                            self.expressions
+                                .value_opt(value.kind, format!("self.computed_{id}()"))
+                        } else {
+                            self.expressions
+                                .value(value.kind, format!("self.computed_{id}()"))
+                        };
                     }
                     env.values.insert(Cow::Borrowed(name), value);
                 }
@@ -258,66 +267,41 @@ impl<'a> Lower<'a> {
         }
         self.model.sites.push(("state", init.span()));
         let id = self.model.fields.len();
-        if let Expr::Array(items, _) = init {
-            let elem_kind = if let Some(ty) = ty {
-                self.expressions.list_elem_from_type(ty)?
-            } else {
-                match items.first() {
-                    Some(first_expr @ Expr::Record { .. }) => {
-                        self.expressions.compile(first_expr, &Scope::new())?.kind
-                    }
-                    Some(Expr::StrLit(..)) => Kind::Str,
-                    Some(other) => {
-                        return Err((other.span(), "expected a list of strings or records"));
-                    }
-                    None => return Err((init.span(), "empty list needs a type annotation")),
-                }
-            };
-            let (field_ty, field_init) = if elem_kind == Kind::Str {
-                let list_name = self.literal_list(items)?;
-                (
-                    "std::borrow::Cow<'static, [Str]>".to_owned(),
-                    format!("std::borrow::Cow::Borrowed(&{list_name})"),
-                )
-            } else {
-                let rec_ty = self.expressions.rust_type(elem_kind);
-                let init_code = self.record_list(items, elem_kind)?;
-                (format!("std::borrow::Cow<'static, [{rec_ty}]>"), init_code)
-            };
-            self.model
-                .fields
-                .push((format!("list_{id}"), field_ty, FieldInit::Code(field_init)));
-            env.lists.insert(name, (id, elem_kind));
-            env.list_literals.insert(id, items.as_slice());
-            let len_val = self
-                .expressions
-                .value(Kind::Int, format!("(self.list_{id}.len() as i64)"));
-            env.values.insert(
-                Cow::Owned(Symbol::intern(&format!("{}.len", name.as_str()))),
-                len_val,
-            );
-            return Ok(());
-        }
         let expected = ty.map(|t| self.expressions.kind_from_type(t)).transpose()?;
-        let value = self
-            .expressions
-            .compile_in(init, &Scope::new(), &Lists::new(), expected)?;
+        let value = self.expressions.compile_in(init, &Scope::new(), expected)?;
+        if value.optional {
+            return Err((init.span(), "optional value cannot be stored in state"));
+        }
         self.expressions.check_type(value.kind, ty)?;
-        let place = if value.kind == Kind::Int {
+        let slot_val = if value.kind == Kind::Int {
             let slot = self.model.integers.len();
             self.model.integers.push(value.code);
-            format!("self.state[{slot}]")
+            self.expressions
+                .place(value.kind, format!("self.state[{slot}]"))
+        } else if matches!(value.kind, Kind::List(_)) {
+            let field_name = format!("list_{id}");
+            let place = format!("self.{field_name}");
+            self.model.fields.push((
+                field_name,
+                self.expressions.rust_type(value.kind),
+                value.code,
+            ));
+            let slot_val = self.expressions.place(value.kind, place);
+            if let Expr::Array(items, _) = init {
+                env.list_literals.insert(slot_val.code, items.as_slice());
+            }
+            slot_val
         } else {
             debug_assert!(!value.place);
             self.model.fields.push((
                 format!("slot_{id}"),
                 self.expressions.rust_type(value.kind),
-                FieldInit::Value(value.code),
+                value.code,
             ));
-            format!("self.slot_{id}")
+            self.expressions
+                .place(value.kind, format!("self.slot_{id}"))
         };
         env.writable.insert(name.clone());
-        let slot_val = self.expressions.place(value.kind, place);
         env.values.insert(Cow::Borrowed(name), slot_val);
         Ok(())
     }
@@ -378,13 +362,19 @@ impl<'a> Lower<'a> {
                 els,
                 ..
             } => {
-                let test = self
-                    .expressions
-                    .compile_in(cond, &env.values, &env.lists, None)?;
+                let test = self.expressions.compile_in(cond, &env.values, None)?;
                 if test.kind != Kind::Bool {
                     return Err((cond.span(), "expected a Boolean condition"));
                 }
-                let _ = writeln!(self.model.visit, "if {} {{", self.expressions.code(test));
+                if test.optional {
+                    let _ = writeln!(
+                        self.model.visit,
+                        "if matches!({}, Some(true)) {{",
+                        self.expressions.code(test)
+                    );
+                } else {
+                    let _ = writeln!(self.model.visit, "if {} {{", self.expressions.code(test));
+                }
                 self.dynamic += 1;
                 for child in then {
                     self.member(child, env, false)?;
@@ -406,42 +396,39 @@ impl<'a> Lower<'a> {
                 body,
                 ..
             } if self.row.is_none() => {
-                let (source, elem_kind, literal_items) = match iter {
-                    Expr::Array(items, _) => match items.first() {
-                        Some(first_expr @ Expr::Record { .. }) => {
-                            let first = self.expressions.compile(first_expr, &Scope::new())?;
-                            let Kind::Record(rec_id) = first.kind else {
-                                return Err((iter.span(), "expected a string or record list"));
-                            };
-                            let init_code = self.record_list(items, Kind::Record(rec_id))?;
-                            (
-                                format!("{init_code}.iter()"),
-                                Kind::Record(rec_id),
-                                Some(items.as_slice()),
-                            )
-                        }
-                        _ => (
-                            format!("{}.iter()", self.literal_list(items)?),
-                            Kind::Str,
-                            None,
-                        ),
-                    },
-                    Expr::Ident(name, _) if env.lists.contains_key(name) => {
-                        let (id, kind) = env.lists[name];
-                        let lits = env.list_literals.get(&id).copied();
-                        (format!("self.list_{id}.iter()"), kind, lits)
-                    }
-                    _ => return Err((iter.span(), "expected a string or record list")),
+                let iter_val = self.expressions.compile_in(iter, &env.values, None)?;
+                if iter_val.optional {
+                    return Err((iter.span(), "cannot iterate over an optional list"));
+                }
+                let Kind::List(elem_kind) = iter_val.kind else {
+                    return Err((iter.span(), "expected a list"));
                 };
-                let (loop_var, row_key) = match (elem_kind, key_expr) {
-                    (Kind::Str, Expr::Ident(key, _)) if key == var => {
-                        ("key", "Key::Str(key)".to_owned())
+                let literal_items = if iter_val.place {
+                    env.list_literals.get(&iter_val.code).copied()
+                } else if let Expr::Array(items, _) = iter {
+                    Some(items.as_slice())
+                } else {
+                    None
+                };
+                let source = format!("({}).iter()", self.expressions.code(iter_val));
+                let row_key = match (elem_kind, key_expr) {
+                    (ElemKind::Str, Expr::Ident(key, _)) if key == var => {
+                        if let Some(items) = literal_items {
+                            check_scalar_literal_keys(items, elem_kind)?;
+                        }
+                        "Key::Str(item)".to_owned()
                     }
-                    (Kind::Record(rec_id), _) => {
+                    (ElemKind::Int, Expr::Ident(key, _)) if key == var => {
+                        if let Some(items) = literal_items {
+                            check_scalar_literal_keys(items, elem_kind)?;
+                        }
+                        "Key::Int(*item)".to_owned()
+                    }
+                    (ElemKind::Record(rec_id), _) => {
                         let path = field_path(key_expr, var)
                             .ok_or((key_expr.span(), "expected a key field on the loop item"))?;
                         let mut cur = Kind::Record(rec_id);
-                        let mut access = String::from("(*_item)");
+                        let mut access = String::from("(*item)");
                         for segment in &path {
                             let Kind::Record(cur_id) = cur else {
                                 return Err((
@@ -469,24 +456,24 @@ impl<'a> Lower<'a> {
                         if let Some(items) = literal_items {
                             check_record_literal_keys(items, &path, cur)?;
                         }
-                        ("_item", row_key)
+                        row_key
                     }
                     _ => {
                         return Err((
                             key_expr.span(),
-                            "expected a native element, when or for item in list key item",
+                            "loop key must be a Str or Int item or field",
                         ));
                     }
                 };
                 let mut nested = env.clone();
-                let item_place = self.expressions.place(elem_kind, format!("*{loop_var}"));
+                let item_place = self.expressions.place(elem_kind.to_kind(), "*item");
                 nested.values.insert(Cow::Borrowed(var), item_place);
                 let pattern = if let Some(index) = index {
-                    let idx_val = self.expressions.value(Kind::Int, "(_index as i64)");
+                    let idx_val = self.expressions.value(Kind::Int, "(index as i64)");
                     nested.values.insert(Cow::Borrowed(index), idx_val);
-                    format!("(_index,{loop_var}) in {source}.enumerate()")
+                    format!("(index,item) in {source}.enumerate()")
                 } else {
-                    format!("{loop_var} in {source}")
+                    format!("item in {source}")
                 };
                 let _ = writeln!(self.model.visit, "for {pattern} {{");
                 self.row = Some((self.site, row_key));
@@ -562,25 +549,23 @@ impl<'a> Lower<'a> {
                         let _ = write!(args, "{text:?}");
                     }
                     StrPart::Interp(expr, spec) => {
-                        self.expressions.compile_interp(
-                            expr,
-                            *spec,
-                            &env.values,
-                            &env.lists,
-                            &mut args,
-                        )?;
+                        self.expressions
+                            .compile_interp(expr, *spec, &env.values, &mut args)?;
                     }
                 }
                 count += 1;
             }
         } else {
-            let value = self
-                .expressions
-                .compile_in(&arg.value, &env.values, &env.lists, None)?;
+            let value = self.expressions.compile_in(&arg.value, &env.values, None)?;
             if value.kind != Kind::Str {
                 return Err(error);
             }
-            args.push_str(self.expressions.code(value));
+            if value.optional {
+                self.expressions.mark_show_opt();
+                let _ = write!(args, "ByldShowOpt({})", self.expressions.owned(value));
+            } else {
+                args.push_str(self.expressions.code(value));
+            }
             count = 1;
         }
         let label = format!("format_args!({:?}, {args})", "{}".repeat(count));
@@ -608,53 +593,6 @@ impl<'a> Lower<'a> {
         let _ = writeln!(self.model.visit, "send({node}, {style}, {cell:?});");
         self.site += 1;
         Ok(())
-    }
-
-    /// Place literal list items in a static array, so mounting a list borrows
-    /// it without allocating.
-    fn literal_list(&mut self, items: &[Expr]) -> Result<String, Failure> {
-        let keys = keys(items)?;
-        let id = self.model.statics.len();
-        let items = keys
-            .iter()
-            .map(|key| format!("Str::Borrowed({key:?})"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        self.model.statics.push(format!(
-            "static LIST_{id}: [Str; {}] = [{items}];\n",
-            keys.len()
-        ));
-        Ok(format!("LIST_{id}"))
-    }
-
-    /// Place constant record list items in a static array, falling back to an
-    /// owned vector only when an element contains a non-constant expression.
-    fn record_list(&mut self, items: &[Expr], elem_kind: Kind) -> Result<String, Failure> {
-        let mut joined = String::new();
-        let all_const = items.iter().all(expr::is_const_record_item);
-        for (i, item) in items.iter().enumerate() {
-            let val =
-                self.expressions
-                    .compile_in(item, &Scope::new(), &Lists::new(), Some(elem_kind))?;
-            if val.kind != elem_kind {
-                return Err((item.span(), "record list item type mismatch"));
-            }
-            if i > 0 {
-                joined.push_str(", ");
-            }
-            joined.push_str(&self.expressions.owned(val));
-        }
-        if all_const {
-            let id = self.model.statics.len();
-            let rec_ty = self.expressions.rust_type(elem_kind);
-            self.model.statics.push(format!(
-                "static LIST_{id}: [{rec_ty}; {}] = [{joined}];\n",
-                items.len()
-            ));
-            Ok(format!("std::borrow::Cow::Borrowed(&LIST_{id})"))
-        } else {
-            Ok(format!("std::borrow::Cow::Owned(vec![{joined}])"))
-        }
     }
 }
 
@@ -738,24 +676,45 @@ fn check_record_literal_keys(items: &[Expr], path: &[&str], key_kind: Kind) -> R
     Ok(())
 }
 
-fn keys(items: &[Expr]) -> Result<Vec<&str>, Failure> {
-    let mut seen = HashSet::new();
-    items
-        .iter()
-        .map(|item| {
-            let err = (item.span(), "expected literal string keys");
-            let Expr::StrLit(parts, _) = item else {
-                return Err(err);
-            };
-            let key = match parts.as_slice() {
-                [] => "",
-                [StrPart::Text(s)] => s.as_str(),
-                _ => return Err(err),
-            };
-            if !seen.insert(key) {
-                return Err((item.span(), "duplicate row key"));
+fn check_scalar_literal_keys(items: &[Expr], elem: ElemKind) -> Result<(), Failure> {
+    let mut seen_str = HashSet::new();
+    let mut seen_int = HashSet::new();
+    for item in items {
+        match elem {
+            ElemKind::Str => {
+                let Expr::StrLit(parts, _) = item else {
+                    continue;
+                };
+                let key = match parts.as_slice() {
+                    [] => "",
+                    [StrPart::Text(s)] => s.as_str(),
+                    _ => continue,
+                };
+                if !seen_str.insert(key) {
+                    return Err((item.span(), "duplicate row key"));
+                }
             }
-            Ok(key)
-        })
-        .collect()
+            ElemKind::Int => {
+                let key = match item {
+                    Expr::IntLit(n, _) => *n,
+                    Expr::Unary {
+                        op: crate::parser::ast::UnOp::Neg,
+                        rhs,
+                        ..
+                    } => {
+                        let Expr::IntLit(n, _) = rhs.as_ref() else {
+                            continue;
+                        };
+                        n.wrapping_neg()
+                    }
+                    _ => continue,
+                };
+                if !seen_int.insert(key) {
+                    return Err((item.span(), "duplicate row key"));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }

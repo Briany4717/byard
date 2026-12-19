@@ -20,8 +20,10 @@ members = [
     "crates/byard-project",
     "crates/byard-shared",
     "crates/byard-webview",
-    # RFC-0077: the inspect protocol, shared by the server and its clients.
+    # RFC-0077: the inspect protocol, shared by the server and its clients,
+    # and the server a running app inspects itself through.
     "crates/byard-inspect-protocol",
+    "crates/byard-inspect",
     # Runnable two-layer apps: a `.byd` view plus the Rust controller half
     # (RFC-0028 §2). They are workspace members so `cargo test --workspace`
     # compiles them, which is what keeps the façade's public surface honest.
@@ -62,6 +64,7 @@ byard-macro    = { path = "crates/byard-macro", version = "0.2.0-beta.1" }
 byard-platform = { path = "crates/byard-platform", version = "0.2.0-beta.1" }
 byard-project  = { path = "crates/byard-project", version = "0.2.0-beta.1" }
 byard-shared   = { path = "crates/byard-shared", version = "0.2.0-beta.1" }
+byard-inspect  = { path = "crates/byard-inspect", version = "0.2.0-beta.1" }
 byard-inspect-protocol = { path = "crates/byard-inspect-protocol", version = "0.2.0-beta.1" }
 wgpu              = "29.0"
 pollster          = "0.4"

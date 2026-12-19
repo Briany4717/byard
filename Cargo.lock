@@ -711,6 +711,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "byard-inspect"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard-compiler",
+ "byard-core",
+ "byard-inspect-protocol",
+ "byard-project",
+ "rustc-hash 2.1.2",
+ "rustix 1.1.4",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "byard-inspect-protocol"
 version = "0.2.0-beta.1"
 dependencies = [

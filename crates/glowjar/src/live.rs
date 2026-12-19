@@ -21,8 +21,10 @@ use byard_inspect_protocol::{
 use crate::running::AppSource;
 
 pub mod sources;
+pub mod state;
 
 use sources::Sources;
+use state::{LiveCall, LiveState};
 
 /// How many messages the reader thread may be ahead of the stream before it
 /// waits, which leaves the app to hold the rest (and, past its own buffer,
@@ -171,6 +173,12 @@ pub struct Live {
     /// How many times picking has ended, by a press or `Escape`: a view
     /// that waits for a pick watches this move.
     pub picks: i64,
+    /// The state of the view instance that drew the inspected element.
+    pub state: LiveState,
+    /// The controller calls, newest last.
+    pub calls: Vec<LiveCall>,
+    /// Why the last write to a `var` was refused, or empty.
+    pub refused: String,
 }
 
 impl Live {
@@ -192,6 +200,9 @@ impl Live {
             hovered: 0,
             picked: 0,
             picks: 0,
+            state: LiveState::none(),
+            calls: Vec::new(),
+            refused: String::new(),
         }
     }
 }
@@ -205,6 +216,8 @@ struct Session {
     next_id: u64,
     /// The element whose layout and style are watched, 0 for none.
     inspected: u32,
+    /// The view instance whose state is watched.
+    instance: Option<u32>,
 }
 
 /// The one session Glowjar may have, shared by the stream that reads it and
@@ -275,6 +288,37 @@ impl Sessions {
         Ok(())
     }
 
+    /// Watches the state of view instance `inst` of the app `key` names,
+    /// in place of the one watched before.
+    ///
+    /// # Errors
+    ///
+    /// As [`send`](Self::send).
+    pub fn watch_state(&self, key: &str, inst: u32) -> Result<(), String> {
+        let previous = self.with_session(key, |s| s.instance.replace(inst))?;
+        if previous == Some(inst) {
+            return Ok(());
+        }
+        if let Some(previous) = previous {
+            self.send(key, |id| ClientMessage::Unwatch {
+                id,
+                what: Watch::State,
+                key: Some(previous),
+            })?;
+        }
+        self.send(key, |id| ClientMessage::Watch {
+            id,
+            what: Watch::State,
+            key: Some(inst),
+        })?;
+        Ok(())
+    }
+
+    /// The view instance whose state is watched in the app `key` names.
+    fn watched_instance(&self, key: &str) -> Option<u32> {
+        self.with_session(key, |s| s.instance).ok().flatten()
+    }
+
     /// The element inspected in the app `key` names, 0 for none.
     fn inspected(&self, key: &str) -> u32 {
         self.with_session(key, |s| s.inspected).unwrap_or(0)
@@ -306,6 +350,7 @@ impl Sessions {
             writer,
             next_id: 0,
             inspected: 0,
+            instance: None,
         }) {
             // A session left open by a stream that is still going away.
             let _ = old.writer.send(&ClientMessage::Bye);
@@ -552,6 +597,13 @@ impl Tree {
                 }
             }
             ServerMessage::Picked(picked) => Self::picked(&picked, live),
+            ServerMessage::State(info) => {
+                if sessions.watched_instance(&live.key) == Some(info.inst) {
+                    live.state = LiveState::from_info(info);
+                }
+            }
+            ServerMessage::Wrote(wrote) => live.refused = wrote.refused.unwrap_or_default(),
+            ServerMessage::Call(info) => state::apply_call(&mut live.calls, info),
             ServerMessage::Bye => {
                 live.message = format!("{} closed.", app_name(live));
                 "ended".clone_into(&mut live.status);

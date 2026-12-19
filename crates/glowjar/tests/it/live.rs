@@ -24,9 +24,9 @@ fn attached(name: &str, height: f32) -> (Glow, InspectedApp) {
     });
     glow.streams = 2;
     glow.tap("Attach");
-    glow.wait_until("the tree", Duration::from_secs(10), |g| {
-        g.shows("ProductList")
-    });
+    // `item 1` is a line of the element tree alone: the view names show in
+    // the project's tool windows too.
+    glow.wait_until("the tree", Duration::from_secs(10), |g| g.shows("item 1"));
     (glow, app)
 }
 

@@ -50,6 +50,26 @@ type LiveElement = {
     states: List<Str>,
 }
 
+// One binding of the watched view instance; `edit` is a `var`'s value as
+// JSON, empty for the rest.
+type LiveBinding = { name: Str, kind: Str, value: Str, edit: Str }
+
+// The state of the view instance that drew the inspected element; `inst` is
+// -1 while none is watched.
+type LiveState = { inst: Int, bindings: List<LiveBinding> }
+
+// A controller call on the timeline.
+type LiveCall = {
+    call: Int,
+    name: Str,
+    args: Str,
+    status: Str,
+    result: Str,
+    at: Int,
+    ms: Int,
+    items: Int,
+}
+
 // What the controller streams while Glowjar is attached.
 type Live = {
     key: Str,
@@ -68,7 +88,12 @@ type Live = {
     hovered: Int,
     picked: Int,
     picks: Int,
+    state: LiveState,
+    calls: List<LiveCall>,
+    refused: Str,
 }
+
+let noState: LiveState = { inst: -1, bindings: [] }
 
 let noElement: LiveElement = { handle: 0, inputs: [], boxes: [], resolved: [], states: [] }
 
@@ -104,6 +129,13 @@ store Inspector {
     picks: Int = 0
     // Whether the app tints the inspected element's padding and gaps.
     outline: Bool = false
+    // The state of the inspected element's view instance, the app's calls
+    // while they are recorded, and why the last write was refused.
+    state: LiveState = noState
+    calls: List<LiveCall> = []
+    refused: Str = ""
+    // What the lower pane shows: "attributes" or "calls".
+    pane: Str = "attributes"
 }
 
 // "1100 × 720", or "" before the size is known.
@@ -129,6 +161,10 @@ View LiveLink(key: Str) {
         ins.picking = false
         ins.hovered = 0
         ins.picks = 0
+        ins.state = noState
+        ins.calls = []
+        ins.refused = ""
+        ins.pane = "attributes"
         jar.attachApp(key)
         each reply => {
             let live = reply as Live
@@ -144,16 +180,21 @@ View LiveLink(key: Str) {
             ins.files = live.files
             ins.element = live.element
             ins.hovered = live.hovered
+            ins.state = live.state
+            ins.calls = live.calls
+            ins.refused = live.refused
             if live.picks != ins.picks {
                 ins.picks = live.picks
                 ins.picking = false
                 if live.picked != 0 {
                     let id = "e{live.picked}"
-                    let above = live.rows.filter(r => r.id == id).get(0)?.ancestors ?? []
+                    let row = live.rows.filter(r => r.id == id).get(0)
+                    let above = row?.ancestors ?? []
                     ins.selected = id
                     ins.closed = ins.closed.filter(c => !above.contains(c))
                     ins.inspected = live.picked
                     jar.inspectElement(key, live.picked, ins.outline)
+                    jar.watchState(key, row?.inst ?? 0)
                 }
             }
         }
@@ -303,6 +344,8 @@ View TreeLine(node: LiveRow, depth: Int, searching: Bool) {
             ins.selected = node.id
             ins.inspected = node.handle
             jar.inspectElement(ins.key, node.handle, ins.outline)
+                err e => { act.notify(e.message, "error") }
+            jar.watchState(ins.key, node.inst)
                 err e => { act.notify(e.message, "error") }
         },
     ] {

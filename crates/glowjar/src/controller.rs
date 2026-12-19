@@ -283,6 +283,64 @@ impl Glowjar {
             .map_err(|e| Failure::new("inspect", e))
     }
 
+    /// Watches the state of view instance `inst` of the attached app `key`:
+    /// it comes in the session's stream.
+    #[allow(clippy::needless_pass_by_value)]
+    fn watch_state(&self, key: String, inst: i64) -> Result<(), Failure> {
+        let inst = u32::try_from(inst)
+            .map_err(|_| Failure::new("inspect", format!("{inst} is not a view instance")))?;
+        self.parts
+            .sessions
+            .watch_state(&key, inst)
+            .map_err(|e| Failure::new("inspect", e))
+    }
+
+    /// Writes `text` to the `var` `name` of view instance `inst` of the
+    /// attached app `key`: as JSON when it reads as JSON (`5`, `true`,
+    /// `"text"`, `[1, 2]`), else as the text itself. Whether the app took it
+    /// comes in the session's stream.
+    #[allow(clippy::needless_pass_by_value)]
+    fn write_var(&self, key: String, inst: i64, name: String, text: String) -> Result<(), Failure> {
+        let instance = u32::try_from(inst)
+            .map_err(|_| Failure::new("inspect", format!("{inst} is not a view instance")))?;
+        let value = serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text));
+        self.parts
+            .sessions
+            .send(&key, |id| byard_inspect_protocol::ClientMessage::WriteVar {
+                id,
+                instance,
+                name,
+                value,
+            })
+            .map(|_| ())
+            .map_err(|e| Failure::new("inspect", e))
+    }
+
+    /// Turns the attached app `key`'s call log on or off.
+    #[allow(clippy::needless_pass_by_value)]
+    fn watch_calls(&self, key: String, on: bool) -> Result<(), Failure> {
+        let what = byard_inspect_protocol::Watch::Calls;
+        self.parts
+            .sessions
+            .send(&key, |id| {
+                if on {
+                    byard_inspect_protocol::ClientMessage::Watch {
+                        id,
+                        what,
+                        key: None,
+                    }
+                } else {
+                    byard_inspect_protocol::ClientMessage::Unwatch {
+                        id,
+                        what,
+                        key: None,
+                    }
+                }
+            })
+            .map(|_| ())
+            .map_err(|e| Failure::new("inspect", e))
+    }
+
     /// Opens byte `start` of the file `path` of the project at `root` (or of
     /// one of its packages, when not `editable`) in the user's editor, and
     /// says what it ran.

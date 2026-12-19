@@ -49,6 +49,19 @@ View ElementAttributes(project: Str) {
                             StyleLine(entry: s, project: project)
                         }
                     }
+                    when ins.state.inst >= 0 {
+                        AttributeGroup(
+                            title: ins.state.inst == 0 ? "State of the root view" : "State",
+                            count: ins.state.bindings.len,
+                        ) {
+                            for b in ins.state.bindings key b.name {
+                                StateLine(binding: b, inst: ins.state.inst)
+                            }
+                            when ins.refused != "" {
+                                Text(ins.refused) #[typo: t.uiSmall, color: t.bad]
+                            }
+                        }
+                    }
                     BoxModel(boxes: el.boxes)
                     AttributeGroup(title: "Layout", count: el.inputs.len) {
                         for f in el.inputs key f.name {
@@ -188,6 +201,77 @@ View StyleLine(entry: LiveStyle, project: Str) {
                         err e => { act.notify(e.message, "error") }
                 },
             ]
+        }
+    }
+}
+
+// One binding of the watched view instance: its name, coloured by its kind,
+// and its value. A `var`'s value can be edited: a press opens a field, and
+// Enter writes what it holds to the app.
+View StateLine(binding: LiveBinding, inst: Int) {
+    inject Theme as t
+    inject Glowjar as jar
+    inject Do as act
+    inject Inspector as ins
+
+    var editing = false
+    var draft = ""
+    let ink = match binding.kind {
+        "var" => t.synKeyword,
+        "param" => t.synVariable,
+        "inject" => t.synClass,
+        else => t.synFunction,
+    }
+
+    Row #[
+        gap: 8,
+        align: center,
+        height: 24,
+        a11y_role: list_item,
+        a11y_label: "{binding.kind} {binding.name} {binding.value}",
+    ] {
+        Text(binding.kind) #[typo: t.uiSmall, color: t.text3, width: 40, wrap: false]
+        Text(binding.name) #[typo: t.codeSmall, color: ink, width: 96, wrap: false]
+        when editing {
+            TextField #[
+                bind: draft,
+                autofocus: true,
+                grow: 1,
+                height: 22,
+                typo: t.codeSmall,
+                color: t.text1,
+                a11y_label: "New value of {binding.name}",
+                submit => {
+                    editing = false
+                    jar.writeVar(ins.key, inst, binding.name, draft)
+                        err e => { act.notify(e.message, "error") }
+                },
+            ]
+        } else {
+            when binding.kind == "var" {
+                Text(binding.value) #[
+                    typo: t.codeSmall,
+                    color: t.text1,
+                    grow: 1,
+                    basis: 0,
+                    wrap: false,
+                    cursor: text,
+                    a11y_role: button,
+                    a11y_label: "Edit {binding.name}",
+                    tap => {
+                        draft = binding.edit
+                        editing = true
+                    },
+                ]
+            } else {
+                Text(binding.value) #[
+                    typo: t.codeSmall,
+                    color: t.text1,
+                    grow: 1,
+                    basis: 0,
+                    wrap: false,
+                ]
+            }
         }
     }
 }

@@ -263,6 +263,18 @@ View LiveAttached(app: RunningApp, framed: Bool) {
                     },
                 )
                 IconButton(
+                    name: "run",
+                    label: ins.pane == "calls" ? "Hide the calls" : "Show the calls",
+                    size: 26,
+                    on: ins.pane == "calls",
+                    on_tap: {
+                        let calls = ins.pane != "calls"
+                        ins.pane = calls ? "calls" : "attributes"
+                        jar.watchCalls(ins.key, calls)
+                            err e => { act.notify(e.message, "error") }
+                    },
+                )
+                IconButton(
                     name: "fit",
                     label: "Show padding and gaps",
                     size: 26,
@@ -287,7 +299,7 @@ View LiveAttached(app: RunningApp, framed: Bool) {
                     a11y_label: "Window of {app.app}",
                 ] {
                     Wireframe(
-                        fit: ins.inspected != 0 && ins.height > 0
+                        fit: (ins.inspected != 0 || ins.pane == "calls") && ins.height > 0
                             ? wireframeFit(ins.width, ins.height)
                             : 260,
                     )
@@ -295,9 +307,14 @@ View LiveAttached(app: RunningApp, framed: Bool) {
             }
             Box #[height: 1, bg: t.line] {}
             ElementTree() #[grow: 1, basis: 0]
-            when ins.inspected != 0 {
+            when ins.pane == "calls" {
                 Box #[height: 1, bg: t.line] {}
-                ElementAttributes(project: app.project) #[grow: 1, basis: 0]
+                CallsPane() #[grow: 1, basis: 0]
+            } else {
+                when ins.inspected != 0 {
+                    Box #[height: 1, bg: t.line] {}
+                    ElementAttributes(project: app.project) #[grow: 1, basis: 0]
+                }
             }
         } else {
             Column #[gap: 6, p: (horizontal: 12, vertical: 8)] {

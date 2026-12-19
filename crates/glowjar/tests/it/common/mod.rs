@@ -477,6 +477,13 @@ impl Glow {
     /// Presses and lets go of a key chord, `mod+7`, then lets the answers it
     /// asked for arrive.
     pub fn key(&mut self, chord: &str) {
+        self.press_key(chord);
+        self.answer_all();
+    }
+
+    /// Presses and lets go of a key chord in one frame, without waiting for
+    /// what it asks for.
+    pub fn press_key(&mut self, chord: &str) {
         let (mods, name) = byard_core::KeyModifiers::parse_chord(chord).unwrap();
         let down = InputEvent {
             surface: byard_core::SurfaceId::MAIN,
@@ -490,7 +497,6 @@ impl Glow {
         up.kind = EventKind::KeyUp;
         up.time_ms += 8;
         self.step(&[down, up]);
-        self.answer_all();
     }
 
     /// Types `text` into whatever has the focus.
@@ -764,6 +770,18 @@ impl InspectedApp {
     /// Writes a project called `app` holding `main` into a folder of the
     /// test's own, and runs it with a server in `run`.
     pub fn start(run: &Path, app: &str, main: &str, width: f32, height: f32) -> Self {
+        Self::start_with(run, app, main, (width, height), None)
+    }
+
+    /// [`start`](Self::start) with `controllers` provided to the program, as
+    /// `App::provide` provides them.
+    pub fn start_with(
+        run: &Path,
+        app: &str,
+        main: &str,
+        (width, height): (f32, f32),
+        controllers: Option<byard_core::bridge::ControllerRegistry>,
+    ) -> Self {
         use std::sync::atomic::Ordering;
         let root = scratch(app).join(app);
         std::fs::create_dir_all(root.join("src")).unwrap();
@@ -789,7 +807,13 @@ impl InspectedApp {
         let thread_shared = Arc::clone(&shared);
         let project = root.clone();
         let thread = std::thread::spawn(move || {
-            logic(&project, &channel, &thread_shared, width, height);
+            logic(
+                &project,
+                &channel,
+                &thread_shared,
+                (width, height),
+                controllers,
+            );
         });
         Self {
             server,
@@ -870,14 +894,23 @@ fn logic(
     project: &Path,
     channel: &Arc<byard_core::inspect::InspectChannel>,
     shared: &AppShared,
-    width: f32,
-    height: f32,
+    (width, height): (f32, f32),
+    controllers: Option<byard_core::bridge::ControllerRegistry>,
 ) {
     use std::sync::atomic::Ordering;
+    // The pool the controllers answer on, when there are some.
+    let relay = Relay::new().expect("relay");
     let manifest = byard_project::manifest::Manifest::discover(Some(project)).unwrap();
     let source_dir = manifest.source_dir();
     let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
     let mut interp = Interpreter::new();
+    if let Some(registry) = controllers {
+        interp.set_dispatcher(Dispatcher::new(
+            registry,
+            relay.io_handle(),
+            relay.io_result_sender(),
+        ));
+    }
     interp.enable_inspect(Arc::clone(channel));
     interp.set_inspect_sources(&program.source_map, &source_dir);
     interp.load_views(&program.views);
@@ -896,7 +929,19 @@ fn logic(
                 && inbox.events.is_empty()
                 && inbox.reload.is_none()
             {
-                inbox = shared.bell.wait(inbox).unwrap();
+                // A call in flight is answered on the relay, which has no
+                // bell of its own here: draw again every few milliseconds
+                // while one is.
+                if interp.outstanding_continuations() == 0 {
+                    inbox = shared.bell.wait(inbox).unwrap();
+                } else {
+                    let (next, _) = shared
+                        .bell
+                        .wait_timeout(inbox, Duration::from_millis(5))
+                        .unwrap();
+                    inbox = next;
+                    break;
+                }
             }
             if inbox.stop {
                 return;
@@ -913,6 +958,13 @@ fn logic(
                 tree = lowered;
             }
             views = next.views;
+        }
+        let mut results = Vec::new();
+        while let Some(result) = relay.try_recv_io_result() {
+            results.push(result);
+        }
+        if !results.is_empty() {
+            let _ = interp.apply_io_results(results);
         }
         interp.dispatch_events(&events);
         interp.tick();

@@ -53,7 +53,7 @@ impl Drop for Project {
     }
 }
 
-fn interpreted(dir: &Path) -> String {
+fn interpreted(dir: &Path, turns: usize) -> String {
     let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
     let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
     let mut interp = Interpreter::new();
@@ -67,7 +67,7 @@ fn interpreted(dir: &Path) -> String {
         panic!("missing button")
     };
     let mut output = String::new();
-    for turn in 0..3 {
+    for turn in 0..turns {
         if turn > 0 {
             interp.eval_action(button.action.as_ref().unwrap()).unwrap();
         }
@@ -87,7 +87,7 @@ const HOST: &str = r#"
 mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA,2);
+    assert_eq!(native::SCHEMA,3);
     assert_eq!(native::EDITION,std::env::args().nth(1).unwrap());
     let mut view=View::default();
     assert_eq!(view.state(), &[i64::MAX - 1]);
@@ -101,7 +101,7 @@ fn main() {
         let mut keys=Vec::new();
         view.visit(|node| match node {
             Node::Text { label,row } => {
-                if let Some(key)=row {keys.push(key);}
+                if let Some((site,key))=row {keys.push((site,key.to_owned()));}
                 println!("{label}");
             }
             Node::Button { label,action } => {
@@ -109,7 +109,7 @@ fn main() {
                 println!("{label}");
             }
         });
-        assert_eq!(keys,[(2,"A"),(2,"東京")]);
+        assert_eq!(keys,[(2,String::from("A")),(2,String::from("東京"))]);
     }
 }
 "#;
@@ -120,6 +120,10 @@ fn compiled_labels_match_the_interpreter_in_both_editions() {
 }
 
 fn parity(name: &str, source: &str, host: &str) {
+    parity_turns(name, source, host, 3);
+}
+
+fn parity_turns(name: &str, source: &str, host: &str, turns: usize) {
     let project = Project::new(name);
     for edition in ["2026", "2027"] {
         let result = project.emit(edition, source);
@@ -128,7 +132,7 @@ fn parity(name: &str, source: &str, host: &str) {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let expected = interpreted(&project.0);
+        let expected = interpreted(&project.0, turns);
         fs::write(project.0.join("native.rs"), result.stdout).unwrap();
         fs::write(project.0.join("main.rs"), host).unwrap();
         fs::remove_file(project.0.join("main.byd")).unwrap();
@@ -309,6 +313,54 @@ fn main() {
 }
 "#;
     parity("components", source, host);
+}
+
+#[test]
+fn computed_text_matches_interpreted_frames() {
+    let source = r#"
+let SUFFIX = "!"
+fn badge(name: Str, n: Int) -> Str => "{name}#{n}"
+fn shout(text: Str) -> Str => text + SUFFIX
+View Main() {
+    var count = 0
+    var title = "Start"
+    var log = ["a"]
+    let label = badge(title, count)
+    Column {
+        Text("{label} {count > 1}")
+        Button("Step") => {
+            count += 1
+            let bumped = shout(title)
+            title = count > 2 ? "Done {count}" : bumped
+            log = log.push("item " + count)
+        }
+        Card(title: "\{literal\} " + title, size: count)
+        when title == "Start!!" {
+            Text("twice")
+        }
+        for i, entry in log key entry {
+            Text("{i}. {entry} / {title < "S"}")
+        }
+    }
+}
+View Card(title: Str, size: Int) {
+    Text(size + " " + title)
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node,View};
+fn main() {
+    let mut view=View::default();
+    for turn in 0..4 {
+        if turn!=0 { assert!(view.tap(0).unwrap().changed); }
+        view.visit(|node| match node {
+            Node::Text {label,..} | Node::Button {label,..} => println!("{label}"),
+        });
+    }
+}
+"#;
+    parity_turns("strings", source, host, 4);
 }
 
 #[test]

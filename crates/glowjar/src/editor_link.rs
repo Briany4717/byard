@@ -21,6 +21,7 @@
 pub mod app;
 pub mod canvas;
 mod editor;
+pub mod own;
 mod sink;
 mod task;
 #[cfg(test)]
@@ -50,6 +51,9 @@ const APPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const ECHO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What Glowjar knows of the editor, for the status bar.
+// One flag for each thing the view shows, as the view reads them: grouping
+// them would only add a level to its record.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, byard::IntoHostValue)]
 pub struct LinkStatus {
     /// Whether an editor is connected.
@@ -67,6 +71,12 @@ pub struct LinkStatus {
     /// Why no editor is connected, when something went wrong; empty
     /// otherwise.
     pub problem: String,
+    /// Whether the server answers the language features of Glowjar's own
+    /// documents (channel 1.1, RFC-0079 §6).
+    pub language: bool,
+    /// Whether the server is the one Glowjar started itself, with no editor
+    /// behind it.
+    pub own: bool,
 }
 
 /// What the editor said, as subscribers hear it. Called on the link's
@@ -101,6 +111,15 @@ pub enum Heard {
         /// The line.
         line: u32,
     },
+    /// The server's diagnostics of `path`, of the text it had at `version`.
+    Diagnostics {
+        /// The file.
+        path: Arc<Path>,
+        /// The version of the text they are of, when the server gave one.
+        version: Option<i32>,
+        /// The diagnostics.
+        diagnostics: Arc<Vec<lsp_types::Diagnostic>>,
+    },
     /// The connection or what it can do changed.
     Status,
 }
@@ -128,6 +147,9 @@ struct State {
     buffers: HashMap<Arc<Path>, Buffer>,
     /// Whether the link's thread has a connection to write to.
     connected: bool,
+    /// The language server to start for the project when no editor runs
+    /// one, once Glowjar is to start one.
+    own_program: Option<PathBuf>,
 }
 
 struct Shared {
@@ -186,6 +208,11 @@ enum Command {
         method: &'static str,
         params: serde_json::Value,
         answer: Option<Responder>,
+    },
+    /// Send a notification.
+    Notify {
+        method: &'static str,
+        params: serde_json::Value,
     },
     /// Stop.
     Quit,
@@ -319,6 +346,42 @@ impl EditorLink {
             .buffers
             .get(path)
             .map(|b| (b.version, Arc::clone(&b.text)))
+    }
+
+    /// Starts `program` as the project's language server whenever no
+    /// editor runs one for it (RFC-0079 §6), from now on.
+    pub fn serve_language_with(&self, program: PathBuf) {
+        self.shared.lock().own_program = Some(program);
+        let _ = self.commands.send(Command::Rescan);
+    }
+
+    /// Sends the notification `method` with `params`, when a server is
+    /// connected; nothing otherwise.
+    pub fn notify(&self, method: &'static str, params: serde_json::Value) {
+        let _ = self.commands.send(Command::Notify { method, params });
+    }
+
+    /// Sends the request `method` with `params` and hands its answer, or
+    /// why there is none, to `answer` on the link's thread, which must not
+    /// wait on the link.
+    pub fn ask(
+        &self,
+        method: &'static str,
+        params: serde_json::Value,
+        answer: impl FnOnce(Result<serde_json::Value, String>) + Send + 'static,
+    ) {
+        let sent = self.commands.send(Command::Request {
+            method,
+            params,
+            answer: Some(Box::new(answer)),
+        });
+        if let Err(mpsc::error::SendError(Command::Request {
+            answer: Some(answer),
+            ..
+        })) = sent
+        {
+            answer(Err("the editor link has stopped".to_string()));
+        }
     }
 
     /// The paths of the documents the editor has open under `root`.

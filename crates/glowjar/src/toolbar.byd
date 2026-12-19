@@ -248,6 +248,11 @@ View Toolbar() {
                     name: "open",
                     on_tap: { open = "" act.openInEditor() },
                 )
+                MenuRow(
+                    label: "Reformat code",
+                    name: "code",
+                    on_tap: { open = "" act.reformat() },
+                )
                 Box #[height: 1, bg: t.line, my: 4] {}
                 MenuRow(label: "Settings", name: "gear", on_tap: { open = "settings" })
             }

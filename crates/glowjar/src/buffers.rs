@@ -25,6 +25,8 @@
 //! is the editor's then.
 
 mod analysis;
+pub mod find;
+pub mod language;
 pub mod sink;
 #[cfg(test)]
 mod tests;
@@ -68,6 +70,11 @@ struct State {
     analyses: HashMap<Arc<str>, (u64, Arc<source::Analysis>)>,
     listeners: Vec<(u64, Listener)>,
     next: u64,
+    /// The text of each document Glowjar edits itself that the language
+    /// server was last given.
+    sent: HashMap<Arc<str>, language::Sent>,
+    /// Whether a language server answered when last looked.
+    language: bool,
 }
 
 /// What the buffers' thread and their callers share.
@@ -161,8 +168,18 @@ impl Buffers {
         let following = shared.link.as_ref().map(|link| {
             let weak = Arc::downgrade(&shared);
             link.subscribe(Arc::new(move |heard| {
-                if let (Some(shared), Heard::Buffer { path, text }) = (weak.upgrade(), heard) {
-                    from_editor(&shared, path, text.as_ref());
+                let Some(shared) = weak.upgrade() else {
+                    return;
+                };
+                match heard {
+                    Heard::Buffer { path, text } => from_editor(&shared, path, text.as_ref()),
+                    Heard::Diagnostics {
+                        path,
+                        version,
+                        diagnostics,
+                    } => language::diagnosed(&shared, path, *version, diagnostics),
+                    Heard::Status => language::status(&shared),
+                    Heard::Cursor { .. } | Heard::Show { .. } => {}
                 }
             }))
         });
@@ -266,6 +283,7 @@ impl Buffers {
         // The analysis of a document opened now is worked out here, so the
         // views have its structure with its first frame.
         let analysis = self.analysed(&key, &doc.snapshot().text, language);
+        language::send(&self.shared, &Arc::from(key.as_str()));
         Ok(DocInfo::of(
             (&key, id),
             (version, modified),
@@ -409,6 +427,7 @@ impl Buffers {
         if modified {
             self.save(key)?;
         }
+        language::closed(&self.shared, key);
         self.shared.docs.close(key);
         let mut state = self.shared.lock();
         state.files.remove(key);
@@ -605,6 +624,7 @@ fn settle(shared: &Arc<Shared>, key: &Arc<str>) {
             send_to_editor(shared, link, key, before, &text);
         }
     }
+    language::send(shared, key);
     let analysis = Arc::new(source::analyse(&text, file.language));
     give(&doc, snapshot.version, &analysis);
     shared
@@ -674,12 +694,16 @@ fn from_editor(shared: &Shared, path: &Path, text: Option<&Arc<String>>) {
     let Some(text) = text else {
         // The editor closed it: Glowjar owns it again, as the disk has it.
         file.linked = None;
+        drop(state);
+        language::send(shared, &Arc::from(key.as_str()));
         return;
     };
     if file.linked.as_deref().map(String::as_str) == Some(text.as_str()) {
         return;
     }
     file.linked = Some(Arc::clone(text));
+    // The editor's text from now on: the server reads that one.
+    state.sent.remove(key.as_str());
     drop(state);
     let now = doc.snapshot().text;
     if let Some(edit) = crate::canvas::edits::difference(&now, text) {

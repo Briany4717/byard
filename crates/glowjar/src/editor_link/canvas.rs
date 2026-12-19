@@ -133,7 +133,7 @@ pub fn follow_editor(
                     select_at(&host, &selection, &root, path, *offset);
                 }
             }
-            Heard::Show { .. } | Heard::Status => {}
+            Heard::Show { .. } | Heard::Status | Heard::Diagnostics { .. } => {}
         }
     }))
 }

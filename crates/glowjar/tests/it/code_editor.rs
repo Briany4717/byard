@@ -3,7 +3,15 @@
 //! it is typed (the tab's mark, the Structure window, the canvas).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
+
+use byard_compiler::code::{Buffer, Pos, Severity};
+use byld_channel::methods::{self, EditorInfo};
+use byld_channel::testing::FakeServer;
+use byld_channel::text::uri_of;
+use glowjar::editor_link::EditorLink;
+use serde_json::json;
 
 use glowjar::Start;
 use glowjar::layout::{Layout, Shelf};
@@ -17,6 +25,17 @@ const MAIN: &str = "View Main() {\n    Text(\"hello\")\n}\n\npreview \"plain\" #
 
 /// Glowjar on `root` with `file` open in `mode`.
 fn open(name: &str, root: &Path, file: &str, mode: &str) -> Glow {
+    open_linked(name, root, file, mode, None)
+}
+
+/// [`open`], in step with a language server through `link`.
+fn open_linked(
+    name: &str,
+    root: &Path,
+    file: &str,
+    mode: &str,
+    link: Option<Arc<EditorLink>>,
+) -> Glow {
     let data = scratch(name).join("data");
     Shelf::at(&data)
         .save_layout(
@@ -35,7 +54,7 @@ fn open(name: &str, root: &Path, file: &str, mode: &str) -> Glow {
         project: Some(root.to_path_buf()),
         attach: None,
     };
-    let mut glow = Glow::start_in(&data, &run_dir(name), start, 1440.0, 900.0);
+    let mut glow = Glow::start_linked(&data, &run_dir(name), start, (1440.0, 900.0), link);
     glow.answer_all();
     glow.wait_until("the file", WAIT, |g| {
         g.document_text(&root.join(file)).is_some()
@@ -200,4 +219,198 @@ fn glowjar_canvas_edit(glow: &Glow, root: &Path, from: &str, to: &str) {
     let after = before.replacen(from, to, 1);
     sink.write("src/main.byd", &before, &[edit], &after)
         .unwrap();
+}
+
+#[test]
+fn the_language_server_marks_completes_and_reformats_the_code() {
+    let root = main_project("code-language");
+    let file = root.join("src/main.byd");
+    std::fs::write(
+        root.join("src/parts.byd"),
+        "View Part() {\n    Text(\"part\")\n}\n",
+    )
+    .unwrap();
+    // A server for the project whose editor has nothing open: the file is
+    // Glowjar's to edit, and its text goes to the server.
+    let lsp = scratch("code-language").join("run").join("lsp");
+    let mut server = FakeServer::start(&lsp, &[root.as_path()], editor(), Vec::new()).unwrap();
+    let link = Arc::new(EditorLink::start_in(Some(lsp)).unwrap());
+    let mut glow = open_linked("code-language", &root, "src/main.byd", "code", Some(link));
+    server.hello();
+    let opened = server.notification(methods::GLOWJAR_OPEN);
+    assert_eq!(opened["uri"], json!(uri_of(&file).unwrap()));
+    assert_eq!(opened["text"], MAIN);
+    let version = opened["version"].clone();
+
+    // Its diagnostics are drawn under the code, and their message is the
+    // tip over it.
+    server.notify(
+        methods::DIAGNOSTICS,
+        json!({
+            "uri": uri_of(&file).unwrap(),
+            "version": version,
+            "diagnostics": [{
+                "range": { "start": { "line": 1, "character": 4 }, "end": { "line": 1, "character": 8 } },
+                "severity": 1,
+                "message": "Text wants a value"
+            }]
+        }),
+    );
+    let doc = glow
+        .buffers
+        .documents()
+        .get(&glowjar::buffers::Buffers::key_of(&file))
+        .unwrap();
+    glow.wait_until("the mark", WAIT, |_| !doc.read(|b| b.marks().is_empty()));
+    let mark = doc.read(|b| b.marks()[0].clone());
+    assert_eq!((mark.start, mark.end), (Pos::new(1, 4), Pos::new(1, 8)));
+    assert_eq!(mark.severity, Severity::Error);
+
+    // A word typed asks for completions; the popup lists them, and Enter
+    // puts the picked one in place of the word.
+    click_on(&mut glow, "\"hello\"");
+    glow.key("end");
+    type_keys(&mut glow, "\nTe");
+    let (id, params) = server.request("textDocument/completion");
+    assert_eq!(params["position"], json!({ "line": 2, "character": 6 }));
+    server.respond(
+        id,
+        json!([
+            { "label": "Toggle", "kind": 7, "detail": "a switch" },
+            { "label": "Text", "kind": 7, "detail": "a line of text", "insertText": "Text" },
+            { "label": "TextField", "kind": 7, "insertText": "TextField(${1:value})" }
+        ]),
+    );
+    glow.wait_until("the popup", WAIT, |g| g.shows("a line of text"));
+    assert!(
+        !g_shows_toggle(&glow),
+        "entries that do not start with the word are left out"
+    );
+    glow.press_key("down");
+    glow.press_key("enter");
+    glow.wait_until("the completion", WAIT, |g| {
+        g.document_text(&file)
+            .is_some_and(|t| t.contains("    TextField(value)\n}"))
+    });
+    glow.wait_until("the popup closed", WAIT, |g| !g.shows("a line of text"));
+
+    // Ctrl+B goes to the declaration the server names, in another file.
+    glow.press_key("mod+b");
+    let (id, _) = server.request("textDocument/definition");
+    server.respond(
+        id,
+        json!({ "uri": uri_of(&root.join("src/parts.byd")).unwrap(),
+            "range": { "start": { "line": 0, "character": 5 }, "end": { "line": 0, "character": 9 } } }),
+    );
+    glow.wait_until("the other file at its line", WAIT, |g| {
+        g.document_text(&root.join("src/parts.byd")).is_some() && g.shows("1:6")
+    });
+
+    // Reformat code, from the main menu, makes the server's edits as one
+    // step.
+    glow.tap_control("Main menu");
+    let at = glow.place_of("Reformat code");
+    tap_now(&mut glow, at);
+    let (id, _) = server.request("textDocument/formatting");
+    server.respond(
+        id,
+        json!([{ "range": { "start": { "line": 1, "character": 0 }, "end": { "line": 1, "character": 4 } }, "newText": "  " }]),
+    );
+    let parts = root.join("src/parts.byd");
+    glow.wait_until("the file reformatted", WAIT, |g| {
+        g.document_text(&parts).as_deref() == Some("View Part() {\n  Text(\"part\")\n}\n")
+    });
+    let doc = glow
+        .buffers
+        .documents()
+        .get(&glowjar::buffers::Buffers::key_of(&parts))
+        .unwrap();
+    doc.update(Buffer::undo);
+    assert_eq!(
+        doc.snapshot().text,
+        "View Part() {\n    Text(\"part\")\n}\n"
+    );
+}
+
+/// An editor that can do everything, with nothing open.
+fn editor() -> EditorInfo {
+    EditorInfo {
+        name: "Test Editor".into(),
+        version: "1".into(),
+        apply_edit: true,
+        show_document: true,
+        cursor: true,
+        reveal: true,
+    }
+}
+
+/// Presses and lets go at `pos`, without waiting for what it asks: the
+/// test answers it as the server.
+fn tap_now(glow: &mut Glow, pos: (f32, f32)) {
+    let event = |kind| byard_core::InputEvent {
+        surface: byard_core::SurfaceId::MAIN,
+        kind,
+        pos,
+        ..byard_core::InputEvent::default()
+    };
+    glow.step(&[
+        event(byard_core::EventKind::PointerDown),
+        event(byard_core::EventKind::PointerUp),
+    ]);
+    glow.apply();
+}
+
+/// Whether the popup lists `Toggle`, which the word typed rules out.
+fn g_shows_toggle(glow: &Glow) -> bool {
+    glow.shows("a switch")
+}
+
+#[test]
+fn the_find_bar_finds_and_replaces_and_go_to_line_moves_the_caret() {
+    let root = main_project("code-find");
+    let file = root.join("src/main.byd");
+    let mut glow = open("code-find", &root, "src/main.byd", "code");
+    click_on(&mut glow, "\"hello\"");
+    glow.key("mod+f");
+    glow.wait_until("the find bar", WAIT, |g| g.shows("Cc"));
+    glow.type_text("Main");
+    // The caret is on line 2: the first match after it is the preview's.
+    glow.wait_until("the match after the caret", WAIT, |g| g.shows("2/2"));
+    glow.key("f3");
+    glow.wait_until("round to the first", WAIT, |g| g.shows("1/2"));
+    let doc = glow
+        .buffers
+        .documents()
+        .get(&glowjar::buffers::Buffers::key_of(&file))
+        .unwrap();
+    assert_eq!(doc.read(Buffer::selected_text), "Main");
+    assert_eq!(doc.read(|b| b.found().len()), 2);
+    glow.tap_control("Previous match");
+    glow.wait_until("back to the last", WAIT, |g| g.shows("2/2"));
+    glow.key("enter");
+    glow.wait_until("Enter goes to the next", WAIT, |g| g.shows("1/2"));
+
+    // Replace All, in the replace row, is one undo step.
+    glow.tap_control("Show replace");
+    glow.tap_control("Replace with");
+    glow.type_text("Home");
+    glow.tap_control("Replace All");
+    glow.wait_until("every match replaced", WAIT, |g| {
+        g.document_text(&file)
+            .is_some_and(|t| t == MAIN.replace("Main", "Home"))
+    });
+    glow.wait_until("nothing left to find", WAIT, |g| g.shows("0 results"));
+    doc.update(Buffer::undo);
+    assert_eq!(doc.snapshot().text, MAIN);
+    glow.key("escape");
+    glow.wait_until("the find bar closed", WAIT, |g| !g.shows("Cc"));
+    assert!(doc.read(|b| b.found().is_empty()));
+
+    // Ctrl+G goes to a line and column.
+    glow.key("ctrl+g");
+    glow.wait_until("go to line", WAIT, |g| g.shows("Line:column"));
+    glow.type_text("6:5");
+    glow.key("enter");
+    glow.wait_until("the caret at the line", WAIT, |g| g.shows("6:5"));
+    assert_eq!(doc.read(Buffer::selection).head, Pos::new(5, 4));
 }

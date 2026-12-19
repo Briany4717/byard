@@ -48,6 +48,11 @@ pub fn app(start: Start) -> byard::App {
     let Ok(link) = editor_link::EditorLink::start().map(std::sync::Arc::new) else {
         return with_parts(Glowjar::new(data, start), Designer::new(), finder);
     };
+    // The language features of the code come from `byld-lsp`: Glowjar
+    // starts one for its project when no editor runs one (RFC-0079 §6).
+    if let Some(program) = editor_link::own::find() {
+        link.serve_language_with(program);
+    }
     let jar = Glowjar::with_source_and_link(
         data,
         std::sync::Arc::new(running::DiscoverySource::for_user()),

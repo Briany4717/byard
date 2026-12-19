@@ -329,6 +329,132 @@ impl Glowjar {
         self.parts.buffers.place(&key, line)
     }
 
+    /// Marks the matches of `query` in document `key`, and selects the one
+    /// at or after the selection.
+    #[allow(clippy::needless_pass_by_value)]
+    fn find_in(
+        &self,
+        key: String,
+        query: String,
+        case: bool,
+        words: bool,
+    ) -> crate::buffers::find::Matches {
+        let query = crate::buffers::find::Query {
+            text: &query,
+            case,
+            words,
+        };
+        self.parts.buffers.find(&key, query)
+    }
+
+    /// Selects the next match in document `key`, or the previous one.
+    #[allow(clippy::needless_pass_by_value)]
+    fn find_step(&self, key: String, forward: bool) -> crate::buffers::find::Matches {
+        self.parts.buffers.find_step(&key, forward)
+    }
+
+    /// Replaces the current match of `query` in document `key` with `with`.
+    #[allow(clippy::needless_pass_by_value)]
+    fn replace_match(
+        &self,
+        key: String,
+        query: String,
+        with: String,
+        case: bool,
+        words: bool,
+    ) -> crate::buffers::find::Matches {
+        let query = crate::buffers::find::Query {
+            text: &query,
+            case,
+            words,
+        };
+        self.parts.buffers.replace(&key, query, &with)
+    }
+
+    /// Replaces every match of `query` in document `key` with `with`, and
+    /// gives how many.
+    #[allow(clippy::needless_pass_by_value)]
+    fn replace_every(
+        &self,
+        key: String,
+        query: String,
+        with: String,
+        case: bool,
+        words: bool,
+    ) -> i64 {
+        let query = crate::buffers::find::Query {
+            text: &query,
+            case,
+            words,
+        };
+        self.parts.buffers.replace_all(&key, query, &with)
+    }
+
+    /// Takes the marks of the matches off document `key`.
+    #[allow(clippy::needless_pass_by_value)]
+    fn end_find(&self, key: String) {
+        self.parts.buffers.end_find(&key);
+    }
+
+    /// The selected text of document `key`, when it is on one line.
+    #[allow(clippy::needless_pass_by_value)]
+    fn selected_text(&self, key: String) -> String {
+        self.parts.buffers.selected_line_text(&key)
+    }
+
+    /// Whether the language features of the code are there: a language
+    /// server answers them.
+    fn has_language(&self) -> bool {
+        self.parts.buffers.has_language()
+    }
+
+    /// The completions at the caret of document `key`.
+    #[allow(clippy::needless_pass_by_value)]
+    fn completions(&self, key: String) -> crate::buffers::language::Completions {
+        crate::buffers::language::Completions {
+            items: self.parts.buffers.completions(&key),
+        }
+    }
+
+    /// Puts `insert` in document `key` in place of the word before its
+    /// caret.
+    #[allow(clippy::needless_pass_by_value)]
+    fn complete(&self, key: String, insert: String) {
+        self.parts.buffers.complete(&key, &insert);
+    }
+
+    /// What the language server says of the code at `line` and `column`
+    /// (from 1) of document `key`.
+    #[allow(clippy::needless_pass_by_value)]
+    fn hover_at(&self, key: String, line: i64, column: i64) -> String {
+        self.parts.buffers.hover(&key, line, column)
+    }
+
+    /// Where the name at `line` and `column` (from 1) of document `key` is
+    /// declared.
+    #[allow(clippy::needless_pass_by_value)]
+    fn definition_at(
+        &self,
+        key: String,
+        line: i64,
+        column: i64,
+    ) -> crate::buffers::language::CodePlace {
+        self.parts.buffers.definition(&key, line, column)
+    }
+
+    /// The signature of the call the caret of document `key` is in.
+    #[allow(clippy::needless_pass_by_value)]
+    fn signature_at(&self, key: String) -> crate::buffers::language::Signature {
+        self.parts.buffers.signature(&key)
+    }
+
+    /// Formats document `key`. False when nothing changed or no language
+    /// server answers.
+    #[allow(clippy::needless_pass_by_value)]
+    fn format_document(&self, key: String) -> bool {
+        self.parts.buffers.format(&key)
+    }
+
     /// Writes document `key` to its file. False when the user's editor owns
     /// it and saves it there.
     #[allow(clippy::needless_pass_by_value)]

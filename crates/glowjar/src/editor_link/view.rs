@@ -88,6 +88,6 @@ fn take(link: &EditorLink, view: &mut LinkView, heard: Heard) {
             }
         }
         Heard::Status => view.status = link.status(),
-        Heard::Buffer { .. } => {}
+        Heard::Buffer { .. } | Heard::Diagnostics { .. } => {}
     }
 }

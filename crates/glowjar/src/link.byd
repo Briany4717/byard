@@ -12,6 +12,8 @@ type LinkStatus = {
     cursor: Bool,
     edits: Bool,
     problem: Str,
+    language: Bool,
+    own: Bool,
 }
 
 type LinkView = {
@@ -38,6 +40,8 @@ View EditorLinkItem() {
         cursor: false,
         edits: false,
         problem: "",
+        language: false,
+        own: false,
     }
     // The requests already acted on: each is acted on once.
     var shows = 0
@@ -52,7 +56,7 @@ View EditorLinkItem() {
             if view.status.problem != "" && view.status.problem != was.problem {
                 act.notify(view.status.problem, "warning")
             }
-            if view.status.connected && !was.connected {
+            if view.status.connected && !was.connected && !view.status.own {
                 act.notify("Connected to {view.status.editor}.", "info")
             }
             if view.shows != shows {
@@ -80,7 +84,15 @@ View EditorLinkItem() {
         : "it takes no edits, so Glowjar edits files it does not have open"
     let follows = status.cursor ? ", and its cursor is followed" : ""
 
-    when status.connected {
+    // The server Glowjar started itself serves the code's language
+    // features, with no editor behind it.
+    when status.connected && status.own {
+        StatusItem(
+            label: "byld-lsp",
+            name: "link",
+            hint: "Completion, hover and problems come from byld-lsp {status.server}, which Glowjar started: no editor runs one for this project",
+        )
+    } else when status.connected {
         StatusItem(
             label: status.editor,
             name: "link",

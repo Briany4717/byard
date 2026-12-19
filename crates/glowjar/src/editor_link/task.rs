@@ -70,6 +70,8 @@ pub(super) async fn run(
         set_problem(&shared, problem.clone());
     }
     let mut conn: Option<Connection> = None;
+    // The server Glowjar started itself, while no editor runs one.
+    let mut own: Option<super::own::OwnServer> = None;
     loop {
         let next = match conn.as_mut() {
             Some(c) => tokio::select! {
@@ -88,6 +90,9 @@ pub(super) async fn run(
             }
             Next::Command(Some(Command::Follow(root))) => {
                 let same = shared.lock().project.as_deref() == Some(&*root);
+                if own.as_ref().is_some_and(|o| o.project() != &*root) {
+                    own = None;
+                }
                 if !same {
                     if let Some(c) = conn.take_if(|c| !c.server.server.serves(&root)) {
                         drop_connection(&shared, c);
@@ -97,10 +102,19 @@ pub(super) async fn run(
                 if conn.is_none() {
                     conn = connect(dir.as_deref(), &shared).await;
                 }
+                start_own(&mut own, conn.as_ref(), &shared, dir.as_deref());
             }
             Next::Command(Some(Command::Rescan)) => {
-                if conn.is_none() {
-                    conn = connect(dir.as_deref(), &shared).await;
+                rescan(&mut conn, &mut own, &shared, dir.as_deref()).await;
+            }
+            Next::Command(Some(Command::Notify { method, params })) => {
+                if let Some(c) = conn.as_mut() {
+                    let note = Message::Notification(Notification::new(method.to_string(), params));
+                    if c.send(&note).await.is_err() {
+                        if let Some(c) = conn.take() {
+                            drop_connection(&shared, c);
+                        }
+                    }
                 }
             }
             Next::Command(Some(Command::Request {
@@ -141,9 +155,73 @@ pub(super) async fn run(
                     drop_connection(&shared, c);
                 }
                 conn = connect(dir.as_deref(), &shared).await;
+                start_own(&mut own, conn.as_ref(), &shared, dir.as_deref());
             }
         }
     }
+}
+
+/// Looks at the servers again: connects when nothing is connected, and an
+/// editor's server that came for the project is preferred to Glowjar's own.
+async fn rescan(
+    conn: &mut Option<Connection>,
+    own: &mut Option<super::own::OwnServer>,
+    shared: &Arc<Shared>,
+    dir: Option<&Path>,
+) {
+    if let (Some(c), Some(o)) = (conn.as_ref(), own.as_ref()) {
+        if c.server.server.pid == o.pid() && editors_server(dir, shared, o.pid()) {
+            if let Some(c) = conn.take() {
+                drop_connection(shared, c);
+            }
+            *own = None;
+        }
+    }
+    if conn.is_none() {
+        *conn = connect(dir, shared).await;
+    }
+    start_own(own, conn.as_ref(), shared, dir);
+}
+
+/// Starts Glowjar's own server when nothing serves the project followed,
+/// one is to be started and none runs yet. Its file, once written, wakes
+/// the link like any server's.
+fn start_own(
+    own: &mut Option<super::own::OwnServer>,
+    conn: Option<&Connection>,
+    shared: &Shared,
+    dir: Option<&Path>,
+) {
+    if conn.is_some() || own.is_some() {
+        return;
+    }
+    let (program, project) = {
+        let state = shared.lock();
+        match (&state.own_program, &state.project) {
+            (Some(program), Some(project)) => (program.clone(), Arc::clone(project)),
+            _ => return,
+        }
+    };
+    match super::own::OwnServer::start(&program, &project, dir) {
+        Ok(server) => *own = Some(server),
+        Err(e) => set_problem(
+            shared,
+            format!(
+                "the language server {} did not start: {e}",
+                program.display()
+            ),
+        ),
+    }
+}
+
+/// Whether a server other than Glowjar's own (`pid`) serves the project.
+fn editors_server(dir: Option<&Path>, shared: &Shared, pid: u32) -> bool {
+    let (Some(dir), Some(project)) = (dir, shared.lock().project.as_ref().map(Arc::clone)) else {
+        return false;
+    };
+    discovery::list(dir)
+        .into_iter()
+        .any(|f| f.server.pid != pid && f.server.serves(&project))
 }
 
 /// Watches `dir` for servers that come and go.
@@ -308,6 +386,8 @@ fn welcomed(shared: &Shared, mut conn: Connection, welcome: Welcome) -> Connecti
         }
         state.connected = true;
         let editor = welcome.editor;
+        // The server Glowjar started itself names Glowjar as its editor.
+        let own = editor.name == super::own::CLIENT;
         state.status = LinkStatus {
             connected: true,
             editor: if editor.name.is_empty() {
@@ -320,6 +400,8 @@ fn welcomed(shared: &Shared, mut conn: Connection, welcome: Welcome) -> Connecti
             cursor: editor.cursor,
             edits: editor.apply_edit,
             problem: String::new(),
+            language: welcome.channel >= byard_inspect_protocol::version::Version::new(1, 1),
+            own,
         };
         count_documents(&mut state);
     }
@@ -431,6 +513,19 @@ fn notification(conn: &mut Connection, note: Notification, shared: &Shared) -> O
             if let Ok(cursor) = serde_json::from_value::<Cursor>(note.params) {
                 if let Some(heard) = cursor_at(conn, &cursor, shared) {
                     shared.tell(&heard);
+                }
+            }
+        }
+        methods::DIAGNOSTICS => {
+            if let Ok(published) =
+                serde_json::from_value::<lsp_types::PublishDiagnosticsParams>(note.params)
+            {
+                if let Some(path) = path_of(&published.uri) {
+                    shared.tell(&Heard::Diagnostics {
+                        path,
+                        version: published.version,
+                        diagnostics: Arc::new(published.diagnostics),
+                    });
                 }
             }
         }

@@ -127,6 +127,13 @@ type DocInfo = {
 }
 // The view and the element a line is in.
 type LinePlace = { view: Str, element: Str }
+// The language server's answers about the code (RFC-0079 §6).
+type Completion = { label: Str, detail: Str, kind: Str, insert: Str }
+type Completions = { items: List<Completion> }
+type Signature = { label: Str, parameter: Str }
+type CodePlace = { id: Str, line: Int, column: Int }
+// How many matches the find bar has, and which is current (from 1).
+type Matches = { count: Int, current: Int }
 type Launch = {
     project: Str,
     attach: Int,
@@ -247,6 +254,8 @@ context Do {
     openInEditor: Fn() = none
     // Writes the file in the editor.
     save: Fn() = none
+    // Formats the file in the editor as `byard fmt` does.
+    reformat: Fn() = none
     back: Fn() = none
     forward: Fn() = none
 }
@@ -614,6 +623,18 @@ View Main() {
         }
     }
 
+    let reformat = () => {
+        if desk.docKey != "" {
+            jar.formatDocument(desk.docKey)
+                ok made => {
+                    if !made {
+                        notify("Nothing to reformat, or no language server answers.", "info")
+                    }
+                }
+                err e => { notify(e.message, "error") }
+        }
+    }
+
     let openFolder = () => {
         system.pickFolder({ title: "Open a Byard project" })
             ok folder => {
@@ -642,6 +663,7 @@ View Main() {
         stop: {|pid| stop(pid) },
         openInEditor: { openInEditor() },
         save: { save() },
+        reformat: { reformat() },
         back: { goTo(desk.historyAt - 1) },
         forward: { goTo(desk.historyAt + 1) },
     )

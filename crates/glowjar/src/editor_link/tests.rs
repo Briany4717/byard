@@ -415,3 +415,61 @@ fn the_link_finds_its_server_when_it_starts_and_lets_go_when_it_stops() {
         }
     );
 }
+
+/// `byld-lsp` as the workspace's build left it beside this test, if it did.
+fn built_server() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.parent()?;
+    let server = dir.join(format!("byld-lsp{}", std::env::consts::EXE_SUFFIX));
+    server.is_file().then_some(server)
+}
+
+#[test]
+fn with_no_editors_server_glowjar_starts_its_own_and_gives_way_to_one() {
+    let Some(program) = built_server() else {
+        println!("skipped: byld-lsp is not built beside this test (cargo build -p byld-lsp)");
+        return;
+    };
+    let mut scene = Scene::new("own");
+    // The server writes its file in `byard/lsp` under its runtime folder.
+    scene.lsp = scene.root.parent().unwrap().join("byard").join("lsp");
+    let link = EditorLink::start_in(Some(scene.lsp.clone())).unwrap();
+    link.serve_language_with(program);
+    link.follow(&scene.root);
+    until("its own server", || {
+        let s = link.status();
+        s.connected && s.own && s.language
+    });
+    assert_eq!(link.status().editor, "Glowjar");
+    let own_pid = std::fs::read_dir(&scene.lsp)
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .and_then(|e| e.file_name().to_str().map(str::to_string))
+        .unwrap();
+
+    // It answers the language features of a file Glowjar edits.
+    let uri = uri_of(&scene.main()).unwrap();
+    link.notify(
+        methods::GLOWJAR_OPEN,
+        json!({ "uri": uri, "version": 1, "text": MAIN }),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    link.ask(
+        "textDocument/hover",
+        json!({ "textDocument": { "uri": uri }, "position": { "line": 1, "character": 6 } }),
+        move |answer| {
+            let _ = tx.send(answer);
+        },
+    );
+    let hover = rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+    assert!(hover.to_string().contains("Column"), "{hover}");
+
+    // An editor's server for the project is preferred: Glowjar's stops.
+    let _editors = scene.server(&[&scene.root], false);
+    until("the editor's server", || {
+        let s = link.status();
+        s.connected && !s.own && s.editor == "Test Editor"
+    });
+    until("its own server gone", || !scene.lsp.join(&own_pid).exists());
+}

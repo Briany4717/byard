@@ -22,6 +22,17 @@ tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "time", 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }
 
+# The pipe's security descriptor: the current user's SID, from the process
+# token, as an SDDL string.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 serde_json.workspace = true
 # The tests that drive a real app headless, as `byard dev` would, with a

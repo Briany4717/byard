@@ -12,7 +12,6 @@
 //! use byard_core::inspect::InspectChannel;
 //! use byard_inspect::{InspectServer, ServerConfig};
 //!
-//! # #[cfg(unix)]
 //! # fn main() -> Result<(), byard_inspect::StartError> {
 //! // The app's own channel, which its interpreter fills (`Engine::inspect_channel`).
 //! let channel = Arc::new(InspectChannel::detached());
@@ -24,17 +23,16 @@
 //! // Dropped when the app closes: says `bye` and removes its files.
 //! # Ok(())
 //! # }
-//! # #[cfg(not(unix))]
-//! # fn main() {}
 //! ```
 //!
 //! # Who may connect
 //!
-//! The endpoint is a Unix socket of mode `0600` in a directory of mode
+//! On Unix the endpoint is a socket of mode `0600` in a directory of mode
 //! `0700` that the user owns (the server refuses to listen in one that is
-//! not), and the uid of every peer is checked before a byte is read. The
-//! server is Unix only for now: on other platforms the crate has the
-//! [`TreeState`] diff alone.
+//! not), and the uid of every peer is checked before a byte is read. On
+//! Windows it is a named pipe whose security descriptor grants the user's
+//! SID alone, made with `FILE_FLAG_FIRST_PIPE_INSTANCE` and refusing remote
+//! clients, under a name with 64 random bits in it.
 //!
 //! # What it costs the app
 //!
@@ -47,19 +45,13 @@
 //! for.
 
 mod diff;
-#[cfg(unix)]
 mod hub;
-#[cfg(unix)]
 mod outbox;
-#[cfg(unix)]
 mod server;
-#[cfg(unix)]
 mod session;
-#[cfg(unix)]
 mod transport;
 
 pub use diff::TreeState;
-#[cfg(unix)]
 pub use server::{InspectServer, Limits, ServerConfig, StartError};
 
 /// A string kept in every binary that links the server, so a tool that

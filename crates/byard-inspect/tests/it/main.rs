@@ -1,7 +1,5 @@
 //! Every integration test of `byard-inspect`, in one binary: a real server on
-//! a real endpoint, with clients that connect to it as Glowjar would. The
-//! server listens on Unix only for now.
-#![cfg(unix)]
+//! a real endpoint, with clients that connect to it as Glowjar would.
 
 mod common;
 mod handshake;

@@ -722,6 +722,7 @@ dependencies = [
  "rustix 1.1.4",
  "serde_json",
  "tokio",
+ "windows",
 ]
 
 [[package]]

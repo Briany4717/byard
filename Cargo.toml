@@ -20,6 +20,8 @@ members = [
     "crates/byard-project",
     "crates/byard-shared",
     "crates/byard-webview",
+    # RFC-0077: the inspect protocol, shared by the server and its clients.
+    "crates/byard-inspect-protocol",
     # Runnable two-layer apps: a `.byd` view plus the Rust controller half
     # (RFC-0028 §2). They are workspace members so `cargo test --workspace`
     # compiles them, which is what keeps the façade's public surface honest.
@@ -60,6 +62,7 @@ byard-macro    = { path = "crates/byard-macro", version = "0.2.0-beta.1" }
 byard-platform = { path = "crates/byard-platform", version = "0.2.0-beta.1" }
 byard-project  = { path = "crates/byard-project", version = "0.2.0-beta.1" }
 byard-shared   = { path = "crates/byard-shared", version = "0.2.0-beta.1" }
+byard-inspect-protocol = { path = "crates/byard-inspect-protocol", version = "0.2.0-beta.1" }
 wgpu              = "29.0"
 pollster          = "0.4"
 crossbeam-channel = "0.5"
@@ -70,6 +73,9 @@ image             = { version = "0.25", default-features = false }
 bytes             = "1"
 reqwest           = { version = "0.12", default-features = false }
 serde_json        = "1.0.150"
+# RFC-0077: the inspect protocol's messages. Already in the tree (serde_json,
+# the language server), so this names it once for the crates that derive.
+serde             = { version = "1.0.228", features = ["derive"] }
 toml              = "1"
 semver            = "1.0.28"
 sha2              = "0.10"

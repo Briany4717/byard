@@ -711,6 +711,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "byard-inspect-protocol"
+version = "0.2.0-beta.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "byard-macro"
 version = "0.2.0-beta.1"
 dependencies = [

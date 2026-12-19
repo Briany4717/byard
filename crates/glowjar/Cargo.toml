@@ -1,0 +1,41 @@
+[package]
+name = "glowjar"
+description = "Byard's design and inspection tool: a project's files, views and running apps in one window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# `system` for the folder picker; the `byard` command is not linked.
+byard          = { path = "../byard", version = "0.2.0-beta.1", default-features = false, features = ["system"] }
+# The lexer, the parser and the highlighting the editor colours with.
+byard-compiler = { workspace = true }
+# Reading a project's `byard.toml`.
+byard-project  = { workspace = true }
+# Discovery files and the files Glowjar keeps between runs.
+serde_json     = { workspace = true }
+# The channel a watch wakes the running-apps stream through, and its recheck.
+tokio          = { workspace = true, features = ["sync", "time"] }
+# Watching the discovery directory (RFC-0077 §1).
+notify         = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+# The user id the discovery directory is checked against, and whether a
+# discovery file's process is still running.
+rustix = { workspace = true, features = ["process"] }
+
+# The tests read Glowjar as its runtime does (the project, then the program)
+# and drive it through the interpreter, with no window.
+[dev-dependencies]
+byard-core = { workspace = true }
+# The budget test reads its ceilings from ci/budgets.toml.
+toml       = { workspace = true }
+# The shot test reads the picture it took.
+image      = { workspace = true, features = ["png"] }
+
+[lints]
+workspace = true

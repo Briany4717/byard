@@ -1866,6 +1866,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "glowjar"
+version = "0.2.0-beta.1"
+dependencies = [
+ "byard",
+ "byard-compiler",
+ "byard-core",
+ "byard-project",
+ "image",
+ "notify",
+ "rustix 1.1.4",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "glutin_wgl_sys"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

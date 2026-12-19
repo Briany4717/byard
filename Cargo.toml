@@ -24,6 +24,9 @@ members = [
     # and the server a running app inspects itself through.
     "crates/byard-inspect-protocol",
     "crates/byard-inspect",
+    # Glowjar, the design and inspection tool (RFC-0077, RFC-0078): an app
+    # written in byld with a Rust controller.
+    "crates/glowjar",
     # Runnable two-layer apps: a `.byd` view plus the Rust controller half
     # (RFC-0028 §2). They are workspace members so `cargo test --workspace`
     # compiles them, which is what keeps the façade's public surface honest.
@@ -91,6 +94,7 @@ toml              = "1"
 semver            = "1.0.28"
 sha2              = "0.10"
 flate2            = "1"
+notify            = "8"
 
 [workspace.lints.rust]
 unsafe_code     = "deny"

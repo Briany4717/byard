@@ -1,6 +1,6 @@
 //! Emit platform-independent state and a shared visitor for both targets.
 use super::Lower;
-use super::expr::Kind;
+use super::expr::{ElemKind, Kind};
 use std::fmt::Write as _;
 
 pub(super) const SCHEMA: u32 = 4;
@@ -8,6 +8,7 @@ pub(super) const SCHEMA: u32 = 4;
 const FORMAT_HELPER: &str = r#"
 #[allow(dead_code)]
 enum ByldArg<'a> {
+    None,
     Int(i64),
     Bool(bool),
     Str(&'a str),
@@ -25,6 +26,7 @@ struct ByldSpec {
 fn byld_format(value: ByldArg<'_>, spec: ByldSpec) -> String {
     let number = matches!(value, ByldArg::Int(_));
     let mut text = match value {
+        ByldArg::None => String::new(),
         ByldArg::Int(n) if spec.percent => {
             let f = n as f64 * 100.0;
             match spec.decimals {
@@ -186,6 +188,13 @@ type Style = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 4]>);
                             "        std::fmt::Display::fmt(&ByldShowRec{inner}(&self.0.f{idx}), f)?;"
                         );
                     }
+                    Kind::List(elem) => {
+                        let show_name = super::expr::list_show_name(*elem);
+                        let _ = writeln!(
+                            out,
+                            "        std::fmt::Display::fmt(&{show_name}(&*self.0.f{idx}), f)?;"
+                        );
+                    }
                     _ => {
                         let _ =
                             writeln!(out, "        std::fmt::Display::fmt(&self.0.f{idx}, f)?;");
@@ -196,16 +205,30 @@ type Style = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 4]>);
         }
         out.push_str("    }\n}\n");
     }
-    let mut shown_lists: Vec<Kind> = lower.expressions.shown_lists().iter().copied().collect();
+    if lower.expressions.uses_show_opt() {
+        out.push_str(
+            r"struct ByldShowOpt<T>(Option<T>);
+impl<T: std::fmt::Display> std::fmt::Display for ByldShowOpt<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Some(v) => std::fmt::Display::fmt(v, f),
+            None => Ok(()),
+        }
+    }
+}
+",
+        );
+    }
+    let mut shown_lists: Vec<ElemKind> = lower.expressions.shown_lists().iter().copied().collect();
     shown_lists.sort_by_key(|k| match k {
-        Kind::Str => (0, 0),
-        Kind::Int => (1, 0),
-        Kind::Bool => (2, 0),
-        Kind::Record(id) => (3, *id),
+        ElemKind::Str => (0, 0),
+        ElemKind::Int => (1, 0),
+        ElemKind::Bool => (2, 0),
+        ElemKind::Record(id) => (3, *id),
     });
     for elem in shown_lists {
         let show_name = super::expr::list_show_name(elem);
-        let elem_ty = lower.expressions.rust_type(elem);
+        let elem_ty = lower.expressions.rust_elem_type(elem);
         let _ = writeln!(out, "struct {show_name}<'a>(&'a [{elem_ty}]);");
         let _ = writeln!(out, "impl std::fmt::Display for {show_name}<'_> {{");
         let _ = writeln!(
@@ -216,7 +239,7 @@ type Style = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 4]>);
         let _ = writeln!(out, "        for (i, item) in self.0.iter().enumerate() {{");
         let _ = writeln!(out, "            if i > 0 {{ f.write_str(\", \")?; }}");
         match elem {
-            Kind::Record(id) => {
+            ElemKind::Record(id) => {
                 let _ = writeln!(
                     out,
                     "            std::fmt::Display::fmt(&ByldShowRec{id}(item), f)?;"
@@ -265,6 +288,10 @@ type Style = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 4]>);
                     Kind::Record(inner) => {
                         let _ = writeln!(out, "        f{idx}: byld_copy_rec{inner}(&r.f{idx}),");
                     }
+                    Kind::List(elem) => {
+                        let helper = super::expr::list_copy_name(*elem);
+                        let _ = writeln!(out, "        f{idx}: {helper}(&r.f{idx}),");
+                    }
                     Kind::Int | Kind::Bool => {
                         let _ = writeln!(out, "        f{idx}: r.f{idx},");
                     }
@@ -273,7 +300,38 @@ type Style = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 4]>);
             out.push_str("    }\n}\n");
         }
     }
-    out.extend(model.statics.iter().map(String::as_str));
+    let mut copied_lists: Vec<ElemKind> =
+        lower.expressions.copied_lists().iter().copied().collect();
+    copied_lists.sort_by_key(|k| match k {
+        ElemKind::Str => (0, 0),
+        ElemKind::Int => (1, 0),
+        ElemKind::Bool => (2, 0),
+        ElemKind::Record(id) => (3, *id),
+    });
+    for elem in copied_lists {
+        let helper = super::expr::list_copy_name(elem);
+        let elem_ty = lower.expressions.rust_elem_type(elem);
+        let copy_vec = match elem {
+            ElemKind::Int | ElemKind::Bool => "v.to_vec()".to_owned(),
+            ElemKind::Str => "v.iter().map(byld_copy_str).collect()".to_owned(),
+            ElemKind::Record(id) => format!("v.iter().map(byld_copy_rec{id}).collect()"),
+        };
+        let _ = writeln!(
+            out,
+            "fn {helper}(xs: &std::borrow::Cow<'static, [{elem_ty}]>) -> std::borrow::Cow<'static, [{elem_ty}]> {{"
+        );
+        let _ = writeln!(out, "    match xs {{");
+        let _ = writeln!(
+            out,
+            "        std::borrow::Cow::Borrowed(s) => std::borrow::Cow::Borrowed(s),"
+        );
+        let _ = writeln!(
+            out,
+            "        std::borrow::Cow::Owned(v) => std::borrow::Cow::Owned({copy_vec}),"
+        );
+        out.push_str("    }\n}\n");
+    }
+    out.extend(lower.expressions.statics().iter().map(String::as_str));
     if lower.expressions.uses_format() {
         out.push_str(FORMAT_HELPER);
     }
@@ -294,11 +352,8 @@ type Style = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 4]>);
         out.push_str(lower.expressions.code_by_id(id));
     }
     out.push_str("],");
-    for (name, _, init) in &model.fields {
-        let code = match init {
-            super::FieldInit::Code(text) => text.as_str(),
-            super::FieldInit::Value(id) => lower.expressions.code_by_id(*id),
-        };
+    for (name, _, id) in &model.fields {
+        let code = lower.expressions.code_by_id(*id);
         let _ = writeln!(out, "{name}: {code},");
     }
     out.push_str(

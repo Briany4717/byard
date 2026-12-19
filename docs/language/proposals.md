@@ -336,7 +336,7 @@ assert index < items.len, "the selection is past the end"
 Checked under `byard dev` and `byard test`, reported like a fault, and absent from a
 shipped app.
 
-### Previews
+### Previews *(case)*
 
 ```text
 preview "empty" { TodoList(todos: []) }
@@ -346,6 +346,11 @@ preview "three" { TodoList(todos: sample) }
 A named use of a view with sample values. `byard shot --preview`, `byard test` and an
 editor's side panel draw each one. It is the cheapest way to see every state of a view,
 and to test it.
+
+Done, as RFC-0077 §7 decided it: with `#[size, scheme]` options and `answer` clauses that
+stand in for a controller while the preview runs, and blanked out of a bundle line for line.
+[The reference](../guide/src/language-reference.md#previews) says what it is, and the cases
+are in `crates/byard-cli/tests/conformance/18_previews.byd`.
 
 ## Left out, and why
 

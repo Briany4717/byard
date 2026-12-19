@@ -209,8 +209,10 @@ picture. Every test of a screen can pass while the screen is wrong.
 | Flag | Default | What it does |
 |------|---------|--------------|
 | `--view <NAME>` | `Main` | Draw this view instead of the root |
+| `--preview <VIEW/NAME>` | none | Draw this [preview](language-reference.md#previews) instead of a view |
+| `--previews <DIR>` | none | Draw every preview of the project into `DIR`, one PNG each |
 | `-o`, `--out <PNG>` | `shot.png` | Where to write the picture |
-| `--size <SIZE>` | `440x880` | The logical size of the window, as `WIDTHxHEIGHT` |
+| `--size <SIZE>` | `440x880`, or a preview's own | The logical size of the window, as `WIDTHxHEIGHT` |
 | `--scale <SCALE>` | `2` | Device pixels per logical pixel |
 | `--at <MS>` | `1500` | Milliseconds of app time to run first, so animations settle |
 | `--now <ISO>` | the real clock | Fix the time `now()` reads, such as `2026-11-05T09:00:00`. `--at` advances it |
@@ -283,6 +285,21 @@ view lists the closest ones, and a view with a required parameter cannot be draw
 error names the parameters. Pass the project's directory: a path to a `.byd` file reads no manifest,
 so none of its packages either.
 
+### A preview
+
+`--preview "ProductList/empty"` draws the [preview](language-reference.md#previews) of that
+address: the view it calls, with its sample values, at the size and in the scheme it asks for.
+`--size`, `--dark` and `--light` win over the preview's own. A call the preview does not answer
+is printed as a line that says so, and the picture is written all the same.
+
+`--previews out/` draws every preview of the project, one picture each, at
+`out/ProductList/empty.png` and so on, with a line for each picture written. It is the one
+command to see every state of every view after a change.
+
+```sh
+byard shot examples/inventory --previews out/
+```
+
 ### The accessibility tree
 
 `--a11y tree.txt` writes what a screen reader would be told, one node a line, instead of
@@ -334,9 +351,12 @@ not = ['(unnamed)']
 ```
 
 A file's top-level `view`, `size`, `scheme` (`"light"` or `"dark"`), `at` and `now` are defaults
-for its tests, and a test can set any of them. `view` is `Main` and `size` `"440x880"` unless
-said. `at` is the app time, in milliseconds, to have passed before the last checks; it is `0`, so a
-test that needs an animation to finish has a `{ wait = 400 }` where it matters.
+for its tests, and a test can set any of them. `view` is `Main` and `size` `"440x880"` unless said.
+A test can start from a [preview](language-reference.md#previews) instead, with
+`preview = "ProductList/empty"`: the preview's call is drawn with its answers, and its size and
+scheme are the defaults. A test names a `view` or a `preview`, not both. `at` is the app time, in
+milliseconds, to have passed before the last checks; it is `0`, so a test that needs an animation
+to finish has a `{ wait = 400 }` where it matters.
 
 `steps` run in order. Each is one of:
 

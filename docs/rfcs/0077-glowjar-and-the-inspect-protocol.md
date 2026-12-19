@@ -635,7 +635,7 @@ reserved: `View`, `var` and the rest are the only keywords, and a program that n
 `fn preview` still parses):
 
 ```
-preview "export fails, large" #[size: (420, 800), scheme: dark, locale: "es-MX", text_scale: 1.3] {
+preview "export fails, large" #[size: (420, 800), scheme: dark] {
     answer Stockroom.exportCsv(_) after 800 => err("The disk is full")
     Settings(products: sampleProducts(), min_default: 5)
 }
@@ -645,25 +645,39 @@ preview "export fails, large" #[size: (420, 800), scheme: dark, locale: "es-MX",
   `<View>` is the view its last line calls. Two previews with the same address are an
   error that names both spans.
 - `#[ ]` is optional. `size` defaults to 440 by 880 (the scenario files' default,
-  RFC-0058), `scheme` to the manifest's, `locale` to the manifest's, `text_scale` to 1.
+  RFC-0058), and `scheme` to the manifest's. *As built (G08):* `locale` and `text_scale`,
+  which this RFC first listed here, are not options yet, because the engine has neither a
+  locale nor a text scale that a run can be given; until it has, they are
+  `UnknownPreviewAttribute` like any other unknown option, and they are added when there
+  is something for them to set.
 - The body is zero or more `answer` clauses and exactly one view call, the same call
   that could be written inside a view, with the names a top-level `fn` or `const` can
   see.
 
-`ParsedFile` gains `previews: Vec<PreviewDecl>` and `ResolvedProgram` the same, resolved
-and checked by `byard check` like any view call: a wrong argument, a view that does not
-exist and an `answer` for a method the controller does not have (when its methods are
-known, as a capability's are) are errors with names of their own, each with a
-conformance case. `App::run` drops the list right after resolution, so a running app
-never lowers a preview, and the executable is the same with or without previews: they
-are source, which an app reads at run time, not code linked into it. `byard bundle`
-leaves them out of the copy it makes of each `.byd` file, putting in their place as many
-empty lines as they took, so that a line in a shipped app's fault report is still the
-line in the repository.
+`ParsedFile` gains `previews: Vec<PreviewDecl>`, and `ResolvedProgram` gains `previews:
+Vec<Preview>` (`byard_compiler::preview`), checked by `byard check` like any view call: a
+wrong argument, a view that does not exist, an `answer` for a controller no view injects
+and that is no capability, and one for a method the controller does not have (when its
+methods are known, as a capability's are) are errors with names of their own, each with a
+conformance case. *As built (G08):* a `Preview` is the checked form, not the declaration:
+its address, the view it draws, its size and scheme, its answers and a `root` view to
+lower, the call alone, made by the same resolver passes as the program's views. The list
+is filled even when the program has errors, so that `byard check` can say which preview
+an error is in and hold back that preview alone. `App::run` drops the list right after
+resolution, so a running app never lowers a preview, and the executable is the same with
+or without previews: they are source, which an app reads at run time, not code linked
+into it. `byard bundle` leaves them out of the copy it makes of each `.byd` file, putting
+in their place as many empty lines as they took, so that a line in a shipped app's fault
+report is still the line in the repository.
 
-The language server gives a preview completion (view names after the attribute list,
-the view's parameters inside the call, controller and method names after `answer`),
-hover, a document symbol, and formatting; `byard fmt` lays it out as it lays out a view
+The language server gives a preview completion (view names after the attribute list, the
+view's parameters inside the call, controller and method names after `answer`), hover, a
+document symbol, and formatting; *as built (G08):* the options `size` and `scheme` are
+offered inside `#[`, `answer` inside the body, and the view's parameters inside the call
+come from signature help, as they do for any call; a preview folds, its words are
+coloured as semantic tokens, and its call is a reference of the view it draws (`byld-lsp`
+renames locals only, so a view's rename is not there to reach it yet); formatting a range
+inside a preview prints that preview alone; `byard fmt` lays it out as it lays out a view
 call, and the formatter's round-trip tests include previews. The guide's language
 reference gains a section with a checked sample. The change follows
 `docs/language/roadmap.md`'s rules: one step, its cases first, a named diagnostic for
@@ -673,9 +687,10 @@ each new error.
 controller call made while the preview runs. A pattern is `_` or a literal; the first
 clause whose patterns all match answers. `result` is `ok(expr)` or `err(expr)`, the two
 shapes a call's result already has (RFC-0028). A stream method is answered with
-`items(list)` and, optionally, `every ms`: the items are delivered in order, one per
-interval or all on the first frame, and the stream then stays open. `after ms` on any
-clause delays the answer, to show a loading state.
+`items(list)` and, optionally, `every ms` (a call of an app's own controller is a stream
+when its arms are `each` and `done`, since its Rust is not there to say so): the items
+are delivered in order, one per interval or all on the first frame, and the stream then
+stays open. `after ms` on any clause delays the answer, to show a loading state.
 
 What is not answered (Q5):
 
@@ -686,19 +701,39 @@ What is not answered (Q5):
   writes local data works and leaves nothing on disk.
 - `Http` and `System` are never run in a preview unless answered: a preview that
   fetched from the network or opened a file panel on every save would be wrong.
+- *As built (G08):* `Json` runs unanswered, as it does in the app. It reads and writes
+  text and touches nothing outside the run, so there is nothing to keep it from, and a
+  view that parses what an answer gives would otherwise need an answer for its parser too.
 - Glowjar lists, under each preview, every call that was made and not answered, with
   its span, as "not run in preview".
 
 **Drawing.** Previews are drawn in Glowjar's own process (Q6). Glowjar has one preview
 thread. On it, each preview has its own `Interpreter`, with `use_virtual_timers` as
-`byard shot` does, a dispatcher whose registry holds one `PreviewAnswers` controller
-per answered or injected controller name, and its own `RenderFrame`. The thread lowers,
-ticks and renders each preview whose sources changed, and hands the frames to Glowjar's
-render thread, where a native view, `PreviewCanvas`, draws each one into a persistent
-texture (RFC-0069 §10a) with a new `RenderCtx::draw_frame(key, &RenderFrame, size)`.
-That method runs the same encoder the window uses, into the texture, on the device
-Glowjar already has: no second device, no copy across processes, and no external
+`byard shot` does, and its own `RenderFrame`. *As built (G08):* the answers are given by
+the interpreter itself, not by a dispatcher with a `PreviewAnswers` controller in its
+registry: `Interpreter::use_preview(&Preview)` declares the preview's controllers and
+answers each call it parks, on the app clock, so an `after 800` arrives at 800 ms of a
+shot's virtual time and not of the wall clock, the same in `byard shot`, `byard test` and
+Glowjar; `Interpreter::not_run_in_preview()` lists the calls nothing answered. A
+dispatcher is a thread and a channel, and its replies would land at whatever frame the
+thread reached, so a picture of a loading state would not be the same picture twice. The
+thread lowers, ticks and renders each preview whose sources changed, and hands the frames
+to Glowjar's render thread, where a native view, `PreviewCanvas`, draws each one into a
+persistent texture (RFC-0069 §10a) with a new `RenderCtx::draw_frame(key, &RenderFrame,
+size)`. That method runs the same encoder the window uses, into the texture, on the
+device Glowjar already has: no second device, no copy across processes, and no external
 texture (RFC-0069 §10b is for textures from another device or API).
+
+*As built (G08):* what Glowjar calls to draw one is the same short path `byard shot
+--preview` takes. `resolve_program` fills `ResolvedProgram::previews`; a preview is
+picked by its address with `byard_compiler::preview::find`, which answers a
+`PreviewNotFound` naming the closest addresses when there is none; then, on a fresh
+`Interpreter` with the theme and the scheme set, `load_views(&program.views)`,
+`use_preview(&preview)`, `lower_view(&preview.root, &known)`, and `tick` and `render` at
+`preview.size`. `use_preview` works out each answer's value once, when the preview
+starts, so a call answers by matching data, not by evaluating byld. The answers'
+values may call the program's functions and read its constants, as a view's arguments
+do.
 
 A user's native view or platform view has no implementation in Glowjar (it is Rust in
 the user's app) and is drawn as RFC-0069 §11's headless placeholder, with its name.
@@ -709,15 +744,15 @@ a button that starts it again. A fault is not a panic; it is shown on the previe
 its span, as in the app.
 
 **The grid.** Glowjar shows the previews of the file in focus as a grid. Each can be
-shown at other sizes (presets and a free size), in light and dark, in another locale
-and at another text scale, like Xcode's variants; a variant is Glowjar's setting, not
-an edit, and the preview's own attributes are its first variant. A view with no preview
-is shown with arguments made from its parameter types (a `Str` is its parameter's
-name, an `Int` 0, a list empty, a record with each field made the same way, an optional
-`none`, a `Fn` that does nothing; a `Str` is not left empty, because an empty text
-draws nothing and hides the layout being looked at), with a button that writes them
-out as a `preview` block through RFC-0078's `InsertPreview` edit, which `byard check`
-passes and `byard fmt` leaves unchanged.
+shown at other sizes (presets and a free size), in light and dark, in another locale and
+at another text scale (once the engine has them, see the options above), like Xcode's
+variants; a variant is Glowjar's setting, not an edit, and the preview's own attributes
+are its first variant. A view with no preview is shown with arguments made from its
+parameter types (a `Str` is its parameter's name, an `Int` 0, a list empty, a record with
+each field made the same way, an optional `none`, a `Fn` that does nothing; a `Str` is
+not left empty, because an empty text draws nothing and hides the layout being looked
+at), with a button that writes them out as a `preview` block through RFC-0078's
+`InsertPreview` edit, which `byard check` passes and `byard fmt` leaves unchanged.
 
 **Interacting.** A click on a preview makes it live: pointer and key events go to its
 interpreter, so a toggle can be toggled and a field typed into, until `Escape` or a
@@ -736,6 +771,11 @@ change keeps each preview's `var`s (a toggled toggle stays toggled), and redraws
 previews whose `affected_views` changed. The target is under 50 ms from save to redrawn
 previews on the CI reference machine (G09); the number is measured and written here
 before this RFC is accepted.
+
+*As built (G08):* `App::run` drops the previews inside its program loading, so nothing an
+app runs holds them, and `byard::Shot::preview("View/name")` draws one from an app's own
+Rust, with the app's native views, and with the preview's answers in place of its
+controllers, as everywhere else a preview is drawn.
 
 **Recorded.** A preview's interpreter always records its frames as §3 does (with
 `set_inspect_wanted(true)` on its own frames), because RFC-0078's canvas selects and
@@ -1223,10 +1263,10 @@ theme value a view reads (`t.onSurface`), while light or dark is the manifest's 
 **Options.** (a) `theme: dark`; (b) `scheme: dark`, with `theme:` reserved for choosing
 a theme.
 
-**Resolution: (b).** The same word already means "light or dark" in `byard.toml`,
-`byard shot --scheme` and scenario files, and a preview that picks another theme is a
-real future need (a package's gallery shows its components in several themes) that
-would otherwise have no name left.
+**Resolution: (b).** The same word already means "light or dark" in `byard.toml`, `byard
+shot` (`--dark` and `--light`, which pick it) and scenario files, and a preview that
+picks another theme is a real future need (a package's gallery shows its components in
+several themes) that would otherwise have no name left.
 
 ## Future possibilities
 

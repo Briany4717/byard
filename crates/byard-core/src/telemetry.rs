@@ -68,6 +68,12 @@ pub enum Owner {
     /// the bucket itself is displayed rather than merely subtracted (RFC-0030
     /// §V4).
     DevTools = 1,
+    /// An inspect tool attached to the app (RFC-0077 §6): the record of what
+    /// it draws, the work the server asks of the logic thread, and the
+    /// telemetry and trace sent to it. Kept apart from [`Owner::DevTools`] so
+    /// that the cost of watching an app from Glowjar is shown as its own
+    /// figure and never added to the app's or to the HUD's.
+    Inspect = 2,
 }
 
 impl Owner {
@@ -83,6 +89,7 @@ impl Owner {
     const fn from_u8(raw: u8) -> Self {
         match raw {
             1 => Self::DevTools,
+            2 => Self::Inspect,
             _ => Self::App,
         }
     }
@@ -150,6 +157,22 @@ pub fn scope_id_tagged(name: &'static str, kind: ScopeKind) -> ScopeId {
     }
     names.push(ScopeEntry { name, kind });
     ScopeId(index_to_u16(names.len() - 1))
+}
+
+/// The [`ScopeId`] `name` was registered with, if any scope of that name has
+/// run, without registering it.
+///
+/// One lock of the registry, so a reader that filters a block by name looks
+/// the name up once rather than once per sample.
+#[must_use]
+pub fn find_scope(name: &str) -> Option<ScopeId> {
+    let names = registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    names
+        .iter()
+        .position(|e| e.name == name)
+        .map(|pos| ScopeId(index_to_u16(pos)))
 }
 
 /// Returns the [`ScopeKind`] a [`ScopeId`] was registered with.
@@ -899,6 +922,7 @@ macro_rules! profile_scope {
     };
 }
 
+pub mod dev;
 pub mod resident;
 pub mod trace;
 

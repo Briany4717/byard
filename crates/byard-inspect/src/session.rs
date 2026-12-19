@@ -419,8 +419,33 @@ fn route(
             .more(id, request, &of, from)
             .err()
             .map(|_| Refused::new(Reason::NotFound)),
-        // Known and allowed, and not answered by this version of
-        // the server: telemetry and the trace.
+        message => route_telemetry(&message, session, id),
+    }
+}
+
+/// Does what a request about telemetry or the trace asks (RFC-0077 §6), or
+/// refuses what this server knows and does not answer.
+fn route_telemetry(message: &ClientMessage, session: &Session, id: u64) -> Option<Refused> {
+    match *message {
+        ClientMessage::Watch {
+            what: Watch::Telemetry,
+            ..
+        } => {
+            session.hub.watch_telemetry(id, true);
+            None
+        }
+        ClientMessage::Unwatch {
+            what: Watch::Telemetry,
+            ..
+        } => {
+            session.hub.watch_telemetry(id, false);
+            None
+        }
+        ClientMessage::Trace { id: request, on } => {
+            session.hub.trace(id, request, on);
+            None
+        }
+        // A `watch` of an element or a state that names none.
         _ => Some(Refused::new(Reason::Unsupported)),
     }
 }

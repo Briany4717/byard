@@ -338,13 +338,41 @@ pub enum ServerMessage {
     Page(crate::state::PageInfo),
     /// An event of a controller call. Since 1.2.
     Call(crate::state::CallInfo),
+    /// A reading of the app's frames, while watching telemetry. Since 1.3.
+    Telemetry(crate::telemetry::TelemetryInfo),
+    /// The program was reloaded, while watching telemetry. Since 1.3.
+    Reload(crate::telemetry::ReloadInfo),
+    /// The program faulted, while watching telemetry. Since 1.3.
+    Fault(crate::telemetry::FaultInfo),
+    /// The system asked for memory back, while watching telemetry. Since
+    /// 1.3.
+    Pressure(crate::telemetry::PressureInfo),
+    /// The answer to `trace`. Since 1.3.
+    Traced(crate::telemetry::Traced),
 }
 
 impl ServerMessage {
     /// Every `t` this version knows.
     pub const TAGS: &'static [&'static str] = &[
-        "hello", "refused", "files", "tree", "ops", "dropped", "unknown", "bye", "element",
-        "picked", "state", "wrote", "page", "call",
+        "hello",
+        "refused",
+        "files",
+        "tree",
+        "ops",
+        "dropped",
+        "unknown",
+        "bye",
+        "element",
+        "picked",
+        "state",
+        "wrote",
+        "page",
+        "call",
+        "telemetry",
+        "reload",
+        "fault",
+        "pressure",
+        "traced",
     ];
 }
 

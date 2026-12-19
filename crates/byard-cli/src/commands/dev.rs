@@ -183,6 +183,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         inspect_entry: Some(manifest.entry_from_root()),
         inspect_source_dir: manifest.source_dir(),
         inspect: None,
+        tap: ToolTap::default(),
     };
     run_app(app, &title, panels, host)
 }
@@ -495,7 +496,7 @@ struct ByldRuntime {
     /// The render thread's `Mod+Shift+D` toggle.
     hud_visible: Arc<AtomicBool>,
     /// Fresh HUD readings from the render thread, latest wins.
-    hud_telemetry: crossbeam_channel::Receiver<crate::hud::HudTelemetry>,
+    hud_telemetry: crossbeam_channel::Receiver<byard_core::telemetry::dev::DevTelemetry>,
     /// Whether the error overlay was up on the previous tick, so the two
     /// frames that change the composition wholesale can ask for a full redraw
     /// and no others do.
@@ -538,7 +539,8 @@ impl ByldRuntime {
         (self.waker)();
     }
 
-    fn apply_reload(&mut self, new_views: &[ViewDecl], kind: ReloadKind) {
+    fn apply_reload(&mut self, new_views: &[ViewDecl], kind: ReloadKind, deferred: bool) {
+        let started = std::time::Instant::now();
         // The flash is triggered here rather than at the call sites so it
         // cannot be forgotten by one of them, and so it fires on *every*
         // applied reload, including the ones that changed nothing visible,
@@ -559,6 +561,12 @@ impl ByldRuntime {
         if let Some(tree) = reload_views(&mut self.interp, &self.current_views, new_views) {
             self.tree = tree;
         }
+        // RFC-0077 §6: a tool that watches telemetry is told what changed.
+        self.interp.inspect_note_reload(
+            &self.current_views,
+            new_views,
+            byard_compiler::interp::eval::AppliedReload { started, deferred },
+        );
         self.current_views = new_views.to_vec();
         self.error_state = None;
         // The new program's faults are its own.
@@ -863,7 +871,7 @@ impl ByldRuntime {
                         });
                 match gate(worst, pointer_pressed) {
                     Gated::Apply => {
-                        self.apply_reload(&parsed.views, worst);
+                        self.apply_reload(&parsed.views, worst, false);
                         // A reload changes the frame with no input behind it, so
                         // an idle loop has to be told to present it.
                         self.wake_render_loop();
@@ -885,7 +893,7 @@ impl ByldRuntime {
         // ── Step 0b: apply deferred reload once pointer released ───────────────
         let pressed = self.interp.router.is_pointer_pressed();
         if let Some((new_views, kind)) = self.pending_reload.take_if_released(pressed) {
-            self.apply_reload(&new_views, kind);
+            self.apply_reload(&new_views, kind, true);
             self.wake_render_loop();
         }
 
@@ -1208,7 +1216,7 @@ struct App {
     /// The `Mod+Shift+D` toggle, mirrored to the logic thread.
     hud_visible: Arc<AtomicBool>,
     /// The sender half of the HUD's telemetry feed, taken in `on_resume`.
-    hud_telemetry: Option<crossbeam_channel::Sender<crate::hud::HudTelemetry>>,
+    hud_telemetry: Option<crossbeam_channel::Sender<byard_core::telemetry::dev::DevTelemetry>>,
     /// When the previous redraw happened, so the sparkline plots the frame
     /// *period*, which is what a developer sees, rather than the sum of the
     /// scopes that happened to be instrumented.
@@ -1250,6 +1258,25 @@ struct App {
     /// The running inspect server. Dropped with the runner, which tells every
     /// client `bye` and removes the endpoint and the discovery file.
     inspect: Option<byard_inspect::InspectServer>,
+    /// What a tool that watches telemetry is fed (RFC-0077 §6).
+    tap: ToolTap,
+}
+
+/// The channel a watching tool is sent telemetry and its trace through,
+/// while the server runs, and the meter of the frames it is sent: one
+/// relaxed load a frame while no tool watches (RFC-0077 §6).
+struct ToolTap {
+    channel: Option<Arc<byard_core::inspect::InspectChannel>>,
+    meter: byard_core::inspect::TelemetryMeter,
+}
+
+impl Default for ToolTap {
+    fn default() -> Self {
+        Self {
+            channel: None,
+            meter: byard_core::inspect::TelemetryMeter::new(DEFAULT_FRAME_BUDGET_NS),
+        }
+    }
 }
 
 impl App {
@@ -1487,6 +1514,7 @@ impl App {
             }
         }
 
+        self.tap.meter.set_budget(budget_ns);
         let mut statusline = StatusLine::new(self.dev.statusline, budget_ns);
         if self.want_profile {
             statusline.set_profile(true);
@@ -1560,50 +1588,25 @@ fn hud_reading(
     engine: &Engine,
     frame_ns: u64,
     faults: u32,
-) -> crate::hud::HudTelemetry {
-    use byard_core::telemetry::Owner;
-    let hud_cost_ns =
-        logic.owner_total_ns(Owner::DevTools) + render.owner_total_ns(Owner::DevTools);
-    let idle_ns = crate::statusline::idle_ns(logic, render);
+) -> byard_core::telemetry::dev::DevTelemetry {
+    // The per-scope figures come from the one function every surface uses,
+    // an attached tool's included, so they cannot disagree for a frame.
+    let scopes = byard_core::telemetry::dev::scopes(logic, render);
     let census = engine.latest_census();
     let (retained, window, fps, spark) = statusline.hud_fields();
-    crate::hud::HudTelemetry {
+    byard_core::telemetry::dev::DevTelemetry {
         fps,
         frame_ns,
         budget_ns: statusline.budget_ns(),
-        // No `saturating_sub` anywhere below: `work_ns` and the per-scope
-        // totals are already app-only, because the samples say so.
-        work_ns: crate::statusline::work_ns(logic, render, idle_ns),
-        interp_ns: scope_total(logic, "interp.render"),
-        layout_ns: scope_total(logic, "layout.taffy"),
-        encode_ns: scope_total(render, "encode.frame"),
-        gpu_ns: render.sum_by_kind(byard_core::telemetry::ScopeKind::Gpu),
         boxes: census.instances,
         texts: census.texts,
         vectors: census.vectors,
         retained,
         window,
         spark,
-        hud_cost_ns,
         faults,
+        ..scopes
     }
-}
-
-/// Total inclusive time of every depth-0, **app-owned** sample named `scope`.
-///
-/// The owner filter is what stops the HUD's own `interp.render` from being
-/// added to the app's when both ran on this thread this frame (RFC-0030 §V4).
-fn scope_total(block: &byard_core::telemetry::SampleBlock, scope: &str) -> u64 {
-    block
-        .samples
-        .iter()
-        .filter(|s| {
-            s.depth() == 0
-                && s.owner() == byard_core::telemetry::Owner::App
-                && byard_core::telemetry::scope_name(s.scope) == Some(scope)
-        })
-        .map(byard_core::telemetry::Sample::duration_ns)
-        .sum()
 }
 
 /// Nanoseconds as milliseconds. Frame times never approach `f64`'s limit.
@@ -1724,6 +1727,7 @@ impl App {
                     header.inspect = Some(server.endpoint().to_owned());
                 }
                 self.inspect = Some(server);
+                self.tap.channel = Some(Arc::clone(channel));
             }
             Err(e) => crate::style::warn(&format!("inspect is off for this session: {e}")),
         }
@@ -1833,6 +1837,26 @@ impl App {
                     gpu_available: e.gpu_timing_available(),
                     text_reshapes: e.last_text_reshapes(),
                 });
+            }
+
+            // RFC-0077 §6: a tool that watches telemetry is sent the same
+            // figures, and the frame goes into the trace it started. One
+            // relaxed load each while no tool does.
+            if let Some(channel) = self.tap.channel.as_deref() {
+                channel
+                    .telemetry()
+                    .write_trace(Some(&logic), &self.last_render_telemetry);
+                self.tap.meter.on_frame(
+                    channel,
+                    &byard_core::inspect::FrameInput {
+                        frame_ns,
+                        logic: &logic,
+                        render: &self.last_render_telemetry,
+                        census: e.latest_census(),
+                        atlas: e.latest_atlas_paths(),
+                        faults: self.faults.load(Ordering::Relaxed),
+                    },
+                );
             }
 
             if self.hud_visible.load(Ordering::Relaxed) {

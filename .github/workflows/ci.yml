@@ -114,8 +114,9 @@ jobs:
               exit 1
             fi
           }
-          run 2 budgets::an_idle_app_does_not_wake_the_logic_thread \
-            a_headless_start_reaches_its_first_frame_within_budget
+          run 3 budgets::an_idle_app_does_not_wake_the_logic_thread \
+            a_headless_start_reaches_its_first_frame_within_budget \
+            telemetry::a_watched_frame_costs_under_one_percent_of_its_budget
           run 3 --ignored two_thousand_products_open_and_search_within_time_budget \
             check_scales::a_thousand_calls_cost_little_more_than_ten \
             budgets::a_save_redraws_its_previews_within_budget

@@ -41,6 +41,8 @@ windows = { workspace = true, features = [
 # client attached.
 byard-compiler.workspace = true
 byard-project.workspace = true
+# The cost test reads its ceiling from ci/budgets.toml.
+toml.workspace = true
 
 # A test that connects as another user (when it runs as root) takes that
 # user's identity on one thread.

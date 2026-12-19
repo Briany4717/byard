@@ -162,6 +162,8 @@ pub(super) struct Inspect {
     pub(super) bindings: Vec<Vec<super::inspect_state::Bound>>,
     /// What clients watch of state and calls.
     pub(super) state: super::inspect_state::StateService,
+    /// What a tool that watches telemetry has been told.
+    pub(super) events: super::inspect_events::Told,
 }
 
 impl Inspect {
@@ -193,6 +195,12 @@ impl Inspect {
                 end: span.end,
             },
         }
+    }
+
+    /// The path of file `index` of the program, as a tool is told it.
+    pub(super) fn file_path(&self, index: u32) -> Option<&str> {
+        let file = self.files.get(usize::try_from(index).ok()?)?;
+        Some(&file.path)
     }
 
     /// The index of `name` among the names, interned.
@@ -279,6 +287,9 @@ impl Interpreter {
     pub fn enable_inspect(&mut self, channel: Arc<InspectChannel>) {
         self.inspect.enabled = true;
         self.inspect.channel = Some(channel);
+        // A tool that starts watching telemetry is told the faults told
+        // before it did (RFC-0077 §6).
+        self.faults.keep_told();
         self.inspect.dictionary = None;
     }
 
@@ -742,6 +753,7 @@ impl Interpreter {
         if !self.inspect.recording {
             return;
         }
+        let _owned = super::inspect_events::tool_scope();
         self.inspect_finish(frame);
         self.inspect.recording = false;
         let inspect = &mut self.inspect;

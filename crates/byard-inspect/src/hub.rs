@@ -18,12 +18,13 @@ use byard_core::inspect::{
 };
 use byard_inspect_protocol::{
     ElementInfo, LayoutInfo, MAX_LINE, PageInfo, Picked, Reason, Refused, ServerMessage, StateInfo,
-    StyleValue, Wrote, encode_line,
+    StyleValue, Traced, Wrote, encode_line,
 };
 use tokio::sync::Notify;
 
 use crate::diff::TreeState;
 use crate::outbox::Outbox;
+use crate::telemetry::Traces;
 
 /// One connected client, from its handshake on.
 #[derive(Debug)]
@@ -46,8 +47,17 @@ struct Client {
     /// The view instances whose bindings it watches, each with the `watch`
     /// to answer with the first state sent.
     state: Vec<(u32, Option<u64>)>,
-    /// Whether it watches controller calls.
+    /// What it watches as it happens, besides the tree.
+    feeds: Feeds,
+}
+
+/// What a client watches as it happens, besides the tree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Feeds {
+    /// Controller calls.
     calls: bool,
+    /// Telemetry, reloads, faults and memory pressure.
+    telemetry: bool,
 }
 
 /// What a client asked the app to outline.
@@ -90,6 +100,10 @@ struct State {
     asking: HashMap<u64, (u64, u64)>,
     /// The next of the server's own request ids.
     next_ask: u64,
+    /// Where a client's traces are written, and the client whose trace is
+    /// open: it is closed when that client leaves.
+    traces: Traces,
+    tracer: Option<u64>,
 }
 
 /// What the app's logic thread was last asked for.
@@ -100,6 +114,7 @@ struct Asked {
     pick: bool,
     state: Vec<u32>,
     calls: bool,
+    telemetry: bool,
 }
 
 /// What a watching client is owed besides the next frame's changes.
@@ -127,7 +142,11 @@ pub(crate) struct Hub {
 pub(crate) struct Full;
 
 impl Hub {
-    pub(crate) fn new(channel: Arc<InspectChannel>, max_clients: usize) -> Rc<Self> {
+    pub(crate) fn new(
+        channel: Arc<InspectChannel>,
+        max_clients: usize,
+        traces: Traces,
+    ) -> Rc<Self> {
         Rc::new(Self {
             state: RefCell::new(State {
                 channel,
@@ -145,6 +164,8 @@ impl Hub {
                 states: HashMap::new(),
                 asking: HashMap::new(),
                 next_ask: 0,
+                traces,
+                tracer: None,
             }),
             sessions: Cell::new(0),
             sessions_done: Notify::new(),
@@ -167,7 +188,7 @@ impl Hub {
             outline: Outline::default(),
             picking: false,
             state: Vec::new(),
-            calls: false,
+            feeds: Feeds::default(),
         });
         Ok(())
     }
@@ -177,6 +198,11 @@ impl Hub {
     pub(crate) fn remove(&self, id: u64) {
         let mut state = self.state.borrow_mut();
         state.unwatch(id);
+        // A trace its client can no longer stop is closed.
+        if state.tracer == Some(id) {
+            state.tracer = None;
+            let _ = state.channel.telemetry().stop_trace();
+        }
         if let Some(at) = state.clients.iter().position(|c| c.id == id) {
             let client = state.clients.swap_remove(at);
             client.outbox.close();
@@ -267,9 +293,54 @@ impl Hub {
     pub(crate) fn watch_calls(&self, id: u64, on: bool) {
         let mut state = self.state.borrow_mut();
         if let Some(client) = state.clients.iter_mut().find(|c| c.id == id) {
-            client.calls = on;
+            client.feeds.calls = on;
         }
         state.sync();
+    }
+
+    /// The client starts or stops watching telemetry, reloads, faults and
+    /// memory pressure.
+    pub(crate) fn watch_telemetry(&self, id: u64, on: bool) {
+        let mut state = self.state.borrow_mut();
+        if let Some(client) = state.clients.iter_mut().find(|c| c.id == id) {
+            client.feeds.telemetry = on;
+        }
+        state.sync();
+    }
+
+    /// Starts or stops the app's trace for the client's `request`, and
+    /// answers it with `traced`. The file is made here, on the server's
+    /// thread, so an app that is not drawing still answers at once.
+    pub(crate) fn trace(&self, id: u64, request: u64, on: bool) {
+        let mut state = self.state.borrow_mut();
+        let tap = state.channel.telemetry();
+        let traced = if on {
+            match state.traces.start(tap) {
+                Ok(path) => Traced {
+                    id: request,
+                    on: true,
+                    path: Some(path.to_string_lossy().into_owned()),
+                    refused: None,
+                },
+                Err(why) => Traced {
+                    id: request,
+                    on: tap.trace_path().is_some(),
+                    path: None,
+                    refused: Some(why),
+                },
+            }
+        } else {
+            Traced {
+                id: request,
+                on: false,
+                path: tap.stop_trace().map(|p| p.to_string_lossy().into_owned()),
+                refused: None,
+            }
+        };
+        if traced.refused.is_none() {
+            state.tracer = traced.on.then_some(id);
+        }
+        state.send_to(id, &ServerMessage::Traced(traced));
     }
 
     /// Asks the app to write `value` to the `var` `name` of instance `inst`,
@@ -412,6 +483,10 @@ impl Hub {
         if state.watchers > 0 {
             state.watchers = 0;
             state.channel.set_active(false);
+        }
+        state.channel.telemetry().set_watched(false);
+        if state.tracer.take().is_some() {
+            let _ = state.channel.telemetry().stop_trace();
         }
         state.clients.clear();
         if let Some(record) = state.pending.take() {
@@ -571,10 +646,29 @@ impl State {
             self.channel.request(Request::State(insts.clone()));
             self.asked.state = insts;
         }
-        let calls = self.clients.iter().any(|c| c.calls);
+        let calls = self.clients.iter().any(|c| c.feeds.calls);
         if calls != self.asked.calls {
             self.channel.request(Request::Calls(calls));
             self.asked.calls = calls;
+        }
+        // Read by the app's threads with a relaxed load each: nothing to
+        // queue and no thread to wake.
+        let telemetry = self.clients.iter().any(|c| c.feeds.telemetry);
+        if telemetry != self.asked.telemetry {
+            self.channel.telemetry().set_watched(telemetry);
+            self.asked.telemetry = telemetry;
+        }
+    }
+
+    /// Sends `message` to every client that watches telemetry.
+    fn send_telemetry(&mut self, message: &ServerMessage) {
+        self.line.clear();
+        if encode_line(message, &mut self.line).is_err() {
+            return;
+        }
+        for client in self.clients.iter().filter(|c| c.feeds.telemetry) {
+            // A client far behind misses a reading; the next one replaces it.
+            client.outbox.try_push(&self.line);
         }
     }
 
@@ -635,7 +729,7 @@ impl State {
         if encode_line(&ServerMessage::Call(info), &mut self.line).is_err() {
             return;
         }
-        for client in self.clients.iter().filter(|c| c.calls) {
+        for client in self.clients.iter().filter(|c| c.feeds.calls) {
             client.outbox.try_push(&self.line);
         }
     }
@@ -682,6 +776,20 @@ impl State {
                     }
                 }
                 Answer::Call(event) => self.send_call(crate::wire::call_info(&event)),
+                Answer::Telemetry(reading) => self.send_telemetry(&ServerMessage::Telemetry(
+                    crate::telemetry::telemetry_info(&reading),
+                )),
+                Answer::Reload(event) => self.send_telemetry(&ServerMessage::Reload(
+                    crate::telemetry::reload_info(*event),
+                )),
+                Answer::Fault(event) => {
+                    self.send_telemetry(&ServerMessage::Fault(crate::telemetry::fault_info(
+                        *event,
+                    )));
+                }
+                Answer::Pressure(event) => self.send_telemetry(&ServerMessage::Pressure(
+                    crate::telemetry::pressure_info(&event),
+                )),
             }
         }
     }

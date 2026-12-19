@@ -171,7 +171,7 @@ impl TraceWriter {
             // would destroy (`encode.glyphs.dev` really does nest inside
             // `encode.glyphs`).
             //
-            // Spelled out as six `&'static str`s rather than composed: a
+            // Spelled out as nine `&'static str`s rather than composed: a
             // diagnostic that allocates per sample is measuring itself.
             let owner = sample.owner();
             let category = match (kind, owner) {
@@ -181,10 +181,14 @@ impl TraceWriter {
                 (ScopeKind::Native, Owner::DevTools) => "native,dev",
                 (ScopeKind::Gpu, Owner::App) => "gpu",
                 (ScopeKind::Gpu, Owner::DevTools) => "gpu,dev",
+                (ScopeKind::Interpreter, Owner::Inspect) => "interp,inspect",
+                (ScopeKind::Native, Owner::Inspect) => "native,inspect",
+                (ScopeKind::Gpu, Owner::Inspect) => "gpu,inspect",
             };
             let owner_arg = match owner {
                 Owner::App => "app",
                 Owner::DevTools => "dev",
+                Owner::Inspect => "inspect",
             };
             // Trace timestamps are microseconds; the profiler's are
             // nanoseconds since its own epoch.

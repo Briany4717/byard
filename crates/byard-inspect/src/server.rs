@@ -17,15 +17,16 @@ use tokio::sync::{Notify, oneshot};
 
 use crate::hub::Hub;
 use crate::session::{self, Session};
+use crate::telemetry::Traces;
 use crate::transport::{self, Listener};
 
 /// What this server answers (RFC-0077 §1): the tree, an instance's state,
-/// controller calls, writes to a `var` and picking. Telemetry is not offered
-/// yet.
-const OFFERED: [Feature; 5] = [
+/// controller calls, telemetry and the trace, writes to a `var` and picking.
+const OFFERED: [Feature; 6] = [
     Feature::Tree,
     Feature::State,
     Feature::Calls,
+    Feature::Telemetry,
     Feature::Write,
     Feature::Pick,
 ];
@@ -258,6 +259,7 @@ impl InspectServer {
             features: OFFERED.to_vec(),
         };
 
+        let traces = Traces::new(&dir, &stem);
         let wake = Arc::new(Notify::new());
         let waker = Arc::clone(&wake);
         channel.set_server_waker(Arc::new(move || waker.notify_one()));
@@ -269,7 +271,7 @@ impl InspectServer {
             .spawn(move || {
                 // Everything the tasks share lives on this thread only.
                 let session = Rc::new(Session {
-                    hub: Hub::new(records, limits.max_clients),
+                    hub: Hub::new(records, limits.max_clients, traces),
                     hello,
                     max_clients: limits.max_clients,
                     client_buffer: limits.client_buffer,

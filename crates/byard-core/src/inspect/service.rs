@@ -15,6 +15,7 @@
 
 use super::FileSpan;
 use super::state::{CallEvent, InstanceState, Page, PageRequest, VarWrite};
+use super::telemetry::{FaultEvent, PressureEvent, Reading, ReloadEvent};
 
 /// What the server asks the logic thread.
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +95,14 @@ pub enum Answer {
     Page(Box<Page>),
     /// Something happened to a controller call.
     Call(Box<CallEvent>),
+    /// A reading of the frames, while a tool watches telemetry.
+    Telemetry(Box<Reading>),
+    /// The program was reloaded, while a tool watches telemetry.
+    Reload(Box<ReloadEvent>),
+    /// The program faulted, while a tool watches telemetry.
+    Fault(Box<FaultEvent>),
+    /// The system asked for memory back, while a tool watches telemetry.
+    Pressure(PressureEvent),
 }
 
 /// One element's layout and resolved style (RFC-0077 §3, "Layout and resolved

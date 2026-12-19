@@ -51,6 +51,7 @@ mod focus;
 mod follow;
 mod forced;
 mod inspect;
+mod inspect_events;
 mod inspect_service;
 mod inspect_state;
 mod instance;
@@ -76,6 +77,8 @@ mod text_field;
 mod text_size;
 mod typography;
 mod wiring;
+
+pub use inspect_events::AppliedReload;
 
 use animation::{AnimKey, AnimSlot, Instances, LoopClock};
 use canvas::{CachedMesh, MESH_CACHE_FRAMES};
@@ -3228,7 +3231,10 @@ impl Interpreter {
     /// is a warning with the span of what did it; the program has gone on with
     /// the answer it always gives.
     pub fn take_faults(&mut self) -> Vec<CompileError> {
-        self.faults.take()
+        let faults = self.faults.take();
+        // RFC-0077 §6: a tool that watches telemetry is told each one too.
+        self.inspect_send_faults(&faults);
+        faults
     }
 
     /// Lowers with `lower` an expression that may well be nothing.

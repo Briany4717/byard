@@ -245,6 +245,13 @@ steady_frame_allocations = 0
 # release `aura-weather`, which is built without the `inspect` feature. Read
 # by the `Binary size` step of the `budgets` job in .github/workflows/ci.yml.
 binary_symbols = 0
+# Percent of the frame budget a frame pays for a tool that watches telemetry
+# (RFC-0077 section 6): the meter's work on the thread that presents frames,
+# as its own `Owner::Inspect` samples time it, over a second of frames with a
+# server sending every reading to a client. A ceiling the issue (G15) sets,
+# not a measurement: it was about 0.03 % in a release build where it was set.
+# Read by crates/byard-inspect/tests/it/telemetry.rs.
+telemetry_frame_percent = 1
 
 [glowjar]
 # Milliseconds from a save of a `.byd` file to every preview of the view it

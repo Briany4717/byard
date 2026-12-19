@@ -438,7 +438,7 @@ mod tests {
         assert!(matches!(client.recv(), Err(ClientError::Closed)));
         let written = String::from_utf8(client.stream.written).unwrap();
         let lines: Vec<&str> = written.lines().collect();
-        assert!(lines[0].starts_with(r#"{"t":"hello","protocol":[1,2],"client":"test""#));
+        assert!(lines[0].starts_with(r#"{"t":"hello","protocol":[1,3],"client":"test""#));
         assert_eq!(lines[1], r#"{"t":"watch","id":1,"what":"tree"}"#);
     }
 

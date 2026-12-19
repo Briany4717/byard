@@ -116,6 +116,7 @@ impl Interpreter {
         if !channel.has_requests() {
             return;
         }
+        let _owned = super::inspect_events::tool_scope();
         let mut requests = std::mem::take(&mut self.inspect.service.requests);
         channel.take_requests(&mut requests);
         for request in requests.drain(..) {

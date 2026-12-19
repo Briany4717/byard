@@ -668,6 +668,8 @@ impl App {
             shared: self.shared,
             #[cfg(feature = "inspect")]
             inspect: self.inspect.then(|| crate::inspect::Inspect::new(place)),
+            #[cfg(feature = "inspect")]
+            tap: crate::inspect::Tap::default(),
             mods: byard_core::KeyModifiers::default(),
             clicks: byard_core::ClickCount::default(),
             multi: shape.is_multi(),
@@ -1045,6 +1047,10 @@ struct Host {
     /// the engine, dropped when the app exits, which tells every tool `bye`.
     #[cfg(feature = "inspect")]
     inspect: Option<crate::inspect::Inspect>,
+    /// What a tool that watches telemetry is fed (RFC-0077 §6): the
+    /// channel, the meter of presented frames, and when the last one was.
+    #[cfg(feature = "inspect")]
+    tap: crate::inspect::Tap,
     /// The modifier keys held now, stamped onto the events this host creates
     /// (RFC-0041 §2).
     mods: byard_core::KeyModifiers,
@@ -1303,9 +1309,21 @@ impl PlatformHost for Host {
             return engine.render_surface(surface);
         }
         engine.render_latest()?;
+        #[cfg(feature = "inspect")]
+        let tapped = self.tap.wants_frames();
+        #[cfg(not(feature = "inspect"))]
+        let tapped = false;
+        if self.trace.is_none() && !tapped {
+            return Ok(());
+        }
+        let render = byard_core::telemetry::drain_samples();
+        let logic = engine.latest_cpu_telemetry();
         if let Some(trace) = self.trace.as_mut() {
-            let render = byard_core::telemetry::drain_samples();
-            trace.write_frame(engine.latest_cpu_telemetry().as_ref(), &render);
+            trace.write_frame(logic.as_ref(), &render);
+        }
+        #[cfg(feature = "inspect")]
+        if tapped {
+            self.tap.on_frame(engine, logic.as_ref(), &render);
         }
         Ok(())
     }
@@ -1729,6 +1747,10 @@ impl Host {
             .inspect
             .as_mut()
             .and_then(|inspect| inspect.start(&engine));
+        #[cfg(feature = "inspect")]
+        if let Some((channel, _)) = &inspected {
+            self.tap.attach(channel);
+        }
 
         engine.start_logic_from_view(move |_arena| {
             let mut interp = Interpreter::new();
@@ -1983,6 +2005,7 @@ impl AppRuntime {
         if let Some(dir) = &self.inspect_source_dir {
             self.interp.set_inspect_sources(&parsed.source_map, dir);
         }
+        let started = std::time::Instant::now();
         if let Some(tree) = byard_compiler::interp::reload::apply_program(
             &mut self.interp,
             &self.views,
@@ -1990,6 +2013,15 @@ impl AppRuntime {
         ) {
             self.tree = tree;
         }
+        // RFC-0077 §6: a tool that watches telemetry is told what changed.
+        self.interp.inspect_note_reload(
+            &self.views,
+            &parsed.views,
+            byard_compiler::interp::eval::AppliedReload {
+                started,
+                deferred: false,
+            },
+        );
         self.views = parsed.views;
         self.faults.source_map = parsed.source_map;
         self.reloaded.set(true);

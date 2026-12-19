@@ -13,4 +13,5 @@ mod security;
 #[cfg(unix)]
 mod slow_client;
 mod state;
+mod telemetry;
 mod tree;

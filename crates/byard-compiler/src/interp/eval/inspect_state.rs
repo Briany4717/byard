@@ -190,6 +190,7 @@ impl Interpreter {
         if !self.inspect.state.busy() {
             return;
         }
+        let _owned = super::inspect_events::tool_scope();
         let watched = std::mem::take(&mut self.inspect.state.watched);
         for &inst in &watched {
             let state = self.instance_state(inst);

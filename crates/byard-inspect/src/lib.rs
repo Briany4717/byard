@@ -49,6 +49,7 @@ mod hub;
 mod outbox;
 mod server;
 mod session;
+mod telemetry;
 mod transport;
 mod wire;
 

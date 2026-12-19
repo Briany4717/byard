@@ -279,6 +279,9 @@ the app cannot take is answered with `wrote` naming why in `refused` rather than
 names no binding is `refused` with `not_found`. The server offers `tree`, `state`,
 `calls`, `write` and `pick`; `telemetry` and `trace` are not served yet.
 
+*As built (1.3):* version 1.3 adds `telemetry`, `reload`, `fault`, `pressure` and
+`traced` (§6), and the server offers `telemetry`.
+
 **Refusals.** A `refused` names its `reason` and what it was about: `protocol` (with
 `server` and `client`, then the connection closes), `clients` and `line` (with `limit`,
 then the connection closes), `handshake` (a first line that is not a `hello`, one that
@@ -656,6 +659,52 @@ stays as it is; either can be used, or both.
 logged unless a client watches `telemetry` or `calls`. The HUD's own measurement is
 unchanged.
 
+*As built (G15):* the HUD's record is `byard_core::telemetry::dev::DevTelemetry`, and
+its per-scope figures come from one function, `dev::scopes`, which the HUD, the
+statusline and the meter that feeds a tool all call, so the HUD and Glowjar show the same
+numbers for the same frame. The server turns a flag on the channel on while a client
+watches `telemetry` (`TelemetryTap::set_watched`); each place that could feed a tool reads
+it with a relaxed load and does nothing while it is off:
+
+- The thread that presents frames keeps a `TelemetryMeter` (`byard dev`'s render
+  thread, and an app's own host with `inspect`), which sends a reading four times a
+  second: the record for the last frame, and the work of every frame since the reading
+  before (`frames`, in microseconds; up to 64 a reading, the rest counted in
+  `skipped`), so a tool charts every frame and not one in fifteen. An app's own binary
+  measures against 60 Hz, since it is not told its display's rate.
+- The interpreter sends a `fault` for each place `take_faults` tells, with its headline,
+  kind and span; a tool that starts watching is first sent the places told since the
+  program was last replaced, which the interpreter keeps while inspect is enabled, so a
+  fault on the first frame is not lost to a tool that attached later.
+  `Interpreter::inspect_note_reload` sends a `reload` once a host has applied one:
+  `reactive` or `remount` (some view's structure changed, or one was added or removed),
+  whether it waited for a press, the views that changed and their files, and its time
+  in microseconds. A view counts as changed as the reload compares it, as written and
+  where: an edit that moves the views below it lists those too, since they were lowered
+  again.
+- `Engine::on_memory_pressure` sends `pressure` with the process's resident memory
+  before and after the engine's own trim (the heap trim it asks for is asynchronous).
+- `trace` is answered on the server's thread: it makes the file at once, in a
+  directory of its own (`traces/`) inside the server's, which only the user can open,
+  and the thread that presents frames adds each frame to it while it is open, as `byard
+  dev --trace` does. `traced` names the file; the trace of a client that leaves is
+  closed.
+
+Times on the wire are on the engine's telemetry clock in milliseconds (`at`), so a
+reading, a reload and a fault lie on one timeline. The meter, the trace writer and the
+interpreter's work for a tool (the record, the server's requests, state, faults and
+reloads) are timed under `Owner::Inspect` (`inspect.telemetry`, `inspect.trace`,
+`inspect.logic`); `DevTelemetry::inspect_cost_ns` shows it beside the HUD's own cost,
+and neither is in the app's figures. Measured (`crates/byard-inspect/tests/it/telemetry.rs`,
+a second of frames with 120 and 80 samples each and a server sending every reading to a
+client): 4.9 µs a frame, 0.03 % of a 60 Hz budget, in a release build; 38 µs, 0.23 %, in
+the debug build the test suite uses. The ceiling is 1 % (`[inspect]
+telemetry_frame_percent`).
+
+Glowjar's Frames pane keeps the last ten minutes (every frame, every reading, up to 500
+events) in the session and shows the chart ending now or, through its slider, any second
+of them, with a bar for each second's worst frame above it.
+
 ### 7. Previews
 
 Issues: G08 (the language), G09 (drawing them in Glowjar).
@@ -1002,6 +1051,7 @@ which prints what it measured next to the ceiling, as the existing budget tests 
 | `[inspect] steady_frame_allocations` | `0` | `crates/byard-platform/tests/it/frame_budget.rs`, `an_attached_steady_frame_allocates_nothing_extra`, beside the accessibility flag's test |
 | `[inspect] off_frame_allocations` | `0` | same file, `a_frame_with_inspect_off_records_nothing_and_allocates_nothing_extra` |
 | `[inspect] attached_frame_overhead_percent` | `1` | `examples/inventory/tests/budgets.rs`, `an_attached_frame_costs_under_one_percent_more`, ignored in the main run and run by the budgets step on Linux, like the other times there |
+| `[inspect] telemetry_frame_percent` | `1` | `crates/byard-inspect/tests/it/telemetry.rs`, `a_watched_frame_costs_under_one_percent_of_its_budget`: the meter's work a frame, as its own `Owner::Inspect` samples time it (added by G15) |
 | `[inspect] tree_message_bytes` | `15_000` | `examples/inventory/tests/it/inspect.rs`, `the_products_tree_fits_its_message_budget`: the first `tree` message for the Products screen with 2000 products, 13,610 B today, plus 10 % |
 | `[glowjar] idle_logic_wakes_per_second` | `0` | `crates/glowjar/tests/it/budgets.rs`, `an_idle_glowjar_does_not_wake` |
 | `[glowjar] idle_rss_bytes.<os>` | measured when G17 lands | `crates/glowjar/tests/it/budgets.rs`, `glowjar_memory_stays_within_budget`, in the memory budgets step |

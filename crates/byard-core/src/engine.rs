@@ -1665,7 +1665,18 @@ impl Engine {
     /// 2. Delivers [`EventKind::MemoryPressure`] to the logic thread and wakes
     ///    it so logic caches trim and mounted `on memory_pressure` handlers,
     ///    `App::on_memory_pressure`, and native view hooks run.
+    ///
+    /// While an inspect tool watches telemetry, the event is also sent to it
+    /// with the process's resident memory before and after the trim (RFC-0077
+    /// §6); otherwise that costs one relaxed load.
     pub fn on_memory_pressure(&mut self, level: crate::MemoryPressure) {
+        let channel = Arc::clone(self.relay.inspect_channel());
+        let watched = channel.telemetry().is_watched();
+        let resident_before = if watched {
+            crate::telemetry::resident_bytes()
+        } else {
+            None
+        };
         if level == crate::MemoryPressure::Critical {
             self.release_hidden_surfaces_now();
         }
@@ -1677,6 +1688,16 @@ impl Engine {
         }
         if level == crate::MemoryPressure::Critical {
             crate::telemetry::request_heap_trim();
+        }
+        if watched {
+            channel.answer(crate::inspect::Answer::Pressure(
+                crate::inspect::PressureEvent {
+                    at_ms: crate::inspect::telemetry::clock_ms(),
+                    level,
+                    resident_before,
+                    resident_after: crate::telemetry::resident_bytes(),
+                },
+            ));
         }
         self.relay.push_input(InputEvent {
             kind: EventKind::MemoryPressure,

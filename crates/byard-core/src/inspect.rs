@@ -24,11 +24,16 @@ use crossbeam_channel::{Receiver, Sender, TrySendError};
 
 pub mod service;
 pub mod state;
+pub mod telemetry;
 
 pub use service::{Answer, ElementDetail, Highlight, LayoutDetail, Request, StyleEntry, Tier};
 pub use state::{
     Binding, BindingKind, CallEvent, CallPhase, InstanceState, LIST_PAGE, Page, PageRequest, Shown,
     TEXT_PAGE, VarWrite,
+};
+pub use telemetry::{
+    FaultEvent, FrameInput, FrameTimes, PressureEvent, Reading, ReloadEvent, TelemetryMeter,
+    TelemetryTap,
 };
 
 /// A name for an element that survives a reload and a `when` remount: a hash
@@ -254,6 +259,8 @@ pub struct InspectChannel {
     wake_logic: ChannelWaker,
     /// Wakes the server when a record or a presented frame arrives.
     wake_server: arc_swap::ArcSwapOption<ChannelWaker>,
+    /// Whether a tool watches telemetry, and the trace a tool started.
+    telemetry: TelemetryTap,
 }
 
 impl std::fmt::Debug for InspectChannel {
@@ -303,6 +310,7 @@ impl InspectChannel {
             answers_rx,
             wake_logic,
             wake_server: arc_swap::ArcSwapOption::empty(),
+            telemetry: TelemetryTap::default(),
         }
     }
 
@@ -435,6 +443,13 @@ impl InspectChannel {
     #[must_use]
     pub fn take_answer(&self) -> Option<Answer> {
         self.answers_rx.try_recv().ok()
+    }
+
+    /// Whether a tool watches telemetry, and the trace a tool started
+    /// (RFC-0077 §6).
+    #[must_use]
+    pub const fn telemetry(&self) -> &TelemetryTap {
+        &self.telemetry
     }
 
     /// How many frames were presented while recording was on.

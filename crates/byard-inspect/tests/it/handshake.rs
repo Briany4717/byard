@@ -26,6 +26,7 @@ fn the_server_says_who_it_is_before_anything() {
             Feature::Tree,
             Feature::State,
             Feature::Calls,
+            Feature::Telemetry,
             Feature::Write,
             Feature::Pick
         ]

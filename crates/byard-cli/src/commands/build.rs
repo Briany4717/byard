@@ -5,7 +5,7 @@
 //! generates + dedups + MaxRects-packs them into one immutable atlas, and emits
 //! a coordinate table plus the packed texels under `.byard/generated/`.
 //!
-//! The native modes write a Rust view module or window entry point to stdout.
+//! Native modes emit Rust or compile a standalone window executable.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -21,11 +21,43 @@ pub enum Output {
     Atlas,
     Module,
     Window,
+    Executable,
 }
 
+#[cfg(test)]
 pub fn run(file: Option<&Path>, output: Output) -> Result<(), String> {
+    run_native(file, output, None, None)
+}
+
+pub fn run_native(
+    file: Option<&Path>,
+    output: Output,
+    destination: Option<&Path>,
+    source_map: Option<&Path>,
+) -> Result<(), String> {
+    if source_map.is_some() && output == Output::Atlas {
+        return Err("--source-map requires --aot, --emit-rust or --emit-window".into());
+    }
     let manifest = Manifest::discover(file).map_err(|e| e.to_string())?;
     manifest.require_app("build").map_err(|e| e.to_string())?;
+    if let (Some(output), Some(map)) = (destination, source_map) {
+        if resolved_path(output)? == resolved_path(map)? {
+            return Err("--output and --source-map must name different files".into());
+        }
+    }
+    for path in destination.into_iter().chain(source_map) {
+        let resolved = resolved_path(path)?;
+        if resolved == resolved_path(&manifest.entry)?
+            || resolved == resolved_path(&manifest.project_root.join("byard.toml"))?
+            || resolved == resolved_path(&manifest.project_root.join("byard.lock"))?
+            || (path.exists() && resolved.extension().is_some_and(|ext| ext == "byd"))
+        {
+            return Err(format!(
+                "refusing to overwrite project input {}",
+                path.display()
+            ));
+        }
+    }
     if output == Output::Atlas {
         style::fact(
             "Byard",
@@ -35,16 +67,8 @@ pub fn run(file: Option<&Path>, output: Output) -> Result<(), String> {
     }
     let (program, _provider) = resolve_project(&manifest).map_err(|e| e.to_string())?;
     if output != Output::Atlas {
-        use std::io::Write as _;
-        let source = if output == Output::Window {
-            byard_compiler::aot::emit_window(&program)?
-        } else {
-            byard_compiler::aot::emit_rust(&program)?
-        };
-        return std::io::stdout()
-            .lock()
-            .write_all(source.as_bytes())
-            .map_err(|e| e.to_string());
+        let view = byard_compiler::aot::compile(&program)?;
+        return write_native(&manifest, &view, output, destination, source_map);
     }
 
     let errors = program.errors.iter().filter(|e| !e.is_warning()).count();
@@ -101,6 +125,196 @@ pub fn run(file: Option<&Path>, output: Output) -> Result<(), String> {
         out_dir.display()
     );
     Ok(())
+}
+
+fn write_native(
+    manifest: &Manifest,
+    view: &byard_compiler::aot::CompiledView<'_>,
+    output: Output,
+    destination: Option<&Path>,
+    source_map: Option<&Path>,
+) -> Result<(), String> {
+    use std::io::Write as _;
+    let source = if output == Output::Module {
+        view.module()
+    } else {
+        view.window()
+    };
+    let map = source_map.map(|_| view.source_map());
+    if output == Output::Executable {
+        let name: String = manifest
+            .name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let name = if name.is_empty() { "app" } else { &name };
+        let default = manifest
+            .project_root
+            .join(".byard")
+            .join("bin")
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let destination = destination.unwrap_or(&default);
+        if let Some(map) = source_map
+            && resolved_path(destination)? == resolved_path(map)?
+        {
+            return Err("--output and --source-map must name different files".into());
+        }
+        compile_window(&source, destination)?;
+        if let (Some(path), Some(map)) = (source_map, map) {
+            write_file(path, map.as_bytes())?;
+        }
+        style::fact("Executable", &destination.display().to_string());
+        return Ok(());
+    }
+    if let (Some(path), Some(map)) = (source_map, map) {
+        write_file(path, map.as_bytes())?;
+    }
+
+    std::io::stdout()
+        .lock()
+        .write_all(source.as_bytes())
+        .map_err(|e| e.to_string())
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn resolved_path(path: &Path) -> Result<std::path::PathBuf, String> {
+    if path.exists() {
+        return path
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()));
+    }
+    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let parent = absolute.parent().ok_or("output path has no parent")?;
+    let name = absolute.file_name().ok_or("output path has no file name")?;
+    Ok(resolved_path(parent)?.join(name))
+}
+
+/// Build only the compiler's emitted entry point against the checked-out host.
+/// The manifest is constructed here and never read from the Byld project.
+pub(super) fn compile_window(source: &str, destination: &Path) -> Result<(), String> {
+    use sha2::{Digest as _, Sha256};
+
+    let cli_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = cli_dir
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("cannot locate the Byard workspace")?;
+    let platform = workspace.join("crates/byard-platform");
+    if !platform.join("Cargo.toml").is_file() {
+        return Err(format!(
+            "Byard checkout not found at {}; --aot requires the checkout used to build the CLI",
+            workspace.display()
+        ));
+    }
+    let platform = platform
+        .to_str()
+        .ok_or("Byard checkout path must be UTF-8")?;
+    // TOML serialization quotes paths correctly on all supported platforms.
+    let mut dependency = toml::map::Map::new();
+    dependency.insert("path".into(), toml::Value::String(platform.into()));
+    dependency.insert(
+        "features".into(),
+        toml::Value::Array(vec![toml::Value::String("a11y".into())]),
+    );
+    let dependency = toml::to_string(&dependency).map_err(|e| e.to_string())?;
+    let manifest = format!(
+        "[package]\nname = \"byard-aot-app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies.byard-platform]\n{dependency}"
+    );
+    let mut hash = Sha256::new();
+    hash.update(manifest.as_bytes());
+    hash.update(source.as_bytes());
+    let id = format!("{:x}", hash.finalize());
+    let package = TemporaryPackage::new()?;
+    let bin_name = format!("byard-aot-{id}");
+    let manifest = manifest.replace("byard-aot-app", &bin_name);
+    let src = package.0.join("src");
+    std::fs::create_dir_all(&src).map_err(|e| format!("{}: {e}", src.display()))?;
+    write_file(&package.0.join("Cargo.toml"), manifest.as_bytes())?;
+    write_file(&src.join("main.rs"), source.as_bytes())?;
+    // Start with the checkout's dependency versions when available.
+    let lock = package.0.join("Cargo.lock");
+    if !lock.exists() && workspace.join("Cargo.lock").is_file() {
+        std::fs::copy(workspace.join("Cargo.lock"), &lock)
+            .map_err(|e| format!("{}: {e}", lock.display()))?;
+    }
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| workspace.join("target"), std::path::PathBuf::from);
+    let target = if target.is_absolute() {
+        target
+    } else {
+        std::env::current_dir()
+            .map_err(|e| e.to_string())?
+            .join(target)
+    };
+    let status = std::process::Command::new("cargo")
+        .current_dir(workspace)
+        .arg("build")
+        .arg("--release")
+        .arg("--manifest-path")
+        .arg(package.0.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target)
+        .status()
+        .map_err(|e| format!("could not run Cargo: {e}"))?;
+    if !status.success() {
+        return Err(format!("native compilation failed ({status})"));
+    }
+    let executable = target
+        .join("release")
+        .join(format!("{bin_name}{}", std::env::consts::EXE_SUFFIX));
+    if let Some(parent) = destination.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::copy(&executable, destination)
+        .map_err(|e| format!("{}: {e}", destination.display()))?;
+    Ok(())
+}
+
+/// A private directory prevents project files from supplying Cargo manifests,
+/// configuration or build scripts to the compilation step.
+struct TemporaryPackage(std::path::PathBuf);
+
+impl TemporaryPackage {
+    fn new() -> Result<Self, String> {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
+        for attempt in 0..100 {
+            let path = std::env::temp_dir().join(format!(
+                "byard-window-{}-{timestamp}-{attempt}",
+                std::process::id()
+            ));
+            #[cfg(unix)]
+            let created = {
+                use std::os::unix::fs::DirBuilderExt as _;
+                std::fs::DirBuilder::new().mode(0o700).create(&path)
+            };
+            #[cfg(not(unix))]
+            let created = std::fs::create_dir(&path);
+            match created {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        }
+        Err("could not create a private build directory".into())
+    }
+}
+
+impl Drop for TemporaryPackage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Emits the coordinate table as a standalone, `@generated` Rust source file:

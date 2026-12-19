@@ -1,11 +1,18 @@
 View Main() {
     var count = 0
-    Column {
-        Text("Count {count}")
-        Button("Add one") => count += 1
-        Button("Reset") => count = 0
-        for item in ["North", "South"] key item {
+    var regions = ["North", "South"]
+    Column #[p: 20, gap: 8] {
+        Heading(count)
+        Row #[gap: 12] {
+            Button("Add one") => count += 1
+            Button("Reset") => count = 0
+        }
+        for item in regions key item {
             Text("{item}: {count}")
         }
     }
+}
+
+View Heading(value: Int) {
+    Text("Count {value}") #[size: 20, color: 0x172B4D]
 }

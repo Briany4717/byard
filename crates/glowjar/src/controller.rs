@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::editor::{CommandEditor, Editor};
+use crate::editor_link::view::LinkView;
+use crate::editor_link::{EditorLink, Heard, LinkedEditor, Subscription};
 use crate::layout::{Layout, Recent, Settings, Shelf};
 use crate::live::{Live, Sessions};
 use crate::problems::{self, Problem};
@@ -100,6 +102,10 @@ struct Parts {
     /// Where "Open in editor" goes.
     editor: Arc<dyn Editor>,
     start: Start,
+    /// The user's editor, through the project's language server (G16).
+    link: Option<Arc<EditorLink>>,
+    /// The attached app following the editor's cursor.
+    _following: Option<Subscription>,
 }
 
 /// Glowjar's controller. Cloned for every call, so what it holds is shared.
@@ -125,14 +131,43 @@ impl Glowjar {
         apps: Arc<dyn AppSource>,
         start: Start,
     ) -> Self {
+        Self::with_source_and_link(data_dir, apps, start, None)
+    }
+
+    /// [`with_source`](Self::with_source), in step with the user's editor
+    /// through `link` when there is one: "Open in editor" goes to it, the
+    /// project opened is the one it follows, and its cursor outlines the
+    /// element under it in the attached app.
+    #[must_use]
+    pub fn with_source_and_link(
+        data_dir: impl Into<PathBuf>,
+        apps: Arc<dyn AppSource>,
+        start: Start,
+        link: Option<Arc<EditorLink>>,
+    ) -> Self {
         let data_dir: PathBuf = data_dir.into();
+        let command = CommandEditor::new(Shelf::at(&data_dir));
+        let sessions = Arc::new(Sessions::new());
+        let (editor, following): (Arc<dyn Editor>, _) = match &link {
+            Some(link) => {
+                sessions.keep_written();
+                let following = follow_cursor(link, &sessions);
+                (
+                    Arc::new(LinkedEditor::new(Arc::clone(link), command)),
+                    Some(following),
+                )
+            }
+            None => (Arc::new(command), None),
+        };
         Self {
             parts: Arc::new(Parts {
-                editor: Arc::new(CommandEditor::new(Shelf::at(&data_dir))),
+                editor,
                 shelf: Shelf::at(data_dir),
                 apps,
-                sessions: Arc::new(Sessions::new()),
+                sessions,
                 start,
+                link,
+                _following: following,
             }),
         }
     }
@@ -176,6 +211,9 @@ impl Glowjar {
             .map_err(|e| Failure::new("not_found", e.to_string()))?;
         // A project that cannot be added to the recent list still opens.
         let _ = self.parts.shelf.remember(&name, &root);
+        if let Some(link) = &self.parts.link {
+            link.follow(&root);
+        }
         let entry = entry_rel
             .map(|e| {
                 e.components()
@@ -267,7 +305,23 @@ impl Glowjar {
         self.parts
             .sessions
             .inspect(&key, handle, layout)
-            .map_err(|e| Failure::new("inspect", e))
+            .map_err(|e| Failure::new("inspect", e))?;
+        // The element is shown in the connected editor, which keeps the
+        // focus where it is.
+        if let (Some(link), Some((file, start, end))) =
+            (&self.parts.link, self.parts.sessions.written_of(handle))
+        {
+            if let Some(root) = link.project() {
+                let _ = link.reveal(&root.join(file), start, end, false, None);
+            }
+        }
+        Ok(())
+    }
+
+    /// The user's editor as the window shows it, and what it asks of the
+    /// window, each time either changes.
+    fn editor_link(&self) -> impl byard::Stream<Item = LinkView> {
+        crate::editor_link::view::stream(self.parts.link.as_ref().map(Arc::clone))
     }
 
     /// Turns picking in the attached app's window on or off.
@@ -457,6 +511,27 @@ impl Glowjar {
             .reveal(&path, at(line), at(column))
             .map_err(|e| Failure::new("editor", e))
     }
+}
+
+/// Has the editor's cursor outline the element written under it in the
+/// attached app.
+fn follow_cursor(link: &Arc<EditorLink>, sessions: &Arc<Sessions>) -> Subscription {
+    let weak_link = Arc::downgrade(link);
+    let sessions = Arc::downgrade(sessions);
+    link.subscribe(Arc::new(move |heard| {
+        let Heard::Cursor { path, offset, .. } = heard else {
+            return;
+        };
+        let (Some(link), Some(sessions)) = (weak_link.upgrade(), sessions.upgrade()) else {
+            return;
+        };
+        let file = link
+            .project()
+            .and_then(|root| crate::editor_link::canvas::id_in(&root, path));
+        if let Some(file) = file {
+            sessions.outline_written_at(&file, *offset);
+        }
+    }))
 }
 
 /// `byard dev` for the project at `root`, writing a trace to `trace` when

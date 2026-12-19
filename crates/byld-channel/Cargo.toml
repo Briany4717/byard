@@ -9,6 +9,11 @@ homepage.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 
+[features]
+# `testing::FakeServer`, a stand-in for the server's side that a client's
+# tests talk to.
+testing = []
+
 [dependencies]
 # The discovery directory and its check, and the `[major, minor]` version,
 # which the channel shares with the inspect protocol (RFC-0077 §1).

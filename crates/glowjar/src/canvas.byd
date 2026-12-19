@@ -70,6 +70,7 @@ type PropGroup = { title: Str, props: List<PropRow> }
 type Inspected = {
     version: Int,
     selected: Bool,
+    byEditor: Bool,
     cell: Str,
     count: Int,
     kind: Str,

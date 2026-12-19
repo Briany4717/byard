@@ -22,9 +22,16 @@ byard-project  = { workspace = true }
 byard-inspect-protocol = { workspace = true }
 # The files Glowjar keeps between runs.
 serde_json     = { workspace = true }
+# The channel to the project's language server (RFC-0077 §8): its methods,
+# framing, discovery files and endpoint, and the editor's types.
+byld-channel   = { workspace = true }
+lsp-server     = { workspace = true }
+lsp-types      = { workspace = true }
 # The channel a watch wakes the running-apps stream through, and its recheck;
 # the canvas's inspector stream waits on three channels at once (`select!`).
-tokio          = { workspace = true, features = ["sync", "time", "macros"] }
+# The editor link (G16) runs on a current-thread runtime of its own thread,
+# reading and writing the language server's channel.
+tokio          = { workspace = true, features = ["sync", "time", "macros", "rt", "net", "io-util"] }
 # Watching the discovery directory (RFC-0077 §1) and the project's files.
 notify         = { workspace = true }
 # The engine's frames, records and events the canvas hands its previews.
@@ -45,6 +52,8 @@ rustix = { workspace = true, features = ["process"] }
 # The tests read Glowjar as its runtime does (the project, then the program)
 # and drive it through the interpreter, with no window.
 [dev-dependencies]
+# A stand-in for the language server's side of the editor link (G16).
+byld-channel = { workspace = true, features = ["testing"] }
 # A real inspect server for Glowjar to attach to, fed records by the test.
 byard-inspect = { workspace = true }
 # The budget test reads its ceilings from ci/budgets.toml.

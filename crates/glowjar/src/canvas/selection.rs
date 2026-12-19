@@ -75,6 +75,10 @@ pub struct Selected {
     pub pressed: String,
     /// Counts up each time a double click asks to enter the view under it.
     pub entered: u64,
+    /// Whether the selection was made by the editor's cursor (RFC-0077 §8)
+    /// rather than on the canvas: such a selection is not shown back in
+    /// the editor.
+    pub by_editor: bool,
     /// Counts up with each change.
     pub version: u64,
 }
@@ -170,31 +174,46 @@ impl Selection {
         }
     }
 
+    /// Selects `key` in `cell` because the editor's cursor is in it: as
+    /// [`select`](Self::select) without `extend`, marked as the editor's.
+    pub fn select_by_editor(&self, cell: &str, key: ElementKey) {
+        self.change(|now| {
+            now.by_editor = true;
+            now.cell.clear();
+            now.cell.push_str(cell);
+            now.keys.clear();
+            now.keys.push(key);
+        });
+    }
+
     /// Selects `key` in `cell`, or nothing for `None`. With `extend`, adds
     /// it to the selection of the same cell, or takes it out when it is in
     /// it already; a selection never spans two cells.
     pub fn select(&self, cell: &str, key: Option<ElementKey>, extend: bool) {
-        self.change(|now| match key {
-            None if !extend => {
-                now.cell.clear();
-                now.keys.clear();
-            }
-            None => {}
-            Some(key) if extend && now.cell == cell => {
-                if let Some(at) = now.keys.iter().position(|k| *k == key) {
-                    now.keys.remove(at);
-                } else {
+        self.change(|now| {
+            now.by_editor = false;
+            match key {
+                None if !extend => {
+                    now.cell.clear();
+                    now.keys.clear();
+                }
+                None => {}
+                Some(key) if extend && now.cell == cell => {
+                    if let Some(at) = now.keys.iter().position(|k| *k == key) {
+                        now.keys.remove(at);
+                    } else {
+                        now.keys.push(key);
+                    }
+                    if now.keys.is_empty() {
+                        now.cell.clear();
+                    }
+                }
+                Some(key) => {
+                    now.cell.clear();
+                    now.cell.push_str(cell);
+                    now.keys.clear();
                     now.keys.push(key);
                 }
-                if now.keys.is_empty() {
-                    now.cell.clear();
-                }
-            }
-            Some(key) => {
-                now.cell.clear();
-                now.cell.push_str(cell);
-                now.keys.clear();
-                now.keys.push(key);
             }
         });
     }

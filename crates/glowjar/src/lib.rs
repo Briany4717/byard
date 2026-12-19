@@ -15,6 +15,7 @@ pub mod canvas;
 pub mod controller;
 pub mod designer;
 pub mod editor;
+pub mod editor_link;
 pub mod layout;
 pub mod live;
 pub mod problems;
@@ -29,10 +30,23 @@ pub use designer::Designer;
 /// directory.
 pub const APP_ID: &str = "dev.byard.glowjar";
 
-/// Glowjar as it runs for this user, starting as `start` says.
+/// Glowjar as it runs for this user, starting as `start` says, in step with
+/// the user's editor through the project's language server when one runs
+/// (G16).
 #[must_use]
 pub fn app(start: Start) -> byard::App {
-    with(Glowjar::new(byard::data_dir(APP_ID), start))
+    let data = byard::data_dir(APP_ID);
+    // Without the link's thread Glowjar still runs, and edits files on disk.
+    let Ok(link) = editor_link::EditorLink::start().map(std::sync::Arc::new) else {
+        return with(Glowjar::new(data, start));
+    };
+    let jar = Glowjar::with_source_and_link(
+        data,
+        std::sync::Arc::new(running::DiscoverySource::for_user()),
+        start,
+        Some(std::sync::Arc::clone(&link)),
+    );
+    with_designer(jar, Designer::linked(link))
 }
 
 /// Glowjar with the controller `jar`, for a test that gives it a data

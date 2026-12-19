@@ -6,6 +6,7 @@ mod canvas_shots;
 mod canvas_ui;
 mod check;
 mod common;
+mod editor_link;
 mod flow;
 mod frames;
 mod frames_shots;

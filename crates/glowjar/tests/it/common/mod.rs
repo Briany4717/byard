@@ -160,25 +160,43 @@ impl Glow {
     /// Glowjar started as `start`, keeping its data in `data` and reading the
     /// running apps from `run`, in a window of `width` by `height`.
     pub fn start_in(data: &Path, run: &Path, start: Start, width: f32, height: f32) -> Self {
+        Self::start_linked(data, run, start, (width, height), None)
+    }
+
+    /// [`start_in`](Self::start_in), in step with an editor through `link`
+    /// when there is one, as `glowjar::app` runs it.
+    pub fn start_linked(
+        data: &Path,
+        run: &Path,
+        start: Start,
+        (width, height): (f32, f32),
+        link: Option<Arc<glowjar::editor_link::EditorLink>>,
+    ) -> Self {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
         let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
         assert!(program.errors.is_empty(), "{:?}", program.errors);
 
-        // An app to attach to at start opens its session's stream too.
-        let streams = 1 + usize::from(start.attach.is_some());
+        // An app to attach to at start opens its session's stream too, and
+        // a project open beside an editor link the stream of its status.
+        let streams = 1
+            + usize::from(start.attach.is_some())
+            + usize::from(link.is_some() && start.project.is_some());
         let relay = Relay::new().expect("relay");
         let mut registry = byard_core::cap::default_registry(glowjar::APP_ID);
-        registry.insert(Arc::new(Glowjar::with_source(
+        registry.insert(Arc::new(Glowjar::with_source_and_link(
             data,
             Arc::new(DiscoverySource::at(run)),
             start,
+            link.as_ref().map(Arc::clone),
         )));
         // As `glowjar::with` does: the canvas's controller, its preview
         // thread shared with the canvas's native views.
-        let designer = glowjar::Designer::with_clipboard(Box::new(
-            byard_core::clipboard::MemoryClipboard::new(),
-        ));
+        let clipboard = Box::new(byard_core::clipboard::MemoryClipboard::new());
+        let designer = match link {
+            Some(link) => glowjar::Designer::linked_with_clipboard(link, clipboard),
+            None => glowjar::Designer::with_clipboard(clipboard),
+        };
         let mut shared = byard_core::render::Shared::new();
         if let Some(host) = designer.host() {
             shared.insert(host);

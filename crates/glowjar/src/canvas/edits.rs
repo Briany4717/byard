@@ -9,7 +9,7 @@
 //! editor's undo does the rest; nothing else here changes.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use byard_compiler::edit::{Change, Document, EditError, NodePath};
 use byard_compiler::fmt::Edit;
@@ -345,7 +345,7 @@ impl Editor {
         let project = ProjectFiles::open(&self.root).map_err(Refused::Io)?;
         let errors_with = |text: &str| -> Result<Vec<String>, Refused> {
             let mut overlay = Overlay::new();
-            overlay.insert(file.to_string(), text.to_string());
+            overlay.insert(file.to_string(), Arc::new(text.to_string()));
             let resolved = project.resolve(&overlay).map_err(Refused::Io)?;
             let mut lines: Vec<String> = resolved
                 .program

@@ -59,7 +59,13 @@ enum Command {
     /// with what is on disk again for `None`.
     Text {
         file: String,
-        text: Option<String>,
+        text: Option<Arc<String>>,
+    },
+    /// The editor's text of `file` (by its id), or `None` when the editor
+    /// closed it (RFC-0077 §8).
+    Buffer {
+        file: String,
+        text: Option<Arc<String>>,
     },
     Input {
         cell: String,
@@ -189,6 +195,17 @@ impl PreviewHost {
     pub fn draw_text(&self, file: &str, text: Option<String>) {
         let _ = self.commands.send(Command::Text {
             file: file.to_string(),
+            text: text.map(Arc::new),
+        });
+    }
+
+    /// Draws the previews with the editor's unsaved `text` of `file` (by its
+    /// id), or with the file on disk again for `None` once the editor closed
+    /// it. A text drawn with [`draw_text`](Self::draw_text) (a handle being
+    /// dragged) stands over it until the drag gives it back.
+    pub fn draw_buffer(&self, file: &str, text: Option<Arc<String>>) {
+        let _ = self.commands.send(Command::Buffer {
+            file: file.to_string(),
             text,
         });
     }
@@ -299,6 +316,9 @@ struct Planner {
     last: Option<Arc<Resolved>>,
     /// The files drawn with a text that is not on disk, by id.
     texts: Overlay,
+    /// The editor's texts of the files it has open, by id: what a file is
+    /// drawn with when nothing else stands over it.
+    buffers: Overlay,
 }
 
 impl Planner {
@@ -313,6 +333,7 @@ impl Planner {
             placed: HashMap::new(),
             last: None,
             texts: Overlay::new(),
+            buffers: Overlay::new(),
         }
     }
 
@@ -334,9 +355,32 @@ impl Planner {
                     Command::FilesChanged => rebuild = true,
                     Command::Text { file, text } => {
                         match text {
-                            Some(text) => self.texts.insert(file, text),
-                            None => self.texts.remove(&file),
-                        };
+                            Some(text) => {
+                                self.texts.insert(file, text);
+                            }
+                            // Back to the file's own text: the editor's,
+                            // where it has the file open.
+                            None => match self.buffers.get(&file) {
+                                Some(buffer) => {
+                                    self.texts.insert(file, Arc::clone(buffer));
+                                }
+                                None => {
+                                    self.texts.remove(&file);
+                                }
+                            },
+                        }
+                        rebuild = true;
+                    }
+                    Command::Buffer { file, text } => {
+                        if let Some(text) = text {
+                            // Two owners: the text drawn now, and the one a
+                            // drag gives back to.
+                            self.texts.insert(file.clone(), Arc::clone(&text));
+                            self.buffers.insert(file, text);
+                        } else {
+                            self.texts.remove(&file);
+                            self.buffers.remove(&file);
+                        }
                         rebuild = true;
                     }
                     Command::Input { cell, events } => {
@@ -707,6 +751,7 @@ fn with_made_up(
     text: Option<&str>,
     known: Option<&KnownTypes>,
 ) -> (Overlay, MadeUp) {
+    // The map is copied, not the texts: each is shared.
     let mut overlay = texts.clone();
     let mut made_up = Vec::new();
     let (Some(parsed), Some(text)) = (parsed, text) else {
@@ -754,7 +799,7 @@ fn with_made_up(
             }
         }
     }
-    overlay.insert(file.to_string(), extended);
+    overlay.insert(file.to_string(), Arc::new(extended));
     (overlay, made_up)
 }
 

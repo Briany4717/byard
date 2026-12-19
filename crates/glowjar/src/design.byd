@@ -58,8 +58,10 @@ View DesignCanvas() {
         each reply => {
             let s = reply as Inspected
             // The caret follows the selection, so the status bar's crumbs
-            // and the code beside the canvas show where it is written.
+            // and the code beside the canvas show where it is written; a
+            // selection the editor's cursor made leaves it at the cursor.
             if s.selected
+                && !s.byEditor
                 && s.version != (board.inspected?.version ?? -1)
                 && s.file == desk.active {
                     desk.caretLine = s.line

@@ -36,6 +36,10 @@ pub struct InspectorState {
     pub version: i64,
     /// Whether an element is selected.
     pub selected: bool,
+    /// Whether the editor's cursor made the selection (G16): the code view's
+    /// caret then stays where the editor put it.
+    #[host(rename = "byEditor")]
+    pub by_editor: bool,
     /// The cell it is in.
     pub cell: String,
     /// How many elements are selected.
@@ -384,6 +388,7 @@ impl Inspector {
                 .map(|p| p.name.clone())
                 .unwrap_or_default(),
             refused: selected.refused.clone(),
+            by_editor: selected.by_editor,
             ..InspectorState::default()
         };
         if let Some(aim) = &selected.aim {

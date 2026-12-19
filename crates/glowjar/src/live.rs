@@ -231,6 +231,9 @@ struct Session {
 #[derive(Debug, Default)]
 pub struct Sessions {
     current: Mutex<Option<Session>>,
+    /// Where the attached app's elements are written, once an editor link
+    /// asks for it (G16): its cursor outlines the element under it.
+    written: Mutex<Option<crate::editor_link::app::Written>>,
 }
 
 impl Sessions {
@@ -346,6 +349,61 @@ impl Sessions {
     /// Glowjar is not attached to that app.
     pub fn timeline(&self, key: &str) -> Result<telemetry::SharedTimeline, String> {
         self.with_session(key, |s| Arc::clone(&s.timeline))
+    }
+
+    /// Keeps where the attached app's elements are written from now on.
+    pub fn keep_written(&self) {
+        self.written
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(Default::default);
+    }
+
+    fn note_written(&self, live: &Live) {
+        if let Some(written) = self
+            .written
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            written.note(live);
+        }
+    }
+
+    /// Outlines in the attached app the innermost element written in the
+    /// project file `file` (by its id) at byte `offset`. Whether there was
+    /// one.
+    pub fn outline_written_at(&self, file: &str, offset: usize) -> bool {
+        let found = self
+            .written
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|w| {
+                w.at(file, offset)
+                    .map(|(key, handle)| (key.to_owned(), handle))
+            });
+        let Some((key, handle)) = found else {
+            return false;
+        };
+        self.send(&key, |id| ClientMessage::Highlight {
+            id,
+            keys: vec![handle],
+            layout: false,
+        })
+        .is_ok()
+    }
+
+    /// Where the attached app's element `handle` is written: its project
+    /// file's id and bytes.
+    #[must_use]
+    pub fn written_of(&self, handle: u32) -> Option<(String, usize, usize)> {
+        self.written
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|w| w.of(handle))
+            .map(|(file, start, end)| (file.to_owned(), start, end))
     }
 
     /// Whether Glowjar is attached to the app `key` names.
@@ -467,6 +525,7 @@ pub fn stream(
                 next = if ended { None } else { events.try_recv().ok() };
             }
             tree.show(&mut live);
+            sessions.note_written(&live);
             if tx.send(live.clone()).await.is_err() || ended {
                 return;
             }

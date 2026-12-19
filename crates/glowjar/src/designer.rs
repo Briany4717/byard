@@ -22,6 +22,8 @@ use crate::canvas::selection::{Placing, Request, Selection};
 use crate::canvas::structure::{self, PaletteItem};
 use crate::canvas::{CanvasState, PreviewHost, Show, VariantSet};
 use crate::controller::Failure;
+use crate::editor_link::canvas::{Shown, follow_editor, show_selections};
+use crate::editor_link::{EditorLink, LinkedSink, Subscription};
 
 /// The design canvas's controller. Cloned for every call, so what it holds
 /// is shared.
@@ -43,6 +45,13 @@ struct Inner {
     clipboard: Mutex<Box<dyn Clipboard>>,
     /// The thread that writes the gestures the native views end.
     gestures: Option<JoinHandle<()>>,
+    /// The user's editor, through the project's language server (G16).
+    link: Option<Arc<EditorLink>>,
+    /// The project on the canvas, which the editor's buffers and cursor are
+    /// read against.
+    shown: Shown,
+    /// The canvas following the editor, for as long as the controller lives.
+    _following: Option<Subscription>,
 }
 
 impl Drop for Inner {
@@ -103,9 +112,28 @@ impl Designer {
         Self::with_clipboard(Box::new(byard_platform::SystemClipboard::new()))
     }
 
+    /// The controller, in step with the user's editor through `link`: its
+    /// edits go to the editor's buffers, its previews draw them, and its
+    /// selection and the editor's cursor follow each other.
+    #[must_use]
+    pub fn linked(link: Arc<EditorLink>) -> Self {
+        Self::build(Box::new(byard_platform::SystemClipboard::new()), Some(link))
+    }
+
+    /// [`linked`](Self::linked), with `clipboard` in place of the system's:
+    /// a test's.
+    #[must_use]
+    pub fn linked_with_clipboard(link: Arc<EditorLink>, clipboard: Box<dyn Clipboard>) -> Self {
+        Self::build(clipboard, Some(link))
+    }
+
     /// The controller with `clipboard` in place of the system's: a test's.
     #[must_use]
     pub fn with_clipboard(clipboard: Box<dyn Clipboard>) -> Self {
+        Self::build(clipboard, None)
+    }
+
+    fn build(clipboard: Box<dyn Clipboard>, link: Option<Arc<EditorLink>>) -> Self {
         let host = PreviewHost::start()
             .map(Arc::new)
             .map_err(|e| format!("the previews cannot run: {e}"));
@@ -126,6 +154,19 @@ impl Designer {
             selection.send_requests_to(to);
             Some(thread)
         });
+        let shown: Shown = Arc::new(Mutex::new(None));
+        let following = match (&link, &host) {
+            (Some(link), Ok(host)) => {
+                link.spawn(show_selections(
+                    Arc::downgrade(link),
+                    Arc::downgrade(host),
+                    Arc::clone(&selection),
+                    Arc::clone(&shown),
+                ));
+                Some(follow_editor(link, host, &selection, Arc::clone(&shown)))
+            }
+            _ => None,
+        };
         Self {
             inner: Arc::new(Inner {
                 host,
@@ -134,6 +175,9 @@ impl Designer {
                 editor,
                 clipboard: Mutex::new(clipboard),
                 gestures,
+                link,
+                shown,
+                _following: following,
             }),
         }
     }
@@ -195,11 +239,37 @@ impl Designer {
         match editor.as_ref() {
             Some(e) if e.root() == Path::new(root) => Arc::clone(e),
             _ => {
-                let made = Arc::new(Editor::on_disk(root));
+                // With an editor link, a file the editor has open is edited
+                // in its buffer; any other on disk, as without one.
+                let made = Arc::new(match &self.inner.link {
+                    Some(link) => {
+                        Editor::with_sink(root, Box::new(LinkedSink::new(root, Arc::clone(link))))
+                    }
+                    None => Editor::on_disk(root),
+                });
                 *editor = Some(Arc::clone(&made));
                 made
             }
         }
+    }
+
+    /// Reads the editor's buffers of the project at `root` against it, from
+    /// now on, and draws those it has open already.
+    fn follow(&self, root: &Path) {
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let mut shown = lock(&self.inner.shown);
+        if shown.as_deref() == Some(root.as_path()) {
+            return;
+        }
+        if let (Some(link), Ok(host)) = (&self.inner.link, &self.inner.host) {
+            for path in link.open_under(&root) {
+                let id = crate::editor_link::canvas::id_in(&root, &path);
+                if let (Some(id), Some((_, text))) = (id, link.buffer(&path)) {
+                    host.draw_buffer(&id, Some(text));
+                }
+            }
+        }
+        *shown = Some(Arc::from(root));
     }
 
     /// Asks the canvas to look at the files again, after an edit.
@@ -246,6 +316,7 @@ impl Designer {
         // The gestures the canvas's views end write with this project's
         // editor, so it is open before the first one.
         self.editor(&root);
+        self.follow(Path::new(&root));
         self.running()?.show(Show {
             root: PathBuf::from(root),
             file,

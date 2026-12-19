@@ -28,6 +28,8 @@
 pub mod discovery;
 pub mod frame;
 pub mod methods;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod text;
 pub mod transport;
 

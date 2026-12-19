@@ -40,6 +40,7 @@ View StatusBar() {
                 Crumb(label: c, name: c.endsWith(".byd") ? "file-byd" : "")
             }
         }
+        EditorLinkItem()
         when attached != none {
             StatusItem(label: attached?.app ?? "", name: "plug", on_tap: {
                 desk.liveOpen = true

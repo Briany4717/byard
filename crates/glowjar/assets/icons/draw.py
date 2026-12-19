@@ -184,6 +184,8 @@ ICONS = {
     "sides": [stroke((8, 3.75), (16, 3.75)), stroke((8, 20.25), (16, 20.25)),
               stroke((3.75, 8), (3.75, 16)), stroke((20.25, 8), (20.25, 16)),
               box(8.75, 8.75, 15.25, 15.25)],
+    # Glowjar and the editor in step: two rings of a chain.
+    "link": [washer(8.75, 12, 4.75), washer(15.25, 12, 4.75)],
 }
 
 

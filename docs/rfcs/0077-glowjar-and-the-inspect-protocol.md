@@ -1022,6 +1022,32 @@ depend on. Four things differ from the text above, each found on contact with th
   cargo's `bin` folder, and sends it the `byld/show` once it says hello; or it fails
   with code `-32102` and a message naming `cargo install glowjar --version <version>`.
 
+*As built (G16, Glowjar):* `glowjar::editor_link::EditorLink` keeps the one connection, on
+a thread of its own parked on the folder's watch and the connection, so an idle Glowjar
+wakes nothing. It follows the open project: of the servers whose `roots` hold it, the one
+whose root is deepest, then the newest; a server that starts later is connected to when
+its file appears, and one that stops hands every buffer back to the disk. What the editor
+has open is what the canvas edits and draws: `LinkedSink` reads such a file from the
+buffer and makes an edit there as `byld/applyEdit`, versioned, and the edit is done once
+the editor's change of it has come back, so the next read is of the text after it; a
+file the editor does not have open is read and written on disk with Glowjar's own undo,
+as without a server (Glowjar knows which files are open, so it does not ask). Glowjar's
+own undo of an edit made in the editor is the inverse edit, sent the same way: one more
+step of the editor's undo. A change whose version is not the next makes Glowjar ask for
+the whole text with `byld/documentText`. The previews draw the buffers through
+`PreviewHost::draw_buffer`; a handle being dragged draws over them and gives the file
+back to the buffer, not to the disk, when it lets go. The cursor selects, in the cell
+selected now and else in the first that draws one, the innermost element whose span holds
+it (its end included, where a cursor after `)` stands); that selection is marked as the
+editor's (`Selected::by_editor`), so it is not shown back in the editor and the code
+view's caret stays where the cursor is. In an attached app the cursor outlines the
+innermost element of the Live tree written there (`highlight`, without changing what is
+inspected). A selection made on the canvas, or an element inspected in the Live tool
+window, is shown with `byld/reveal` and `takeFocus: false`; "Open in editor" asks with
+`takeFocus: true`, and runs `editor_command` only when the answer is `unsupported`. A
+`byld/show` opens the file at its line in Split mode. The status bar names the connected
+editor, with what it can do.
+
 **Plugins.** The VS Code extension and the JetBrains plugin each gain a command,
 **Open in Glowjar** (it runs `byard jar` in the workspace), a setting for the Glowjar
 executable next to `byld.lsp.serverPath` (`byld.glowjar.path`, empty for `byard jar`'s

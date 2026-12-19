@@ -7,6 +7,7 @@
 //! Glowjar instead: the focused file with made-up previews added for the
 //! views that have none, and later (G16) the editor's unsaved buffers.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -45,7 +46,7 @@ struct ProjectFile {
 }
 
 /// Texts that stand in for files on disk, by the file's id.
-pub type Overlay = HashMap<String, String>;
+pub type Overlay = HashMap<String, Arc<String>>;
 
 /// A program resolved from a project, and the theme its previews draw with.
 pub struct Resolved {
@@ -125,16 +126,18 @@ impl ProjectFiles {
     /// # Errors
     ///
     /// Why the file cannot be read.
-    pub fn text(&self, id: &str, overlay: &Overlay) -> Result<String, String> {
+    pub fn text<'a>(&self, id: &str, overlay: &'a Overlay) -> Result<Cow<'a, str>, String> {
         if let Some(text) = overlay.get(id) {
-            return Ok(text.clone());
+            return Ok(Cow::Borrowed(text.as_str()));
         }
         let file = self
             .files
             .iter()
             .find(|f| f.id == id)
             .ok_or_else(|| format!("{id} is not a file of the project"))?;
-        std::fs::read_to_string(&file.path).map_err(|e| format!("cannot read {id}: {e}"))
+        std::fs::read_to_string(&file.path)
+            .map(Cow::Owned)
+            .map_err(|e| format!("cannot read {id}: {e}"))
     }
 
     /// The program, with `overlay`'s texts in place of their files.
@@ -147,7 +150,7 @@ impl ProjectFiles {
         for file in &self.files {
             let source = match overlay.get(&file.id) {
                 // The resolver keeps its own copy of each file's text.
-                Some(text) => text.clone(),
+                Some(text) => String::clone(text),
                 None => std::fs::read_to_string(&file.path)
                     .map_err(|e| format!("cannot read {}: {e}", file.id))?,
             };
@@ -293,10 +296,12 @@ mod tests {
         let before = resolved.program.previews.len();
 
         let mut overlay = Overlay::new();
-        let parts = files.text("src/parts.byd", &overlay).unwrap();
+        let parts = files.text("src/parts.byd", &overlay).unwrap().into_owned();
         overlay.insert(
             "src/parts.byd".to_string(),
-            format!("{parts}\npreview \"more\" {{ Pill(text: \"More\", tone: 0) }}\n"),
+            Arc::new(format!(
+                "{parts}\npreview \"more\" {{ Pill(text: \"More\", tone: 0) }}\n"
+            )),
         );
         let resolved = files.resolve(&overlay).unwrap();
         assert_eq!(resolved.program.previews.len(), before + 1);

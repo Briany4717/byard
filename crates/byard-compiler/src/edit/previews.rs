@@ -53,7 +53,7 @@ fn the_preview(source: &str, view: &Symbol) -> Result<PreviewDecl, EditError> {
 
 /// Where a new preview of `view` goes: after the view, and after the previews
 /// written right after it with no other declaration between.
-fn insertion_point(file: &ParsedFile, view_span: Span) -> usize {
+pub(super) fn insertion_point(file: &ParsedFile, view_span: Span) -> usize {
     // Every top-level declaration's start, but the previews'.
     let mut next = u32::MAX;
     let mut later = |span: Span| {

@@ -124,7 +124,10 @@ pub(super) fn subject(change: &Change) -> Option<&NodeRef> {
         | Change::AttachStyle { element, .. }
         | Change::DetachStyle { element, .. } => Some(element),
         Change::InsertChild { container, .. } => Some(container),
-        Change::InsertPreview { view, .. } | Change::RemovePreview { view, .. } => Some(view),
+        Change::InsertPreview { view, .. }
+        | Change::RemovePreview { view, .. }
+        | Change::RemoveView { view } => Some(view),
+        Change::InsertView { after, .. } => Some(after),
         Change::Wrap { elements, .. } => elements.first(),
     }
 }
@@ -153,12 +156,13 @@ pub(super) fn settle(change: &mut Change, file: &ParsedFile) -> Option<()> {
             identify(container)
         }
         Change::Wrap { elements, .. } => elements.iter_mut().try_for_each(identify),
-        Change::InsertPreview { view, .. } => identify(view),
+        Change::InsertPreview { view, .. } | Change::RemoveView { view } => identify(view),
         Change::RemovePreview { view, name, span } => {
             identify(view)?;
             *span = super::previews::settle_preview(file, &view.path.view, name)?;
             Some(())
         }
+        Change::InsertView { after, .. } => identify(after),
     }
 }
 
@@ -226,6 +230,8 @@ pub(super) fn plan<'s>(cx: &Ctx<'s, '_>, change: &Change) -> Result<Plan<'s>, Ed
         Change::RemovePreview { view, name, span } => {
             super::previews::remove_preview(cx, view, name, *span)
         }
+        Change::InsertView { after, source } => super::views::insert_view(cx, after, source),
+        Change::RemoveView { view } => super::views::remove_view(cx, view),
     }
 }
 

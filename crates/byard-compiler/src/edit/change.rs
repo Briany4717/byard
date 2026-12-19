@@ -136,6 +136,21 @@ pub enum Change {
         /// The span of the whole `preview` the caller saw.
         span: crate::diagnostics::Span,
     },
+    /// Writes a `View`, given as byld, after the view `after` (and after the
+    /// previews right after it): what extracting a view from a selection
+    /// writes (RFC-0078 §4). Its name must be new to the file.
+    InsertView {
+        /// The view it goes after, as [`NodeRef`] to its body.
+        after: NodeRef,
+        /// The view: `View Name(params) { ... }`, comments above it included.
+        source: String,
+    },
+    /// Takes the view `name` out of the file, with the space before it. The
+    /// inverse of [`Change::InsertView`].
+    RemoveView {
+        /// The view, as [`NodeRef`] to its body.
+        view: NodeRef,
+    },
     /// Takes a style's spread `..style` out of an element.
     DetachStyle {
         /// The element.

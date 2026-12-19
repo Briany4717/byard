@@ -224,6 +224,8 @@ fn kind(change: &Change) -> &'static str {
         Change::AttachStyle { .. } => "attach_style",
         Change::DetachStyle { .. } => "detach_style",
         Change::InsertPreview { .. } => "insert_preview",
+        Change::InsertView { .. } => "insert_view",
+        Change::RemoveView { .. } => "remove_view",
         Change::RemovePreview { .. } => "remove_preview",
     }
 }
@@ -451,8 +453,13 @@ fn round_trips(corpus: Corpus) -> Tally {
                 round_trip(&sample.name, &mut doc, &sample.source, &change, &mut tally);
             }
             let change = Change::InsertPreview {
-                view: body,
+                view: body.clone(),
                 source: format!("preview \"round trip\" {{ {}() }}", view.view.as_str()),
+            };
+            round_trip(&sample.name, &mut doc, &sample.source, &change, &mut tally);
+            let change = Change::InsertView {
+                after: body,
+                source: "View RoundTrip() {\n    Text(\"new\") // a new one\n}".to_string(),
             };
             round_trip(&sample.name, &mut doc, &sample.source, &change, &mut tally);
         }
@@ -487,6 +494,7 @@ fn every_edit_and_its_inverse_give_back_the_guide_samples() {
         "unwrap",
         "attach_style",
         "detach_style",
+        "insert_view",
     ] {
         assert!(
             tally.kinds.get(kind).copied().unwrap_or(0) > 0,

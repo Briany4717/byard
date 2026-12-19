@@ -48,6 +48,7 @@ mod path;
 mod plan;
 mod previews;
 mod snippet;
+mod views;
 
 pub use change::{AttrKey, Change, Placement, WrapLayout, Wrapper};
 pub use error::{EditError, SourceKind, SourceProblem, UnwrapBlocker, WrapBlocker};

@@ -23,6 +23,8 @@ pub enum SourceKind {
     Style,
     /// One `preview` declaration, of the view it goes after.
     Preview,
+    /// One `View` declaration, of a name the file does not have yet.
+    View,
 }
 
 impl SourceKind {
@@ -35,6 +37,7 @@ impl SourceKind {
             Self::AttrName => "an attribute name, as in `p` or `translate.y`",
             Self::Style => "a style's name, as in `card`",
             Self::Preview => "one `preview` of the view, as in `preview \"name\" { View() }`",
+            Self::View => "one `View` of a new name, as in `View Badge() { Text(\"new\") }`",
         }
     }
 }

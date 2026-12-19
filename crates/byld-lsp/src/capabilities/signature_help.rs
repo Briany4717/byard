@@ -472,6 +472,7 @@ fn type_name(ty: PropType) -> String {
         PropType::WeightAxis => "Weight".to_string(),
         PropType::FontFamily => "Font".to_string(),
         PropType::Variations => "Variations".to_string(),
+        PropType::Palette(names) => format!("({}: Color)", names.join(" | ")),
         PropType::Class => "Class".to_string(),
         PropType::Vec2 => "Vec2".to_string(),
         PropType::Angle => "Angle".to_string(),

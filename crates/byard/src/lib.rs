@@ -123,6 +123,11 @@ pub use byard_macro::platform_view;
 /// (RFC-0070 §3).
 pub use byard_core::Wake;
 
+/// A code editor's documents, shared with `CodeEditor` elements with
+/// [`App::share`] (RFC-0079).
+#[cfg(feature = "code-editor")]
+pub use byard_compiler::code;
+
 /// Image decoding (RFC-0074): [`decode`](image::decode) turns PNG or JPEG
 /// bytes into RGBA8 on Byard's decode threads, off the IO pool, in a pooled
 /// buffer that a view can hand straight to `write_layer`.

@@ -1048,6 +1048,18 @@ impl Interpreter {
                                 frame,
                             );
                         }
+                        "CodeEditor" => {
+                            self.render_code_editor(
+                                paint_attrs,
+                                current_rect,
+                                hit_rect,
+                                shifted_rect(current_rect, scroll_shift),
+                                elem_idx,
+                                transform,
+                                opacity,
+                                frame,
+                            );
+                        }
                         "TextField" => {
                             self.render_text_field(
                                 *bound_sig,
@@ -1206,7 +1218,12 @@ impl Interpreter {
                         }
                     } else if !matches!(
                         element_name,
-                        "TextField" | "Checkbox" | "RadioButton" | "Toggle" | "Slider"
+                        "TextField"
+                            | "Checkbox"
+                            | "RadioButton"
+                            | "Toggle"
+                            | "Slider"
+                            | "CodeEditor"
                     ) {
                         self.register_focusable_as(attrs, hit_rect, elem_idx, declared);
                     }

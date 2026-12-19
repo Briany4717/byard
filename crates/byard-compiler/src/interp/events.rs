@@ -316,7 +316,7 @@ struct Handler {
 }
 
 /// Which keys a `KeyDown` handler claims.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone)]
 enum KeyClaim {
     /// Every key that reaches it: an ordinary `key_down` handler.
     All,
@@ -327,7 +327,13 @@ enum KeyClaim {
     /// matter): a control's built-in Space, Enter or arrow handling, which
     /// leaves every other chord to a shortcut (RFC-0071 §2).
     Named(&'static [&'static str]),
+    /// The keys the function says are the element's: a `CodeEditor`, whose
+    /// keys depend on what it is doing (RFC-0079).
+    Filter(KeyFilter),
 }
+
+/// Says whether a key, with the modifiers held, is an element's own.
+pub type KeyFilter = std::rc::Rc<dyn Fn(&str, byard_core::KeyModifiers) -> bool>;
 
 struct Focusable {
     elem: u32,
@@ -624,6 +630,9 @@ pub struct EventRouter {
     /// The elements that show their focus however it got there: text fields
     /// (RFC-0052 §4). Rebuilt every render.
     text_entries: Vec<u32>,
+    /// The elements that take Tab while they have focus, a `CodeEditor`
+    /// (RFC-0079): Ctrl+Tab and Ctrl+Shift+Tab move focus on from them.
+    keeps_tab: Vec<u32>,
     /// The groups whose arrow keys move focus (RFC-0052 §3), in the order
     /// they were opened. Rebuilt every render.
     groups: Vec<Group>,
@@ -774,6 +783,7 @@ impl EventRouter {
         self.drag_captures.clear();
         self.activatable.clear();
         self.text_entries.clear();
+        self.keeps_tab.clear();
         self.groups.clear();
         self.open_groups.clear();
         self.pass_through = 0;
@@ -1017,6 +1027,20 @@ impl EventRouter {
             return;
         }
         self.activatable.push((elem, keys));
+    }
+
+    /// Marks `elem` as taking Tab while it has focus (RFC-0079).
+    pub fn keeps_tab(&mut self, elem: u32) {
+        if self.inert {
+            return;
+        }
+        self.keeps_tab.push(elem);
+    }
+
+    /// Registers a `KeyDown` handler that claims the keys `filter` says are
+    /// its own, so every other chord still reaches a shortcut.
+    pub fn on_filtered_key(&mut self, elem: u32, rect: Rect, filter: KeyFilter, action: Action) {
+        self.on_key_claim(elem, rect, KeyClaim::Filter(filter), action);
     }
 
     /// Marks `elem` as one that shows focus however it was reached, a text
@@ -2105,7 +2129,12 @@ impl EventRouter {
                 // every browser), so it goes on to the focused element and the
                 // shortcut table like any other key.
                 if let Some(Value::Str(key)) = &ev.value {
-                    if key == "Tab" && !(ev.mods.ctrl || ev.mods.alt || ev.mods.meta) {
+                    let keeps = self.focused.is_some_and(|f| self.keeps_tab.contains(&f));
+                    let plain = !(ev.mods.ctrl || ev.mods.alt || ev.mods.meta);
+                    if key == "Tab"
+                        && ((plain && !keeps)
+                            || (keeps && ev.mods.ctrl && !ev.mods.alt && !ev.mods.meta))
+                    {
                         self.tab_focus(ctx, ev.mods.shift);
                         return;
                     }
@@ -2604,7 +2633,7 @@ impl EventRouter {
         else {
             return false;
         };
-        let claim = self.handlers[i].key_claim;
+        let claim = self.handlers[i].key_claim.clone();
         let claimed = match (kind, claim, payload) {
             (EventKind::KeyDown, KeyClaim::TextEditing, Some(Value::Str(key))) => {
                 crate::interp::edit::Keymap::HERE
@@ -2613,6 +2642,9 @@ impl EventRouter {
             }
             (EventKind::KeyDown, KeyClaim::Named(keys), Some(Value::Str(key))) => {
                 keys.contains(&key.as_str())
+            }
+            (EventKind::KeyDown, KeyClaim::Filter(filter), Some(Value::Str(key))) => {
+                filter(key, CURRENT_EVENT_MODS.with(std::cell::Cell::get))
             }
             _ => true,
         };

@@ -1,0 +1,536 @@
+//! The `CodeEditor` intrinsic (RFC-0079), driven through the interpreter
+//! with the events a window sends: keys, typed text, presses, the wheel and
+//! an input method. The model has its own unit tests (`code::buffer`); these
+//! are the ones that need the whole path: a press landing where the text was
+//! drawn, the keys the editor keeps from shortcuts and from Tab, only the
+//! lines in view drawn, the events byld hears, and an edit from the app's
+//! Rust drawn in a frame of its own.
+
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use byard_compiler::code::{Documents, Pos, Selection};
+use byard_compiler::interp::env::Value;
+use byard_compiler::interp::eval::{Interpreter, RenderNode};
+use byard_compiler::parser::parse;
+use byard_compiler::symbol::Symbol;
+use byard_core::frame::RenderFrame;
+use byard_core::platform::ImeEvent;
+use byard_core::{
+    Clipboard, EventKind, GesturePhase, InputEvent, InputPayload, KeyModifiers, MemoryClipboard,
+};
+
+const SRC: &str = r#"
+View Main() {
+    var line: Int = 0
+    var column: Int = 0
+    var changes: Int = 0
+    var top: Int = 1
+    var saved: Int = 0
+    var passed: Str = "-"
+    var typed: Str = ""
+    var hovered: Str = ""
+    var popup: Bool = false
+    shortcut "mod+s" => saved++
+    Column {
+        CodeEditor #[
+            document: "main.byd",
+            width: 600,
+            height: 300,
+            completing: popup,
+            sticky_lines: 3,
+            syntax: (keyword: 0xCF8E6D, string: 0x6AAB73),
+            caret(c) => { line = c.line
+                column = c.column },
+            change(c) => changes++,
+            scroll(s) => top = s.line,
+            key_down(k) => passed = k,
+            text_input(t) => typed = typed + t,
+            hover_at(h) => hovered = h.message,
+        ]
+        Button("other") #[width: 100, height: 40] => passed = "button"
+    }
+}
+"#;
+
+const W: f32 = 800.0;
+const H: f32 = 600.0;
+
+fn none() -> KeyModifiers {
+    KeyModifiers::default()
+}
+
+fn modk() -> KeyModifiers {
+    KeyModifiers::parse_chord("mod+a").unwrap().0
+}
+
+fn shift() -> KeyModifiers {
+    KeyModifiers {
+        shift: true,
+        ..KeyModifiers::default()
+    }
+}
+
+struct App {
+    interp: Interpreter,
+    tree: Vec<RenderNode>,
+    frame: RenderFrame,
+    docs: Arc<Documents>,
+    /// The timers the caret's blink is armed through.
+    _relay: byard_core::relay::Relay,
+    t: u64,
+}
+
+impl App {
+    fn new(text: &str) -> Self {
+        let parsed = parse(SRC);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let docs = Arc::new(Documents::new());
+        docs.open("main.byd", text, Some(Arc::new(byard_compiler::code::Byld)));
+        let mut shared = byard_core::render::Shared::new();
+        shared.insert(Arc::clone(&docs));
+        let relay = byard_core::relay::Relay::new().expect("relay");
+        let dispatcher = byard_core::bridge::Dispatcher::new(
+            byard_core::bridge::ControllerRegistry::new(),
+            relay.io_handle(),
+            relay.io_result_sender(),
+        );
+        let mut interp = Interpreter::new();
+        interp.set_dispatcher(dispatcher);
+        interp.set_native_shared(shared);
+        interp.set_clipboard(Box::new(MemoryClipboard::new()));
+        interp.load_views(&parsed.views);
+        let tree = interp.lower_view(&parsed.views[0], &["Main"]);
+        assert!(interp.errors().is_empty(), "{:?}", interp.errors());
+        let mut app = Self {
+            interp,
+            tree,
+            frame: RenderFrame::new(),
+            docs,
+            _relay: relay,
+            t: 0,
+        };
+        app.send(&[]);
+        app.send(&[]);
+        app
+    }
+
+    fn send(&mut self, events: &[InputEvent]) {
+        self.interp.dispatch_events(events);
+        self.interp.tick();
+        self.frame.clear();
+        self.interp.render(&self.tree, &mut self.frame, W, H);
+        // The events the paint found go out after it, and what they wrote is
+        // drawn in the next frame.
+        if self.interp.needs_another_frame() {
+            self.interp.tick();
+            self.frame.clear();
+            self.interp.render(&self.tree, &mut self.frame, W, H);
+        }
+    }
+
+    fn event(
+        &mut self,
+        kind: EventKind,
+        pos: (f32, f32),
+        payload: Option<InputPayload>,
+        mods: KeyModifiers,
+    ) -> InputEvent {
+        self.t += 50;
+        InputEvent {
+            surface: byard_core::SurfaceId::MAIN,
+            kind,
+            pos,
+            payload,
+            time_ms: self.t,
+            mods,
+            ..InputEvent::default()
+        }
+    }
+
+    fn press(&mut self, pos: (f32, f32), mods: KeyModifiers) {
+        let down = self.event(EventKind::PointerDown, pos, None, mods);
+        let up = self.event(EventKind::PointerUp, pos, None, mods);
+        self.send(&[down, up]);
+    }
+
+    fn click(&mut self, pos: (f32, f32)) {
+        self.t += 1000;
+        self.press(pos, none());
+    }
+
+    fn key(&mut self, key: &str, mods: KeyModifiers) {
+        let e = self.event(
+            EventKind::KeyDown,
+            (0.0, 0.0),
+            Some(InputPayload::Key(key.into())),
+            mods,
+        );
+        self.send(&[e]);
+    }
+
+    fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            let e = self.event(
+                EventKind::TextInput,
+                (0.0, 0.0),
+                Some(InputPayload::Key(c.to_string())),
+                none(),
+            );
+            self.send(&[e]);
+        }
+    }
+
+    fn wheel(&mut self, at: (f32, f32), delta: (f32, f32), mods: KeyModifiers) {
+        let mut e = self.event(
+            EventKind::Wheel,
+            at,
+            Some(InputPayload::Wheel {
+                phase: GesturePhase::Changed,
+                precise: true,
+            }),
+            mods,
+        );
+        e.delta = delta;
+        self.send(&[e]);
+    }
+
+    fn ime(&mut self, events: Vec<ImeEvent>) {
+        self.t += 50;
+        let t = self.t;
+        let inputs: Vec<InputEvent> = events.into_iter().filter_map(|e| e.into_input(t)).collect();
+        self.send(&inputs);
+    }
+
+    fn var(&self, name: &str) -> Value {
+        let sig = self.interp.var_signal(&Symbol::intern(name)).unwrap();
+        self.interp.peek(sig)
+    }
+
+    fn int(&self, name: &str) -> i64 {
+        match self.var(name) {
+            Value::Int(n) => n,
+            v => panic!("{name} is {v:?}"),
+        }
+    }
+
+    fn string(&self, name: &str) -> String {
+        match self.var(name) {
+            Value::Str(s) => s,
+            v => panic!("{name} is {v:?}"),
+        }
+    }
+
+    fn text(&self) -> String {
+        self.docs.get("main.byd").unwrap().snapshot().text
+    }
+
+    fn selection(&self) -> Selection {
+        self.interp.code_selection("main.byd").unwrap()
+    }
+
+    /// The texts drawn, with where.
+    fn drawn(&self) -> Vec<(String, f32, f32)> {
+        self.frame
+            .texts()
+            .iter()
+            .map(|t| (t.text.clone(), t.x, t.y))
+            .collect()
+    }
+
+    /// Where the text `piece` was drawn: its left edge and middle.
+    fn at_text(&self, piece: &str) -> (f32, f32) {
+        let t = self
+            .frame
+            .texts()
+            .iter()
+            .find(|t| t.text == piece)
+            .unwrap_or_else(|| panic!("{piece:?} not drawn: {:?}", self.drawn()));
+        (t.x, t.y + t.font_size / 2.0)
+    }
+}
+
+fn lines(n: usize) -> String {
+    let mut out = String::new();
+    for i in 1..=n {
+        let _ = writeln!(out, "let v{i} = {i}");
+    }
+    out
+}
+
+#[test]
+fn a_press_places_the_caret_and_typing_goes_there() {
+    let mut app = App::new("let a = 1\nlet b = 2\n");
+    let (x, y) = app.at_text("b");
+    // A little into `b`: the caret goes before it.
+    app.click((x + 1.0, y));
+    assert_eq!(app.selection(), Selection::caret(Pos::new(1, 4)));
+    app.type_text("x");
+    assert_eq!(app.text(), "let a = 1\nlet xb = 2\n");
+    assert_eq!((app.int("line"), app.int("column")), (2, 6));
+    assert!(app.int("changes") >= 1);
+    assert_eq!(app.string("typed"), "x");
+    // Keys move it and edit; Enter keeps the indentation.
+    app.key("End", none());
+    app.key("Enter", none());
+    app.type_text("z");
+    assert_eq!(app.text(), "let a = 1\nlet xb = 2\nz\n");
+}
+
+#[test]
+fn two_and_three_presses_select_a_word_and_a_line() {
+    let mut app = App::new("let alpha = 1\nlet b = 2\n");
+    let (x, y) = app.at_text("alpha");
+    app.t += 1000;
+    app.press((x + 4.0, y), none());
+    app.press((x + 4.0, y), none());
+    assert_eq!(
+        app.selection(),
+        Selection::new(Pos::new(0, 4), Pos::new(0, 9))
+    );
+    app.press((x + 4.0, y), none());
+    assert_eq!(
+        app.selection(),
+        Selection::new(Pos::new(0, 0), Pos::new(1, 0))
+    );
+    // A drag from a press selects to where the pointer is.
+    app.t += 1000;
+    let (bx, by) = app.at_text("b");
+    let down = app.event(EventKind::PointerDown, (x + 1.0, y), None, none());
+    app.send(&[down]);
+    let mv = app.event(EventKind::PointerMove, (bx + 1.0, by), None, none());
+    app.send(&[mv]);
+    let up = app.event(EventKind::PointerUp, (bx + 1.0, by), None, none());
+    app.send(&[up]);
+    assert_eq!(
+        app.selection(),
+        Selection::new(Pos::new(0, 4), Pos::new(1, 4))
+    );
+}
+
+#[test]
+fn the_editor_keeps_tab_and_its_keys_and_leaves_shortcuts_to_the_app() {
+    let mut app = App::new("x\n");
+    let (x, y) = app.at_text("x");
+    app.click((x, y));
+    app.key("Tab", none());
+    assert_eq!(app.text(), "    x\n");
+    app.key("Tab", shift());
+    assert_eq!(app.text(), "x\n");
+    // Mod+S is not the editor's: the app's shortcut runs.
+    app.key("s", modk());
+    assert_eq!(app.int("saved"), 1);
+    // Mod+Z is.
+    app.type_text("y");
+    app.key("z", modk());
+    assert_eq!(app.text(), "x\n");
+    // Ctrl+Tab moves focus on.
+    app.type_text("q");
+    app.key(
+        "Tab",
+        KeyModifiers {
+            ctrl: true,
+            ..none()
+        },
+    );
+    app.type_text("w");
+    assert!(!app.text().contains('w'), "{}", app.text());
+}
+
+#[test]
+fn while_completing_the_popup_keys_go_to_the_app() {
+    let mut app = App::new("a\nb\n");
+    let (x, y) = app.at_text("a");
+    app.click((x, y));
+    app.key("ArrowDown", none());
+    assert_eq!(app.selection().head, Pos::new(1, 0));
+    let popup = app.interp.var_signal(&Symbol::intern("popup")).unwrap();
+    app.interp.write_var(popup, Value::Bool(true));
+    app.send(&[]);
+    app.key("ArrowUp", none());
+    assert_eq!(app.selection().head, Pos::new(1, 0));
+    assert_eq!(app.string("passed"), "ArrowUp");
+    app.key("Enter", none());
+    assert_eq!(app.text(), "a\nb\n");
+    // Typing still types.
+    app.type_text("c");
+    assert_eq!(app.text(), "a\ncb\n");
+}
+
+#[test]
+fn only_the_lines_in_view_are_drawn_and_the_wheel_scrolls() {
+    let mut app = App::new(&lines(20_000));
+    let numbers: Vec<String> = app
+        .drawn()
+        .into_iter()
+        .map(|(t, ..)| t)
+        .filter(|t| t.chars().all(|c| c.is_ascii_digit()) && !t.is_empty())
+        .collect();
+    assert!(numbers.contains(&"1".to_string()));
+    // 300 pixels of 22-pixel lines: 14 numbers, and each line's few runs.
+    assert!(app.frame.texts().len() < 200, "{}", app.frame.texts().len());
+    app.wheel((300.0, 150.0), (0.0, -22_000.0), none());
+    assert_eq!(app.int("top"), 1001);
+    assert!(app.drawn().iter().any(|(t, ..)| t == "1001"));
+    assert!(!app.drawn().iter().any(|(t, ..)| t == "1"));
+    // Sideways with Shift; this file is narrower than the editor, so nothing.
+    app.wheel((300.0, 150.0), (0.0, -100.0), shift());
+    assert_eq!(app.int("top"), 1001);
+    // A key that moves the caret out of view scrolls to it.
+    app.click(app.at_text("v1001"));
+    app.key("End", modk());
+    assert!(app.int("top") > 19_900, "{}", app.int("top"));
+}
+
+#[test]
+fn copy_and_paste_go_through_the_interpreters_clipboard() {
+    let mut app = App::new("one two\n");
+    let (x, y) = app.at_text("one two");
+    app.t += 1000;
+    app.press((x + 2.0, y), none());
+    app.press((x + 2.0, y), none());
+    app.key("c", modk());
+    app.key("End", none());
+    app.key("v", modk());
+    assert_eq!(app.text(), "one twoone\n");
+    let mut clip = MemoryClipboard::new();
+    clip.write_text("Z");
+    app.interp.set_clipboard(Box::new(clip));
+    app.key("v", modk());
+    assert_eq!(app.text(), "one twooneZ\n");
+}
+
+#[test]
+fn an_input_method_composes_at_the_caret_and_commits_there() {
+    let mut app = App::new("ab\n");
+    let (x, y) = app.at_text("ab");
+    app.click((x, y));
+    app.ime(vec![ImeEvent::Preedit {
+        text: "に".into(),
+        cursor: Some((3, 3)),
+    }]);
+    assert!(app.drawn().iter().any(|(t, ..)| t == "に"));
+    assert_eq!(app.text(), "ab\n");
+    app.ime(vec![
+        ImeEvent::Preedit {
+            text: String::new(),
+            cursor: None,
+        },
+        ImeEvent::Commit("日本".into()),
+    ]);
+    assert_eq!(app.text(), "日本ab\n");
+    // The caret steps over the two characters, one grapheme each.
+    app.key("ArrowLeft", none());
+    assert_eq!(app.selection().head, Pos::new(0, 3));
+}
+
+#[test]
+fn an_edit_from_the_apps_rust_asks_for_a_frame_and_is_drawn() {
+    let mut app = App::new("a\n");
+    assert!(!app.interp.has_pending_wake());
+    let doc = app.docs.get("main.byd").unwrap();
+    doc.update(|b| {
+        b.edit(
+            &[(Pos::new(0, 0), Pos::new(0, 1), "hello".to_string())],
+            None,
+        )
+    });
+    assert!(app.interp.has_pending_wake());
+    app.send(&[]);
+    assert!(app.drawn().iter().any(|(t, ..)| t == "hello"));
+}
+
+#[test]
+fn an_unfocused_editor_wakes_nothing_and_a_focused_one_only_blinks() {
+    let mut app = App::new("a\n");
+    app.send(&[]);
+    assert!(!app.interp.needs_another_frame());
+    assert!(!app.interp.caret_is_blinking());
+    let (x, y) = app.at_text("a");
+    app.click((x, y));
+    app.send(&[]);
+    assert!(app.interp.caret_is_blinking());
+    assert!(!app.interp.needs_another_frame());
+    // Focus elsewhere stops the blink.
+    let button = (50.0, 320.0);
+    app.click(button);
+    app.send(&[]);
+    assert!(!app.interp.caret_is_blinking());
+}
+
+#[test]
+fn the_pointer_resting_on_a_mark_tells_its_message() {
+    let mut app = App::new("let x = 1\n");
+    let doc = app.docs.get("main.byd").unwrap();
+    let v = doc.read(byard_compiler::code::Buffer::version);
+    doc.update(|b| {
+        b.set_marks(
+            v,
+            vec![byard_compiler::code::Mark {
+                start: Pos::new(0, 4),
+                end: Pos::new(0, 5),
+                severity: byard_compiler::code::Severity::Error,
+                message: "`x` is never read".into(),
+            }],
+        )
+    });
+    app.send(&[]);
+    let (x, y) = app.at_text("x");
+    let mv = app.event(EventKind::PointerMove, (x + 2.0, y), None, none());
+    app.send(&[mv]);
+    assert_eq!(app.string("hovered"), "`x` is never read");
+    // The squiggle is drawn under it, in the error colour.
+    let squiggles = app
+        .frame
+        .instances()
+        .iter()
+        .filter(|i| i.rect[3] < 2.0 && i.rect[1] > y)
+        .count();
+    assert!(squiggles > 2, "{squiggles}");
+}
+
+#[test]
+fn colours_come_from_the_syntax_attribute() {
+    let app = App::new("let s = \"hi\"\n");
+    let colour = |piece: &str| {
+        app.frame
+            .texts()
+            .iter()
+            .find(|t| t.text == piece)
+            .map(|t| t.color)
+            .unwrap()
+    };
+    assert_ne!(colour("let"), colour("\"hi\""));
+    assert_eq!(
+        colour("let"),
+        byard_core::color::to_rgba(0x00CF_8E6D, false)
+    );
+}
+
+#[test]
+fn the_lines_of_the_blocks_above_stay_at_the_top_and_take_a_press() {
+    let mut text = String::from("View Main() {\n    Column {\n");
+    for i in 0..60 {
+        let _ = writeln!(text, "        Text(\"{i}\")");
+    }
+    text.push_str("    }\n}\n");
+    let mut app = App::new(&text);
+    let doc = app.docs.get("main.byd").unwrap();
+    let v = doc.read(byard_compiler::code::Buffer::version);
+    let mut sticky = vec![vec![], vec![0]];
+    sticky.extend(std::iter::repeat_n(vec![0, 1], 61));
+    sticky.push(vec![0]);
+    sticky.push(vec![]);
+    doc.update(|b| b.set_sticky(v, sticky));
+    app.wheel((300.0, 150.0), (0.0, -440.0), none());
+    // Twenty lines down, `View` and `Column` are drawn in the top two rows.
+    let (_, view_y) = app.at_text("View");
+    let (_, column_y) = app.at_text("Column");
+    assert!(
+        view_y < 22.0 && column_y > 22.0 && column_y < 44.0,
+        "{view_y} {column_y}"
+    );
+    // A press on the second goes to its line.
+    app.click((300.0, 30.0));
+    assert_eq!(app.selection().head, Pos::new(1, 4));
+}

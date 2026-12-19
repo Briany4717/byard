@@ -159,7 +159,7 @@ pub(super) struct BoxFacts<'a> {
 fn role_of(name: &str, tapped: bool) -> Option<AccessRole> {
     match name {
         "Button" => Some(AccessRole::Button),
-        "TextField" => Some(AccessRole::TextInput),
+        "TextField" | "CodeEditor" => Some(AccessRole::TextInput),
         "Toggle" => Some(AccessRole::Switch),
         "Checkbox" => Some(AccessRole::CheckBox),
         "RadioButton" => Some(AccessRole::RadioButton),

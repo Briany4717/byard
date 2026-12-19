@@ -82,6 +82,7 @@ pub(super) struct SurfaceState {
     scroll_targets: Vec<super::scroll::ScrollTarget>,
     placed: Vec<super::reach::Placed>,
     wheel_fields: Vec<(crate::interp::intrinsics::Rect, super::editing::FieldHandle)>,
+    wheel_code: Vec<(crate::interp::intrinsics::Rect, super::WheelHandler)>,
     native_targets: Vec<super::wiring::NativeTarget>,
     nav_targets: Vec<(crate::interp::intrinsics::Rect, usize)>,
     nav_swipe: Option<(usize, f32)>,
@@ -546,7 +547,7 @@ impl Interpreter {
     fn swap_surface_state(&mut self, st: &mut SurfaceState) {
         swap_state!(
             self, st;
-            atlas, router, viewport, retained, paint, scroll_targets, placed, wheel_fields,
+            atlas, router, viewport, retained, paint, scroll_targets, placed, wheel_fields, wheel_code,
             native_targets, nav_targets, nav_swipe, scroll_item_bounds, end_reached_fired,
             scroll_page_last, scroll_quiet, snap_anims, pull_distance, pull_anims,
             refreshing_seen, scroll_vel, scroll_vel_last, scroll_drag, pending_scroll,

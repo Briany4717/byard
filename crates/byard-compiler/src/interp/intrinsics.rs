@@ -50,6 +50,7 @@ pub const INTRINSIC_NAMES: &[&str] = &[
     "MenuItem",
     "Separator",
     "ContextMenu",
+    "CodeEditor",
 ];
 
 /// Whether `name` is one of the RFC-0026 navigation containers, whose children
@@ -115,6 +116,10 @@ pub enum PropType {
     /// `exclusive`: `true`, `false`, `ignore` or a number of pixels
     /// (RFC-0068 §3).
     Exclusive,
+    /// A tuple of named colours whose names come from a fixed set, as a
+    /// `CodeEditor`'s `syntax: (keyword: 0xCF8E6D, string: 0x6AAB73)`
+    /// (RFC-0079). Every name is optional.
+    Palette(&'static [&'static str]),
     /// A list of values, the shape a chart's series takes (RFC-0039).
     ///
     /// Checked as far as syntax can check it: a literal of the wrong kind is
@@ -426,6 +431,13 @@ const POINTER_EVENTS: &[&str] = &[
     "blur",
 ];
 const KEY_EVENTS: &[&str] = &["key_down", "key_up"];
+
+/// The names a `CodeEditor`'s `syntax:` gives colours to: the kinds of
+/// [`crate::highlight::Kind`], in its order (RFC-0079).
+pub const SYNTAX_KINDS: &[&str] = &[
+    "keyword", "type", "function", "variable", "property", "string", "number", "operator",
+    "comment", "class", "event",
+];
 
 /// The accepted vocabulary of one intrinsic.
 #[derive(Clone)]
@@ -980,6 +992,51 @@ fn lookup_intrinsic(name: &str) -> Option<Intrinsic> {
                 interactive: true,
                 props,
                 events: events_from(true, &["change", "input", "submit", "text_input"]),
+            }
+        }
+        // RFC-0079: a document of the app's `Documents`, edited as code.
+        "CodeEditor" => {
+            let mut props = props_from(&[LAYOUT, BASIS, DECORATION, TEXT_PROPS]);
+            props.insert("document", pnt(PropType::Str));
+            props.insert("syntax", pnt(PropType::Palette(SYNTAX_KINDS)));
+            props.insert("line_height", lay(PropType::Float));
+            props.insert("line_numbers", pnt(PropType::Bool));
+            props.insert("gutter", pnt(PropType::Color));
+            props.insert("gutter_active", pnt(PropType::Color));
+            props.insert("gutter_space", pnt(PropType::Float));
+            props.insert("current_line", pnt(PropType::Color));
+            props.insert("selection", pnt(PropType::Color));
+            props.insert("caret_color", pnt(PropType::Color));
+            props.insert("found", pnt(PropType::Color));
+            props.insert("found_current", pnt(PropType::Color));
+            props.insert("error_color", pnt(PropType::Color));
+            props.insert("warning_color", pnt(PropType::Color));
+            props.insert("info_color", pnt(PropType::Color));
+            props.insert("scrollbar", pnt(PropType::Color));
+            props.insert("sticky_lines", pnt(PropType::Int));
+            props.insert("sticky_bg", pnt(PropType::Color));
+            props.insert("read_only", pnt(PropType::Bool));
+            props.insert("completing", pnt(PropType::Bool));
+            props.insert("focused", pnt(PropType::Bool));
+            props.insert("disabled", pnt(PropType::Bool));
+            Intrinsic {
+                arity: 0,
+                content: None,
+                children: false,
+                focusable: true,
+                interactive: true,
+                props,
+                events: events_from(
+                    true,
+                    &[
+                        "change",
+                        "caret",
+                        "scroll",
+                        "hover_at",
+                        "navigate",
+                        "text_input",
+                    ],
+                ),
             }
         }
         "Toggle" => {
@@ -1983,6 +2040,18 @@ pub fn validate_element_in(
     }
 
     check_combinations(name, attrs, &mut errs);
+    // RFC-0079: an editor with nothing to edit is a mistake, not an empty box.
+    if name == "CodeEditor"
+        && !attrs
+            .iter()
+            .any(|a| a.name.as_str() == "document" && matches!(a.kind, AttrKind::Prop { .. }))
+    {
+        errs.push(CompileError::InvalidAttributeCombination {
+            span: el.span,
+            message: "a `CodeEditor` edits a document of the app's `Documents`: name it with `document: key`"
+                .to_string(),
+        });
+    }
     errs
 }
 
@@ -2422,6 +2491,27 @@ pub(crate) fn check_value_type(ty: PropType, value: &Expr) -> Option<CompileErro
             }),
         }),
         (PropType::Variations, _) => mismatch("axis settings, like `(FILL: 1, wght: 500)`"),
+        (PropType::Palette(names), Expr::Tuple(args, _)) => args.iter().find_map(|a| {
+            let Some(n) = &a.name else {
+                return Some(CompileError::AttributeTypeMismatch {
+                    span: a.value.span(),
+                    expected: format!("a named colour, like `{}: 0xCF8E6D`", names[0]),
+                });
+            };
+            if names.contains(&n.as_str()) {
+                return check_value_type(PropType::Color, &a.value);
+            }
+            let hint = closest_match(n.as_str(), names.iter().copied())
+                .map(|h| format!(" (did you mean `{h}`?)"))
+                .unwrap_or_default();
+            Some(CompileError::AttributeTypeMismatch {
+                span: a.value.span(),
+                expected: format!("one of {names:?}{hint}, but the name is `{}`", n.as_str()),
+            })
+        }),
+        (PropType::Palette(names), Expr::IntLit(..) | Expr::FloatLit(..) | Expr::StrLit(..)) => {
+            mismatch(&format!("named colours, like `({}: 0xCF8E6D)`", names[0]))
+        }
         (PropType::FontFamily, Expr::IntLit(..) | Expr::FloatLit(..) | Expr::ClassRef(..)) => {
             mismatch("a font family declared in [assets.fonts]")
         }

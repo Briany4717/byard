@@ -67,6 +67,10 @@ wayland-shell = []
 # it through `cli`, and an app is not charged for that, since only this feature
 # lets `App::run` reach it.
 system = ["byard-platform/system"]
+# RFC-0079: the `CodeEditor` intrinsic and `byard::code`, the documents an
+# app shares with it. An app that shows no code does not carry it:
+# `byard = { version = "0.2", features = ["code-editor"] }`.
+code-editor = ["byard-compiler/code-editor"]
 # RFC-0077: `App::inspect`, a server a tool (Glowjar, a test, a script)
 # attaches to, to see what the app draws and where each element is written.
 # Opt-in, and meant for development: an app built without it has no inspect

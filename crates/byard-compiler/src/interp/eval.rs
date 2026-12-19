@@ -39,6 +39,8 @@ mod animation;
 mod fn_cache;
 pub(crate) use animation::gradient_stop_count;
 mod canvas;
+#[cfg(feature = "code-editor")]
+mod code_editor;
 mod commands;
 mod context;
 mod controller;
@@ -77,6 +79,11 @@ mod text_field;
 mod text_size;
 mod typography;
 mod wiring;
+
+/// What a wheel over an element that scrolls its own content does: scrolls
+/// it by `(dx, dy)` and says whether it moved (RFC-0079).
+pub(super) type WheelHandler =
+    std::rc::Rc<dyn Fn(&mut crate::interp::reactive::ReactiveCtx, (f32, f32)) -> bool>;
 
 pub use inspect_events::AppliedReload;
 
@@ -1138,6 +1145,13 @@ pub struct Interpreter {
     /// The multiline fields drawn last render and where the pointer reaches
     /// them (RFC-0064): a wheel over one scrolls its text first.
     wheel_fields: Vec<(crate::interp::intrinsics::Rect, editing::FieldHandle)>,
+    /// The code editors drawn last render (RFC-0079): a wheel over one
+    /// scrolls its text, ahead of anything around it.
+    wheel_code: Vec<(crate::interp::intrinsics::Rect, WheelHandler)>,
+    /// The code editors' views, measured widths and events to fire
+    /// (RFC-0079).
+    #[cfg(feature = "code-editor")]
+    code: std::rc::Rc<std::cell::RefCell<code_editor::CodeState>>,
     /// Live native-view instances (RFC-0039), indexed by a lowered element's
     /// `slot`. `None` once retired so slots stay stable without shifting.
     native_views: Vec<Option<NativeEntry>>,
@@ -2301,6 +2315,14 @@ impl Interpreter {
         self.ctx.peek_signal(sig)
     }
 
+    /// Whether something asked for a frame through a [`byard_core::Wake`]
+    /// since the last one was drawn. Test-facing: the witness that an edit
+    /// made from another thread is drawn.
+    #[must_use]
+    pub fn has_pending_wake(&self) -> bool {
+        self.wake_hub.has_pending()
+    }
+
     /// The number of nodes in the last-computed layout atlas, the direct
     /// witness that a windowed `ScrollView` lays out O(visible), not O(list)
     /// (RFC-0005 windowed layout).
@@ -2742,6 +2764,7 @@ impl Interpreter {
         self.placed.clear();
         self.scroll_parent = None;
         self.wheel_fields.clear();
+        self.wheel_code.clear();
         self.scroll_item_bounds.clear();
         // RFC-0039: where each native view ended up is re-recorded every
         // render, for the same reason the scroll targets are, a rect from two
@@ -3109,6 +3132,8 @@ impl Interpreter {
         }
 
         self.settle_text_editing();
+        #[cfg(feature = "code-editor")]
+        self.settle_code_editors();
 
         frame.set_atlas_paths(path_delta(
             paths_before,
@@ -3448,5 +3473,38 @@ fn coerce_to(value: Value, ty: &Type) -> Value {
                 .collect(),
         ),
         (value, _) => value,
+    }
+}
+
+#[cfg(not(feature = "code-editor"))]
+impl Interpreter {
+    /// A `CodeEditor` in a build without the `code-editor` feature: it draws
+    /// nothing, and says once what is missing (RFC-0079 §8).
+    #[allow(clippy::too_many_arguments)]
+    fn render_code_editor(
+        &mut self,
+        attrs: &[crate::parser::ast::Attr],
+        _rect: crate::interp::intrinsics::Rect,
+        _hit_rect: crate::interp::intrinsics::Rect,
+        _bounds: crate::interp::intrinsics::Rect,
+        _elem_idx: Option<u32>,
+        _transform: byard_core::frame::Transform,
+        _opacity: f32,
+        _frame: &mut byard_core::frame::RenderFrame,
+    ) {
+        let Some(at) = attrs.iter().find(|a| a.name.as_str() == "document") else {
+            return;
+        };
+        let already = self.errors.iter().any(|e| {
+            matches!(e, CompileError::InvalidAttributeCombination { span, .. } if *span == at.span)
+        });
+        if !already {
+            self.errors.push(CompileError::InvalidAttributeCombination {
+                span: at.span,
+                message: "a `CodeEditor` needs byard's `code-editor` feature: \
+                          `byard = { features = [\"code-editor\"] }`"
+                    .to_string(),
+            });
+        }
     }
 }

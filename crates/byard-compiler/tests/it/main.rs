@@ -21,6 +21,8 @@ mod check_calls;
 mod checker_diagnostics;
 mod clip_path;
 mod clock;
+#[cfg(feature = "code-editor")]
+mod code_editor;
 mod color_alpha;
 mod component_layout;
 mod composed_controls;

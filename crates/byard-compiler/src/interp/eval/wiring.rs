@@ -827,7 +827,7 @@ impl Interpreter {
             && self.eval_bool_prop(attrs, "disabled") == Some(true)
         {
             Some(byard_core::CursorIcon::Default)
-        } else if element_name == "TextField" {
+        } else if element_name == "TextField" || element_name == "CodeEditor" {
             Some(byard_core::CursorIcon::Text)
         } else {
             None
@@ -1380,6 +1380,23 @@ impl Interpreter {
                 _ => continue,
             };
             let (px, py) = ev.pos;
+            // RFC-0079: a code editor under the pointer scrolls its text,
+            // sideways with Shift held, while it can still move that way.
+            let code = self
+                .wheel_code
+                .iter()
+                .rev()
+                .find(|(r, _)| px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h)
+                .map(|(_, h)| std::rc::Rc::clone(h));
+            if let Some(code) = code {
+                let (mut dx, mut dy) = (ev.delta.0 * step, ev.delta.1 * step);
+                if ev.mods.shift && dx == 0.0 {
+                    (dx, dy) = (dy, 0.0);
+                }
+                if code(&mut self.ctx, (dx, dy)) {
+                    continue;
+                }
+            }
             // RFC-0064: a multiline field under the pointer is the innermost
             // thing there is, and takes the wheel while its text can still
             // move that way. At either end it does not, and the event goes on

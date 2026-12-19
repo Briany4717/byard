@@ -22,6 +22,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crossbeam_channel::{Receiver, Sender, TrySendError};
 
+pub mod service;
+
+pub use service::{Answer, ElementDetail, Highlight, LayoutDetail, Request, StyleEntry, Tier};
+
 /// A name for an element that survives a reload and a `when` remount: a hash
 /// of its structural path (RFC-0077 §2, "Keys").
 ///
@@ -232,7 +236,16 @@ pub struct InspectChannel {
     filled_rx: Receiver<FrameRecord>,
     spare_tx: Sender<FrameRecord>,
     spare_rx: Receiver<FrameRecord>,
-    /// Wakes the logic thread when recording turns on or off.
+    /// Requests from the server, and whether any wait: the flag is what the
+    /// logic thread reads every frame, one relaxed load.
+    requests_tx: Sender<Request>,
+    requests_rx: Receiver<Request>,
+    requested: AtomicBool,
+    /// Answers to the server.
+    answers_tx: Sender<Answer>,
+    answers_rx: Receiver<Answer>,
+    /// Wakes the logic thread when recording turns on or off, or a request
+    /// arrives.
     wake_logic: ChannelWaker,
     /// Wakes the server when a record or a presented frame arrives.
     wake_server: arc_swap::ArcSwapOption<ChannelWaker>,
@@ -248,6 +261,13 @@ impl std::fmt::Debug for InspectChannel {
     }
 }
 
+/// How many requests may wait for the logic thread. A client asks for a
+/// few things at a time; one that floods is refused at the server.
+const REQUESTS: usize = 256;
+
+/// How many answers may wait for the server before the oldest is dropped.
+const ANSWERS: usize = 4096;
+
 /// How many records may wait to be reused. Three circulate in the steady
 /// state (one being filled, one in the slot, one being read), so this only
 /// bounds what a burst could leave behind.
@@ -261,6 +281,8 @@ impl InspectChannel {
     pub fn new(wake_logic: ChannelWaker) -> Self {
         let (filled_tx, filled_rx) = crossbeam_channel::bounded(1);
         let (spare_tx, spare_rx) = crossbeam_channel::bounded(SPARE_RECORDS);
+        let (requests_tx, requests_rx) = crossbeam_channel::bounded(REQUESTS);
+        let (answers_tx, answers_rx) = crossbeam_channel::bounded(ANSWERS);
         Self {
             active: AtomicBool::new(false),
             presented: AtomicU64::new(0),
@@ -269,6 +291,11 @@ impl InspectChannel {
             filled_rx,
             spare_tx,
             spare_rx,
+            requests_tx,
+            requests_rx,
+            requested: AtomicBool::new(false),
+            answers_tx,
+            answers_rx,
             wake_logic,
             wake_server: arc_swap::ArcSwapOption::empty(),
         }
@@ -362,6 +389,47 @@ impl InspectChannel {
             self.presented.fetch_add(1, Ordering::Relaxed);
             self.wake_server();
         }
+    }
+
+    /// Hands `request` to the logic thread and wakes it. Returns `false` when
+    /// too many requests already wait, and the request was not taken.
+    pub fn request(&self, request: Request) -> bool {
+        if self.requests_tx.try_send(request).is_err() {
+            return false;
+        }
+        self.requested.store(true, Ordering::Release);
+        (self.wake_logic)();
+        true
+    }
+
+    /// Whether a request waits: the one relaxed load the logic thread pays a
+    /// frame for requests, before it takes them.
+    #[must_use]
+    pub fn has_requests(&self) -> bool {
+        self.requested.load(Ordering::Relaxed)
+    }
+
+    /// Takes every request that waits, in the order they came, into `into`.
+    pub fn take_requests(&self, into: &mut Vec<Request>) {
+        self.requested.store(false, Ordering::Release);
+        into.extend(self.requests_rx.try_iter());
+    }
+
+    /// Hands `answer` to the server and wakes it. When too many wait, the
+    /// oldest is dropped to make room: a server that stopped reading loses
+    /// what is stale, never the app's time.
+    pub fn answer(&self, answer: Answer) {
+        if let Err(TrySendError::Full(answer)) = self.answers_tx.try_send(answer) {
+            let _ = self.answers_rx.try_recv();
+            let _ = self.answers_tx.try_send(answer);
+        }
+        self.wake_server();
+    }
+
+    /// The next answer that waits.
+    #[must_use]
+    pub fn take_answer(&self) -> Option<Answer> {
+        self.answers_rx.try_recv().ok()
     }
 
     /// How many frames were presented while recording was on.
@@ -459,6 +527,54 @@ mod tests {
         channel.clear_server_waker();
         let _ = channel.publish(filled(2));
         assert_eq!(wakes.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn a_request_wakes_the_logic_thread_and_an_answer_the_server() {
+        let logic = Arc::new(AtomicUsize::new(0));
+        let server = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&logic);
+        let channel = InspectChannel::new(Arc::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }));
+        let counter = Arc::clone(&server);
+        channel.set_server_waker(Arc::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }));
+        assert!(!channel.has_requests());
+        assert!(channel.request(Request::Pick(true)));
+        assert!(channel.request(Request::Watch(vec![4])));
+        assert!(channel.has_requests());
+        let mut taken = Vec::new();
+        channel.take_requests(&mut taken);
+        assert_eq!(taken, [Request::Pick(true), Request::Watch(vec![4])]);
+        assert!(!channel.has_requests());
+        assert_eq!(logic.load(Ordering::Relaxed), 2);
+        channel.answer(Answer::PickEnded);
+        assert_eq!(server.load(Ordering::Relaxed), 1);
+        assert_eq!(channel.take_answer(), Some(Answer::PickEnded));
+        assert_eq!(channel.take_answer(), None);
+    }
+
+    #[test]
+    fn a_full_answer_queue_drops_its_oldest() {
+        let channel = InspectChannel::detached();
+        for i in 0..=ANSWERS {
+            #[allow(clippy::cast_precision_loss)]
+            channel.answer(Answer::Pointer {
+                x: i as f32,
+                y: 0.0,
+                press: false,
+            });
+        }
+        assert_eq!(
+            channel.take_answer(),
+            Some(Answer::Pointer {
+                x: 1.0,
+                y: 0.0,
+                press: false
+            })
+        );
     }
 
     #[test]

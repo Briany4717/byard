@@ -12,8 +12,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use byard_core::inspect::{FrameRecord, InspectChannel};
-use byard_inspect_protocol::{MAX_LINE, Reason, Refused, ServerMessage, encode_line};
+use byard_core::inspect::{Answer, ElementDetail, FrameRecord, Highlight, InspectChannel, Request};
+use byard_inspect_protocol::{
+    ElementInfo, LayoutInfo, MAX_LINE, Picked, Reason, Refused, ServerMessage, StyleValue,
+    encode_line,
+};
 use tokio::sync::Notify;
 
 use crate::diff::TreeState;
@@ -30,6 +33,15 @@ struct Client {
     owed: Owed,
     /// It fell behind: how many frames of changes it was not sent.
     behind: Option<u64>,
+    /// The element whose layout and style it watches, by handle, and the
+    /// `watch` to answer with the first detail sent.
+    element: Option<(u32, Option<u64>)>,
+    /// What it asked the app to outline, by handle.
+    highlight: Vec<u32>,
+    /// Whether it asked for the first outlined element's layout tinted.
+    layout: bool,
+    /// Whether it is picking.
+    picking: bool,
 }
 
 #[derive(Debug)]
@@ -48,6 +60,21 @@ struct State {
     frame: Vec<u8>,
     /// A `files` and `tree` pair, written for one client.
     snapshot: Vec<u8>,
+    /// What the app was last asked to watch, outline and pick, so it is asked
+    /// again only when that changes.
+    asked: Asked,
+    /// The element under the pointer while picking, by handle.
+    hovered: Option<u32>,
+    /// A message for one or a few clients, kept for its capacity.
+    line: Vec<u8>,
+}
+
+/// What the app's logic thread was last asked for.
+#[derive(Debug, Default, PartialEq)]
+struct Asked {
+    watch: Vec<u32>,
+    highlight: Highlight,
+    pick: bool,
 }
 
 /// What a watching client is owed besides the next frame's changes.
@@ -87,6 +114,9 @@ impl Hub {
                 last_presented: 0,
                 frame: Vec::new(),
                 snapshot: Vec::new(),
+                asked: Asked::default(),
+                hovered: None,
+                line: Vec::new(),
             }),
             sessions: Cell::new(0),
             sessions_done: Notify::new(),
@@ -105,11 +135,16 @@ impl Hub {
             watching: false,
             owed: Owed::Nothing,
             behind: None,
+            element: None,
+            highlight: Vec::new(),
+            layout: false,
+            picking: false,
         });
         Ok(())
     }
 
-    /// Lets a client go: it stops watching, and its outbox closes.
+    /// Lets a client go: it stops watching, and its outbox closes. What it
+    /// asked the app to outline is taken off on the next frame.
     pub(crate) fn remove(&self, id: u64) {
         let mut state = self.state.borrow_mut();
         state.unwatch(id);
@@ -117,12 +152,59 @@ impl Hub {
             let client = state.clients.swap_remove(at);
             client.outbox.close();
         }
+        state.sync();
+    }
+
+    /// The client watches the layout and style of the element `handle`,
+    /// answering the `watch` `request` with the first detail.
+    pub(crate) fn watch_element(&self, id: u64, request: u64, handle: u32) {
+        let mut state = self.state.borrow_mut();
+        if let Some(client) = state.clients.iter_mut().find(|c| c.id == id) {
+            client.element = Some((handle, Some(request)));
+        }
+        state.sync();
+    }
+
+    /// The client stops watching an element.
+    pub(crate) fn unwatch_element(&self, id: u64) {
+        let mut state = self.state.borrow_mut();
+        if let Some(client) = state.clients.iter_mut().find(|c| c.id == id) {
+            client.element = None;
+        }
+        state.sync();
+    }
+
+    /// The client asks the app to outline `keys`, and to tint the first
+    /// one's layout when `layout`.
+    pub(crate) fn highlight(&self, id: u64, keys: Vec<u32>, layout: bool) {
+        let mut state = self.state.borrow_mut();
+        if let Some(client) = state.clients.iter_mut().find(|c| c.id == id) {
+            client.highlight = keys;
+            client.layout = layout;
+        }
+        state.sync();
+    }
+
+    /// The client turns picking on or off. Picking needs the tree, so it
+    /// keeps recording on while any client picks.
+    pub(crate) fn pick(&self, id: u64, on: bool) {
+        let mut state = self.state.borrow_mut();
+        let was = state.keeps_tree();
+        if let Some(client) = state.clients.iter_mut().find(|c| c.id == id) {
+            client.picking = on;
+        }
+        if !on && !state.clients.iter().any(|c| c.picking) {
+            state.hovered = None;
+        }
+        state.tree_kept(was);
+        state.sync();
     }
 
     /// The client starts watching the tree. It is sent the whole tree, now if
     /// the server has one that is current, or with the next record.
     pub(crate) fn watch_tree(&self, id: u64, request: u64) {
         let mut state = self.state.borrow_mut();
+        let kept = state.keeps_tree();
         let State {
             channel,
             clients,
@@ -139,16 +221,16 @@ impl Hub {
             *watchers += 1;
         }
         client.behind = None;
-        // Another client keeps the tree current; a first watcher turns
-        // recording on and waits for the record that brings.
-        if *watchers > 1 && tree.has_frame() {
+        // Another client keeps the tree current; the first turns recording
+        // on and waits for the record that brings.
+        if kept && tree.has_frame() {
             if !send_snapshot(tree, snapshot, client, Some(request)) {
-                // Others still watch, so recording stays on.
+                // Others still keep the tree, so recording stays on.
                 *watchers -= 1;
             }
         } else {
             client.owed = Owed::Tree(Some(request));
-            if *watchers == 1 {
+            if !kept {
                 tree.reset();
                 channel.set_active(true);
             }
@@ -297,13 +379,184 @@ impl State {
         self.lost_watcher();
     }
 
+    /// Whether the app records frames for this server: some client watches
+    /// the tree or picks.
+    fn keeps_tree(&self) -> bool {
+        self.watchers > 0 || self.clients.iter().any(|c| c.picking)
+    }
+
+    /// Turns recording on or off after a change that may have changed
+    /// [`keeps_tree`](Self::keeps_tree), which was `was` before it.
+    fn tree_kept(&mut self, was: bool) {
+        let now = self.keeps_tree();
+        if now && !was {
+            self.tree.reset();
+            self.channel.set_active(true);
+        } else if was && !now {
+            self.channel.set_active(false);
+            self.tree.reset();
+            if let Some(record) = self.pending.take() {
+                self.channel.give_back(record);
+            }
+        }
+    }
+
+    /// Asks the app for what the clients want of it, when that changed: the
+    /// elements watched, what is outlined (the element under the pointer
+    /// while someone picks, else what clients asked for) and picking.
+    fn sync(&mut self) {
+        let tree = &self.tree;
+        let mut watch: Vec<u32> = self
+            .clients
+            .iter()
+            .filter_map(|c| c.element)
+            .filter_map(|(handle, _)| tree.uid_of(handle))
+            .collect();
+        watch.sort_unstable();
+        watch.dedup();
+        let pick = self.clients.iter().any(|c| c.picking);
+        let mut highlight = Highlight::default();
+        if let Some(uid) = self.hovered.filter(|_| pick).and_then(|h| tree.uid_of(h)) {
+            highlight.uids.push(uid);
+        } else {
+            for client in &self.clients {
+                highlight.layout |= client.layout && highlight.uids.is_empty();
+                highlight
+                    .uids
+                    .extend(client.highlight.iter().filter_map(|&h| tree.uid_of(h)));
+            }
+        }
+        if watch != self.asked.watch {
+            self.channel.request(Request::Watch(watch.clone()));
+            self.asked.watch = watch;
+        }
+        if highlight != self.asked.highlight {
+            self.channel.request(Request::Highlight(highlight.clone()));
+            self.asked.highlight = highlight;
+        }
+        if pick != self.asked.pick {
+            self.channel.request(Request::Pick(pick));
+            self.asked.pick = pick;
+        }
+    }
+
+    /// Takes in what the app answered.
+    fn take_answers(&mut self) {
+        while let Some(answer) = self.channel.take_answer() {
+            match answer {
+                Answer::Element(detail) => self.send_element(&detail),
+                Answer::Pointer { x, y, press } => self.pointer(x, y, press),
+                Answer::PickEnded => {
+                    self.send_picked(&Picked {
+                        ended: true,
+                        ..Picked::default()
+                    });
+                    for client in &mut self.clients {
+                        client.picking = false;
+                    }
+                    self.hovered = None;
+                    self.asked.pick = false;
+                    self.sync();
+                }
+            }
+        }
+    }
+
+    /// The pointer moved or pressed at `(x, y)` while picking: the element
+    /// under it is outlined, and the picking clients are told; a press picks
+    /// it and ends picking.
+    fn pointer(&mut self, x: f32, y: f32, press: bool) {
+        let handle = self.tree.topmost_at(x, y);
+        let picked = Picked {
+            handle: handle.unwrap_or(0),
+            rect: handle.and_then(|h| self.tree.rect_of(h)),
+            press,
+            ended: false,
+        };
+        if handle != self.hovered || press {
+            self.send_picked(&picked);
+        }
+        self.hovered = handle;
+        if press {
+            let was = self.keeps_tree();
+            for client in &mut self.clients {
+                client.picking = false;
+            }
+            self.hovered = None;
+            self.tree_kept(was);
+        }
+        self.sync();
+    }
+
+    fn send_picked(&mut self, picked: &Picked) {
+        self.line.clear();
+        if encode_line(&ServerMessage::Picked(picked.clone()), &mut self.line).is_err() {
+            return;
+        }
+        for client in self.clients.iter().filter(|c| c.picking) {
+            // A client far behind misses a hover; the next one tells it.
+            client.outbox.try_push(&self.line);
+        }
+    }
+
+    /// Sends a watched element's detail to the clients that watch it.
+    fn send_element(&mut self, detail: &ElementDetail) {
+        let Some(handle) = self.tree.handle_of(detail.uid) else {
+            return;
+        };
+        let mut info = ElementInfo {
+            id: None,
+            handle,
+            layout: LayoutInfo {
+                inputs: detail
+                    .layout
+                    .inputs
+                    .iter()
+                    .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                    .collect(),
+                location: detail.layout.location,
+                size: detail.layout.size,
+                content: detail.layout.content,
+                padding: detail.layout.padding,
+                border: detail.layout.border,
+                margin: detail.layout.margin,
+            },
+            style: detail
+                .style
+                .iter()
+                .map(|s| StyleValue {
+                    name: s.name.clone(),
+                    value: s.value.clone(),
+                    tier: s.tier.as_str().to_owned(),
+                    state: s.state.clone(),
+                    span: s.span.and_then(crate::diff::span),
+                })
+                .collect(),
+            states: detail.states.clone(),
+        };
+        for client in &mut self.clients {
+            let Some((watched, request)) = client.element.as_mut() else {
+                continue;
+            };
+            if *watched != handle {
+                continue;
+            }
+            info.id = request.take();
+            self.line.clear();
+            if encode_line(&ServerMessage::Element(info.clone()), &mut self.line).is_ok() {
+                client.outbox.try_push(&self.line);
+            }
+        }
+    }
+
     fn on_wake(&mut self) {
+        self.take_answers();
         if let Some(record) = self.channel.take()
             && let Some(old) = self.pending.replace(record)
         {
             self.channel.give_back(old);
         }
-        if self.watchers == 0 {
+        if !self.keeps_tree() {
             if let Some(record) = self.pending.take() {
                 self.channel.give_back(record);
             }
@@ -329,6 +582,8 @@ impl State {
         self.channel.give_back(record);
         self.last_presented = presented;
         self.send_frame();
+        // A reload gives elements new uids: the app is asked again by them.
+        self.sync();
     }
 
     /// Queues the last applied frame for every watching client.
@@ -371,13 +626,8 @@ impl State {
     /// A client stopped watching without asking to (its tree could not be
     /// sent): count it out, and stop recording if it was the last.
     fn lost_watcher(&mut self) {
+        let was = self.keeps_tree();
         self.watchers = self.watchers.saturating_sub(1);
-        if self.watchers == 0 {
-            self.channel.set_active(false);
-            self.tree.reset();
-            if let Some(record) = self.pending.take() {
-                self.channel.give_back(record);
-            }
-        }
+        self.tree_kept(was);
     }
 }

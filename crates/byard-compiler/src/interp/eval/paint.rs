@@ -191,7 +191,7 @@ impl Interpreter {
                 .ok()
                 .flatten()
                 .map(|r| [r.x, r.y, r.width, r.height]);
-            self.inspect_enter(node, rect, &inherited_transform)
+            self.inspect_enter(node, atlas_node, rect, &inherited_transform)
         } else {
             None
         };

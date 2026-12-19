@@ -51,6 +51,7 @@ mod focus;
 mod follow;
 mod forced;
 mod inspect;
+mod inspect_service;
 mod instance;
 mod kept_state;
 mod layout;
@@ -2100,7 +2101,9 @@ impl Interpreter {
         if self.main_hidden {
             return false;
         }
-        self.has_active_animations() || self.measure_fired
+        // RFC-0077 §4: an outline a tool asked for is drawn on a frame of its
+        // own, as nothing else would ask for one.
+        self.has_active_animations() || self.measure_fired || self.inspect.service.repaint
     }
 
     /// Whether work started on another thread, a vector field being
@@ -2915,7 +2918,7 @@ impl Interpreter {
                 byard_core::atlas::layout::path_counters::snapshot(),
             ));
             self.access_end(frame);
-            self.inspect_end();
+            self.inspect_end(frame);
             return;
         };
         // Drive layout with the shared text measurer so wrapping `Text` leaves
@@ -3093,7 +3096,7 @@ impl Interpreter {
         // hidden, not destroyed, so it keeps its state.
         self.finish_platform_frame(frame);
         self.access_end(frame);
-        self.inspect_end();
+        self.inspect_end(frame);
         // RFC-0066: what drew this frame is what "was drawn" means for the
         // next one, so an `on enter` plays when an element comes back.
         if self.state_uses.enter {

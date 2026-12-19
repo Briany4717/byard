@@ -20,6 +20,8 @@ use taffy::{
 
 use super::spatial::SpatialGrid;
 
+mod describe;
+
 /// Opaque identifier for a node owned by a [`LayoutAtlas`].
 ///
 /// Wraps [`taffy::NodeId`] so the Atlas does not leak Taffy types into
@@ -2471,6 +2473,31 @@ impl LayoutAtlas {
             .layout(node.node_id)
             .ok()
             .map(|l| (l.content_size.width, l.content_size.height)))
+    }
+
+    /// What the layout engine was given for `node` and what it worked out,
+    /// for an inspect tool (RFC-0077 §3): the inputs that differ from the
+    /// engine's defaults, and the node's location, size, content size,
+    /// padding, border and margin. `None` for a node of another atlas, or
+    /// before the atlas is computed.
+    #[must_use]
+    pub fn describe(&self, node: AtlasNodeId) -> Option<crate::inspect::LayoutDetail> {
+        self.validate_node(node).ok()?;
+        if self.state != AtlasState::Computed {
+            return None;
+        }
+        let style = self.tree.style(node.node_id).ok()?;
+        let layout = self.tree.layout(node.node_id).ok()?;
+        let sides = |r: taffy::Rect<f32>| [r.top, r.right, r.bottom, r.left];
+        Some(crate::inspect::LayoutDetail {
+            inputs: describe::inputs(style),
+            location: [layout.location.x, layout.location.y],
+            size: [layout.size.width, layout.size.height],
+            content: [layout.content_size.width, layout.content_size.height],
+            padding: sides(layout.padding),
+            border: sides(layout.border),
+            margin: sides(layout.margin),
+        })
     }
 
     /// Writes the resolved geometry of every node into `frame`, marking each

@@ -118,7 +118,7 @@ pub(super) struct Inspect {
     /// Whether lowering fills the table. Set once, before the first lowering.
     pub(super) enabled: bool,
     /// Where finished records go.
-    channel: Option<Arc<InspectChannel>>,
+    pub(super) channel: Option<Arc<InspectChannel>>,
     /// The structural path of what is being lowered now.
     pub(super) path: u64,
     /// The paths of the `when`, `for` and navigation pools, by pool index:
@@ -133,7 +133,7 @@ pub(super) struct Inspect {
     /// Every lowered element, by `uid`.
     entries: FxHashMap<u32, Entry>,
     /// Element kinds and view names, interned.
-    names: Vec<String>,
+    pub(super) names: Vec<String>,
     name_ids: FxHashMap<Symbol, u16>,
     /// The view instances, instance `n` at index `n - 1`.
     instances: Vec<RecordedInstance>,
@@ -148,18 +148,20 @@ pub(super) struct Inspect {
     /// Whether the frame being painted is being recorded.
     pub(super) recording: bool,
     /// The record being filled.
-    record: FrameRecord,
+    pub(super) record: FrameRecord,
     /// The `uid` of the recorded element the walk is inside.
     parent: u32,
     /// The index in the record of the element the walk is at.
     current: Option<usize>,
     /// Whether a tool watched at the last tick, to see one start watching.
     watched: bool,
+    /// What the server asked for beyond the record (`inspect_service.rs`).
+    pub(super) service: super::inspect_service::Service,
 }
 
 impl Inspect {
     /// The file span of a program-wide span.
-    fn locate(&self, span: Span) -> FileSpan {
+    pub(super) fn locate(&self, span: Span) -> FileSpan {
         if self.bounds.is_empty() {
             return FileSpan {
                 file: NO_FILE,
@@ -627,6 +629,9 @@ impl Interpreter {
     /// Starts a frame's record if the frame asked for one and inspection is
     /// enabled.
     pub(super) fn inspect_begin(&mut self, frame: &RenderFrame) {
+        if self.inspect.enabled {
+            self.inspect_serve();
+        }
         // A program with several windows records its main one: that is the
         // window a tool shows, and one record per tick keeps the server's
         // diff about one tree.
@@ -650,11 +655,15 @@ impl Interpreter {
     pub(super) fn inspect_enter(
         &mut self,
         node: &RenderNode,
+        atlas_node: byard_core::atlas::layout::AtlasNodeId,
         rect: Option<[f32; 4]>,
         inherited: &Transform,
     ) -> Option<(u32, Option<usize>)> {
         let uid = node.inspect_uid()?;
         let entry = *self.inspect.entries.get(&uid)?;
+        if !self.inspect.service.watched.is_empty() {
+            self.inspect_gather(node, uid, entry.span, atlas_node);
+        }
         let rect = rect.map_or([0.0; 4], |r| transformed_rect(inherited, r));
         let index = self.inspect.record.elements.len();
         self.inspect.record.elements.push(RecordedElement {
@@ -722,11 +731,13 @@ impl Interpreter {
         record.text.push_str(text);
     }
 
-    /// Finishes the frame's record and hands it to the server.
-    pub(super) fn inspect_end(&mut self) {
+    /// Finishes the frame's record, does what the server asked of the frame
+    /// (`inspect_service.rs`), and hands the record over.
+    pub(super) fn inspect_end(&mut self, frame: &mut RenderFrame) {
         if !self.inspect.recording {
             return;
         }
+        self.inspect_finish(frame);
         self.inspect.recording = false;
         let inspect = &mut self.inspect;
         let Some(channel) = inspect.channel.as_ref() else {

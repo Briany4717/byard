@@ -245,7 +245,7 @@ impl InspectServer {
             project,
             entry,
             encodings: vec![JSON.to_owned()],
-            features: vec![Feature::Tree],
+            features: vec![Feature::Tree, Feature::Pick],
         };
 
         let wake = Arc::new(Notify::new());

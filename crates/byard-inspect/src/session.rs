@@ -299,21 +299,22 @@ fn respond(
             return Next::Read;
         }
     };
-    let refused = match &message {
+    let (request, tag) = (message.id(), message.tag());
+    let refused = match message {
         ClientMessage::Hello(_) => Some(Refused::new(Reason::Handshake)),
-        _ => match message.feature() {
+        message => match message.feature() {
             // A `watch` of something this version does not know.
             None => Some(Refused::new(Reason::Unsupported)),
             Some(feature) if !features.contains(&feature) => {
-                Some(Refused::feature(message.id(), message.tag(), feature))
+                Some(Refused::feature(request, tag, feature))
             }
-            Some(_) => match &message {
+            Some(_) => match message {
                 ClientMessage::Watch {
                     id: request,
                     what: Watch::Tree,
                     ..
                 } => {
-                    session.hub.watch_tree(id, *request);
+                    session.hub.watch_tree(id, request);
                     None
                 }
                 ClientMessage::Unwatch {
@@ -322,15 +323,38 @@ fn respond(
                     session.hub.unwatch_tree(id);
                     None
                 }
+                ClientMessage::Watch {
+                    id: request,
+                    what: Watch::Element,
+                    key: Some(handle),
+                } => {
+                    session.hub.watch_element(id, request, handle);
+                    None
+                }
+                ClientMessage::Unwatch {
+                    what: Watch::Element,
+                    ..
+                } => {
+                    session.hub.unwatch_element(id);
+                    None
+                }
+                ClientMessage::Pick { on, .. } => {
+                    session.hub.pick(id, on);
+                    None
+                }
+                ClientMessage::Highlight { keys, layout, .. } => {
+                    session.hub.highlight(id, keys, layout);
+                    None
+                }
                 // Known and allowed, and not answered by this version of
-                // the server (an element's layout and style, RFC-0077 §3).
+                // the server: a view's state, calls, writes and telemetry.
                 _ => Some(Refused::new(Reason::Unsupported)),
             },
         },
     };
     if let Some(mut refused) = refused {
-        refused.id = refused.id.or(message.id());
-        refused.of = refused.of.or_else(|| Some(message.tag().to_owned()));
+        refused.id = refused.id.or(request);
+        refused.of = refused.of.or_else(|| Some(tag.to_owned()));
         let _ = encode_line(&ServerMessage::Refused(refused), answer);
     }
     Next::Read

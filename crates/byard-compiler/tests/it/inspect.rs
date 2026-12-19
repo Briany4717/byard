@@ -352,3 +352,100 @@ fn a_steady_frame_shares_the_dictionary_of_the_frame_before() {
         second.dictionary.as_ref().unwrap()
     ));
 }
+
+/// The outline a tool asks for is the frame's last layer: drawn into the
+/// window's frame, or promoted to a child surface of its own when a platform
+/// view could cover it (RFC-0069 §6), and gone once the tool asks for none.
+#[test]
+fn a_highlight_is_the_last_layer_and_is_promoted_over_a_platform_view() {
+    use byard_core::inspect::{Highlight, Request};
+    let mut app = Inspected::start(
+        "View Main() {
+    Column #[p: 10] {
+        Text(\"Stock\")
+    }
+}",
+    );
+    let uid = app.record().elements[1].uid;
+    app.channel.request(Request::Highlight(Highlight {
+        uids: vec![uid],
+        layout: false,
+    }));
+    let draw = |app: &mut Inspected, placed: bool| {
+        app.interp.tick();
+        let mut frame = RenderFrame::new();
+        frame.set_inspect_wanted(true);
+        if placed {
+            frame.push_placement(byard_core::render::Placement::new(
+                byard_core::render::PlatformViewId::new(1),
+                byard_core::frame::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 400.0,
+                    height: 300.0,
+                },
+            ));
+        }
+        app.interp.render(&app.tree, &mut frame, 400.0, 300.0);
+        frame
+    };
+    let outlined = |frame: &RenderFrame| {
+        frame
+            .decorated()
+            .iter()
+            .any(|d| (d.border_width - 2.0).abs() < f32::EPSILON)
+    };
+    let frame = draw(&mut app, false);
+    assert!(
+        app.interp.needs_another_frame(),
+        "an outline asks for its frame"
+    );
+    assert!(outlined(&frame), "drawn into the window's frame");
+    assert!(!frame.has_promoted());
+    let frame = draw(&mut app, true);
+    assert!(!outlined(&frame), "not under the platform view");
+    let promoted = &frame.promoted()[0];
+    assert!(outlined(&promoted.frame), "but on a surface above it");
+    app.channel
+        .request(Request::Highlight(Highlight::default()));
+    let frame = draw(&mut app, true);
+    assert!(!outlined(&frame) && !frame.has_promoted(), "and gone");
+}
+
+/// The top elements of each `for` row name the row they are the root of, by
+/// the `for`'s span and the row's slot; what is inside them does not.
+#[test]
+fn the_roots_of_a_for_row_name_their_row() {
+    let source = "View Main() {
+    Column {
+        for n in [\"a\", \"b\"] {
+            Row {
+                Text(n)
+            }
+        }
+    }
+}";
+    let mut app = Inspected::start(source);
+    let record = app.record();
+    let rows: Vec<_> = record
+        .elements
+        .iter()
+        .filter(|e| kind(&record, e) == "Row")
+        .map(|e| e.row.expect("a row root"))
+        .collect();
+    assert_eq!(rows.iter().map(|r| r.slot).collect::<Vec<_>>(), [0, 1]);
+    let of = rows[0].of;
+    assert!(
+        source[of.start as usize..].starts_with("for n in"),
+        "{of:?}"
+    );
+    assert_eq!(rows[1].of, of);
+    assert!(
+        record
+            .elements
+            .iter()
+            .filter(|e| kind(&record, e) != "Row")
+            .all(|e| e.row.is_none())
+    );
+    assert_eq!(record.viewport, [400.0, 300.0]);
+}

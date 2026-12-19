@@ -69,7 +69,8 @@ enum Pending {
 /// The kind of an element whose kind index the dictionary does not have.
 const UNNAMED: &str = "?";
 
-fn span(s: FileSpan) -> Option<Span> {
+/// The wire span of a span in the record, `None` where it names no file.
+pub(crate) fn span(s: FileSpan) -> Option<Span> {
     (s.file != inspect::NO_FILE).then_some(Span {
         file: s.file,
         start: s.start,
@@ -555,6 +556,53 @@ impl TreeState {
         )
     }
 
+    /// The `uid` the element `handle` had in the last record, which is what
+    /// the app's logic thread knows it by.
+    #[must_use]
+    pub fn uid_of(&self, handle: u32) -> Option<u32> {
+        self.uid_handles
+            .iter()
+            .find(|&(_, &h)| h == handle)
+            .map(|(&uid, _)| uid)
+    }
+
+    /// The handle of the element whose `uid` was `uid` in the last record.
+    #[must_use]
+    pub fn handle_of(&self, uid: u32) -> Option<u32> {
+        self.uid_handles.get(&uid).copied()
+    }
+
+    /// The rect the element `handle` was drawn at.
+    #[must_use]
+    pub fn rect_of(&self, handle: u32) -> Option<[f32; 4]> {
+        self.entries.get(&handle).map(|e| e.rect)
+    }
+
+    /// The topmost element whose rect holds the point `(x, y)`: the last such
+    /// element in drawing order, which is the order of the tree walked from
+    /// the root, a parent before its children.
+    #[must_use]
+    pub fn topmost_at(&self, x: f32, y: f32) -> Option<u32> {
+        let mut stack: Vec<u32> = self
+            .children
+            .get(&ROOT)
+            .map(|top| top.iter().rev().copied().collect())
+            .unwrap_or_default();
+        let mut found = None;
+        while let Some(handle) = stack.pop() {
+            if let Some(kids) = self.children.get(&handle) {
+                stack.extend(kids.iter().rev());
+            }
+            if let Some(e) = self.entries.get(&handle) {
+                let [ex, ey, w, h] = e.rect;
+                if w > 0.0 && h > 0.0 && x >= ex && y >= ey && x < ex + w && y < ey + h {
+                    found = Some(handle);
+                }
+            }
+        }
+        found
+    }
+
     /// Appends the whole tree, as a `tree` message answering the `watch`
     /// `id`, to `out`.
     ///
@@ -791,6 +839,22 @@ mod tests {
             ops.ops,
             [Op::Rect(1, [4.0, 0.0, 10.0, 10.0]), Op::Text(2, "b".into())]
         );
+    }
+
+    #[test]
+    fn the_topmost_element_under_a_point_is_the_last_drawn() {
+        let dict = dictionary(1, &["Column", "Text", "Card"]);
+        let mut state = TreeState::new();
+        let mut right = node(3, 1, "b");
+        right.x = 20.0;
+        state.apply(&record(1, &dict, &[node(1, 0, ""), node(2, 1, "a"), right]));
+        // Every test element is 10 by 10 at its x.
+        assert_eq!(state.topmost_at(5.0, 5.0), Some(2));
+        assert_eq!(state.topmost_at(25.0, 5.0), Some(3));
+        assert_eq!(state.topmost_at(15.0, 5.0), None);
+        assert_eq!(state.uid_of(2), Some(2));
+        assert_eq!(state.handle_of(3), Some(3));
+        assert_eq!(state.rect_of(3), Some([20.0, 0.0, 10.0, 10.0]));
     }
 
     #[test]

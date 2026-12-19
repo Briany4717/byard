@@ -12,6 +12,8 @@
 //!   ([`ServerMessage`]).
 //! - [`tree`]: the element tree on the wire and the operations that change
 //!   it.
+//! - [`detail`]: an element's layout and resolved style, and what picking
+//!   found.
 //! - [`mirror`]: a client's copy of the tree, kept up to date from those
 //!   messages.
 //! - [`codec`]: JSON lines: [`encode_line`], [`decode_client`],
@@ -31,6 +33,7 @@
 
 pub mod client;
 pub mod codec;
+pub mod detail;
 pub mod discovery;
 pub mod message;
 pub mod mirror;
@@ -43,6 +46,7 @@ pub use codec::{
     DecodeError, EncodeError, Incoming, LineBuffer, LineTooLong, MAX_LINE, decode_client,
     decode_server, encode_line,
 };
+pub use detail::{ElementInfo, LayoutInfo, Picked, StyleValue};
 pub use discovery::{DirError, Discovery, Found, Scan, discovery_dir, prepare_dir};
 pub use message::{
     ClientHello, ClientMessage, Feature, Reason, Refused, ServerHello, ServerMessage, Watch,

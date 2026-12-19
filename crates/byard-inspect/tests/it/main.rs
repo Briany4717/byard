@@ -2,7 +2,9 @@
 //! a real endpoint, with clients that connect to it as Glowjar would.
 
 mod common;
+mod element;
 mod handshake;
+mod program;
 mod real_app;
 #[cfg(unix)]
 mod security;

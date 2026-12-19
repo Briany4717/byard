@@ -20,7 +20,7 @@ fn the_server_says_who_it_is_before_anything() {
     assert_eq!(server.project, "/home/ana/stockroom");
     assert_eq!(server.entry, "src/main.byd");
     assert_eq!(server.encodings, ["json"]);
-    assert_eq!(server.features, [Feature::Tree]);
+    assert_eq!(server.features, [Feature::Tree, Feature::Pick]);
     assert_eq!(server.byard, env!("CARGO_PKG_VERSION"));
 }
 

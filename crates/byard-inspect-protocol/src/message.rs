@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::detail::{ElementInfo, Picked};
 use crate::tree::{FileEntry, Ops, Tree};
 use crate::version::Version;
 
@@ -325,12 +326,17 @@ pub enum ServerMessage {
     },
     /// The app is closing.
     Bye,
+    /// A watched element's layout and resolved style. Since 1.1.
+    Element(ElementInfo),
+    /// What is under the pointer while picking. Since 1.1.
+    Picked(Picked),
 }
 
 impl ServerMessage {
     /// Every `t` this version knows.
     pub const TAGS: &'static [&'static str] = &[
-        "hello", "refused", "files", "tree", "ops", "dropped", "unknown", "bye",
+        "hello", "refused", "files", "tree", "ops", "dropped", "unknown", "bye", "element",
+        "picked",
     ];
 }
 
@@ -374,6 +380,10 @@ pub enum ClientMessage {
         id: u64,
         /// The elements, by handle.
         keys: Vec<u32>,
+        /// Also tint the first one's padding and the gaps between its
+        /// children. Since 1.1.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        layout: bool,
     },
     /// Write a view instance's `var`.
     WriteVar {
@@ -499,6 +509,7 @@ mod tests {
             ClientMessage::Highlight {
                 id: 1,
                 keys: vec![],
+                layout: false,
             },
             ClientMessage::WriteVar {
                 id: 1,

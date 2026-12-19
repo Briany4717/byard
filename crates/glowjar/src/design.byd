@@ -65,10 +65,38 @@ View DesignCanvas() {
                     desk.caretLine = s.line
                     desk.caretColumn = s.column
                 }
+            // A double click enters the view the element is drawn in: its
+            // file opens on the canvas, and the trail leads back.
+            if s.entered > board.entered {
+                board.entered = s.entered
+                if s.enter != "" && s.enterFile != "" {
+                    let from = baseName(desk.active)
+                    board.trail = board.trail.push({
+                        file: desk.active,
+                        view: from,
+                        cell: s.cell,
+                        key: s.key,
+                    })
+                    act.openAt(s.enterFile, 1, 1)
+                }
+            }
             board.inspected = s
         }
     }
     on change(desk.active, board.sizes, board.schemes, board.matrix, board.pinned) => ask()
+
+    // The file's members with no visual form, read again with each change.
+    let readCode = () => {
+        if desk.root != "" && desk.active != "" && desk.language == "byld" {
+            designer.code(desk.root, desk.active)
+                ok lines => { board.code = lines }
+                err e => { board.code = [] }
+        } else {
+            board.code = []
+        }
+    }
+    on mount => readCode()
+    on change(desk.active, board.cells) => readCode()
 
     shortcut "escape" => {
         if board.live != "" {
@@ -107,6 +135,8 @@ View DesignCanvas() {
 
             Column #[grow: 1, align_self: stretch, bg: t.canvas] {
                 CanvasBar()
+                TrailStrip()
+                CodeStrip()
                 when let inspected = board.inspected {
                     StructureStrip(state: inspected)
                 }
@@ -165,6 +195,9 @@ View DesignCanvas() {
                     // so a narrow canvas keeps its width.
                     Column #[m: 12, gap: 8, align: end] {
                         when let inspected = board.inspected {
+                            when board.live == "" {
+                                BranchCard(state: inspected)
+                            }
                             when inspected.selected && board.live == "" {
                                 SelectionActions(state: inspected)
                             }
@@ -466,6 +499,9 @@ View PreviewCellView(cell: PreviewCell, zoom: Float) {
                 }
                 when inspected.aimCell == cell.id && !live {
                     AimLayer(state: inspected, zoom: zoom)
+                }
+                when inspected.branchCell == cell.id && !live {
+                    WhenLayer(state: inspected, zoom: zoom)
                 }
             }
             when cell.stopped != "" {

@@ -196,6 +196,37 @@ impl Resolved {
     /// record's spans in that file are offsets into.
     #[must_use]
     pub fn text_of(&self, path: &str) -> Option<&str> {
+        self.entry_of(path).map(|e| e.source.as_str())
+    }
+
+    /// Where the project file `path` (`src/parts.byd`) starts in the
+    /// program: what its offsets are added to in a span of the program.
+    #[must_use]
+    pub fn base_of(&self, path: &str) -> Option<u32> {
+        self.entry_of(path).map(|e| e.base)
+    }
+
+    /// The project file a span of the program is in, as a record names it
+    /// (`src/parts.byd`), and the span in that file.
+    #[must_use]
+    pub fn path_of(
+        &self,
+        span: byard_compiler::diagnostics::Span,
+    ) -> Option<(String, byard_compiler::diagnostics::Span)> {
+        let (entry, local) = self.program.source_map.locate(span)?;
+        if !entry.is_project() {
+            return None;
+        }
+        let path = if self.source_dir.is_empty() {
+            entry.file.clone()
+        } else {
+            format!("{}/{}", self.source_dir, entry.file)
+        };
+        Some((path, local))
+    }
+
+    /// The source map's entry of the project file `path`.
+    fn entry_of(&self, path: &str) -> Option<&byard_compiler::resolve::MapEntry> {
         let name = if self.source_dir.is_empty() {
             path
         } else {
@@ -207,7 +238,6 @@ impl Resolved {
             .entries()
             .iter()
             .find(|e| e.is_project() && e.file == name)
-            .map(|e| e.source.as_str())
     }
 }
 

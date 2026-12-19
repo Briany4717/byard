@@ -388,6 +388,39 @@ when it has one in the preview (a `var`'s current value, a `let`'s).
 with the parse error over it, and refuses every edit until the file parses again; then
 it redraws and restores the selection by key (RFC-0077 §2).
 
+*As built (G12):* every element of a frame can be selected, and the panel says why one
+is not edited, in the table's words: "in the package" and its name, "drawn by Rust" for
+a native or platform view, "has its own editor, not in this version" for a `Canvas` or
+an `Overlay`, and "inside a `for` item: edit the first" for an item after the first. Two
+elements of a frame are the same member drawn twice when they have the same span and
+are drawn in calls written at the same places, which is how the canvas tells a `for`'s
+items apart from two uses of a view; **Edit the first** selects the same element in the
+first item, and an edit there changes the template once.
+
+The `when`s of the preview last pressed are listed in a small card that floats over the
+canvas, each with its condition and three choices, **Condition**, **Then** and **Else**
+(or **Neither** for a `when` with no `else`), so a `when` whose branch draws nothing can
+still be switched. The drawn branch is outlined with a thin line in the keyword colour,
+labelled `when` and its condition: a solid line, since a box's border has no dashes in
+this version. A switch forces the branch in that cell's interpreter
+(`Interpreter::force_when`, which opens the `when`'s guard on that branch so what it
+binds stays up to date), keeps it across saves and restarts of the cell, and never
+writes the file (Q7). A `match`'s arms are not switched yet.
+
+A double click on the selection (on a handle too) enters the view the element is drawn
+in, the view called by the previewed one: its file opens on the canvas, drawn through
+its own previews, not through the arguments of the call it was entered from. A trail
+under the canvas's bar names the files entered from, and **Back** opens the last one
+and selects the element that was selected there, by its key. The Attributes panel
+offers the same as **Enter**. The code strip is a folded row, **Code** and a count, that
+opens to the file's declarations and each view's members with no visual form, each
+opening its line in the editor; it does not show a `var`'s value yet. Events are listed
+as the panel's last group: the primary action (`=>`) and written handlers locked with
+their text, the rest with **Add handler**, which writes `name => {}` last in the
+element's `#[ ]`, checked, and opens the editor there. A user view's `Fn` parameters
+get no **Add handler** yet. The outlines drawn over a preview let the pointer through to
+it (`interactive: false`); only the handles take it.
+
 ### 4. Palette, drag and drop, wrap and unwrap
 
 Issue: G11.

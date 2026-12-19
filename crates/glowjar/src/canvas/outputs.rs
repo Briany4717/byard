@@ -55,6 +55,9 @@ pub(super) struct Outputs {
     drawn: tokio::sync::watch::Sender<u64>,
     /// The program the cells last ran.
     pub program: Mutex<Option<Arc<Resolved>>>,
+    /// The `when`s each cell draws with a branch the canvas forces, as the
+    /// controller asked; the lanes hold their own copy.
+    pub forced: Mutex<HashMap<String, Arc<[super::flow::Forced]>>>,
 }
 
 impl Outputs {
@@ -67,6 +70,7 @@ impl Outputs {
             changed,
             drawn,
             program: Mutex::new(None),
+            forced: Mutex::new(HashMap::new()),
         }
     }
 

@@ -8,7 +8,6 @@
 //! and an edit is made only when each node there is still the same text
 //! (RFC-0078 Q3). Each gesture is one edit, checked before it is written.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use byard_compiler::diagnostics::Span;
@@ -27,6 +26,7 @@ use super::made_up;
 use super::pick;
 use super::project::Resolved;
 use super::props;
+use super::seen::Seen;
 
 /// One entry of the palette.
 #[derive(Debug, Clone, Default, PartialEq, Eq, byard::IntoHostValue)]
@@ -161,34 +161,6 @@ pub struct Target {
     pub line: Area,
     /// The container's outline.
     pub around: Area,
-}
-
-/// The documents of the files of one frame's program, parsed once each.
-struct Seen<'p> {
-    program: &'p Resolved,
-    docs: HashMap<String, Option<Document>>,
-}
-
-impl<'p> Seen<'p> {
-    fn new(program: &'p Resolved) -> Self {
-        Self {
-            program,
-            docs: HashMap::new(),
-        }
-    }
-
-    /// The file `file` as the frame was drawn from it.
-    fn doc(&mut self, file: &str) -> Option<&Document> {
-        let program = self.program;
-        self.docs
-            .entry(file.to_string())
-            .or_insert_with(|| {
-                program
-                    .text_of(file)
-                    .and_then(|text| Document::new(text.to_string()).ok())
-            })
-            .as_ref()
-    }
 }
 
 /// The node of `doc` written at `element`'s span, if it is one.

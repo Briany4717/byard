@@ -105,8 +105,16 @@ impl PreviewCanvas {
                     }
                     return Handled::Yes;
                 }
+                selection.press(&self.cell);
                 let extend = event.modifiers.shift || event.modifiers.mod_held();
                 let key = under();
+                // A second click on the element selected enters the view it
+                // is drawn in (RFC-0078 §3).
+                if event.clicks >= 2 && !extend {
+                    selection.select(&self.cell, key, false);
+                    selection.enter();
+                    return Handled::Yes;
+                }
                 let on_selection =
                     now.cell == self.cell && key.is_some_and(|k| now.keys.contains(&k));
                 if on_selection && !extend {

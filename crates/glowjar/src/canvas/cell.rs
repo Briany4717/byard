@@ -21,6 +21,7 @@ use byard_core::frame::RenderFrame;
 use byard_core::inspect::{FrameRecord, InspectChannel};
 use byard_core::platform::InputEvent;
 
+use super::flow::Forced;
 use super::project::Resolved;
 use super::variants::Variant;
 
@@ -44,6 +45,9 @@ pub struct Cell {
     /// The cell's clock, in ms since it started: the app clock its answers
     /// and timers run on.
     now_ms: u32,
+    /// The `when`s it draws with a branch the canvas forces, by their span
+    /// in the program the interpreter lowered.
+    forced: Vec<byard_compiler::diagnostics::Span>,
 }
 
 /// What one step of a cell drew.
@@ -94,6 +98,7 @@ impl Cell {
             variant,
             channel,
             now_ms: 0,
+            forced: Vec::new(),
         })
     }
 
@@ -156,6 +161,36 @@ impl Cell {
         self.program = Arc::clone(resolved);
         self.preview.clone_from(preview);
         Ok(true)
+    }
+
+    /// Draws the `when`s `forced` names with their branches, and every other
+    /// with what its condition reads. Says whether that changes what the
+    /// cell forces, so it draws again.
+    pub fn set_forced(&mut self, forced: &[Forced]) -> bool {
+        // By the program the interpreter lowered, whose spans it knows the
+        // `when`s by.
+        let wanted: Vec<(byard_compiler::diagnostics::Span, bool)> = forced
+            .iter()
+            .filter_map(|f| {
+                let at = self.program.base_of(&f.file)?.checked_add(f.at)?;
+                Some((byard_compiler::diagnostics::Span::new(at, at), f.take))
+            })
+            .collect();
+        let same = wanted.len() == self.forced.len()
+            && wanted
+                .iter()
+                .all(|(span, take)| self.interp.forced_when(*span) == Some(*take));
+        if same {
+            return false;
+        }
+        for span in self.forced.drain(..) {
+            self.interp.force_when(span, None);
+        }
+        for (span, take) in wanted {
+            self.interp.force_when(span, Some(take));
+            self.forced.push(span);
+        }
+        true
     }
 
     /// The variant the cell draws in.

@@ -67,6 +67,8 @@ pub enum Kind {
     /// A length: a number, a tuple of numbers, or one of the theme's shapes
     /// (for `radius`).
     Length,
+    /// An event: its handler's text, or **Add handler** when it has none.
+    Event,
     /// Nothing the panel can edit: shown when written.
     Other,
 }
@@ -293,7 +295,7 @@ fn intrinsic_props(
                 let read = read(value, &kind, theme);
                 (kind, (read, value.span()))
             }
-            AttrKind::Event { .. } => (Kind::Other, (Value::Locked, attr.span)),
+            AttrKind::Event { .. } => (Kind::Event, (Value::Locked, attr.span)),
             // A spread is the style's, shown with the styles.
             AttrKind::Spread { .. } => continue,
         };
@@ -331,7 +333,41 @@ fn intrinsic_props(
             whole: is_whole(Some(ty)),
         });
     }
+    props.extend(event_props(el, entry, source));
     props.sort_by_key(|p| p.group);
+    props
+}
+
+/// The element's events: its primary action, written after it
+/// (`Button("Go") => go()`), then each event it has no handler for, which
+/// the panel offers **Add handler** for.
+fn event_props(el: &ElementNode, entry: &intrinsics::Intrinsic, source: &str) -> Vec<Prop> {
+    let mut props = Vec::new();
+    if let Some(action) = &el.action {
+        props.push(Prop {
+            name: "=>".to_string(),
+            group: Group::Events,
+            kind: Kind::Event,
+            value: Value::Locked,
+            written: Some(written(source, action.span())),
+            content: false,
+            whole: false,
+        });
+    }
+    let mut events: Vec<&'static str> = entry
+        .events()
+        .filter(|name| !el.attrs.iter().any(|a| a.name.as_str() == *name))
+        .collect();
+    events.sort_unstable();
+    props.extend(events.into_iter().map(|name| Prop {
+        name: name.to_string(),
+        group: Group::Events,
+        kind: Kind::Event,
+        value: Value::Unset,
+        written: None,
+        content: false,
+        whole: false,
+    }));
     props
 }
 

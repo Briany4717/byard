@@ -382,6 +382,27 @@ impl Glow {
         self.answer_all();
     }
 
+    /// Clicks twice at `pos`, as a double click: the second press counts
+    /// two clicks.
+    pub fn double_tap_at(&mut self, pos: (f32, f32)) {
+        let at = |kind, t, clicks| InputEvent {
+            surface: byard_core::SurfaceId::MAIN,
+            kind,
+            pos,
+            time_ms: t,
+            clicks,
+            ..InputEvent::default()
+        };
+        let t = u64::from(self.now);
+        self.step(&[
+            at(EventKind::PointerDown, t, 1),
+            at(EventKind::PointerUp, t + 8, 1),
+            at(EventKind::PointerDown, t + 120, 2),
+            at(EventKind::PointerUp, t + 128, 2),
+        ]);
+        self.answer_all();
+    }
+
     /// Presses and lets go of a key chord, `mod+7`, then lets the answers it
     /// asked for arrive.
     pub fn key(&mut self, chord: &str) {

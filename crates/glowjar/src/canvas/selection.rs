@@ -70,6 +70,11 @@ pub struct Selected {
     pub aim: Option<Aim>,
     /// Why the last gesture wrote nothing, until the next one.
     pub refused: String,
+    /// The cell last pressed, whatever the press selected: the one whose
+    /// `when`s the canvas lists.
+    pub pressed: String,
+    /// Counts up each time a double click asks to enter the view under it.
+    pub entered: u64,
     /// Counts up with each change.
     pub version: u64,
 }
@@ -220,6 +225,21 @@ impl Selection {
             now.version
         };
         self.changed.send_replace(version);
+    }
+
+    /// Says `cell` was pressed.
+    pub fn press(&self, cell: &str) {
+        self.change(|now| {
+            if now.pressed != cell {
+                now.pressed.clear();
+                now.pressed.push_str(cell);
+            }
+        });
+    }
+
+    /// Asks to enter the view the selection is drawn in: a double click.
+    pub fn enter(&self) {
+        self.change(|now| now.entered += 1);
     }
 
     /// Selects nothing.

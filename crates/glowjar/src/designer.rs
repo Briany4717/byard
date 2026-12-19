@@ -15,6 +15,7 @@ use byard_compiler::edit::Wrapper;
 use byard_core::clipboard::Clipboard;
 use crossbeam_channel::Receiver;
 
+use crate::canvas::code::{CodeLine, code_lines};
 use crate::canvas::edits::{Editor, Refused};
 use crate::canvas::inspector::{Input, Inspector, InspectorState};
 use crate::canvas::selection::{Placing, Request, Selection};
@@ -51,6 +52,17 @@ impl Drop for Inner {
             let _ = thread.join();
         }
     }
+}
+
+/// Where something is written: what the editor opens.
+#[derive(Debug, Clone, Default, PartialEq, Eq, byard::IntoHostValue)]
+pub struct Place {
+    /// The file, by id.
+    pub file: String,
+    /// Its line, from 1.
+    pub line: i64,
+    /// Its column, from 1.
+    pub column: i64,
 }
 
 fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -514,6 +526,77 @@ impl Designer {
     #[allow(clippy::needless_pass_by_value)]
     fn extract(&self, root: String, name: String) -> Result<(), Failure> {
         self.structure(&root, |inspector, editor| inspector.extract(editor, &name))
+    }
+
+    /// Selects, in place of the selected item of a `for`, the same element
+    /// in its first item.
+    fn select_first(&self) -> Result<(), Failure> {
+        self.inspecting()?.select_first().map_err(Failure::from)
+    }
+
+    /// Enters the view the selection is drawn in, as a double click on it
+    /// does.
+    fn enter_selection(&self) -> Result<(), Failure> {
+        self.inspecting()?.selection().enter();
+        Ok(())
+    }
+
+    /// Selects the element `key` (as the panel gave it) in `cell`: the
+    /// selection a breadcrumb goes back to.
+    #[allow(clippy::needless_pass_by_value)]
+    fn select_element(&self, cell: String, key: String) -> Result<(), Failure> {
+        let key = key
+            .parse::<u64>()
+            .map_err(|_| Failure::new("canvas", format!("`{key}` names no element")))?;
+        self.inspecting()?.selection().select(
+            &cell,
+            Some(byard_core::inspect::ElementKey(key)),
+            false,
+        );
+        Ok(())
+    }
+
+    /// Draws the `when` `id` (as the panel lists it) of `cell` with its
+    /// `then` or `else` branch, or as its condition reads for the empty
+    /// text. The file does not change.
+    #[allow(clippy::needless_pass_by_value)]
+    fn force_branch(&self, cell: String, id: String, take: String) -> Result<(), Failure> {
+        let (file, at) = id
+            .rsplit_once(':')
+            .and_then(|(file, at)| Some((file, at.parse::<u32>().ok()?)))
+            .ok_or_else(|| Failure::new("canvas", format!("`{id}` names no `when`")))?;
+        let take = match take.as_str() {
+            "then" => Some(true),
+            "else" => Some(false),
+            "" => None,
+            other => {
+                return Err(Failure::new(
+                    "canvas",
+                    format!("a `when` has no `{other}` branch"),
+                ));
+            }
+        };
+        self.inspecting()?.force_branch(&cell, file, at, take);
+        Ok(())
+    }
+
+    /// Writes an empty handler for the event `name` of the selected
+    /// element, and answers where, for the editor to open there.
+    #[allow(clippy::needless_pass_by_value)]
+    fn add_handler(&self, root: String, name: String) -> Result<Place, Failure> {
+        let editor = self.editor(&root);
+        let (file, line, column) = self
+            .inspecting()?
+            .add_handler(&editor, &name)
+            .map_err(Failure::from)?;
+        Ok(Place { file, line, column })
+    }
+
+    /// The members of `file` with no visual form, for the code strip.
+    #[allow(clippy::needless_pass_by_value)]
+    fn code(&self, root: String, file: String) -> Result<Vec<CodeLine>, Failure> {
+        let text = self.editor(&root).read(&file).map_err(Failure::from)?;
+        code_lines(&text).map_err(|e| Failure::new("canvas", e))
     }
 }
 

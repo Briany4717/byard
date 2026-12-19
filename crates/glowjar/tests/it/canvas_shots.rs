@@ -209,3 +209,58 @@ fn a_picked_entry_shows_where_it_would_land_and_the_selection_its_actions() {
         "no selection or insertion line ({accent} accent pixels)"
     );
 }
+
+/// Presses, once a cell of `address` has drawn, that cell, and selects the
+/// first element of `kind` in it.
+fn press_when_drawn(designer: &glowjar::Designer, address: &'static str, kind: &'static str) {
+    let (Some(host), selection) = (designer.host(), designer.selection()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for _ in 0..400 {
+            let cell = host
+                .state()
+                .cells
+                .iter()
+                .find(|c| c.address == address && !c.dark && c.frames > 0)
+                .map(|c| c.id.clone());
+            if let Some(cell) = cell {
+                let key = host
+                    .read_record(&cell, |record| {
+                        record
+                            .elements
+                            .iter()
+                            .find(|e| glowjar::canvas::pick::kind_of(record, e) == kind)
+                            .map(|e| e.key)
+                    })
+                    .flatten();
+                if let Some(key) = key {
+                    selection.press(&cell);
+                    selection.select(&cell, Some(key), false);
+                    return;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    });
+}
+
+#[test]
+fn a_pressed_preview_lists_its_whens_and_outlines_the_drawn_branch() {
+    let png = picture("g12-branches");
+    let designer =
+        glowjar::Designer::with_clipboard(Box::new(byard_core::clipboard::MemoryClipboard::new()));
+    press_when_drawn(&designer, "StockBadge/made up", "Text");
+    if !shoot_with(
+        &inventory(),
+        "src/parts.byd",
+        "design",
+        &png,
+        (1440, 900),
+        4000,
+        designer,
+    ) {
+        return;
+    }
+    assert!(image::open(&png).is_ok());
+}

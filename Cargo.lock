@@ -1879,6 +1879,7 @@ dependencies = [
  "notify",
  "rustix 1.1.4",
  "serde_json",
+ "smallvec",
  "tokio",
  "toml",
 ]

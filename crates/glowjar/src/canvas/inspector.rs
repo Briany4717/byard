@@ -96,6 +96,23 @@ pub struct InspectorState {
     pub into: Vec<Area>,
     /// Why the last gesture wrote nothing, or the empty text.
     pub refused: String,
+    /// The selected element's key, as text, to select it again later.
+    pub key: String,
+    /// The selected element is an item of a `for` after the first: the
+    /// first can be selected in its place.
+    pub first: bool,
+    /// The view a double click on the selection enters, or the empty text.
+    pub enter: String,
+    /// The file that view is written in.
+    #[host(rename = "enterFile")]
+    pub enter_file: String,
+    /// Counts up with each double click that asks to enter it.
+    pub entered: i64,
+    /// The cell whose `when`s are listed: the one last pressed.
+    #[host(rename = "branchCell")]
+    pub branch_cell: String,
+    /// The `when`s of that cell's views, each with the branch it draws.
+    pub whens: Vec<super::flow::Branches>,
 }
 
 /// A rectangle of a preview.
@@ -236,6 +253,12 @@ struct Found {
     children: Vec<[f32; 4]>,
     others: Vec<Area>,
     hover: Vec<Area>,
+    /// Why it cannot be edited (RFC-0078 §3), if it cannot.
+    lock: Option<String>,
+    /// The first item it copies, when it is an item of a `for` after it.
+    first: Option<byard_core::inspect::ElementKey>,
+    /// The view a double click enters, and its file.
+    enter: Option<(String, String)>,
 }
 
 pub(super) fn area(rect: [f32; 4]) -> Area {
@@ -292,13 +315,22 @@ impl Inspector {
                     .map(|e| area(e.rect))
                     .into_iter()
                     .collect();
+                let kind = pick::kind_of(record, &element);
+                let enter = super::flow::entered_view(record, &element).and_then(|name| {
+                    let decl = program.views.iter().find(|v| v.name.as_str() == name)?;
+                    let (path, _) = program.path_of(decl.span)?;
+                    Some((name.to_string(), path))
+                });
                 Some(Found {
+                    lock: super::flow::lock_reason(record, &element, kind),
+                    first: super::flow::first_copy(record, &element).map(|e| e.key),
+                    enter,
                     element,
                     program: Arc::clone(program),
                     file: file.to_string(),
                     project,
                     parent: pick::parent_of(record, &element).is_some(),
-                    kind: pick::kind_of(record, &element).to_string(),
+                    kind: kind.to_string(),
                     children: pick::children_of(record, &element)
                         .map(|c| c.rect)
                         .collect(),
@@ -361,10 +393,18 @@ impl Inspector {
                 state.into.push(target.around);
             }
         }
+        state.entered = i64::try_from(selected.entered).unwrap_or(i64::MAX);
+        self.branches(&selected, &mut state);
         let Some(mut found) = self.find(&selected) else {
             return state;
         };
         state.selected = true;
+        state.key = found.element.key.0.to_string();
+        state.first = found.first.is_some();
+        if let Some((view, file)) = found.enter.take() {
+            state.enter = view;
+            state.enter_file = file;
+        }
         state.kind.clone_from(&found.kind);
         state.file.clone_from(&found.file);
         let rect = area(found.element.rect);
@@ -376,7 +416,7 @@ impl Inspector {
         state.hover = std::mem::take(&mut found.hover);
         state.parent = found.parent;
         if !found.project {
-            state.locked = format!("written in a package ({})", found.file);
+            state.locked = found.lock.take().unwrap_or_default();
             return state;
         }
         // The panel reads the file as the frame was drawn from it, so the
@@ -389,6 +429,12 @@ impl Inspector {
             byard_compiler::resolve::line_col(text, found.element.span.start as usize);
         state.line = i64::try_from(line).unwrap_or(0);
         state.column = i64::try_from(column).unwrap_or(0);
+        // Drawn by Rust, a `Canvas`, an item after the first: where it is
+        // written is known, and nothing of it is edited here.
+        if let Some(reason) = found.lock.take() {
+            state.locked = reason;
+            return state;
+        }
         let doc = match Document::new(text.to_string()) {
             Ok(doc) => doc,
             Err(e) => {
@@ -413,6 +459,27 @@ impl Inspector {
         state
     }
 
+    /// Lists in `state` the `when`s of the cell last pressed, or of the
+    /// selection's.
+    fn branches(&self, selected: &Selected, state: &mut InspectorState) {
+        let cell = if selected.pressed.is_empty() {
+            &selected.cell
+        } else {
+            &selected.pressed
+        };
+        if cell.is_empty() {
+            return;
+        }
+        let forced = self.host.forced(cell);
+        state.whens = self
+            .host
+            .read_drawn(cell, |record, program| {
+                super::flow::whens(record, program, &forced)
+            })
+            .unwrap_or_default();
+        state.branch_cell.clone_from(cell);
+    }
+
     /// Whether `cell` is drawn dark.
     fn dark(&self, cell: &str) -> bool {
         self.host
@@ -424,7 +491,10 @@ impl Inspector {
     }
 
     /// The selected element and the file it is written in, read now.
-    fn element(&self, editor: &Editor) -> Result<(String, Element, Arc<Resolved>), Refused> {
+    pub(super) fn element(
+        &self,
+        editor: &Editor,
+    ) -> Result<(String, Element, Arc<Resolved>), Refused> {
         let selected = self.selection.get();
         let found = self
             .find(&selected)
@@ -769,6 +839,10 @@ fn read_typed(prop: &Prop, tokens: &[String], typed: &str) -> Result<Input, Refu
                 prop.name
             ))),
         },
+        Kind::Event => Err(Refused::Nothing(format!(
+            "`{}` is a handler, written in the editor: add it with Add handler",
+            prop.name
+        ))),
         Kind::Text | Kind::Other => Err(Refused::Nothing(format!(
             "`{}` is not edited on the canvas",
             prop.name
@@ -999,6 +1073,7 @@ fn row(prop: &Prop, source: &str, program: Option<&Resolved>, dark: bool) -> Pro
         Kind::Color => "color",
         Kind::Typo => "typo",
         Kind::Length => "length",
+        Kind::Event => "event",
         Kind::Other => "other",
     };
     let mut row = PropRow {

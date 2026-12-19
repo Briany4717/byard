@@ -5,14 +5,14 @@
 // with its text and locked.
 
 // The outline, the handles and the hover outline of the selection, drawn
-// over the preview `cell` at `zoom`.
+// over the preview at `zoom`.
 View SelectionLayer(state: Inspected, zoom: Float) {
     inject Theme as t
     inject Desk as desk
     inject Designer as designer
     inject Do as act
 
-    ZStack #[alignment: top_start, a11y_hidden: true] {
+    ZStack #[alignment: top_start, a11y_hidden: true, interactive: false] {
         for area in state.hover key "{area.x},{area.y}" {
             Box #[
                 ml: area.x * zoom,
@@ -21,6 +21,7 @@ View SelectionLayer(state: Inspected, zoom: Float) {
                 height: area.h * zoom,
                 border: t.accent.alpha(0.5),
                 border_width: 1,
+                interactive: false,
             ] {}
         }
         for area in state.others key "{area.x},{area.y}" {
@@ -31,6 +32,7 @@ View SelectionLayer(state: Inspected, zoom: Float) {
                 height: area.h * zoom,
                 border: t.accent,
                 border_width: 1,
+                interactive: false,
             ] {}
         }
         when state.selected {
@@ -41,6 +43,7 @@ View SelectionLayer(state: Inspected, zoom: Float) {
                 height: state.h * zoom,
                 border: t.accent,
                 border_width: 2,
+                interactive: false,
             ] {}
             // What it is and its size, above its top left corner, as a
             // design tool labels a selection.
@@ -53,6 +56,7 @@ View SelectionLayer(state: Inspected, zoom: Float) {
                 align: center,
                 radius: 3,
                 bg: t.accent,
+                interactive: false,
             ] {
                 Text(state.kind) #[typo: t.uiSmall, color: t.onAccent, wrap: false]
                 Text(
@@ -61,11 +65,14 @@ View SelectionLayer(state: Inspected, zoom: Float) {
                         : "{state.w.round()} × {state.h.round()}",
                 ) #[typo: t.uiSmall, color: t.onAccent.alpha(0.8), wrap: false]
             }
-            when state.locked == "" {
-                for h in state.handles key h.name {
-                    HandleDot(handle: h, zoom: zoom)
-                }
-            }
+        }
+    }
+    // The handles are the one part that takes the pointer, each on its own
+    // over the preview: the outlines let it through, so a second click on
+    // the selection reaches the preview and enters its view.
+    when state.selected && state.locked == "" {
+        for h in state.handles key h.name {
+            HandleDot(handle: h, zoom: zoom)
         }
     }
 }
@@ -94,6 +101,11 @@ View HandleDot(handle: Handle, zoom: Float) {
         cursor: across ? resize_ew : resize_ns,
         a11y_role: slider,
         a11y_label: "{handle.name}, {handle.value}",
+        // A double click on a handle is one on the element it is on.
+        double_tap => {
+            designer.enterSelection()
+                err problem => { act.notify(problem.message, "error") }
+        },
         drag_start => board.gesture = board.gesture + 1,
         drag(e) => {
             designer.dragHandle(
@@ -164,6 +176,16 @@ View AttributesPanel() {
                             grow: 1,
                             shrink: 1,
                         ]
+                        when state.first {
+                            Widget(
+                                label: "Edit the first",
+                                chevron: false,
+                                on_tap: {
+                                    designer.selectFirst()
+                                        err e => { act.notify(e.message, "error") }
+                                },
+                            )
+                        }
                     }
                 }
                 ScrollView #[grow: 1, align_self: stretch] {
@@ -247,6 +269,23 @@ View ElementHeader(state: Inspected) {
                 name: "open",
                 chevron: false,
                 on_tap: { act.openAt(state.file, state.line, state.column) },
+            )
+        }
+        // The view it is drawn in, entered as a double click enters it.
+        when state.enter != "" {
+            Widget(
+                label: "Enter {state.enter}",
+                name: "view",
+                chevron: false,
+                on_tap: {
+                    board.trail = board.trail.push({
+                        file: desk.active,
+                        view: baseName(desk.active),
+                        cell: state.cell,
+                        key: state.key,
+                    })
+                    act.openAt(state.enterFile, 1, 1)
+                },
             )
         }
     }
@@ -380,6 +419,22 @@ View PropRowView(prop: PropRow, file: Str) {
                     on_tap: { act.openAt(file, prop.line, prop.column) },
                 )
             }
+        } else when prop.kind == "event" {
+            // An event with no handler: the canvas writes an empty one and
+            // the editor opens on it, where its code is written.
+            Widget(
+                label: "Add handler",
+                name: "plus",
+                chevron: false,
+                on_tap: {
+                    designer.addHandler(desk.root, prop.name)
+                        ok reply => {
+                            let place = reply as Place
+                            act.openAt(place.file, place.line, place.column)
+                        }
+                        err e => { fail(e.message) }
+                },
+            )
         } else when prop.kind == "bool" {
             Box #[grow: 1] {
                 Box #[

@@ -25,6 +25,7 @@ use byard_core::platform::InputEvent;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
 use super::cell::{Cell, ProgramChange};
+use super::flow::Forced;
 use super::outputs::{Outputs, lock};
 use super::plan::{Planned, errors};
 use super::project::Resolved;
@@ -54,6 +55,12 @@ pub(super) enum Order {
     Input {
         cell: String,
         events: Vec<InputEvent>,
+    },
+    /// Draws the `when`s `forced` names in `cell` with their branches, now
+    /// and after every run.
+    Force {
+        cell: String,
+        forced: Arc<[Forced]>,
     },
     /// Forgets that `cell` stopped, so the next run starts it again.
     Restart {
@@ -118,6 +125,8 @@ struct Entry {
     fault: String,
     not_run: Vec<String>,
     frames: i64,
+    /// The `when`s the canvas draws with a branch of its choosing.
+    forced: Arc<[Forced]>,
 }
 
 impl Entry {
@@ -135,6 +144,7 @@ impl Entry {
             fault: String::new(),
             not_run: Vec::new(),
             frames: 0,
+            forced: Arc::from([]),
         }
     }
 }
@@ -184,6 +194,14 @@ impl Worker {
                         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == cell) {
                             entry.events.extend(events);
                             entry.busy = true;
+                        }
+                    }
+                    Order::Force { cell, forced } => {
+                        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == cell) {
+                            entry.forced = forced;
+                            if let Some(running) = entry.cell.as_mut() {
+                                entry.busy |= running.set_forced(&entry.forced);
+                            }
                         }
                     }
                     Order::Clear => self.entries.clear(),
@@ -408,6 +426,11 @@ fn run_cell(
     };
     // A preview the change did not reach draws what it drew.
     entry.busy |= drew;
+    // A cell started again, or lowered from a program whose spans moved,
+    // forces its `when`s again.
+    if let Some(cell) = entry.cell.as_mut() {
+        entry.busy |= cell.set_forced(&entry.forced);
+    }
     Ok(())
 }
 

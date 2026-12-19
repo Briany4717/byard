@@ -6,6 +6,7 @@ mod canvas_shots;
 mod canvas_ui;
 mod check;
 mod common;
+mod flow;
 mod idle;
 mod layout;
 mod pictures;

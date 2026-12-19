@@ -23,6 +23,7 @@ use byard_core::platform::InputEvent;
 use crossbeam_channel::{Receiver, Sender};
 
 use super::cell::ProgramChange;
+use super::flow::Forced;
 use super::lane::{Change, Lane, Order};
 use super::made_up;
 use super::outputs::{Outputs, lock};
@@ -66,6 +67,10 @@ enum Command {
     },
     Restart {
         cell: String,
+    },
+    Force {
+        cell: String,
+        forced: Arc<[Forced]>,
     },
     Quit,
 }
@@ -151,6 +156,26 @@ impl PreviewHost {
         let _ = self.commands.send(Command::Restart {
             cell: cell.to_string(),
         });
+    }
+
+    /// Draws the `when`s `forced` names in `cell` with their branches, and
+    /// every other `when` of it as its condition reads, until it is asked
+    /// again: the file does not change (RFC-0078 Q7).
+    pub fn force(&self, cell: &str, forced: Vec<Forced>) {
+        let forced: Arc<[Forced]> = forced.into();
+        lock(&self.out.forced).insert(cell.to_string(), Arc::clone(&forced));
+        let _ = self.commands.send(Command::Force {
+            cell: cell.to_string(),
+            forced,
+        });
+    }
+
+    /// The `when`s `cell` draws with a branch the canvas forces.
+    #[must_use]
+    pub fn forced(&self, cell: &str) -> Arc<[Forced]> {
+        lock(&self.out.forced)
+            .get(cell)
+            .map_or_else(|| Arc::from([]), Arc::clone)
     }
 
     /// Looks at the files again, as a save would make it.
@@ -317,6 +342,9 @@ impl Planner {
                     Command::Input { cell, events } => {
                         self.to_lane_of(&cell, |cell| Order::Input { cell, events });
                     }
+                    Command::Force { cell, forced } => {
+                        self.to_lane_of(&cell, |cell| Order::Force { cell, forced });
+                    }
                     Command::Restart { cell } => {
                         self.to_lane_of(&cell, |cell| Order::Restart { cell });
                         rebuild = true;
@@ -412,41 +440,50 @@ impl Planner {
             }
         }
         // Values made up for each view of the file that has no preview,
-        // added to the file's text for the resolver.
-        // The texts drawn in place of the files' own, and the focused file
-        // with its made-up previews.
-        let mut overlay = self.texts.clone();
-        let mut made_up: Vec<(String, Result<String, String>)> = Vec::new();
-        if let (Some(parsed), Some(text)) = (&parsed, text) {
-            let mut extended = text;
-            for view in &parsed.views {
-                if parsed.previews.iter().any(|p| p.call.name == view.name) {
-                    continue;
-                }
-                let mut view = view.clone();
-                view.records = Arc::new(parsed.records.clone());
-                view.enums = Arc::new(parsed.enums.clone());
-                match made_up::preview_source(&view, made_up::NAME) {
-                    Ok(source) => {
-                        extended.push_str("\n\n");
-                        extended.push_str(&source);
-                        extended.push('\n');
-                        made_up.push((view.name.as_str().to_string(), Ok(source)));
-                    }
-                    Err(why) => {
-                        made_up.push((view.name.as_str().to_string(), Err(why.to_string())));
-                    }
-                }
-            }
-            overlay.insert(file.clone(), extended);
-        }
-        let resolved = match project.resolve(&overlay) {
+        // added to the file's text for the resolver, from the types the
+        // program last declared (a view's parameter may be a record of
+        // another file).
+        let known = self.last.as_ref().and_then(|last| known_types(last));
+        let (overlay, made_up) = with_made_up(
+            &self.texts,
+            file,
+            parsed.as_ref(),
+            text.as_deref(),
+            known.as_ref(),
+        );
+        let mut resolved = match project.resolve(&overlay) {
             Ok(resolved) => resolved,
             Err(problem) => {
                 self.out.publish(|state| state.problem = problem);
                 return;
             }
         };
+        // On the first look at a project its types are not known yet: a
+        // view whose values could not be made is made again with them.
+        let mut made_up = made_up;
+        if known.is_none() && made_up.iter().any(|(_, made)| made.is_err()) {
+            if let Some(types) = known_types(&resolved) {
+                let (again, remade) = with_made_up(
+                    &self.texts,
+                    file,
+                    parsed.as_ref(),
+                    text.as_deref(),
+                    Some(&types),
+                );
+                if remade != made_up {
+                    match project.resolve(&again) {
+                        Ok(better) => {
+                            resolved = better;
+                            made_up = remade;
+                        }
+                        Err(problem) => {
+                            self.out.publish(|state| state.problem = problem);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
         let root = project.root().to_string_lossy().into_owned();
         let shown_file = file.clone();
         if let Some((problem, line)) = program_problem(project, &resolved, file, &self.texts) {
@@ -636,6 +673,89 @@ fn changes_to(
             let _ = again.send(Command::FilesChanged);
         }
     }
+}
+
+/// What was made up for each view of a file with no preview, or why
+/// nothing could be, by view.
+type MadeUp = Vec<(String, Result<String, String>)>;
+
+/// The record and enum types a program declares, which a made-up value of
+/// a parameter is built from.
+struct KnownTypes {
+    records: Arc<Vec<byard_compiler::parser::ast::RecordDecl>>,
+    enums: Arc<Vec<byard_compiler::parser::ast::EnumDecl>>,
+}
+
+/// The types `program` declares, shared by each of its views.
+fn known_types(program: &Resolved) -> Option<KnownTypes> {
+    let view = program.views.first()?;
+    Some(KnownTypes {
+        records: Arc::clone(&view.records),
+        enums: Arc::clone(&view.enums),
+    })
+}
+
+/// The texts to resolve: `texts`, and the focused `file` (`text`, parsed
+/// as `parsed`) with a made-up preview for each of its views that has
+/// none. Answers them with what was made for each view, or why nothing
+/// could be. The types of `known` and the file's own are what values are
+/// made of.
+fn with_made_up(
+    texts: &Overlay,
+    file: &str,
+    parsed: Option<&byard_compiler::parser::ParsedFile>,
+    text: Option<&str>,
+    known: Option<&KnownTypes>,
+) -> (Overlay, MadeUp) {
+    let mut overlay = texts.clone();
+    let mut made_up = Vec::new();
+    let (Some(parsed), Some(text)) = (parsed, text) else {
+        return (overlay, made_up);
+    };
+    // The file's own types, then the program's that it does not declare
+    // again.
+    let mut records = parsed.records.clone();
+    let mut enums = parsed.enums.clone();
+    if let Some(known) = known {
+        records.extend(
+            known
+                .records
+                .iter()
+                .filter(|r| !parsed.records.iter().any(|own| own.name == r.name))
+                .cloned(),
+        );
+        enums.extend(
+            known
+                .enums
+                .iter()
+                .filter(|e| !parsed.enums.iter().any(|own| own.name == e.name))
+                .cloned(),
+        );
+    }
+    let records = Arc::new(records);
+    let enums = Arc::new(enums);
+    let mut extended = text.to_string();
+    for view in &parsed.views {
+        if parsed.previews.iter().any(|p| p.call.name == view.name) {
+            continue;
+        }
+        let mut view = view.clone();
+        view.records = Arc::clone(&records);
+        view.enums = Arc::clone(&enums);
+        match made_up::preview_source(&view, made_up::NAME) {
+            Ok(source) => {
+                extended.push_str("\n\n");
+                extended.push_str(&source);
+                extended.push('\n');
+                made_up.push((view.name.as_str().to_string(), Ok(source)));
+            }
+            Err(why) => {
+                made_up.push((view.name.as_str().to_string(), Err(why.to_string())));
+            }
+        }
+    }
+    overlay.insert(file.to_string(), extended);
+    (overlay, made_up)
 }
 
 #[cfg(test)]

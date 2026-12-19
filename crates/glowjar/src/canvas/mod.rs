@@ -9,9 +9,13 @@
 //!   that run them: one interpreter per preview and variant, reloaded in
 //!   place on a change.
 //! - [`view`] is `PreviewCanvas`, the native view that draws one of them.
+//! - [`inspector`], [`structure`] and [`flow`] read a frame's record for
+//!   the panel, the structural edits and the parts that cannot be edited.
 
 pub mod cell;
+pub mod code;
 pub mod edits;
+pub mod flow;
 pub mod host;
 pub mod inspector;
 mod lane;
@@ -21,6 +25,7 @@ pub mod pick;
 mod plan;
 pub mod project;
 pub mod props;
+mod seen;
 pub mod selection;
 pub mod snap;
 pub mod state;

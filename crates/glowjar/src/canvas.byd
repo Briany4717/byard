@@ -96,7 +96,40 @@ type Inspected = {
     insertion: List<Area>,
     into: List<Area>,
     refused: Str,
+    // The element's key, to select it again; whether it copies a `for`'s
+    // first item; the view a double click enters, and how many asked.
+    key: Str,
+    first: Bool,
+    enter: Str,
+    enterFile: Str,
+    entered: Int,
+    // The `when`s of the cell last pressed.
+    branchCell: Str,
+    whens: List<Branches>,
 }
+
+// A `when` of a preview's views, the branch it draws and where.
+type Branches = {
+    id: Str,
+    file: Str,
+    at: Int,
+    line: Int,
+    label: Str,
+    thenDrawn: Bool,
+    hasElse: Bool,
+    forced: Str,
+    area: List<Area>,
+}
+
+// A view entered from another, to go back to: the file, the cell and the
+// element that was selected there.
+type Crumb = { file: Str, view: Str, cell: Str, key: Str }
+
+// A member of the file with no visual form, as the code strip lists it.
+type CodeItem = { view: Str, kind: Str, text: Str, line: Int, column: Int }
+
+// Where something is written, for the editor to open.
+type Place = { file: Str, line: Int, column: Int }
 
 store Board {
     cells: List<PreviewCell> = []
@@ -126,6 +159,13 @@ store Board {
     panelOpen: Bool = true
     // Whether the palette is beside the canvas.
     paletteOpen: Bool = true
+    // The views entered, the first one first.
+    trail: List<Crumb> = []
+    // The last double click acted on.
+    entered: Int = 0
+    // The file's members with no visual form, and whether they are shown.
+    code: List<CodeItem> = []
+    codeOpen: Bool = false
 }
 
 // The addresses of `cells`, each once, in order.

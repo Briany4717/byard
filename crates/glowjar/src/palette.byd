@@ -312,7 +312,7 @@ View SelectionActions(state: Inspected) {
 View AimLayer(state: Inspected, zoom: Float) {
     inject Theme as t
 
-    ZStack #[alignment: top_start, a11y_hidden: true] {
+    ZStack #[alignment: top_start, a11y_hidden: true, interactive: false] {
         for area in state.into key "into" {
             Box #[
                 ml: area.x * zoom,

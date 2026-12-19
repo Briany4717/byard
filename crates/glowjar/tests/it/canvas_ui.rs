@@ -155,3 +155,32 @@ fn an_entry_picked_in_the_palette_is_written_where_the_preview_is_clicked() {
         !g.shows_containing("to place Spacer")
     });
 }
+
+#[test]
+fn a_double_click_enters_tile_from_the_dashboard_and_back_selects_it_again() {
+    let root: PathBuf = inventory_copy("ui-enter");
+    let mut glow = design("ui-enter", &root, "src/dashboard.byd");
+    // The first tile of the dashboard: under its heading, inside its padding.
+    let label = glow.place_of("440 × 880, light");
+    let at = (label.0 + 66.0, label.1 + 140.0);
+    select(&mut glow, at, "in Tile");
+    glow.double_tap_at(at);
+    glow.wait_until(
+        "Tile's file opened on the canvas",
+        Duration::from_secs(30),
+        |g| g.shows("stock value") && g.shows("dashboard.byd"),
+    );
+    // The trail names where it came from; its Back button is left of it.
+    let palette = glow.place_of("Palette");
+    let crumb = glow
+        .places_of("dashboard.byd")
+        .into_iter()
+        .find(|p| p.0 > palette.0 && p.1 > palette.1)
+        .unwrap();
+    glow.tap_at((crumb.0 - 4.0 - 6.0 - 11.0, crumb.1));
+    glow.wait_until(
+        "the dashboard came back with its selection",
+        Duration::from_secs(30),
+        |g| g.shows("in Tile") && !g.shows("stock value"),
+    );
+}

@@ -20,6 +20,7 @@
 # Node / editor extension build artifacts
 node_modules/
 editors/vscode/dist/
+editors/vscode/out/
 # Gradle (JetBrains plugin) caches & build output
 .gradle/
 editors/jetbrains/build/

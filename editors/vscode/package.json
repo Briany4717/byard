@@ -82,6 +82,14 @@
           "default": null,
           "markdownDescription": "Path to the `byld-lsp` executable. When empty, the extension looks for `byld-lsp` on `PATH`, then in `~/.cargo/bin`, then in a `target/` folder of the workspace. Install it with `cargo install byld-lsp`."
         },
+        "byld.glowjar.path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "markdownDescription": "Path to the `glowjar` executable, for **Open in Glowjar**. When empty, the language server looks next to `byld-lsp`, on `PATH`, then in `~/.cargo/bin`. Install it with `cargo install glowjar`."
+        },
         "byld.lsp.trace.server": {
           "type": "string",
           "enum": [
@@ -99,15 +107,37 @@
         "command": "byld.restartServer",
         "title": "Restart Language Server",
         "category": "Byld"
+      },
+      {
+        "command": "byld.openInGlowjar",
+        "title": "Open in Glowjar",
+        "category": "Byld",
+        "icon": "$(preview)"
       }
-    ]
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "byld.openInGlowjar",
+          "when": "editorLangId == byld",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "byld.openInGlowjar",
+          "when": "workspaceFolderCount > 0"
+        }
+      ]
+    }
   },
   "scripts": {
     "test": "vscode-test",
     "vscode:prepublish": "npm run build",
     "compile": "tsc --noEmit -p .",
     "watch": "tsc --noEmit -w -p .",
-    "build": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify"
+    "build": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify",
+    "test:unit": "tsc -p . --outDir out && node --test out/test/*.test.js"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"

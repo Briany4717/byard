@@ -458,6 +458,11 @@ jobs:
       - name: Type check
         run: npm run compile
 
+      # The parts with no editor behind them: finding Glowjar, the options
+      # the server is started with, the cursor's throttle.
+      - name: Unit tests
+        run: npm run test:unit
+
       - name: Package
         run: npx --yes @vscode/vsce package --no-dependencies --out byld.vsix
 

@@ -8,6 +8,8 @@
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
+    <!-- The LSP API: IntelliJ IDEA Ultimate and the other commercial IDEs. -->
+    <depends>com.intellij.modules.ultimate</depends>
 
     <extensions defaultExtensionNs="com.intellij">
         <!-- Register file type -->
@@ -23,5 +25,22 @@
 
         <!-- Register LSP server provider -->
         <platform.lsp.serverSupportProvider implementation="com.byld.plugin.ByldLspServerSupportProvider"/>
+
+        <!-- Where byld-lsp and Glowjar are: Settings | Tools | Byld -->
+        <applicationConfigurable parentId="tools" instance="com.byld.plugin.ByldConfigurable"
+                                 id="com.byld.plugin.settings" displayName="Byld"/>
+
+        <!-- The caret, sent to Glowjar through byld-lsp (RFC-0077 §8) -->
+        <postStartupActivity implementation="com.byld.plugin.CursorSyncStartup"/>
+
+        <notificationGroup id="Byld" displayType="BALLOON"/>
     </extensions>
+
+    <actions>
+        <action id="com.byld.plugin.OpenInGlowjar" class="com.byld.plugin.OpenInGlowjarAction"
+                text="Open in Glowjar" description="Show this file, or the project, in Glowjar">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+        </action>
+    </actions>
 </idea-plugin>

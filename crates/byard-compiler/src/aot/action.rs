@@ -1,7 +1,7 @@
 //! Compile event bodies in statement order. All writes target resolved slots.
+use super::expr::ValType;
 use super::{Bindings, Failure, Kind, Lower, Value};
 use crate::parser::ast::{AssignOp, Expr, PostfixOp};
-use std::borrow::Cow;
 use std::fmt::Write as _;
 
 enum Place {
@@ -30,10 +30,24 @@ impl<'a> Lower<'a> {
             }
             Expr::Block(body, _) => {
                 let mut code = String::from("{\n");
-                let mut local = env.clone();
+                let mut local = env.child();
                 for stmt in body {
-                    if let Expr::Let { name, value, .. } = stmt {
-                        let value = self.expressions.compile_in(value, &local.values, None)?;
+                    if let Expr::Let {
+                        name, value, ty, ..
+                    } = stmt
+                    {
+                        let expected = ty
+                            .as_ref()
+                            .map(|ty| self.expressions.val_type_from_type(ty))
+                            .transpose()?;
+                        let value = self
+                            .expressions
+                            .compile_in(value, &local.values, expected)?;
+                        let value = self.expressions.coerce(value, expected);
+                        self.expressions.check_val_type(value, ty.as_ref(), false)?;
+                        if value.kind == Kind::None {
+                            return Err((stmt.span(), "none binding requires an optional type"));
+                        }
                         let name_code = format!("_local_{}_{}", depth, code.len());
                         let _ =
                             writeln!(code, "let {name_code} = {};", self.expressions.owned(value));
@@ -43,13 +57,40 @@ impl<'a> Lower<'a> {
                         } else {
                             self.expressions.place(value.kind, name_code)
                         };
-                        local.values.insert(Cow::Borrowed(name), local_val);
+                        local.values.insert(name, local_val);
                     } else {
                         code.push_str(&self.action(stmt, &local, depth + 1)?);
                     }
                 }
                 code.push_str("}\n");
                 Ok(code)
+            }
+            Expr::Ternary {
+                cond,
+                then,
+                els,
+                span,
+            } if self
+                .program
+                .desugared
+                .matches
+                .contains(&(span.start, span.end)) =>
+            {
+                let test = self.expressions.compile_in(cond, &env.values, None)?;
+                if test.kind != Kind::Bool || test.optional {
+                    return Err(error);
+                }
+                let yes = self.match_action(then, env, depth + 1)?;
+                let no = if matches!(els.as_ref(), Expr::Ident(name, at) if name.as_str() == "none" && at == span)
+                {
+                    String::new()
+                } else {
+                    self.match_action(els, env, depth + 1)?
+                };
+                Ok(format!(
+                    "if {} {{ {yes} }} else {{ {no} }}\n",
+                    self.expressions.code(test)
+                ))
             }
             Expr::If {
                 cond, then, els, ..
@@ -58,12 +99,45 @@ impl<'a> Lower<'a> {
                 if test.kind != Kind::Bool {
                     return Err(error);
                 }
-                let yes = self.action(then, env, depth + 1)?;
+                let mut narrowed = None;
+                if let Expr::Binary {
+                    op: crate::parser::ast::BinOp::Ne,
+                    lhs,
+                    rhs,
+                    span,
+                } = cond.as_ref()
+                    && let (Expr::Ident(name, left), Expr::Ident(none, right)) =
+                        (lhs.as_ref(), rhs.as_ref())
+                    && left == span
+                    && right == span
+                    && none.as_str() == "none"
+                    && let Some(&value) = env.values.get(name)
+                    && value.optional
+                {
+                    let binding = format!("_present_{}", value.code);
+                    let code = format!("(*{binding})");
+                    let mut local = env.child();
+                    local
+                        .values
+                        .insert(name, self.expressions.place(value.kind, code));
+                    narrowed = Some((value, local, binding));
+                }
+                let yes = self.action(
+                    then,
+                    narrowed.as_ref().map_or(env, |(_, local, _)| local),
+                    depth + 1,
+                )?;
                 let no = els
                     .as_deref()
                     .map(|e| self.action(e, env, depth + 1))
                     .transpose()?
                     .unwrap_or_default();
+                if let Some((value, _, binding)) = narrowed {
+                    return Ok(format!(
+                        "if let Some({binding}) = &({}) {{ {yes} }} else {{ {no} }}\n",
+                        self.expressions.code(value)
+                    ));
+                }
                 let test_code = self.expressions.code(test);
                 if test.optional {
                     Ok(format!(
@@ -84,6 +158,7 @@ impl<'a> Lower<'a> {
             } => {
                 if let Expr::Ident(name, _) = &**target
                     && let Some(&slot) = env.values.get(name)
+                    && !slot.optional
                     && let Kind::List(elem) = slot.kind
                     && env.writable.contains(name)
                     && *op == AssignOp::Assign
@@ -104,10 +179,10 @@ impl<'a> Lower<'a> {
                             let item = self.expressions.compile_in(
                                 &arg.value,
                                 &env.values,
-                                Some(elem_kind),
+                                Some(elem.to_val()),
                             )?;
-                            let item = self.expressions.widen(item, Some(elem_kind));
-                            if item.kind != elem_kind || item.optional {
+                            let item = self.expressions.coerce(item, Some(elem.to_val()));
+                            if item.kind != elem_kind || item.optional != elem.optional {
                                 return Err(error);
                             }
                             let mut out = String::from("{ let _item = ");
@@ -123,7 +198,7 @@ impl<'a> Lower<'a> {
                             let idx = self.expressions.compile_in(
                                 &arg.value,
                                 &env.values,
-                                Some(Kind::Int),
+                                Some(ValType::plain(Kind::Int)),
                             )?;
                             if idx.kind != Kind::Int || idx.optional {
                                 return Err(error);
@@ -138,7 +213,7 @@ impl<'a> Lower<'a> {
                             let idx = self.expressions.compile_in(
                                 &idx_arg.value,
                                 &env.values,
-                                Some(Kind::Int),
+                                Some(ValType::plain(Kind::Int)),
                             )?;
                             if idx.kind != Kind::Int || idx.optional {
                                 return Err(error);
@@ -146,10 +221,10 @@ impl<'a> Lower<'a> {
                             let item = self.expressions.compile_in(
                                 &item_arg.value,
                                 &env.values,
-                                Some(elem_kind),
+                                Some(elem.to_val()),
                             )?;
-                            let item = self.expressions.widen(item, Some(elem_kind));
-                            if item.kind != elem_kind || item.optional {
+                            let item = self.expressions.coerce(item, Some(elem.to_val()));
+                            if item.kind != elem_kind || item.optional != elem.optional {
                                 return Err(error);
                             }
                             let mut out =
@@ -166,7 +241,7 @@ impl<'a> Lower<'a> {
                             let idx = self.expressions.compile_in(
                                 &idx_arg.value,
                                 &env.values,
-                                Some(Kind::Int),
+                                Some(ValType::plain(Kind::Int)),
                             )?;
                             if idx.kind != Kind::Int || idx.optional {
                                 return Err(error);
@@ -174,22 +249,19 @@ impl<'a> Lower<'a> {
                             let item = self.expressions.compile_in(
                                 &item_arg.value,
                                 &env.values,
-                                Some(elem_kind),
+                                Some(elem.to_val()),
                             )?;
-                            let item = self.expressions.widen(item, Some(elem_kind));
-                            if item.kind != elem_kind || item.optional {
+                            let item = self.expressions.coerce(item, Some(elem.to_val()));
+                            if item.kind != elem_kind || item.optional != elem.optional {
                                 return Err(error);
                             }
                             let mut out =
                                 format!("{{ let _i = {}; let _item = ", self.expressions.code(idx));
                             out.push_str(&self.expressions.owned(item));
                             let elem_expr = format!("{}[_i]", self.expressions.code(slot));
-                            let changed_cond = if elem_kind == Kind::Float {
-                                format!("{elem_expr}.to_bits() != _item.to_bits()")
-                            } else {
-                                self.not_same_bits_expr(elem_kind, &elem_expr, "_item")
-                                    .unwrap_or_else(|| format!("{elem_expr} != _item"))
-                            };
+                            self.expressions.mark_traits();
+                            let changed_cond =
+                                format!("!ByldBits::byld_bits(&({elem_expr}), &_item)");
                             let place = self.expressions.code(slot);
                             let _ = writeln!(
                                 out,
@@ -209,13 +281,13 @@ impl<'a> Lower<'a> {
                 let (place, slot_kind) = self.resolve_place(env, root, &fields, expr.span())?;
                 let expected = if *op == AssignOp::Assign {
                     Some(slot_kind)
-                } else if slot_kind == Kind::Float {
-                    Some(Kind::Float)
+                } else if slot_kind.kind == Kind::Float {
+                    Some(ValType::plain(Kind::Float))
                 } else {
-                    Some(Kind::Int)
+                    Some(ValType::plain(Kind::Int))
                 };
                 let rhs = self.expressions.compile_in(value, &env.values, expected)?;
-                let rhs = self.expressions.widen(rhs, expected);
+                let rhs = self.expressions.coerce(rhs, expected);
                 self.assign_place(&place, slot_kind, *op, rhs, expr)
             }
             Expr::Postfix { target, op, .. } => {
@@ -239,19 +311,42 @@ impl<'a> Lower<'a> {
         }
     }
 
+    fn match_action(
+        &mut self,
+        arm: &'a Expr,
+        env: &Bindings<'a>,
+        depth: usize,
+    ) -> Result<String, Failure> {
+        let tail = if let Expr::Block(stmts, _) = arm {
+            stmts.last().unwrap_or(arm)
+        } else {
+            arm
+        };
+        if matches!(tail, Expr::Lambda { .. }) {
+            return Err((
+                arm.span(),
+                "callback-valued match arms are unsupported in native actions",
+            ));
+        }
+        self.action(arm, env, depth)
+    }
+
     fn resolve_place(
         &self,
         env: &Bindings<'_>,
         root: &crate::symbol::Symbol,
         fields: &[&str],
         span: crate::Span,
-    ) -> Result<(Place, Kind), Failure> {
+    ) -> Result<(Place, ValType), Failure> {
         let error = (span, "expected a writable state slot of the same type");
         let &slot = env.values.get(root).ok_or(error)?;
         if !env.writable.contains(root) {
             return Err(error);
         }
-        let mut cur = slot.kind;
+        let mut cur = ValType {
+            kind: slot.kind,
+            optional: slot.optional,
+        };
         if fields.is_empty() {
             return Ok((Place::Slot(slot), cur));
         }
@@ -262,7 +357,11 @@ impl<'a> Lower<'a> {
         }
         place.push_str(slot_code);
         for segment in fields {
-            let Kind::Record(rec_id) = cur else {
+            let ValType {
+                kind: Kind::Record(rec_id),
+                optional: false,
+            } = cur
+            else {
                 return Err(error);
             };
             let (idx, next) = self
@@ -289,22 +388,28 @@ impl<'a> Lower<'a> {
         let span = expr.span();
         let error = (span, "expected a writable list element of the same type");
         let &slot = env.values.get(root).ok_or(error)?;
-        if !env.writable.contains(root) {
+        if slot.optional || !env.writable.contains(root) {
             return Err(error);
         }
         let Kind::List(elem) = slot.kind else {
             return Err(error);
         };
-        let index = self
-            .expressions
-            .compile_in(index_expr, &env.values, Some(Kind::Int))?;
+        let index = self.expressions.compile_in(
+            index_expr,
+            &env.values,
+            Some(ValType::plain(Kind::Int)),
+        )?;
         if index.kind != Kind::Int || index.optional {
             return Err((index_expr.span(), "expected an integer list index"));
         }
-        let mut cur = elem.to_kind();
+        let mut cur = elem.to_val();
         let mut suffix = String::new();
         for segment in fields {
-            let Kind::Record(rec_id) = cur else {
+            let ValType {
+                kind: Kind::Record(rec_id),
+                optional: false,
+            } = cur
+            else {
                 return Err(error);
             };
             let (idx, next) = self
@@ -316,21 +421,25 @@ impl<'a> Lower<'a> {
         }
         let expected = if op == AssignOp::Assign {
             Some(cur)
-        } else if cur == Kind::Float {
-            Some(Kind::Float)
+        } else if cur.kind == Kind::Float {
+            Some(ValType::plain(Kind::Float))
         } else {
-            Some(Kind::Int)
+            Some(ValType::plain(Kind::Int))
         };
         let rhs = self.expressions.compile_in(value, &env.values, expected)?;
-        let rhs = self.expressions.widen(rhs, expected);
-        if rhs.optional {
+        let rhs = self.expressions.coerce(rhs, expected);
+        if rhs.optional != cur.optional {
             return Err((
                 value.span(),
                 "optional value cannot be stored in a non-optional list element",
             ));
         }
-        if matches!(cur, Kind::Str | Kind::Record(_) | Kind::List(_)) {
-            if op != AssignOp::Assign || cur != rhs.kind {
+        if matches!(
+            cur.kind,
+            Kind::Str | Kind::Record(_) | Kind::List(_) | Kind::Enum(_)
+        ) || cur.optional
+        {
+            if op != AssignOp::Assign || cur.kind != rhs.kind {
                 return Err(error);
             }
             let mut out = format!(
@@ -340,9 +449,8 @@ impl<'a> Lower<'a> {
             );
             out.push_str(&self.expressions.owned(rhs));
             let target_expr = format!("{}[_idx]{suffix}", self.expressions.code(slot));
-            let changed = self
-                .not_same_bits_expr(cur, &target_expr, "next")
-                .unwrap_or_else(|| format!("{target_expr}!=next"));
+            self.expressions.mark_traits();
+            let changed = format!("!ByldBits::byld_bits(&({target_expr}), &next)");
             let list_place = self.expressions.code(slot);
             let _ = writeln!(
                 out,
@@ -354,10 +462,10 @@ impl<'a> Lower<'a> {
         let idx_code = self.expressions.code(index);
         let target_read = format!("{list_place}[_idx]{suffix}");
         let body = if op == AssignOp::Assign {
-            if cur != rhs.kind {
+            if cur.kind != rhs.kind {
                 return Err(error);
             }
-            let changed = if cur == Kind::Float {
+            let changed = if cur.kind == Kind::Float {
                 "old.to_bits()!=next.to_bits()"
             } else {
                 "old!=next"
@@ -366,7 +474,7 @@ impl<'a> Lower<'a> {
                 "let old={target_read}; let next={}; if {changed} {{ update.changed=true; {list_place}.to_mut()[_idx]{suffix}=next; }}",
                 self.expressions.code(rhs)
             )
-        } else if cur == Kind::Float {
+        } else if cur.kind == Kind::Float {
             if rhs.kind != Kind::Float {
                 return Err(error);
             }
@@ -376,7 +484,7 @@ impl<'a> Lower<'a> {
                 self.expressions.code(rhs)
             )
         } else {
-            if cur != Kind::Int || rhs.kind != Kind::Int {
+            if cur.kind != Kind::Int || rhs.kind != Kind::Int {
                 return Err(error);
             }
             let operation = if op == AssignOp::Add { "add" } else { "sub" };
@@ -397,92 +505,38 @@ impl<'a> Lower<'a> {
         ))
     }
 
-    fn not_same_bits_expr(&mut self, kind: Kind, lhs: &str, rhs: &str) -> Option<String> {
-        let mut out = String::new();
-        match kind {
-            Kind::List(super::expr::ElemKind::Float) => {
-                self.expressions.mark_list_float_same_bits();
-                let _ = write!(out, "!byld_list_float_same_bits(&({lhs}), &({rhs}))");
-                Some(out)
-            }
-            Kind::Record(rec_id) if self.expressions.record_has_float(rec_id) => {
-                self.expressions.mark_same_bits_record(rec_id);
-                let _ = write!(out, "!byld_same_bits_rec{rec_id}(&({lhs}), &({rhs}))");
-                Some(out)
-            }
-            Kind::List(super::expr::ElemKind::Record(rec_id))
-                if self.expressions.record_has_float(rec_id) =>
-            {
-                self.expressions.mark_same_bits_record(rec_id);
-                let _ = write!(
-                    out,
-                    "!({lhs}.len() == {rhs}.len() && {lhs}.iter().zip({rhs}.iter()).all(|(_a, _b)| byld_same_bits_rec{rec_id}(_a, _b)))"
-                );
-                Some(out)
-            }
-            _ => None,
-        }
-    }
-
-    fn mark_same_bits(&mut self, kind: Kind) {
-        match kind {
-            Kind::List(super::expr::ElemKind::Float) => {
-                self.expressions.mark_list_float_same_bits();
-            }
-            Kind::Record(rec_id) | Kind::List(super::expr::ElemKind::Record(rec_id))
-                if self.expressions.record_has_float(rec_id) =>
-            {
-                self.expressions.mark_same_bits_record(rec_id);
-            }
-            _ => {}
-        }
-    }
-
     fn assign_place(
         &mut self,
         place: &Place,
-        slot_kind: Kind,
+        slot_kind: ValType,
         op: AssignOp,
         rhs: Value,
         expr: &Expr,
     ) -> Result<String, Failure> {
         let span = expr.span();
         let error = (span, "expected a writable state slot of the same type");
-        if slot_kind != rhs.kind || rhs.optional {
+        if slot_kind.kind != rhs.kind || slot_kind.optional != rhs.optional {
             return Err(error);
         }
-        if matches!(slot_kind, Kind::Str | Kind::Record(_) | Kind::List(_)) {
+        if slot_kind.optional
+            || matches!(
+                slot_kind.kind,
+                Kind::Str | Kind::Record(_) | Kind::List(_) | Kind::Enum(_)
+            )
+        {
             if op != AssignOp::Assign {
                 return Err(error);
             }
             let mut out = String::from("{ let next=");
             out.push_str(&self.expressions.owned(rhs));
-            self.mark_same_bits(slot_kind);
+            self.expressions.mark_traits();
             let place = match place {
                 Place::Slot(val) => self.expressions.code(*val),
                 Place::Field(text) => text.as_str(),
             };
             // Compare before the move so an unchanged value keeps its storage.
             out.push_str("; if ");
-            match slot_kind {
-                Kind::List(super::expr::ElemKind::Float) => {
-                    let _ = write!(out, "!byld_list_float_same_bits(&({place}), &(next))");
-                }
-                Kind::Record(rec_id) if self.expressions.record_has_float(rec_id) => {
-                    let _ = write!(out, "!byld_same_bits_rec{rec_id}(&({place}), &(next))");
-                }
-                Kind::List(super::expr::ElemKind::Record(rec_id))
-                    if self.expressions.record_has_float(rec_id) =>
-                {
-                    let _ = write!(
-                        out,
-                        "!({place}.len() == next.len() && {place}.iter().zip(next.iter()).all(|(_a, _b)| byld_same_bits_rec{rec_id}(_a, _b)))"
-                    );
-                }
-                _ => {
-                    let _ = write!(out, "{place}!=next");
-                }
-            }
+            let _ = write!(out, "!ByldBits::byld_bits(&({place}), &next)");
             let _ = writeln!(out, " {{ update.changed=true; {place}=next; }} }}");
             return Ok(out);
         }
@@ -491,7 +545,7 @@ impl<'a> Lower<'a> {
             Place::Field(text) => text.as_str(),
         };
         let value = self.expressions.code(rhs);
-        if slot_kind == Kind::Float {
+        if slot_kind.kind == Kind::Float {
             let next = match op {
                 AssignOp::Assign => format!("let next={value};"),
                 AssignOp::Add => format!("let next=old + ({value});"),
@@ -504,7 +558,7 @@ impl<'a> Lower<'a> {
         let next = if op == AssignOp::Assign {
             format!("let next={value};")
         } else {
-            if slot_kind != Kind::Int {
+            if slot_kind.kind != Kind::Int {
                 return Err(error);
             }
             let operation = if op == AssignOp::Add { "add" } else { "sub" };

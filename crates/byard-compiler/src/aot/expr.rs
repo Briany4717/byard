@@ -6,19 +6,21 @@ use std::fmt::Write as _;
 
 use super::Failure;
 use crate::Span;
+use crate::desugar::Desugared;
 use crate::parser::ast::{BinOp, Expr, NumFormat, StrPart, Type, UnOp, ViewDecl};
 use crate::symbol::Symbol;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum ElemKind {
+pub(super) enum ScalarKind {
     Int,
     Float,
     Bool,
     Str,
     Record(usize),
+    Enum(usize),
 }
 
-impl ElemKind {
+impl ScalarKind {
     pub(super) fn to_kind(self) -> Kind {
         match self {
             Self::Int => Kind::Int,
@@ -26,6 +28,7 @@ impl ElemKind {
             Self::Bool => Kind::Bool,
             Self::Str => Kind::Str,
             Self::Record(id) => Kind::Record(id),
+            Self::Enum(id) => Kind::Enum(id),
         }
     }
 
@@ -36,8 +39,49 @@ impl ElemKind {
             Kind::Bool => Some(Self::Bool),
             Kind::Str => Some(Self::Str),
             Kind::Record(id) => Some(Self::Record(id)),
-            Kind::List(_) => None,
+            Kind::Enum(id) => Some(Self::Enum(id)),
+            Kind::List(_) | Kind::None => None,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct ElemKind {
+    pub base: ScalarKind,
+    pub optional: bool,
+}
+
+impl ElemKind {
+    pub(super) const INT: Self = Self {
+        base: ScalarKind::Int,
+        optional: false,
+    };
+    pub(super) const FLOAT: Self = Self {
+        base: ScalarKind::Float,
+        optional: false,
+    };
+    pub(super) const BOOL: Self = Self {
+        base: ScalarKind::Bool,
+        optional: false,
+    };
+    pub(super) const STR: Self = Self {
+        base: ScalarKind::Str,
+        optional: false,
+    };
+
+    pub(super) fn from_val(kind: Kind, optional: bool) -> Option<Self> {
+        ScalarKind::from_kind(kind).map(|base| Self { base, optional })
+    }
+
+    pub(super) fn to_val(self) -> ValType {
+        ValType {
+            kind: self.base.to_kind(),
+            optional: self.optional,
+        }
+    }
+
+    pub(super) fn to_kind(self) -> Kind {
+        self.base.to_kind()
     }
 }
 
@@ -48,7 +92,31 @@ pub(super) enum Kind {
     Bool,
     Str,
     Record(usize),
+    Enum(usize),
     List(ElemKind),
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct ValType {
+    pub kind: Kind,
+    pub optional: bool,
+}
+
+impl ValType {
+    pub(super) fn plain(kind: Kind) -> Self {
+        Self {
+            kind,
+            optional: false,
+        }
+    }
+
+    pub(super) fn opt(kind: Kind) -> Self {
+        Self {
+            kind,
+            optional: true,
+        }
+    }
 }
 
 impl Kind {
@@ -74,9 +142,44 @@ impl Kind {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RecordFieldInfo<'a> {
+    pub name: &'a str,
+    pub kind: Kind,
+    pub optional: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct RecordInfo<'a> {
-    pub fields: Vec<(&'a str, Kind)>,
+    pub fields: Vec<RecordFieldInfo<'a>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct EnumFieldInfo<'a> {
+    pub name: &'a str,
+    pub kind: Kind,
+    pub optional: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct EnumVariantInfo<'a> {
+    pub name: &'a str,
+    pub fields: Vec<EnumFieldInfo<'a>>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct EnumInfo<'a> {
+    pub variants: Vec<EnumVariantInfo<'a>>,
+}
+
+impl EnumInfo<'_> {
+    pub(super) fn is_plain(&self) -> bool {
+        self.variants.iter().all(|v| v.fields.is_empty())
+    }
+
+    pub(super) fn variant_index(&self, name: &str) -> Option<usize> {
+        self.variants.iter().position(|v| v.name == name)
+    }
 }
 
 /// A typed Rust expression whose code lives in [`Expressions`]. Every text
@@ -100,46 +203,44 @@ enum Slot {
     Local(usize),
 }
 
-pub(super) type Scope<'a> = HashMap<Cow<'a, Symbol>, Value>;
+pub(super) type Scope<'a> = HashMap<&'a Symbol, Value>;
 
 const HELPER_FORMAT: u16 = 1 << 0;
-const HELPER_COPY_STR: u16 = 1 << 1;
-const HELPER_SHOW_OPT: u16 = 1 << 2;
-const HELPER_FLOAT_EQ: u16 = 1 << 3;
-const HELPER_LIST_FLOAT_EQ: u16 = 1 << 4;
-const HELPER_LIST_FLOAT_SAME_BITS: u16 = 1 << 5;
-const HELPER_FLOAT_TO_INT: u16 = 1 << 6;
-const HELPER_TEXT_TO_INT: u16 = 1 << 7;
-const HELPER_TEXT_TO_FLOAT: u16 = 1 << 8;
+const HELPER_TRAITS: u16 = 1 << 1;
+const HELPER_FLOAT_EQ: u16 = 1 << 2;
+const HELPER_FLOAT_TO_INT: u16 = 1 << 3;
+const HELPER_TEXT_TO_INT: u16 = 1 << 4;
+const HELPER_TEXT_TO_FLOAT: u16 = 1 << 5;
 
 pub(super) struct Expressions<'a> {
     root: &'a ViewDecl,
+    desugared: &'a Desugared,
     codes: Vec<String>,
     // A helper is specialized once for each set of argument types.
     emitted: Vec<(Kind, bool, String)>,
-    cache: HashMap<(bool, usize, Vec<Kind>), usize>,
+    cache: HashMap<(bool, usize, Vec<ValType>), usize>,
     active: HashSet<(bool, usize)>,
     records: Vec<RecordInfo<'a>>,
     record_names: HashMap<&'a str, usize>,
     active_records: HashSet<&'a str>,
+    enums: Vec<EnumInfo<'a>>,
+    enum_names: HashMap<&'a str, usize>,
+    active_enums: HashSet<&'a str>,
     reordered_records: HashSet<usize>,
-    shown_records: HashSet<usize>,
-    shown_lists: HashSet<ElemKind>,
-    shown_record_spans: Vec<(usize, Span)>,
-    copied_records: HashSet<usize>,
-    copied_lists: HashSet<ElemKind>,
+    reordered_enums: HashSet<usize>,
+    shown_kinds: Vec<(Kind, Span)>,
     statics: Vec<String>,
     depth: usize,
     nodes: usize,
     generated_bytes: usize,
     helpers: u16,
-    same_bits_records: HashSet<usize>,
 }
 
 impl<'a> Expressions<'a> {
-    pub fn new(root: &'a ViewDecl) -> Self {
+    pub fn new(root: &'a ViewDecl, desugared: &'a Desugared) -> Self {
         Self {
             root,
+            desugared,
             codes: Vec::new(),
             emitted: Vec::new(),
             cache: HashMap::new(),
@@ -147,18 +248,17 @@ impl<'a> Expressions<'a> {
             records: Vec::new(),
             record_names: HashMap::new(),
             active_records: HashSet::new(),
+            enums: Vec::new(),
+            enum_names: HashMap::new(),
+            active_enums: HashSet::new(),
             reordered_records: HashSet::new(),
-            shown_records: HashSet::new(),
-            shown_lists: HashSet::new(),
-            shown_record_spans: Vec::new(),
-            copied_records: HashSet::new(),
-            copied_lists: HashSet::new(),
+            reordered_enums: HashSet::new(),
+            shown_kinds: Vec::new(),
             statics: Vec::new(),
             depth: 0,
             nodes: 0,
             generated_bytes: 0,
             helpers: 0,
-            same_bits_records: HashSet::new(),
         }
     }
 
@@ -203,6 +303,10 @@ impl<'a> Expressions<'a> {
         }
     }
 
+    pub fn none(&mut self, kind: Kind) -> Value {
+        self.value_opt(kind, format!("None::<{}>", self.rust_type(kind)))
+    }
+
     pub fn place_opt(&mut self, kind: Kind, code: impl Into<String>) -> Value {
         let id = self.codes.len();
         self.codes.push(code.into());
@@ -214,53 +318,33 @@ impl<'a> Expressions<'a> {
         }
     }
 
-    /// Code that yields an owned value. Reading text, records, or lists from a
-    /// place uses the generated copy helper so borrowed storage never allocates.
+    /// Code that yields an owned value. Reading text, records, lists, or
+    /// payload enums from a place uses the generated copy trait so borrowed
+    /// storage never allocates.
     pub fn owned(&mut self, value: Value) -> Cow<'_, str> {
-        if value.place {
-            if value.optional {
-                match value.kind {
-                    Kind::Str => {
-                        self.helpers |= HELPER_COPY_STR;
-                        let code = &self.codes[value.code];
-                        return Cow::Owned(format!("({code}).as_ref().map(byld_copy_str)"));
-                    }
-                    Kind::Record(rec_id) => {
-                        self.mark_copied_record(rec_id);
-                        let code = &self.codes[value.code];
-                        return Cow::Owned(format!("({code}).as_ref().map(byld_copy_rec{rec_id})"));
-                    }
-                    Kind::List(elem) => {
-                        self.mark_copied_list(elem);
-                        let helper = list_copy_name(elem);
-                        let code = &self.codes[value.code];
-                        return Cow::Owned(format!("({code}).as_ref().map({helper})"));
-                    }
-                    Kind::Int | Kind::Float | Kind::Bool => {}
-                }
-            } else {
-                match value.kind {
-                    Kind::Str => {
-                        self.helpers |= HELPER_COPY_STR;
-                        let code = &self.codes[value.code];
-                        return Cow::Owned(format!("byld_copy_str(&({code}))"));
-                    }
-                    Kind::Record(rec_id) => {
-                        self.mark_copied_record(rec_id);
-                        let code = &self.codes[value.code];
-                        return Cow::Owned(format!("byld_copy_rec{rec_id}(&({code}))"));
-                    }
-                    Kind::List(elem) => {
-                        self.mark_copied_list(elem);
-                        let helper = list_copy_name(elem);
-                        let code = &self.codes[value.code];
-                        return Cow::Owned(format!("{helper}(&({code}))"));
-                    }
-                    Kind::Int | Kind::Float | Kind::Bool => {}
-                }
-            }
+        if value.place && self.needs_copy(value.kind) {
+            self.helpers |= HELPER_TRAITS;
+            let code = &self.codes[value.code];
+            return Cow::Owned(format!("ByldCopy::byld_copy(&({code}))"));
         }
         Cow::Borrowed(&self.codes[value.code])
+    }
+
+    /// Whether reading a place of `kind` has to copy it.
+    pub fn needs_copy(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Str | Kind::Record(_) | Kind::List(_) => true,
+            Kind::Enum(id) => !self.enums[id].is_plain(),
+            Kind::Int | Kind::Float | Kind::Bool | Kind::None => false,
+        }
+    }
+
+    pub fn mark_traits(&mut self) {
+        self.helpers |= HELPER_TRAITS;
+    }
+
+    pub fn uses_traits(&self) -> bool {
+        self.helpers & HELPER_TRAITS != 0
     }
 
     pub fn widen(&mut self, value: Value, expected: Option<Kind>) -> Value {
@@ -278,28 +362,45 @@ impl<'a> Expressions<'a> {
         }
     }
 
+    /// Widen `Int -> Float`, wrap `T -> Option<T>`, or specialize `none -> None`
+    /// when `expected` calls for it.
+    pub fn coerce(&mut self, value: Value, expected: Option<ValType>) -> Value {
+        let Some(exp) = expected else {
+            return value;
+        };
+        if value.kind == Kind::None {
+            if exp.optional && exp.kind != Kind::None {
+                return self.none(exp.kind);
+            }
+            return value;
+        }
+        let value = if exp.kind == Kind::Float && value.kind == Kind::Int {
+            self.widen(value, Some(Kind::Float))
+        } else {
+            value
+        };
+        if exp.optional && !value.optional && value.kind == exp.kind {
+            let owned = self.owned(value);
+            let text = format!("Some({owned})");
+            return self.value_opt(value.kind, text);
+        }
+        value
+    }
+
+    pub fn enum_variant_index(&self, enum_id: usize, name: &str) -> Option<usize> {
+        self.enums[enum_id].variant_index(name)
+    }
+
+    pub fn enums(&self) -> &[EnumInfo<'a>] {
+        &self.enums
+    }
+
     pub fn uses_format(&self) -> bool {
         self.helpers & HELPER_FORMAT != 0
     }
 
-    pub fn uses_copy_str(&self) -> bool {
-        self.helpers & HELPER_COPY_STR != 0
-    }
-
-    pub fn uses_show_opt(&self) -> bool {
-        self.helpers & HELPER_SHOW_OPT != 0
-    }
-
     pub fn uses_float_eq(&self) -> bool {
         self.helpers & HELPER_FLOAT_EQ != 0
-    }
-
-    pub fn uses_list_float_eq(&self) -> bool {
-        self.helpers & HELPER_LIST_FLOAT_EQ != 0
-    }
-
-    pub fn uses_list_float_same_bits(&self) -> bool {
-        self.helpers & HELPER_LIST_FLOAT_SAME_BITS != 0
     }
 
     pub fn uses_float_to_int(&self) -> bool {
@@ -314,32 +415,16 @@ impl<'a> Expressions<'a> {
         self.helpers & HELPER_TEXT_TO_FLOAT != 0
     }
 
-    pub fn mark_list_float_same_bits(&mut self) {
-        self.helpers |= HELPER_LIST_FLOAT_SAME_BITS;
-    }
-
-    pub fn same_bits_records(&self) -> &HashSet<usize> {
-        &self.same_bits_records
-    }
-
-    pub fn mark_same_bits_record(&mut self, rec_id: usize) {
-        if self.same_bits_records.insert(rec_id) {
-            let kinds: Vec<Kind> = self.records[rec_id]
-                .fields
-                .iter()
-                .map(|(_, k)| *k)
-                .collect();
-            for kind in kinds {
-                match kind {
-                    Kind::List(ElemKind::Float) => self.helpers |= HELPER_LIST_FLOAT_SAME_BITS,
-                    Kind::Record(inner) | Kind::List(ElemKind::Record(inner))
-                        if self.record_has_float(inner) =>
-                    {
-                        self.mark_same_bits_record(inner);
-                    }
-                    _ => {}
-                }
-            }
+    fn has_float_at(&self, kind: Kind, depth: usize) -> bool {
+        if depth > 64 {
+            return false;
+        }
+        match kind {
+            Kind::Float => true,
+            Kind::List(elem) => self.has_float_at(elem.base.to_kind(), depth + 1),
+            Kind::Record(id) => self.record_has_float_at(id, depth + 1),
+            Kind::Enum(id) => self.enum_has_float_at(id, depth + 1),
+            Kind::Int | Kind::Bool | Kind::Str | Kind::None => false,
         }
     }
 
@@ -354,25 +439,22 @@ impl<'a> Expressions<'a> {
         self.records[rec_id]
             .fields
             .iter()
-            .any(|(_, kind)| match kind {
-                Kind::Float | Kind::List(ElemKind::Float) => true,
-                Kind::Record(inner) | Kind::List(ElemKind::Record(inner)) => {
-                    self.record_has_float_at(*inner, depth + 1)
-                }
-                _ => false,
-            })
+            .any(|f| self.has_float_at(f.kind, depth + 1))
     }
 
-    pub fn mark_show_opt(&mut self) {
-        self.helpers |= HELPER_SHOW_OPT;
+    pub fn enum_has_float(&self, enum_id: usize) -> bool {
+        self.enum_has_float_at(enum_id, 0)
     }
 
-    pub fn copied_records(&self) -> &HashSet<usize> {
-        &self.copied_records
-    }
-
-    pub fn copied_lists(&self) -> &HashSet<ElemKind> {
-        &self.copied_lists
+    fn enum_has_float_at(&self, enum_id: usize, depth: usize) -> bool {
+        if depth > 64 {
+            return false;
+        }
+        self.enums[enum_id]
+            .variants
+            .iter()
+            .flat_map(|v| &v.fields)
+            .any(|f| self.has_float_at(f.kind, depth + 1))
     }
 
     pub fn statics(&self) -> &[String] {
@@ -383,21 +465,19 @@ impl<'a> Expressions<'a> {
         &self.records
     }
 
-    pub fn shown_records(&self) -> &HashSet<usize> {
-        &self.shown_records
-    }
-
-    pub fn shown_lists(&self) -> &HashSet<ElemKind> {
-        &self.shown_lists
-    }
-
     pub fn rust_elem_type(&self, elem: ElemKind) -> String {
-        match elem {
-            ElemKind::Int => "i64".to_owned(),
-            ElemKind::Float => "f64".to_owned(),
-            ElemKind::Bool => "bool".to_owned(),
-            ElemKind::Str => "Str".to_owned(),
-            ElemKind::Record(id) => format!("ByldRec{id}"),
+        let base = match elem.base {
+            ScalarKind::Int => "i64".to_owned(),
+            ScalarKind::Float => "f64".to_owned(),
+            ScalarKind::Bool => "bool".to_owned(),
+            ScalarKind::Str => "Str".to_owned(),
+            ScalarKind::Record(id) => format!("ByldRec{id}"),
+            ScalarKind::Enum(id) => format!("ByldEnum{id}"),
+        };
+        if elem.optional {
+            format!("Option<{base}>")
+        } else {
+            base
         }
     }
 
@@ -408,13 +488,18 @@ impl<'a> Expressions<'a> {
             Kind::Bool => "bool".to_owned(),
             Kind::Str => "Str".to_owned(),
             Kind::Record(id) => format!("ByldRec{id}"),
+            Kind::Enum(id) => format!("ByldEnum{id}"),
             Kind::List(elem) => {
                 format!("std::borrow::Cow<'static, [{}]>", self.rust_elem_type(elem))
             }
+            Kind::None => "()".to_owned(),
         }
     }
 
     pub fn rust_value_type(&self, kind: Kind, optional: bool) -> String {
+        if kind == Kind::None {
+            return "Option<()>".to_owned();
+        }
         let base = self.rust_type(kind);
         if optional {
             format!("Option<{base}>")
@@ -432,26 +517,67 @@ impl<'a> Expressions<'a> {
         format!("LIST_{id}")
     }
 
-    pub fn record_field(&self, rec_id: usize, field: &str) -> Option<(usize, Kind)> {
+    pub fn record_field(&self, rec_id: usize, field: &str) -> Option<(usize, ValType)> {
         self.records[rec_id]
             .fields
             .iter()
             .enumerate()
-            .find(|(_, (name, _))| *name == field)
-            .map(|(i, (_, kind))| (i, *kind))
+            .find(|(_, f)| f.name == field)
+            .map(|(i, f)| {
+                (
+                    i,
+                    ValType {
+                        kind: f.kind,
+                        optional: f.optional,
+                    },
+                )
+            })
     }
 
-    pub fn check_type(&mut self, kind: Kind, ty: Option<&Type>) -> Result<(), Failure> {
+    pub fn check_val_type(
+        &mut self,
+        actual: Value,
+        ty: Option<&Type>,
+        opt_flag: bool,
+    ) -> Result<(), Failure> {
         if let Some(ty) = ty {
-            let expected = self.kind_from_type(ty)?;
-            if expected != kind {
+            let mut expected = self.val_type_from_type(ty)?;
+            if opt_flag {
+                expected.optional = true;
+            }
+            if actual.kind == Kind::None {
+                return if expected.optional {
+                    Ok(())
+                } else {
+                    Err((ty.span(), "none cannot be used for a non-optional value"))
+                };
+            }
+            if expected.kind != actual.kind {
                 return Err((ty.span(), "unsupported type conversion"));
+            }
+            if actual.optional && !expected.optional {
+                return Err((
+                    ty.span(),
+                    "optional value cannot be used for a non-optional type",
+                ));
             }
         }
         Ok(())
     }
 
+    pub fn val_type_from_type(&mut self, ty: &Type) -> Result<ValType, Failure> {
+        if let Type::Optional { inner, .. } = ty {
+            let base = self.kind_from_type(inner)?;
+            return Ok(ValType::opt(base));
+        }
+        let kind = self.kind_from_type(ty)?;
+        Ok(ValType::plain(kind))
+    }
+
     pub fn kind_from_type(&mut self, ty: &Type) -> Result<Kind, Failure> {
+        if let Type::Optional { span, .. } = ty {
+            return Err((*span, "nested optional types are not supported"));
+        }
         if let Some(scalar) = Kind::from_scalar_type(ty) {
             return Ok(scalar);
         }
@@ -465,6 +591,9 @@ impl<'a> Expressions<'a> {
         if !args.is_empty() {
             return Err((*span, "unsupported native type"));
         }
+        if let Some(enum_id) = self.try_resolve_enum_name(name.as_str(), *span)? {
+            return Ok(Kind::Enum(enum_id));
+        }
         self.resolve_record_name(name.as_str(), *span)
             .map(Kind::Record)
     }
@@ -473,17 +602,79 @@ impl<'a> Expressions<'a> {
         let Type::Named { name, args, span } = ty else {
             return Err((
                 ty.span(),
-                "expected a list of integers, booleans, strings or records",
+                "expected a list of integers, floats, booleans, strings, enums or records",
             ));
         };
         if name.as_str() != "List" || args.len() != 1 {
             return Err((
                 *span,
-                "expected a list of integers, booleans, strings or records",
+                "expected a list of integers, floats, booleans, strings, enums or records",
             ));
         }
-        let elem = self.kind_from_type(&args[0])?;
-        ElemKind::from_kind(elem).ok_or((args[0].span(), "nested lists are not supported"))
+        let vt = self.val_type_from_type(&args[0])?;
+        ElemKind::from_val(vt.kind, vt.optional)
+            .ok_or((args[0].span(), "nested lists are not supported"))
+    }
+
+    fn try_resolve_enum_name(&mut self, name: &str, span: Span) -> Result<Option<usize>, Failure> {
+        if let Some(&id) = self.enum_names.get(name) {
+            return Ok(Some(id));
+        }
+        let Some(decl_index) = self.root.enums.iter().position(|e| e.name.as_str() == name) else {
+            return Ok(None);
+        };
+        self.register_enum_index(decl_index, span).map(Some)
+    }
+
+    fn register_enum_index(&mut self, decl_index: usize, span: Span) -> Result<usize, Failure> {
+        let decl = &self.root.enums[decl_index];
+        let name = decl.name.as_str();
+        if let Some(&id) = self.enum_names.get(name) {
+            return Ok(id);
+        }
+        if !self.active_enums.insert(name) {
+            return Err((span, "recursive enum types are not supported"));
+        }
+        let mut variants = Vec::with_capacity(decl.cases.len());
+        let mut seen = HashSet::new();
+        let mut error = None;
+        for (case, case_span) in &decl.cases {
+            if !seen.insert(case.as_str()) {
+                error = Some((*case_span, "duplicate enum case"));
+                break;
+            }
+            let mut fields = Vec::new();
+            if let Some((_, carried)) = decl.fields.iter().find(|(c, _)| c == case) {
+                for (fname, fty) in carried {
+                    match self.val_type_from_type(fty) {
+                        Ok(vt) => fields.push(EnumFieldInfo {
+                            name: fname.as_str(),
+                            kind: vt.kind,
+                            optional: vt.optional,
+                        }),
+                        Err(err) => {
+                            error = Some(err);
+                            break;
+                        }
+                    }
+                }
+            }
+            if error.is_some() {
+                break;
+            }
+            variants.push(EnumVariantInfo {
+                name: case.as_str(),
+                fields,
+            });
+        }
+        self.active_enums.remove(name);
+        if let Some(err) = error {
+            return Err(err);
+        }
+        let id = self.enums.len();
+        self.enums.push(EnumInfo { variants });
+        self.enum_names.insert(name, id);
+        Ok(id)
     }
 
     fn resolve_record_name(&mut self, name: &str, span: Span) -> Result<usize, Failure> {
@@ -518,19 +709,25 @@ impl<'a> Expressions<'a> {
         let mut seen = HashSet::new();
         let mut error = None;
         for field in &decl.fields {
-            if field.optional || field.default.is_some() {
-                error = Some((
-                    span,
-                    "optional or defaulted record fields are not supported",
-                ));
+            if field.default.is_some() {
+                error = Some((span, "defaulted record fields are not supported"));
                 break;
             }
             if !seen.insert(field.name.as_str()) {
                 error = Some((span, "duplicate record field"));
                 break;
             }
-            match self.kind_from_type(&field.ty) {
-                Ok(kind) => fields.push((field.name.as_str(), kind)),
+            match self.val_type_from_type(&field.ty) {
+                Ok(mut vt) => {
+                    if field.optional {
+                        vt.optional = true;
+                    }
+                    fields.push(RecordFieldInfo {
+                        name: field.name.as_str(),
+                        kind: vt.kind,
+                        optional: vt.optional,
+                    });
+                }
                 Err(err) => {
                     error = Some(err);
                     break;
@@ -550,25 +747,13 @@ impl<'a> Expressions<'a> {
                 self.records.push(RecordInfo { fields });
                 next
             });
-        if self.record_has_float(id) {
-            let field_kinds: Vec<Kind> = self.records[id].fields.iter().map(|(_, k)| *k).collect();
-            for kind in field_kinds {
-                match kind {
-                    Kind::Float => self.helpers |= HELPER_FLOAT_EQ,
-                    Kind::List(ElemKind::Float) => {
-                        self.helpers |= HELPER_FLOAT_EQ | HELPER_LIST_FLOAT_EQ;
-                    }
-                    _ => {}
-                }
-            }
-        }
         self.record_names.insert(name, id);
         Ok(id)
     }
 
     pub fn finish_checks(&self) -> Result<(), Failure> {
-        for &(rec_id, span) in &self.shown_record_spans {
-            if self.contains_reordered(rec_id, 0) {
+        for &(kind, span) in &self.shown_kinds {
+            if self.kind_contains_reordered(kind, 0) {
                 return Err((
                     span,
                     "record field order does not match declaration order for interpolation",
@@ -588,12 +773,26 @@ impl<'a> Expressions<'a> {
         self.records[rec_id]
             .fields
             .iter()
-            .any(|(_, kind)| match kind {
-                Kind::Record(inner) | Kind::List(ElemKind::Record(inner)) => {
-                    self.contains_reordered(*inner, depth + 1)
-                }
-                _ => false,
-            })
+            .any(|f| self.kind_contains_reordered(f.kind, depth + 1))
+    }
+
+    fn kind_contains_reordered(&self, kind: Kind, depth: usize) -> bool {
+        if depth > 64 {
+            return true;
+        }
+        match kind {
+            Kind::Record(inner) => self.contains_reordered(inner, depth + 1),
+            Kind::Enum(enum_id) => {
+                self.reordered_enums.contains(&enum_id)
+                    || self.enums[enum_id]
+                        .variants
+                        .iter()
+                        .flat_map(|v| &v.fields)
+                        .any(|f| self.kind_contains_reordered(f.kind, depth + 1))
+            }
+            Kind::List(elem) => self.kind_contains_reordered(elem.base.to_kind(), depth + 1),
+            _ => false,
+        }
     }
 
     pub fn functions(&self) -> String {
@@ -612,7 +811,7 @@ impl<'a> Expressions<'a> {
         &mut self,
         expr: &Expr,
         scope: &Scope<'_>,
-        expected: Option<Kind>,
+        expected: Option<ValType>,
     ) -> Result<Value, Failure> {
         if self.depth >= 128 || self.nodes >= 100_000 {
             return Err((expr.span(), "expression exceeds the compilation limit"));
@@ -637,15 +836,50 @@ impl<'a> Expressions<'a> {
         &mut self,
         expr: &Expr,
         scope: &Scope<'_>,
-        expected: Option<Kind>,
+        expected: Option<ValType>,
     ) -> Result<Value, Failure> {
         let error = (expr.span(), "unsupported native expression");
+        if let Some(case) = self
+            .desugared
+            .case_tests
+            .get(&(expr.span().start, expr.span().end))
+            && matches!(
+                expr,
+                Expr::Binary {
+                    op: BinOp::Eq | BinOp::Or,
+                    ..
+                }
+            )
+        {
+            let value = self.compile_in(pattern_input(expr), scope, None)?;
+            if let Kind::Enum(id) = value.kind {
+                let variant = self.enum_variant_index(id, case.as_str()).ok_or(error)?;
+                let payload = if self.enums[id].variants[variant].fields.is_empty() {
+                    ""
+                } else {
+                    " { .. }"
+                };
+                let pattern = format!("ByldEnum{id}::V{variant}{payload}");
+                let pattern = if value.optional {
+                    format!("Some({pattern})")
+                } else {
+                    pattern
+                };
+                return Ok(self.value(
+                    Kind::Bool,
+                    format!("matches!(&({}), {pattern})", self.code(value)),
+                ));
+            }
+        }
         match expr {
             Expr::IntLit(n, _) => Ok(self.value(Kind::Int, format!("({n}_i64)"))),
             Expr::FloatLit(f, _) => Ok(self.value(Kind::Float, float_literal(*f))),
             Expr::StrLit(parts, _) => self.text(parts, scope),
             Expr::Array(items, span) => self.compile_array(items, *span, scope, expected),
             Expr::Index { base, index, span } => self.compile_index(base, index, *span, scope),
+            Expr::OptionalMember { base, field, span } => {
+                self.compile_optional_member(base, field.as_str(), *span, scope)
+            }
             Expr::Ident(name, _) => {
                 if let Some(&value) = scope.get(name) {
                     return Ok(value);
@@ -653,6 +887,17 @@ impl<'a> Expressions<'a> {
                 match name.as_str() {
                     "true" | "false" => {
                         return Ok(self.value(Kind::Bool, name.as_str()));
+                    }
+                    "none" if !self.root.consts.iter().any(|decl| decl.name == *name) => {
+                        if let Some(exp) = expected.filter(|ty| ty.optional) {
+                            return Ok(self.none(exp.kind));
+                        }
+                        return Ok(Value {
+                            kind: Kind::None,
+                            code: self.none(Kind::None).code,
+                            place: false,
+                            optional: true,
+                        });
                     }
                     _ => {}
                 }
@@ -667,6 +912,30 @@ impl<'a> Expressions<'a> {
                         return self.constant(&name, expr);
                     }
                 }
+                if let Expr::Ident(enum_name, _) = base.as_ref()
+                    && !scope.contains_key(enum_name)
+                    && !self
+                        .root
+                        .consts
+                        .iter()
+                        .any(|c| c.name.as_str() == enum_name.as_str())
+                    && let Some(enum_id) = self.try_resolve_enum_name(enum_name.as_str(), *span)?
+                {
+                    let variant = self
+                        .enum_variant_index(enum_id, field.as_str())
+                        .ok_or((*span, "unknown enum case"))?;
+                    if !self.enums[enum_id].variants[variant].fields.is_empty() {
+                        return Err((*span, "enum case requires payload fields"));
+                    }
+                    return Ok(self.value(
+                        Kind::Enum(enum_id),
+                        format!("ByldEnum{enum_id}::V{variant}"),
+                    ));
+                }
+                if let Some(case) = self.desugared.case_tests.get(&(span.start, span.end)) {
+                    let base = self.compile_in(base, scope, None)?;
+                    return self.case_field(base, case.as_str(), field.as_str(), *span);
+                }
                 let base_val = self.compile_in(base, scope, None)?;
                 self.field_access(base_val, field.as_str(), *span)
             }
@@ -674,7 +943,67 @@ impl<'a> Expressions<'a> {
                 fields,
                 spread,
                 span,
-            } => self.compile_record(fields, spread.as_deref(), *span, scope, expected),
+            } => {
+                if spread.is_none()
+                    && let Some((enum_name, case_name)) =
+                        self.desugared.enum_ctors.get(&(span.start, span.end))
+                {
+                    return self.compile_enum_ctor(
+                        enum_name.as_str(),
+                        case_name.as_str(),
+                        fields,
+                        *span,
+                        scope,
+                    );
+                }
+                self.compile_record(fields, spread.as_deref(), *span, scope, expected)
+            }
+            Expr::Block(stmts, span) => {
+                let (tail, prefix) = stmts
+                    .split_last()
+                    .ok_or((*span, "expected a value in expression block"))?;
+                let mut local = Scope::new();
+                for (k, v) in scope {
+                    local.insert(*k, *v);
+                }
+                let mut bindings = String::new();
+                for stmt in prefix {
+                    let Expr::Let {
+                        name, value, ty, ..
+                    } = stmt
+                    else {
+                        return Err((stmt.span(), "unsupported statement in expression block"));
+                    };
+                    let exp = ty
+                        .as_ref()
+                        .map(|t| self.val_type_from_type(t))
+                        .transpose()?;
+                    let compiled = self.compile_in(value, &local, exp)?;
+                    let compiled = self.coerce(compiled, exp);
+                    self.check_val_type(compiled, ty.as_ref(), false)?;
+                    let var_name = format!("_el_{}_{}", self.depth, bindings.len());
+                    let _ = writeln!(bindings, "let {var_name} = {};", self.owned(compiled));
+                    let place_val = if compiled.optional {
+                        self.place_opt(compiled.kind, var_name)
+                    } else {
+                        self.place(compiled.kind, var_name)
+                    };
+                    local.insert(name, place_val);
+                }
+                let tail_val = self.compile_in(tail, &local, expected)?;
+                let tail_val = self.coerce(tail_val, expected);
+                if bindings.is_empty() {
+                    return Ok(tail_val);
+                }
+                let mut code = format!("{{ {bindings}");
+                code.push_str(&self.owned(tail_val));
+                code.push_str(" }");
+                if tail_val.optional {
+                    Ok(self.value_opt(tail_val.kind, code))
+                } else {
+                    Ok(self.value(tail_val.kind, code))
+                }
+            }
             Expr::Unary { op, rhs, .. } => {
                 let value = self.compile_in(rhs, scope, None)?;
                 let code = self.code(value);
@@ -713,49 +1042,58 @@ impl<'a> Expressions<'a> {
                 self.compile_binary(*op, lhs, rhs, expr.span(), scope, expected)
             }
             Expr::Ternary {
-                cond, then, els, ..
+                cond,
+                then,
+                els,
+                span,
             } => {
-                let cond = self.compile_in(cond, scope, None)?;
-                let mut yes = self.compile_in(then, scope, expected)?;
-                let mut no = self.compile_in(els, scope, expected.or(Some(yes.kind)))?;
-                if cond.kind != Kind::Bool {
+                let cond_val = self.compile_in(cond, scope, None)?;
+                if cond_val.kind != Kind::Bool {
                     return Err(error);
                 }
-                if yes.kind.is_numeric() && no.kind.is_numeric() && yes.kind != no.kind {
-                    yes = self.widen(yes, Some(Kind::Float));
-                    no = self.widen(no, Some(Kind::Float));
-                }
-                if yes.kind != no.kind {
-                    return Err(error);
-                }
-                let any_opt = yes.optional || no.optional;
-                let mut text = String::from("(if ");
-                if cond.optional {
-                    let _ = write!(text, "matches!({}, Some(true))", self.code(cond));
+                let yes = self.compile_in(then, scope, expected)?;
+                let no_exp = expected.or(if yes.kind == Kind::None {
+                    None
                 } else {
-                    text.push_str(self.code(cond));
+                    Some(ValType {
+                        kind: yes.kind,
+                        optional: yes.optional,
+                    })
+                });
+                let exhaustive = self
+                    .desugared
+                    .exhaustive_matches
+                    .contains(&(span.start, span.end))
+                    && matches!(els.as_ref(), Expr::Ident(name, at) if name.as_str() == "none" && at == span);
+                let no = if exhaustive {
+                    let scrutinee = self.compile_in(pattern_input(cond), scope, None)?;
+                    if scrutinee.optional || !matches!(scrutinee.kind, Kind::Enum(_) | Kind::Bool) {
+                        return Err((*span, "native match needs an else arm for this scrutinee"));
+                    }
+                    yes
+                } else {
+                    self.compile_in(els, scope, no_exp)?
+                };
+                let (yes, no, any_opt, result_kind) = self.unify_branches(yes, no, error)?;
+                let mut text = String::from("(if ");
+                if cond_val.optional {
+                    let _ = write!(text, "matches!({}, Some(true))", self.code(cond_val));
+                } else {
+                    text.push_str(self.code(cond_val));
                 }
                 text.push_str(" { ");
-                if any_opt && !yes.optional {
-                    text.push_str("Some(");
-                    text.push_str(&self.owned(yes));
-                    text.push(')');
-                } else {
-                    text.push_str(&self.owned(yes));
-                }
+                self.push_branch(&mut text, yes, result_kind, any_opt);
                 text.push_str(" } else { ");
-                if any_opt && !no.optional {
-                    text.push_str("Some(");
-                    text.push_str(&self.owned(no));
-                    text.push(')');
+                if exhaustive {
+                    text.push_str("unreachable!()");
                 } else {
-                    text.push_str(&self.owned(no));
+                    self.push_branch(&mut text, no, result_kind, any_opt);
                 }
                 text.push_str(" })");
                 if any_opt {
-                    Ok(self.value_opt(yes.kind, text))
+                    Ok(self.value_opt(result_kind, text))
                 } else {
-                    Ok(self.value(yes.kind, text))
+                    Ok(self.value(result_kind, text))
                 }
             }
             Expr::Call { callee, args, span } => {
@@ -788,14 +1126,24 @@ impl<'a> Expressions<'a> {
                     .ok_or(error)?;
                 let mut values = Vec::with_capacity(args.len());
                 for (i, arg) in args.iter().enumerate() {
-                    let param_ty = self.root.helpers[index]
-                        .params
-                        .get(i)
-                        .and_then(|p| p.ty.as_ref());
-                    let param_expected = param_ty.map(|ty| self.kind_from_type(ty)).transpose()?;
+                    let param = self.root.helpers[index].params.get(i);
+                    let param_expected = param
+                        .and_then(|p| p.ty.as_ref())
+                        .map(|ty| self.val_type_from_type(ty))
+                        .transpose()?
+                        .map(|mut vt| {
+                            if param.is_some_and(|p| p.optional) {
+                                vt.optional = true;
+                            }
+                            vt
+                        });
                     let val = self.compile_in(&arg.value, scope, param_expected)?;
-                    let val = self.widen(val, param_expected);
-                    if val.optional {
+                    let val = self.coerce(val, param_expected);
+                    if let Some(p) = param
+                        && !p.optional
+                        && param_expected.is_none_or(|e| !e.optional)
+                        && val.optional
+                    {
                         return Err((
                             arg.value.span(),
                             "optional or indexed value cannot be passed to a non-optional helper parameter",
@@ -803,8 +1151,14 @@ impl<'a> Expressions<'a> {
                     }
                     values.push(val);
                 }
-                let kinds = values.iter().map(|v| v.kind).collect::<Vec<_>>();
-                let id = self.specialize(false, index, kinds, expr)?;
+                let sig = values
+                    .iter()
+                    .map(|v| ValType {
+                        kind: v.kind,
+                        optional: v.optional,
+                    })
+                    .collect::<Vec<_>>();
+                let id = self.specialize(false, index, sig, expr)?;
                 let mut arg_code = String::new();
                 for (i, &val) in values.iter().enumerate() {
                     if i > 0 {
@@ -824,6 +1178,51 @@ impl<'a> Expressions<'a> {
         }
     }
 
+    fn unify_branches(
+        &mut self,
+        mut a: Value,
+        mut b: Value,
+        error: Failure,
+    ) -> Result<(Value, Value, bool, Kind), Failure> {
+        if a.kind == Kind::None && b.kind == Kind::None {
+            return Ok((a, b, true, Kind::None));
+        }
+        if a.kind == Kind::None {
+            return Ok((a, b, true, b.kind));
+        }
+        if b.kind == Kind::None {
+            return Ok((a, b, true, a.kind));
+        }
+        if a.kind.is_numeric() && b.kind.is_numeric() && a.kind != b.kind {
+            a = self.widen(a, Some(Kind::Float));
+            b = self.widen(b, Some(Kind::Float));
+        }
+        if a.kind != b.kind {
+            return Err(error);
+        }
+        let any_opt = a.optional || b.optional;
+        Ok((a, b, any_opt, a.kind))
+    }
+
+    fn push_branch(&mut self, out: &mut String, val: Value, target_kind: Kind, any_opt: bool) {
+        if val.kind == Kind::None {
+            out.push_str("None");
+            return;
+        }
+        let val = if target_kind == Kind::Float && val.kind == Kind::Int {
+            self.widen(val, Some(Kind::Float))
+        } else {
+            val
+        };
+        if any_opt && !val.optional {
+            out.push_str("Some(");
+            out.push_str(&self.owned(val));
+            out.push(')');
+        } else {
+            out.push_str(&self.owned(val));
+        }
+    }
+
     fn compile_binary(
         &mut self,
         op: BinOp,
@@ -831,15 +1230,22 @@ impl<'a> Expressions<'a> {
         rhs: &Expr,
         span: Span,
         scope: &Scope<'_>,
-        expected: Option<Kind>,
+        expected: Option<ValType>,
     ) -> Result<Value, Failure> {
         let error = (span, "unsupported native expression");
         if op == BinOp::Otherwise {
-            let mut left = self.compile_in(lhs, scope, expected)?;
+            let mut left = self.compile_token(lhs, scope, expected)?;
+            if left.kind == Kind::None {
+                return self.compile_in(rhs, scope, expected);
+            }
             if !left.optional {
                 return Ok(left);
             }
-            let mut right = self.compile_in(rhs, scope, expected.or(Some(left.kind)))?;
+            let rhs_exp = expected.or(Some(ValType::opt(left.kind)));
+            let mut right = self.compile_in(rhs, scope, rhs_exp)?;
+            if right.kind == Kind::None {
+                return Ok(left);
+            }
             if left.kind.is_numeric() && right.kind.is_numeric() && left.kind != right.kind {
                 left = self.widen(left, Some(Kind::Float));
                 right = self.widen(right, Some(Kind::Float));
@@ -862,28 +1268,61 @@ impl<'a> Expressions<'a> {
                 Ok(self.value(left.kind, text))
             };
         }
-        let mut left = self.compile_in(lhs, scope, None)?;
-        let mut right = self.compile_in(rhs, scope, None)?;
-        // `Str + x` and `x + Str` format the scalar side, as the interpreter's
-        // concatenation does.
-        if op == BinOp::Add
-            && (left.kind == Kind::Str || right.kind == Kind::Str)
-            && left.kind.is_scalar()
-            && right.kind.is_scalar()
+        let (mut left, mut right) = if matches!(op, BinOp::Eq | BinOp::Ne) {
+            (
+                self.compile_in(lhs, scope, None)?,
+                self.compile_in(rhs, scope, None)?,
+            )
+        } else {
+            (
+                self.compile_token(lhs, scope, None)?,
+                self.compile_token(rhs, scope, None)?,
+            )
+        };
+        // Comparisons with `none`.
+        if matches!(op, BinOp::Eq | BinOp::Ne)
+            && (left.kind == Kind::None || right.kind == Kind::None)
         {
+            if left.kind == Kind::None && right.kind == Kind::None {
+                return Ok(self.value(Kind::Bool, if op == BinOp::Eq { "true" } else { "false" }));
+            }
+            let other = if left.kind == Kind::None { right } else { left };
+            let code = if other.optional {
+                let method = if op == BinOp::Eq {
+                    "is_none"
+                } else {
+                    "is_some"
+                };
+                format!("({}).{method}()", self.code(other))
+            } else if op == BinOp::Eq {
+                "false".to_owned()
+            } else {
+                "true".to_owned()
+            };
+            return Ok(self.value(Kind::Bool, code));
+        }
+        if op == BinOp::Add && (left.kind == Kind::Str || right.kind == Kind::Str) {
+            if left.kind == Kind::None || right.kind == Kind::None {
+                return Ok(self.none(Kind::Str));
+            }
+            let scalar = |kind: Kind| kind.is_scalar() || matches!(kind, Kind::Enum(_));
+            if !scalar(left.kind) || !scalar(right.kind) {
+                return Err(error);
+            }
+            if matches!(left.kind, Kind::Enum(id) if !self.enums[id].is_plain())
+                || matches!(right.kind, Kind::Enum(id) if !self.enums[id].is_plain())
+            {
+                return Err(error);
+            }
+            let show = |kind, name| {
+                if matches!(kind, Kind::Enum(_)) {
+                    format!("({name}).byld_text()")
+                } else {
+                    String::from(name)
+                }
+            };
             if left.optional || right.optional {
-                let mut text = String::from("match (");
-                if left.optional {
-                    text.push_str(&self.owned(left));
-                } else {
-                    text.push_str(self.code(left));
-                }
-                text.push_str(", ");
-                if right.optional {
-                    text.push_str(&self.owned(right));
-                } else {
-                    text.push_str(self.code(right));
-                }
+                let mut text = format!("match (&({}), &({})", self.code(left), self.code(right));
                 let pattern = if left.optional && right.optional {
                     "(Some(_a), Some(_b))"
                 } else if left.optional {
@@ -893,14 +1332,16 @@ impl<'a> Expressions<'a> {
                 };
                 let _ = write!(
                     text,
-                    ") {{ {pattern} => Some(Str::Owned(format!(\"{{}}{{}}\", _a, _b))), _ => None }}"
+                    ") {{ {pattern} => Some(Str::Owned(format!(\"{{}}{{}}\", {}, {}))), _ => None }}",
+                    show(left.kind, "_a"),
+                    show(right.kind, "_b")
                 );
                 return Ok(self.value_opt(Kind::Str, text));
             }
             let text = format!(
                 "Str::Owned(format!(\"{{}}{{}}\", {}, {}))",
-                self.code(left),
-                self.code(right)
+                show(left.kind, self.code(left)),
+                show(right.kind, self.code(right))
             );
             return Ok(self.value(Kind::Str, text));
         }
@@ -1008,61 +1449,25 @@ impl<'a> Expressions<'a> {
             return Err(error);
         }
         let kind = left.kind;
-        if matches!(op, BinOp::Eq | BinOp::Ne) && kind == Kind::List(ElemKind::Float) {
-            self.helpers |= HELPER_FLOAT_EQ | HELPER_LIST_FLOAT_EQ;
+        if matches!(op, BinOp::Eq | BinOp::Ne)
+            && matches!(kind, Kind::List(_) | Kind::Record(_) | Kind::Enum(_))
+        {
+            self.mark_traits();
+            let (left, right) = if left.optional || right.optional {
+                let ty = Some(ValType::opt(kind));
+                (self.coerce(left, ty), self.coerce(right, ty))
+            } else {
+                (left, right)
+            };
             let neg = if op == BinOp::Ne { "!" } else { "" };
-            if left.optional || right.optional {
-                let mut text = String::from("match (");
-                if left.optional {
-                    text.push_str(&self.owned(left));
-                } else {
-                    text.push_str("Some(");
-                    text.push_str(&self.owned(left));
-                    text.push(')');
-                }
-                text.push_str(", ");
-                if right.optional {
-                    text.push_str(&self.owned(right));
-                } else {
-                    text.push_str("Some(");
-                    text.push_str(&self.owned(right));
-                    text.push(')');
-                }
-                let (nn, other) = if op == BinOp::Ne {
-                    ("false", "true")
-                } else {
-                    ("true", "false")
-                };
-                let _ = write!(
-                    text,
-                    ") {{ (Some(ref _a), Some(ref _b)) => {neg}byld_list_float_eq(_a, _b), (None, None) => {nn}, _ => {other} }}"
-                );
-                return Ok(self.value(Kind::Bool, text));
-            }
-            let l_bind = if left.place {
+            return Ok(self.value(
+                Kind::Bool,
                 format!(
-                    "let _a: &std::borrow::Cow<'static, [f64]> = &({});",
-                    self.code(left)
-                )
-            } else {
-                format!(
-                    "let _a: std::borrow::Cow<'static, [f64]> = {}; let _a = &_a;",
-                    self.code(left)
-                )
-            };
-            let r_bind = if right.place {
-                format!(
-                    "let _b: &std::borrow::Cow<'static, [f64]> = &({});",
+                    "{neg}ByldEq::byld_eq(&({}), &({}))",
+                    self.code(left),
                     self.code(right)
-                )
-            } else {
-                format!(
-                    "let _b: std::borrow::Cow<'static, [f64]> = {}; let _b = &_b;",
-                    self.code(right)
-                )
-            };
-            let text = format!("{{ {l_bind} {r_bind} {neg}byld_list_float_eq(_a, _b) }}");
-            return Ok(self.value(Kind::Bool, text));
+                ),
+            ));
         }
         if op == BinOp::Add
             && let Kind::List(elem) = kind
@@ -1213,77 +1618,93 @@ impl<'a> Expressions<'a> {
         Ok(self.value(Kind::Bool, text))
     }
 
+    fn compile_token(
+        &mut self,
+        expr: &Expr,
+        scope: &Scope<'_>,
+        expected: Option<ValType>,
+    ) -> Result<Value, Failure> {
+        if let Expr::Ident(name, _) = expr
+            && name.as_str() == "none"
+            && !scope.contains_key(name)
+            && !self.root.consts.iter().any(|decl| decl.name == *name)
+        {
+            return Ok(self.value(Kind::Str, "Str::Borrowed(\"none\")"));
+        }
+        self.compile_in(expr, scope, expected)
+    }
+
     pub(super) fn compile_array(
         &mut self,
         items: &[Expr],
         span: Span,
         scope: &Scope<'_>,
-        expected: Option<Kind>,
+        expected: Option<ValType>,
     ) -> Result<Value, Failure> {
         let all_const = items.iter().all(is_const_item);
-        let elem = match expected {
+        let elem = match expected.map(|e| e.kind) {
             Some(Kind::List(elem)) => elem,
             Some(_) => return Err((span, "expected a different native type")),
             None => {
                 let Some(first) = items.first() else {
                     return Err((span, "empty list needs a type annotation"));
                 };
-                let first_val = self.compile_in(first, scope, None)?;
-                if first_val.optional {
-                    return Err((first.span(), "lists of optional values are not supported"));
-                }
-                if first_val.kind == Kind::Int {
-                    let mut compiled = Vec::with_capacity(items.len());
-                    compiled.push(first_val);
-                    let mut has_float = false;
-                    for item in &items[1..] {
-                        let val = self.compile_in(item, scope, None)?;
-                        if val.optional {
-                            return Err((
-                                item.span(),
-                                "lists of optional values are not supported",
-                            ));
-                        }
-                        if val.kind == Kind::Float {
-                            has_float = true;
-                        } else if val.kind != Kind::Int {
-                            return Err((item.span(), "list elements must have the same type"));
-                        }
+                let mut compiled = Vec::with_capacity(items.len());
+                let mut base_kind: Option<Kind> = None;
+                let mut any_opt = false;
+                for item in items {
+                    let val = self.compile_token(item, scope, None)?;
+                    if val.kind == Kind::None {
+                        any_opt = true;
                         compiled.push(val);
+                        continue;
                     }
-                    let elem = if has_float {
-                        ElemKind::Float
-                    } else {
-                        ElemKind::Int
-                    };
-                    let elem_kind = elem.to_kind();
-                    let mut joined = String::new();
-                    for (i, val) in compiled.into_iter().enumerate() {
-                        let val = self.widen(val, Some(elem_kind));
-                        if i > 0 {
-                            joined.push_str(", ");
+                    if val.optional {
+                        any_opt = true;
+                    }
+                    match base_kind {
+                        None => base_kind = Some(val.kind),
+                        Some(k) if k == val.kind => {}
+                        Some(k) if k.is_numeric() && val.kind.is_numeric() => {
+                            base_kind = Some(Kind::Float);
                         }
-                        joined.push_str(&self.owned(val));
+                        _ => return Err((item.span(), "list elements must have the same type")),
                     }
-                    return if all_const {
-                        let list_name = self.add_static_list(elem, &joined, items.len());
-                        Ok(self.value(
-                            Kind::List(elem),
-                            format!("std::borrow::Cow::Borrowed(&{list_name})"),
-                        ))
-                    } else {
-                        let elem_ty = self.rust_elem_type(elem);
-                        Ok(self.value(
-                            Kind::List(elem),
-                            format!("std::borrow::Cow::<[{elem_ty}]>::Owned(vec![{joined}])"),
-                        ))
-                    };
+                    compiled.push(val);
                 }
-                ElemKind::from_kind(first_val.kind)
-                    .ok_or((first.span(), "nested lists are not supported"))?
+                let Some(base_kind) = base_kind else {
+                    return Err((span, "list of only none needs a type annotation"));
+                };
+                let elem = ElemKind::from_val(base_kind, any_opt)
+                    .ok_or((first.span(), "nested lists are not supported"))?;
+                let elem_vt = elem.to_val();
+                let mut joined = String::new();
+                for (i, val) in compiled.into_iter().enumerate() {
+                    let val = self.coerce(val, Some(elem_vt));
+                    if i > 0 {
+                        joined.push_str(", ");
+                    }
+                    joined.push_str(&self.owned(val));
+                }
+                return if all_const {
+                    let list_name = self.add_static_list(elem, &joined, items.len());
+                    Ok(self.value(
+                        Kind::List(elem),
+                        format!(
+                            "std::borrow::Cow::<[{}]>::Borrowed(&{list_name})",
+                            self.rust_elem_type(elem)
+                        ),
+                    ))
+                } else {
+                    let elem_ty = self.rust_elem_type(elem);
+                    Ok(self.value(
+                        Kind::List(elem),
+                        format!("std::borrow::Cow::<[{elem_ty}]>::Owned(vec![{joined}])"),
+                    ))
+                };
             }
         };
-        let elem_kind = elem.to_kind();
+        let elem_vt = elem.to_val();
         if items.is_empty() {
             let elem_ty = self.rust_elem_type(elem);
             return Ok(self.value(
@@ -1293,13 +1714,16 @@ impl<'a> Expressions<'a> {
         }
         let mut joined = String::new();
         for (i, item) in items.iter().enumerate() {
-            let val = self.compile_in(item, scope, Some(elem_kind))?;
-            let val = self.widen(val, Some(elem_kind));
-            if val.kind != elem_kind {
+            let val = self.compile_token(item, scope, Some(elem_vt))?;
+            let val = self.coerce(val, Some(elem_vt));
+            if val.kind != elem_vt.kind {
                 return Err((item.span(), "list elements must have the same type"));
             }
-            if val.optional {
-                return Err((item.span(), "lists of optional values are not supported"));
+            if val.optional && !elem_vt.optional {
+                return Err((
+                    item.span(),
+                    "optional value cannot be stored in a non-optional list",
+                ));
             }
             if i > 0 {
                 joined.push_str(", ");
@@ -1310,7 +1734,10 @@ impl<'a> Expressions<'a> {
             let list_name = self.add_static_list(elem, &joined, items.len());
             Ok(self.value(
                 Kind::List(elem),
-                format!("std::borrow::Cow::Borrowed(&{list_name})"),
+                format!(
+                    "std::borrow::Cow::<[{}]>::Borrowed(&{list_name})",
+                    self.rust_elem_type(elem)
+                ),
             ))
         } else {
             let elem_ty = self.rust_elem_type(elem);
@@ -1332,31 +1759,96 @@ impl<'a> Expressions<'a> {
         let Kind::List(elem) = base_val.kind else {
             return Err((span, "expected a list to index"));
         };
-        let idx = self.compile_in(index, scope, Some(Kind::Int))?;
+        let idx = self.compile_in(index, scope, Some(ValType::plain(Kind::Int)))?;
         if idx.kind != Kind::Int || idx.optional {
             return Err((index.span(), "expected an integer list index"));
         }
         let copy_item = self.copy_item_expr(elem, "_v");
+        let get_expr = if elem.optional {
+            format!("_l.get(_i).and_then(|_v| {copy_item})")
+        } else {
+            format!("_l.get(_i).map(|_v| {copy_item})")
+        };
         let code = if base_val.optional {
             format!(
-                "({base}).as_ref().and_then(|_l| usize::try_from({idx}).ok().and_then(|_i| _l.get(_i).map(|_v| {copy_item})))",
+                "({base}).as_ref().and_then(|_l| usize::try_from({idx}).ok().and_then(|_i| {get_expr}))",
                 base = self.code(base_val),
                 idx = self.code(idx),
             )
         } else if base_val.place {
             format!(
-                "usize::try_from({idx}).ok().and_then(|_i| ({base}).get(_i).map(|_v| {copy_item}))",
+                "usize::try_from({idx}).ok().and_then(|_i| {{ let _l = &({base}); {get_expr} }})",
                 base = self.code(base_val),
                 idx = self.code(idx),
             )
         } else {
             format!(
-                "{{ let _l = {base}; usize::try_from({idx}).ok().and_then(|_i| _l.get(_i).map(|_v| {copy_item})) }}",
+                "{{ let _l = {base}; usize::try_from({idx}).ok().and_then(|_i| {get_expr}) }}",
                 base = self.code(base_val),
                 idx = self.code(idx),
             )
         };
         Ok(self.value_opt(elem.to_kind(), code))
+    }
+
+    fn compile_optional_member(
+        &mut self,
+        base: &Expr,
+        field: &str,
+        span: Span,
+        scope: &Scope<'_>,
+    ) -> Result<Value, Failure> {
+        let base_val = self.compile_in(base, scope, None)?;
+        if base_val.kind == Kind::None {
+            return Ok(self.none(Kind::None));
+        }
+        if let Kind::List(_) = base_val.kind
+            && field == "len"
+        {
+            let code = self.code(base_val);
+            return if base_val.optional {
+                Ok(self.value_opt(
+                    Kind::Int,
+                    format!("({code}).as_ref().map(|_l| _l.len() as i64)"),
+                ))
+            } else {
+                Ok(self.value_opt(Kind::Int, format!("Some(({code}).len() as i64)")))
+            };
+        }
+        let Kind::Record(rec_id) = base_val.kind else {
+            return Err((span, "unsupported optional member access"));
+        };
+        let (idx, fty) = self
+            .record_field(rec_id, field)
+            .ok_or((span, "unknown record field"))?;
+        let field_ref = format!("_r.f{idx}");
+        let copy_expr = self.copy_val_expr(&field_ref);
+        let code = if base_val.optional {
+            if fty.optional {
+                format!(
+                    "({}).as_ref().and_then(|_r| {copy_expr})",
+                    self.code(base_val)
+                )
+            } else {
+                format!("({}).as_ref().map(|_r| {copy_expr})", self.code(base_val))
+            }
+        } else if fty.optional {
+            let owned_field = format!("({}).f{idx}", self.code(base_val));
+            if base_val.place {
+                self.copy_val_expr(&owned_field)
+            } else {
+                owned_field
+            }
+        } else {
+            let owned_field = format!("({}).f{idx}", self.code(base_val));
+            let val = if base_val.place {
+                self.copy_val_expr(&owned_field)
+            } else {
+                owned_field
+            };
+            format!("Some({val})")
+        };
+        Ok(self.value_opt(fty.kind, code))
     }
 
     fn compile_method(
@@ -1419,6 +1911,22 @@ impl<'a> Expressions<'a> {
             return Err((base.span(), "cannot call method on an optional list"));
         }
         let elem_kind = elem.to_kind();
+        if (elem.optional || matches!(elem.base, ScalarKind::Enum(_)))
+            && !matches!(
+                method,
+                "len"
+                    | "isEmpty"
+                    | "first"
+                    | "last"
+                    | "get"
+                    | "reverse"
+                    | "take"
+                    | "skip"
+                    | "slice"
+            )
+        {
+            return Err((span, "unsupported method for this list element type"));
+        }
         let elem_ty = self.rust_elem_type(elem);
         let err = (span, "unsupported list method call");
         let need_concrete = |v: Value, s: Span| {
@@ -1431,7 +1939,7 @@ impl<'a> Expressions<'a> {
         let value = match method {
             "push" => {
                 let [arg] = args else { return Err(err) };
-                let item = self.compile_in(&arg.value, scope, Some(elem_kind))?;
+                let item = self.compile_in(&arg.value, scope, Some(elem.to_val()))?;
                 let item = need_concrete(self.widen(item, Some(elem_kind)), arg.value.span())?;
                 if item.kind != elem_kind {
                     return Err(err);
@@ -1448,7 +1956,7 @@ impl<'a> Expressions<'a> {
             "removeAt" => {
                 let [arg] = args else { return Err(err) };
                 let idx = need_concrete(
-                    self.compile_in(&arg.value, scope, Some(Kind::Int))?,
+                    self.compile_in(&arg.value, scope, Some(ValType::plain(Kind::Int)))?,
                     arg.value.span(),
                 )?;
                 if idx.kind != Kind::Int {
@@ -1468,10 +1976,10 @@ impl<'a> Expressions<'a> {
                     return Err(err);
                 };
                 let idx = need_concrete(
-                    self.compile_in(&idx_arg.value, scope, Some(Kind::Int))?,
+                    self.compile_in(&idx_arg.value, scope, Some(ValType::plain(Kind::Int)))?,
                     idx_arg.value.span(),
                 )?;
-                let item = self.compile_in(&item_arg.value, scope, Some(elem_kind))?;
+                let item = self.compile_in(&item_arg.value, scope, Some(elem.to_val()))?;
                 let item = need_concrete(self.widen(item, Some(elem_kind)), item_arg.value.span())?;
                 if idx.kind != Kind::Int || item.kind != elem_kind {
                     return Err(err);
@@ -1490,10 +1998,10 @@ impl<'a> Expressions<'a> {
                     return Err(err);
                 };
                 let idx = need_concrete(
-                    self.compile_in(&idx_arg.value, scope, Some(Kind::Int))?,
+                    self.compile_in(&idx_arg.value, scope, Some(ValType::plain(Kind::Int)))?,
                     idx_arg.value.span(),
                 )?;
-                let item = self.compile_in(&item_arg.value, scope, Some(elem_kind))?;
+                let item = self.compile_in(&item_arg.value, scope, Some(elem.to_val()))?;
                 let item = need_concrete(self.widen(item, Some(elem_kind)), item_arg.value.span())?;
                 if idx.kind != Kind::Int || item.kind != elem_kind {
                     return Err(err);
@@ -1525,8 +2033,11 @@ impl<'a> Expressions<'a> {
                 }
                 let vec_code = self.vec_from_list(base_val, elem);
                 let cmp = match elem {
-                    ElemKind::Record(_) => "std::cmp::Ordering::Equal",
-                    ElemKind::Float => "_a.total_cmp(_b)",
+                    ElemKind {
+                        base: ScalarKind::Record(_),
+                        ..
+                    } => "std::cmp::Ordering::Equal",
+                    ElemKind::FLOAT => "_a.total_cmp(_b)",
                     _ => "_a.cmp(_b)",
                 };
                 self.value(
@@ -1539,7 +2050,7 @@ impl<'a> Expressions<'a> {
             "take" | "skip" => {
                 let [arg] = args else { return Err(err) };
                 let n = need_concrete(
-                    self.compile_in(&arg.value, scope, Some(Kind::Int))?,
+                    self.compile_in(&arg.value, scope, Some(ValType::plain(Kind::Int)))?,
                     arg.value.span(),
                 )?;
                 if n.kind != Kind::Int {
@@ -1563,7 +2074,7 @@ impl<'a> Expressions<'a> {
                     _ => return Err(err),
                 };
                 let start = need_concrete(
-                    self.compile_in(&start_arg.value, scope, Some(Kind::Int))?,
+                    self.compile_in(&start_arg.value, scope, Some(ValType::plain(Kind::Int)))?,
                     start_arg.value.span(),
                 )?;
                 if start.kind != Kind::Int {
@@ -1571,7 +2082,7 @@ impl<'a> Expressions<'a> {
                 }
                 let end_val = if let Some(b) = end_arg {
                     let end = need_concrete(
-                        self.compile_in(&b.value, scope, Some(Kind::Int))?,
+                        self.compile_in(&b.value, scope, Some(ValType::plain(Kind::Int)))?,
                         b.value.span(),
                     )?;
                     if end.kind != Kind::Int {
@@ -1604,7 +2115,7 @@ impl<'a> Expressions<'a> {
                 }
                 let bind = self.bind_borrowed_list(base_val);
                 let copy_item = self.copy_item_expr(elem, "_v");
-                let eq_check = if elem == ElemKind::Float {
+                let eq_check = if elem == ElemKind::FLOAT {
                     self.helpers |= HELPER_FLOAT_EQ;
                     "byld_float_eq(*_y, *_v)"
                 } else {
@@ -1619,7 +2130,7 @@ impl<'a> Expressions<'a> {
             }
             "contains" => {
                 let [arg] = args else { return Err(err) };
-                let needle = self.compile_in(&arg.value, scope, Some(elem_kind))?;
+                let needle = self.compile_in(&arg.value, scope, Some(elem.to_val()))?;
                 let needle = need_concrete(self.widen(needle, Some(elem_kind)), arg.value.span())?;
                 if needle.kind != elem_kind {
                     return Err(err);
@@ -1627,7 +2138,7 @@ impl<'a> Expressions<'a> {
                 let mut text = String::from("{ let _needle = ");
                 text.push_str(&self.owned(needle));
                 let bind = self.bind_borrowed_list(base_val);
-                let pred = if elem == ElemKind::Float {
+                let pred = if elem == ElemKind::FLOAT {
                     self.helpers |= HELPER_FLOAT_EQ;
                     "|&_x| byld_float_eq(_x, _needle)"
                 } else {
@@ -1638,7 +2149,7 @@ impl<'a> Expressions<'a> {
             }
             "indexOf" => {
                 let [arg] = args else { return Err(err) };
-                let needle = self.compile_in(&arg.value, scope, Some(elem_kind))?;
+                let needle = self.compile_in(&arg.value, scope, Some(elem.to_val()))?;
                 let needle = need_concrete(self.widen(needle, Some(elem_kind)), arg.value.span())?;
                 if needle.kind != elem_kind {
                     return Err(err);
@@ -1646,7 +2157,7 @@ impl<'a> Expressions<'a> {
                 let mut text = String::from("{ let _needle = ");
                 text.push_str(&self.owned(needle));
                 let bind = self.bind_borrowed_list(base_val);
-                let pred = if elem == ElemKind::Float {
+                let pred = if elem == ElemKind::FLOAT {
                     self.helpers |= HELPER_FLOAT_EQ;
                     "|&_x| byld_float_eq(_x, _needle)"
                 } else {
@@ -1663,7 +2174,7 @@ impl<'a> Expressions<'a> {
                     return Err((span, "sum takes no arguments"));
                 }
                 match elem {
-                    ElemKind::Int => {
+                    ElemKind::INT => {
                         let add = if self.root.editions.at(span).saturates() {
                             "saturating_add"
                         } else {
@@ -1677,7 +2188,7 @@ impl<'a> Expressions<'a> {
                             ),
                         )
                     }
-                    ElemKind::Float => {
+                    ElemKind::FLOAT => {
                         let bind = self.bind_borrowed_list(base_val);
                         self.value(
                             Kind::Float,
@@ -1692,7 +2203,7 @@ impl<'a> Expressions<'a> {
             "join" => {
                 let [arg] = args else { return Err(err) };
                 let sep = need_concrete(
-                    self.compile_in(&arg.value, scope, Some(Kind::Str))?,
+                    self.compile_in(&arg.value, scope, Some(ValType::plain(Kind::Str)))?,
                     arg.value.span(),
                 )?;
                 if sep.kind != Kind::Str {
@@ -1702,12 +2213,12 @@ impl<'a> Expressions<'a> {
                 text.push_str(&self.owned(sep));
                 let bind = self.bind_borrowed_list(base_val);
                 let push_item = match elem {
-                    ElemKind::Int | ElemKind::Float => {
+                    ElemKind::INT | ElemKind::FLOAT => {
                         "let _ = std::fmt::Write::write_fmt(&mut _out, format_args!(\"{}\", _x));"
                     }
-                    ElemKind::Bool => "_out.push_str(if *_x { \"true\" } else { \"false\" });",
-                    ElemKind::Str => "_out.push_str(_x);",
-                    ElemKind::Record(_) => "",
+                    ElemKind::BOOL => "_out.push_str(if *_x { \"true\" } else { \"false\" });",
+                    ElemKind::STR => "_out.push_str(_x);",
+                    _ => return Err(err),
                 };
                 let _ = write!(
                     text,
@@ -1718,18 +2229,19 @@ impl<'a> Expressions<'a> {
             "get" => {
                 let [arg] = args else { return Err(err) };
                 let idx = need_concrete(
-                    self.compile_in(&arg.value, scope, Some(Kind::Int))?,
+                    self.compile_in(&arg.value, scope, Some(ValType::plain(Kind::Int)))?,
                     arg.value.span(),
                 )?;
                 if idx.kind != Kind::Int {
                     return Err(err);
                 }
+                let map = if elem.optional { "and_then" } else { "map" };
                 let copy_item = self.copy_item_expr(elem, "_v");
                 let bind = self.bind_borrowed_list(base_val);
                 self.value_opt(
                     elem_kind,
                     format!(
-                        "{{ let _i = {}; {bind} usize::try_from(_i).ok().and_then(|_i| _xs.get(_i).map(|_v| {copy_item})) }}",
+                        "{{ let _i = {}; {bind} usize::try_from(_i).ok().and_then(|_i| _xs.get(_i).{map}(|_v| {copy_item})) }}",
                         self.code(idx)
                     ),
                 )
@@ -1739,11 +2251,12 @@ impl<'a> Expressions<'a> {
                     return Err(err);
                 }
                 let bind = self.bind_borrowed_list(base_val);
+                let map = if elem.optional { "and_then" } else { "map" };
                 let copy_item = self.copy_item_expr(elem, "_v");
                 let end = if method == "last" { "last" } else { "first" };
                 self.value_opt(
                     elem_kind,
-                    format!("{{ {bind} _xs.{end}().map(|_v| {copy_item}) }}"),
+                    format!("{{ {bind} _xs.{end}().{map}(|_v| {copy_item}) }}"),
                 )
             }
             "min" | "max" => {
@@ -1754,8 +2267,11 @@ impl<'a> Expressions<'a> {
                 let copy_item = self.copy_item_expr(elem, "_v");
                 let pick = if method == "max" { "max_by" } else { "min_by" };
                 let cmp = match elem {
-                    ElemKind::Record(_) => "std::cmp::Ordering::Equal",
-                    ElemKind::Float => "_a.total_cmp(_b)",
+                    ElemKind {
+                        base: ScalarKind::Record(_),
+                        ..
+                    } => "std::cmp::Ordering::Equal",
+                    ElemKind::FLOAT => "_a.total_cmp(_b)",
                     _ => "_a.cmp(_b)",
                 };
                 self.value_opt(
@@ -1914,33 +2430,30 @@ impl<'a> Expressions<'a> {
         }
     }
 
+    /// The code copying the place `place` that holds a value of type `ty`.
+    fn copy_val_expr(&mut self, place: &str) -> String {
+        self.mark_traits();
+        format!("ByldCopy::byld_copy(&{place})")
+    }
+
     fn copy_item_expr(&mut self, elem: ElemKind, var: &str) -> String {
-        match elem {
-            ElemKind::Int | ElemKind::Float | ElemKind::Bool => format!("*{var}"),
-            ElemKind::Str => {
-                self.helpers |= HELPER_COPY_STR;
-                format!("byld_copy_str({var})")
-            }
-            ElemKind::Record(id) => {
-                self.mark_copied_record(id);
-                format!("byld_copy_rec{id}({var})")
-            }
+        if self.needs_copy(elem.to_kind()) {
+            self.helpers |= HELPER_TRAITS;
+            format!("ByldCopy::byld_copy({var})")
+        } else {
+            format!("*{var}")
         }
     }
 
     fn iter_copy_items(&mut self, elem: ElemKind, list: Value) -> String {
-        match elem {
-            ElemKind::Int | ElemKind::Float | ElemKind::Bool => {
-                format!("({}).iter().copied()", self.codes[list.code])
-            }
-            ElemKind::Str => {
-                self.helpers |= HELPER_COPY_STR;
-                format!("({}).iter().map(byld_copy_str)", self.codes[list.code])
-            }
-            ElemKind::Record(id) => {
-                self.mark_copied_record(id);
-                format!("({}).iter().map(byld_copy_rec{id})", self.codes[list.code])
-            }
+        if self.needs_copy(elem.to_kind()) {
+            self.helpers |= HELPER_TRAITS;
+            format!(
+                "({}).iter().map(ByldCopy::byld_copy)",
+                self.codes[list.code]
+            )
+        } else {
+            format!("({}).iter().copied()", self.codes[list.code])
         }
     }
 
@@ -1948,24 +2461,14 @@ impl<'a> Expressions<'a> {
         if !list.place {
             return format!("({}).into_owned()", self.codes[list.code]);
         }
-        match elem {
-            ElemKind::Int | ElemKind::Float | ElemKind::Bool => {
-                format!("({}).to_vec()", self.codes[list.code])
-            }
-            ElemKind::Str => {
-                self.helpers |= HELPER_COPY_STR;
-                format!(
-                    "({}).iter().map(byld_copy_str).collect::<Vec<_>>()",
-                    self.codes[list.code]
-                )
-            }
-            ElemKind::Record(id) => {
-                self.mark_copied_record(id);
-                format!(
-                    "({}).iter().map(byld_copy_rec{id}).collect::<Vec<_>>()",
-                    self.codes[list.code]
-                )
-            }
+        if self.needs_copy(elem.to_kind()) {
+            self.helpers |= HELPER_TRAITS;
+            format!(
+                "({}).iter().map(ByldCopy::byld_copy).collect::<Vec<_>>()",
+                self.codes[list.code]
+            )
+        } else {
+            format!("({}).to_vec()", self.codes[list.code])
         }
     }
 
@@ -1986,18 +2489,139 @@ impl<'a> Expressions<'a> {
         let Kind::Record(rec_id) = base.kind else {
             return Err((span, "unsupported native expression"));
         };
-        let (idx, kind) = self
+        let (idx, field_type) = self
             .record_field(rec_id, field)
             .ok_or((span, "unknown record field"))?;
         if base.optional {
-            let text = format!("({}).map(|_r| _r.f{idx})", self.code(base));
-            return Ok(self.value_opt(kind, text));
+            // Reading a field through a possibly missing record is nothing
+            // for a missing record, and the field's own value otherwise.
+            let copy = if self.needs_copy(field_type.kind) {
+                self.helpers |= HELPER_TRAITS;
+                format!("ByldCopy::byld_copy(&_r.f{idx})")
+            } else {
+                format!("_r.f{idx}")
+            };
+            let method = if field_type.optional {
+                "and_then"
+            } else {
+                "map"
+            };
+            let text = format!("({}).as_ref().{method}(|_r| {copy})", self.code(base));
+            return Ok(self.value_opt(field_type.kind, text));
         }
         let text = format!("({}).f{idx}", self.code(base));
-        Ok(if base.place {
-            self.place(kind, text)
+        let kind = field_type.kind;
+        Ok(match (base.place, field_type.optional) {
+            (true, true) => self.place_opt(kind, text),
+            (true, false) => self.place(kind, text),
+            (false, true) => self.value_opt(kind, text),
+            (false, false) => self.value(kind, text),
+        })
+    }
+
+    /// A field value compiled against the type the record declares for it.
+    fn field_value(
+        &mut self,
+        value_expr: &Expr,
+        scope: &Scope<'_>,
+        wanted: ValType,
+    ) -> Result<Value, Failure> {
+        let val = self.compile_in(value_expr, scope, Some(wanted))?;
+        let val = self.coerce(val, Some(wanted));
+        if val.kind != wanted.kind || (val.optional && !wanted.optional) {
+            return Err((value_expr.span(), "record field type mismatch"));
+        }
+        Ok(val)
+    }
+
+    /// The code for a field of `_base` carried into a spread update.
+    fn carried_field(&mut self, kind: Kind, idx: usize, place: bool) -> String {
+        if place && self.needs_copy(kind) {
+            self.helpers |= HELPER_TRAITS;
+            format!("ByldCopy::byld_copy(&_base.f{idx})")
         } else {
-            self.value(kind, text)
+            format!("_base.f{idx}")
+        }
+    }
+
+    fn compile_enum_ctor(
+        &mut self,
+        name: &str,
+        case: &str,
+        fields: &[(Symbol, Expr)],
+        span: Span,
+        scope: &Scope<'_>,
+    ) -> Result<Value, Failure> {
+        let error = (span, "unsupported enum constructor");
+        let id = self.try_resolve_enum_name(name, span)?.ok_or(error)?;
+        let variant = self.enum_variant_index(id, case).ok_or(error)?;
+        let mut code = format!("ByldEnum{id}::V{variant} {{");
+        let declared = &self.enums[id].variants[variant].fields;
+        if declared.len() + 1 != fields.len() {
+            return Err(error);
+        }
+        let mut seen = HashSet::new();
+        for (position, (name, expr)) in fields.iter().skip(1).enumerate() {
+            if !seen.insert(name) {
+                return Err((expr.span(), "duplicate enum payload field"));
+            }
+            let (index, field) = self.enums[id].variants[variant]
+                .fields
+                .iter()
+                .enumerate()
+                .find(|(_, field)| field.name == name.as_str())
+                .ok_or(error)?;
+            if index != position {
+                self.reordered_enums.insert(id);
+            }
+            let ty = ValType {
+                kind: field.kind,
+                optional: field.optional,
+            };
+            let value = self.field_value(expr, scope, ty)?;
+            let _ = write!(code, " f{index}: {},", self.owned(value));
+        }
+        code.push_str(" }");
+        Ok(self.value(Kind::Enum(id), code))
+    }
+
+    fn case_field(
+        &mut self,
+        base: Value,
+        case: &str,
+        name: &str,
+        span: Span,
+    ) -> Result<Value, Failure> {
+        let error = (span, "unsupported payload pattern binding");
+        let Kind::Enum(id) = base.kind else {
+            return Err(error);
+        };
+        let variant = self.enum_variant_index(id, case).ok_or(error)?;
+        let (index, field) = self.enums[id].variants[variant]
+            .fields
+            .iter()
+            .enumerate()
+            .find(|(_, field)| field.name == name)
+            .ok_or(error)?;
+        let ty = ValType {
+            kind: field.kind,
+            optional: field.optional,
+        };
+        self.mark_traits();
+        let case_pattern = format!("ByldEnum{id}::V{variant} {{ f{index}: _field, .. }}");
+        let pattern = if base.optional {
+            format!("Some({case_pattern})")
+        } else {
+            case_pattern
+        };
+        let code = format!(
+            "{{ #[allow(unreachable_patterns)] match &({}) {{ {pattern} => ByldCopy::byld_copy(_field), _ => unreachable!() }} }}",
+            self.code(base)
+        );
+        Ok(if ty.optional {
+            self.value_opt(ty.kind, code)
+        } else {
+            self.value(ty.kind, code)
         })
     }
 
@@ -2007,7 +2631,7 @@ impl<'a> Expressions<'a> {
         spread: Option<&Expr>,
         span: Span,
         scope: &Scope<'_>,
-        expected: Option<Kind>,
+        expected: Option<ValType>,
     ) -> Result<Value, Failure> {
         let mut seen = HashSet::new();
         for (name, _) in fields {
@@ -2023,8 +2647,8 @@ impl<'a> Expressions<'a> {
             let Kind::Record(rec_id) = base.kind else {
                 return Err((base_expr.span(), "expected a record value in spread"));
             };
-            if let Some(expected_kind) = expected
-                && expected_kind != base.kind
+            if let Some(expected) = expected
+                && expected.kind != base.kind
             {
                 return Err((span, "record type mismatch"));
             }
@@ -2039,14 +2663,10 @@ impl<'a> Expressions<'a> {
                 let _ = writeln!(bindings, "let _base = {};", self.code(base));
             }
             for (step, (name, value_expr)) in fields.iter().enumerate() {
-                let (idx, field_kind) = self
+                let (idx, wanted) = self
                     .record_field(rec_id, name.as_str())
                     .ok_or((value_expr.span(), "unknown record field"))?;
-                let val = self.compile_in(value_expr, scope, Some(field_kind))?;
-                let val = self.widen(val, Some(field_kind));
-                if val.kind != field_kind || val.optional {
-                    return Err((value_expr.span(), "record field type mismatch"));
-                }
+                let val = self.field_value(value_expr, scope, wanted)?;
                 let _ = writeln!(bindings, "let _f{step} = {};", self.owned(val));
                 overrides.insert(idx, step);
             }
@@ -2056,107 +2676,64 @@ impl<'a> Expressions<'a> {
                 if idx > 0 {
                     init.push_str(", ");
                 }
-                let field_kind = self.records[rec_id].fields[idx].1;
                 if let Some(step) = overrides.get(&idx) {
                     let _ = write!(init, "f{idx}: _f{step}");
-                } else if base.place {
-                    match field_kind {
-                        Kind::Str => {
-                            self.helpers |= HELPER_COPY_STR;
-                            let _ = write!(init, "f{idx}: byld_copy_str(&_base.f{idx})");
-                        }
-                        Kind::Record(inner) => {
-                            self.mark_copied_record(inner);
-                            let _ = write!(init, "f{idx}: byld_copy_rec{inner}(&_base.f{idx})");
-                        }
-                        Kind::List(elem) => {
-                            self.mark_copied_list(elem);
-                            let helper = list_copy_name(elem);
-                            let _ = write!(init, "f{idx}: {helper}(&_base.f{idx})");
-                        }
-                        Kind::Int | Kind::Float | Kind::Bool => {
-                            let _ = write!(init, "f{idx}: _base.f{idx}");
-                        }
-                    }
                 } else {
-                    let _ = write!(init, "f{idx}: _base.f{idx}");
+                    let kind = self.records[rec_id].fields[idx].kind;
+                    let carried = self.carried_field(kind, idx, base.place);
+                    let _ = write!(init, "f{idx}: {carried}");
                 }
             }
             let text = format!("{{ {bindings} ByldRec{rec_id} {{ {init} }} }}");
             return Ok(self.value(Kind::Record(rec_id), text));
         }
 
-        if let Some(expected_kind) = expected {
-            let Kind::Record(rec_id) = expected_kind else {
-                return Err((span, "expected a different native type"));
-            };
-            let field_count = self.records[rec_id].fields.len();
-            if fields.len() != field_count {
+        let declared = match expected {
+            Some(ValType {
+                kind: Kind::Record(rec_id),
+                ..
+            }) => Some(rec_id),
+            Some(_) => return Err((span, "expected a different native type")),
+            None => None,
+        };
+        let is_const = fields.iter().all(|(_, v)| is_const_item(v));
+        let (rec_id, in_order, compiled) = if let Some(rec_id) = declared {
+            if fields.len() != self.records[rec_id].fields.len() {
                 return Err((span, "record literal does not match expected type"));
             }
             let in_order = fields
                 .iter()
                 .zip(&self.records[rec_id].fields)
-                .all(|((n, _), (dn, _))| n.as_str() == *dn);
-            if !in_order {
-                self.reordered_records.insert(rec_id);
-            }
-            let is_const = fields.iter().all(|(_, v)| is_const_item(v));
-            let mut by_slot = vec![Slot::Local(0); field_count];
-            let mut bindings = String::new();
-            for (step, (name, value_expr)) in fields.iter().enumerate() {
-                let (idx, field_kind) = self
+                .all(|((n, _), f)| n.as_str() == f.name);
+            let mut compiled = Vec::with_capacity(fields.len());
+            for (name, value_expr) in fields {
+                let (_, wanted) = self
                     .record_field(rec_id, name.as_str())
                     .ok_or((value_expr.span(), "unknown record field"))?;
-                let val = self.compile_in(value_expr, scope, Some(field_kind))?;
-                let val = self.widen(val, Some(field_kind));
-                if val.kind != field_kind || val.optional {
-                    return Err((value_expr.span(), "record field type mismatch"));
-                }
-                if in_order || is_const {
-                    by_slot[idx] = Slot::Value(val);
-                } else {
-                    let _ = writeln!(bindings, "let _f{step} = {};", self.owned(val));
-                    by_slot[idx] = Slot::Local(step);
-                }
+                compiled.push((name.as_str(), self.field_value(value_expr, scope, wanted)?));
             }
-            let mut init = String::new();
-            for (idx, slot) in by_slot.into_iter().enumerate() {
-                if idx > 0 {
-                    init.push_str(", ");
-                }
-                match slot {
-                    Slot::Value(val) => {
-                        let _ = write!(init, "f{idx}: {}", self.owned(val));
-                    }
-                    Slot::Local(step) => {
-                        let _ = write!(init, "f{idx}: _f{step}");
-                    }
-                }
+            (rec_id, in_order, compiled)
+        } else {
+            // Unannotated record literal: compile fields and match a declared type.
+            let mut compiled = Vec::with_capacity(fields.len());
+            for (name, value_expr) in fields {
+                let val = self.compile_in(value_expr, scope, None)?;
+                compiled.push((name.as_str(), val));
             }
-            let code = if bindings.is_empty() {
-                format!("ByldRec{rec_id} {{ {init} }}")
-            } else {
-                format!("{{ {bindings} ByldRec{rec_id} {{ {init} }} }}")
-            };
-            return Ok(self.value(Kind::Record(rec_id), code));
-        }
-
-        // Unannotated record literal: compile fields and match a declared type.
-        let mut compiled = Vec::with_capacity(fields.len());
-        let is_const = fields.iter().all(|(_, v)| is_const_item(v));
-        for (name, value_expr) in fields {
-            let val = self.compile_in(value_expr, scope, None)?;
-            if val.optional {
-                return Err((
-                    value_expr.span(),
-                    "optional record fields are not supported",
-                ));
+            let shape: Vec<(&str, Kind, bool)> = compiled
+                .iter()
+                .map(|(n, v)| (*n, v.kind, v.optional))
+                .collect();
+            let (rec_id, in_order) = self.match_record_shape(&shape, span)?;
+            let mut typed = Vec::with_capacity(compiled.len());
+            for (name, val) in compiled {
+                let (_, wanted) = self
+                    .record_field(rec_id, name)
+                    .ok_or((span, "unknown record field"))?;
+                typed.push((name, self.coerce(val, Some(wanted))));
             }
-            compiled.push((name.as_str(), val));
-        }
-        let shape: Vec<(&str, Kind)> = compiled.iter().map(|(n, v)| (*n, v.kind)).collect();
-        let (rec_id, in_order) = self.match_record_shape(&shape, span)?;
+            (rec_id, in_order, typed)
+        };
         if !in_order {
             self.reordered_records.insert(rec_id);
         }
@@ -2197,7 +2774,7 @@ impl<'a> Expressions<'a> {
 
     fn match_record_shape(
         &mut self,
-        shape: &[(&str, Kind)],
+        shape: &[(&str, Kind, bool)],
         span: Span,
     ) -> Result<(usize, bool), Failure> {
         // First look for an exact declaration-order match.
@@ -2215,11 +2792,11 @@ impl<'a> Expressions<'a> {
                 .fields
                 .iter()
                 .zip(shape)
-                .all(|(df, (sn, _))| df.name.as_str() == *sn);
+                .all(|(df, (sn, _, _))| df.name.as_str() == *sn);
             let same_name_set = decl
                 .fields
                 .iter()
-                .all(|df| shape.iter().any(|(sn, _)| *sn == df.name.as_str()));
+                .all(|df| shape.iter().any(|(sn, _, _)| *sn == df.name.as_str()));
             if !same_name_set {
                 continue;
             }
@@ -2227,11 +2804,14 @@ impl<'a> Expressions<'a> {
                 continue;
             };
             let rec_fields = &self.records[rec_id].fields;
-            let types_match = shape.iter().all(|(sn, sk)| {
-                rec_fields
-                    .iter()
-                    .find(|(rn, _)| rn == sn)
-                    .is_some_and(|(_, rk)| rk == sk)
+            let types_match = shape.iter().all(|(sn, sk, so)| {
+                rec_fields.iter().find(|f| f.name == *sn).is_some_and(|f| {
+                    if *sk == Kind::None {
+                        f.optional
+                    } else {
+                        f.kind == *sk && (f.optional || !*so)
+                    }
+                })
             });
             if !types_match {
                 continue;
@@ -2313,126 +2893,41 @@ impl<'a> Expressions<'a> {
         out: &mut String,
     ) -> Result<(), Failure> {
         let shows_collections = self.root.editions.at(expr.span()).saturates();
-        let value = self.compile_in(expr, scope, None)?;
+        let value = self.compile_token(expr, scope, None)?;
         if let Some(spec) = spec {
             self.write_format_arg(value, spec, out);
             return Ok(());
         }
-        if value.optional {
-            match value.kind {
-                Kind::Record(rec_id) => {
-                    if !shows_collections {
-                        out.push_str("\"\"");
-                        return Ok(());
-                    }
-                    self.mark_shown_record(rec_id, expr.span());
-                    let _ = write!(
-                        out,
-                        "match ({}) {{ Some(ref _v) => format!(\"{{}}\", ByldShowRec{rec_id}(_v)), None => String::new() }}",
-                        self.code(value)
-                    );
-                }
-                Kind::List(elem) => {
-                    if !shows_collections {
-                        out.push_str("\"\"");
-                        return Ok(());
-                    }
-                    if let ElemKind::Record(rec_id) = elem {
-                        self.mark_shown_record(rec_id, expr.span());
-                    }
-                    self.shown_lists.insert(elem);
-                    let show_id = list_show_name(elem);
-                    let _ = write!(
-                        out,
-                        "match ({}) {{ Some(ref _v) => format!(\"{{}}\", {show_id}(&**_v)), None => String::new() }}",
-                        self.code(value)
-                    );
-                }
-                Kind::Int | Kind::Float | Kind::Bool | Kind::Str => {
-                    self.helpers |= HELPER_SHOW_OPT;
-                    let code = self.owned(value);
-                    let _ = write!(out, "ByldShowOpt({code})");
-                }
-            }
+        let shows = match value.kind {
+            Kind::Int | Kind::Float | Kind::Bool | Kind::Str | Kind::Enum(_) => true,
+            Kind::Record(_) | Kind::List(_) => shows_collections,
+            Kind::None => false,
+        };
+        if !shows {
+            out.push_str("\"\"");
             return Ok(());
         }
-        match value.kind {
-            Kind::List(elem) => {
-                if !shows_collections {
-                    out.push_str("\"\"");
-                    return Ok(());
-                }
-                if let ElemKind::Record(rec_id) = elem {
-                    self.mark_shown_record(rec_id, expr.span());
-                }
-                self.shown_lists.insert(elem);
-                let show_id = list_show_name(elem);
-                let _ = write!(out, "{show_id}(&*({}))", self.code(value));
+        if shows_collections
+            && matches!(value.kind, Kind::Record(_) | Kind::Enum(_) | Kind::List(_))
+        {
+            self.shown_kinds.push((value.kind, expr.span()));
+        }
+        if !shows_collections && matches!(value.kind, Kind::Enum(_)) {
+            let code = self.code(value);
+            if value.optional {
+                let _ = write!(out, "({code}).as_ref().map_or(\"\", |v| v.byld_text())");
+            } else {
+                let _ = write!(out, "({code}).byld_text()");
             }
-            Kind::Record(rec_id) => {
-                if !shows_collections {
-                    out.push_str("\"\"");
-                    return Ok(());
-                }
-                self.mark_shown_record(rec_id, expr.span());
-                let _ = write!(out, "ByldShowRec{rec_id}(&({}))", self.code(value));
-            }
-            Kind::Int | Kind::Float | Kind::Bool | Kind::Str => {
-                out.push_str(self.code(value));
-            }
+        } else if value.optional
+            || matches!(value.kind, Kind::Record(_) | Kind::Enum(_) | Kind::List(_))
+        {
+            self.helpers |= HELPER_TRAITS;
+            let _ = write!(out, "ByldShown(&({}))", self.code(value));
+        } else {
+            out.push_str(self.code(value));
         }
         Ok(())
-    }
-
-    fn mark_copied_list(&mut self, elem: ElemKind) {
-        if self.copied_lists.insert(elem) {
-            match elem {
-                ElemKind::Str => self.helpers |= HELPER_COPY_STR,
-                ElemKind::Record(rec_id) => self.mark_copied_record(rec_id),
-                ElemKind::Int | ElemKind::Float | ElemKind::Bool => {}
-            }
-        }
-    }
-
-    fn mark_copied_record(&mut self, rec_id: usize) {
-        if self.copied_records.insert(rec_id) {
-            let fields: Vec<Kind> = self.records[rec_id]
-                .fields
-                .iter()
-                .map(|(_, k)| *k)
-                .collect();
-            for kind in fields {
-                match kind {
-                    Kind::Str => self.helpers |= HELPER_COPY_STR,
-                    Kind::Record(inner) => self.mark_copied_record(inner),
-                    Kind::List(elem) => self.mark_copied_list(elem),
-                    Kind::Int | Kind::Float | Kind::Bool => {}
-                }
-            }
-        }
-    }
-
-    fn mark_shown_record(&mut self, rec_id: usize, span: Span) {
-        self.shown_record_spans.push((rec_id, span));
-        if self.shown_records.insert(rec_id) {
-            let kinds: Vec<Kind> = self.records[rec_id]
-                .fields
-                .iter()
-                .map(|(_, k)| *k)
-                .collect();
-            for kind in kinds {
-                match kind {
-                    Kind::Record(inner) => self.mark_shown_record(inner, span),
-                    Kind::List(elem) => {
-                        self.shown_lists.insert(elem);
-                        if let ElemKind::Record(inner) = elem {
-                            self.mark_shown_record(inner, span);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
     }
 
     /// Format a typed scalar value with an interpolation spec via the shared
@@ -2470,7 +2965,13 @@ impl<'a> Expressions<'a> {
                         "byld_format(match ({code}).as_ref() {{ Some(_v) => ByldArg::Str(_v), None => ByldArg::None }}, {spec_code})"
                     );
                 }
-                Kind::Record(_) | Kind::List(_) => {
+                Kind::Enum(_) => {
+                    let _ = write!(
+                        out,
+                        "byld_format(match ({code}) {{ Some(_v) => ByldArg::Str(_v.byld_text()), None => ByldArg::None }}, {spec_code})"
+                    );
+                }
+                Kind::Record(_) | Kind::List(_) | Kind::None => {
                     let _ = write!(out, "byld_format(ByldArg::None, {spec_code})");
                 }
             }
@@ -2490,7 +2991,10 @@ impl<'a> Expressions<'a> {
             Kind::Str => {
                 let _ = write!(out, "ByldArg::Str(&{code})");
             }
-            Kind::Record(_) | Kind::List(_) => {
+            Kind::Enum(_) => {
+                let _ = write!(out, "ByldArg::Str(({code}).byld_text())");
+            }
+            Kind::Record(_) | Kind::List(_) | Kind::None => {
                 out.push_str("ByldArg::Str(\"\")");
             }
         }
@@ -2501,7 +3005,7 @@ impl<'a> Expressions<'a> {
         &mut self,
         constant: bool,
         index: usize,
-        kinds: Vec<Kind>,
+        kinds: Vec<ValType>,
         expr: &Expr,
     ) -> Result<usize, Failure> {
         let key = (constant, index, kinds);
@@ -2531,7 +3035,7 @@ impl<'a> Expressions<'a> {
         &mut self,
         constant: bool,
         index: usize,
-        kinds: &[Kind],
+        kinds: &[ValType],
         expr: &Expr,
     ) -> Result<(Kind, Value, String), Failure> {
         let error = (expr.span(), "unsupported helper signature");
@@ -2546,30 +3050,53 @@ impl<'a> Expressions<'a> {
                 return Err(error);
             }
             for (i, (param, kind)) in decl.params.iter().zip(kinds).enumerate() {
-                if param.bind || param.optional {
+                if param.bind {
                     return Err(error);
                 }
                 if let Some(ty) = param.ty.as_ref()
-                    && self.kind_from_type(ty)? != *kind
+                    && {
+                        let mut declared = self.val_type_from_type(ty)?;
+                        declared.optional |= param.optional;
+                        declared != *kind
+                    }
                 {
                     return Err(error);
                 }
                 let code = format!("_arg_{i}");
-                params.push(format!("{code}: {}", self.rust_type(*kind)));
-                let val = self.place(*kind, code);
-                scope.insert(Cow::Borrowed(&param.name), val);
+                params.push(format!(
+                    "{code}: {}",
+                    self.rust_value_type(kind.kind, kind.optional)
+                ));
+                let val = if kind.optional {
+                    self.place_opt(kind.kind, code)
+                } else {
+                    self.place(kind.kind, code)
+                };
+                scope.insert(&param.name, val);
             }
             (&decl.body, decl.ret.as_ref())
         };
-        let expected = ret.map(|ty| self.kind_from_type(ty)).transpose()?;
+        let expected = ret.map(|ty| self.val_type_from_type(ty)).transpose()?;
         let value = self.compile_in(body, &scope, expected)?;
-        let value = self.widen(value, expected);
+        let value = self.coerce(value, expected);
         if let Some(expected_kind) = expected
-            && (expected_kind != value.kind || value.optional)
+            && (expected_kind.kind != value.kind || expected_kind.optional != value.optional)
         {
             return Err(error);
         }
         Ok((value.kind, value, params.join(", ")))
+    }
+}
+
+/// Read the original input from a test synthesized by match desugaring.
+fn pattern_input(test: &Expr) -> &Expr {
+    let Expr::Binary { lhs, span, .. } = test else {
+        return test;
+    };
+    match lhs.as_ref() {
+        Expr::Member { base, span: at, .. } if at == span => base,
+        Expr::Binary { lhs, span: at, .. } if at == span => lhs,
+        _ => lhs,
     }
 }
 
@@ -2584,26 +3111,6 @@ fn float_literal(f: f64) -> String {
         }
     } else {
         format!("({f:?}_f64)")
-    }
-}
-
-pub(super) fn list_show_name(elem: ElemKind) -> String {
-    match elem {
-        ElemKind::Str => "ByldShowListStr".to_owned(),
-        ElemKind::Record(id) => format!("ByldShowListRec{id}"),
-        ElemKind::Int => "ByldShowListInt".to_owned(),
-        ElemKind::Float => "ByldShowListFloat".to_owned(),
-        ElemKind::Bool => "ByldShowListBool".to_owned(),
-    }
-}
-
-pub(super) fn list_copy_name(elem: ElemKind) -> String {
-    match elem {
-        ElemKind::Str => "byld_copy_list_str".to_owned(),
-        ElemKind::Record(id) => format!("byld_copy_list_rec{id}"),
-        ElemKind::Int => "byld_copy_list_int".to_owned(),
-        ElemKind::Float => "byld_copy_list_float".to_owned(),
-        ElemKind::Bool => "byld_copy_list_bool".to_owned(),
     }
 }
 
@@ -2659,7 +3166,8 @@ mod tests {
     #[test]
     fn boolean_and_ternary_are_typed() {
         let view = view("View Main() { let result = (true && !false) ? 1 : 2 }");
-        let mut expressions = Expressions::new(&view);
+        let desugared = Desugared::default();
+        let mut expressions = Expressions::new(&view, &desugared);
         let value = expressions
             .compile(initializer(&view), &Scope::new())
             .expect("scalar");
@@ -2671,7 +3179,8 @@ mod tests {
     #[test]
     fn integer_division_handles_zero() {
         let view = view("View Main() { let result = 7 / 0 }");
-        let mut expressions = Expressions::new(&view);
+        let desugared = Desugared::default();
+        let mut expressions = Expressions::new(&view, &desugared);
         let value = expressions
             .compile(initializer(&view), &Scope::new())
             .expect("scalar");
@@ -2682,9 +3191,11 @@ mod tests {
     fn scoped_names_do_not_become_rust_identifiers() {
         let view = view("View Main() { let result = count + 1 }");
         let mut scope = Scope::new();
-        let mut expressions = Expressions::new(&view);
+        let desugared = Desugared::default();
+        let mut expressions = Expressions::new(&view, &desugared);
         let slot = expressions.place(Kind::Int, "state[0]");
-        scope.insert(Cow::Owned(Symbol::intern("count")), slot);
+        let count = Symbol::intern("count");
+        scope.insert(&count, slot);
         let value = expressions
             .compile(initializer(&view), &scope)
             .expect("scalar");
@@ -2697,7 +3208,8 @@ mod tests {
         let view = view(
             "fn twice(n: Int) -> Int => n * 2\nView Main() { let result = twice(1) + twice(2) }",
         );
-        let mut expressions = Expressions::new(&view);
+        let desugared = Desugared::default();
+        let mut expressions = Expressions::new(&view, &desugared);
         let value = expressions
             .compile(initializer(&view), &Scope::new())
             .expect("scalar");
@@ -2711,14 +3223,16 @@ mod tests {
     #[test]
     fn format_helper_is_requested_only_for_formatted_interpolations() {
         let plain = view(r#"View Main() { let result = "x={1}" }"#);
-        let mut expressions = Expressions::new(&plain);
+        let desugared = Desugared::default();
+        let mut expressions = Expressions::new(&plain, &desugared);
         expressions
             .compile(initializer(&plain), &Scope::new())
             .expect("plain");
         assert!(!expressions.uses_format());
 
         let formatted = view(r#"View Main() { let result = "x={1:.2}" }"#);
-        let mut expressions = Expressions::new(&formatted);
+        let desugared = Desugared::default();
+        let mut expressions = Expressions::new(&formatted, &desugared);
         let value = expressions
             .compile(initializer(&formatted), &Scope::new())
             .expect("formatted");

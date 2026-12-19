@@ -261,6 +261,8 @@ pub struct ResolvedProgram {
     pub source_map: SourceMap,
     /// Loaded packages in load order; [`ROOT_PACKAGE`] first.
     pub packages: Vec<String>,
+    /// Side-table recorded when `match` and payload enum constructors were desugared.
+    pub desugared: crate::desugar::Desugared,
 }
 
 /// The names a view binds itself (its parameters and its top-level `var`,
@@ -595,7 +597,7 @@ fn resolve_root(
         Vec::new()
     };
     // What was written has been checked; what runs is the chain it means.
-    crate::desugar::matches(&mut views, &checked);
+    let desugared = crate::desugar::matches(&mut views, &checked);
 
     ResolvedProgram {
         views,
@@ -603,6 +605,7 @@ fn resolve_root(
         lints,
         source_map: r.map,
         packages: r.order,
+        desugared,
     }
 }
 

@@ -53,7 +53,7 @@ impl Drop for Project {
     }
 }
 
-fn interpreted(dir: &Path, turns: usize) -> String {
+fn interpreted(dir: &Path, turns: usize, pointer: bool) -> String {
     let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
     let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
     let mut interp = Interpreter::new();
@@ -69,7 +69,29 @@ fn interpreted(dir: &Path, turns: usize) -> String {
     let mut output = String::new();
     for turn in 0..turns {
         if turn > 0 {
-            interp.eval_action(button.action.as_ref().unwrap()).unwrap();
+            if pointer {
+                use byard_compiler::interp::events::EventKind as CompKind;
+                use byard_core::platform::{EventKind, InputEvent};
+                let (_, _, rect) = interp
+                    .router
+                    .handler_rects()
+                    .into_iter()
+                    .find(|(_, kind, _)| matches!(kind, CompKind::Tap))
+                    .unwrap();
+                let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                let event = |kind, offset| InputEvent {
+                    kind,
+                    pos,
+                    time_ms: 100 * turn as u64 + offset,
+                    ..InputEvent::default()
+                };
+                interp.dispatch_events(&[
+                    event(EventKind::PointerDown, 0),
+                    event(EventKind::PointerUp, 8),
+                ]);
+            } else {
+                interp.eval_action(button.action.as_ref().unwrap()).unwrap();
+            }
         }
         interp.tick();
         let mut frame = RenderFrame::new();
@@ -124,6 +146,10 @@ fn parity(name: &str, source: &str, host: &str) {
 }
 
 fn parity_turns(name: &str, source: &str, host: &str, turns: usize) {
+    parity_frames(name, source, host, turns, false);
+}
+
+fn parity_frames(name: &str, source: &str, host: &str, turns: usize, pointer: bool) {
     let project = Project::new(name);
     for edition in ["2026", "2027"] {
         let result = project.emit(edition, source);
@@ -132,7 +158,7 @@ fn parity_turns(name: &str, source: &str, host: &str, turns: usize) {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let expected = interpreted(&project.0, turns);
+        let expected = interpreted(&project.0, turns, pointer);
         fs::write(project.0.join("native.rs"), result.stdout).unwrap();
         fs::write(project.0.join("main.rs"), host).unwrap();
         fs::remove_file(project.0.join("main.byd")).unwrap();
@@ -560,7 +586,7 @@ fn records_and_record_lists_match_interpreted_frames() {
     assert!(!rust.contains("fn bump"));
     assert!(!rust.contains("fn describe"));
     assert!(rust.contains("static LIST_"));
-    assert!(rust.contains("std::borrow::Cow::Borrowed(&LIST_"));
+    assert!(rust.contains(">::Borrowed(&LIST_"));
     drop(project);
 
     let host = r#"
@@ -807,11 +833,6 @@ const RECORD_REJECTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "2027",
-        "type Bad = { x: Int? }\nView Main() { var b: Bad = { x: 1 }\nColumn { Text(\"x\") } }",
-        "error[aot]",
-    ),
-    (
-        "2027",
         "type Loop = { next: Loop }\nView Main() { var items: List<Loop> = []\nColumn { Text(\"x\") } }",
         "recursive record",
     ),
@@ -975,7 +996,7 @@ View ListSummary(nums: List<Int>, flags: List<Bool>, extra: List<Int>) {
     );
     let rust = String::from_utf8(emitted.stdout).unwrap();
     assert!(rust.contains("static LIST_"));
-    assert!(rust.contains("std::borrow::Cow::Borrowed(&LIST_"));
+    assert!(rust.contains(">::Borrowed(&LIST_"));
     drop(project);
 
     let host = r#"
@@ -1283,11 +1304,6 @@ const SCALAR_LIST_REJECTIONS: &[(&str, &str, &str)] = &[
     (
         "2027",
         "View Main() { var xs = [[1], [2]]\nColumn { Text(\"x\") } }",
-        "error[aot]",
-    ),
-    (
-        "2027",
-        "View Main() { var xs: List<Int?> = [1]\nColumn { Text(\"x\") } }",
         "error[aot]",
     ),
     (
@@ -1782,5 +1798,132 @@ fn rejects_unsupported_float_features() {
             err.contains(expected),
             "expected {expected:?} in error:\n{err}\nfor:\n{source}"
         );
+    }
+}
+
+#[test]
+fn enum_matches_and_optional_values_match_both_editions() {
+    let source = r#"
+enum Status {
+    idle
+    ready(amount: Int)
+}
+enum Light { on off }
+let DEFAULT_LIGHT = Light.on
+type Entry = { id: Int, status: Status, note: Str? }
+fn amount(state: Status) -> Int => match state {
+    .idle => 0
+    .ready(n) => match n { 2 => 20, else => n }
+}
+fn note_or_empty(note: Str?) -> Str => note ?? "-"
+View Main() {
+    var light = DEFAULT_LIGHT
+    var selected: Entry? = none
+    var status: Status = Status.idle
+    var note: Str? = none
+    var entries: List<Entry> = [{ id: 1, status: Status.ready(amount: 2), note: none }]
+    var readings: List<Int?> = [false ? 1 : none, 3]
+    let states: List<Status> = [Status.idle, Status.ready(amount: 2)]
+    var turn = 0
+    Column {
+        Text("{turn} {light} {status} {amount(status)} {note_or_empty(note)} {(readings.first() ?? 9) ?? 9} {(readings[1] ?? 8) ?? 8} {selected?.note ?? "empty"}")
+        Button("Advance") => {
+            status = match status {
+                .idle => Status.ready(amount: 2)
+                .ready => Status.idle
+            }
+            if let old = note { note = none } else { note = "here" }
+            entries[0].note = note ?? "missing"
+            match light {
+                .on => light = Light.off
+                .off => light = Light.on
+            }
+            selected = entries[0]
+            turn += 1
+        }
+        when let present = note { Text("present {present}") } else { Text("absent") }
+        match readings[0] { none => Text("none"), 3 => Text("three"), else => Text("other") }
+        match status {
+            .idle => Text("idle")
+            .ready(n) => Text("ready {n}")
+        }
+        Text("{status == Status.idle} {Status.ready(amount: 2) == status}")
+        Badge(state: status, note: note)
+        Text("{amount(states.last() ?? Status.idle)} {note_or_empty(none)}")
+        Text(match "key" { "key" => "found", else => "missing" })
+        for entry in entries key entry.id {
+            Text("{entry.status} {amount(entry.status)} {entry.note ?? "-"}")
+        }
+    }
+}
+View Badge(state: Status, note: Str?) {
+    Text("{state}: {note_or_empty(note)}")
+}
+"#;
+    let host = r#"
+mod native;
+use native::{Node, View};
+
+fn main() {
+    assert_eq!(native::SCHEMA, 4);
+    assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
+    let mut view = View::default();
+    for turn in 0..3 {
+        if turn > 0 {
+            assert!(view.tap(0).unwrap().changed);
+        }
+        assert_eq!(view.state(), &[turn]);
+        view.visit(|node| match node {
+            Node::Text { label, row } => {
+                if let Some((_, native::Key::Int(key))) = row {
+                    assert_eq!(key, 1);
+                }
+                println!("{label}");
+            }
+            Node::Button { label, action } => {
+                assert_eq!(action, 0);
+                println!("{label}");
+            }
+        });
+    }
+}
+"#;
+    parity_frames("enum-optional-match", source, host, 3, true);
+}
+
+#[test]
+fn rejects_non_exhaustive_matches_and_unsupported_enum_shapes() {
+    let project = Project::new("invalid-enums-optionals");
+    let fixtures = [
+        (
+            "enum Mode { a b }
+View Main() { let m = Mode.a
+Column { Text(match m { .a => \"a\" }) } }",
+            "NonExhaustive",
+        ),
+        (
+            "View Main() { Column { Text(match 1 { 1 => \"one\" }) } }",
+            "NonExhaustive",
+        ),
+        (
+            "enum State { stopped, next(state: State) }
+View Main() { var state: State = State.stopped
+Column { Text(\"{state}\") } }",
+            "error[aot]",
+        ),
+        (
+            "View Main() { var xs: List<Int?> = [none]
+Column { Text(\"{xs}\") } }",
+            "error[aot]",
+        ),
+    ];
+    for edition in ["2026", "2027"] {
+        for (source, diagnostic) in fixtures {
+            let output = project.emit(edition, source);
+            assert!(!output.status.success(), "{source}");
+            assert!(output.stdout.is_empty(), "{source}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(diagnostic), "{source}\n{stderr}");
+        }
     }
 }

@@ -300,19 +300,28 @@ pub struct Inference {
     /// The `*` and `/` whose result is a `Duration`, by span: it is a whole
     /// number of milliseconds, whatever the number it was scaled by.
     pub whole: Vec<Span>,
+    /// Matches whose patterns cover every value of the scrutinee.
+    pub exhaustive_matches: Vec<Span>,
 }
 
 /// What a check found that running has to know: [`Inference::map_loops`],
 /// [`Inference::shown`], [`Inference::decimal`] and [`Inference::whole`].
-type Found = (Vec<Span>, Vec<(Span, Shown)>, Vec<Span>, Vec<Span>);
+type Found = (
+    Vec<Span>,
+    Vec<(Span, Shown)>,
+    Vec<Span>,
+    Vec<Span>,
+    Vec<Span>,
+);
 
 impl Inference {
     /// Adds what one checker found that running has to know.
-    fn found(&mut self, (map_loops, shown, decimal, whole): Found) {
+    fn found(&mut self, (map_loops, shown, decimal, whole, exhaustive_matches): Found) {
         self.map_loops.extend(map_loops);
         self.shown.extend(shown);
         self.decimal.extend(decimal);
         self.whole.extend(whole);
+        self.exhaustive_matches.extend(exhaustive_matches);
     }
 }
 
@@ -534,6 +543,7 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             map_loops: Vec::new(),
             decimal: Vec::new(),
             whole: Vec::new(),
+            exhaustive_matches: Vec::new(),
             given: HashMap::new(),
             shown: Vec::new(),
             stores: HashSet::new(),
@@ -559,6 +569,7 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             std::mem::take(&mut checker.shown),
             std::mem::take(&mut checker.decimal),
             std::mem::take(&mut checker.whole),
+            std::mem::take(&mut checker.exhaustive_matches),
         );
         out.found(found);
     }
@@ -602,6 +613,7 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             map_loops: Vec::new(),
             decimal: Vec::new(),
             whole: Vec::new(),
+            exhaustive_matches: Vec::new(),
             given: HashMap::new(),
             shown: Vec::new(),
             stores: stores.clone(),
@@ -612,6 +624,7 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             std::mem::take(&mut checker.shown),
             std::mem::take(&mut checker.decimal),
             std::mem::take(&mut checker.whole),
+            std::mem::take(&mut checker.exhaustive_matches),
         );
         out.found(found);
     }
@@ -787,7 +800,13 @@ fn check_shared(
     }
     out.errors.append(&mut full.errors);
     out.bindings.append(&mut full.bindings);
-    out.found((full.map_loops, full.shown, full.decimal, full.whole));
+    out.found((
+        full.map_loops,
+        full.shown,
+        full.decimal,
+        full.whole,
+        full.exhaustive_matches,
+    ));
     checked
 }
 
@@ -866,6 +885,7 @@ fn check_top_fns(
         map_loops: Vec::new(),
         decimal: Vec::new(),
         whole: Vec::new(),
+        exhaustive_matches: Vec::new(),
         given: HashMap::new(),
         shown: Vec::new(),
         stores: HashSet::new(),
@@ -957,6 +977,7 @@ fn check_top_fns(
         checker.shown,
         checker.decimal,
         checker.whole,
+        checker.exhaustive_matches,
     );
     out.found(found);
     (top, top_sigs)
@@ -1091,6 +1112,7 @@ fn check_consts(
                 map_loops: Vec::new(),
                 decimal: Vec::new(),
                 whole: Vec::new(),
+                exhaustive_matches: Vec::new(),
                 given: HashMap::new(),
                 shown: Vec::new(),
                 stores: HashSet::new(),
@@ -1141,6 +1163,7 @@ fn check_consts(
                     checker.shown,
                     checker.decimal,
                     checker.whole,
+                    checker.exhaustive_matches,
                 ),
             )
         };
@@ -1308,6 +1331,7 @@ struct Checker<'a> {
     decimal: Vec<Span>,
     /// [`Inference::whole`], as found so far.
     whole: Vec<Span>,
+    exhaustive_matches: Vec<Span>,
     /// What the `Fn(…)` a lambda is written for says it is given, by the
     /// lambda's span, until the lambda is checked.
     given: HashMap<(u32, u32), Vec<Ty>>,
@@ -2055,6 +2079,7 @@ impl Checker<'_> {
         if has_else {
             return;
         }
+        let known = enum_name.is_some() || *held == Ty::Bool;
         let missing: Vec<String> = if let Some(enum_name) = &enum_name {
             self.enums
                 .get(enum_name)
@@ -2082,7 +2107,9 @@ impl Checker<'_> {
         } else {
             Vec::new()
         };
-        if !missing.is_empty() {
+        if missing.is_empty() && known {
+            self.exhaustive_matches.push(span);
+        } else if !missing.is_empty() {
             self.errors.push(CompileError::NonExhaustive {
                 span,
                 missing,
@@ -6121,6 +6148,7 @@ impl Checker<'_> {
         let map_loops = self.map_loops.len();
         let decimal = self.decimal.len();
         let whole = self.whole.len();
+        let exhaustive = self.exhaustive_matches.len();
         let shown = self.shown.len();
         let nothings = self.nothings.len();
         let ty = self.check_expr(expr);
@@ -6128,6 +6156,7 @@ impl Checker<'_> {
         self.map_loops.truncate(map_loops);
         self.decimal.truncate(decimal);
         self.whole.truncate(whole);
+        self.exhaustive_matches.truncate(exhaustive);
         self.shown.truncate(shown);
         self.nothings.truncate(nothings);
         ty

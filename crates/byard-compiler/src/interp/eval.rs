@@ -71,6 +71,7 @@ mod shortcuts;
 mod states;
 mod surfaces;
 mod text_field;
+mod text_size;
 mod typography;
 mod wiring;
 

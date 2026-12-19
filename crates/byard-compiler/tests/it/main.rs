@@ -63,6 +63,7 @@ mod layout_and_text;
 mod layout_motion;
 mod let_functions;
 mod let_in_actions;
+mod line_size;
 mod list_reductions;
 mod looping_example;
 mod memory_pressure;

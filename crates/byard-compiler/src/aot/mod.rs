@@ -443,8 +443,9 @@ impl<'a> Lower<'a> {
                     StrPart::Interp(expr, None) => {
                         self.expressions.compile(expr, &env.values)?.code
                     }
-                    StrPart::Interp(expr, Some(_)) => {
-                        return Err((expr.span(), "unsupported interpolation format"));
+                    StrPart::Interp(expr, Some(spec)) => {
+                        let value = self.expressions.compile(expr, &env.values)?;
+                        self.expressions.format_arg(&value, *spec)
                     }
                 });
             }

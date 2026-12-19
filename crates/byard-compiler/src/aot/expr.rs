@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::Failure;
-use crate::parser::ast::{BinOp, Expr, StrPart, Type, UnOp, ViewDecl};
+use crate::parser::ast::{BinOp, Expr, NumFormat, StrPart, Type, UnOp, ViewDecl};
 use crate::symbol::Symbol;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -93,6 +93,7 @@ pub(super) struct Expressions<'a> {
     depth: usize,
     nodes: usize,
     generated_bytes: usize,
+    uses_format: bool,
 }
 
 impl<'a> Expressions<'a> {
@@ -105,7 +106,12 @@ impl<'a> Expressions<'a> {
             depth: 0,
             nodes: 0,
             generated_bytes: 0,
+            uses_format: false,
         }
+    }
+
+    pub fn uses_format(&self) -> bool {
+        self.uses_format
     }
 
     pub fn functions(&self) -> String {
@@ -312,7 +318,8 @@ impl<'a> Expressions<'a> {
     }
 
     /// A string literal borrows its text; one with interpolations formats a
-    /// new string, borrowing each part. Formatted parts are not supported.
+    /// new string, borrowing each unformatted part and formatting specified
+    /// parts with the generated std-only helper.
     pub(super) fn text(&mut self, parts: &[StrPart], scope: &Scope) -> Result<Value, Failure> {
         let (mut raw, mut pattern, mut args) = (String::new(), String::new(), Vec::new());
         for part in parts {
@@ -325,8 +332,10 @@ impl<'a> Expressions<'a> {
                     pattern.push_str("{}");
                     args.push(self.compile(expr, scope)?.code);
                 }
-                StrPart::Interp(expr, Some(_)) => {
-                    return Err((expr.span(), "unsupported interpolation format"));
+                StrPart::Interp(expr, Some(spec)) => {
+                    pattern.push_str("{}");
+                    let value = self.compile(expr, scope)?;
+                    args.push(self.format_arg(&value, *spec));
                 }
             }
         }
@@ -337,6 +346,21 @@ impl<'a> Expressions<'a> {
             Kind::Str,
             format!("Str::Owned(format!({pattern:?}, {}))", args.join(", ")),
         ))
+    }
+
+    /// Format a typed scalar value with an interpolation spec via the shared
+    /// private helper, emitting that helper only when used.
+    pub(super) fn format_arg(&mut self, value: &Value, spec: NumFormat) -> String {
+        self.uses_format = true;
+        let arg = match value.kind {
+            Kind::Int => format!("ByldArg::Int({})", value.code),
+            Kind::Bool => format!("ByldArg::Bool({})", value.code),
+            Kind::Str => format!("ByldArg::Str(&{})", value.code),
+        };
+        format!(
+            "byld_format({arg}, ByldSpec {{ group: {}, decimals: {:?}, width: {:?}, zero: {}, align: {:?}, fill: {:?}, percent: {} }})",
+            spec.group, spec.decimals, spec.width, spec.zero, spec.align, spec.fill, spec.percent
+        )
     }
 
     fn specialize(
@@ -486,5 +510,23 @@ mod tests {
             expressions.functions().matches("fn byld_scalar_0(").count(),
             1
         );
+    }
+
+    #[test]
+    fn format_helper_is_requested_only_for_formatted_interpolations() {
+        let plain = view(r#"View Main() { let result = "x={1}" }"#);
+        let mut expressions = Expressions::new(&plain);
+        expressions
+            .compile(initializer(&plain), &Scope::new())
+            .expect("plain");
+        assert!(!expressions.uses_format());
+
+        let formatted = view(r#"View Main() { let result = "x={1:.2}" }"#);
+        let mut expressions = Expressions::new(&formatted);
+        let value = expressions
+            .compile(initializer(&formatted), &Scope::new())
+            .expect("formatted");
+        assert!(expressions.uses_format());
+        assert!(value.code.contains("byld_format("));
     }
 }

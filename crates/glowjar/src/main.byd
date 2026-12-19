@@ -18,7 +18,16 @@ type TreeRow = {
 
 // One coloured run of a line of code, and the line.
 type Run = { text: Str, kind: Str }
-type CodeLine = { number: Int, runs: List<Run>, preview: Str, view: Str, element: Str }
+// `sticky` lists the lines of the blocks it is inside, which the code view
+// keeps at its top while it is the first line shown.
+type CodeLine = {
+    number: Int,
+    runs: List<Run>,
+    preview: Str,
+    view: Str,
+    element: Str,
+    sticky: List<Int>,
+}
 
 // A row of the Structure tool window: a view, an element, a `var`, a `when`,
 // a `for` or a `match` of the file in the editor. `id` is "line:column".

@@ -22,6 +22,7 @@ byard-project  = { workspace = true }
 byard-inspect-protocol = { workspace = true }
 # The files Glowjar keeps between runs.
 serde_json     = { workspace = true }
+serde          = { workspace = true }
 # The channel to the project's language server (RFC-0077 §8): its methods,
 # framing, discovery files and endpoint, and the editor's types.
 byld-channel   = { workspace = true }

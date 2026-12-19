@@ -16,15 +16,18 @@ pub mod controller;
 pub mod designer;
 pub mod editor;
 pub mod editor_link;
+pub mod finder;
 pub mod layout;
 pub mod live;
 pub mod problems;
 pub mod running;
 pub mod source;
+pub mod sticky;
 pub mod tree;
 
 pub use controller::{Glowjar, Start};
 pub use designer::Designer;
+pub use finder::Finder;
 
 /// Glowjar's application id: its window class, and the name of its data
 /// directory.
@@ -37,8 +40,12 @@ pub const APP_ID: &str = "dev.byard.glowjar";
 pub fn app(start: Start) -> byard::App {
     let data = byard::data_dir(APP_ID);
     // Without the link's thread Glowjar still runs, and edits files on disk.
+    // The places of Recent Locations are kept between runs.
+    let finder = Finder::new(std::sync::Arc::new(finder::locations::Locations::at(
+        data.join("locations.json"),
+    )));
     let Ok(link) = editor_link::EditorLink::start().map(std::sync::Arc::new) else {
-        return with(Glowjar::new(data, start));
+        return with_parts(Glowjar::new(data, start), Designer::new(), finder);
     };
     let jar = Glowjar::with_source_and_link(
         data,
@@ -46,7 +53,7 @@ pub fn app(start: Start) -> byard::App {
         start,
         Some(std::sync::Arc::clone(&link)),
     );
-    with_designer(jar, Designer::linked(link))
+    with_parts(jar, Designer::linked(link), finder)
 }
 
 /// Glowjar with the controller `jar`, for a test that gives it a data
@@ -60,12 +67,22 @@ pub fn with(jar: Glowjar) -> byard::App {
 /// reaches the canvas's previews and selection.
 #[must_use]
 pub fn with_designer(jar: Glowjar, designer: Designer) -> byard::App {
+    with_parts(jar, designer, Finder::in_memory())
+}
+
+/// Glowjar with its three controllers: `jar`, the canvas's `designer`, and
+/// the `finder` of Search Everywhere and Recent Locations, whose places the
+/// canvas's edits are noted in.
+#[must_use]
+pub fn with_parts(jar: Glowjar, designer: Designer, finder: Finder) -> byard::App {
+    designer.note_edits_in(finder.locations());
     let app = byard::App::new(env!("CARGO_MANIFEST_DIR"))
         .title("Glowjar")
         .size(1280, 800)
         .app_id(APP_ID)
         .native_view::<canvas::view::PreviewCanvas>()
-        .provide(jar);
+        .provide(jar)
+        .provide(finder);
     // The canvas's native views draw the frames of the controller's preview
     // thread. Without one, the canvas says the previews cannot run.
     let app = app.share(designer.selection());

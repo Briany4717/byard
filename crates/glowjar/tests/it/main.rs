@@ -7,6 +7,8 @@ mod canvas_ui;
 mod check;
 mod common;
 mod editor_link;
+mod finder;
+mod finder_shots;
 mod flow;
 mod frames;
 mod frames_shots;

@@ -202,6 +202,11 @@ impl Glow {
             shared.insert(host);
         }
         shared.insert(designer.selection());
+        // As `glowjar::with_parts` does: Search Everywhere and Recent
+        // Locations, whose places the canvas's edits are noted in.
+        let finder = glowjar::Finder::in_memory();
+        designer.note_edits_in(finder.locations());
+        registry.insert(Arc::new(finder));
         registry.insert(Arc::new(designer));
         register_canvas();
         let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());

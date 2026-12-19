@@ -1,5 +1,5 @@
-// Search everywhere and Settings: the two panels the toolbar opens over the
-// window.
+// Settings, the panel the toolbar opens over the window, and what the
+// project's panels share.
 
 // The file a tree id names: the id itself, or for a view the part before
 // its `#`.
@@ -14,115 +14,6 @@ fn folderOf(id: Str) -> Str =>
     ).join(
         "/",
     )
-
-// Stands in for a row where a list may have none.
-let noRow: TreeRow = {
-    id: "",
-    name: "",
-    depth: 0,
-    kind: "",
-    expandable: false,
-    ancestors: [],
-    hint: "",
-    line: 0,
-}
-
-// Every file and view of the project whose name has the query in it, files
-// whose name starts with it first.
-View SearchEverywhere(on_close: Fn() = {}) {
-    inject Theme as t
-    inject Desk as desk
-    inject Do as act
-
-    var query = ""
-    let q = query.trim().toLower()
-    let found = q == "" ? [] : desk.rows
-    .filter(r => r.kind != "folder" && r.kind != "project" && r.name.toLower().contains(q))
-    .sortBy(r => r.name.toLower().startsWith(q) ? 0 : 1)
-    .slice(0, 14)
-
-    let pick = (r: TreeRow) => {
-        on_close()
-        if r.kind == "view" {
-            act.openAt(fileOf(r.id), r.line, 1)
-        } else {
-            act.openFile(r.id)
-        }
-    }
-
-    Overlay #[scrim: 0x33000000, dismiss => on_close()] {
-        Column #[
-            anchor: top,
-            mt: 90,
-            width: 640,
-            bg: t.raised,
-            radius: 10,
-            border: t.line,
-            border_width: 1,
-            shadow: (y: 10, blur: 32, color: 0x80000000),
-            a11y_role: dialog,
-            a11y_label: "Search everywhere",
-        ] {
-            Row #[height: 44, p: (horizontal: 14), gap: 10, align: center] {
-                VectorIcon(icon("search")) #[size: 16, color: t.text2, a11y_hidden: true]
-                TextField #[
-                    bind: query,
-                    autofocus: true,
-                    placeholder: "Files and views of {desk.name}",
-                    grow: 1,
-                    height: 34,
-                    typo: t.ui,
-                    color: t.text1,
-                    a11y_label: "Search",
-                    submit => {
-                        if found.len > 0 {
-                            pick(found[0] ?? noRow)
-                        }
-                    },
-                ]
-            }
-            when found.len > 0 {
-                Box #[height: 1, bg: t.line] {}
-                Column #[p: 5] {
-                    for r in found key r.id {
-                        Row #[
-                            a11y_role: button,
-                            a11y_label: r.name,
-                            height: 30,
-                            p: (horizontal: 10),
-                            gap: 8,
-                            radius: 5,
-                            align: center,
-                            cursor: pointer,
-                            tap => pick(r),
-                        ] {
-                            on hover { bg: t.focusedRow }
-                            VectorIcon(icon(rowIcon(r.kind))) #[
-                                size: 16,
-                                color: r.kind == "view" ? t.synClass : t.text2,
-                                a11y_hidden: true,
-                            ]
-                            Text(r.name) #[typo: t.ui, color: t.text1, wrap: false]
-                            Text(r.kind == "view" ? fileOf(r.id) : folderOf(r.id)) #[
-                                typo: t.uiSmall,
-                                color: t.text3,
-                                wrap: false,
-                                grow: 1,
-                            ]
-                        }
-                    }
-                }
-            } else when q != "" {
-                Box #[height: 1, bg: t.line] {}
-                Text("Nothing in {desk.name} is called that.") #[
-                    typo: t.ui,
-                    color: t.text3,
-                    p: (horizontal: 16, vertical: 12),
-                ]
-            }
-        }
-    }
-}
 
 // The scheme, the density and the command that opens a file in the user's
 // editor. Each change is kept at once.

@@ -56,6 +56,10 @@ pub struct CodeLine {
     pub view: String,
     /// The innermost element this line is inside, or the empty text.
     pub element: String,
+    /// The lines (from 1) of the blocks this line is inside, outermost
+    /// first: what the code view keeps at its top while this line is the
+    /// first one shown ([`crate::sticky`]).
+    pub sticky: Vec<i64>,
 }
 
 /// A piece of a line in one colour.
@@ -172,6 +176,7 @@ pub fn build(text: &str, language: &str) -> Source {
     } else {
         starts.len()
     };
+    let mut sticky = crate::sticky::sticky_lines(text, &starts, language, count_lines).into_iter();
     let mut previews = previews.into_iter().peekable();
     let mut sweep = Sweep::new(&scopes);
     let mut lines = Vec::with_capacity(count_lines);
@@ -191,6 +196,7 @@ pub fn build(text: &str, language: &str) -> Source {
                 .unwrap_or_default(),
             view: view.to_string(),
             element: element.to_string(),
+            sticky: sticky.next().unwrap_or_default(),
         });
     }
 

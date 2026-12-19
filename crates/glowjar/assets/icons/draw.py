@@ -186,6 +186,8 @@ ICONS = {
               box(8.75, 8.75, 15.25, 15.25)],
     # Glowjar and the editor in step: two rings of a chain.
     "link": [washer(8.75, 12, 4.75), washer(15.25, 12, 4.75)],
+    # Recent Locations: a clock.
+    "clock": [washer(12, 12, 8.25), stroke((12, 7.5), (12, 12), (15.25, 14.25))],
 }
 
 

@@ -5,6 +5,7 @@ View Workspace() {
     inject Theme as t
     inject Desk as desk
     inject Do as act
+    inject Finder as finder
 
     // The size an island had when a drag of its splitter began.
     var from = 0.0
@@ -21,6 +22,13 @@ View Workspace() {
     shortcut "mod+7" => toggle("structure")
     shortcut "mod+6" => toggle("problems")
     shortcut "mod+8" => toggle("live")
+
+    // Where the caret is, for Recent Locations: when it moves, and when a
+    // file is shown, whose lines and caret come together (the file's name
+    // comes before them, with the caret of the file before).
+    on change(desk.lines, desk.caretLine) => {
+        finder.visited(desk.root, desk.active, desk.caretLine, desk.caretColumn)
+    }
 
     Column #[grow: 1, bg: t.frame] {
         // The attached app's session, kept while attached whatever is shown.

@@ -8,7 +8,7 @@
 //! palette's entry).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
 use byard_compiler::edit::Wrapper;
@@ -16,7 +16,7 @@ use byard_core::clipboard::Clipboard;
 use crossbeam_channel::Receiver;
 
 use crate::canvas::code::{CodeLine, code_lines};
-use crate::canvas::edits::{Editor, Refused};
+use crate::canvas::edits::{DiskSink, Editor, Refused, Sink};
 use crate::canvas::inspector::{Input, Inspector, InspectorState};
 use crate::canvas::selection::{Placing, Request, Selection};
 use crate::canvas::structure::{self, PaletteItem};
@@ -24,6 +24,7 @@ use crate::canvas::{CanvasState, PreviewHost, Show, VariantSet};
 use crate::controller::Failure;
 use crate::editor_link::canvas::{Shown, follow_editor, show_selections};
 use crate::editor_link::{EditorLink, LinkedSink, Subscription};
+use crate::finder::locations::{Locations, NotingSink};
 
 /// The design canvas's controller. Cloned for every call, so what it holds
 /// is shared.
@@ -52,6 +53,9 @@ struct Inner {
     shown: Shown,
     /// The canvas following the editor, for as long as the controller lives.
     _following: Option<Subscription>,
+    /// Where the edits are noted for Recent Locations, once the app gives
+    /// a place.
+    noting: OnceLock<Arc<Locations>>,
 }
 
 impl Drop for Inner {
@@ -178,8 +182,15 @@ impl Designer {
                 link,
                 shown,
                 _following: following,
+                noting: OnceLock::new(),
             }),
         }
+    }
+
+    /// Notes each edit the canvas writes in `locations`, from now on.
+    /// Only the first place given is kept.
+    pub fn note_edits_in(&self, locations: Arc<Locations>) {
+        let _ = self.inner.noting.set(locations);
     }
 
     /// The canvas's selection, for its native views.
@@ -241,12 +252,19 @@ impl Designer {
             _ => {
                 // With an editor link, a file the editor has open is edited
                 // in its buffer; any other on disk, as without one.
-                let made = Arc::new(match &self.inner.link {
-                    Some(link) => {
-                        Editor::with_sink(root, Box::new(LinkedSink::new(root, Arc::clone(link))))
-                    }
-                    None => Editor::on_disk(root),
-                });
+                let sink: Box<dyn Sink> = match &self.inner.link {
+                    Some(link) => Box::new(LinkedSink::new(root, Arc::clone(link))),
+                    None => Box::new(DiskSink::new(root)),
+                };
+                let sink: Box<dyn Sink> = match self.inner.noting.get() {
+                    Some(locations) => Box::new(NotingSink::new(
+                        sink,
+                        Path::new(root),
+                        Arc::clone(locations),
+                    )),
+                    None => sink,
+                };
+                let made = Arc::new(Editor::with_sink(root, sink));
                 *editor = Some(Arc::clone(&made));
                 made
             }

@@ -81,6 +81,22 @@ The **Variants** menu draws every preview in light and dark, or in one scheme, a
 such as phone, tablet and desktop beside its own. **Show every variant** on one cell draws that
 preview in all of them at once.
 
+## Finding your way
+
+**Search everywhere** (the magnifier in the toolbar) finds the project's files, the views and
+previews its files declare, its theme's tokens and Glowjar's own actions by a few letters of
+their names: `prodl` finds `ProductList`, and the letters it matched are drawn in the accent.
+The tabs narrow it to one kind, Ctrl+Tab goes to the next tab, the arrows move through the
+results and Enter opens one. `Mod+Shift+N` opens it on the files and `Mod+Shift+P` on the
+actions.
+
+**Recent locations** (the clock beside it, or `Mod+Shift+E`) lists the places the caret was at,
+newest first, each with its lines around it and the view it is in. A place the canvas changed is
+marked, and **Show changed only** lists those alone.
+
+While the code scrolls, the lines that open the blocks the first line shown is inside, the
+`View` and the elements around it, stay at the top of the code. A press on one goes to it.
+
 ## With your editor
 
 When the project is open in an editor that runs `byld-lsp` (the VS Code extension or the

@@ -10,8 +10,12 @@ View Toolbar() {
     inject Do as act
 
     // Which menu or panel is open: "", "main", "project", "run", "more",
-    // "search", "settings" or "notifications".
+    // "search", "recent", "settings" or "notifications".
     var open = ""
+    // The tab Search Everywhere shows, and whether Recent Locations shows
+    // the changed places only.
+    var searchTab = "all"
+    var changedOnly = false
 
     let attachedApp = desk.apps.filter(a => a.key == desk.attached).get(0)
     let canStop = attachedApp != none || desk.launched != 0
@@ -25,7 +29,68 @@ View Toolbar() {
         shadow: (y: 6, blur: 20, color: 0x66000000),
     }
 
-    shortcut "mod+shift+n" => open = "search"
+    let search = (tab: Str) => {
+        searchTab = tab
+        open = "search"
+    }
+
+    // An action Search Everywhere found, by its id (`finder/actions.rs`).
+    let runAction = (id: Str) => {
+        if id == "recent" { open = "recent" }
+        if id == "open" { act.openFolder() }
+        if id == "close" { act.closeProject() }
+        if id == "check" {
+            act.check()
+            desk.problemsOpen = true
+        }
+        if id == "editor" { act.openInEditor() }
+        if id == "code" || id == "split" || id == "design" {
+            desk.mode = id
+            act.saveLayout()
+        }
+        if id == "project" {
+            desk.projectOpen = !desk.projectOpen
+            act.saveLayout()
+        }
+        if id == "problems" {
+            desk.problemsOpen = !desk.problemsOpen
+            act.saveLayout()
+        }
+        if id == "structure" {
+            desk.structureOpen = !desk.structureOpen
+            act.saveLayout()
+        }
+        if id == "live" {
+            desk.liveOpen = !desk.liveOpen
+            act.saveLayout()
+        }
+        if id == "run" { act.run(false) }
+        if id == "trace" { act.run(true) }
+        if id == "back" { act.back() }
+        if id == "forward" { act.forward() }
+        if id == "settings" { open = "settings" }
+        if id == "notifications" { open = "notifications" }
+    }
+
+    shortcut "mod+shift+n" => search("files")
+    shortcut "mod+shift+p" => search("actions")
+    // Pressed again while Recent Locations is open, it shows the changed
+    // places only, or every place again.
+    shortcut "mod+shift+e" => {
+        if open == "recent" {
+            changedOnly = !changedOnly
+        } else {
+            changedOnly = false
+            open = "recent"
+        }
+    }
+    shortcut "ctrl+tab" #[enabled: open == "search", repeat: true] => {
+        searchTab = searchTabAfter(searchTab, 1)
+    }
+    shortcut "ctrl+shift+tab" #[enabled: open == "search", repeat: true] => {
+        searchTab = searchTabAfter(searchTab, -1)
+    }
+    shortcut "escape" #[enabled: open == "search" || open == "recent"] => open = ""
     shortcut "mod+," => open = "settings"
 
     ZStack #[height: m.toolbar, alignment: top_start] {
@@ -114,10 +179,16 @@ View Toolbar() {
             Spacer #[grow: 2]
             Row #[gap: 8, align: center] {
                 IconButton(
+                    name: "clock",
+                    label: "Recent locations",
+                    on: open == "recent",
+                    on_tap: { open = "recent" },
+                )
+                IconButton(
                     name: "search",
                     label: "Search everywhere",
                     on: open == "search",
-                    on_tap: { open = "search" },
+                    on_tap: { search("all") },
                 )
                 IconButton(
                     name: "gear",
@@ -165,7 +236,8 @@ View Toolbar() {
                 MenuRow(label: "Open...", name: "folder", on_tap: { open = "" act.openFolder() })
                 MenuRow(label: "Close project", on_tap: { open = "" act.closeProject() })
                 Box #[height: 1, bg: t.line, my: 4] {}
-                MenuRow(label: "Search everywhere", name: "search", on_tap: { open = "search" })
+                MenuRow(label: "Search everywhere", name: "search", on_tap: { search("all") })
+                MenuRow(label: "Recent locations", name: "clock", on_tap: { open = "recent" })
                 MenuRow(
                     label: "Check the project",
                     name: "problems",
@@ -308,7 +380,18 @@ View Toolbar() {
             }
         }
     } else when open == "search" {
-        SearchEverywhere(on_close: { open = "" })
+        SearchEverywhere(
+            tab: searchTab,
+            on_tab: {|tab| searchTab = tab },
+            on_close: { open = "" },
+            on_action: {|id| runAction(id) },
+        )
+    } else when open == "recent" {
+        RecentLocations(
+            edited_only: changedOnly,
+            on_toggle: { changedOnly = !changedOnly },
+            on_close: { open = "" },
+        )
     } else when open == "settings" {
         SettingsDialog(on_close: { open = "" })
     }

@@ -160,3 +160,104 @@ fn the_canvas_edits_an_open_file_in_its_document_as_one_undo_step() {
     assert!(!sink.owns_undo("src/other.byd"));
     assert_eq!(sink.read("src/other.byd").unwrap(), "View B() {}\n");
 }
+
+#[test]
+fn a_file_the_editor_has_open_is_its_to_change_and_to_save() {
+    use byld_channel::methods::{self, Changed, Document as Open, EditorInfo};
+    use byld_channel::testing::FakeServer;
+    use byld_channel::text::uri_of;
+
+    let root = project("linked");
+    let main = root.join("src/main.byd");
+    let disk = std::fs::read_to_string(&main).unwrap();
+    // The editor's buffer differs from the disk: it is unsaved there.
+    let editors = disk.replace("\"hi\"", "\"typed in the editor\"");
+    let lsp = root.join("run").join("lsp");
+    let mut server = FakeServer::start(
+        &lsp,
+        &[root.as_path()],
+        EditorInfo {
+            name: "Test Editor".into(),
+            version: "1".into(),
+            apply_edit: true,
+            show_document: true,
+            cursor: true,
+            reveal: true,
+        },
+        vec![Open {
+            uri: uri_of(&main).unwrap(),
+            version: 1,
+            text: editors.clone(),
+        }],
+    )
+    .unwrap();
+    let link = Arc::new(EditorLink::start_in(Some(lsp)).unwrap());
+    link.follow(&root);
+    server.hello();
+    until("the link connected", || link.status().connected);
+    let buffers = Buffers::new(Some(Arc::clone(&link)));
+
+    // It opens from the editor's text, not the disk's.
+    let info = buffers
+        .open(root.to_str().unwrap(), "src/main.byd", 1, 1)
+        .unwrap();
+    assert!(!buffers.owns(&info.key));
+    let doc = buffers.documents().get(&info.key).unwrap();
+    assert_eq!(doc.snapshot().text, editors);
+
+    // What is typed in Glowjar goes to the editor's buffer as an edit.
+    doc.update(|b| b.edit(&[(Pos::new(0, 0), Pos::new(0, 0), "// g\n".into())], None));
+    let (id, params) = server.request(methods::APPLY_EDIT);
+    let edits = &params["edit"]["documentChanges"][0]["edits"];
+    assert_eq!(edits[0]["newText"], "// g\n");
+    server.respond(id, serde_json::json!({ "applied": true }));
+    server.notify(
+        methods::DID_CHANGE,
+        Changed {
+            uri: uri_of(&main).unwrap(),
+            version: 2,
+            content_changes: vec![lsp_types::TextDocumentContentChangeEvent {
+                range: Some(lsp_types::Range::new(
+                    lsp_types::Position::new(0, 0),
+                    lsp_types::Position::new(0, 0),
+                )),
+                range_length: None,
+                text: "// g\n".into(),
+            }],
+        },
+    );
+    // Its buffer holds it now: saving is the editor's, and the disk is
+    // untouched.
+    until("the document saved in the editor", || {
+        !doc.read(Buffer::modified)
+    });
+    assert!(!buffers.save(&info.key).unwrap());
+    assert_eq!(std::fs::read_to_string(&main).unwrap(), disk);
+
+    // The editor's own typing comes back to the document.
+    server.notify(
+        methods::DID_CHANGE,
+        Changed {
+            uri: uri_of(&main).unwrap(),
+            version: 3,
+            content_changes: vec![lsp_types::TextDocumentContentChangeEvent {
+                range: Some(lsp_types::Range::new(
+                    lsp_types::Position::new(0, 0),
+                    lsp_types::Position::new(0, 0),
+                )),
+                range_length: None,
+                text: "// e\n".into(),
+            }],
+        },
+    );
+    until("the editor's change in the document", || {
+        doc.snapshot().text.starts_with("// e\n// g\n")
+    });
+
+    // Closed there, the file is Glowjar's again.
+    server.notify(
+        methods::DID_CLOSE,
+        serde_json::json!({ "uri": uri_of(&main).unwrap() }),
+    );
+    until("Glowjar owns it", || buffers.owns(&info.key));
+}

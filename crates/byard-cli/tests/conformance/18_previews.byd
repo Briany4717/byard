@@ -1,0 +1,193 @@
+// Previews: a named use of a view with sample values, its options, and the
+// answers that stand in for controllers while it runs.
+
+//# covers: previews
+
+//# case: preview-checks-and-draws-its-call
+//# preview: Badge/sale
+//# text: Sale 3
+View Main() { Badge(label: "New") }
+View Badge(label: Str, count: Int = 0) { Text("{label} {count}") }
+preview "sale" #[size: (200, 120), scheme: dark] { Badge(label: "Sale", count: 3) }
+
+//# case: an-app-runs-without-its-previews
+//# text: New 0
+View Main() { Badge(label: "New") }
+View Badge(label: Str, count: Int = 0) { Text("{label} {count}") }
+preview "sale" { Badge(label: "Sale", count: 3) }
+
+//# case: preview-of-the-main-view
+//# preview: Main/plain
+//# text: hi
+View Main() { Text("hi") }
+preview "plain" { Main() }
+
+//# case: preview-is-still-a-name
+//# fragment
+//# text: 2
+let preview = 2
+Text("{preview}")
+
+//# case: preview-wrong-argument
+//# error: ArgumentTypeMismatch
+View Main() { Badge(label: "x") }
+View Badge(label: Str) { Text(label) }
+preview "wrong" { Badge(label: 3) }
+
+//# case: preview-unknown-view
+//# error: UnknownView
+View Main() { Text("hi") }
+preview "gone" { Bagde(label: "x") }
+
+//# case: preview-name-empty
+//# error: InvalidPreviewName
+View Main() { Text("hi") }
+preview "" { Main() }
+
+//# case: preview-two-calls
+//# error: PreviewCallCount
+View Main() { Text("hi") }
+preview "two" { Main() Main() }
+
+//# case: preview-same-name-twice
+//# error: DuplicatePreview
+View Main() { Text("hi") }
+preview "a" { Main() }
+preview "a" { Main() }
+
+//# case: preview-unknown-attribute
+//# error: UnknownPreviewAttribute
+View Main() { Text("hi") }
+preview "dark" #[theme: dark] { Main() }
+
+//# case: preview-size-not-positive
+//# error: InvalidPreviewAttribute
+View Main() { Text("hi") }
+preview "flat" #[size: (0, 10)] { Main() }
+
+//# case: preview-scheme-unknown
+//# error: InvalidPreviewAttribute
+View Main() { Text("hi") }
+preview "blue" #[scheme: blue] { Main() }
+
+//# case: answer-pattern-is-a-name
+//# error: InvalidAnswerPattern
+View Main() { Text("hi") }
+preview "p" {
+    answer Http.get(url) => ok("")
+    Main()
+}
+
+//# case: answer-unknown-controller
+//# error: UnknownAnswerController
+View Main() { Text("hi") }
+preview "p" {
+    answer Weather.today() => ok(1)
+    Main()
+}
+
+//# case: answer-unknown-capability-method
+//# error: UnknownAnswerMethod
+View Main() { Text("hi") }
+preview "p" {
+    answer Http.fetch(_) => ok("")
+    Main()
+}
+
+//# case: answer-after-a-delay
+//# preview: Main/warm
+//# wait: 250
+//# warning: UncheckableInject
+//# text: 21
+View Main() {
+    inject Weather as weather
+    var temp = "loading"
+    on mount => { weather.today("Oslo") ok t => { temp = "{t}" } }
+    Text(temp)
+}
+preview "warm" {
+    answer Weather.today("Bergen") => ok(9)
+    answer Weather.today(_) after 200 => ok(21)
+    Main()
+}
+
+//# case: answer-not-due-yet
+//# preview: Main/warm
+//# wait: 150
+//# warning: UncheckableInject
+//# text: loading
+View Main() {
+    inject Weather as weather
+    var temp = "loading"
+    on mount => { weather.today("Oslo") ok t => { temp = "{t}" } }
+    Text(temp)
+}
+preview "warm" {
+    answer Weather.today(_) after 200 => ok(21)
+    Main()
+}
+
+//# case: answer-err
+//# preview: Main/down
+//# wait: 50
+//# warning: UncheckableInject
+//# text: offline
+View Main() {
+    inject Weather as weather
+    var temp = "loading"
+    on mount => {
+        weather.today("Oslo")
+            ok t => { temp = "{t}" }
+            err e => { temp = e }
+    }
+    Text(temp)
+}
+preview "down" {
+    answer Weather.today(_) => err("offline")
+    Main()
+}
+
+//# case: unanswered-http-does-not-run
+//# preview: Main/offline
+//# wait: 1000
+//# text: waiting
+View Main() {
+    inject Http as http
+    var status = "waiting"
+    on mount => { http.get("https://example.com") ok r => { status = "loaded" } }
+    Text(status)
+}
+preview "offline" { Main() }
+
+//# case: unanswered-store-is-empty-and-kept-in-memory
+//# preview: Main/kept
+//# wait: 50
+//# text: nowhere Oslo
+View Main() {
+    inject Store as store
+    var before = "?"
+    var after = "?"
+    on mount => {
+        store.get("city", "nowhere") ok c => { before = c }
+        store.set("city", "Oslo")
+        store.get("city", "nowhere") ok c => { after = c }
+    }
+    Text("{before} {after}")
+}
+preview "kept" { Main() }
+
+//# case: answer-items-every
+//# preview: Main/ticking
+//# wait: 250
+//# warning: UncheckableInject
+//# text: [123]
+View Main() {
+    inject Feed as feed
+    var seen = ""
+    on mount => { feed.ticks() each n => { seen = seen + "{n}" } }
+    Text("[{seen}]")
+}
+preview "ticking" {
+    answer Feed.ticks() => items([1, 2, 3]) every 100
+    Main()
+}

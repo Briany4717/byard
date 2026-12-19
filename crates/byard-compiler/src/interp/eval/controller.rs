@@ -332,6 +332,11 @@ pub(super) struct Bridge {
     /// Stream methods of declared built-in capabilities (keyed by sentinel
     /// `ControllerId.0`), so `byard check` can validate `each`/`done`/`ok`.
     declared_streams: HashMap<u32, &'static [&'static str]>,
+    /// The name each declared controller was declared under, by sentinel
+    /// `ControllerId.0`, so a preview knows which controller a call is on.
+    pub(super) declared_names: HashMap<u32, Symbol>,
+    /// The stand-ins of a preview's controllers, while one runs (RFC-0077 §7).
+    pub(super) preview: Option<Box<super::preview::PreviewState>>,
     /// The structural effects lowered so far.
     pub effects: Vec<EffectSlot>,
     /// The effect currently running, so a call it raises is owned by it.
@@ -433,7 +438,7 @@ impl Bridge {
 
     /// Registers `arms` as a stream subscription: a continuation that many
     /// items resume into before one `done`/`err` ends it (RFC-0070 §1).
-    fn open_stream(
+    pub(super) fn open_stream(
         &mut self,
         arms: Rc<RefCell<CallArms>>,
         origin: CallOrigin,
@@ -523,9 +528,17 @@ impl Interpreter {
     pub fn declare_controllers(&mut self, names: &[&str]) {
         for (index, name) in names.iter().enumerate() {
             let sentinel = u32::MAX - 1 - u32::try_from(index).unwrap_or(0);
+            // Only a capability's methods are known here: an app's own
+            // controller, declared for a preview (RFC-0077 §7), says nothing
+            // of which of its methods are streams.
+            if byard_core::cap::methods_of(name).is_some() {
+                self.bridge
+                    .declared_streams
+                    .insert(sentinel, byard_core::cap::stream_methods_of(name));
+            }
             self.bridge
-                .declared_streams
-                .insert(sentinel, byard_core::cap::stream_methods_of(name));
+                .declared_names
+                .insert(sentinel, Symbol::intern(name));
             self.env.provide(
                 Symbol::intern(name),
                 Value::Controller(ControllerId(sentinel)),
@@ -831,6 +844,10 @@ impl Interpreter {
         // `RefCell` un-borrowed across the spawn either way.
         let pending: Vec<PendingCall> = std::mem::take(&mut *self.bridge.queue.borrow_mut());
         for call in pending {
+            if self.in_preview() {
+                self.place_in_preview(call);
+                continue;
+            }
             let Some(dispatcher) = self.bridge.dispatcher.clone() else {
                 // Nothing to dispatch onto, so this is a check and not a run:
                 // `byard check` renders every view to validate it, which runs
@@ -936,6 +953,42 @@ impl Interpreter {
             }
         }
         self.drain_platform_commands();
+    }
+
+    /// Places `call` in a preview (RFC-0077 §7): its continuation is opened
+    /// as the dispatcher would open it, and the preview answers it, or leaves
+    /// it waiting. Cold: an app never runs a preview, and this keeps the
+    /// dispatch loop it is called from small for the app.
+    #[cold]
+    #[inline(never)]
+    fn place_in_preview(&mut self, call: PendingCall) {
+        let origin = CallOrigin {
+            owner: call.owner,
+            inst: call.inst,
+            for_slot: call.for_slot,
+            span: call.span,
+        };
+        // Without a controller to ask, a call is a stream when its arms are a
+        // stream's.
+        let stream = call.arms.as_ref().is_some_and(|arms| {
+            let arms = arms.borrow();
+            arms.each.is_some() || arms.done.is_some()
+        });
+        let continuation = match (call.continuation, call.arms) {
+            (Some(id), _) => id,
+            (None, Some(arms)) if stream => {
+                self.bridge.open_stream(arms, origin, call.captured, false)
+            }
+            (None, Some(arms)) => self.bridge.open(arms, origin, false, call.captured),
+            (None, None) => 0,
+        };
+        self.answer_in_preview(
+            call.controller,
+            call.method,
+            &call.args,
+            continuation,
+            call.span,
+        );
     }
 
     /// Delivers a URL or a file the system opened to the app (RFC-0073 §6).
@@ -1080,7 +1133,7 @@ impl Interpreter {
         clippy::needless_pass_by_value,
         reason = "the message owns the queue permit, released when it is dropped"
     )]
-    fn stream_item(&mut self, item: StreamItem) -> bool {
+    pub(super) fn stream_item(&mut self, item: StreamItem) -> bool {
         let Some(continuation) = self.bridge.continuations.get(&item.continuation_id) else {
             // The subscription ended between the item being queued and this
             // drain. Silent, like a timer tick that lands late.
@@ -1577,10 +1630,11 @@ impl Interpreter {
     /// Whether a timer on the app clock is still waiting to fire.
     #[must_use]
     pub fn has_pending_virtual_timers(&self) -> bool {
-        self.bridge.virtual_timers.as_ref().is_some_and(|t| {
-            t.iter()
-                .any(|t| self.bridge.continuations.contains_key(&t.continuation))
-        })
+        self.next_preview_reply_ms().is_some()
+            || self.bridge.virtual_timers.as_ref().is_some_and(|t| {
+                t.iter()
+                    .any(|t| self.bridge.continuations.contains_key(&t.continuation))
+            })
     }
 
     /// When the next timer on the app clock is due, in ms of app time, or
@@ -1588,12 +1642,17 @@ impl Interpreter {
     /// stops there, so the timer fires on the frame it is due.
     #[must_use]
     pub fn next_virtual_timer_ms(&self) -> Option<u64> {
-        self.bridge.virtual_timers.as_ref().and_then(|t| {
+        let timer = self.bridge.virtual_timers.as_ref().and_then(|t| {
             t.iter()
                 .filter(|t| self.bridge.continuations.contains_key(&t.continuation))
                 .map(|t| t.due_ms)
                 .min()
-        })
+        });
+        // A preview's reply follows the app clock too (RFC-0077 §7).
+        match (timer, self.next_preview_reply_ms()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Fires the timers on the app clock that are due at `now_ms`.

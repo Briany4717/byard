@@ -13,6 +13,28 @@
 //! checks it like a view call and hands it over in
 //! [`ResolvedProgram::previews`](crate::resolve::ResolvedProgram::previews),
 //! and nothing that runs an app reads that list.
+//!
+//! # Drawing one
+//!
+//! What `byard shot --preview` does, and what another tool (Glowjar) does to
+//! draw a preview of its own:
+//!
+//! ```text
+//! let program = resolve_program(files, &mut provider);
+//! let preview = preview::find(&program.previews, "ProductList/empty")?;
+//! let mut interp = Interpreter::new();
+//! interp.set_theme(theme);
+//! if let Some(scheme) = preview.scheme {
+//!     interp.set_theme_dark(scheme.is_dark());
+//! }
+//! interp.load_views(&program.views);
+//! interp.use_preview(preview);              // answers, an empty Store, the app clock
+//! let known: Vec<&str> = program.views.iter().map(|v| v.name.as_str()).collect();
+//! let tree = interp.lower_view(&preview.root, &known);
+//! interp.tick();
+//! interp.render(&tree, &mut frame, w, h);   // at preview.size
+//! interp.not_run_in_preview();               // calls nothing answered
+//! ```
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -74,6 +96,20 @@ pub struct Preview {
     /// and its calls wait, as a call that has not been answered yet does.
     /// One list, shared by every preview of a program.
     pub controllers: Arc<[Symbol]>,
+}
+
+/// A controller call a preview did not answer, so it did not run: it waits
+/// for a reply that never comes (RFC-0077 §7). `Store` and `Json` calls are
+/// never in it: an unanswered `Store` call reads and writes an empty store
+/// of the preview's own, and `Json` runs as it does in the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotRun {
+    /// The controller called.
+    pub controller: Symbol,
+    /// The method called.
+    pub method: String,
+    /// The call.
+    pub span: Span,
 }
 
 /// No preview of the program has the address asked for (RFC-0077 §7).

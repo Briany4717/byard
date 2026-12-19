@@ -1500,6 +1500,85 @@ names belong to the block. `return` ends the action where it is written, in what
 action always does. `return` is a statement by itself, at the end of a block or of a line; a
 name that is `return` is still a name elsewhere.
 
+## Previews
+
+A `preview` is a named use of a view with sample values, written at the top of a file next to
+the view. Tools draw it; an app never runs it.
+
+```byld
+View Main() {
+    Greeting(name: "Ada")
+}
+
+View Greeting(name: Str, count: Int = 0) {
+    inject Http as http
+    var status = "loading"
+    on mount => {
+        http.get("https://example.com/status")
+            ok r => { status = "online" }
+            err e => { status = e }
+    }
+    Column {
+        Text("Hello, {name} ({count})")
+        Text(status)
+    }
+}
+
+preview "plain" { Greeting(name: "Ada") }
+
+preview "busy, dark" #[size: (320, 200), scheme: dark] {
+    answer Http.get(_) after 800 => ok("3 new")
+    Greeting(name: "Grace", count: 3)
+}
+
+preview "offline" {
+    answer Http.get(_) => err("no network")
+    Greeting(name: "Ada")
+}
+```
+
+```text
+preview "name" #[size: (w, h), scheme: light | dark] {
+    answer Controller.method(pattern, ...) after ms => ok(value) | err(value) | items(list) every ms
+    View(arguments)
+}
+```
+
+- **The name** is plain text, not empty and with no `{ }` in it (`InvalidPreviewName`). With
+  the name of the view the preview calls it makes an *address*, `Greeting/busy, dark`, which
+  `byard shot --preview`, `byard shot --previews` and a test's `preview` key find it by. Two
+  previews of one view with one name are an error (`DuplicatePreview`).
+- **The body** holds exactly one call of a view, of the program or built in
+  (`PreviewCallCount`), after any `answer` clauses. The call is checked as a call written in a
+  view is: an argument of the wrong type, a missing one, or a view that is not there is the
+  same error it would be there, told where the preview writes it.
+- **The options.** `size` is two whole numbers from 1 to 16384, logical pixels, and is
+  `(440, 880)` when not written. `scheme` is `light` or `dark`, and is the project's when not
+  written. Any other option is `UnknownPreviewAttribute`, and a value of the wrong kind is
+  `InvalidPreviewAttribute`.
+- **`answer`** stands in for a controller while the preview runs. The controller is a type a
+  view of the program `inject`s, or one of the capabilities `Http`, `Json`, `Store` and
+  `System` (`UnknownAnswerController`); a capability's method must be one it has
+  (`UnknownAnswerMethod`). An app's own controller is written in Rust, so its methods are not
+  checked. Each argument is matched by `_`, which matches anything, or by a literal it equals
+  (`InvalidAnswerPattern` for anything else). The first clause whose controller, method and
+  arguments match a call answers it. `ok(value)` and `err(value)` reply once, with the `ok` or
+  `err` arm of the call; `items(list)` gives a stream its items in order, one each `every`
+  milliseconds or all at once without it, and the stream then stays open as a live one would.
+  `after` delays the first reply, on the app clock. The values are checked as
+  expressions and may read the program's constants and functions; what a Rust controller
+  returns is not known to the checker, so a value is not checked against it.
+- **A call no clause answers.** `Store` is an empty store kept in memory for that one preview,
+  and `Json` runs as it does in the app. Any other call, an `Http` or `System` call among them,
+  does not run: it stays pending, so its arms never run, and the tool that draws the preview
+  lists it as not run.
+
+A preview checks with the rest of the program, and an error in one holds back that preview
+alone. `byard bundle` copies each source file with its previews blanked out line for line, so
+a shipped app is the same size it would be without them and the line numbers in its fault
+reports still match the source. `preview` is a word only where a declaration starts: a
+`let preview` is still a name. Cases: `18_previews.byd`.
+
 ## How the screen follows
 
 Evaluating a text, an attribute, a `let`, a `when` or a `for` records every `var` and `let`

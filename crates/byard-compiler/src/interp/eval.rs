@@ -59,6 +59,7 @@ mod overlay;
 mod paint;
 mod platform_views;
 mod popups;
+mod preview;
 mod props;
 mod radio_tree;
 mod reach;
@@ -1943,6 +1944,7 @@ impl Interpreter {
             self.set_surface_clocks(u64::from(ms));
         }
         self.fire_due_timers(u64::from(ms));
+        self.deliver_preview_replies(u64::from(ms));
     }
 
     /// Fixes the wall clock `now()` and `nowUtc()` read at `iso` (an ISO date

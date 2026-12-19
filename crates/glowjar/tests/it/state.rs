@@ -35,8 +35,11 @@ View Search() {
 }
 "#;
 
-/// Answers `say(text, n)` with `text` repeated `n` times, after a while.
-struct Echo;
+/// Answers `say(text, n)` with `text` repeated `n` times, after a while,
+/// and, with a gate, only once the test opens it.
+struct Echo {
+    gate: Option<Arc<tokio::sync::Semaphore>>,
+}
 
 impl Controller for Echo {
     fn type_name(&self) -> &'static str {
@@ -52,14 +55,24 @@ impl Controller for Echo {
             [HostValue::Str(t), HostValue::Int(n)] => (t.clone(), usize::try_from(*n).unwrap_or(0)),
             _ => (String::new(), 0),
         };
+        let gate = self.gate.as_ref().map(Arc::clone);
         Box::pin(async move {
             tokio::time::sleep(Duration::from_millis(300)).await;
+            if let Some(gate) = gate {
+                // Closed only when the test drops the semaphore.
+                let _ = gate.acquire().await;
+            }
             Ok(HostValue::Str(text.repeat(times)))
         })
     }
 }
 
 fn attached(name: &str) -> (Glow, InspectedApp) {
+    attached_with(name, None)
+}
+
+/// [`attached`], with `say` held until `gate` has a permit.
+fn attached_with(name: &str, gate: Option<Arc<tokio::sync::Semaphore>>) -> (Glow, InspectedApp) {
     let mut glow = Glow::start_in(
         &scratch(name).join("data"),
         &run_dir(name),
@@ -68,7 +81,7 @@ fn attached(name: &str) -> (Glow, InspectedApp) {
         1400.0,
     );
     let mut registry = ControllerRegistry::new();
-    registry.insert(Arc::new(Echo));
+    registry.insert(Arc::new(Echo { gate }));
     let app = InspectedApp::start_with(&glow.run, "shop", SEARCH, (400.0, 300.0), Some(registry));
     glow.wait_until("the app", Duration::from_secs(2), |g| g.shows("Attach"));
     glow.streams = 2;
@@ -156,7 +169,10 @@ fn a_var_written_from_glowjar_changes_the_app() {
 
 #[test]
 fn the_calls_pane_shows_a_call_pending_then_answered() {
-    let (mut glow, app) = attached("state-calls");
+    // The call is held until the pane has shown it pending, so a loaded
+    // machine cannot answer it before the pane draws.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let (mut glow, app) = attached_with("state-calls", Some(Arc::clone(&gate)));
     glow.tap_control("Show the calls");
     glow.wait_until("the pane", Duration::from_secs(5), |g| {
         g.shows_containing("No calls yet")
@@ -166,6 +182,7 @@ fn the_calls_pane_shows_a_call_pending_then_answered() {
     app.press((60.0, 75.0));
     wait_for_named(&mut glow, "Echo.say pending 0 ms");
     assert!(glow.shows("(\"hello\", 2)"), "{:?}", glow.texts());
+    gate.add_permits(1);
     app_draws(&app, "said hellohello");
     let start = Instant::now();
     loop {
@@ -187,4 +204,17 @@ fn the_calls_pane_shows_a_call_pending_then_answered() {
         glow.apply();
     }
     assert!(glow.shows("\"hellohello\""), "{:?}", glow.texts());
+    // The pool's own times (RFC-0077 §5): it ran the call for as long as
+    // the test held it.
+    let ran = glow
+        .texts()
+        .into_iter()
+        .find(|t| t.ends_with(" ms on the pool"))
+        .unwrap_or_else(|| panic!("no pool times: {:?}", glow.texts()));
+    let ms: u64 = ran
+        .rsplit_once("ran ")
+        .and_then(|(_, rest)| rest.strip_suffix(" ms on the pool"))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{ran}"));
+    assert!(ms >= 250, "{ran}");
 }

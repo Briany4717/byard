@@ -3831,15 +3831,33 @@ impl Interpreter {
             // "Add": `todos = todos.push(…)` then `draft = ""`) writes every
             // `var` it names, not just the last expression's value.
             Expr::Lambda { params, body, .. } if params.is_empty() => self.eval_action(body),
+            // A `let` binds its value for the statements after it, as in a
+            // lowered block: on the argument stack, under a name lowering
+            // resolves there.
             Expr::Block(stmts, _) => {
-                let mut last = Value::Unit;
-                for stmt in stmts {
-                    last = self.eval_action(stmt)?;
-                    if RETURNING.with(std::cell::Cell::get) {
+                let shadowed = self.lambda_params.len();
+                let base = LAMBDA_ARGS.with(|args| args.borrow().len());
+                let mut last = Ok(Value::Unit);
+                for (i, stmt) in stmts.iter().enumerate() {
+                    if let Expr::Let { name, .. } = stmt {
+                        let value = if asks_whether(stmt, stmts.get(i + 1)) {
+                            self.probing(|s| s.eval_pure(stmt))
+                        } else {
+                            self.eval_pure(stmt)
+                        };
+                        LAMBDA_ARGS.with(|args| args.borrow_mut().push((name.clone(), value)));
+                        self.lambda_params.push(name.clone());
+                        last = Ok(Value::Unit);
+                    } else {
+                        last = self.eval_action(stmt);
+                    }
+                    if last.is_err() || RETURNING.with(std::cell::Cell::get) {
                         break;
                     }
                 }
-                Ok(last)
+                self.lambda_params.truncate(shadowed);
+                LAMBDA_ARGS.with(|args| args.borrow_mut().truncate(base));
+                last
             }
             Expr::If {
                 cond, then, els, ..

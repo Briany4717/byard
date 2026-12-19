@@ -981,6 +981,8 @@ impl Interpreter {
     /// In a program with windows each event goes to the surface it names, with
     /// that surface's hit test, hover and pointer capture (RFC-0068 §6).
     pub fn dispatch_events(&mut self, events: &[byard_core::InputEvent]) {
+        // RFC-0077 §5: a tool's writes land before this tick's input.
+        self.inspect_apply_writes();
         // RFC-0077 §4: while a tool picks, the pointer is the tool's.
         let filtered = self.inspect_filter_input(events);
         let events: &[byard_core::InputEvent] = &filtered;

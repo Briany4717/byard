@@ -9,13 +9,16 @@
 //! fresh `tree`. Nothing here ever waits on a client.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use byard_core::inspect::{Answer, ElementDetail, FrameRecord, Highlight, InspectChannel, Request};
+use byard_core::inspect::{
+    Answer, ElementDetail, FrameRecord, Highlight, InspectChannel, PageRequest, Request, VarWrite,
+};
 use byard_inspect_protocol::{
-    ElementInfo, LayoutInfo, MAX_LINE, Picked, Reason, Refused, ServerMessage, StyleValue,
-    encode_line,
+    ElementInfo, LayoutInfo, MAX_LINE, PageInfo, Picked, Reason, Refused, ServerMessage, StateInfo,
+    StyleValue, Wrote, encode_line,
 };
 use tokio::sync::Notify;
 
@@ -36,12 +39,24 @@ struct Client {
     /// The element whose layout and style it watches, by handle, and the
     /// `watch` to answer with the first detail sent.
     element: Option<(u32, Option<u64>)>,
-    /// What it asked the app to outline, by handle.
-    highlight: Vec<u32>,
-    /// Whether it asked for the first outlined element's layout tinted.
-    layout: bool,
+    /// What it asked the app to outline.
+    outline: Outline,
     /// Whether it is picking.
     picking: bool,
+    /// The view instances whose bindings it watches, each with the `watch`
+    /// to answer with the first state sent.
+    state: Vec<(u32, Option<u64>)>,
+    /// Whether it watches controller calls.
+    calls: bool,
+}
+
+/// What a client asked the app to outline.
+#[derive(Debug, Default)]
+struct Outline {
+    /// The elements, by handle.
+    keys: Vec<u32>,
+    /// Whether the first one's layout is tinted.
+    layout: bool,
 }
 
 #[derive(Debug)]
@@ -67,6 +82,14 @@ struct State {
     hovered: Option<u32>,
     /// A message for one or a few clients, kept for its capacity.
     line: Vec<u8>,
+    /// The last state the app sent of each watched instance, for a client
+    /// that starts watching one another client watches.
+    states: HashMap<u32, StateInfo>,
+    /// The writes and pages asked of the app, by the server's own request
+    /// id: the client and the request it answers.
+    asking: HashMap<u64, (u64, u64)>,
+    /// The next of the server's own request ids.
+    next_ask: u64,
 }
 
 /// What the app's logic thread was last asked for.
@@ -75,6 +98,8 @@ struct Asked {
     watch: Vec<u32>,
     highlight: Highlight,
     pick: bool,
+    state: Vec<u32>,
+    calls: bool,
 }
 
 /// What a watching client is owed besides the next frame's changes.
@@ -117,6 +142,9 @@ impl Hub {
                 asked: Asked::default(),
                 hovered: None,
                 line: Vec::new(),
+                states: HashMap::new(),
+                asking: HashMap::new(),
+                next_ask: 0,
             }),
             sessions: Cell::new(0),
             sessions_done: Notify::new(),
@@ -136,9 +164,10 @@ impl Hub {
             owed: Owed::Nothing,
             behind: None,
             element: None,
-            highlight: Vec::new(),
-            layout: false,
+            outline: Outline::default(),
             picking: false,
+            state: Vec::new(),
+            calls: false,
         });
         Ok(())
     }
@@ -179,8 +208,7 @@ impl Hub {
     pub(crate) fn highlight(&self, id: u64, keys: Vec<u32>, layout: bool) {
         let mut state = self.state.borrow_mut();
         if let Some(client) = state.clients.iter_mut().find(|c| c.id == id) {
-            client.highlight = keys;
-            client.layout = layout;
+            client.outline = Outline { keys, layout };
         }
         state.sync();
     }
@@ -198,6 +226,99 @@ impl Hub {
         }
         state.tree_kept(was);
         state.sync();
+    }
+
+    /// The client watches the bindings of view instance `inst`, answering
+    /// the `watch` `request` with the first state: now, when another client
+    /// already watches it, or when the app sends it.
+    pub(crate) fn watch_state(&self, id: u64, request: u64, inst: u32) {
+        let mut state = self.state.borrow_mut();
+        let known = state.states.get(&inst).cloned();
+        let State { clients, line, .. } = &mut *state;
+        if let Some(client) = clients.iter_mut().find(|c| c.id == id) {
+            client.state.retain(|(i, _)| *i != inst);
+            match known {
+                Some(mut info) => {
+                    info.id = Some(request);
+                    line.clear();
+                    if encode_line(&ServerMessage::State(info), line).is_ok() {
+                        client.outbox.try_push(line);
+                    }
+                    client.state.push((inst, None));
+                }
+                None => client.state.push((inst, Some(request))),
+            }
+        }
+        state.sync();
+    }
+
+    /// The client stops watching instance `inst`, or every instance.
+    pub(crate) fn unwatch_state(&self, id: u64, inst: Option<u32>) {
+        let mut state = self.state.borrow_mut();
+        if let Some(client) = state.clients.iter_mut().find(|c| c.id == id) {
+            client
+                .state
+                .retain(|(i, _)| inst.is_some_and(|inst| inst != *i));
+        }
+        state.sync();
+    }
+
+    /// The client starts or stops watching controller calls.
+    pub(crate) fn watch_calls(&self, id: u64, on: bool) {
+        let mut state = self.state.borrow_mut();
+        if let Some(client) = state.clients.iter_mut().find(|c| c.id == id) {
+            client.calls = on;
+        }
+        state.sync();
+    }
+
+    /// Asks the app to write `value` to the `var` `name` of instance `inst`,
+    /// for the client's `request`, or says why the value cannot be written.
+    pub(crate) fn write_var(
+        &self,
+        id: u64,
+        request: u64,
+        inst: u32,
+        name: String,
+        value: &serde_json::Value,
+    ) -> Result<(), String> {
+        let value = crate::wire::from_json(value)?;
+        let mut state = self.state.borrow_mut();
+        let ask = state.ask(id, request);
+        let write = VarWrite {
+            id: ask,
+            inst,
+            name,
+            value,
+        };
+        if state.channel.request(Request::Write(Box::new(write))) {
+            Ok(())
+        } else {
+            state.asking.remove(&ask);
+            Err("the app has too many requests waiting".to_owned())
+        }
+    }
+
+    /// Asks the app for the next page of the long value `of` names, from
+    /// `from`, for the client's `request`.
+    pub(crate) fn more(&self, id: u64, request: u64, of: &str, from: u64) -> Result<(), String> {
+        let (inst, name) = byard_inspect_protocol::state::paged(of)
+            .ok_or_else(|| format!("`{of}` names no binding of a view instance"))?;
+        let from = usize::try_from(from).map_err(|_| format!("{from} is past any value"))?;
+        let mut state = self.state.borrow_mut();
+        let ask = state.ask(id, request);
+        let page = PageRequest {
+            id: ask,
+            inst,
+            name: name.to_owned(),
+            from,
+        };
+        if state.channel.request(Request::More(Box::new(page))) {
+            Ok(())
+        } else {
+            state.asking.remove(&ask);
+            Err("the app has too many requests waiting".to_owned())
+        }
     }
 
     /// The client starts watching the tree. It is sent the whole tree, now if
@@ -420,10 +541,10 @@ impl State {
             highlight.uids.push(uid);
         } else {
             for client in &self.clients {
-                highlight.layout |= client.layout && highlight.uids.is_empty();
+                highlight.layout |= client.outline.layout && highlight.uids.is_empty();
                 highlight
                     .uids
-                    .extend(client.highlight.iter().filter_map(|&h| tree.uid_of(h)));
+                    .extend(client.outline.keys.iter().filter_map(|&h| tree.uid_of(h)));
             }
         }
         if watch != self.asked.watch {
@@ -437,6 +558,85 @@ impl State {
         if pick != self.asked.pick {
             self.channel.request(Request::Pick(pick));
             self.asked.pick = pick;
+        }
+        let mut insts: Vec<u32> = self
+            .clients
+            .iter()
+            .flat_map(|c| c.state.iter().map(|(inst, _)| *inst))
+            .collect();
+        insts.sort_unstable();
+        insts.dedup();
+        if insts != self.asked.state {
+            self.states.retain(|inst, _| insts.contains(inst));
+            self.channel.request(Request::State(insts.clone()));
+            self.asked.state = insts;
+        }
+        let calls = self.clients.iter().any(|c| c.calls);
+        if calls != self.asked.calls {
+            self.channel.request(Request::Calls(calls));
+            self.asked.calls = calls;
+        }
+    }
+
+    /// A request id of the server's own, for a client's `request`.
+    fn ask(&mut self, client: u64, request: u64) -> u64 {
+        self.next_ask += 1;
+        self.asking.insert(self.next_ask, (client, request));
+        self.next_ask
+    }
+
+    /// Sends `message` to the client `id`, if it is still here.
+    fn send_to(&mut self, id: u64, message: &ServerMessage) {
+        let Some(client) = self.clients.iter().find(|c| c.id == id) else {
+            return;
+        };
+        self.line.clear();
+        if encode_line(message, &mut self.line).is_ok() {
+            client.outbox.try_push(&self.line);
+        }
+    }
+
+    /// Sends a watched instance's state to the clients that watch it.
+    fn send_state(&mut self, info: StateInfo) {
+        let inst = info.inst;
+        // Written once for every client past its first state.
+        let mut shared: Option<Vec<u8>> = None;
+        for client in &mut self.clients {
+            let Some((_, request)) = client.state.iter_mut().find(|(i, _)| *i == inst) else {
+                continue;
+            };
+            if let Some(id) = request.take() {
+                // The first state of a watch names it.
+                let mut first = info.clone();
+                first.id = Some(id);
+                self.line.clear();
+                if encode_line(&ServerMessage::State(first), &mut self.line).is_ok() {
+                    client.outbox.try_push(&self.line);
+                }
+                continue;
+            }
+            if shared.is_none() {
+                let mut bytes = Vec::new();
+                if encode_line(&ServerMessage::State(info.clone()), &mut bytes).is_err() {
+                    return;
+                }
+                shared = Some(bytes);
+            }
+            if let Some(bytes) = &shared {
+                client.outbox.try_push(bytes);
+            }
+        }
+        self.states.insert(inst, info);
+    }
+
+    /// Sends a call's event to the clients that watch calls.
+    fn send_call(&mut self, info: byard_inspect_protocol::CallInfo) {
+        self.line.clear();
+        if encode_line(&ServerMessage::Call(info), &mut self.line).is_err() {
+            return;
+        }
+        for client in self.clients.iter().filter(|c| c.calls) {
+            client.outbox.try_push(&self.line);
         }
     }
 
@@ -458,6 +658,30 @@ impl State {
                     self.asked.pick = false;
                     self.sync();
                 }
+                Answer::State(state) => self.send_state(crate::wire::state_info(&state)),
+                Answer::Wrote { id, refused } => {
+                    if let Some((client, request)) = self.asking.remove(&id) {
+                        let wrote = Wrote {
+                            id: request,
+                            refused,
+                        };
+                        self.send_to(client, &ServerMessage::Wrote(wrote));
+                    }
+                }
+                Answer::Page(page) => {
+                    if let Some((client, request)) = self.asking.remove(&page.id) {
+                        let info = PageInfo {
+                            id: request,
+                            from: page.from as u64,
+                            value: page
+                                .page
+                                .as_ref()
+                                .map_or(serde_json::Value::Null, crate::wire::to_json),
+                        };
+                        self.send_to(client, &ServerMessage::Page(info));
+                    }
+                }
+                Answer::Call(event) => self.send_call(crate::wire::call_info(&event)),
             }
         }
     }

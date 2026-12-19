@@ -20,7 +20,16 @@ fn the_server_says_who_it_is_before_anything() {
     assert_eq!(server.project, "/home/ana/stockroom");
     assert_eq!(server.entry, "src/main.byd");
     assert_eq!(server.encodings, ["json"]);
-    assert_eq!(server.features, [Feature::Tree, Feature::Pick]);
+    assert_eq!(
+        server.features,
+        [
+            Feature::Tree,
+            Feature::State,
+            Feature::Calls,
+            Feature::Write,
+            Feature::Pick
+        ]
+    );
     assert_eq!(server.byard, env!("CARGO_PKG_VERSION"));
 }
 
@@ -125,9 +134,8 @@ fn a_malformed_message_is_refused_and_the_session_goes_on() {
 #[test]
 fn a_request_needs_a_feature_the_session_has() {
     let app = App::start("feature");
-    // The client asks for `write`; the server does not offer it, so the
-    // session does not have it.
-    let mut client = app.connect(vec![Feature::Tree, Feature::Write]);
+    // The client did not ask for `write`, so the session does not have it.
+    let mut client = app.connect(vec![Feature::Tree]);
     client
         .send(&ClientMessage::WriteVar {
             id: 5,

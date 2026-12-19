@@ -12,4 +12,5 @@ mod security;
 // these tests rely on a read timeout to watch.
 #[cfg(unix)]
 mod slow_client;
+mod state;
 mod tree;

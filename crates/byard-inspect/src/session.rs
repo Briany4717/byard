@@ -308,48 +308,7 @@ fn respond(
             Some(feature) if !features.contains(&feature) => {
                 Some(Refused::feature(request, tag, feature))
             }
-            Some(_) => match message {
-                ClientMessage::Watch {
-                    id: request,
-                    what: Watch::Tree,
-                    ..
-                } => {
-                    session.hub.watch_tree(id, request);
-                    None
-                }
-                ClientMessage::Unwatch {
-                    what: Watch::Tree, ..
-                } => {
-                    session.hub.unwatch_tree(id);
-                    None
-                }
-                ClientMessage::Watch {
-                    id: request,
-                    what: Watch::Element,
-                    key: Some(handle),
-                } => {
-                    session.hub.watch_element(id, request, handle);
-                    None
-                }
-                ClientMessage::Unwatch {
-                    what: Watch::Element,
-                    ..
-                } => {
-                    session.hub.unwatch_element(id);
-                    None
-                }
-                ClientMessage::Pick { on, .. } => {
-                    session.hub.pick(id, on);
-                    None
-                }
-                ClientMessage::Highlight { keys, layout, .. } => {
-                    session.hub.highlight(id, keys, layout);
-                    None
-                }
-                // Known and allowed, and not answered by this version of
-                // the server: a view's state, calls, writes and telemetry.
-                _ => Some(Refused::new(Reason::Unsupported)),
-            },
+            Some(_) => route(message, session, id, answer),
         },
     };
     if let Some(mut refused) = refused {
@@ -358,6 +317,112 @@ fn respond(
         let _ = encode_line(&ServerMessage::Refused(refused), answer);
     }
     Next::Read
+}
+
+/// Does what an allowed request asks, or says why it is refused. A write
+/// whose value cannot be written is answered in `answer` here.
+fn route(
+    message: ClientMessage,
+    session: &Session,
+    id: u64,
+    answer: &mut Vec<u8>,
+) -> Option<Refused> {
+    match message {
+        ClientMessage::Watch {
+            id: request,
+            what: Watch::Tree,
+            ..
+        } => {
+            session.hub.watch_tree(id, request);
+            None
+        }
+        ClientMessage::Unwatch {
+            what: Watch::Tree, ..
+        } => {
+            session.hub.unwatch_tree(id);
+            None
+        }
+        ClientMessage::Watch {
+            id: request,
+            what: Watch::Element,
+            key: Some(handle),
+        } => {
+            session.hub.watch_element(id, request, handle);
+            None
+        }
+        ClientMessage::Unwatch {
+            what: Watch::Element,
+            ..
+        } => {
+            session.hub.unwatch_element(id);
+            None
+        }
+        ClientMessage::Pick { on, .. } => {
+            session.hub.pick(id, on);
+            None
+        }
+        ClientMessage::Highlight { keys, layout, .. } => {
+            session.hub.highlight(id, keys, layout);
+            None
+        }
+        ClientMessage::Watch {
+            id: request,
+            what: Watch::State,
+            key: Some(inst),
+        } => {
+            session.hub.watch_state(id, request, inst);
+            None
+        }
+        ClientMessage::Unwatch {
+            what: Watch::State,
+            key,
+            ..
+        } => {
+            session.hub.unwatch_state(id, key);
+            None
+        }
+        ClientMessage::Watch {
+            what: Watch::Calls, ..
+        } => {
+            session.hub.watch_calls(id, true);
+            None
+        }
+        ClientMessage::Unwatch {
+            what: Watch::Calls, ..
+        } => {
+            session.hub.watch_calls(id, false);
+            None
+        }
+        ClientMessage::WriteVar {
+            id: request,
+            instance,
+            name,
+            value,
+        } => {
+            // A value that cannot be written is answered as a write
+            // the app refused, with why.
+            if let Err(why) = session.hub.write_var(id, request, instance, name, &value) {
+                let wrote = byard_inspect_protocol::Wrote {
+                    id: request,
+                    refused: Some(why),
+                };
+                let _ = encode_line(&ServerMessage::Wrote(wrote), answer);
+            }
+            None
+        }
+        ClientMessage::More {
+            id: request,
+            of,
+            from,
+        } => session
+            .hub
+            .more(id, request, &of, from)
+            .err()
+            .map(|_| Refused::new(Reason::NotFound)),
+        // Known and allowed, and not answered by this version of
+        // the server: telemetry and the trace.
+        _ => Some(Refused::new(Reason::Unsupported)),
+    }
 }
 
 #[cfg(test)]

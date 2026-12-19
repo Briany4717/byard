@@ -14,6 +14,7 @@
 //!   it.
 //! - [`detail`]: an element's layout and resolved style, and what picking
 //!   found.
+//! - [`state`]: view state and controller calls, and how a value reads.
 //! - [`mirror`]: a client's copy of the tree, kept up to date from those
 //!   messages.
 //! - [`codec`]: JSON lines: [`encode_line`], [`decode_client`],
@@ -37,6 +38,7 @@ pub mod detail;
 pub mod discovery;
 pub mod message;
 pub mod mirror;
+pub mod state;
 mod sys;
 pub mod tree;
 pub mod version;
@@ -52,6 +54,7 @@ pub use message::{
     ClientHello, ClientMessage, Feature, Reason, Refused, ServerHello, ServerMessage, Watch,
 };
 pub use mirror::{Mirror, MirrorError};
+pub use state::{BindingInfo, CallInfo, PageInfo, StateInfo, Wrote};
 pub use tree::{Element, FileEntry, Instance, Op, Ops, Origin, ROOT, Row, Span, Tree};
 pub use version::{PROTOCOL, Version, negotiate};
 

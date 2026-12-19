@@ -19,6 +19,16 @@ use crate::hub::Hub;
 use crate::session::{self, Session};
 use crate::transport::{self, Listener};
 
+/// What this server answers (RFC-0077 §1): the tree, an instance's state,
+/// controller calls, writes to a `var` and picking. Telemetry is not offered
+/// yet.
+const OFFERED: [Feature; 5] = [
+    Feature::Tree,
+    Feature::State,
+    Feature::Calls,
+    Feature::Write,
+    Feature::Pick,
+];
 /// What one server allows each client and all of them together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -245,7 +255,7 @@ impl InspectServer {
             project,
             entry,
             encodings: vec![JSON.to_owned()],
-            features: vec![Feature::Tree, Feature::Pick],
+            features: OFFERED.to_vec(),
         };
 
         let wake = Arc::new(Notify::new());

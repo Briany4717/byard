@@ -100,10 +100,16 @@ fn show_value(value: &Value, colour: bool) -> String {
 }
 
 impl Interpreter {
-    /// Takes the server's requests, if any wait, and does what they ask.
-    /// Called at the start of a frame; costs one relaxed load when none wait.
+    /// Takes the server's requests, if any wait, and does what they ask, then
+    /// sends the state clients watch. Called at the start of a frame; costs
+    /// one relaxed load and a length check when nothing waits.
     pub(super) fn inspect_serve(&mut self) {
         self.inspect.service.repaint = false;
+        self.inspect_take_requests();
+        self.inspect_send_state();
+    }
+
+    fn inspect_take_requests(&mut self) {
         let Some(channel) = self.inspect.channel.as_ref() else {
             return;
         };
@@ -113,6 +119,10 @@ impl Interpreter {
         let mut requests = std::mem::take(&mut self.inspect.service.requests);
         channel.take_requests(&mut requests);
         for request in requests.drain(..) {
+            let Some(request) = self.inspect.state.take(request) else {
+                self.inspect.service.repaint = true;
+                continue;
+            };
             let service = &mut self.inspect.service;
             match request {
                 Request::Watch(uids) => {
@@ -121,6 +131,8 @@ impl Interpreter {
                 }
                 Request::Highlight(highlight) => service.highlight = highlight,
                 Request::Pick(on) => service.picking = on,
+                // Taken by the state service above.
+                Request::State(_) | Request::Write(_) | Request::More(_) | Request::Calls(_) => {}
             }
             service.repaint = true;
         }

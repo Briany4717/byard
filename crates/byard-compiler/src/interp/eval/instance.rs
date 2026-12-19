@@ -999,6 +999,7 @@ impl Interpreter {
         let path = self.inspect_enter_instance(self.cur_inst, caller_inst, &el.name, el.span);
         let nodes = self.lower_scope(body, known_views);
         self.inspect_restore(path);
+        self.inspect_note_bindings(self.cur_inst, snapshot, &callee.params);
         self.slot_stack.pop();
         self.ctx_chain = outer_contexts;
         self.cur_inst = caller_inst;

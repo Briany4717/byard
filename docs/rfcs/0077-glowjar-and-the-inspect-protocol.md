@@ -268,6 +268,17 @@ closing).
 Every request carries an `id` chosen by the client, and the answer echoes it. Pushes
 carry none.
 
+*As built (1.1 and 1.2):* version 1.1 adds `window` (the window's logical size) to
+`tree` and to the `ops` that change it, the `for` row an element was drawn in (an
+optional eighth field of an element, `[span, slot]`, and the `row` op), `layout` on
+`highlight`, the `element` and `picked` answers of §3 and §4, and a client's `bye`, which
+the server answers with `bye` and then closes, so a client that leaves does not wait for
+a read to time out. Version 1.2 adds `state`, `wrote`, `page` and `call` (§5). A write
+the app cannot take is answered with `wrote` naming why in `refused` rather than with a
+`refused` message, since `refused` has no field for a free-form reason; `more` that
+names no binding is `refused` with `not_found`. The server offers `tree`, `state`,
+`calls`, `write` and `pick`; `telemetry` and `trace` are not served yet.
+
 **Refusals.** A `refused` names its `reason` and what it was about: `protocol` (with
 `server` and `client`, then the connection closes), `clients` and `line` (with `limit`,
 then the connection closes), `handshake` (a first line that is not a `hello`, one that
@@ -495,6 +506,13 @@ for one element at a time (`watch element`), which is what the inspector shows:
 
 A watched element is sent again when its layout or style changes, and not otherwise.
 
+*As built (G13):* the style is gathered where the frame's walk reaches the watched
+element, from the attributes it was lowered with, not by running the resolver again.
+An active state block wins over a value written on the element, as the resolver applies
+them, so the tiers read theme, spread style, inline, then state. A value is sent as it
+reads (`#RRGGBB` for a colour, `(horizontal: 12)` for a tuple) with the span of the
+attribute that set it.
+
 ### 4. Pick, highlight and open in editor
 
 Issues: G13; the editor's side in G16.
@@ -586,6 +604,17 @@ and the check is one branch. Records go to the server through a bounded channel 
 4096 entries that drops the oldest when full, and Glowjar shows a gap where it did.
 Glowjar's call timeline filters by controller and method, and draws a pending call as
 a bar that grows until its result is applied.
+
+*As built (G14):* each view instance's bindings (names and the ids of their signals
+and memos, no values) are kept as lowering leaves them, while inspect is enabled: one
+list per instance, written when the instance is lowered, nothing per frame. Their
+values are read on a frame only while a client watches the instance, and the instance
+is sent when what it read differs from what was last sent: comparing the few values of
+one instance costs less than following the reactive graph's marks for it. A cut value
+is paged with `more` whose `of` is `state.<instance>.<name>`. The call log records,
+on the logic thread, the dispatch with its arguments, each stream item, and the answer
+or the error, each timed from when the log was turned on; the pool's own start and
+finish times are not recorded yet. Controller fields (Q4) are not shown yet.
 
 ### 6. Telemetry, reloads and faults
 

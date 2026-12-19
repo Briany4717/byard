@@ -23,8 +23,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crossbeam_channel::{Receiver, Sender, TrySendError};
 
 pub mod service;
+pub mod state;
 
 pub use service::{Answer, ElementDetail, Highlight, LayoutDetail, Request, StyleEntry, Tier};
+pub use state::{
+    Binding, BindingKind, CallEvent, CallPhase, InstanceState, LIST_PAGE, Page, PageRequest, Shown,
+    TEXT_PAGE, VarWrite,
+};
 
 /// A name for an element that survives a reload and a `when` remount: a hash
 /// of its structural path (RFC-0077 §2, "Keys").

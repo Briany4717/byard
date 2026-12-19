@@ -52,6 +52,7 @@ mod follow;
 mod forced;
 mod inspect;
 mod inspect_service;
+mod inspect_state;
 mod instance;
 mod kept_state;
 mod layout;
@@ -3354,6 +3355,8 @@ impl Interpreter {
         if has_slots {
             self.slot_stack.pop();
         }
+        // RFC-0077 §5: the root view's bindings, for a tool to watch.
+        self.inspect_note_bindings(0, 0, &view.params);
         nodes
     }
 }

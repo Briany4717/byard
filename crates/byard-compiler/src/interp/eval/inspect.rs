@@ -157,6 +157,11 @@ pub(super) struct Inspect {
     watched: bool,
     /// What the server asked for beyond the record (`inspect_service.rs`).
     pub(super) service: super::inspect_service::Service,
+    /// Each view instance's bindings as lowering left them, by instance
+    /// (`0` the root view), while inspect is enabled (RFC-0077 §5).
+    pub(super) bindings: Vec<Vec<super::inspect_state::Bound>>,
+    /// What clients watch of state and calls.
+    pub(super) state: super::inspect_state::StateService,
 }
 
 impl Inspect {

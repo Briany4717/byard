@@ -330,13 +330,21 @@ pub enum ServerMessage {
     Element(ElementInfo),
     /// What is under the pointer while picking. Since 1.1.
     Picked(Picked),
+    /// A watched view instance's bindings. Since 1.2.
+    State(crate::state::StateInfo),
+    /// The answer to `write_var`. Since 1.2.
+    Wrote(crate::state::Wrote),
+    /// A page of a long value, the answer to `more`. Since 1.2.
+    Page(crate::state::PageInfo),
+    /// An event of a controller call. Since 1.2.
+    Call(crate::state::CallInfo),
 }
 
 impl ServerMessage {
     /// Every `t` this version knows.
     pub const TAGS: &'static [&'static str] = &[
         "hello", "refused", "files", "tree", "ops", "dropped", "unknown", "bye", "element",
-        "picked",
+        "picked", "state", "wrote", "page", "call",
     ];
 }
 

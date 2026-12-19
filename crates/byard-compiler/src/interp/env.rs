@@ -410,6 +410,13 @@ impl<'p> Env<'p> {
         self.bindings.len()
     }
 
+    /// The bindings pushed since the environment held `len` of its own, in
+    /// the order they were pushed.
+    #[must_use]
+    pub fn since(&self, len: usize) -> &[(Symbol, Value)] {
+        self.bindings.get(len..).unwrap_or(&[])
+    }
+
     /// Whether this environment has no bindings of its own.
     #[must_use]
     pub fn is_empty(&self) -> bool {

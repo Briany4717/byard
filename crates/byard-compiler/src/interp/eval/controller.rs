@@ -39,6 +39,7 @@ use byard_core::bridge::{
     CallHandle, ControllerId, ControllerReply, Dispatcher, HostValue, StreamEnd, StreamError,
     StreamItem, TimerHandle, TimerTick,
 };
+use byard_core::inspect::{CallPhase, Shown};
 use byard_core::relay::IoResult;
 
 use crate::diagnostics::{CompileError, Span};
@@ -935,6 +936,18 @@ impl Interpreter {
             if call.call_latest && continuation != 0 {
                 self.bridge.latest_calls.insert(latest_key, continuation);
             }
+            // RFC-0077 §5: one branch while no tool watches calls.
+            if self.inspect.state.calls.is_some() {
+                self.inspect_log_dispatch(&super::inspect_state::DispatchedCall {
+                    controller: call.controller,
+                    method: &call.method,
+                    args: &call.args,
+                    continuation,
+                    stream: is_stream,
+                    inst: call.inst,
+                    span: call.span,
+                });
+            }
             let handle = if is_stream {
                 dispatcher.spawn_stream(call.controller, call.method, call.args, continuation)
             } else {
@@ -1077,6 +1090,13 @@ impl Interpreter {
         for (index, result) in results.into_iter().enumerate() {
             let result = match result.downcast::<ControllerReply>() {
                 Ok(reply) => {
+                    if self.inspect.state.calls.is_some() {
+                        let phase = match &reply.result {
+                            Ok(value) => CallPhase::Done(Shown::from_host(value)),
+                            Err(error) => CallPhase::Failed(Shown::from_host(error)),
+                        };
+                        self.inspect_log_answer(reply.continuation_id, phase, true);
+                    }
                     applied |= self.resume(reply.continuation_id, reply.result);
                     continue;
                 }
@@ -1090,6 +1110,10 @@ impl Interpreter {
                     {
                         continue;
                     }
+                    if self.inspect.state.calls.is_some() {
+                        let phase = CallPhase::Item(Shown::from_host(&item.item));
+                        self.inspect_log_answer(item.continuation_id, phase, false);
+                    }
                     applied |= self.stream_item(*item);
                     continue;
                 }
@@ -1097,6 +1121,13 @@ impl Interpreter {
             };
             let result = match result.downcast::<StreamEnd>() {
                 Ok(end) => {
+                    if self.inspect.state.calls.is_some() {
+                        self.inspect_log_answer(
+                            end.continuation_id,
+                            CallPhase::Done(Shown::Unit),
+                            true,
+                        );
+                    }
                     applied |= self.stream_end(*end);
                     continue;
                 }
@@ -1104,6 +1135,10 @@ impl Interpreter {
             };
             let result = match result.downcast::<StreamError>() {
                 Ok(error) => {
+                    if self.inspect.state.calls.is_some() {
+                        let phase = CallPhase::Failed(Shown::from_host(&error.error));
+                        self.inspect_log_answer(error.continuation_id, phase, true);
+                    }
                     applied |= self.stream_error(*error);
                     continue;
                 }

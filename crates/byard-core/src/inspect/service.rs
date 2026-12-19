@@ -14,6 +14,7 @@
 //! is enabled.
 
 use super::FileSpan;
+use super::state::{CallEvent, InstanceState, Page, PageRequest, VarWrite};
 
 /// What the server asks the logic thread.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,6 +29,19 @@ pub enum Request {
     /// window are answered with [`Answer::Pointer`] and not delivered to the
     /// app, and `Escape` ends it ([`Answer::PickEnded`]).
     Pick(bool),
+    /// The view instances whose bindings a client watches, `0` for the root
+    /// view. Each is answered with an [`Answer::State`] on the next frame and
+    /// again on every frame in which one of its values changed. Empty stops
+    /// it.
+    State(Vec<u32>),
+    /// Write a `var` at the start of the next tick, as an action would.
+    /// Answered with [`Answer::Wrote`].
+    Write(Box<VarWrite>),
+    /// The next page of a long value: answered with [`Answer::Page`].
+    More(Box<PageRequest>),
+    /// Turns the call log on or off: while on, each controller call is
+    /// answered with [`Answer::Call`] events.
+    Calls(bool),
 }
 
 /// What the app outlines in its window, as a layer above everything it draws
@@ -67,6 +81,19 @@ pub enum Answer {
     },
     /// Picking ended in the app's window (`Escape`).
     PickEnded,
+    /// The bindings of a watched view instance.
+    State(Box<InstanceState>),
+    /// A `var` write was applied, or why it was not.
+    Wrote {
+        /// The request it answers.
+        id: u64,
+        /// Why it was refused, or `None` when it was written.
+        refused: Option<String>,
+    },
+    /// A page of a long value.
+    Page(Box<Page>),
+    /// Something happened to a controller call.
+    Call(Box<CallEvent>),
 }
 
 /// One element's layout and resolved style (RFC-0077 §3, "Layout and resolved

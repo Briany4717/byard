@@ -50,6 +50,7 @@ mod outbox;
 mod server;
 mod session;
 mod transport;
+mod wire;
 
 pub use diff::TreeState;
 pub use server::{InspectServer, Limits, ServerConfig, StartError};

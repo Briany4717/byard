@@ -43,7 +43,7 @@ impl std::fmt::Display for Version {
 }
 
 /// The version this crate speaks.
-pub const PROTOCOL: Version = Version::new(1, 1);
+pub const PROTOCOL: Version = Version::new(1, 2);
 
 /// The version a session runs at: the lower minor of the two, when the
 /// majors match, or `None` when they differ and the server refuses.

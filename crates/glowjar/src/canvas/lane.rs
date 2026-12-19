@@ -200,7 +200,7 @@ impl Worker {
     }
 
     /// Makes this lane's cells `plan`, reusing those already running.
-    fn apply(&mut self, program: &Resolved, change: Option<&Change>, plan: Vec<Planned>) {
+    fn apply(&mut self, program: &Arc<Resolved>, change: Option<&Change>, plan: Vec<Planned>) {
         let mut old: HashMap<String, Entry> =
             self.entries.drain(..).map(|e| (e.id.clone(), e)).collect();
         let mut entries = Vec::with_capacity(plan.len());
@@ -253,6 +253,7 @@ impl Worker {
     /// Draws a frame of every cell that is busy, and hands the frames over.
     fn step(&mut self) {
         let mut wakes = Vec::new();
+        let mut drew = false;
         for entry in &mut self.entries {
             if !entry.busy {
                 continue;
@@ -304,6 +305,13 @@ impl Worker {
                         f32::from(u16::try_from(entry.variant.size.1).unwrap_or(u16::MAX)),
                     );
                     std::mem::swap(&mut slot.record, &mut entry.record);
+                    if slot
+                        .program
+                        .as_ref()
+                        .is_none_or(|p| !Arc::ptr_eq(p, cell.program()))
+                    {
+                        slot.program = Some(Arc::clone(cell.program()));
+                    }
                     let old = slot.frame.replace(Arc::new(frame));
                     // The frame before, when nothing holds it any more, is
                     // drawn into next time rather than a new one made.
@@ -311,6 +319,7 @@ impl Worker {
                     if let Some(wake) = &slot.wake {
                         wakes.push(wake.clone());
                     }
+                    drew = true;
                     if changed {
                         self.out.republish(&slot.state);
                     }
@@ -323,6 +332,9 @@ impl Worker {
                     self.out.republish(&slot.state);
                 }
             }
+        }
+        if !wakes.is_empty() || drew {
+            self.out.note_drawn();
         }
         for wake in wakes {
             wake.view();
@@ -341,7 +353,7 @@ enum Ended {
 /// Starts or reloads `entry`'s preview on `program`.
 fn run_cell(
     entry: &mut Entry,
-    program: &Resolved,
+    program: &Arc<Resolved>,
     preview: &byard_compiler::preview::Preview,
     change: Option<&Change>,
     own: &mut Vec<(Arc<Vec<ViewDecl>>, ProgramChange)>,

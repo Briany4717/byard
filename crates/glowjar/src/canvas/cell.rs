@@ -33,9 +33,10 @@ pub struct Cell {
     interp: Interpreter,
     /// What the interpreter lowers: the preview's call.
     tree: Vec<RenderNode>,
-    /// The program's views as the cell last loaded them, for the next diff:
-    /// shared with every cell of the same program.
-    views: Arc<Vec<ViewDecl>>,
+    /// The program as the cell last lowered it: its views, for the next
+    /// diff, and its sources, which the spans of the cell's record are in.
+    /// Shared with every cell of the same program.
+    program: Arc<Resolved>,
     /// The preview as the cell last ran it.
     preview: Preview,
     variant: Variant,
@@ -61,7 +62,7 @@ impl Cell {
     /// The errors lowering the preview raised, as `byard check` would give
     /// them: the preview is then not drawn.
     pub fn start(
-        resolved: &Resolved,
+        resolved: &Arc<Resolved>,
         preview: &Preview,
         variant: Variant,
     ) -> Result<Self, Vec<byard_compiler::CompileError>> {
@@ -88,7 +89,7 @@ impl Cell {
         Ok(Self {
             interp,
             tree,
-            views: Arc::clone(&resolved.views),
+            program: Arc::clone(resolved),
             preview: preview.clone(),
             variant,
             channel,
@@ -100,7 +101,14 @@ impl Cell {
     /// worked out from.
     #[must_use]
     pub fn views(&self) -> &Arc<Vec<ViewDecl>> {
-        &self.views
+        &self.program.views
+    }
+
+    /// The program the cell last lowered, whose sources its record's spans
+    /// are in.
+    #[must_use]
+    pub fn program(&self) -> &Arc<Resolved> {
+        &self.program
     }
 
     /// Whether `preview`, after `change`, can be reloaded into this cell
@@ -126,7 +134,7 @@ impl Cell {
     /// The errors lowering raised.
     pub fn reload(
         &mut self,
-        resolved: &Resolved,
+        resolved: &Arc<Resolved>,
         preview: &Preview,
         change: &ProgramChange,
     ) -> Result<bool, Vec<byard_compiler::CompileError>> {
@@ -145,7 +153,7 @@ impl Cell {
         if !self.interp.errors().is_empty() {
             return Err(self.interp.errors().to_vec());
         }
-        self.views = Arc::clone(new_views);
+        self.program = Arc::clone(resolved);
         self.preview.clone_from(preview);
         Ok(true)
     }

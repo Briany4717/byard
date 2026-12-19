@@ -175,6 +175,7 @@ impl Glow {
         if let Some(host) = designer.host() {
             shared.insert(host);
         }
+        shared.insert(designer.selection());
         registry.insert(Arc::new(designer));
         register_canvas();
         let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
@@ -258,13 +259,13 @@ impl Glow {
 
     /// Waits until every call the views made has been answered. The
     /// running-apps stream stays open for as long as Glowjar runs, and the
-    /// canvas's for as long as the canvas is shown, so those are the calls
-    /// left outstanding.
+    /// canvas's two (its previews and its selection) for as long as the
+    /// canvas is shown, so those are the calls left outstanding.
     pub fn answer_all(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let applied = self.apply();
-            let streams = 1 + usize::from(self.canvas_shown());
+            let streams = 1 + 2 * usize::from(self.canvas_shown());
             if !applied && self.interp.outstanding_continuations() <= streams {
                 return;
             }

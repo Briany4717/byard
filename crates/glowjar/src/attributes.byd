@@ -1,0 +1,566 @@
+// The selected element on the canvas (RFC-0078 §2): its outline and handles
+// on its preview, and the Attributes panel beside the canvas, where its
+// attributes are changed. Every change is one edit of the file, written by
+// the `Designer` controller; an attribute set by an expression is shown
+// with its text and locked.
+
+// The outline, the handles and the hover outline of the selection, drawn
+// over the preview `cell` at `zoom`.
+View SelectionLayer(state: Inspected, zoom: Float) {
+    inject Theme as t
+    inject Desk as desk
+    inject Designer as designer
+    inject Do as act
+
+    ZStack #[alignment: top_start, a11y_hidden: true] {
+        for area in state.hover key "{area.x},{area.y}" {
+            Box #[
+                ml: area.x * zoom,
+                mt: area.y * zoom,
+                width: area.w * zoom,
+                height: area.h * zoom,
+                border: t.accent.alpha(0.5),
+                border_width: 1,
+            ] {}
+        }
+        for area in state.others key "{area.x},{area.y}" {
+            Box #[
+                ml: area.x * zoom,
+                mt: area.y * zoom,
+                width: area.w * zoom,
+                height: area.h * zoom,
+                border: t.accent,
+                border_width: 1,
+            ] {}
+        }
+        when state.selected {
+            Box #[
+                ml: state.x * zoom,
+                mt: state.y * zoom,
+                width: state.w * zoom,
+                height: state.h * zoom,
+                border: t.accent,
+                border_width: 2,
+            ] {}
+            // What it is and its size, above its top left corner, as a
+            // design tool labels a selection.
+            Row #[
+                ml: state.x * zoom,
+                mt: (state.y * zoom - 18).max(0),
+                height: 16,
+                p: (horizontal: 4),
+                gap: 4,
+                align: center,
+                radius: 3,
+                bg: t.accent,
+            ] {
+                Text(state.kind) #[typo: t.uiSmall, color: t.onAccent, wrap: false]
+                Text(
+                    state.dragging != ""
+                        ? "{state.dragging} {state.dragValue}"
+                        : "{state.w.round()} × {state.h.round()}",
+                ) #[typo: t.uiSmall, color: t.onAccent.alpha(0.8), wrap: false]
+            }
+            when state.locked == "" {
+                for h in state.handles key h.name {
+                    HandleDot(handle: h, zoom: zoom)
+                }
+            }
+        }
+    }
+}
+
+// One handle: a small square that changes its attribute as it is dragged
+// and writes it once, when it is let go.
+View HandleDot(handle: Handle, zoom: Float) {
+    inject Theme as t
+    inject Desk as desk
+    inject Board as board
+    inject Designer as designer
+    inject Do as act
+
+    let across = handle.axis == "x"
+    let size = 9.0
+
+    Box #[
+        ml: handle.x * zoom - size / 2,
+        mt: handle.y * zoom - size / 2,
+        width: size,
+        height: size,
+        radius: handle.name == "radius" ? size / 2 : 2,
+        bg: t.island,
+        border: t.accent,
+        border_width: 2,
+        cursor: across ? resize_ew : resize_ns,
+        a11y_role: slider,
+        a11y_label: "{handle.name}, {handle.value}",
+        drag_start => board.gesture = board.gesture + 1,
+        drag(e) => {
+            designer.dragHandle(
+                desk.root,
+                handle.name,
+                (across ? e.dx : e.dy) * handle.sign / zoom,
+                board.gesture,
+            )
+                err problem => { act.notify(problem.message, "error") }
+        },
+        drag_end(e) => {
+            designer.releaseHandle(
+                desk.root,
+                handle.name,
+                (across ? e.dx : e.dy) * handle.sign / zoom,
+                board.gesture,
+            )
+                err problem => { act.notify(problem.message, "error") }
+        },
+    ] {
+        on hover { bg: t.accent }
+    }
+}
+
+// The Attributes panel: the selected element, its attributes grouped as
+// layout, look, text and events, and what can be done with it.
+View AttributesPanel() {
+    inject Theme as t
+    inject Desk as desk
+    inject Board as board
+    inject Designer as designer
+    inject Do as act
+
+    Column #[bg: t.island, align_self: stretch, a11y_role: group, a11y_label: "Attributes"] {
+        Row #[height: 34, p: (horizontal: 10), gap: 6, align: center] {
+            Text("Attributes") #[typo: t.uiStrong, color: t.text1, grow: 1, wrap: false]
+            IconButton(
+                name: "undo",
+                label: "Undo",
+                size: 24,
+                enabled: board.inspected?.canUndo ?? false,
+                on_tap: {
+                    designer.undo(desk.root)
+                        err e => { act.notify(e.message, "error") }
+                },
+            )
+            IconButton(
+                name: "redo",
+                label: "Redo",
+                size: 24,
+                enabled: board.inspected?.canRedo ?? false,
+                on_tap: {
+                    designer.redo(desk.root)
+                        err e => { act.notify(e.message, "error") }
+                },
+            )
+        }
+        Box #[height: 1, bg: t.line] {}
+        when let state = board.inspected {
+            when state.selected {
+                ElementHeader(state: state)
+                when state.locked != "" {
+                    Row #[p: (horizontal: 12, vertical: 8), gap: 6, align: center] {
+                        VectorIcon(icon("lock")) #[size: 14, color: t.text3, a11y_hidden: true]
+                        Text("Not edited here: {state.locked}") #[
+                            typo: t.uiSmall,
+                            color: t.text2,
+                            grow: 1,
+                            shrink: 1,
+                        ]
+                    }
+                }
+                ScrollView #[grow: 1, align_self: stretch] {
+                    Column #[p: (bottom: 16)] {
+                        for group in state.groups key group.title {
+                            PropGroupView(group: group, file: state.file)
+                        }
+                    }
+                }
+            } else {
+                NothingSelected()
+            }
+        } else {
+            NothingSelected()
+        }
+    }
+}
+
+View NothingSelected() {
+    inject Theme as t
+
+    Column #[grow: 1, align: center, justify: center, gap: 6, p: 24] {
+        VectorIcon(icon("edit")) #[size: 24, color: t.text3, a11y_hidden: true]
+        Text("Select an element on a preview") #[typo: t.ui, color: t.text2, align: center]
+        Text("Its attributes are listed here. Shift adds to the selection.") #[
+            typo: t.uiSmall,
+            color: t.text3,
+            align: center,
+        ]
+    }
+}
+
+// The selected element's name, where it is written, and its parent.
+View ElementHeader(state: Inspected) {
+    inject Theme as t
+    inject Desk as desk
+    inject Board as board
+    inject Designer as designer
+    inject Do as act
+
+    Column #[p: (horizontal: 12, vertical: 8), gap: 4] {
+        Row #[gap: 6, align: center] {
+            Text(state.kind) #[typo: t.uiStrong, color: t.text1, wrap: false]
+            when state.view != "" {
+                Text("in {state.view}") #[typo: t.ui, color: t.text2, wrap: false]
+            }
+            when state.count > 1 {
+                Text("and {state.count - 1} more") #[typo: t.uiSmall, color: t.text3, wrap: false]
+            }
+            Spacer
+            IconButton(
+                name: "arrow-up",
+                label: "Select the parent",
+                size: 22,
+                enabled: state.parent,
+                on_tap: {
+                    designer.selectParent()
+                        err e => { act.notify(e.message, "error") }
+                },
+            )
+        }
+        Row #[gap: 6, align: center] {
+            Text("{baseName(state.file)}:{state.line}") #[
+                typo: t.codeSmall,
+                color: t.text3,
+                wrap: false,
+                grow: 1,
+            ]
+            IconButton(
+                name: "magnet",
+                label: state.snap ? "Handles snap; turn off" : "Handles move freely; snap",
+                size: 22,
+                on: state.snap,
+                on_tap: {
+                    designer.setSnap(!state.snap)
+                        err e => { act.notify(e.message, "error") }
+                },
+            )
+            Widget(
+                label: "Open",
+                name: "open",
+                chevron: false,
+                on_tap: { act.openAt(state.file, state.line, state.column) },
+            )
+        }
+    }
+    Box #[height: 1, bg: t.line] {}
+}
+
+// A group of attributes, with a title that folds it.
+View PropGroupView(group: PropGroup, file: Str) {
+    inject Theme as t
+
+    var open = group.title != "Other"
+    // The unset attributes are folded away until asked for.
+    var unset = false
+    let written = group.props.filter(p => p.form != "unset")
+    let rest = group.props.filter(p => p.form == "unset")
+
+    Column {
+        Row #[
+            height: 28,
+            p: (horizontal: 8),
+            gap: 4,
+            align: center,
+            cursor: pointer,
+            a11y_role: button,
+            a11y_label: group.title,
+            tap => open = !open,
+        ] {
+            on hover { bg: t.hover }
+            VectorIcon(icon(open ? "chevron-down" : "chevron-right")) #[
+                size: 12,
+                color: t.text3,
+                a11y_hidden: true,
+            ]
+            Text(group.title) #[typo: t.uiStrong, color: t.text2, wrap: false]
+            Text("{written.len}") #[typo: t.uiSmall, color: t.text3, wrap: false]
+        }
+        when open {
+            for prop in written key prop.name {
+                PropRowView(prop: prop, file: file)
+            }
+            when rest.len > 0 {
+                Row #[
+                    height: 24,
+                    p: (horizontal: 26),
+                    align: center,
+                    cursor: pointer,
+                    a11y_role: button,
+                    a11y_label: unset ? "Hide the unset attributes" : "Show the unset attributes",
+                    tap => unset = !unset,
+                ] {
+                    Text(unset ? "Fewer" : "{rest.len} more, unset") #[
+                        typo: t.uiSmall,
+                        color: t.accent,
+                        wrap: false,
+                    ]
+                }
+                when unset {
+                    for prop in rest key prop.name {
+                        PropRowView(prop: prop, file: file)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// One attribute: its name and the control its kind and form get.
+View PropRowView(prop: PropRow, file: Str) {
+    inject Theme as t
+    inject Desk as desk
+    inject Board as board
+    inject Designer as designer
+    inject Do as act
+
+    var draft = prop.value
+    on change(prop.value) => draft = prop.value
+    var menu = false
+
+    let fail = (e: Str) => { act.notify(e, "error") }
+    let unset = prop.form == "unset"
+
+    Row #[
+        min_height: 28,
+        p: (left: 26, right: 10, vertical: 2),
+        gap: 8,
+        align: center,
+        a11y_role: group,
+        a11y_label: prop.name,
+    ] {
+        // Dragging the name changes a whole number, as a design tool's
+        // scrubbable label does; the value is drawn and written on release.
+        Text(prop.name) #[
+            typo: t.code,
+            color: unset ? t.text3 : t.synProperty,
+            width: 112,
+            wrap: false,
+            cursor: prop.scrub ? resize_ew : default,
+            drag_start => board.gesture = board.gesture + 1,
+            // `e` is read before the `if`: inside its block, the
+            // interpreter reads the event as zero.
+            drag(e) => {
+                let moved = e.dx
+                if prop.scrub {
+                    designer.dragHandle(desk.root, prop.name, moved, board.gesture)
+                        err problem => { fail(problem.message) }
+                }
+            },
+            drag_end(e) => {
+                let moved = e.dx
+                if prop.scrub {
+                    designer.releaseHandle(desk.root, prop.name, moved, board.gesture)
+                        err problem => { fail(problem.message) }
+                }
+            },
+        ]
+        when prop.form == "locked" {
+            Row #[grow: 1, shrink: 1, gap: 6, align: center] {
+                VectorIcon(icon("lock")) #[size: 12, color: t.text3, a11y_hidden: true]
+                Text(prop.text) #[
+                    typo: t.codeSmall,
+                    color: t.text2,
+                    grow: 1,
+                    shrink: 1,
+                    max_lines: 1,
+                    overflow: ellipsis,
+                ]
+                IconButton(
+                    name: "open",
+                    label: "Open in editor",
+                    size: 22,
+                    on_tap: { act.openAt(file, prop.line, prop.column) },
+                )
+            }
+        } else when prop.kind == "bool" {
+            Box #[grow: 1] {
+                Box #[
+                    width: 16,
+                    height: 16,
+                    radius: 3,
+                    bg: prop.on ? t.accent : t.frame,
+                    border: prop.on ? t.accent : t.text3,
+                    border_width: 1,
+                    align: center,
+                    justify: center,
+                    cursor: pointer,
+                    a11y_role: checkbox,
+                    a11y_label: prop.name,
+                    tap => {
+                        designer.setBool(desk.root, prop.name, !prop.on)
+                            err e => { fail(e.message) }
+                    },
+                ] {
+                    when prop.on {
+                        VectorIcon(icon("check")) #[size: 12, color: t.onAccent, a11y_hidden: true]
+                    }
+                }
+            }
+        } else when prop.kind == "choice" {
+            Widget(
+                label: unset ? "Not set" : prop.value,
+                on_tap: { menu = !menu },
+            ) as choiceButton
+            when menu {
+                Overlay #[modal: false] {
+                    Column #[
+                        width: 180,
+                        bg: t.raised,
+                        radius: 8,
+                        p: 5,
+                        border: t.line,
+                        border_width: 1,
+                        shadow: (y: 6, blur: 20, color: 0x66000000),
+                        anchor_to: choiceButton,
+                        anchor_edge: below,
+                        anchor_align: start,
+                        anchor_gap: 4,
+                        a11y_role: menu,
+                        a11y_label: prop.name,
+                        dismiss => menu = false,
+                    ] {
+                        for option in prop.options key option {
+                            MenuRow(
+                                label: option,
+                                on: option == prop.value,
+                                on_tap: {
+                                    menu = false
+                                    designer.setCase(desk.root, prop.name, option)
+                                        err e => { fail(e.message) }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        } else when prop.form == "tuple" {
+            Row #[grow: 1, gap: 4, wrap: true] {
+                for part in prop.parts key part.name {
+                    PartField(prop: prop, part: part)
+                }
+            }
+        } else {
+            Row #[grow: 1, shrink: 1, gap: 4, align: center] {
+                when prop.swatch >= 0 {
+                    Box #[
+                        width: 14,
+                        height: 14,
+                        radius: 3,
+                        bg: prop.swatch,
+                        border: t.line,
+                        border_width: 1,
+                    ] {}
+                }
+                TextField #[
+                    bind: draft,
+                    placeholder: unset ? "not set" : "",
+                    grow: 1,
+                    height: 24,
+                    p: (horizontal: 6),
+                    radius: 4,
+                    bg: t.frame,
+                    typo: prop.form == "token" ? t.ui : t.codeSmall,
+                    color: prop.form == "token" ? t.synProperty : t.text1,
+                    a11y_label: prop.name,
+                    submit => {
+                        designer.setValue(desk.root, prop.name, draft)
+                            err e => { fail(e.message) }
+                    },
+                ]
+                when prop.options.len > 0 {
+                    IconButton(
+                        name: "palette",
+                        label: "The theme's tokens",
+                        size: 22,
+                        on: menu,
+                        on_tap: { menu = !menu },
+                    ) as tokensButton
+                    when menu {
+                        Overlay #[modal: false] {
+                            Column #[
+                                width: 220,
+                                bg: t.raised,
+                                radius: 8,
+                                border: t.line,
+                                border_width: 1,
+                                shadow: (y: 6, blur: 20, color: 0x66000000),
+                                anchor_to: tokensButton,
+                                anchor_edge: below,
+                                anchor_align: end,
+                                anchor_gap: 4,
+                                a11y_role: menu,
+                                a11y_label: "Tokens for {prop.name}",
+                                dismiss => menu = false,
+                            ] {
+                                ScrollView #[max_height: 320] {
+                                    Column #[p: 5] {
+                                        for option in prop.options key option {
+                                            MenuRow(
+                                                label: option,
+                                                on: prop.form == "token" && option == prop.value,
+                                                on_tap: {
+                                                    menu = false
+                                                    designer.setToken(desk.root, prop.name, option)
+                                                        err e => { fail(e.message) }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                when prop.kind == "length" && prop.form != "token" {
+                    IconButton(
+                        name: "sides",
+                        label: "Set each side",
+                        size: 22,
+                        on_tap: {
+                            designer.split(desk.root, prop.name)
+                                err e => { fail(e.message) }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+// One part of a tuple, `vertical: 24`, as a field of its own.
+View PartField(prop: PropRow, part: Part) {
+    inject Theme as t
+    inject Desk as desk
+    inject Designer as designer
+    inject Do as act
+
+    var draft = "{part.value}"
+    on change(part.value) => draft = "{part.value}"
+
+    Row #[gap: 3, align: center] {
+        Text(part.name) #[typo: t.uiSmall, color: t.text3, wrap: false]
+        TextField #[
+            bind: draft,
+            width: 44,
+            height: 24,
+            p: (horizontal: 5),
+            radius: 4,
+            bg: t.frame,
+            typo: t.codeSmall,
+            color: t.text1,
+            a11y_label: "{prop.name} {part.name}",
+            submit => {
+                designer.setPart(desk.root, prop.name, part.name, draft.toFloat() ?? part.value)
+                    err e => { act.notify(e.message, "error") }
+            },
+        ]
+    }
+}

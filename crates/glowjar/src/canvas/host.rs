@@ -54,6 +54,12 @@ pub struct Show {
 enum Command {
     Show(Show),
     FilesChanged,
+    /// Draws `file` (by its id) with `text` in place of what is on disk, or
+    /// with what is on disk again for `None`.
+    Text {
+        file: String,
+        text: Option<String>,
+    },
     Input {
         cell: String,
         events: Vec<InputEvent>,
@@ -152,6 +158,34 @@ impl PreviewHost {
         let _ = self.commands.send(Command::FilesChanged);
     }
 
+    /// Draws the previews with `text` in place of the file `file` (by its
+    /// id), without writing it: a handle being dragged, or an editor's
+    /// unsaved buffer. `None` draws what is on disk again.
+    pub fn draw_text(&self, file: &str, text: Option<String>) {
+        let _ = self.commands.send(Command::Text {
+            file: file.to_string(),
+            text,
+        });
+    }
+
+    /// The program the previews last ran, once they ran one.
+    #[must_use]
+    pub fn program(&self) -> Option<Arc<Resolved>> {
+        lock(&self.out.program).as_ref().map(Arc::clone)
+    }
+
+    /// A receiver that changes each time a preview draws a frame.
+    #[must_use]
+    pub fn frames(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.out.frames()
+    }
+
+    /// The version of `cell`'s last frame, 0 before its first.
+    #[must_use]
+    pub fn version_of(&self, cell: &str) -> u64 {
+        lock(&self.out.slots).get(cell).map_or(0, |s| s.version)
+    }
+
     /// What the canvas shows now.
     #[must_use]
     pub fn state(&self) -> CanvasState {
@@ -202,6 +236,18 @@ impl PreviewHost {
         let slots = lock(&self.out.slots);
         slots.get(cell).map(|slot| read(&slot.record))
     }
+
+    /// Reads what `cell`'s last frame drew, with the program it was drawn
+    /// from: the record's spans are in that program's sources.
+    pub fn read_drawn<R>(
+        &self,
+        cell: &str,
+        read: impl FnOnce(&FrameRecord, &Arc<Resolved>) -> R,
+    ) -> Option<R> {
+        let slots = lock(&self.out.slots);
+        let slot = slots.get(cell)?;
+        Some(read(&slot.record, slot.program.as_ref()?))
+    }
 }
 
 impl Drop for PreviewHost {
@@ -226,6 +272,8 @@ struct Planner {
     placed: HashMap<String, usize>,
     /// The program the cells last ran.
     last: Option<Arc<Resolved>>,
+    /// The files drawn with a text that is not on disk, by id.
+    texts: Overlay,
 }
 
 impl Planner {
@@ -239,6 +287,7 @@ impl Planner {
             lanes,
             placed: HashMap::new(),
             last: None,
+            texts: Overlay::new(),
         }
     }
 
@@ -258,6 +307,13 @@ impl Planner {
                         rebuild = true;
                     }
                     Command::FilesChanged => rebuild = true,
+                    Command::Text { file, text } => {
+                        match text {
+                            Some(text) => self.texts.insert(file, text),
+                            None => self.texts.remove(&file),
+                        };
+                        rebuild = true;
+                    }
                     Command::Input { cell, events } => {
                         self.to_lane_of(&cell, |cell| Order::Input { cell, events });
                     }
@@ -322,7 +378,7 @@ impl Planner {
     fn rebuild_with(&mut self, project: &ProjectFiles, show: &Show) {
         let file = &show.file;
         let text = if project.has(file) {
-            match project.text(file, &Overlay::new()) {
+            match project.text(file, &self.texts) {
                 Ok(text) => Some(text),
                 Err(problem) => {
                     let root = project.root().to_string_lossy().into_owned();
@@ -357,7 +413,9 @@ impl Planner {
         }
         // Values made up for each view of the file that has no preview,
         // added to the file's text for the resolver.
-        let mut overlay = Overlay::new();
+        // The texts drawn in place of the files' own, and the focused file
+        // with its made-up previews.
+        let mut overlay = self.texts.clone();
         let mut made_up: Vec<(String, Result<String, String>)> = Vec::new();
         if let (Some(parsed), Some(text)) = (&parsed, text) {
             let mut extended = text;
@@ -391,7 +449,7 @@ impl Planner {
         };
         let root = project.root().to_string_lossy().into_owned();
         let shown_file = file.clone();
-        if let Some((problem, line)) = program_problem(project, &resolved, file) {
+        if let Some((problem, line)) = program_problem(project, &resolved, file, &self.texts) {
             // The previews keep what they last drew.
             self.out.publish(|state| {
                 state.root = root;
@@ -470,6 +528,7 @@ impl Planner {
                 break;
             }
         }
+        *lock(&self.out.program) = Some(Arc::clone(&program));
         self.last = Some(program);
         order
     }

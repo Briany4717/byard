@@ -33,6 +33,63 @@ type CanvasState = {
     matrix: Str,
 }
 
+// A rectangle of a preview, in its own logical pixels.
+type Area = { x: Float, y: Float, w: Float, h: Float }
+
+// A handle on the selected element: the attribute it changes, where it is
+// drawn, and which way a drag changes it.
+type Handle = { name: Str, value: Int, x: Float, y: Float, axis: Str, sign: Float }
+
+type Part = { name: Str, value: Float }
+
+// One attribute in the panel. `kind` says what control it gets, `form` how
+// the file writes it: unset, literal, token, tuple or locked.
+type PropRow = {
+    name: Str,
+    kind: Str,
+    form: Str,
+    text: Str,
+    value: Str,
+    number: Float,
+    on: Bool,
+    options: List<Str>,
+    scrub: Bool,
+    parts: List<Part>,
+    swatch: Int,
+    line: Int,
+    column: Int,
+}
+
+type PropGroup = { title: Str, props: List<PropRow> }
+
+// The selected element, as the `Designer` controller sends it.
+type Inspected = {
+    version: Int,
+    selected: Bool,
+    cell: Str,
+    count: Int,
+    kind: Str,
+    view: Str,
+    file: Str,
+    line: Int,
+    column: Int,
+    locked: Str,
+    x: Float,
+    y: Float,
+    w: Float,
+    h: Float,
+    others: List<Area>,
+    hover: List<Area>,
+    parent: Bool,
+    handles: List<Handle>,
+    groups: List<PropGroup>,
+    dragging: Str,
+    dragValue: Int,
+    snap: Bool,
+    canUndo: Bool,
+    canRedo: Bool,
+}
+
 store Board {
     cells: List<PreviewCell> = []
     file: Str = ""
@@ -51,6 +108,14 @@ store Board {
     live: Str = ""
     // The canvas's zoom; below zero, fit the widest preview.
     zoom: Float = -1.0
+    // The selected element, once the controller has said.
+    inspected: Inspected? = none
+    // Counts the drags of handles and attribute names, so each call of a
+    // drag says which one it belongs to.
+    gesture: Int = 0
+    // The width of the Attributes panel, and whether it is open.
+    panelWidth: Float = 300
+    panelOpen: Bool = true
 }
 
 // The addresses of `cells`, each once, in order.

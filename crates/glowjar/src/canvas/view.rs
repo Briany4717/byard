@@ -6,7 +6,9 @@
 //! at the canvas's zoom. It is woken when the cell draws a new frame, and
 //! hands the frame to the engine once; every frame after draws the texture
 //! as it was left. While `live`, the pointer and the keys it is given go to
-//! the preview.
+//! the preview; otherwise a click selects the element under it (Shift or
+//! the platform's Mod key adds it to the selection), and the element the
+//! pointer is over is noted, for the canvas to outline (RFC-0078 §2).
 
 use std::sync::Arc;
 
@@ -16,6 +18,8 @@ use byard::render::{
 use byard_core::platform::{EventKind, InputEvent};
 
 use super::host::PreviewHost;
+use super::pick;
+use super::selection::Selection;
 
 /// The one texture a canvas draws into.
 const TEXTURE: TextureKey = TextureKey::new(1);
@@ -37,6 +41,7 @@ pub struct PreviewCanvas {
     #[prop]
     focusable: bool,
     host: Option<Arc<PreviewHost>>,
+    selection: Option<Arc<Selection>>,
     wake: Option<byard::Wake>,
     /// The cell it asked to be woken for.
     watching: String,
@@ -59,9 +64,48 @@ impl PreviewCanvas {
     }
 }
 
+impl PreviewCanvas {
+    /// What a pointer event does on a preview that is not live: a press
+    /// selects, a move notes what is under the pointer.
+    fn select(&self, event: &Event) -> Handled {
+        let (Some(host), Some(selection)) = (self.host.as_ref(), self.selection.as_ref()) else {
+            return Handled::No;
+        };
+        let zoom = self.zoom();
+        let at = (event.local.0 / zoom, event.local.1 / zoom);
+        let under = || {
+            host.read_record(&self.cell, |record| {
+                pick::element_at(record, at).map(|e| e.key)
+            })
+            .flatten()
+        };
+        match event.kind {
+            EventKind::PointerDown
+                if event
+                    .button
+                    .is_none_or(|b| b == byard_core::platform::PointerButton::Left) =>
+            {
+                let extend = event.modifiers.shift || event.modifiers.mod_held();
+                selection.select(&self.cell, under(), extend);
+                Handled::Yes
+            }
+            EventKind::PointerMove | EventKind::Hover => {
+                selection.hover(&self.cell, under());
+                Handled::No
+            }
+            EventKind::PointerExit => {
+                selection.hover(&self.cell, None);
+                Handled::No
+            }
+            _ => Handled::No,
+        }
+    }
+}
+
 impl NativeView for PreviewCanvas {
     fn attach(&mut self, cx: &AttachCtx<'_>) {
         self.host = cx.shared::<PreviewHost>();
+        self.selection = cx.shared::<Selection>();
         self.wake = Some(cx.wake());
     }
 
@@ -105,7 +149,7 @@ impl NativeView for PreviewCanvas {
 
     fn on_event(&mut self, event: &Event, _layout: Layout, cx: &mut EventCtx) -> Handled {
         if !self.live {
-            return Handled::No;
+            return self.select(event);
         }
         let Some(host) = self.host.as_ref() else {
             return Handled::No;

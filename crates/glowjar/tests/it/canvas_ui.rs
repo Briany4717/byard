@@ -1,0 +1,112 @@
+//! The design canvas driven as a person drives it, through Glowjar's own
+//! views, headless: a click on a preview selects, the Attributes panel
+//! shows the element, and its controls write the file.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use glowjar::Start;
+use glowjar::layout::{Layout, Shelf};
+
+use crate::canvas::inventory_copy;
+use crate::common::{Glow, run_dir, scratch};
+
+/// Glowjar on `root` with `file` open on the design canvas, its previews
+/// drawn.
+fn design(name: &str, root: &Path, file: &str) -> Glow {
+    let data = scratch(name).join("data");
+    Shelf::at(&data)
+        .save_layout(
+            root,
+            &Layout {
+                mode: "design".to_string(),
+                tabs: vec![file.to_string()],
+                active: file.to_string(),
+                structure_open: false,
+                expanded: vec![String::new(), "src".to_string()],
+                ..Layout::default()
+            },
+        )
+        .unwrap();
+    let start = Start {
+        project: Some(root.to_path_buf()),
+        attach: None,
+    };
+    let mut glow = Glow::start_in(&data, &run_dir(name), start, 1440.0, 900.0);
+    glow.answer_all();
+    glow.wait_until("the previews were listed", Duration::from_secs(30), |g| {
+        g.shows_containing(" previews")
+    });
+    glow
+}
+
+/// A point inside the cell under the label `label`, `down` pixels below it.
+fn in_cell(glow: &Glow, label: &str, down: f32) -> (f32, f32) {
+    let (x, y) = glow.place_of(label);
+    (x + 20.0, y + down)
+}
+
+/// Taps at `at` until the panel shows `text`: the cell's first frame may
+/// still be on its way.
+fn select(glow: &mut Glow, at: (f32, f32), text: &str) {
+    for _ in 0..100 {
+        glow.tap_at(at);
+        if glow.shows(text) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        glow.answer_all();
+        if glow.shows(text) {
+            return;
+        }
+    }
+    panic!("{text:?} never showed; on screen: {:?}", glow.texts());
+}
+
+#[test]
+fn a_click_on_a_preview_selects_its_element_and_the_panel_lists_it() {
+    let root: PathBuf = inventory_copy("ui-select");
+    let mut glow = design("ui-select", &root, "src/parts.byd");
+    assert!(glow.shows("Select an element on a preview"));
+    // In the Tile's padding, under its texts: its column.
+    let at = in_cell(&glow, "360 × 120, light", 128.0);
+    select(&mut glow, at, "in Tile");
+    assert!(glow.shows("Column"), "{:?}", glow.texts());
+    // The caret follows the selection: the status bar has its line.
+    assert!(glow.shows("19:5"), "{:?}", glow.texts());
+    assert!(glow.shows("Layout") && glow.shows("Look"));
+    // Escape selects nothing again.
+    glow.key("escape");
+    glow.wait_until("the selection was dropped", Duration::from_secs(10), |g| {
+        g.shows("Select an element on a preview")
+    });
+}
+
+#[test]
+fn dragging_an_attribute_name_writes_once_and_undo_takes_it_back() {
+    let root: PathBuf = inventory_copy("ui-scrub");
+    let file = root.join("src/parts.byd");
+    let original = std::fs::read_to_string(&file).unwrap();
+    let mut glow = design("ui-scrub", &root, "src/parts.byd");
+    let at = in_cell(&glow, "360 × 120, light", 128.0);
+    select(&mut glow, at, "in Tile");
+    // `gap` is 4; twelve pixels to the right is 16, a step of 4 the project
+    // also uses.
+    let gap = glow.place_of("gap");
+    glow.drag(gap, (gap.0 + 12.0, gap.1));
+    glow.wait_until("the drag was written", Duration::from_secs(20), |_| {
+        std::fs::read_to_string(&file).unwrap() != original
+    });
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        written,
+        original.replacen("p: 16,\n        gap: 4,", "p: 16,\n        gap: 16,", 1)
+    );
+    // Undo is the first of the two buttons at the right of the panel's
+    // header (its 300 pixels, 10 of padding, two 24 pixel buttons 6 apart).
+    let (x, y) = glow.place_of("Attributes");
+    glow.tap_at((x - 4.0 - 10.0 + 300.0 - 10.0 - 24.0 - 6.0 - 12.0, y));
+    glow.wait_until("the edit was undone", Duration::from_secs(20), |_| {
+        std::fs::read_to_string(&file).unwrap() == original
+    });
+}

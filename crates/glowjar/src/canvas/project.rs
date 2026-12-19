@@ -190,6 +190,25 @@ impl Resolved {
     ) -> Option<(String, u32, u32)> {
         locate(&self.program.source_map, files, span)
     }
+
+    /// The text of the project file a frame record names `path`
+    /// (`src/parts.byd`), as this program was resolved from it: what the
+    /// record's spans in that file are offsets into.
+    #[must_use]
+    pub fn text_of(&self, path: &str) -> Option<&str> {
+        let name = if self.source_dir.is_empty() {
+            path
+        } else {
+            path.strip_prefix(self.source_dir.as_str())?
+                .strip_prefix('/')?
+        };
+        self.program
+            .source_map
+            .entries()
+            .iter()
+            .find(|e| e.is_project() && e.file == name)
+            .map(|e| e.source.as_str())
+    }
 }
 
 /// [`Resolved::locate`] on a source map.

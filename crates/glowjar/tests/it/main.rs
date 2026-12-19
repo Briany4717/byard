@@ -3,11 +3,13 @@
 mod budgets;
 mod canvas;
 mod canvas_shots;
+mod canvas_ui;
 mod check;
 mod common;
 mod idle;
 mod layout;
 mod pictures;
 mod project;
+mod properties;
 mod running;
 mod shot;

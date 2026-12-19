@@ -13,11 +13,16 @@
 pub mod cell;
 pub mod edits;
 pub mod host;
+pub mod inspector;
 mod lane;
 pub mod made_up;
 mod outputs;
+pub mod pick;
 mod plan;
 pub mod project;
+pub mod props;
+pub mod selection;
+pub mod snap;
 pub mod state;
 pub mod variants;
 pub mod view;

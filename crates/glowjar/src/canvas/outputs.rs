@@ -15,6 +15,7 @@ use byard_core::Wake;
 use byard_core::frame::RenderFrame;
 use byard_core::inspect::FrameRecord;
 
+use super::project::Resolved;
 use super::state::{CanvasState, CellState};
 
 /// What is handed out for one cell.
@@ -27,6 +28,9 @@ pub(super) struct Slot {
     pub size: (f32, f32),
     /// What the last frame drew, element by element.
     pub record: FrameRecord,
+    /// The program the last frame was drawn from, whose sources the
+    /// record's spans are in.
+    pub program: Option<Arc<Resolved>>,
     /// The native view showing it, woken when a frame arrives.
     pub wake: Option<Wake>,
     /// What the canvas says of the cell.
@@ -47,16 +51,33 @@ pub(super) struct Outputs {
     state: Mutex<CanvasState>,
     /// Counts up each time `state` changes.
     changed: tokio::sync::watch::Sender<i64>,
+    /// Counts up each time a lane hands over frames.
+    drawn: tokio::sync::watch::Sender<u64>,
+    /// The program the cells last ran.
+    pub program: Mutex<Option<Arc<Resolved>>>,
 }
 
 impl Outputs {
     pub fn new() -> Self {
         let (changed, _) = tokio::sync::watch::channel(0);
+        let (drawn, _) = tokio::sync::watch::channel(0);
         Self {
             slots: Mutex::new(HashMap::new()),
             state: Mutex::new(CanvasState::default()),
             changed,
+            drawn,
+            program: Mutex::new(None),
         }
+    }
+
+    /// A receiver that changes each time a lane hands over frames.
+    pub fn frames(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.drawn.subscribe()
+    }
+
+    /// Says that a lane handed over frames.
+    pub fn note_drawn(&self) {
+        self.drawn.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// The canvas's state now.

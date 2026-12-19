@@ -11,6 +11,10 @@ View DesignCanvas() {
     inject Do as act
 
     var width: Float = 0.0
+    // The panel's width when a drag of its splitter began.
+    var from = 0.0
+    // The width of the canvas and the panel together.
+    var outer: Float = 0.0
 
     // The widest preview, which the canvas fits when it opens.
     let widest = board.cells.reduce(1, (w, c) => w.max(c.width)).toFloat()
@@ -45,110 +49,151 @@ View DesignCanvas() {
             board.problem = s.problem
             board.problemLine = s.problemLine
         }
+        designer.inspector()
+        each reply => {
+            let s = reply as Inspected
+            // The caret follows the selection, so the status bar's crumbs
+            // and the code beside the canvas show where it is written.
+            if s.selected
+                && s.version != (board.inspected?.version ?? -1)
+                && s.file == desk.active {
+                    desk.caretLine = s.line
+                    desk.caretColumn = s.column
+                }
+            board.inspected = s
+        }
     }
     on change(desk.active, board.sizes, board.schemes, board.matrix, board.pinned) => ask()
 
-    shortcut "escape" => board.live = ""
+    shortcut "escape" => {
+        if board.live != "" {
+            board.live = ""
+        } else {
+            designer.clearSelection()
+                err e => { act.notify(e.message, "error") }
+        }
+    }
 
-    Clip #[a11y_role: group, a11y_label: "Design canvas"] {
-        on measure => { width = it.w }
+    Row #[grow: 1, align_self: stretch] {
+        on measure => { outer = it.w }
 
-        Column #[grow: 1, align_self: stretch, bg: t.canvas] {
-            CanvasBar()
-            when board.problem != "" {
-                Row #[
-                    p: (horizontal: 12, vertical: 6),
-                    gap: 8,
-                    align: center,
-                    bg: t.bad.alpha(0.12),
-                ] {
-                    VectorIcon(icon("problems")) #[size: 14, color: t.bad, a11y_hidden: true]
-                    Text(board.problem) #[typo: t.uiSmall, color: t.text1, grow: 1, shrink: 1]
-                    Text("The previews show the last version that worked.") #[
-                        typo: t.uiSmall,
-                        color: t.text3,
-                        wrap: false,
-                    ]
-                }
-            }
-            ZStack #[grow: 1, alignment: bottom_end] {
-                when addresses.len == 0 {
-                    Column #[grow: 1, align: center, justify: center, gap: 8, p: 24] {
-                        VectorIcon(icon("design")) #[size: 28, color: t.text3, a11y_hidden: true]
-                        Text(desk.language == "byld" ? "No view in this file" : "Not a byld file")
-                            #[typo: t.uiStrong, color: t.text2]
-                        Text("A view's previews are drawn here, and a view with none is drawn with values made up for it.")
-                            #[typo: t.uiSmall, color: t.text3, align: center]
+        Clip #[a11y_role: group, a11y_label: "Design canvas", grow: 1, basis: 0] {
+            on measure => { width = it.w }
+
+            Column #[grow: 1, align_self: stretch, bg: t.canvas] {
+                CanvasBar()
+                when board.problem != "" {
+                    Row #[
+                        p: (horizontal: 12, vertical: 6),
+                        gap: 8,
+                        align: center,
+                        bg: t.bad.alpha(0.12),
+                    ] {
+                        VectorIcon(icon("problems")) #[size: 14, color: t.bad, a11y_hidden: true]
+                        Text(board.problem) #[typo: t.uiSmall, color: t.text1, grow: 1, shrink: 1]
+                        Text("The previews show the last version that worked.") #[
+                            typo: t.uiSmall,
+                            color: t.text3,
+                            wrap: false,
+                        ]
                     }
-                } else {
-                    ScrollView #[grow: 1, align_self: stretch] {
-                        Column #[p: 24, gap: 28] {
-                            when pinnedShown.len > 0 {
-                                Text("Pinned") #[typo: t.uiSmall, color: t.text3]
-                                for address in pinnedShown key address {
+                }
+                ZStack #[grow: 1, alignment: bottom_end] {
+                    when addresses.len == 0 {
+                        Column #[grow: 1, align: center, justify: center, gap: 8, p: 24] {
+                            VectorIcon(icon("design")) #[
+                                size: 28,
+                                color: t.text3,
+                                a11y_hidden: true,
+                            ]
+                            Text(
+                                desk.language == "byld"
+                                    ? "No view in this file"
+                                    : "Not a byld file",
+                            )
+                                #[typo: t.uiStrong, color: t.text2]
+                            Text("A view's previews are drawn here, and a view with none is drawn with values made up for it.")
+                                #[typo: t.uiSmall, color: t.text3, align: center]
+                        }
+                    } else {
+                        ScrollView #[grow: 1, align_self: stretch] {
+                            Column #[p: 24, gap: 28] {
+                                when pinnedShown.len > 0 {
+                                    Text("Pinned") #[typo: t.uiSmall, color: t.text3]
+                                    for address in pinnedShown key address {
+                                        PreviewGroup(address: address, zoom: shown)
+                                    }
+                                    Box #[height: 1, bg: t.line] {}
+                                }
+                                for address in fileShown key address {
                                     PreviewGroup(address: address, zoom: shown)
                                 }
-                                Box #[height: 1, bg: t.line] {}
-                            }
-                            for address in fileShown key address {
-                                PreviewGroup(address: address, zoom: shown)
                             }
                         }
                     }
-                }
 
-                // The zoom and its controls, bottom right.
-                Column #[
-                    m: 12,
-                    p: 3,
-                    gap: 2,
-                    bg: t.raised,
-                    radius: 8,
-                    border: t.line,
-                    border_width: 1,
-                    align: center,
-                    a11y_role: toolbar,
-                    a11y_label: "Zoom",
-                ] {
-                    Text("{(shown * 100.0).round()}%") #[
-                        typo: t.uiSmall,
-                        color: t.text3,
-                        p: (vertical: 3),
-                    ]
-                    IconButton(
-                        name: "zoom-in",
-                        label: "Zoom in",
-                        size: 26,
-                        on_tap: { setZoom(shown * 1.25) },
-                    )
-                    IconButton(
-                        name: "zoom-out",
-                        label: "Zoom out",
-                        size: 26,
-                        on_tap: { setZoom(shown / 1.25) },
-                    )
-                    Box #[
-                        a11y_role: button,
-                        a11y_label: "Actual size",
-                        width: 26,
-                        height: 26,
-                        radius: 6,
+                    // The zoom and its controls, bottom right.
+                    Column #[
+                        m: 12,
+                        p: 3,
+                        gap: 2,
+                        bg: t.raised,
+                        radius: 8,
+                        border: t.line,
+                        border_width: 1,
                         align: center,
-                        justify: center,
-                        cursor: pointer,
-                        tap => setZoom(1.0),
+                        a11y_role: toolbar,
+                        a11y_label: "Zoom",
                     ] {
-                        on hover { bg: t.hover }
-                        Text("1:1") #[typo: t.uiSmall, color: t.text2]
+                        Text("{(shown * 100.0).round()}%") #[
+                            typo: t.uiSmall,
+                            color: t.text3,
+                            p: (vertical: 3),
+                        ]
+                        IconButton(
+                            name: "zoom-in",
+                            label: "Zoom in",
+                            size: 26,
+                            on_tap: { setZoom(shown * 1.25) },
+                        )
+                        IconButton(
+                            name: "zoom-out",
+                            label: "Zoom out",
+                            size: 26,
+                            on_tap: { setZoom(shown / 1.25) },
+                        )
+                        Box #[
+                            a11y_role: button,
+                            a11y_label: "Actual size",
+                            width: 26,
+                            height: 26,
+                            radius: 6,
+                            align: center,
+                            justify: center,
+                            cursor: pointer,
+                            tap => setZoom(1.0),
+                        ] {
+                            on hover { bg: t.hover }
+                            Text("1:1") #[typo: t.uiSmall, color: t.text2]
+                        }
+                        IconButton(
+                            name: "fit",
+                            label: "Zoom to fit",
+                            size: 26,
+                            on_tap: { board.zoom = -1.0 },
+                        )
                     }
-                    IconButton(
-                        name: "fit",
-                        label: "Zoom to fit",
-                        size: 26,
-                        on_tap: { board.zoom = -1.0 },
-                    )
                 }
             }
+        }
+        // The panel is beside the canvas when there is room for both: in
+        // Split mode on a narrow window the canvas keeps the room.
+        when board.panelOpen && outer >= 700 {
+            Splitter(
+                on_start: { from = board.panelWidth },
+                on_move: {|d| board.panelWidth = (from - d).max(220).min(outer - 360) },
+            )
+            AttributesPanel() #[width: board.panelWidth]
         }
     }
 }
@@ -180,6 +225,13 @@ View CanvasBar() {
             ]
             Spacer
             Widget(label: schemesLabel, name: "matrix", on_tap: { menu = !menu }) as variantsButton
+            IconButton(
+                name: "edit",
+                label: board.panelOpen ? "Hide the Attributes panel" : "Show the Attributes panel",
+                size: 26,
+                on: board.panelOpen,
+                on_tap: { board.panelOpen = !board.panelOpen },
+            )
         }
         Box #[height: 1, bg: t.line] {}
     }
@@ -366,6 +418,11 @@ View PreviewCellView(cell: PreviewCell, zoom: Float) {
                 height: h,
                 opacity: board.problem != "" ? 0.45 : 1.0,
             ]
+            when let inspected = board.inspected {
+                when inspected.cell == cell.id && !live {
+                    SelectionLayer(state: inspected, zoom: zoom)
+                }
+            }
             when cell.stopped != "" {
                 Column #[
                     width: w,

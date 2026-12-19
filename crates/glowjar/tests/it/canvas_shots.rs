@@ -24,6 +24,20 @@ pub fn picture(name: &str) -> PathBuf {
 /// Glowjar on `root` with `file` open in `mode`, drawn after `ms` into
 /// `png`. False when there is no GPU.
 pub fn shoot(root: &Path, file: &str, mode: &str, png: &Path, size: (u32, u32), ms: u32) -> bool {
+    shoot_with(root, file, mode, png, size, ms, glowjar::Designer::new())
+}
+
+/// [`shoot`] with the canvas's controller `designer`, which the test may
+/// drive while the app runs.
+pub fn shoot_with(
+    root: &Path,
+    file: &str,
+    mode: &str,
+    png: &Path,
+    size: (u32, u32),
+    ms: u32,
+    designer: glowjar::Designer,
+) -> bool {
     let dir = scratch("canvas-shot");
     let data = dir.join("data");
     Shelf::at(&data)
@@ -47,7 +61,7 @@ pub fn shoot(root: &Path, file: &str, mode: &str, png: &Path, size: (u32, u32), 
             attach: None,
         },
     );
-    let res = glowjar::with(jar)
+    let res = glowjar::with_designer(jar, designer)
         .size(size.0, size.1)
         .shot(png, &Shot::after(ms).scale(1.0));
     if let Err(ByardError::Platform(msg)) = &res {
@@ -84,5 +98,61 @@ fn the_canvas_draws_the_previews_of_parts_in_light_and_dark() {
     assert!(
         paper > 20_000,
         "no light preview was drawn ({paper} paper pixels)"
+    );
+}
+
+/// Selects, once `cell` has drawn, the first element of `kind` in it.
+fn select_when_drawn(designer: &glowjar::Designer, cell: &'static str, kind: &'static str) {
+    let (Some(host), selection) = (designer.host(), designer.selection()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for _ in 0..400 {
+            let key = host
+                .read_record(cell, |record| {
+                    record
+                        .elements
+                        .iter()
+                        .find(|e| glowjar::canvas::pick::kind_of(record, e) == kind)
+                        .map(|e| e.key)
+                })
+                .flatten();
+            if let Some(key) = key {
+                selection.select(cell, Some(key), false);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    });
+}
+
+#[test]
+fn a_selected_element_shows_its_outline_handles_and_attributes() {
+    let png = picture("g10-tile-selected");
+    let designer = glowjar::Designer::new();
+    select_when_drawn(&designer, "Tile/stock value@360x120-l", "Column");
+    if !shoot_with(
+        &inventory(),
+        "src/parts.byd",
+        "design",
+        &png,
+        (1440, 900),
+        4000,
+        designer,
+    ) {
+        return;
+    }
+    let img = image::open(&png).unwrap().to_rgba8();
+    // The selection's outline is the accent colour, #4D73C8.
+    let accent = img
+        .pixels()
+        .filter(|p| {
+            let [r, g, b, _] = p.0;
+            r.abs_diff(0x4D) < 12 && g.abs_diff(0x73) < 12 && b.abs_diff(0xC8) < 12
+        })
+        .count();
+    assert!(
+        accent > 400,
+        "no selection outline ({accent} accent pixels)"
     );
 }

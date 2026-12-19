@@ -221,6 +221,19 @@ impl Editor {
         Ok(applied.edits)
     }
 
+    /// The text `file` would have after `change`, neither checked nor
+    /// written: what the canvas draws while a handle is dragged.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the change cannot be made.
+    pub fn try_change(&self, file: &str, change: &Change) -> Result<String, Refused> {
+        let before = self.read(file)?;
+        let mut doc = Document::new(before).map_err(|e| Refused::Edit(e.to_string()))?;
+        doc.apply(change).map_err(|e| Refused::Edit(describe(&e)))?;
+        Ok(doc.into_source())
+    }
+
     /// Puts back the bytes the last edit replaced.
     ///
     /// # Errors

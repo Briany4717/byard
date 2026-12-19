@@ -10,7 +10,7 @@
   every one that did not, with why.
 - **Author(s):** Briany4717
 - **Created:** 2026-12-17
-- **Last updated:** 2026-12-17
+- **Last updated:** 2026-12-19
 - **Depends on:** RFC-0005 and RFC-0018 (the intrinsic catalogue), RFC-0016 (styles),
   RFC-0022 (the theme and its shape scale), RFC-0036 (anchors), RFC-0044 (the formatter
   and its comment rule), RFC-0062 (slots), RFC-0068 (keyed `for`), RFC-0069 (native and
@@ -313,6 +313,38 @@ document and redraws at once. If the editor refuses the `workspace/applyEdit` (i
 version moved on), Glowjar drops its copy, takes the editor's text, redraws, and says
 the edit was not made (Q11).
 
+*As built (G10):* a click on a preview that is not live is picked by `PreviewCanvas`
+itself, the topmost element of the cell's frame record under the pointer (Shift or the
+platform's Mod key adds it to the selection, for G11), and the element under the pointer
+is outlined as it moves. The selection is the cell and the element's key, so it stays on
+its element across a save. The panel reads the element from the file as the frame was
+drawn from it (each cell keeps the program it last lowered, whose sources its record's
+spans are in), so a span always names the element the person sees, even while a save is
+on its way; an edit then finds the node by its path in the file as it is now and makes
+it only when the node there is still the same text, refusing otherwise (Q3), which for
+two edits less than a redraw apart means the second waits for the first to be drawn. The
+caret follows the selection, so the status bar's crumbs and the code beside the canvas in
+Split mode show where it is written; the editor's own cursor follows with G16.
+
+The panel is as the table above says, with these differences. A colour is a field that
+takes `#1E8E3E` or `0x1E8E3E` (and keeps the file's form, with or without alpha), with a
+swatch and a menu of the theme's colour tokens, each picked by name; there is no
+hue-and-saturation picker yet. A number's label is dragged to change it a pixel at a
+time, for a whole number (a width, a count) only, since a drag of one pixel means
+nothing for an opacity. A token can be written only in a view that injects the theme,
+through the name it gives it (`t.primary`); in one that does not, the panel says to add
+`inject Theme as t` in the editor rather than adding it. An event's handler is listed,
+locked, with its text; **Add handler** is G12's. A named `style { }`, its `on <state>`
+blocks and the toggle that draws a state are not built: they need a `SetStyleProp`
+change in the edit module and a way to force a state on the preview's interpreter, and
+are left for a change of their own. The handles are G10's: `p`, `m`, `gap` (between the
+first two children of a `Row` or a `Column`), `width`, `height` and `radius`, each when its
+value is a number or unset; `grow` is set in its field, since a share of the free space
+has no length to drag. The check before writing resolves the whole project
+with the edited file in memory and compares its errors with the file's before, so an
+edit is refused only for an error it adds; that is a project's check, not one file's,
+about 25 ms on Stockroom in a debug build, well inside a gesture.
+
 ### 3. Locked parts, and how they are drawn
 
 Issue: G12.
@@ -585,6 +617,14 @@ Alt gives any value. Spacing tokens (c) are a theme change of
 their own, with an RFC of their own; when the theme has them, handles snap to them and
 write the token (see Future possibilities).
 
+*As built (G10):* snapping is turned off with a magnet button in the Attributes panel,
+not by holding Alt. The handles are byld views drawn over the preview, and byld's pointer
+events carry no modifier keys; the magnet is also how Android Studio and Figma show it.
+A value the handle snaps to is the nearest of the multiple of 4 nearest it and the
+values the project writes, read with the lexer so a number in a string or a comment is
+not one of them. `radius` snaps to RFC-0022's steps and the project's uniform shapes.
+Any other number dragged by its label is a whole pixel.
+
 ### Q9, when a handle's drag is written
 
 **Question.** A drag goes through dozens of values. Writing each one floods the editor's
@@ -596,6 +636,18 @@ without writing.
 **Resolution: (b).** One gesture, one edit, one undo step. The values in between are
 drawn through a preview-only override of the attribute, which costs a redraw of the
 preview per pointer move and no parse.
+
+*As built (G10):* the values in between are drawn from a text the preview thread holds
+in place of the file (`PreviewHost::draw_text`), the edit planned in memory and not
+written; on release the edit is written through the editor and the text dropped. That is
+a resolution of the project for each value drawn, not the "no parse" this resolution
+named: an override of one attribute would need a hook in every attribute's evaluation,
+and the text path is the one an editor's unsaved buffer takes anyway (G16). It costs
+little in practice, because a drag snaps (a handle crosses a few values, not one per
+pixel) and the preview thread folds the moves that arrive while it is busy into one. A
+drag's calls are controller calls and may arrive out of order, so each names its
+gesture: a move of a gesture already let go is dropped, and a release whose moves never
+arrived writes where it was let go.
 
 ### Q10, what happens to an anchor when an element is duplicated
 

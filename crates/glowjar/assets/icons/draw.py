@@ -171,6 +171,17 @@ ICONS = {
     "palette": [box(3.75, 3.75, 10.75, 10.75), washer(17, 7.25, 3.5),
                 outline((3.75, 20.25), (7.25, 13.5), (10.75, 20.25)), box(13.25, 13.25, 20.25, 20.25)],
     "edit": [outline((15.5, 4.25), (19.75, 8.5), (9, 19.25), (4.25, 19.75), (4.75, 15))],
+    # A horseshoe magnet: what snapping is in most design tools.
+    "magnet": [stroke(*([(5.75, 4.75)] + [(12 - 6.25 * math.cos(math.radians(a)), 13 + 6.25 * math.sin(math.radians(a)))
+                                         for a in range(0, 181, 20)] + [(18.25, 4.75)]),
+                      start="flat", end="flat"),
+               stroke((5, 8.25), (8.5, 8.25), start="flat", end="flat"),
+               stroke((15.5, 8.25), (19, 8.25), start="flat", end="flat")],
+    "arrow-up": arrow((12, 19.5), (12, 4.5), length=5, half=4.5),
+    # Each side of a box set on its own.
+    "sides": [stroke((8, 3.75), (16, 3.75)), stroke((8, 20.25), (16, 20.25)),
+              stroke((3.75, 8), (3.75, 16)), stroke((20.25, 8), (20.25, 16)),
+              box(8.75, 8.75, 15.25, 15.25)],
 }
 
 

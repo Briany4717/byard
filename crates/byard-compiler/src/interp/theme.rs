@@ -810,6 +810,26 @@ impl Theme {
         &self.fonts
     }
 
+    /// The colour token names, `camelCase`, sorted: the light scheme's,
+    /// which every other scheme falls back to.
+    pub fn color_tokens(&self) -> impl Iterator<Item = &str> {
+        self.schemes
+            .get(SCHEME_LIGHT)
+            .into_iter()
+            .flat_map(BTreeMap::keys)
+            .map(String::as_str)
+    }
+
+    /// The typography token names, `camelCase`, sorted.
+    pub fn typo_tokens(&self) -> impl Iterator<Item = &str> {
+        self.typography.keys().map(String::as_str)
+    }
+
+    /// The shape (corner radius) token names, `camelCase`, sorted.
+    pub fn shape_tokens(&self) -> impl Iterator<Item = &str> {
+        self.shapes.keys().map(String::as_str)
+    }
+
     /// Every colour, typography, shape and motion token name, `camelCase`, in no
     /// particular order and possibly repeated across schemes.
     pub fn token_names(&self) -> impl Iterator<Item = &str> {
@@ -1196,6 +1216,19 @@ mod tests {
         assert_eq!(t.shape("cornerLg"), Some(ShapeToken::Uniform(16.0)));
         assert_eq!(t.typo_size("titleLarge"), Some(22.0));
         assert!(t.shape("cornerNope").is_none());
+    }
+
+    #[test]
+    fn the_tokens_of_each_kind_are_listed_sorted() {
+        let mut t = Theme::byard_base();
+        t.set_color("dark", "onlyDark", 0x0012_3456);
+        let colors: Vec<&str> = t.color_tokens().collect();
+        assert!(colors.contains(&"primary") && colors.contains(&"surface"));
+        // A scheme other than the light one adds no name of its own.
+        assert!(!colors.contains(&"onlyDark"));
+        assert!(colors.windows(2).all(|w| w[0] < w[1]));
+        assert!(t.typo_tokens().any(|n| n == "titleLarge"));
+        assert!(t.shape_tokens().any(|n| n == "cornerLg"));
     }
 
     #[test]

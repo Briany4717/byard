@@ -37,7 +37,13 @@ pub fn app(start: Start) -> byard::App {
 /// directory and a source of running apps of its own.
 #[must_use]
 pub fn with(jar: Glowjar) -> byard::App {
-    let designer = Designer::new();
+    with_designer(jar, Designer::new())
+}
+
+/// Glowjar with the controllers `jar` and `designer`, for a test that
+/// reaches the canvas's previews and selection.
+#[must_use]
+pub fn with_designer(jar: Glowjar, designer: Designer) -> byard::App {
     let app = byard::App::new(env!("CARGO_MANIFEST_DIR"))
         .title("Glowjar")
         .size(1280, 800)
@@ -46,6 +52,7 @@ pub fn with(jar: Glowjar) -> byard::App {
         .provide(jar);
     // The canvas's native views draw the frames of the controller's preview
     // thread. Without one, the canvas says the previews cannot run.
+    let app = app.share(designer.selection());
     match designer.host() {
         Some(host) => app.share(host).provide(designer),
         None => app.provide(designer),

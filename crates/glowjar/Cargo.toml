@@ -18,8 +18,9 @@ byard-compiler = { workspace = true }
 byard-project  = { workspace = true }
 # Discovery files and the files Glowjar keeps between runs.
 serde_json     = { workspace = true }
-# The channel a watch wakes the running-apps stream through, and its recheck.
-tokio          = { workspace = true, features = ["sync", "time"] }
+# The channel a watch wakes the running-apps stream through, and its recheck;
+# the canvas's inspector stream waits on three channels at once (`select!`).
+tokio          = { workspace = true, features = ["sync", "time", "macros"] }
 # Watching the discovery directory (RFC-0077 §1) and the project's files.
 notify         = { workspace = true }
 # The engine's frames, records and events the canvas hands its previews.

@@ -421,6 +421,15 @@ element's `#[ ]`, checked, and opens the editor there. A user view's `Fn` parame
 get no **Add handler** yet. The outlines drawn over a preview let the pointer through to
 it (`interactive: false`); only the handles take it.
 
+**Overflow marks.** Each frame a cell draws is checked for what it does not fit: a
+`Text` whose box cuts it (it does not fit its box on one line and wrapped would be taller
+than the box), and an element that reaches past its parent, or past the preview, by more
+than half a pixel (the children of a `ScrollView`, an `Overlay` and a `ZStack` reach past
+by design and are left out). The text is measured as layout measured it
+(`Interpreter::measure_line`). Each mark is drawn in the theme's `bad` colour over the
+part that does not fit, and the cell's label says how many, in every variant, so a
+narrow phone or a large text shows its own. A button in the canvas's tools hides them.
+
 ### 4. Palette, drag and drop, wrap and unwrap
 
 Issue: G11.

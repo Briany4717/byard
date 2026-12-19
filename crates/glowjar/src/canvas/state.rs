@@ -63,4 +63,7 @@ pub struct CellState {
     pub not_run: Vec<String>,
     /// How many frames it has drawn.
     pub frames: i64,
+    /// What its last frame does not fit: cut text, elements past their
+    /// parent.
+    pub overflows: Vec<super::overflow::Overflow>,
 }

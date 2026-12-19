@@ -214,6 +214,15 @@ View DesignCanvas() {
                             a11y_label: "Zoom",
                         ] {
                             IconButton(
+                                name: "problems",
+                                label: board.overflowMarks
+                                    ? "Hide what does not fit"
+                                    : "Mark what does not fit",
+                                size: 26,
+                                on: board.overflowMarks,
+                                on_tap: { board.overflowMarks = !board.overflowMarks },
+                            )
+                            IconButton(
                                 name: "palette",
                                 label: board.paletteOpen ? "Hide the palette" : "Show the palette",
                                 size: 26,
@@ -467,6 +476,14 @@ View PreviewCellView(cell: PreviewCell, zoom: Float) {
             when cell.notRun.len > 0 {
                 Text("{cell.notRun.len} not run") #[typo: t.uiSmall, color: t.warn, wrap: false]
             }
+            when cell.overflows.len > 0 {
+                Text(counted(cell.overflows.len, "part does not fit", "parts do not fit")) #[
+                    typo: t.uiSmall,
+                    color: t.bad,
+                    wrap: false,
+                    a11y_label: cell.overflows.map(o => o.note).join(". "),
+                ]
+            }
             IconButton(
                 name: live ? "stop" : "play",
                 label: live ? "Stop using the preview" : "Use the preview",
@@ -493,6 +510,9 @@ View PreviewCellView(cell: PreviewCell, zoom: Float) {
                 height: h,
                 opacity: board.problem != "" ? 0.45 : 1.0,
             ]
+            when board.overflowMarks && cell.overflows.len > 0 {
+                OverflowLayer(cell: cell, zoom: zoom)
+            }
             when let inspected = board.inspected {
                 when inspected.cell == cell.id && !live {
                     SelectionLayer(state: inspected, zoom: zoom)

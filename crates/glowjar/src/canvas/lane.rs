@@ -310,6 +310,10 @@ impl Worker {
                             changed = true;
                         }
                     }
+                    if step.overflows != slot.state.overflows {
+                        slot.state.overflows = step.overflows;
+                        changed = true;
+                    }
                     let not_run = not_run_of(cell);
                     if not_run != entry.not_run {
                         entry.not_run = not_run;

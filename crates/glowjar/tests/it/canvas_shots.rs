@@ -264,3 +264,33 @@ fn a_pressed_preview_lists_its_whens_and_outlines_the_drawn_branch() {
     }
     assert!(image::open(&png).is_ok());
 }
+
+#[test]
+fn what_does_not_fit_is_marked_on_each_variant() {
+    let png = picture("g12-overflow");
+    let root = crate::canvas::project(
+        "shot-overflow",
+        &[
+            ("main.byd", "View Main() { Text(\"main\") }\n"),
+            (
+                "parts.byd",
+                "View Name(text: Str) {\n    Row #[width: 200, p: 8, gap: 8] {\n        \
+                 Text(text) #[width: 80, wrap: false]\n        Box #[width: 140, height: 20, bg: 0x4D73C8] {}\n    }\n}\n\n\
+                 preview \"long\" #[size: (220, 40)] { Name(text: \"a name too long for eighty pixels\") }\n",
+            ),
+        ],
+    );
+    if !shoot(&root, "src/parts.byd", "design", &png, (1440, 900), 3000) {
+        return;
+    }
+    let img = image::open(&png).unwrap().to_rgba8();
+    // The marks are the theme's `bad`, #E06C75.
+    let marked = img
+        .pixels()
+        .filter(|p| {
+            let [r, g, b, _] = p.0;
+            r.abs_diff(0xE0) < 14 && g.abs_diff(0x6C) < 14 && b.abs_diff(0x75) < 14
+        })
+        .count();
+    assert!(marked > 100, "no overflow marks ({marked} pixels)");
+}

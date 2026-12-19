@@ -20,7 +20,11 @@ type PreviewCell = {
     stopped: Str,
     notRun: List<Str>,
     frames: Int,
+    overflows: List<Overflow>,
 }
+
+// What a preview does not fit: cut text, an element past its parent.
+type Overflow = { x: Float, y: Float, w: Float, h: Float, what: Str, note: Str }
 
 type CanvasState = {
     version: Int,
@@ -163,6 +167,8 @@ store Board {
     trail: List<Crumb> = []
     // The last double click acted on.
     entered: Int = 0
+    // Whether what does not fit is marked on the previews.
+    overflowMarks: Bool = true
     // The file's members with no visual form, and whether they are shown.
     code: List<CodeItem> = []
     codeOpen: Bool = false

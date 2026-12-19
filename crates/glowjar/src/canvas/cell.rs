@@ -56,6 +56,8 @@ pub struct Step {
     pub busy: bool,
     /// The faults the step raised, as `byard check` words them.
     pub faults: Vec<byard_compiler::CompileError>,
+    /// What the frame does not fit.
+    pub overflows: Vec<super::overflow::Overflow>,
 }
 
 impl Cell {
@@ -235,7 +237,15 @@ impl Cell {
             || self.interp.has_background_work()
             || self.interp.outstanding_native_requests() > 0
             || self.interp.has_pending_virtual_timers();
-        Step { busy, faults }
+        let interp = &self.interp;
+        let overflows = super::overflow::find(record, frame, (w, h), |line, width| {
+            interp.measure_line(line, width)
+        });
+        Step {
+            busy,
+            faults,
+            overflows,
+        }
     }
 }
 

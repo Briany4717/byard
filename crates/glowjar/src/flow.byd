@@ -1,6 +1,7 @@
 // What a view has besides calls and literals, on the canvas (RFC-0078 §3):
 // the `when`s a preview draws and the branch each shows, the views entered
-// with the way back, and the members with no visual form.
+// with the way back, the members with no visual form, and what a preview
+// does not fit.
 
 // The `when`s of the preview last pressed: each condition, and which branch
 // is drawn. A branch can be picked for the preview alone; the file does not
@@ -123,6 +124,25 @@ View WhenLayer(state: Inspected, zoom: Float) {
                     ]
                 }
             }
+        }
+    }
+}
+
+// What a preview does not fit, marked where it is.
+View OverflowLayer(cell: PreviewCell, zoom: Float) {
+    inject Theme as t
+
+    ZStack #[alignment: top_start, a11y_hidden: true, interactive: false] {
+        for o in cell.overflows key "{o.x},{o.y},{o.w},{o.h}" {
+            Box #[
+                ml: o.x * zoom,
+                mt: o.y * zoom,
+                width: (o.w * zoom).max(2),
+                height: (o.h * zoom).max(2),
+                bg: t.bad.alpha(0.16),
+                border: t.bad,
+                border_width: 1,
+            ] {}
         }
     }
 }

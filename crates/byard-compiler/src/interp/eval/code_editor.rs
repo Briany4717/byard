@@ -161,6 +161,24 @@ fn hash_line(line: &str) -> u64 {
 }
 
 /// `text` with its tabs as spaces, `start` columns into its line.
+/// `n` written in decimal in `digits`, without allocating: a line number
+/// of the gutter, drawn each frame.
+fn decimal(mut n: usize, digits: &mut [u8; 20]) -> &str {
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        // A digit is below ten.
+        #[allow(clippy::cast_possible_truncation)]
+        let d = (n % 10) as u8;
+        digits[at] = b'0' + d;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&digits[at..]).unwrap_or("")
+}
+
 fn expand_tabs(text: &str, start: usize, tab: usize) -> std::borrow::Cow<'_, str> {
     if !text.contains('\t') {
         return std::borrow::Cow::Borrowed(text);
@@ -966,9 +984,10 @@ impl Interpreter {
 
             // The line numbers, in the gutter, which does not scroll sideways.
             if numbers {
+                let mut digits = [0u8; 20];
                 for i in first..last {
                     let y = rect.y + i as f32 * line_h - scroll.1;
-                    let label = (i + 1).to_string();
+                    let label = decimal(i + 1, &mut digits);
                     let x =
                         rect.x + gutter_w - extra - GUTTER_PAD - label.len() as f32 * number_adv;
                     let color = if i == head.line {
@@ -976,7 +995,7 @@ impl Interpreter {
                     } else {
                         palette.gutter
                     };
-                    let text = frame.copy_text(&label);
+                    let text = frame.copy_text(label);
                     frame.push_text(TextLine {
                         align: TextAlign::Start,
                         max_lines: 0,
@@ -1199,10 +1218,11 @@ impl Interpreter {
                 let y = rect.y + k as f32 * line_h;
                 fill(frame, rect.x, y, rect.w, line_h, palette.sticky_bg);
                 if numbers {
-                    let label = (h + 1).to_string();
+                    let mut digits = [0u8; 20];
+                    let label = decimal(h + 1, &mut digits);
                     let x =
                         rect.x + gutter_w - extra - GUTTER_PAD - label.len() as f32 * number_adv;
-                    let text = frame.copy_text(&label);
+                    let text = frame.copy_text(label);
                     frame.push_text(TextLine {
                         align: TextAlign::Start,
                         max_lines: 0,
@@ -1499,5 +1519,19 @@ impl Interpreter {
     pub fn code_selection(&self, key: &str) -> Option<Selection> {
         let docs = self.native_shared.get::<Documents>()?;
         docs.get(key).map(|d| d.read(Buffer::selection))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_line_number_is_written_without_allocating() {
+        let mut digits = [0u8; 20];
+        assert_eq!(super::decimal(0, &mut digits), "0");
+        assert_eq!(super::decimal(20_000, &mut digits), "20000");
+        assert_eq!(
+            super::decimal(usize::MAX, &mut digits),
+            usize::MAX.to_string()
+        );
     }
 }

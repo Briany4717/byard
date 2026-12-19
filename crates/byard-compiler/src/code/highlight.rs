@@ -257,38 +257,45 @@ pub fn runs(len: usize, lexical: &[Span], semantic: &[Span], out: &mut Vec<(usiz
     if len == 0 {
         return;
     }
-    let push = |s: usize, e: usize, style: Style, out: &mut Vec<(usize, usize, Style)>| {
-        if e <= s {
-            return;
-        }
-        if let Some(last) = out.last_mut() {
-            if last.2 == style && last.1 == s {
-                last.1 = e;
+    // Runs go after `floor`, a run of the same style joining the one before
+    // it. Everything is written in `out`, which a caller keeps between
+    // lines: a line drawn allocates nothing once it is large enough.
+    let push =
+        |s: usize, e: usize, style: Style, floor: usize, out: &mut Vec<(usize, usize, Style)>| {
+            if e <= s {
                 return;
             }
-        }
-        out.push((s, e, style));
-    };
+            if out.len() > floor {
+                if let Some(last) = out.last_mut() {
+                    if last.2 == style && last.1 == s {
+                        last.1 = e;
+                        return;
+                    }
+                }
+            }
+            out.push((s, e, style));
+        };
     // The lexical layer as runs covering the line.
-    let mut base: Vec<(usize, usize, Style)> = Vec::with_capacity(lexical.len() * 2 + 1);
     let mut at = 0;
     for span in lexical {
         let (s, e) = (
             (span.start as usize).clamp(at, len),
             (span.end as usize).min(len),
         );
-        push(at, s, PLAIN, &mut base);
-        push(s, e, span.style, &mut base);
+        push(at, s, PLAIN, 0, out);
+        push(s, e, span.style, 0, out);
         at = at.max(e);
     }
-    push(at, len, PLAIN, &mut base);
+    push(at, len, PLAIN, 0, out);
     if semantic.is_empty() {
-        *out = base;
         return;
     }
-    // The semantic spans cut into the base runs.
+    // The semantic spans cut into those runs, written after them; the
+    // lexical runs are then taken off the front.
+    let base = out.len();
     let mut sem = semantic.iter().peekable();
-    for (s, e, style) in base {
+    for i in 0..base {
+        let (s, e, style) = out[i];
         let mut at = s;
         while let Some(span) = sem.peek() {
             let (ss, se) = (span.start as usize, (span.end as usize).min(len));
@@ -300,9 +307,9 @@ pub fn runs(len: usize, lexical: &[Span], semantic: &[Span], out: &mut Vec<(usiz
                 continue;
             }
             let ss = ss.max(at);
-            push(at, ss, style, out);
+            push(at, ss, style, base, out);
             let end = se.min(e);
-            push(ss, end, span.style, out);
+            push(ss, end, span.style, base, out);
             at = end;
             if se <= e {
                 sem.next();
@@ -310,8 +317,9 @@ pub fn runs(len: usize, lexical: &[Span], semantic: &[Span], out: &mut Vec<(usiz
                 break;
             }
         }
-        push(at, e, style, out);
+        push(at, e, style, base, out);
     }
+    out.drain(..base);
 }
 
 #[cfg(test)]

@@ -277,3 +277,24 @@ preview_redraw_ms = 50
 # Read by crates/glowjar/tests/it/budgets.rs, run on a virtual display by
 # the `check` job's window step in ci.yml.
 idle_rss_bytes.linux = 144_000_000
+
+[code_editor]
+# The CodeEditor intrinsic (RFC-0079 §8), measured by
+# crates/byard-compiler/tests/it/code_editor.rs in the debug build the test
+# suite uses, on a file of 20,000 lines of Stockroom's product list.
+#
+# Milliseconds of the frame that takes one typed character and draws it,
+# the median of thirteen: one frame of a 60 Hz display. About 0.8 ms where
+# it was set (2026-12-19).
+keystroke_frame_ms = 16
+# Milliseconds to open the file and draw its first frame. About 11 ms where
+# it was set (2026-12-19); five times that, for a runner about twice as
+# slow and a margin that still catches the opening reading the whole file
+# again (lexing it all would take several times longer).
+open_20k_lines_ms = 60
+# Allocations a steady frame of an idle editor makes beyond the same frame
+# with nothing in the editor: its handlers, made again each frame as every
+# element's are (17 where it was set). The test also holds it equal for a
+# frame that shows fewer lines of a larger file: nothing a line drawn or the
+# file's size adds.
+steady_frame_allocations = 17

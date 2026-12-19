@@ -83,7 +83,11 @@ struct App {
 
 impl App {
     fn new(text: &str) -> Self {
-        let parsed = parse(SRC);
+        Self::with_source(SRC, text)
+    }
+
+    fn with_source(src: &str, text: &str) -> Self {
+        let parsed = parse(src);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let docs = Arc::new(Documents::new());
         docs.open("main.byd", text, Some(Arc::new(byard_compiler::code::Byld)));
@@ -533,4 +537,177 @@ fn the_lines_of_the_blocks_above_stay_at_the_top_and_take_a_press() {
     // A press on the second goes to its line.
     app.click((300.0, 30.0));
     assert_eq!(app.selection().head, Pos::new(1, 4));
+}
+
+// ── Budgets (RFC-0079 §8) ────────────────────────────────────────────────
+
+/// Counts the allocations made on the thread that asked, so the other
+/// tests of this binary, on their threads, are not counted. The one place
+/// this crate's tests write `unsafe`: a global allocator is an unsafe trait.
+#[allow(unsafe_code)]
+mod counting {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    pub struct Counting;
+
+    thread_local! {
+        static ON: Cell<bool> = const { Cell::new(false) };
+        static COUNT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    // SAFETY: every call is passed to `System` unchanged; the only addition
+    // is a bump of a thread-local counter, which allocates nothing.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            bump();
+            // SAFETY: the caller's contract, passed on.
+            unsafe { System.alloc(layout) }
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: the caller's contract, passed on.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            bump();
+            // SAFETY: the caller's contract, passed on.
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
+
+    fn bump() {
+        let _ = ON.try_with(|on| {
+            if on.get() {
+                let _ = COUNT.try_with(|c| c.set(c.get() + 1));
+            }
+        });
+    }
+
+    /// The allocations `f` made on this thread.
+    pub fn allocations(f: impl FnOnce()) -> usize {
+        COUNT.with(|c| c.set(0));
+        ON.with(|on| on.set(true));
+        f();
+        ON.with(|on| on.set(false));
+        COUNT.with(Cell::get)
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: counting::Counting = counting::Counting;
+
+/// A ceiling from `ci/budgets.toml`.
+fn ceiling(section: &str, key: &str) -> u64 {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/budgets.toml");
+    let text = std::fs::read_to_string(&path).expect("read ci/budgets.toml");
+    let budgets: toml::Table = text.parse().expect("ci/budgets.toml is TOML");
+    budgets
+        .get(section)
+        .and_then(|s| s.get(key))
+        .and_then(toml::Value::as_integer)
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or_else(|| panic!("ci/budgets.toml has no [{section}] {key}"))
+}
+
+/// Stockroom's product list, over and over, to `n` lines: real byld for
+/// the highlighting to read.
+fn big_file(n: usize) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/inventory/src/products.byd");
+    let one = std::fs::read_to_string(path).expect("the inventory example");
+    let mut out = String::new();
+    while out.lines().count() < n {
+        out.push_str(&one);
+    }
+    out.lines().take(n).collect::<Vec<_>>().join("\n") + "\n"
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+#[test]
+fn opening_twenty_thousand_lines_and_typing_in_them_fit_their_budgets() {
+    let text = big_file(20_000);
+    let started = std::time::Instant::now();
+    let mut app = App::new(&text);
+    let opened = started.elapsed().as_secs_f64() * 1000.0;
+    let open_limit = ceiling("code_editor", "open_20k_lines_ms");
+
+    // The caret in the middle of the file, then a character typed at a time:
+    // each the frame that takes it and draws it.
+    app.key("PageDown", none());
+    app.docs.get("main.byd").unwrap().update(|b| {
+        b.set_selection(Selection::caret(Pos::new(10_000, 4)));
+    });
+    app.click((300.0, 100.0));
+    let mut times = Vec::new();
+    for c in "Text(\"typed\")".chars() {
+        let e = app.event(
+            EventKind::TextInput,
+            (0.0, 0.0),
+            Some(InputPayload::Key(c.to_string())),
+            none(),
+        );
+        let t = std::time::Instant::now();
+        app.send(&[e]);
+        times.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let typed = median(times);
+    let key_limit = ceiling("code_editor", "keystroke_frame_ms");
+    println!(
+        "code editor, 20,000 lines: opened and drawn in {opened:.1} ms (ceiling {open_limit}), \
+         a character typed and drawn in {typed:.2} ms (median, ceiling {key_limit})"
+    );
+    let doc = app.docs.get("main.byd").unwrap();
+    assert!(doc.snapshot().text.contains("Text(\"typed\")"));
+    #[allow(clippy::cast_precision_loss)]
+    {
+        assert!(opened <= open_limit as f64, "opening took {opened:.1} ms");
+        assert!(typed <= key_limit as f64, "a keystroke took {typed:.2} ms");
+    }
+}
+
+#[test]
+fn a_steady_frame_of_an_idle_editor_allocates_within_budget() {
+    let mut app = App::new(&big_file(2_000));
+    // Settled: the lines in view lexed, the widths measured, the buffers of
+    // the frame at their size.
+    for _ in 0..4 {
+        app.send(&[]);
+    }
+    let first = counting::allocations(|| app.send(&[]));
+    let steady = counting::allocations(|| app.send(&[]));
+    // The same view with the editor's document not open: the editor draws
+    // nothing, and the rest of the frame is the same.
+    let mut bare = App::with_source(&SRC.replace("\"main.byd\"", "\"none.byd\""), "");
+    for _ in 0..4 {
+        bare.send(&[]);
+    }
+    let without = counting::allocations(|| bare.send(&[]));
+    let extra = steady.saturating_sub(without);
+    // What an editor allocates a frame is its handlers, made again each
+    // frame as every element's are: the same for fewer lines shown and a
+    // larger file.
+    let mut small = App::with_source(&SRC.replace("height: 300", "height: 40"), &big_file(20_000));
+    for _ in 0..4 {
+        small.send(&[]);
+    }
+    let fewer = counting::allocations(|| small.send(&[]));
+    assert_eq!(
+        fewer, steady,
+        "the allocations of a frame follow the lines drawn"
+    );
+    let limit = ceiling("code_editor", "steady_frame_allocations");
+    println!(
+        "code editor, idle: {steady} allocations a frame (the one before {first}), \
+         {without} without the editor's text, {extra} more (ceiling {limit})"
+    );
+    assert_eq!(first, steady, "an idle frame allocates the same each time");
+    assert!(
+        u64::try_from(extra).unwrap_or(u64::MAX) <= limit,
+        "a steady frame of an idle editor made {extra} more allocations than one without \
+         it, over {limit}"
+    );
 }

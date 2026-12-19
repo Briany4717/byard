@@ -18,6 +18,8 @@ mod lexical;
 mod semantic;
 
 pub use lexical::lexical;
+#[cfg(feature = "code-editor")]
+pub(crate) use lexical::token_kind;
 pub use semantic::semantic;
 
 use crate::diagnostics::Span;

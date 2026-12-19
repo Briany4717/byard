@@ -44,7 +44,7 @@ pub fn lexical(source: &str) -> Vec<Highlight> {
 ///
 /// Every token is named, with no catch-all, so a new one has to say here what
 /// it is.
-fn token_kind(token: &Token) -> Option<Kind> {
+pub(crate) fn token_kind(token: &Token) -> Option<Kind> {
     match token {
         Token::View
         | Token::Var

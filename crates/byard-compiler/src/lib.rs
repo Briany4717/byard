@@ -18,6 +18,8 @@
 )]
 
 pub mod aot;
+#[cfg(feature = "code-editor")]
+pub mod code;
 pub mod consts;
 pub(crate) mod desugar;
 pub mod diagnostics;

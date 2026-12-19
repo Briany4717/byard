@@ -338,7 +338,7 @@ pub(crate) struct EditState {
 /// (RFC-0041 §Q5). A value rather than a `cfg!` so both platforms' mapping is
 /// tested wherever the tests run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Keymap {
+pub struct Keymap {
     /// macOS: `Cmd` is the shortcut key, `Option` moves by word, and `Cmd`
     /// with Left or Right goes to either end.
     pub mac: bool,
@@ -351,12 +351,14 @@ impl Keymap {
     };
 
     /// Whether the shortcut modifier is held (`Cmd` on macOS, `Ctrl` elsewhere).
-    fn shortcut(self, m: KeyModifiers) -> bool {
+    #[must_use]
+    pub fn shortcut(self, m: KeyModifiers) -> bool {
         if self.mac { m.meta } else { m.ctrl }
     }
 
     /// Whether the word modifier is held (`Option` on macOS, `Ctrl` elsewhere).
-    fn word(self, m: KeyModifiers) -> bool {
+    #[must_use]
+    pub fn word(self, m: KeyModifiers) -> bool {
         if self.mac { m.alt } else { m.ctrl }
     }
 

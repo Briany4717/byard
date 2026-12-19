@@ -14,7 +14,7 @@
 //! `.failed(message)` it is `s.case == "failed"`, and the arm reads `message`
 //! as `s.message`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::diagnostics::Span;
@@ -25,11 +25,32 @@ use crate::parser::ast::{
 use crate::resolve::walk;
 use crate::symbol::Symbol;
 
+/// Side-table of source forms rewritten by [`matches`] so native lowering can
+/// recover nominal enum constructors, enum pattern tests, and exhaustive
+/// `match` expressions without copying the AST.
+#[derive(Debug, Default)]
+pub struct Desugared {
+    /// Span of a payload enum constructor rewritten to a record literal ->
+    /// `(enum_name, case_name)`.
+    pub enum_ctors: HashMap<(u32, u32), (Symbol, Symbol)>,
+    /// Span of a condition rewritten from a case pattern and the tested case.
+    pub case_tests: HashMap<(u32, u32), Symbol>,
+    /// Spans of source match expressions.
+    pub matches: HashSet<(u32, u32)>,
+    /// Spans of matches the checker proved total without an else arm.
+    pub exhaustive_matches: HashSet<(u32, u32)>,
+}
+
 /// Rewrites every `match` of `views`, and of the functions, constants and
 /// types they share, as the chain it means, and writes in what else the checks
 /// found that running has to know.
-pub(crate) fn matches(views: &mut [ViewDecl], checked: &Inference) {
+pub(crate) fn matches(views: &mut [ViewDecl], checked: &Inference) -> Desugared {
     let mut enums = Enums::of(views.first().map(|v| &v.enums[..]).unwrap_or_default());
+    enums.info.exhaustive_matches = checked
+        .exhaustive_matches
+        .iter()
+        .map(|span| (span.start, span.end))
+        .collect();
     enums.map_loops = checked.map_loops.iter().map(|s| (s.start, s.end)).collect();
     enums.shown = checked
         .shown
@@ -43,15 +64,15 @@ pub(crate) fn matches(views: &mut [ViewDecl], checked: &Inference) {
         .map(|v| ((*v.helpers).clone(), (*v.consts).clone()))
         .unwrap_or_default();
     for decl in &mut helpers {
-        in_expr(&mut decl.body, &enums);
+        in_expr(&mut decl.body, &mut enums);
         for p in &mut decl.params {
             if let Some(d) = &mut p.default {
-                in_expr(d, &enums);
+                in_expr(d, &mut enums);
             }
         }
     }
     for decl in &mut consts {
-        in_expr(&mut decl.init, &enums);
+        in_expr(&mut decl.init, &mut enums);
     }
     let mut records = views
         .first()
@@ -62,22 +83,23 @@ pub(crate) fn matches(views: &mut [ViewDecl], checked: &Inference) {
         .flat_map(|r| &mut r.fields)
         .filter_map(|f| f.default.as_mut())
     {
-        in_expr(default, &enums);
+        in_expr(default, &mut enums);
     }
     let helpers = Arc::new(helpers);
     let consts = Arc::new(consts);
     let records = Arc::new(records);
     for view in views {
-        in_members(&mut view.body, &enums);
+        in_members(&mut view.body, &mut enums);
         for p in &mut view.params {
             if let Some(d) = &mut p.default {
-                in_expr(d, &enums);
+                in_expr(d, &mut enums);
             }
         }
         view.helpers = Arc::clone(&helpers);
         view.consts = Arc::clone(&consts);
         view.records = Arc::clone(&records);
     }
+    enums.info
 }
 
 /// A call to the hidden built-in `name`, which no program can write.
@@ -95,11 +117,11 @@ fn builtin(name: &str, value: Expr, at: Span) -> Expr {
 
 /// Every `match` expression inside `expr`, and every list of members a slot
 /// block holds.
-fn in_expr(expr: &mut Expr, enums: &Enums) {
+fn in_expr(expr: &mut Expr, enums: &mut Enums) {
     walk::own_expr(expr, &mut |e| rewrite(e, enums));
 }
 
-fn rewrite(e: &mut Expr, enums: &Enums) {
+fn rewrite(e: &mut Expr, enums: &mut Enums) {
     // `200ms` is its count of milliseconds from here on.
     if let Expr::DurationLit(ms, span) = e {
         *e = Expr::IntLit(*ms, *span);
@@ -202,7 +224,7 @@ fn rewrite(e: &mut Expr, enums: &Enums) {
 }
 
 /// Every `match` of a list of members, at any depth.
-fn in_members(members: &mut Vec<Member>, enums: &Enums) {
+fn in_members(members: &mut Vec<Member>, enums: &mut Enums) {
     for member in members.iter_mut() {
         // `for k, v in map { … }` in a view.
         if let Member::For {
@@ -306,6 +328,8 @@ pub(crate) struct Enums {
     decimal: std::collections::HashSet<(u32, u32)>,
     /// The arithmetic whose result is rounded to a whole number, by span.
     whole: std::collections::HashSet<(u32, u32)>,
+    /// Metadata recorded for native lowering.
+    info: Desugared,
 }
 
 impl Enums {
@@ -335,6 +359,7 @@ impl Enums {
             shown: HashMap::new(),
             decimal: std::collections::HashSet::new(),
             whole: std::collections::HashSet::new(),
+            info: Desugared::default(),
         }
     }
 
@@ -366,7 +391,7 @@ impl Enums {
     }
 
     /// `Load.failed(message: "offline")` as the record it is at run time.
-    fn built(&self, e: &Expr) -> Option<Expr> {
+    fn built(&mut self, e: &Expr) -> Option<Expr> {
         let Expr::Call { callee, args, span } = e else {
             return None;
         };
@@ -379,6 +404,13 @@ impl Enums {
         if self.by_enum.get(name)?.get(field)?.is_empty() {
             return None;
         }
+        self.info.enum_ctors.insert(
+            (span.start, span.end),
+            (
+                Symbol::intern(name.as_str()),
+                Symbol::intern(field.as_str()),
+            ),
+        );
         let mut fields = vec![(Symbol::intern("case"), text(field, *span))];
         fields.extend(
             args.iter()
@@ -418,7 +450,7 @@ fn text(name: &Symbol, span: Span) -> Expr {
 }
 
 /// The condition that makes `pattern` the arm to take, `None` for `else`.
-fn test(scrutinee: &Expr, pattern: &Pattern, enums: &Enums) -> Option<Expr> {
+fn test(scrutinee: &Expr, pattern: &Pattern, enums: &mut Enums) -> Option<Expr> {
     let eq = |lhs: Expr, rhs: Expr, span: Span| Expr::Binary {
         op: BinOp::Eq,
         lhs: Box::new(lhs),
@@ -433,13 +465,18 @@ fn test(scrutinee: &Expr, pattern: &Pattern, enums: &Enums) -> Option<Expr> {
             span,
             ..
         } => {
+            let has_payload = enums.carried(enum_name.as_ref(), name).is_some();
+            enums
+                .info
+                .case_tests
+                .insert((span.start, span.end), Symbol::intern(name.as_str()));
             let name_of = |s: &Expr| Expr::Member {
                 base: Box::new(s.clone()),
                 field: Symbol::intern("case"),
                 span: *span,
             };
             let by_value = eq(scrutinee.clone(), text(name, *span), *span);
-            if enums.carried(enum_name.as_ref(), name).is_none() {
+            if !has_payload {
                 return Some(by_value);
             }
             let by_case = eq(name_of(scrutinee), text(name, *span), *span);
@@ -489,7 +526,8 @@ fn bound(scrutinee: &Expr, pattern: &Pattern, enums: &Enums) -> Vec<(Symbol, Exp
 }
 
 /// `match` as an expression: `c1 ? v1 : c2 ? v2 : … : else-or-nothing`.
-fn chain_expr(scrutinee: &Expr, arms: Vec<Arm<Expr>>, span: Span, enums: &Enums) -> Expr {
+fn chain_expr(scrutinee: &Expr, arms: Vec<Arm<Expr>>, span: Span, enums: &mut Enums) -> Expr {
+    enums.info.matches.insert((span.start, span.end));
     let nothing = Expr::Ident(Symbol::intern("none"), span);
     let mut out = nothing;
     for arm in arms.into_iter().rev() {
@@ -527,7 +565,7 @@ fn chain_member(
     scrutinee: &Expr,
     arms: Vec<Arm<Vec<Member>>>,
     span: Span,
-    enums: &Enums,
+    enums: &mut Enums,
 ) -> Member {
     let mut out: Option<Vec<Member>> = None;
     for arm in arms.into_iter().rev() {

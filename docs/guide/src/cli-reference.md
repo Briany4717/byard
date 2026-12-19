@@ -363,6 +363,19 @@ Native schema 4 accepts the following constructs.
   leading `-` when a fixed-decimal value rounds to zero; booleans and strings
   ignore decimals, grouping and percent and default to left alignment; records
   and lists format as empty text before padding).
+- Plain and payload enum cases in state, bindings, helper signatures, record
+  fields and lists. Equality compares the selected case and its fields. Plain
+  cases interpolate as their names. Payload cases interpolate as records in
+  edition 2027 and as empty text in edition 2026.
+- Optional types (`T?`) in state, parameters, fields and list items. Use
+  `none` for an absent value, `??` for a fallback, and `?.` for an optional
+  field projection. An absent value interpolates as empty text. View
+  `when let` and action `if let` can bind a present value.
+- `match` in a value, view body or action uses the same pattern and
+  exhaustiveness checks as interpreted code. Payload case patterns bind
+  fields for the selected arm. Literal patterns can test integers, strings
+  and absent values where the checker accepts them. An action arm can be a
+  direct assignment. A brace callback used as an arm is rejected.
 - Components with scalar or record arguments and bindings, `when` branches,
   `Text` and `Button`. State needs a stable mount outside conditional and
   repeated content.
@@ -393,12 +406,16 @@ Native schema 4 accepts the following constructs.
 - A root `Column` with literal padding and gap, and literal row width, height,
   text size and color. A `Row` places labels and buttons in equal-width cells with an optional gap. Nested plain columns flow vertically. Labels use one line.
 
-This backend still lacks general layout, nested lists,
-lists of optional values, optional, recursive, and uninstantiated generic
-records, contexts, maps, sets, enums, lambda list methods (`map`, `filter`,
+This backend still lacks general layout, nested lists, recursive and
+uninstantiated generic types, contexts, maps, sets, lambda list methods (`map`, `filter`,
 `reduce`, etc.), anonymous shapes (`enumerate`, `zip`), controllers,
 navigation, async effects, streams and multiple surfaces.
-Unsupported operations stop the build.
+Some list methods require concrete scalar or record elements. In a list
+literal, write an expression that produces an absent item, such as
+`present ? value : none`. A bare `none` item is a text token in Byld.
+In edition 2027, write payload constructor fields in declaration order if
+the value will be interpolated. Unsupported operations stop the build with
+a source diagnostic.
 The optional source map starts with schema and edition, then package names and
 tab-separated site records with kind, global start and end offsets, quoted filename,
 line and column. Keep this file alongside debug symbols for diagnosing an overflow.

@@ -340,9 +340,9 @@ impl Parser<'_> {
                     span: self.span_from(start),
                 })
             }
-            // `true` and `false`: taken as they are, since a word before `=>`
+            // Built-in literals are taken as they are, since a word before `=>`
             // would read as a lambda's parameter.
-            Some(Token::Ident(word)) if matches!(word.as_str(), "true" | "false") => {
+            Some(Token::Ident(word)) if matches!(word.as_str(), "true" | "false" | "none") => {
                 self.advance();
                 Some(Pattern::Literal(Expr::Ident(word, start)))
             }

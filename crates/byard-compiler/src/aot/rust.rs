@@ -10,6 +10,7 @@ const FORMAT_HELPER: &str = r#"
 enum ByldArg<'a> {
     None,
     Int(i64),
+    Float(f64),
     Bool(bool),
     Str(&'a str),
 }
@@ -24,7 +25,7 @@ struct ByldSpec {
 }
 #[allow(clippy::cast_precision_loss)]
 fn byld_format(value: ByldArg<'_>, spec: ByldSpec) -> String {
-    let number = matches!(value, ByldArg::Int(_));
+    let number = matches!(value, ByldArg::Int(_) | ByldArg::Float(_));
     let mut text = match value {
         ByldArg::None => String::new(),
         ByldArg::Int(n) if spec.percent => {
@@ -37,6 +38,17 @@ fn byld_format(value: ByldArg<'_>, spec: ByldSpec) -> String {
         ByldArg::Int(n) => match spec.decimals {
             Some(d) => byld_format_fixed(n as f64, d),
             None => n.to_string(),
+        },
+        ByldArg::Float(f) if spec.percent => {
+            let f = f * 100.0;
+            match spec.decimals {
+                Some(d) => byld_format_fixed(f, d),
+                None => f.to_string(),
+            }
+        }
+        ByldArg::Float(f) => match spec.decimals {
+            Some(d) => byld_format_fixed(f, d),
+            None => f.to_string(),
         },
         ByldArg::Bool(b) => b.to_string(),
         ByldArg::Str(s) => s.to_string(),
@@ -152,14 +164,44 @@ type Style = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 4]>);
 ",
     );
     for (id, rec) in lower.expressions.records().iter().enumerate() {
-        let _ = writeln!(
-            out,
-            "#[allow(dead_code)]\n#[derive(Clone, PartialEq, Eq)]\nstruct ByldRec{id} {{"
-        );
+        let has_float = lower.expressions.record_has_float(id);
+        let derives = if has_float {
+            "#[derive(Clone)]"
+        } else {
+            "#[derive(Clone, PartialEq, Eq)]"
+        };
+        let _ = writeln!(out, "#[allow(dead_code)]\n{derives}\nstruct ByldRec{id} {{");
         for (idx, (_, kind)) in rec.fields.iter().enumerate() {
             let _ = writeln!(out, "    f{idx}: {},", lower.expressions.rust_type(*kind));
         }
         out.push_str("}\n");
+        if has_float {
+            let _ = writeln!(out, "impl PartialEq for ByldRec{id} {{");
+            let _ = writeln!(out, "    fn eq(&self, other: &Self) -> bool {{");
+            if rec.fields.is_empty() {
+                out.push_str("        true\n");
+            } else {
+                out.push_str("        ");
+                for (idx, (_, kind)) in rec.fields.iter().enumerate() {
+                    if idx > 0 {
+                        out.push_str(" && ");
+                    }
+                    match kind {
+                        Kind::Float => {
+                            let _ = write!(out, "byld_float_eq(self.f{idx}, other.f{idx})");
+                        }
+                        Kind::List(ElemKind::Float) => {
+                            let _ = write!(out, "byld_list_float_eq(&self.f{idx}, &other.f{idx})");
+                        }
+                        _ => {
+                            let _ = write!(out, "self.f{idx} == other.f{idx}");
+                        }
+                    }
+                }
+                out.push('\n');
+            }
+            out.push_str("    }\n}\n");
+        }
     }
     for (id, rec) in lower.expressions.records().iter().enumerate() {
         if !lower.expressions.shown_records().contains(&id) {
@@ -223,8 +265,9 @@ impl<T: std::fmt::Display> std::fmt::Display for ByldShowOpt<T> {
     shown_lists.sort_by_key(|k| match k {
         ElemKind::Str => (0, 0),
         ElemKind::Int => (1, 0),
-        ElemKind::Bool => (2, 0),
-        ElemKind::Record(id) => (3, *id),
+        ElemKind::Float => (2, 0),
+        ElemKind::Bool => (3, 0),
+        ElemKind::Record(id) => (4, *id),
     });
     for elem in shown_lists {
         let show_name = super::expr::list_show_name(elem);
@@ -292,7 +335,7 @@ impl<T: std::fmt::Display> std::fmt::Display for ByldShowOpt<T> {
                         let helper = super::expr::list_copy_name(*elem);
                         let _ = writeln!(out, "        f{idx}: {helper}(&r.f{idx}),");
                     }
-                    Kind::Int | Kind::Bool => {
+                    Kind::Int | Kind::Float | Kind::Bool => {
                         let _ = writeln!(out, "        f{idx}: r.f{idx},");
                     }
                 }
@@ -305,14 +348,15 @@ impl<T: std::fmt::Display> std::fmt::Display for ByldShowOpt<T> {
     copied_lists.sort_by_key(|k| match k {
         ElemKind::Str => (0, 0),
         ElemKind::Int => (1, 0),
-        ElemKind::Bool => (2, 0),
-        ElemKind::Record(id) => (3, *id),
+        ElemKind::Float => (2, 0),
+        ElemKind::Bool => (3, 0),
+        ElemKind::Record(id) => (4, *id),
     });
     for elem in copied_lists {
         let helper = super::expr::list_copy_name(elem);
         let elem_ty = lower.expressions.rust_elem_type(elem);
         let copy_vec = match elem {
-            ElemKind::Int | ElemKind::Bool => "v.to_vec()".to_owned(),
+            ElemKind::Int | ElemKind::Float | ElemKind::Bool => "v.to_vec()".to_owned(),
             ElemKind::Str => "v.iter().map(byld_copy_str).collect()".to_owned(),
             ElemKind::Record(id) => format!("v.iter().map(byld_copy_rec{id}).collect()"),
         };
@@ -332,6 +376,90 @@ impl<T: std::fmt::Display> std::fmt::Display for ByldShowOpt<T> {
         out.push_str("    }\n}\n");
     }
     out.extend(lower.expressions.statics().iter().map(String::as_str));
+    if lower.expressions.uses_float_eq() {
+        out.push_str("fn byld_float_eq(a: f64, b: f64) -> bool { (a - b).abs() < f64::EPSILON }\n");
+    }
+    if lower.expressions.uses_list_float_eq() {
+        out.push_str("fn byld_list_float_eq(a: &[f64], b: &[f64]) -> bool { a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| byld_float_eq(x, y)) }\n");
+    }
+    if lower.expressions.uses_list_float_same_bits() {
+        out.push_str("fn byld_list_float_same_bits(a: &[f64], b: &[f64]) -> bool { a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| x.to_bits() == y.to_bits()) }\n");
+    }
+    let mut same_bits_recs: Vec<usize> = lower
+        .expressions
+        .same_bits_records()
+        .iter()
+        .copied()
+        .collect();
+    same_bits_recs.sort_unstable();
+    for id in same_bits_recs {
+        let rec = &lower.expressions.records()[id];
+        let _ = writeln!(
+            out,
+            "fn byld_same_bits_rec{id}(a: &ByldRec{id}, b: &ByldRec{id}) -> bool {{"
+        );
+        if rec.fields.is_empty() {
+            out.push_str("    true\n");
+        } else {
+            out.push_str("    ");
+            for (idx, (_, kind)) in rec.fields.iter().enumerate() {
+                if idx > 0 {
+                    out.push_str(" && ");
+                }
+                match kind {
+                    Kind::Float => {
+                        let _ = write!(out, "a.f{idx}.to_bits() == b.f{idx}.to_bits()");
+                    }
+                    Kind::List(ElemKind::Float) => {
+                        let _ = write!(out, "byld_list_float_same_bits(&a.f{idx}, &b.f{idx})");
+                    }
+                    Kind::Record(inner) if lower.expressions.record_has_float(*inner) => {
+                        let _ = write!(out, "byld_same_bits_rec{inner}(&a.f{idx}, &b.f{idx})");
+                    }
+                    Kind::List(ElemKind::Record(inner))
+                        if lower.expressions.record_has_float(*inner) =>
+                    {
+                        let _ = write!(
+                            out,
+                            "(a.f{idx}.len() == b.f{idx}.len() && a.f{idx}.iter().zip(b.f{idx}.iter()).all(|(_x, _y)| byld_same_bits_rec{inner}(_x, _y)))"
+                        );
+                    }
+                    _ => {
+                        let _ = write!(out, "a.f{idx} == b.f{idx}");
+                    }
+                }
+            }
+            out.push('\n');
+        }
+        out.push_str("}\n");
+    }
+    if lower.expressions.uses_float_to_int() {
+        out.push_str(
+            r"#[allow(clippy::cast_possible_truncation)]
+fn byld_float_to_int(f: f64) -> Option<i64> {
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if (-LIMIT..LIMIT).contains(&f) { Some(f as i64) } else { None }
+}
+",
+        );
+    }
+    if lower.expressions.uses_text_to_int() {
+        out.push_str(
+            "fn byld_text_to_int(s: &str) -> Option<i64> { s.trim().parse::<i64>().ok() }\n",
+        );
+    }
+    if lower.expressions.uses_text_to_float() {
+        out.push_str(
+            r"fn byld_text_to_float(s: &str) -> Option<f64> {
+    let s = s.trim();
+    if !s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-')) {
+        return None;
+    }
+    s.parse::<f64>().ok().filter(|f| f.is_finite())
+}
+",
+        );
+    }
     if lower.expressions.uses_format() {
         out.push_str(FORMAT_HELPER);
     }

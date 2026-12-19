@@ -177,6 +177,7 @@ impl<'a> Lower<'a> {
                 let val = self
                     .expressions
                     .compile_in(&arg.value, &parent.values, expected)?;
+                let val = self.expressions.widen(val, expected);
                 if param.bind
                     && let Some(&items) = parent.list_literals.get(&val.code)
                 {
@@ -184,8 +185,10 @@ impl<'a> Lower<'a> {
                 }
                 val
             } else if let Some(default) = &param.default {
-                self.expressions
-                    .compile_in(default, &env.values, expected)?
+                let val = self
+                    .expressions
+                    .compile_in(default, &env.values, expected)?;
+                self.expressions.widen(val, expected)
             } else {
                 return Err((param.span, "missing component argument"));
             };
@@ -227,7 +230,8 @@ impl<'a> Lower<'a> {
                         .as_ref()
                         .map(|t| self.expressions.kind_from_type(t))
                         .transpose()?;
-                    let mut value = self.expressions.compile_in(init, &env.values, expected)?;
+                    let value = self.expressions.compile_in(init, &env.values, expected)?;
+                    let mut value = self.expressions.widen(value, expected);
                     self.expressions.check_type(value.kind, ty.as_ref())?;
                     if self.row.is_none() {
                         let id = self.model.methods.len();
@@ -269,6 +273,7 @@ impl<'a> Lower<'a> {
         let id = self.model.fields.len();
         let expected = ty.map(|t| self.expressions.kind_from_type(t)).transpose()?;
         let value = self.expressions.compile_in(init, &Scope::new(), expected)?;
+        let value = self.expressions.widen(value, expected);
         if value.optional {
             return Err((init.span(), "optional value cannot be stored in state"));
         }

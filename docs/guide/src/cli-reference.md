@@ -334,52 +334,66 @@ and saturates in 2027. `SCHEMA` identifies the generated interface and `EDITION`
 
 Native schema 4 accepts the following constructs.
 
-- Scalar state and computed bindings with integers, booleans and strings, plus
-  declared record types (`type Name = { field: Type, ... }`) whose fields are
-  integers, booleans, strings or other supported records. Records support
-  literals, spread updates, field reads (including nested reads), equality,
-  component parameters and bindings, and pure file-level helper parameters and
-  return values. Pure file-level helpers specialize once per argument signature.
-  Arithmetic, comparisons, short-circuit logic and conditional expressions
-  compile to Rust. Interpolated strings and `+` with a string operand build new
-  text, formatting integers and booleans as the interpreter does. Interpolating
-  a record or list writes nothing in edition 2026 and formats it like the
-  interpreter in edition 2027 (records whose literals were written out of
-  declaration order cannot be interpolated in 2027). Literal text is borrowed,
-  and the generated `Str` type allocates only for computed text. Interpolation
-  formats support fixed decimals (`.N`), thousands grouping (`,`), percentages
-  (`%`), minimum width, zero padding (`0N`), alignment (`<`, `>`, `^`) and fill
-  characters, matching the interpreter (decimals and percent convert integers
-  through `f64`; booleans and strings ignore decimals, grouping and percent and
-  default to left alignment; records and lists format as empty text before
-  padding).
+- Scalar state and computed bindings with integers, floats (`f64`), booleans
+  and strings, plus declared record types (`type Name = { field: Type, ... }`)
+  whose fields are integers, floats, booleans, strings, supported lists or other
+  supported records. Records support literals, spread updates, field reads
+  (including nested reads), equality, component parameters and bindings, and
+  pure file-level helper parameters and return values. Pure file-level helpers
+  specialize once per argument signature. Arithmetic (`+ - * / %`), unary minus,
+  comparisons, short-circuit logic and conditional expressions compile to Rust,
+  promoting mixed `Int`/`Float` operands to `Float` as the interpreter does.
+  Float division or remainder by `0.0` yields `0.0`; when either operand of a
+  scalar float comparison is `NaN`, every comparison including `!=` yields
+  `false`. Numeric and text conversion methods (`abs`, `round`, `floor`,
+  `ceil`, `sin`, `cos`, `sqrt`, `atan2`, two-argument `min`/`max`,
+  `Int.toFloat`, `Str.toInt`, `Str.toFloat`) match the interpreter, returning
+  optional values where the interpreter may return nothing (`round`, `floor`,
+  `ceil` on `NaN` or out-of-range floats, `Str.toInt`, `Str.toFloat`).
+  Interpolated strings and `+` with a string operand build new text, formatting
+  integers, floats (using Rust `f64` Display, including `NaN`, `inf`, `-inf` and
+  `-0`) and booleans as the interpreter does. Interpolating a record or list
+  writes nothing in edition 2026 and formats it like the interpreter in edition
+  2027 (records whose literals were written out of declaration order cannot be
+  interpolated in 2027). Literal text is borrowed, and the generated `Str` type
+  allocates only for computed text. Interpolation formats support fixed decimals
+  (`.N`), thousands grouping (`,`), percentages (`%`), minimum width, zero
+  padding (`0N`), alignment (`<`, `>`, `^`) and fill characters, matching the
+  interpreter (decimals and percent convert integers through `f64` and strip a
+  leading `-` when a fixed-decimal value rounds to zero; booleans and strings
+  ignore decimals, grouping and percent and default to left alignment; records
+  and lists format as empty text before padding).
 - Components with scalar or record arguments and bindings, `when` branches,
   `Text` and `Button`. State needs a stable mount outside conditional and
   repeated content.
 - Button assignments (including whole-record assignments, record field writes,
-  whole-list assignments and list element writes), increments, decrements, local
-  bindings, conditional blocks and named actions without parameters.
-- Lists of integers, booleans, strings or supported records as `var` state,
-  `let` constants, component parameters (including `bind`) and pure file-level
-  helper parameters and return values. Constant literal lists borrow static
-  storage on mount without allocating. Keyed loops accept `Str` or `Int` items
-  (`for x in xs key x`, `for i, x in xs key x`) and record `Str`/`Int` fields
-  (`for item in items key item.id`, `for i, item in items key item.id`). Pure list operations include
-  `.len`, index reads (`xs[i]`, `items[i].field`, matching the interpreter's
-  `none`/empty fallback when out of range), `??` coalescing on optional results,
-  `+` concatenation, `==`/`!=`, `contains`, `indexOf`, `first`, `last`, `get`,
-  `min`, `max`, `sum` (integers, wrapping in 2026 and saturating in 2027),
-  `join`, `reverse`, `sort`, `unique`, `take`, `skip`, `slice`, `push`,
-  `removeAt`, `insertAt` and `updateAt`. Actions mutate lists in place with
-  `push`, `removeAt`, `insertAt`, `updateAt`, indexed writes (`xs[i] = ...`,
+  whole-list assignments and list element writes), float `+=` and `-=`,
+  integer increments, decrements, local bindings, conditional blocks and named
+  actions without parameters. (`++` and `--` on floats are rejected.)
+- Lists of integers, floats, booleans, strings or supported records as `var`
+  state, `let` constants, component parameters (including `bind`) and pure
+  file-level helper parameters and return values. Constant literal lists borrow
+  static storage on mount without allocating. Keyed loops accept `Str` or `Int`
+  items (`for x in xs key x`, `for i, x in xs key x`) and record `Str`/`Int`
+  fields (`for item in items key item.id`, `for i, item in items key item.id`);
+  floats are not valid loop keys. Pure list operations include `.len`, index
+  reads (`xs[i]`, `items[i].field`, matching the interpreter's `none`/empty
+  fallback when out of range), `??` coalescing on optional results, `+`
+  concatenation, `==`/`!=` (using `f64::EPSILON` tolerance for floats, matching
+  the interpreter), `contains`, `indexOf`, `first`, `last`, `get`, `min`, `max`,
+  `sum` (integers wrapping in 2026 and saturating in 2027, or floats), `join`,
+  `reverse`, `sort` (total order on floats), `unique`, `take`, `skip`, `slice`,
+  `push`, `removeAt`, `insertAt` and `updateAt`. Actions mutate lists in place
+  with `push`, `removeAt`, `insertAt`, `updateAt`, indexed writes (`xs[i] = ...`,
   `xs[i] += n`, `items[i].field = ...`, `items[i].count += 1`) and whole-list
   assignment (including clearing with `xs = []`), setting `update.changed` only
-  when state changes and preserving no-op and overflow rules. Keep keys unique
-  and use noninteractive content inside loops.
+  when state changes (comparing float bit patterns so `-0.0` updates `0.0`) and
+  preserving no-op and overflow rules. Keep keys unique and use noninteractive
+  content inside loops.
 - A root `Column` with literal padding and gap, and literal row width, height,
   text size and color. A `Row` places labels and buttons in equal-width cells with an optional gap. Nested plain columns flow vertically. Labels use one line.
 
-This backend still lacks general layout, floating-point values, nested lists,
+This backend still lacks general layout, nested lists,
 lists of optional values, optional, recursive, and uninstantiated generic
 records, contexts, maps, sets, enums, lambda list methods (`map`, `filter`,
 `reduce`, etc.), anonymous shapes (`enumerate`, `zip`), controllers,

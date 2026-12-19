@@ -802,7 +802,7 @@ fn main() {
 const RECORD_REJECTIONS: &[(&str, &str, &str)] = &[
     (
         "2027",
-        "type Bad = { x: Float }\nView Main() { var b: Bad = { x: 1.0 }\nColumn { Text(\"x\") } }",
+        "type Bad = { x: Map<Str, Int> }\nView Main() { var b: Bad = { x: [\"a\": 1] }\nColumn { Text(\"x\") } }",
         "error[aot]",
     ),
     (
@@ -817,7 +817,7 @@ const RECORD_REJECTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "2027",
-        "type Wrap<T> = { value: T }\nView Main() { var b: Wrap<Float> = { value: 1.0 }\nColumn { Text(\"x\") } }",
+        "type Wrap<T> = { value: T }\nView Main() { var b: Wrap<Map<Str, Int>> = { value: [\"a\": 1] }\nColumn { Text(\"x\") } }",
         "error[aot]",
     ),
     (
@@ -1292,12 +1292,7 @@ const SCALAR_LIST_REJECTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "2027",
-        "View Main() { var xs: List<Float> = [1.0]\nColumn { Text(\"x\") } }",
-        "error[aot]",
-    ),
-    (
-        "2027",
-        "View Main() { var xs = [1.0, 2.0]\nColumn { Text(\"x\") } }",
+        "View Main() { var xs: List<Map<Str, Int>> = []\nColumn { Text(\"x\") } }",
         "error[aot]",
     ),
     (
@@ -1381,6 +1376,400 @@ const SCALAR_LIST_REJECTIONS: &[(&str, &str, &str)] = &[
 fn rejects_unsupported_scalar_list_features() {
     let project = Project::new("invalid-scalar-lists");
     for &(edition, source, expected) in SCALAR_LIST_REJECTIONS {
+        let output = project.emit(edition, source);
+        assert!(
+            !output.status.success(),
+            "expected failure for:\n{source}\nstdout:\n{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert_eq!(output.stdout, b"");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            err.contains(expected),
+            "expected {expected:?} in error:\n{err}\nfor:\n{source}"
+        );
+    }
+}
+
+#[test]
+fn floats_arithmetic_mixed_and_special_values_match_both_editions() {
+    let source = r#"
+let PI: Float = 3.25
+let WHOLE: Float = 4
+fn scale(a: Float, b: Float) -> Float => a * b
+fn add_one(x: Float) -> Float => x + 1
+View Main() {
+    var step = 0
+    var x = 1.5
+    var y: Float = 2
+    var neg_zero = -0.0
+    var pos_inf = 1.0e308 * 10.0
+    var neg_inf = -1.0e308 * 10.0
+    var nan_val = (-1.0).sqrt()
+    var whole = 3
+    let scaled = scale(whole, x)
+    let bumped = add_one(2)
+    Column {
+        FloatBadge(v: y)
+        Button("Step") => {
+            step += 1
+            if step == 1 {
+                x += 2.25
+                y -= 1
+                neg_zero = -0.0
+            } else {
+                if step == 2 {
+                    x = -x
+                    y += 0.5
+                    neg_zero = 0.0
+                } else {
+                    x = 0.0
+                    y = 5
+                    neg_zero = -neg_zero
+                }
+            }
+        }
+        Text("{x} | {y} | {PI} | {WHOLE} | {scaled} | {bumped} | {-x} | {-0.0} | {neg_zero}")
+        Text("arith={x + y} {x - y} {x * y} {x / y} {x % y} | mix={whole + x} {x + whole} {whole - x} {x * whole} {whole / 2.0} {7 % 2.0}")
+        Text("div0={x / 0.0} {1.0 / -0.0} {0.0 / 0.0} {5.5 % 0.0} {5.5 % -0.0}")
+        Text("spec={pos_inf} {neg_inf} {nan_val} {pos_inf - pos_inf} {0.0 * pos_inf}")
+        Text("cmp={x == y} {x != y} {x < y} {x <= y} {x > y} {x >= y} {2 == 2.0} {2 != 2.5} {-0.0 == 0.0} {-0.0 != 0.0}")
+        Text("nan={nan_val == nan_val} {nan_val != nan_val} {nan_val == 1.0} {nan_val != 1.0} {1.0 != nan_val} {nan_val < 1.0} {nan_val <= 1.0} {nan_val > 1.0} {nan_val >= 1.0}")
+        Text("inf={pos_inf == pos_inf} {pos_inf != neg_inf} {neg_inf < pos_inf} {pos_inf > 1.0}")
+        Text("tern={step > 0 ? 1 : 2.5} {step > 0 ? 2.5 : 1} | cat=" + x + "/" + neg_zero + "/" + nan_val)
+    }
+}
+View FloatBadge(v: Float, extra: Float = 2) {
+    Text("b={v}:{extra}")
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    assert_eq!(native::SCHEMA, 4);
+    let mut view = View::default();
+    for turn in 0..4 {
+        if turn != 0 {
+            assert!(view.tap(0).unwrap().changed);
+        }
+        view.visit(|node| match node {
+            Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+        });
+    }
+}
+"#;
+    parity_turns("floats-arith", source, host, 4);
+}
+
+#[test]
+fn float_builtins_and_conversions_match_both_editions() {
+    let source = r#"
+View Main() {
+    var step = 0
+    var f = 1.6
+    var n = -7
+    var raw = "  3.25  "
+    var raw_int = " -42 "
+    var nan_val = (-1.0).sqrt()
+    var pos_inf = 1.0e308 * 10.0
+    var neg_inf = -1.0e308 * 10.0
+    var big = 1.0e30
+    var imin = -9223372036854775807 - 1
+    Column {
+        Text("step={step}")
+        Button("Step") => {
+            step += 1
+            if step == 1 {
+                f = -0.2
+                n = 0
+                raw = "inf"
+                raw_int = "notnum"
+            } else {
+                f = -2.5
+                n = 12
+                raw = "1e400"
+                raw_int = "99999999999999999999999"
+            }
+        }
+        Text("rfc={f.round()}|{f.floor()}|{f.ceil()}|{f.round() ?? -99}")
+        Text("spec={nan_val.round()}|{nan_val.round() ?? -1}|{pos_inf.floor()}|{neg_inf.ceil()}|{big.round()}|{big.round() ?? -2}")
+        Text("abs={f.abs()}|{(-0.0).abs()}|{nan_val.abs()}|{neg_inf.abs()}|{n.abs()}|{imin.abs()}")
+        Text("mm={f.min(1.0)}|{f.max(1.0)}|{n.min(0.5)}|{n.max(0.5)}|{f.min(n)}|{n.max(2)}")
+        Text("mmnan={nan_val.min(1.0)}|{(1.0).min(nan_val)}|{nan_val.max(1.0)}|{nan_val.min(nan_val)}")
+        Text("conv={n.toFloat()}|{raw.toFloat()}|{raw.toFloat() ?? -1.5}|{raw_int.toInt()}|{raw_int.toInt() ?? -7}")
+        Text("bad={\"NaN\".toFloat() ?? -9.0}|{\"abc\".toFloat() ?? -8.0}|{\"1.5e2\".toFloat() ?? 0.0}")
+        Text("math={(0.0).sin()}|{(0.0).cos()}|{(4.0).sqrt()}|{(9).sqrt()}|{(0.0).atan2(1.0)}|{(1).atan2(0)}")
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    for turn in 0..3 {
+        if turn != 0 {
+            assert!(view.tap(0).unwrap().changed);
+        }
+        view.visit(|node| match node {
+            Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+        });
+    }
+}
+"#;
+    parity("floats-builtins", source, host);
+}
+
+#[test]
+fn float_format_specs_match_both_editions() {
+    let source = r#"
+View Main() {
+    var idx = 0
+    var x = -1234.567
+    var tiny = -0.2
+    var nz = -0.0
+    var frac = 0.1234
+    var nan_val = (-1.0).sqrt()
+    var pos_inf = 1.0e308 * 10.0
+    var neg_inf = -1.0e308 * 10.0
+    var xs = [12.345, -0.0]
+    Column {
+        Text("f={x:.2}|{x:.0}|{x:,}|{x:,.2}|{x:,.0}|{tiny:.0}|{tiny:.2}|{nz:.0}|{nz:.2}|{nz}")
+        Button("Next") => {
+            idx += 1
+            if idx == 1 {
+                x = 9876543.25
+                tiny = 0.0
+                nz = 0.0
+                frac = -0.0
+            } else {
+                x = -0.0001
+                tiny = -0.5
+                nz = -0.0
+                frac = 1.5
+            }
+        }
+        Text("p={frac:%}|{frac:.1%}|{frac:,.2%}|{nz:%}|{nz:.1%}|{pos_inf:.1%}|{neg_inf:.1%}")
+        Text("w={x:08}|{x:012}|{x:<12}|{x:>12}|{x:^12}|{x:*^13}|{tiny:06}|{nz:05}")
+        Text("s={nan_val:.2}|{nan_val:,}|{nan_val:06}|{pos_inf:.2}|{pos_inf:,}|{pos_inf:06}|{neg_inf:.2}|{neg_inf:,}|{neg_inf:06}")
+        Text("o={xs[idx]:.2}|{xs[idx]:06}|{xs[idx]:>8}|{xs[idx] ?? 9.5}")
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    let mut view = View::default();
+    for turn in 0..3 {
+        if turn != 0 {
+            assert!(view.tap(0).unwrap().changed);
+        }
+        view.visit(|node| match node {
+            Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+        });
+    }
+}
+"#;
+    parity("floats-format", source, host);
+}
+
+#[test]
+fn float_lists_and_records_match_both_editions() {
+    let source = r#"
+type Point = { x: Float, y: Float }
+type Sample = { id: Int, score: Float, readings: List<Float> }
+fn shift(p: Point, dx: Float) -> Point => { ..p, x: p.x + dx }
+fn total(xs: List<Float>) -> Float => xs.sum()
+View Main() {
+    var step = 0
+    var p: Point = { x: 1, y: 2.5 }
+    var q: Point = { x: 1.0, y: 2.5 }
+    var xs: List<Float> = [3.5, 1, 2.5, 1.0]
+    var mixed: List<Float> = [1, 2.5, -0.0]
+    var mixed2: List<Float> = [3.5, 2]
+    var inferred = [1.0, 2.0]
+    var empty: List<Float> = []
+    var only_nz = [-0.0]
+    var specials = [1.0, (-1.0).sqrt(), -1.0e308 * 10.0, -0.0, 0.0, 1.0e308 * 10.0]
+    var samples: List<Sample> = [
+        { id: 1, score: 4.5, readings: [1.0, 2] },
+        { id: 2, score: 9, readings: [3.5] },
+    ]
+    let moved = shift(p, 2)
+    Column {
+        Text("p={p.x}:{p.y} eq={p == q} ne={p != q} moved={moved.x}:{moved.y}")
+        Button("Step") => {
+            step += 1
+            if step == 1 {
+                p.x = 5
+                p.y -= 0.5
+                xs[1] += 2.5
+                xs = xs.push(4)
+                samples[0].score += 1.5
+            } else {
+                p = shift(p, -1)
+                xs = xs.insertAt(0, 9)
+                xs = xs.updateAt(1, -0.0)
+                xs = xs.removeAt(2)
+                empty = empty.push(2.25)
+            }
+        }
+        Text("show={p} | {xs} | {mixed} | {mixed2} | {inferred} | {samples}")
+        Text("sum={total(xs)} | e={empty.sum()} | nz={only_nz.sum()} | len={xs.len}")
+        Text("mm={xs.min() ?? -1.0}/{xs.max() ?? -1.0} | smm={specials.min() ?? 0.0}/{specials.max() ?? 0.0}")
+        Text("su={xs.sort()} | {xs.unique()} | {specials.sort()}")
+        Text("ci={xs.contains(1)}/{xs.contains(99.0)}/{xs.indexOf(2.5)}/{xs.indexOf(99.0)}")
+        Text("eq={xs == [3.5, 1.0, 2.5, 1.0]}/{xs != [3.5, 1.0, 2.5, 1.0]}")
+        Text("j={xs.join(\"|\")} | fl={xs.first() ?? -1.0}/{xs.last() ?? -1.0} | g={xs.get(0) ?? -1.0}/{xs.get(99) ?? -1.0}")
+        Text("op={xs.reverse()} | {xs.take(2)} | {xs.skip(2)} | {xs.slice(1, 3)} | {xs + [7.5]}")
+        Text("idx={xs[0]}|{xs[0].round()}|{xs[99].round()}|{xs[99].abs()}|{xs[0] == 3.5}|{xs[99] != 3.5}")
+        for s in samples key s.id {
+            Text("s{s.id}={s.score:.1} [{s.readings.sum():.2}]")
+        }
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node, View};
+fn main() {
+    assert_eq!(native::SCHEMA, 4);
+    let mut view = View::default();
+    for turn in 0..3 {
+        if turn != 0 {
+            assert!(view.tap(0).unwrap().changed);
+        }
+        view.visit(|node| match node {
+            Node::Text { label, .. } | Node::Button { label, .. } => println!("{label}"),
+        });
+    }
+}
+"#;
+    parity("floats-lists-records", source, host);
+}
+
+#[test]
+fn float_changed_flag_distinguishes_signed_zero_and_treats_nan_as_unchanged() {
+    let source = r#"
+type Point = { x: Float }
+View Main() {
+    var x = 0.0
+    var xs = [0.0]
+    var p: Point = { x: 0.0 }
+    Column {
+        Text("{x} | {xs[0]} | {p.x}")
+        Button("NegZero") => x = -0.0
+        Button("SameNegZero") => x = -0.0
+        Button("ListNegZero") => xs[0] = -0.0
+        Button("ListSameNegZero") => xs = xs.updateAt(0, -0.0)
+        Button("RecNegZero") => p = { x: -0.0 }
+        Button("RecSameNegZero") => p = { x: -0.0 }
+        Button("SetNaN") => x = (-1.0).sqrt()
+        Button("SameNaN") => x = (-1.0).sqrt()
+    }
+}
+"#;
+    let project = Project::new("float-changed");
+    for edition in ["2026", "2027"] {
+        let emitted = project.emit(edition, source);
+        assert!(
+            emitted.status.success(),
+            "{}",
+            String::from_utf8_lossy(&emitted.stderr)
+        );
+        let mut rust = String::from_utf8(emitted.stdout).unwrap();
+        rust.push_str(
+            r#"
+fn main() {
+    let mut view = View::default();
+    assert!(view.tap(0).unwrap().changed);
+    assert!(!view.tap(1).unwrap().changed);
+    assert!(view.tap(2).unwrap().changed);
+    assert!(!view.tap(3).unwrap().changed);
+    assert!(view.tap(4).unwrap().changed);
+    assert!(!view.tap(5).unwrap().changed);
+    assert!(view.tap(6).unwrap().changed);
+    assert!(!view.tap(7).unwrap().changed);
+    let mut first = String::new();
+    view.visit(|node| {
+        if let Node::Text { label, .. } = node {
+            first = format!("{label}");
+        }
+    });
+    assert_eq!(first, "NaN | -0 | -0");
+}
+"#,
+        );
+        let main = project.0.join("float_changed.rs");
+        let exe = project
+            .0
+            .join(format!("float_changed{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&main, rust).unwrap();
+        let build = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args(["--edition=2024", "-Dwarnings"])
+            .arg(main)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert!(Command::new(exe).status().unwrap().success());
+    }
+}
+
+const FLOAT_REJECTIONS: &[(&str, &str, &str)] = &[
+    (
+        "2027",
+        "View Main() { Column { for x in [1.0, 2.0] key x { Text(\"{x}\") } } }",
+        "loop key",
+    ),
+    (
+        "2027",
+        "type Row = { score: Float }\nView Main() { var rows: List<Row> = [{ score: 1.0 }]\nColumn { for r in rows key r.score { Text(\"{r.score}\") } } }",
+        "Str or Int",
+    ),
+    (
+        "2027",
+        "View Main() { var x = 1.0\nColumn { Button(\"Inc\") => x++ } }",
+        "error[aot]",
+    ),
+    (
+        "2027",
+        "View Main() { var x = 1.0\nColumn { Button(\"Dec\") => x-- } }",
+        "error[aot]",
+    ),
+    (
+        "2027",
+        "View Main() { var n = 1\nColumn { Button(\"Bad\") => n += 1.5 } }",
+        "error[",
+    ),
+    (
+        "2027",
+        "View Main() { var n = 1\nColumn { Button(\"Bad\") => n -= 1.5 } }",
+        "error[",
+    ),
+    (
+        "2027",
+        "View Main() { var xs = [1, 2]\nColumn { Button(\"Bad\") => xs[0] += 1.5 } }",
+        "error[",
+    ),
+    (
+        "2027",
+        "View Main() { var x = 1.5\nvar r: Int = x.round()\nColumn { Text(\"{r}\") } }",
+        "error[aot]",
+    ),
+];
+
+#[test]
+fn rejects_unsupported_float_features() {
+    let project = Project::new("invalid-floats");
+    for &(edition, source, expected) in FLOAT_REJECTIONS {
         let output = project.emit(edition, source);
         assert!(
             !output.status.success(),

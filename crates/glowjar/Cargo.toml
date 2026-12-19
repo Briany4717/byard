@@ -27,6 +27,9 @@ notify         = { workspace = true }
 byard-core     = { workspace = true }
 # The orders the canvas's planning thread sends its lanes.
 crossbeam-channel = { workspace = true }
+# The system clipboard the canvas's Copy and Paste use (the one a text
+# field uses), already linked through `byard`.
+byard-platform = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 # The user id the discovery directory is checked against, and whether a

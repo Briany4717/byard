@@ -1,0 +1,373 @@
+// The canvas's structural edits (RFC-0078 §4): the palette an element is
+// placed from, the actions on the selection, and where a drop would land.
+// Every edit goes through the `Designer` controller, which writes it to the
+// file and keeps it for Undo.
+
+// One entry of the palette, as the `Designer` controller sends it: what a
+// click writes, or why it writes nothing.
+type PaletteItem = { name: Str, group: Str, source: Str, needs: Str }
+
+// The palette, left of the canvas, as Android Studio's layout editor has it:
+// the intrinsics by group, then the project's views. A click picks an entry
+// and the next click on a preview writes it there.
+View DesignPalette() {
+    inject Theme as t
+    inject Board as board
+    inject Designer as designer
+
+    var query = ""
+    var items: List<PaletteItem> = []
+
+    let load = () => {
+        designer.palette()
+            ok list => { items = list }
+            err e => { items = [] }
+    }
+    on mount => load()
+    on change(board.file, board.cells) => load()
+
+    let q = query.trim().toLower()
+    let shown = items.filter(i => q == "" || i.name.toLower().contains(q))
+    let groups = shown.reduce([], (seen, i) => seen.contains(i.group) ? seen : seen.push(i.group))
+    let placing = board.inspected?.placing ?? ""
+
+    Column #[
+        width: 190,
+        align_self: stretch,
+        bg: t.island,
+        a11y_role: group,
+        a11y_label: "Palette",
+    ] {
+        Row #[height: 34, p: (horizontal: 10), gap: 6, align: center] {
+            Text("Palette") #[typo: t.uiStrong, color: t.text1, grow: 1, wrap: false]
+            IconButton(
+                name: "collapse",
+                label: "Hide the palette",
+                size: 24,
+                on_tap: { board.paletteOpen = false },
+            )
+        }
+        Row #[
+            m: (horizontal: 8),
+            height: 26,
+            p: (horizontal: 6),
+            gap: 6,
+            align: center,
+            radius: 4,
+            bg: t.frame,
+        ] {
+            VectorIcon(icon("search")) #[size: 13, color: t.text3, a11y_hidden: true]
+            TextField #[
+                bind: query,
+                placeholder: "Search",
+                grow: 1,
+                typo: t.uiSmall,
+                color: t.text1,
+                a11y_label: "Search the palette",
+            ]
+        }
+        // A basis of nothing, so a long list scrolls instead of making the
+        // canvas taller than its island.
+        ScrollView #[grow: 1, basis: 0, align_self: stretch, mt: 6] {
+            Column #[p: (horizontal: 6, vertical: 4), gap: 1] {
+                for group in groups key group {
+                    Text(group) #[
+                        typo: t.uiSmall,
+                        color: t.text3,
+                        p: (horizontal: 6, top: 8, bottom: 3),
+                    ]
+                    for item in shown.filter(i => i.group == group) key item.name {
+                        PaletteRow(item: item, on: placing == item.name)
+                    }
+                }
+                when shown.len == 0 {
+                    Text(items.len == 0 ? "The previews have not run yet." : "Nothing matches.") #[
+                        typo: t.uiSmall,
+                        color: t.text3,
+                        p: 6,
+                    ]
+                }
+            }
+        }
+    }
+}
+
+// One palette entry. One that cannot be placed says why instead.
+View PaletteRow(item: PaletteItem, on: Bool) {
+    inject Theme as t
+    inject Designer as designer
+    inject Do as act
+
+    let usable = item.source != ""
+
+    Column #[
+        a11y_role: button,
+        a11y_label: usable ? "Place {item.name}" : "{item.name}: {item.needs}",
+        a11y_selected: on,
+        p: (horizontal: 6, vertical: 4),
+        radius: 4,
+        bg: on ? t.stripeOn : t.frame.alpha(0),
+        cursor: usable ? pointer : default,
+        tap => {
+            if usable {
+                designer.pick(on ? "" : item.name, on ? "" : item.source)
+                    err e => { act.notify(e.message, "error") }
+            }
+        },
+    ] {
+        on hover { bg: on ? t.stripeOn : t.hover }
+        Row #[gap: 6, align: center] {
+            VectorIcon(icon(item.group == "Views" ? "view" : "element")) #[
+                size: 14,
+                color: usable ? t.text2 : t.text3,
+                a11y_hidden: true,
+            ]
+            Text(item.name) #[typo: t.ui, color: usable ? t.text1 : t.text3, wrap: false]
+        }
+        when !usable {
+            Text(item.needs) #[typo: t.uiSmall, color: t.text3, ml: 20]
+        }
+    }
+}
+
+// The actions on the selection, floating over the canvas beside the zoom:
+// wrap it, unwrap it, duplicate it, copy it, paste after it, make a view
+// of it, delete it.
+View SelectionActions(state: Inspected) {
+    inject Theme as t
+    inject Desk as desk
+    inject Designer as designer
+    inject Do as act
+
+    var wrapMenu = false
+    var naming = false
+    var name = "Extracted"
+
+    let usable = state.selected && state.locked == ""
+    let extract = () => {
+        naming = false
+        designer.extract(desk.root, name.trim())
+            ok done => {
+                act.notify("{name.trim()} was written to {baseName(state.file)}.", "info")
+            }
+            err e => { act.notify(e.message, "error") }
+    }
+
+    Column #[
+        p: 3,
+        gap: 2,
+        bg: t.raised,
+        radius: 8,
+        border: t.line,
+        border_width: 1,
+        align: center,
+        a11y_role: toolbar,
+        a11y_label: "Selection",
+    ] {
+        Box #[
+            a11y_role: button,
+            a11y_label: "Wrap the selection",
+            width: 26,
+            height: 26,
+            radius: 6,
+            align: center,
+            justify: center,
+            cursor: usable ? pointer : default,
+            tap => {
+                if usable {
+                    wrapMenu = !wrapMenu
+                }
+            },
+        ] as wrapButton {
+            on hover { bg: usable ? t.hover : t.frame.alpha(0) }
+            VectorIcon(icon("wrap")) #[
+                size: 16,
+                color: usable ? t.text2 : t.text3,
+                a11y_hidden: true,
+            ]
+        }
+        IconButton(
+            name: "unwrap",
+            label: "Unwrap",
+            size: 26,
+            enabled: usable && state.count == 1,
+            on_tap: { designer.unwrap(desk.root) err e => { act.notify(e.message, "error") } },
+        )
+        IconButton(
+            name: "duplicate",
+            label: "Duplicate",
+            size: 26,
+            enabled: usable && state.count == 1,
+            on_tap: { designer.duplicate(desk.root) err e => { act.notify(e.message, "error") } },
+        )
+        IconButton(
+            name: "copy",
+            label: "Copy as byld",
+            size: 26,
+            enabled: state.selected,
+            on_tap: { designer.copy() err e => { act.notify(e.message, "error") } },
+        )
+        IconButton(
+            name: "paste",
+            label: "Paste after the selection",
+            size: 26,
+            enabled: usable && state.count == 1,
+            on_tap: { designer.paste(desk.root) err e => { act.notify(e.message, "error") } },
+        )
+        IconButton(
+            name: "extract",
+            label: "Extract a view",
+            size: 26,
+            enabled: usable,
+            on: naming,
+            on_tap: { naming = !naming },
+        ) as extractButton
+        IconButton(
+            name: "delete",
+            label: "Delete",
+            size: 26,
+            enabled: usable,
+            on_tap: { designer.delete(desk.root) err e => { act.notify(e.message, "error") } },
+        )
+    }
+
+    when wrapMenu {
+        Overlay #[modal: false] {
+            Column #[
+                width: 150,
+                bg: t.raised,
+                radius: 8,
+                p: 5,
+                border: t.line,
+                border_width: 1,
+                shadow: (y: 6, blur: 20, color: 0x66000000),
+                anchor_to: wrapButton,
+                anchor_edge: before,
+                anchor_align: start,
+                anchor_gap: 4,
+                a11y_role: menu,
+                a11y_label: "Wrap in",
+                dismiss => wrapMenu = false,
+            ] {
+                for wrapper in ["Row", "Column", "Box"] key wrapper {
+                    MenuRow(
+                        label: "Wrap in {wrapper}",
+                        on_tap: {
+                            wrapMenu = false
+                            designer.wrap(desk.root, wrapper) err e => {
+                                act.notify(e.message, "error")
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    when naming {
+        Overlay #[modal: false] {
+            Column #[
+                width: 260,
+                bg: t.raised,
+                radius: 8,
+                p: 10,
+                gap: 8,
+                border: t.line,
+                border_width: 1,
+                shadow: (y: 6, blur: 20, color: 0x66000000),
+                anchor_to: extractButton,
+                anchor_edge: before,
+                anchor_align: start,
+                anchor_gap: 4,
+                a11y_role: dialog,
+                a11y_label: "Extract a view",
+                dismiss => naming = false,
+            ] {
+                Text("Extract a view") #[typo: t.uiStrong, color: t.text1]
+                Text("The selection becomes a view of this file, called where it was. Literals that differ between the selected elements become its parameters.")
+                    #[typo: t.uiSmall, color: t.text3]
+                TextField #[
+                    bind: name,
+                    autofocus: true,
+                    height: 28,
+                    p: (horizontal: 8),
+                    radius: 4,
+                    bg: t.frame,
+                    typo: t.codeSmall,
+                    color: t.text1,
+                    a11y_label: "Name of the view",
+                    submit => extract(),
+                ]
+                Row #[gap: 6, justify: end] {
+                    Widget(label: "Cancel", chevron: false, on_tap: { naming = false })
+                    Widget(label: "Extract", chevron: false, strong: true, on_tap: { extract() })
+                }
+            }
+        }
+    }
+}
+
+// Where a drop or a move would land in a cell: the container outlined and
+// the insertion line between its children.
+View AimLayer(state: Inspected, zoom: Float) {
+    inject Theme as t
+
+    ZStack #[alignment: top_start, a11y_hidden: true] {
+        for area in state.into key "into" {
+            Box #[
+                ml: area.x * zoom,
+                mt: area.y * zoom,
+                width: area.w * zoom,
+                height: area.h * zoom,
+                bg: t.accent.alpha(0.08),
+                border: t.accent.alpha(0.6),
+                border_width: 1,
+            ] {}
+        }
+        for area in state.insertion key "line" {
+            Box #[
+                ml: area.x * zoom,
+                mt: area.y * zoom,
+                width: (area.w * zoom).max(2),
+                height: (area.h * zoom).max(2),
+                bg: t.accent,
+            ] {}
+        }
+    }
+}
+
+// The strip at the top of the canvas while an entry is picked, or after a
+// gesture wrote nothing.
+View StructureStrip(state: Inspected) {
+    inject Theme as t
+    inject Designer as designer
+    inject Do as act
+
+    when state.placing != "" {
+        Row #[p: (horizontal: 12, vertical: 6), gap: 8, align: center, bg: t.accent.alpha(0.12)] {
+            VectorIcon(icon("plus")) #[size: 14, color: t.accent, a11y_hidden: true]
+            Text("Click in a preview to place {state.placing}. Shift keeps it picked.") #[
+                typo: t.uiSmall,
+                color: t.text1,
+                grow: 1,
+                shrink: 1,
+            ]
+            Widget(
+                label: "Put it down",
+                chevron: false,
+                on_tap: { designer.pick("", "") err e => { act.notify(e.message, "error") } },
+            )
+        }
+    }
+    when state.refused != "" {
+        Row #[p: (horizontal: 12, vertical: 6), gap: 8, align: center, bg: t.warn.alpha(0.12)] {
+            VectorIcon(icon("warning")) #[size: 14, color: t.warn, a11y_hidden: true]
+            Text("Nothing was written: {state.refused}.") #[
+                typo: t.uiSmall,
+                color: t.text1,
+                grow: 1,
+                shrink: 1,
+            ]
+        }
+    }
+}

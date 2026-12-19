@@ -25,6 +25,11 @@ View DesignCanvas() {
     let pinnedShown = addressesOf(board.cells.filter(c => c.group == "pinned"))
     let fileShown = addressesOf(board.cells.filter(c => c.group != "pinned"))
 
+    // The panel and the palette are beside the canvas when it keeps 400
+    // pixels: in Split mode on a narrow window the canvas keeps the room.
+    let panelFits = board.panelOpen && outer - board.panelWidth >= 400
+    let paletteFits = outer - 191 - (panelFits ? board.panelWidth : 0) >= 400
+
     let ask = () => {
         if desk.root != "" && desk.active != "" {
             designer.show(
@@ -68,8 +73,23 @@ View DesignCanvas() {
     shortcut "escape" => {
         if board.live != "" {
             board.live = ""
+        } else if (board.inspected?.placing ?? "") != "" {
+            designer.pick("", "")
+                err e => { act.notify(e.message, "error") }
         } else {
             designer.clearSelection()
+                err e => { act.notify(e.message, "error") }
+        }
+    }
+
+    // Duplicate on its key, as a design tool has it. Delete, copy and paste
+    // are the keys a focused text field takes, so the canvas bar's buttons
+    // do those. A preview in use takes its own keys, so this waits while
+    // one is.
+    let selection = () => board.live == "" && (board.inspected?.selected ?? false)
+    shortcut "mod+d" => {
+        if selection() {
+            designer.duplicate(desk.root)
                 err e => { act.notify(e.message, "error") }
         }
     }
@@ -77,11 +97,19 @@ View DesignCanvas() {
     Row #[grow: 1, align_self: stretch] {
         on measure => { outer = it.w }
 
+        when board.paletteOpen && paletteFits {
+            DesignPalette()
+            Box #[width: 1, align_self: stretch, bg: t.line] {}
+        }
+
         Clip #[a11y_role: group, a11y_label: "Design canvas", grow: 1, basis: 0] {
             on measure => { width = it.w }
 
             Column #[grow: 1, align_self: stretch, bg: t.canvas] {
                 CanvasBar()
+                when let inspected = board.inspected {
+                    StructureStrip(state: inspected)
+                }
                 when board.problem != "" {
                     Row #[
                         p: (horizontal: 12, vertical: 6),
@@ -132,66 +160,80 @@ View DesignCanvas() {
                         }
                     }
 
-                    // The zoom and its controls, bottom right.
-                    Column #[
-                        m: 12,
-                        p: 3,
-                        gap: 2,
-                        bg: t.raised,
-                        radius: 8,
-                        border: t.line,
-                        border_width: 1,
-                        align: center,
-                        a11y_role: toolbar,
-                        a11y_label: "Zoom",
-                    ] {
-                        Text("{(shown * 100.0).round()}%") #[
-                            typo: t.uiSmall,
-                            color: t.text3,
-                            p: (vertical: 3),
-                        ]
-                        IconButton(
-                            name: "zoom-in",
-                            label: "Zoom in",
-                            size: 26,
-                            on_tap: { setZoom(shown * 1.25) },
-                        )
-                        IconButton(
-                            name: "zoom-out",
-                            label: "Zoom out",
-                            size: 26,
-                            on_tap: { setZoom(shown / 1.25) },
-                        )
-                        Box #[
-                            a11y_role: button,
-                            a11y_label: "Actual size",
-                            width: 26,
-                            height: 26,
-                            radius: 6,
-                            align: center,
-                            justify: center,
-                            cursor: pointer,
-                            tap => setZoom(1.0),
-                        ] {
-                            on hover { bg: t.hover }
-                            Text("1:1") #[typo: t.uiSmall, color: t.text2]
+                    // The canvas's tools, bottom right: what can be done with
+                    // the selection, the palette, and the zoom. They float,
+                    // so a narrow canvas keeps its width.
+                    Column #[m: 12, gap: 8, align: end] {
+                        when let inspected = board.inspected {
+                            when inspected.selected && board.live == "" {
+                                SelectionActions(state: inspected)
+                            }
                         }
-                        IconButton(
-                            name: "fit",
-                            label: "Zoom to fit",
-                            size: 26,
-                            on_tap: { board.zoom = -1.0 },
-                        )
+                        Column #[
+                            p: 3,
+                            gap: 2,
+                            bg: t.raised,
+                            radius: 8,
+                            border: t.line,
+                            border_width: 1,
+                            align: center,
+                            a11y_role: toolbar,
+                            a11y_label: "Zoom",
+                        ] {
+                            IconButton(
+                                name: "palette",
+                                label: board.paletteOpen ? "Hide the palette" : "Show the palette",
+                                size: 26,
+                                on: board.paletteOpen,
+                                on_tap: { board.paletteOpen = !board.paletteOpen },
+                            )
+                            Box #[height: 1, width: 20, bg: t.line, my: 2] {}
+                            Text("{(shown * 100.0).round()}%") #[
+                                typo: t.uiSmall,
+                                color: t.text3,
+                                p: (vertical: 3),
+                            ]
+                            IconButton(
+                                name: "zoom-in",
+                                label: "Zoom in",
+                                size: 26,
+                                on_tap: { setZoom(shown * 1.25) },
+                            )
+                            IconButton(
+                                name: "zoom-out",
+                                label: "Zoom out",
+                                size: 26,
+                                on_tap: { setZoom(shown / 1.25) },
+                            )
+                            Box #[
+                                a11y_role: button,
+                                a11y_label: "Actual size",
+                                width: 26,
+                                height: 26,
+                                radius: 6,
+                                align: center,
+                                justify: center,
+                                cursor: pointer,
+                                tap => setZoom(1.0),
+                            ] {
+                                on hover { bg: t.hover }
+                                Text("1:1") #[typo: t.uiSmall, color: t.text2]
+                            }
+                            IconButton(
+                                name: "fit",
+                                label: "Zoom to fit",
+                                size: 26,
+                                on_tap: { board.zoom = -1.0 },
+                            )
+                        }
                     }
                 }
             }
         }
-        // The panel is beside the canvas when there is room for both: in
-        // Split mode on a narrow window the canvas keeps the room.
-        when board.panelOpen && outer >= 700 {
+        when panelFits {
             Splitter(
                 on_start: { from = board.panelWidth },
-                on_move: {|d| board.panelWidth = (from - d).max(220).min(outer - 360) },
+                on_move: {|d| board.panelWidth = (from - d).max(220).min(outer - 400) },
             )
             AttributesPanel() #[width: board.panelWidth]
         }
@@ -421,6 +463,9 @@ View PreviewCellView(cell: PreviewCell, zoom: Float) {
             when let inspected = board.inspected {
                 when inspected.cell == cell.id && !live {
                     SelectionLayer(state: inspected, zoom: zoom)
+                }
+                when inspected.aimCell == cell.id && !live {
+                    AimLayer(state: inspected, zoom: zoom)
                 }
             }
             when cell.stopped != "" {

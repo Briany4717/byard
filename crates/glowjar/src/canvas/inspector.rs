@@ -84,6 +84,18 @@ pub struct InspectorState {
     /// Whether there is an edit to redo.
     #[host(rename = "canRedo")]
     pub can_redo: bool,
+    /// The palette's entry the next click on a preview writes, by name, or
+    /// the empty text.
+    pub placing: String,
+    /// The cell a drop is aimed at, or the empty text.
+    #[host(rename = "aimCell")]
+    pub aim_cell: String,
+    /// Where the drop would land: the insertion line, none or one.
+    pub insertion: Vec<Area>,
+    /// The container it would land in: none or one.
+    pub into: Vec<Area>,
+    /// Why the last gesture wrote nothing, or the empty text.
+    pub refused: String,
 }
 
 /// A rectangle of a preview.
@@ -182,8 +194,8 @@ struct Drag {
 
 /// The canvas's selected element and what changes it.
 pub struct Inspector {
-    host: Arc<PreviewHost>,
-    selection: Arc<Selection>,
+    pub(super) host: Arc<PreviewHost>,
+    pub(super) selection: Arc<Selection>,
     /// The snapping of the last program read, by the program it is of.
     snapper: Mutex<Option<(Arc<Resolved>, Arc<Snapper>)>>,
     drag: Mutex<Drags>,
@@ -226,7 +238,7 @@ struct Found {
     hover: Vec<Area>,
 }
 
-fn area(rect: [f32; 4]) -> Area {
+pub(super) fn area(rect: [f32; 4]) -> Area {
     Area {
         x: f64::from(rect[0]),
         y: f64::from(rect[1]),
@@ -334,8 +346,21 @@ impl Inspector {
             can_redo,
             drag_value: drag.as_ref().map_or(0, |d| d.1),
             dragging: drag.map(|d| d.0).unwrap_or_default(),
+            placing: selected
+                .placing
+                .as_ref()
+                .map(|p| p.name.clone())
+                .unwrap_or_default(),
+            refused: selected.refused.clone(),
             ..InspectorState::default()
         };
+        if let Some(aim) = &selected.aim {
+            if let Some(target) = self.target_at(&aim.cell, aim.at, aim.moving) {
+                state.aim_cell.clone_from(&aim.cell);
+                state.insertion.push(target.line);
+                state.into.push(target.around);
+            }
+        }
         let Some(mut found) = self.find(&selected) else {
             return state;
         };
@@ -592,7 +617,7 @@ impl Inspector {
                 return Ok(());
             }
             let change = handle_change(&done.element, &done.name, value)?;
-            editor.apply(&done.file, &change).map(|_| ())
+            editor.apply(&done.file, &change)
         });
         // The file now holds what was drawn, or the drag is dropped: the
         // preview draws the file.
@@ -812,7 +837,7 @@ fn value_text(element: &Element, prop: &Prop, input: Input) -> Result<String, Re
 }
 
 /// The text at `span` of `text`.
-fn slice(text: &str, span: Span) -> &str {
+pub(super) fn slice(text: &str, span: Span) -> &str {
     text.get(span.start as usize..span.end as usize)
         .unwrap_or("")
 }

@@ -3,14 +3,22 @@
 //! and the edits it writes.
 //!
 //! It holds the preview thread, which the canvas's native views share
-//! (`App::share`), so both reach the same previews.
+//! (`App::share`), so both reach the same previews, and a thread of its own
+//! that writes the gestures those views end (a move, a drop of the
+//! palette's entry).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+
+use byard_compiler::edit::Wrapper;
+use byard_core::clipboard::Clipboard;
+use crossbeam_channel::Receiver;
 
 use crate::canvas::edits::{Editor, Refused};
 use crate::canvas::inspector::{Input, Inspector, InspectorState};
-use crate::canvas::selection::Selection;
+use crate::canvas::selection::{Placing, Request, Selection};
+use crate::canvas::structure::{self, PaletteItem};
 use crate::canvas::{CanvasState, PreviewHost, Show, VariantSet};
 use crate::controller::Failure;
 
@@ -29,13 +37,63 @@ struct Inner {
     /// The selected element and its edits, while the previews run.
     inspector: Option<Arc<Inspector>>,
     /// The edits of the project open on the canvas, with their undo.
-    editor: Mutex<Option<Arc<Editor>>>,
+    editor: Arc<Mutex<Option<Arc<Editor>>>>,
+    /// Where Copy puts an element's byld and Paste reads it from.
+    clipboard: Mutex<Box<dyn Clipboard>>,
+    /// The thread that writes the gestures the native views end.
+    gestures: Option<JoinHandle<()>>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.selection.request(Request::Quit);
+        if let Some(thread) = self.gestures.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Each holds one whole value, replaced at once.
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Writes the gestures `requests` brings, with the editor open in
+/// `editor`, until it is told to stop.
+fn write_gestures(
+    requests: &Receiver<Request>,
+    inspector: &Inspector,
+    editor: &Mutex<Option<Arc<Editor>>>,
+) {
+    while let Ok(request) = requests.recv() {
+        // The editor is opened with the project (`show`); a gesture before
+        // that has no file to write.
+        let open = || lock(editor).as_ref().map(Arc::clone);
+        let done = match request {
+            Request::Quit => return,
+            Request::Place { cell, at, source } => open()
+                .ok_or(Refused::Nothing("no project is open".to_string()))
+                .and_then(|editor| inspector.place(&editor, &cell, at, &source)),
+            Request::Move { at } => open()
+                .ok_or(Refused::Nothing("no project is open".to_string()))
+                .and_then(|editor| inspector.move_to(&editor, at)),
+        };
+        inspector
+            .selection()
+            .refuse(done.err().map(|e| e.to_string()).unwrap_or_default());
+    }
 }
 
 impl Designer {
     /// The controller, with a preview thread of its own.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_clipboard(Box::new(byard_platform::SystemClipboard::new()))
+    }
+
+    /// The controller with `clipboard` in place of the system's: a test's.
+    #[must_use]
+    pub fn with_clipboard(clipboard: Box<dyn Clipboard>) -> Self {
         let host = PreviewHost::start()
             .map(Arc::new)
             .map_err(|e| format!("the previews cannot run: {e}"));
@@ -44,12 +102,26 @@ impl Designer {
             .as_ref()
             .ok()
             .map(|h| Arc::new(Inspector::new(Arc::clone(h), Arc::clone(&selection))));
+        let editor = Arc::new(Mutex::new(None));
+        let gestures = inspector.as_ref().and_then(|inspector| {
+            let (to, requests) = crossbeam_channel::unbounded();
+            let inspector = Arc::clone(inspector);
+            let editor = Arc::clone(&editor);
+            let thread = std::thread::Builder::new()
+                .name("glowjar gestures".to_string())
+                .spawn(move || write_gestures(&requests, &inspector, &editor))
+                .ok()?;
+            selection.send_requests_to(to);
+            Some(thread)
+        });
         Self {
             inner: Arc::new(Inner {
                 host,
                 selection,
                 inspector,
-                editor: Mutex::new(None),
+                editor,
+                clipboard: Mutex::new(clipboard),
+                gestures,
             }),
         }
     }
@@ -69,12 +141,18 @@ impl Designer {
 
     /// The editor of the project open now, if one was asked for.
     fn current_editor(&self) -> Option<Arc<Editor>> {
-        self.inner
-            .editor
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .map(Arc::clone)
+        lock(&self.inner.editor).as_ref().map(Arc::clone)
+    }
+
+    /// Runs `edit`, a structural edit of the selection, with the editor of
+    /// the project at `root`.
+    fn structure(
+        &self,
+        root: &str,
+        edit: impl FnOnce(&Inspector, &Editor) -> Result<(), Refused>,
+    ) -> Result<(), Failure> {
+        let editor = self.editor(root);
+        edit(self.inspecting()?, &editor).map_err(Failure::from)
     }
 
     /// Writes `input` for the selected element's `name`.
@@ -101,11 +179,7 @@ impl Designer {
     /// The editor of the project at `root`, made the first time it is
     /// asked for, and again when another project is open.
     fn editor(&self, root: &str) -> Arc<Editor> {
-        let mut editor = self
-            .inner
-            .editor
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut editor = lock(&self.inner.editor);
         match editor.as_ref() {
             Some(e) if e.root() == Path::new(root) => Arc::clone(e),
             _ => {
@@ -157,6 +231,9 @@ impl Designer {
     ) -> Result<(), Failure> {
         let variants = VariantSet::parse(&sizes, &schemes)
             .map_err(|e| Failure::new("canvas", e.to_string()))?;
+        // The gestures the canvas's views end write with this project's
+        // editor, so it is open before the first one.
+        self.editor(&root);
         self.running()?.show(Show {
             root: PathBuf::from(root),
             file,
@@ -364,5 +441,199 @@ impl Designer {
         self.editor(&root).redo().map_err(Failure::from)?;
         self.redraw();
         Ok(())
+    }
+
+    /// What the palette lists: the intrinsics, the project's views and its
+    /// packages', each with what a drop writes or why it cannot be dropped.
+    fn palette(&self) -> Result<Vec<PaletteItem>, Failure> {
+        let program = self
+            .running()?
+            .program()
+            .ok_or_else(|| Failure::new("canvas", "the previews have not run yet".to_string()))?;
+        Ok(structure::palette(&program))
+    }
+
+    /// Picks the palette's entry `name`, which writes `source`: the next
+    /// click on a preview writes it there. The empty name puts it down.
+    #[allow(clippy::needless_pass_by_value)]
+    fn pick(&self, name: String, source: String) -> Result<(), Failure> {
+        let placing = (!name.is_empty()).then_some(Placing { name, source });
+        self.inspecting()?.selection().set_placing(placing);
+        Ok(())
+    }
+
+    /// Wraps the selected siblings in a `Row`, a `Column` or a `Box`.
+    #[allow(clippy::needless_pass_by_value)]
+    fn wrap(&self, root: String, wrapper: String) -> Result<(), Failure> {
+        let wrapper = match wrapper.as_str() {
+            "Row" => Wrapper::Row,
+            "Column" => Wrapper::Column,
+            "Box" => Wrapper::Box,
+            other => return Err(Failure::new("edit", format!("cannot wrap in `{other}`"))),
+        };
+        self.structure(&root, |inspector, editor| inspector.wrap(editor, wrapper))
+    }
+
+    /// Replaces the selected container with its children.
+    #[allow(clippy::needless_pass_by_value)]
+    fn unwrap(&self, root: String) -> Result<(), Failure> {
+        self.structure(&root, Inspector::unwrap)
+    }
+
+    /// Deletes the selected elements.
+    #[allow(clippy::needless_pass_by_value)]
+    fn delete(&self, root: String) -> Result<(), Failure> {
+        self.structure(&root, Inspector::delete)
+    }
+
+    /// Writes a copy of the selected element after it.
+    #[allow(clippy::needless_pass_by_value)]
+    fn duplicate(&self, root: String) -> Result<(), Failure> {
+        self.structure(&root, Inspector::duplicate)
+    }
+
+    /// Puts the selected elements on the clipboard as byld, formatted, and
+    /// answers the text.
+    fn copy(&self) -> Result<String, Failure> {
+        let text = self.inspecting()?.copy().map_err(Failure::from)?;
+        lock(&self.inner.clipboard).write_text(&text);
+        Ok(text)
+    }
+
+    /// Writes the byld on the clipboard after the selected element.
+    #[allow(clippy::needless_pass_by_value)]
+    fn paste(&self, root: String) -> Result<(), Failure> {
+        let text = lock(&self.inner.clipboard)
+            .read_text()
+            .ok_or_else(|| Failure::new("edit", "the clipboard holds no text".to_string()))?;
+        self.structure(&root, |inspector, editor| inspector.paste(editor, &text))
+    }
+
+    /// Makes a view `name` of the selected elements, called where they
+    /// were.
+    #[allow(clippy::needless_pass_by_value)]
+    fn extract(&self, root: String, name: String) -> Result<(), Failure> {
+        self.structure(&root, |inspector, editor| inspector.extract(editor, &name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    use byard_core::clipboard::MemoryClipboard;
+
+    use super::*;
+    use crate::canvas::pick;
+
+    const MAIN: &str = "\
+View Main() {
+    Column #[p: 8, gap: 8, width: 200, height: 100] {
+        Text(\"A\")
+    }
+}
+
+preview \"main\" #[size: (200, 100)] { Main() }
+";
+
+    fn project(name: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("glowjar-designer-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("byard.toml"),
+            "[project]\nname = \"designer-test\"\nentry = \"src/main.byd\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("src/main.byd"), MAIN).unwrap();
+        root
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !done() {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "{what} did not happen"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn copy_and_paste_go_through_the_clipboard_and_a_click_places_the_picked_entry() {
+        let root = project("clipboard");
+        let file = root.join("src/main.byd");
+        let read = || std::fs::read_to_string(&file).unwrap();
+        let designer = Designer::with_clipboard(Box::new(MemoryClipboard::new()));
+        let root_text = root.to_string_lossy().into_owned();
+        designer
+            .show(
+                root_text.clone(),
+                "src/main.byd".to_string(),
+                "own".to_string(),
+                "light".to_string(),
+                String::new(),
+                Vec::new(),
+            )
+            .unwrap();
+        let host = designer.host().unwrap();
+        until("the preview drew", || {
+            host.state().cells.iter().any(|c| c.frames > 0)
+        });
+        let cell = host.state().cells[0].id.clone();
+        let key_of = |kind: &str| {
+            host.read_record(&cell, |record| {
+                record
+                    .elements
+                    .iter()
+                    .find(|e| pick::kind_of(record, e) == kind)
+                    .map(|e| e.key)
+            })
+            .flatten()
+            .unwrap()
+        };
+        designer
+            .selection()
+            .select(&cell, Some(key_of("Text")), false);
+
+        // Copy answers the text it put on the clipboard; Paste reads it back.
+        assert_eq!(designer.copy().unwrap(), "Text(\"A\")");
+        let version = host.version_of(&cell);
+        designer.paste(root_text.clone()).unwrap();
+        assert_eq!(read().matches("Text(\"A\")").count(), 2);
+        until("the paste redrew", || host.version_of(&cell) > version);
+
+        // A click on a preview, with an entry picked, goes to the gesture
+        // thread, which writes the entry there and puts it down.
+        designer
+            .pick("Spacer".to_string(), "Spacer".to_string())
+            .unwrap();
+        assert_eq!(
+            designer.selection().get().placing.map(|p| p.name),
+            Some("Spacer".to_string())
+        );
+        designer.selection().request(Request::Place {
+            cell: cell.clone(),
+            at: (100.0, 90.0),
+            source: "Spacer".to_string(),
+        });
+        until("the entry was written", || read().contains("Spacer"));
+        assert_eq!(designer.selection().get().refused, "");
+
+        // A gesture that writes nothing says why.
+        designer.selection().request(Request::Place {
+            cell: cell.clone(),
+            at: (500.0, 500.0),
+            source: "Spacer".to_string(),
+        });
+        until("the refusal was told", || {
+            !designer.selection().get().refused.is_empty()
+        });
+        let _ = std::fs::remove_dir_all(&root);
+        // Dropping the controller stops the gesture thread: no hang here.
+        drop(designer);
     }
 }

@@ -190,35 +190,70 @@ impl Editor {
     }
 
     /// Makes `change` on `file`: plans it, checks the project with the
-    /// result in memory, and writes it only when it adds no error. Returns
-    /// the edits made.
+    /// result in memory, and writes it only when it adds no error.
     ///
     /// # Errors
     ///
     /// [`Refused`] says why nothing was written.
-    pub fn apply(&self, file: &str, change: &Change) -> Result<Vec<Edit>, Refused> {
+    pub fn apply(&self, file: &str, change: &Change) -> Result<(), Refused> {
         let before = self.read(file)?;
         let mut doc = Document::new(before.clone()).map_err(|e| Refused::Edit(e.to_string()))?;
         let applied = doc.apply(change).map_err(|e| Refused::Edit(describe(&e)))?;
         let after = doc.into_source();
-        self.check(file, &before, &after)?;
+        self.commit(file, &before, applied.edits, &after)
+    }
+
+    /// Makes the changes `edit` makes on the document of `file`, as one
+    /// edit with one undo: a gesture that is several structural changes
+    /// (an extract, a delete of several elements). Checked and written as
+    /// [`apply`](Self::apply) is.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] says why nothing was written: `edit`'s own refusal, or
+    /// the check's.
+    pub fn apply_with(
+        &self,
+        file: &str,
+        edit: impl FnOnce(&mut Document) -> Result<(), Refused>,
+    ) -> Result<(), Refused> {
+        let before = self.read(file)?;
+        let mut doc = Document::new(before.clone()).map_err(|e| Refused::Edit(e.to_string()))?;
+        edit(&mut doc)?;
+        let after = doc.into_source();
+        let edits = difference(&before, &after).into_iter().collect();
+        self.commit(file, &before, edits, &after)
+    }
+
+    /// Checks `after`, writes it with `edits`, and keeps the undo.
+    fn commit(
+        &self,
+        file: &str,
+        before: &str,
+        edits: Vec<Edit>,
+        after: &str,
+    ) -> Result<(), Refused> {
+        if edits.is_empty() {
+            return Err(Refused::Nothing("the edit changes nothing".to_string()));
+        }
+        self.check(file, before, after)?;
         self.sink
-            .write(file, &before, &applied.edits, &after)
+            .write(file, before, &edits, after)
             .map_err(Refused::Io)?;
-        let back = reverse(&before, &applied.edits);
+        let back = reverse(before, &edits);
         let mut history = self.history();
         history.undo.push(Done {
             file: file.to_string(),
-            edits: applied.edits.clone(),
+            edits,
             back,
-            after_hash: hash(&after),
-            before_hash: hash(&before),
+            after_hash: hash(after),
+            before_hash: hash(before),
         });
         if history.undo.len() > MAX_UNDO {
             history.undo.remove(0);
         }
         history.redo.clear();
-        Ok(applied.edits)
+        Ok(())
     }
 
     /// The text `file` would have after `change`, neither checked nor
@@ -369,6 +404,37 @@ fn reverse(before: &str, edits: &[Edit]) -> Vec<Edit> {
 }
 
 /// `text` with `edits` (in order, none overlapping) made.
+/// The one edit that makes `after` from `before`: the bytes between their
+/// common start and their common end. `None` when they are the same.
+fn difference(before: &str, after: &str) -> Option<Edit> {
+    if before == after {
+        return None;
+    }
+    let mut start = before
+        .bytes()
+        .zip(after.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !before.is_char_boundary(start) || !after.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = before[start..]
+        .bytes()
+        .rev()
+        .zip(after[start..].bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !before.is_char_boundary(before.len() - end) || !after.is_char_boundary(after.len() - end)
+    {
+        end -= 1;
+    }
+    Some(Edit {
+        start,
+        end: before.len() - end,
+        text: after[start..after.len() - end].to_string(),
+    })
+}
+
 fn splice(text: &str, edits: &[Edit]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
@@ -426,6 +492,18 @@ pub fn write_made_up_preview(editor: &Editor, file: &str, view: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_difference_of_two_texts_is_one_edit_on_whole_characters() {
+        let before = "a «b» c";
+        let after = "a «x» c";
+        let edit = difference(before, after).unwrap();
+        assert_eq!(splice(before, std::slice::from_ref(&edit)), after);
+        assert!(before.is_char_boundary(edit.start) && before.is_char_boundary(edit.end));
+        assert_eq!(difference(before, before), None);
+        let grown = difference("ab", "aXb").unwrap();
+        assert_eq!((grown.start, grown.end, grown.text.as_str()), (1, 1, "X"));
+    }
 
     #[test]
     fn reversing_edits_gives_the_bytes_back() {

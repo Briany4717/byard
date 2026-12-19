@@ -19,7 +19,10 @@ use byard_core::platform::{EventKind, InputEvent};
 
 use super::host::PreviewHost;
 use super::pick;
-use super::selection::Selection;
+use super::selection::{Aim, Request, Selection};
+
+/// How far a press moves, in window pixels, before it is a drag.
+const SLOP: f32 = 4.0;
 
 /// The one texture a canvas draws into.
 const TEXTURE: TextureKey = TextureKey::new(1);
@@ -51,6 +54,9 @@ pub struct PreviewCanvas {
     drawn_zoom: f32,
     /// The size of the frame in the texture.
     size: (f32, f32),
+    /// A press on the selection that may become a move: where it began, in
+    /// window pixels, and whether it has moved past the slop.
+    press: Option<((f32, f32), bool)>,
 }
 
 impl PreviewCanvas {
@@ -62,12 +68,14 @@ impl PreviewCanvas {
             1.0
         }
     }
-}
 
-impl PreviewCanvas {
-    /// What a pointer event does on a preview that is not live: a press
-    /// selects, a move notes what is under the pointer.
-    fn select(&self, event: &Event) -> Handled {
+    /// What a pointer event does on a preview that is not live. A press
+    /// selects (Shift or Mod adds to the selection), or with a palette entry
+    /// picked, writes it there. A press on the selection that moves past
+    /// the slop drags it: the drop target is aimed as it moves and the
+    /// release moves it there. A move with nothing pressed notes what is
+    /// under the pointer.
+    fn select(&mut self, event: &Event) -> Handled {
         let (Some(host), Some(selection)) = (self.host.as_ref(), self.selection.as_ref()) else {
             return Handled::No;
         };
@@ -79,22 +87,81 @@ impl PreviewCanvas {
             })
             .flatten()
         };
+        let primary = event
+            .button
+            .is_none_or(|b| b == byard_core::platform::PointerButton::Left);
         match event.kind {
-            EventKind::PointerDown
-                if event
-                    .button
-                    .is_none_or(|b| b == byard_core::platform::PointerButton::Left) =>
-            {
+            EventKind::PointerDown if primary => {
+                let now = selection.get();
+                if let Some(placing) = now.placing {
+                    selection.request(Request::Place {
+                        cell: self.cell.clone(),
+                        at,
+                        source: placing.source,
+                    });
+                    // Shift keeps the entry for the next drop.
+                    if !event.modifiers.shift {
+                        selection.set_placing(None);
+                    }
+                    return Handled::Yes;
+                }
                 let extend = event.modifiers.shift || event.modifiers.mod_held();
-                selection.select(&self.cell, under(), extend);
+                let key = under();
+                let on_selection =
+                    now.cell == self.cell && key.is_some_and(|k| now.keys.contains(&k));
+                if on_selection && !extend {
+                    self.press = Some((event.local, false));
+                } else {
+                    selection.select(&self.cell, key, extend);
+                }
                 Handled::Yes
             }
             EventKind::PointerMove | EventKind::Hover => {
+                if let Some((from, moved)) = self.press.as_mut() {
+                    let far = (event.local.0 - from.0).hypot(event.local.1 - from.1) > SLOP;
+                    if *moved || far {
+                        *moved = true;
+                        selection.aim(Some(Aim {
+                            cell: self.cell.clone(),
+                            at,
+                            moving: true,
+                        }));
+                        return Handled::Yes;
+                    }
+                }
+                if selection.get().placing.is_some() {
+                    selection.aim(Some(Aim {
+                        cell: self.cell.clone(),
+                        at,
+                        moving: false,
+                    }));
+                }
                 selection.hover(&self.cell, under());
                 Handled::No
             }
+            EventKind::PointerUp => match self.press.take() {
+                Some((_, true)) => {
+                    selection.aim(None);
+                    selection.request(Request::Move { at });
+                    Handled::Yes
+                }
+                Some((_, false)) => {
+                    // A click on the selection selects that element alone.
+                    selection.select(&self.cell, under(), false);
+                    Handled::Yes
+                }
+                None => Handled::No,
+            },
             EventKind::PointerExit => {
                 selection.hover(&self.cell, None);
+                if selection
+                    .get()
+                    .aim
+                    .as_ref()
+                    .is_some_and(|a| a.cell == self.cell && !a.moving)
+                {
+                    selection.aim(None);
+                }
                 Handled::No
             }
             _ => Handled::No,

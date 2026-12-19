@@ -58,8 +58,14 @@ pub fn preview_source(view: &ViewDecl, name: &str) -> Result<String, CannotMake>
     Ok(format!("preview \"{name}\" {{ {call} }}"))
 }
 
-/// The call of `view` with made-up values.
-fn call(view: &ViewDecl) -> Result<String, CannotMake> {
+/// The call of `view` with made-up values: what a preview without one
+/// draws, and what the palette drops for a view.
+///
+/// # Errors
+///
+/// [`CannotMake`] when a parameter that must be given has a type no value
+/// can be made for.
+pub fn call(view: &ViewDecl) -> Result<String, CannotMake> {
     let mut args = Vec::new();
     let mut trailing = None;
     for param in &view.params {

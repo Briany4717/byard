@@ -10,9 +10,53 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use byard_core::inspect::ElementKey;
+use crossbeam_channel::Sender;
+
+/// Where the pointer aims a drop: a cell and a point of its preview.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Aim {
+    /// The cell.
+    pub cell: String,
+    /// The point, in the preview's logical pixels.
+    pub at: (f32, f32),
+    /// Whether what drops is the selection (a move) rather than the
+    /// palette's entry.
+    pub moving: bool,
+}
+
+/// What the canvas's native views ask the controller to write, on a
+/// release: a gesture that ended on a preview.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Request {
+    /// Writes `source`, the palette's entry, at `at` of `cell`.
+    Place {
+        /// The cell.
+        cell: String,
+        /// The point.
+        at: (f32, f32),
+        /// The byld to write.
+        source: String,
+    },
+    /// Moves the selection to `at` of its cell.
+    Move {
+        /// The point.
+        at: (f32, f32),
+    },
+    /// Ends the controller's thread that makes these.
+    Quit,
+}
+
+/// The palette's entry being placed: its name and what a drop writes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Placing {
+    /// Its name, `Button`.
+    pub name: String,
+    /// The byld a drop writes.
+    pub source: String,
+}
 
 /// The selection, as it is now.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Selected {
     /// The cell the selection is in, or the empty text for none.
     pub cell: String,
@@ -20,6 +64,12 @@ pub struct Selected {
     pub keys: Vec<ElementKey>,
     /// The element the pointer is over, and its cell.
     pub hover: Option<(String, ElementKey)>,
+    /// The palette's entry the next click on a preview writes.
+    pub placing: Option<Placing>,
+    /// Where a drop would land while one is aimed.
+    pub aim: Option<Aim>,
+    /// Why the last gesture wrote nothing, until the next one.
+    pub refused: String,
     /// Counts up with each change.
     pub version: u64,
 }
@@ -37,6 +87,8 @@ impl Selected {
 pub struct Selection {
     now: Mutex<Selected>,
     changed: tokio::sync::watch::Sender<u64>,
+    /// Where requests go: the controller's thread that writes them.
+    requests: Mutex<Option<Sender<Request>>>,
 }
 
 impl Default for Selection {
@@ -53,7 +105,46 @@ impl Selection {
         Self {
             now: Mutex::new(Selected::default()),
             changed,
+            requests: Mutex::new(None),
         }
+    }
+
+    /// Sends the requests the native views make to `to`.
+    pub fn send_requests_to(&self, to: Sender<Request>) {
+        *self.requests.lock().unwrap_or_else(PoisonError::into_inner) = Some(to);
+    }
+
+    /// Asks the controller to write `request`. With no controller to ask
+    /// (a test of the views alone), nothing is written.
+    pub fn request(&self, request: Request) {
+        if let Some(to) = self
+            .requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            let _ = to.send(request);
+        }
+    }
+
+    /// The palette's entry the next click on a preview writes, or none.
+    pub fn set_placing(&self, placing: Option<Placing>) {
+        self.change(|now| {
+            now.placing = placing;
+            if now.placing.is_none() {
+                now.aim = None;
+            }
+        });
+    }
+
+    /// Says where a drop would land, or that none is aimed.
+    pub fn aim(&self, aim: Option<Aim>) {
+        self.change(|now| now.aim = aim);
+    }
+
+    /// Says why a gesture wrote nothing; the empty text clears it.
+    pub fn refuse(&self, why: String) {
+        self.change(|now| now.refused = why);
     }
 
     fn lock(&self) -> MutexGuard<'_, Selected> {
@@ -173,6 +264,35 @@ mod tests {
         selection.select("b", None, false);
         assert_eq!(selection.get().cell, "");
         assert_eq!(selection.get().keys, []);
+    }
+
+    #[test]
+    fn placing_an_entry_and_aiming_are_part_of_the_selection() {
+        let selection = Selection::new();
+        let (to, from) = crossbeam_channel::unbounded();
+        selection.request(Request::Quit);
+        selection.send_requests_to(to);
+        selection.set_placing(Some(Placing {
+            name: "Button".to_string(),
+            source: "Button(\"Button\")".to_string(),
+        }));
+        selection.aim(Some(Aim {
+            cell: "a".to_string(),
+            at: (1.0, 2.0),
+            moving: false,
+        }));
+        assert!(selection.get().aim.is_some());
+        // Putting the entry down drops the aim with it.
+        selection.set_placing(None);
+        assert_eq!(selection.get().aim, None);
+        selection.request(Request::Move { at: (3.0, 4.0) });
+        // The request made before there was anywhere to send it is gone.
+        assert_eq!(
+            from.try_iter().collect::<Vec<_>>(),
+            [Request::Move { at: (3.0, 4.0) }]
+        );
+        selection.refuse("no".to_string());
+        assert_eq!(selection.get().refused, "no");
     }
 
     #[test]

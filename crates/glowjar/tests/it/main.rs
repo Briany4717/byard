@@ -13,3 +13,4 @@ mod project;
 mod properties;
 mod running;
 mod shot;
+mod structure;

@@ -14,15 +14,15 @@ use glowjar::canvas::{CanvasState, PreviewHost, pick};
 use crate::canvas::{drawn, inventory_copy, project, show, wait};
 
 /// The canvas on `file` of the project at `root`, drawn, with an inspector.
-struct Bench {
-    host: Arc<PreviewHost>,
-    selection: Arc<Selection>,
-    inspector: Inspector,
-    editor: Editor,
-    state: CanvasState,
+pub struct Bench {
+    pub host: Arc<PreviewHost>,
+    pub selection: Arc<Selection>,
+    pub inspector: Inspector,
+    pub editor: Editor,
+    pub state: CanvasState,
 }
 
-fn bench(root: &Path, file: &str) -> Bench {
+pub fn bench(root: &Path, file: &str) -> Bench {
     let host = Arc::new(PreviewHost::start().unwrap());
     host.show(show(root, file));
     let state = wait(&host, "the previews drew", drawn);
@@ -39,7 +39,7 @@ fn bench(root: &Path, file: &str) -> Bench {
 
 impl Bench {
     /// The first light cell of `address`.
-    fn cell(&self, address: &str) -> String {
+    pub fn cell(&self, address: &str) -> String {
         self.state
             .cells
             .iter()
@@ -49,11 +49,10 @@ impl Bench {
             .clone()
     }
 
-    /// Selects, in `cell`, the first element drawn that is a `kind` whose
+    /// The key of the first element drawn in `cell` that is a `kind` whose
     /// text at its span starts with `starts`.
-    fn select(&self, root: &Path, cell: &str, kind: &str, starts: &str) -> ElementKey {
-        let key = self
-            .host
+    pub fn key(&self, root: &Path, cell: &str, kind: &str, starts: &str) -> ElementKey {
+        self.host
             .read_record(cell, |record| {
                 record
                     .elements
@@ -68,17 +67,30 @@ impl Bench {
                     .map(|e| e.key)
             })
             .flatten()
-            .unwrap_or_else(|| panic!("no {kind} starting {starts:?} in {cell}"));
+            .unwrap_or_else(|| panic!("no {kind} starting {starts:?} in {cell}"))
+    }
+
+    /// Selects that element alone.
+    pub fn select(&self, root: &Path, cell: &str, kind: &str, starts: &str) -> ElementKey {
+        let key = self.key(root, cell, kind, starts);
         self.selection.select(cell, Some(key), false);
         key
     }
 
-    fn state(&self) -> InspectorState {
+    /// Where the element `key` is drawn in `cell`: x, y, width, height.
+    pub fn rect(&self, cell: &str, key: ElementKey) -> [f32; 4] {
+        self.host
+            .read_record(cell, |record| pick::by_key(record, key).map(|e| e.rect))
+            .flatten()
+            .unwrap_or_else(|| panic!("{key:?} is not drawn in {cell}"))
+    }
+
+    pub fn state(&self) -> InspectorState {
         self.inspector.state(Some(&self.editor))
     }
 
     /// Runs `edit`, then waits until `cell` drew again.
-    fn redrawn<R>(&self, cell: &str, edit: impl FnOnce() -> R) -> R {
+    pub fn redrawn<R>(&self, cell: &str, edit: impl FnOnce() -> R) -> R {
         let version = self.host.version_of(cell);
         let out = edit();
         wait(&self.host, "the edit redrew", |_| {
@@ -100,7 +112,7 @@ fn row<'s>(state: &'s InspectorState, name: &str) -> &'s PropRow {
 
 /// What changed between `before` and `after`: the bytes before, the bytes
 /// after, past their common start and end.
-fn diff<'a>(before: &'a str, after: &'a str) -> (&'a str, &'a str) {
+pub fn diff<'a>(before: &'a str, after: &'a str) -> (&'a str, &'a str) {
     let start = before
         .bytes()
         .zip(after.bytes())

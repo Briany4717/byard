@@ -88,6 +88,14 @@ type Inspected = {
     snap: Bool,
     canUndo: Bool,
     canRedo: Bool,
+    // The palette's entry the next click on a preview places, or "".
+    placing: Str,
+    // The cell a drop or a move is aimed at, where it would land in it,
+    // and why the last one wrote nothing.
+    aimCell: Str,
+    insertion: List<Area>,
+    into: List<Area>,
+    refused: Str,
 }
 
 store Board {
@@ -116,6 +124,8 @@ store Board {
     // The width of the Attributes panel, and whether it is open.
     panelWidth: Float = 300
     panelOpen: Bool = true
+    // Whether the palette is beside the canvas.
+    paletteOpen: Bool = true
 }
 
 // The addresses of `cells`, each once, in order.

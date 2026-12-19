@@ -436,6 +436,28 @@ selection, like a drop.
 
 **Checked.** Every structural edit goes through the check of §2 before it is written.
 
+*As built (G11):* an entry is placed by picking it in the palette and clicking a
+preview, not by dragging it there. A drag in byld stays with the element it began on,
+so a palette row cannot learn where over a native view it is let go; a click on
+`PreviewCanvas` can, and Shift keeps the entry picked for the next click. While an entry
+is picked the canvas draws the insertion line and the target container under the
+pointer, and a strip at the canvas's top says what will be placed. The main axis is
+read from the container's kind (`Row` across, every other container down), not from
+taffy, which the frame record does not carry. Entries that need a value the canvas
+cannot make yet are listed and say why instead of being placed: `Image` (an asset),
+`VectorIcon` (an icon), the inputs that bind a `var`, and `Canvas`. The asset picker
+and the drop on the tree pane are left for later. A move is a drag of the selection on
+a preview, past four pixels; a refused move or drop is reported in the same strip
+rather than under the pointer. Unwrap applies at once, without listing the attributes
+that go with the wrapper; Undo gives them back. The actions on the selection float
+over the canvas beside the zoom, so a narrow canvas keeps its width. `Mod+D` duplicates;
+Delete, `Mod+C` and `Mod+V` are the keys a focused text field takes, so the check warns
+on them, and those three are buttons. **Extract view** makes a new view of the selected
+elements, written after their view and its previews: the elements must be the same
+tokens but for literals, each differing literal becomes a parameter named after the
+attribute it was the value of (or `text`), and each element is replaced by a call that
+passes its own values, keeping the comments above it. One edit, checked like the others.
+
 ## Drawbacks
 
 - **Spans on the AST for one tool.** The parser keeps six more spans per element and

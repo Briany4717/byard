@@ -170,7 +170,9 @@ impl Glow {
         )));
         // As `glowjar::with` does: the canvas's controller, its preview
         // thread shared with the canvas's native views.
-        let designer = glowjar::Designer::new();
+        let designer = glowjar::Designer::with_clipboard(Box::new(
+            byard_core::clipboard::MemoryClipboard::new(),
+        ));
         let mut shared = byard_core::render::Shared::new();
         if let Some(host) = designer.host() {
             shared.insert(host);
@@ -344,6 +346,16 @@ impl Glow {
             .find(|t| t.text == label)
             .unwrap_or_else(|| panic!("no text {label:?}: {:?}", self.texts()));
         (line.x + 4.0, line.y + line.font_size * 0.5)
+    }
+
+    /// A point inside each text drawn as `label`, in drawing order.
+    pub fn places_of(&self, label: &str) -> Vec<(f32, f32)> {
+        self.frame
+            .texts()
+            .iter()
+            .filter(|t| t.text == label)
+            .map(|t| (t.x + 4.0, t.y + t.font_size * 0.5))
+            .collect()
     }
 
     /// Taps the last text drawn as `label`, wherever the layout put it.

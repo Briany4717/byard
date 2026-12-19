@@ -24,7 +24,15 @@ pub fn picture(name: &str) -> PathBuf {
 /// Glowjar on `root` with `file` open in `mode`, drawn after `ms` into
 /// `png`. False when there is no GPU.
 pub fn shoot(root: &Path, file: &str, mode: &str, png: &Path, size: (u32, u32), ms: u32) -> bool {
-    shoot_with(root, file, mode, png, size, ms, glowjar::Designer::new())
+    shoot_with(
+        root,
+        file,
+        mode,
+        png,
+        size,
+        ms,
+        glowjar::Designer::with_clipboard(Box::new(byard_core::clipboard::MemoryClipboard::new())),
+    )
 }
 
 /// [`shoot`] with the canvas's controller `designer`, which the test may
@@ -129,7 +137,8 @@ fn select_when_drawn(designer: &glowjar::Designer, cell: &'static str, kind: &'s
 #[test]
 fn a_selected_element_shows_its_outline_handles_and_attributes() {
     let png = picture("g10-tile-selected");
-    let designer = glowjar::Designer::new();
+    let designer =
+        glowjar::Designer::with_clipboard(Box::new(byard_core::clipboard::MemoryClipboard::new()));
     select_when_drawn(&designer, "Tile/stock value@360x120-l", "Column");
     if !shoot_with(
         &inventory(),
@@ -154,5 +163,49 @@ fn a_selected_element_shows_its_outline_handles_and_attributes() {
     assert!(
         accent > 400,
         "no selection outline ({accent} accent pixels)"
+    );
+}
+
+#[test]
+fn a_picked_entry_shows_where_it_would_land_and_the_selection_its_actions() {
+    let png = picture("g11-placing");
+    let designer =
+        glowjar::Designer::with_clipboard(Box::new(byard_core::clipboard::MemoryClipboard::new()));
+    let cell = "Tile/stock value@360x120-l";
+    select_when_drawn(&designer, cell, "Column");
+    // The palette's Spacer picked, the pointer in the Tile under its texts:
+    // the insertion line at the end of its column.
+    let selection = designer.selection();
+    selection.set_placing(Some(glowjar::canvas::selection::Placing {
+        name: "Spacer".to_string(),
+        source: "Spacer".to_string(),
+    }));
+    selection.aim(Some(glowjar::canvas::selection::Aim {
+        cell: cell.to_string(),
+        at: (40.0, 100.0),
+        moving: false,
+    }));
+    if !shoot_with(
+        &inventory(),
+        "src/parts.byd",
+        "design",
+        &png,
+        (1440, 900),
+        4000,
+        designer,
+    ) {
+        return;
+    }
+    let img = image::open(&png).unwrap().to_rgba8();
+    let accent = img
+        .pixels()
+        .filter(|p| {
+            let [r, g, b, _] = p.0;
+            r.abs_diff(0x4D) < 12 && g.abs_diff(0x73) < 12 && b.abs_diff(0xC8) < 12
+        })
+        .count();
+    assert!(
+        accent > 400,
+        "no selection or insertion line ({accent} accent pixels)"
     );
 }

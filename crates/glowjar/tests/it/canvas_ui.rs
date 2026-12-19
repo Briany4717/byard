@@ -37,6 +37,20 @@ fn design(name: &str, root: &Path, file: &str) -> Glow {
     glow.wait_until("the previews were listed", Duration::from_secs(30), |g| {
         g.shows_containing(" previews")
     });
+    // At their actual size, so a point in a cell is a point in its preview
+    // whatever room the palette and the panel leave.
+    // The zoom's "1:1", not the caret's place in the status bar below it.
+    let actual = glow
+        .places_of("1:1")
+        .into_iter()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    glow.tap_at(actual);
+    glow.wait_until(
+        "the previews were at their size",
+        Duration::from_secs(10),
+        |g| g.shows("100%"),
+    );
     glow
 }
 
@@ -108,5 +122,36 @@ fn dragging_an_attribute_name_writes_once_and_undo_takes_it_back() {
     glow.tap_at((x - 4.0 - 10.0 + 300.0 - 10.0 - 24.0 - 6.0 - 12.0, y));
     glow.wait_until("the edit was undone", Duration::from_secs(20), |_| {
         std::fs::read_to_string(&file).unwrap() == original
+    });
+}
+
+#[test]
+fn an_entry_picked_in_the_palette_is_written_where_the_preview_is_clicked() {
+    let root: PathBuf = inventory_copy("ui-place");
+    let file = root.join("src/parts.byd");
+    let original = std::fs::read_to_string(&file).unwrap();
+    let mut glow = design("ui-place", &root, "src/parts.byd");
+    glow.wait_until("the palette was listed", Duration::from_secs(20), |g| {
+        g.shows("Spacer")
+    });
+    let entry = glow.place_of("Spacer");
+    glow.tap_at(entry);
+    glow.wait_until("the entry was picked", Duration::from_secs(10), |g| {
+        g.shows_containing("to place Spacer")
+    });
+    // In the Tile's padding, under its texts: into its column.
+    let at = in_cell(&glow, "360 × 120, light", 128.0);
+    glow.tap_at(at);
+    glow.wait_until("the entry was written", Duration::from_secs(20), |_| {
+        std::fs::read_to_string(&file).unwrap() != original
+    });
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        written.matches("Spacer").count(),
+        original.matches("Spacer").count() + 1
+    );
+    // A plain click puts the entry down once it is written.
+    glow.wait_until("the entry was put down", Duration::from_secs(10), |g| {
+        !g.shows_containing("to place Spacer")
     });
 }

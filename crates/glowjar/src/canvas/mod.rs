@@ -24,6 +24,7 @@ pub mod props;
 pub mod selection;
 pub mod snap;
 pub mod state;
+pub mod structure;
 pub mod variants;
 pub mod view;
 

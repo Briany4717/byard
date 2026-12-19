@@ -2,7 +2,7 @@
 use super::Lower;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 2;
+pub(super) const SCHEMA: u32 = 3;
 
 pub(super) fn emit(lower: &Lower<'_>, window: bool) -> String {
     let model = &lower.model;
@@ -19,7 +19,7 @@ pub enum Node<'a> {
         /// Formatted during the visit.
         label: std::fmt::Arguments<'a>,
         /// Loop site and key for repeated rows.
-        row: Option<(usize, &'static str)>,
+        row: Option<(usize, &'a str)>,
     },
     /// A tappable row.
     Button {
@@ -36,9 +36,13 @@ pub struct Update {
     /// Source byte range of an overflowing assignment.
     pub overflow: Option<std::ops::Range<u32>>,
 }
+/// Text that borrows literals and owns computed strings.
+#[allow(dead_code)]
+pub type Str = std::borrow::Cow<'static, str>;
 type Style = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 4]>);
 ",
     );
+    out.extend(model.statics.iter().map(String::as_str));
     out.push_str(&lower.expressions.functions());
     let _ = writeln!(
         out,

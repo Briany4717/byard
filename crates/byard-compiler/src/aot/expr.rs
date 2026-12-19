@@ -18,7 +18,7 @@ impl Kind {
         match self {
             Self::Int => "i64",
             Self::Bool => "bool",
-            Self::Str => "&'static str",
+            Self::Str => "Str",
         }
     }
 
@@ -44,10 +44,42 @@ impl Kind {
     }
 }
 
+/// A typed Rust expression. Every text value has the generated `Str` type, a
+/// copy-on-write string that borrows literals and owns computed text.
 #[derive(Clone, Debug)]
 pub(super) struct Value {
     pub kind: Kind,
     pub code: String,
+    /// The code names a field or local that must not be moved out.
+    pub place: bool,
+}
+
+impl Value {
+    pub(super) fn new(kind: Kind, code: impl Into<String>) -> Self {
+        Self {
+            kind,
+            code: code.into(),
+            place: false,
+        }
+    }
+
+    pub(super) fn place(kind: Kind, code: impl Into<String>) -> Self {
+        Self {
+            kind,
+            code: code.into(),
+            place: true,
+        }
+    }
+
+    /// Code that yields an owned value. Reading text from a place clones it,
+    /// which only allocates when the place holds computed text.
+    pub(super) fn owned(&self) -> String {
+        if self.place && self.kind == Kind::Str {
+            format!("({}).clone()", self.code)
+        } else {
+            self.code.clone()
+        }
+    }
 }
 
 pub(super) type Scope = HashMap<Symbol, Value>;
@@ -107,33 +139,15 @@ impl<'a> Expressions<'a> {
     fn compile_inner(&mut self, expr: &Expr, scope: &Scope) -> Result<Value, Failure> {
         let error = (expr.span(), "unsupported scalar expression");
         match expr {
-            Expr::IntLit(n, _) => Ok(Value {
-                kind: Kind::Int,
-                code: format!("({n}_i64)"),
-            }),
-            Expr::StrLit(parts, _) => {
-                let mut text = String::new();
-                for part in parts {
-                    let StrPart::Text(s) = part else {
-                        return Err(error);
-                    };
-                    text.push_str(s);
-                }
-                Ok(Value {
-                    kind: Kind::Str,
-                    code: format!("{text:?}"),
-                })
-            }
+            Expr::IntLit(n, _) => Ok(Value::new(Kind::Int, format!("({n}_i64)"))),
+            Expr::StrLit(parts, _) => self.text(parts, scope),
             Expr::Ident(name, _) => {
                 if let Some(value) = scope.get(name) {
                     return Ok(value.clone());
                 }
                 match name.as_str() {
                     "true" | "false" => {
-                        return Ok(Value {
-                            kind: Kind::Bool,
-                            code: name.as_str().to_owned(),
-                        });
+                        return Ok(Value::new(Kind::Bool, name.as_str()));
                     }
                     _ => {}
                 }
@@ -150,20 +164,14 @@ impl<'a> Expressions<'a> {
                 let value = self.compile(rhs, scope)?;
                 let code = value.code;
                 match (op, value.kind) {
-                    (UnOp::Not, Kind::Bool) => Ok(Value {
-                        kind: Kind::Bool,
-                        code: format!("(!({code}))"),
-                    }),
+                    (UnOp::Not, Kind::Bool) => Ok(Value::new(Kind::Bool, format!("(!({code}))"))),
                     (UnOp::Neg, Kind::Int) => {
                         let method = if self.root.editions.at(expr.span()).saturates() {
                             "saturating_neg"
                         } else {
                             "wrapping_neg"
                         };
-                        Ok(Value {
-                            kind: Kind::Int,
-                            code: format!("({code}).{method}()"),
-                        })
+                        Ok(Value::new(Kind::Int, format!("({code}).{method}()")))
                     }
                     _ => Err(error),
                 }
@@ -171,6 +179,17 @@ impl<'a> Expressions<'a> {
             Expr::Binary { op, lhs, rhs, .. } => {
                 let left = self.compile(lhs, scope)?;
                 let right = self.compile(rhs, scope)?;
+                // `Str + x` and `x + Str` format the scalar side, as the
+                // interpreter's concatenation does. Both operands are borrowed.
+                if *op == BinOp::Add && (left.kind == Kind::Str || right.kind == Kind::Str) {
+                    return Ok(Value::new(
+                        Kind::Str,
+                        format!(
+                            "Str::Owned(format!(\"{{}}{{}}\", {}, {}))",
+                            left.code, right.code
+                        ),
+                    ));
+                }
                 if left.kind != right.kind {
                     return Err(error);
                 }
@@ -200,10 +219,7 @@ impl<'a> Expressions<'a> {
                     if kind != Kind::Int {
                         return Err(error);
                     }
-                    return Ok(Value {
-                        kind,
-                        code: format!("({a}).{method}({b})"),
-                    });
+                    return Ok(Value::new(kind, format!("({a}).{method}({b})")));
                 }
                 if matches!(op, BinOp::Div | BinOp::Rem) && kind == Kind::Int {
                     let method = match op {
@@ -211,12 +227,12 @@ impl<'a> Expressions<'a> {
                         BinOp::Div => "wrapping_div",
                         _ => "wrapping_rem",
                     };
-                    return Ok(Value {
+                    return Ok(Value::new(
                         kind,
-                        code: format!(
+                        format!(
                             "{{ let lhs: i64 = {a}; let rhs: i64 = {b}; if rhs == 0 {{ 0 }} else {{ lhs.{method}(rhs) }} }}"
                         ),
-                    });
+                    ));
                 }
                 let operator = match op {
                     BinOp::Eq => "==",
@@ -229,10 +245,7 @@ impl<'a> Expressions<'a> {
                     BinOp::Or if kind == Kind::Bool => "||",
                     _ => return Err(error),
                 };
-                Ok(Value {
-                    kind: Kind::Bool,
-                    code: format!("(({a}) {operator} ({b}))"),
-                })
+                Ok(Value::new(Kind::Bool, format!("(({a}) {operator} ({b}))")))
             }
             Expr::Ternary {
                 cond, then, els, ..
@@ -243,13 +256,15 @@ impl<'a> Expressions<'a> {
                 if cond.kind != Kind::Bool || yes.kind != no.kind {
                     return Err(error);
                 }
-                Ok(Value {
-                    kind: yes.kind,
-                    code: format!(
+                Ok(Value::new(
+                    yes.kind,
+                    format!(
                         "(if {} {{ {} }} else {{ {} }})",
-                        cond.code, yes.code, no.code
+                        cond.code,
+                        yes.owned(),
+                        no.owned()
                     ),
-                })
+                ))
             }
             Expr::Call { callee, args, .. } => {
                 let name = qualified(callee).ok_or(error)?;
@@ -270,13 +285,13 @@ impl<'a> Expressions<'a> {
                 let id = self.specialize(false, index, kinds, expr)?;
                 let args = values
                     .iter()
-                    .map(|v| v.code.as_str())
+                    .map(Value::owned)
                     .collect::<Vec<_>>()
                     .join(", ");
-                Ok(Value {
-                    kind: self.emitted[id].0,
-                    code: format!("byld_scalar_{id}({args})"),
-                })
+                Ok(Value::new(
+                    self.emitted[id].0,
+                    format!("byld_scalar_{id}({args})"),
+                ))
             }
             _ => Err(error),
         }
@@ -290,10 +305,38 @@ impl<'a> Expressions<'a> {
             .position(|c| c.name.as_str() == name)
             .ok_or((expr.span(), "unknown scalar binding"))?;
         let id = self.specialize(true, index, Vec::new(), expr)?;
-        Ok(Value {
-            kind: self.emitted[id].0,
-            code: format!("byld_scalar_{id}()"),
-        })
+        Ok(Value::new(
+            self.emitted[id].0,
+            format!("byld_scalar_{id}()"),
+        ))
+    }
+
+    /// A string literal borrows its text; one with interpolations formats a
+    /// new string, borrowing each part. Formatted parts are not supported.
+    pub(super) fn text(&mut self, parts: &[StrPart], scope: &Scope) -> Result<Value, Failure> {
+        let (mut raw, mut pattern, mut args) = (String::new(), String::new(), Vec::new());
+        for part in parts {
+            match part {
+                StrPart::Text(text) => {
+                    raw.push_str(text);
+                    pattern.push_str(&text.replace('{', "{{").replace('}', "}}"));
+                }
+                StrPart::Interp(expr, None) => {
+                    pattern.push_str("{}");
+                    args.push(self.compile(expr, scope)?.code);
+                }
+                StrPart::Interp(expr, Some(_)) => {
+                    return Err((expr.span(), "unsupported interpolation format"));
+                }
+            }
+        }
+        if args.is_empty() {
+            return Ok(Value::new(Kind::Str, format!("Str::Borrowed({raw:?})")));
+        }
+        Ok(Value::new(
+            Kind::Str,
+            format!("Str::Owned(format!({pattern:?}, {}))", args.join(", ")),
+        ))
     }
 
     fn specialize(
@@ -354,7 +397,7 @@ impl<'a> Expressions<'a> {
                 }
                 let code = format!("_arg_{i}");
                 params.push(format!("{code}: {}", kind.rust()));
-                scope.insert(param.name.clone(), Value { kind: *kind, code });
+                scope.insert(param.name.clone(), Value::place(*kind, code));
             }
             (&decl.body, decl.ret.as_ref())
         };
@@ -362,7 +405,7 @@ impl<'a> Expressions<'a> {
         if ret.is_some_and(|ty| Kind::from_type(ty) != Some(value.kind)) {
             return Err(error);
         }
-        Ok((value.kind, value.code, params.join(", ")))
+        Ok((value.kind, value.owned(), params.join(", ")))
     }
 }
 
@@ -420,13 +463,7 @@ mod tests {
     fn scoped_names_do_not_become_rust_identifiers() {
         let view = view("View Main() { let result = count + 1 }");
         let mut scope = Scope::new();
-        scope.insert(
-            Symbol::intern("count"),
-            Value {
-                kind: Kind::Int,
-                code: "state[0]".into(),
-            },
-        );
+        scope.insert(Symbol::intern("count"), Value::place(Kind::Int, "state[0]"));
         let mut expressions = Expressions::new(&view);
         let value = expressions
             .compile(initializer(&view), &scope)

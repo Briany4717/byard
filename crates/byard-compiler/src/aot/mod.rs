@@ -30,6 +30,7 @@ struct Model {
     integers: Vec<String>,
     fields: Vec<(String, &'static str, String)>,
     actions: Vec<String>,
+    statics: Vec<String>,
     methods: String,
     visit: String,
     layout: Option<(f32, f32)>,
@@ -209,9 +210,9 @@ impl<'a> Lower<'a> {
                         let _ = writeln!(
                             self.model.methods,
                             "#[allow(dead_code)] fn computed_{id}(&self) -> {ty} {{ {} }}",
-                            value.code
+                            value.owned()
                         );
-                        value.code = format!("self.computed_{id}()");
+                        value = Value::new(value.kind, format!("self.computed_{id}()"));
                     }
                     env.values.insert(name.clone(), value);
                 }
@@ -240,41 +241,34 @@ impl<'a> Lower<'a> {
             {
                 return Err((ty.span(), "expected a list of strings"));
             }
-            let keys = keys(items)?;
+            let items = self.literal_list(items)?;
             self.model.fields.push((
                 format!("list_{id}"),
-                "std::borrow::Cow<'static, [&'static str]>",
-                format!("std::borrow::Cow::Borrowed(&{keys:?})"),
+                "std::borrow::Cow<'static, [Str]>",
+                format!("std::borrow::Cow::Borrowed(&{items})"),
             ));
             env.lists.insert(name.clone(), id);
             env.values.insert(
                 Symbol::intern(&format!("{}.len", name.as_str())),
-                Value {
-                    kind: Kind::Int,
-                    code: format!("(self.list_{id}.len() as i64)"),
-                },
+                Value::new(Kind::Int, format!("(self.list_{id}.len() as i64)")),
             );
             return Ok(());
         }
-        let mut value = self.expressions.compile(init, &Scope::new())?;
+        let value = self.expressions.compile(init, &Scope::new())?;
         value.kind.check(ty)?;
-        if value.kind == Kind::Int {
+        let place = if value.kind == Kind::Int {
             let slot = self.model.integers.len();
             self.model.integers.push(value.code);
-            value.code = format!("self.state[{slot}]");
+            format!("self.state[{slot}]")
         } else {
-            let ty = if value.kind == Kind::Bool {
-                "bool"
-            } else {
-                "&'static str"
-            };
             self.model
                 .fields
-                .push((format!("slot_{id}"), ty, value.code));
-            value.code = format!("self.slot_{id}");
-        }
+                .push((format!("slot_{id}"), value.kind.rust(), value.owned()));
+            format!("self.slot_{id}")
+        };
         env.writable.insert(name.clone());
-        env.values.insert(name.clone(), value);
+        env.values
+            .insert(name.clone(), Value::place(value.kind, place));
         Ok(())
     }
 
@@ -361,29 +355,21 @@ impl<'a> Lower<'a> {
                 ..
             } if key == var && self.row.is_none() => {
                 let source = match iter {
-                    Expr::Array(items, _) => format!("{:?}", keys(items)?),
+                    Expr::Array(items, _) => format!("{}.iter()", self.literal_list(items)?),
                     Expr::Ident(name, _) if env.lists.contains_key(name) => {
-                        format!("self.list_{}.iter().copied()", env.lists[name])
+                        format!("self.list_{}.iter()", env.lists[name])
                     }
                     _ => return Err((iter.span(), "expected a string list")),
                 };
                 let mut nested = env.clone();
-                nested.values.insert(
-                    var.clone(),
-                    Value {
-                        kind: Kind::Str,
-                        code: "key".into(),
-                    },
-                );
+                nested
+                    .values
+                    .insert(var.clone(), Value::place(Kind::Str, "*key"));
                 let pattern = if let Some(index) = index {
-                    nested.values.insert(
-                        index.clone(),
-                        Value {
-                            kind: Kind::Int,
-                            code: "(_index as i64)".into(),
-                        },
-                    );
-                    format!("(_index,key) in {source}.into_iter().enumerate()")
+                    nested
+                        .values
+                        .insert(index.clone(), Value::new(Kind::Int, "(_index as i64)"));
+                    format!("(_index,key) in {source}.enumerate()")
                 } else {
                     format!("key in {source}")
                 };
@@ -478,7 +464,7 @@ impl<'a> Lower<'a> {
             ("Text", None) => {
                 let row = self
                     .row
-                    .map_or_else(|| "None".into(), |id| format!("Some(({id},key))"));
+                    .map_or_else(|| "None".into(), |id| format!("Some(({id},&**key))"));
                 format!("Node::Text {{ label: {label}, row: {row} }}")
             }
             ("Button", Some(action)) if self.row.is_none() => {
@@ -497,6 +483,23 @@ impl<'a> Lower<'a> {
         let _ = writeln!(self.model.visit, "send({node}, {style}, {cell:?});");
         self.site += 1;
         Ok(())
+    }
+
+    /// Place literal list items in a static array, so mounting a list borrows
+    /// it without allocating.
+    fn literal_list(&mut self, items: &[Expr]) -> Result<String, Failure> {
+        let keys = keys(items)?;
+        let id = self.model.statics.len();
+        let items = keys
+            .iter()
+            .map(|key| format!("Str::Borrowed({key:?})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.model.statics.push(format!(
+            "static LIST_{id}: [Str; {}] = [{items}];\n",
+            keys.len()
+        ));
+        Ok(format!("LIST_{id}"))
     }
 }
 

@@ -327,26 +327,30 @@ fn main() {
 
 The executable prints the counter and both rows at 0, then at 1. It can run without the project
 or the Byld source. Consume labels during the callback or format them into owned strings.
-The row identity pairs a loop site with its string key. Button IDs and integer state slots
+The row identity pairs a loop site with its key, borrowed for the callback. Button IDs and integer state slots
 are local to a build. `tap` returns `None` for an unknown ID. A known action reports whether
 state changed and the source byte range of any overflow. Integer arithmetic wraps in 2026
 and saturates in 2027. `SCHEMA` identifies the generated interface and `EDITION` the input edition.
 
-Native schema 2 accepts the following constructs.
+Native schema 3 accepts the following constructs.
 
-- Scalar state and computed bindings with integers, booleans and static strings.
+- Scalar state and computed bindings with integers, booleans and strings.
   Pure file-level helpers specialize once per scalar signature. Arithmetic,
   comparisons, short-circuit logic and conditional expressions compile to Rust.
+  Interpolated strings and `+` with a string operand build new text, formatting
+  integers and booleans as the interpreter does. Literal text is borrowed, and the
+  generated `Str` type allocates only for computed text. Interpolation formats such
+  as `{n:.2}` are not supported yet.
 - Components with scalar arguments and bindings, `when` branches, `Text` and
   `Button`. State needs a stable mount outside conditional and repeated content.
 - Button assignments, increments, decrements, local bindings, conditional blocks
   and named actions without parameters.
-- Keyed string lists with `push` and `removeAt`. Keep keys unique and use
+- Keyed string lists with `push` and `removeAt`, including computed items. Keep keys unique and use
   noninteractive content inside loops.
 - A root `Column` with literal padding and gap, and literal row width, height,
   text size and color. A `Row` places labels and buttons in equal-width cells with an optional gap. Nested plain columns flow vertically. Labels use one line.
 
-This backend still lacks general layout, dynamic strings, controllers, navigation,
+This backend still lacks general layout, records and other composite values, controllers, navigation,
 async effects, streams and multiple surfaces. Unsupported operations stop the build.
 The optional source map starts with schema and edition, then package names and
 tab-separated site records with kind, global start and end offsets, quoted filename,

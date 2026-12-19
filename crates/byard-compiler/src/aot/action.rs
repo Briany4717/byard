@@ -27,12 +27,13 @@ impl Lower<'_> {
                 let mut local = env.clone();
                 for stmt in body {
                     if let Expr::Let { name, value, .. } = stmt {
-                        let mut value = self.expressions.compile(value, &local.values)?;
+                        let value = self.expressions.compile(value, &local.values)?;
                         let name_code = format!("_local_{}_{}", depth, code.len());
-                        let _ = writeln!(code, "let {name_code} = {};", value.code);
-                        value.code = name_code;
+                        let _ = writeln!(code, "let {name_code} = {};", value.owned());
                         local.writable.remove(name);
-                        local.values.insert(name.clone(), value);
+                        local
+                            .values
+                            .insert(name.clone(), Value::place(value.kind, name_code));
                     } else {
                         code.push_str(&self.action(stmt, &local, depth + 1)?);
                     }
@@ -86,7 +87,7 @@ impl Lower<'_> {
                         return Err(error);
                     }
                     let item = self.expressions.compile(&arg.value, &env.values)?;
-                    let code = item.code;
+                    let code = item.owned();
                     return match (field.as_str(), item.kind) {
                         ("push", Kind::Str) => Ok(format!(
                             "{{ let item = {code}; self.list_{id}.to_mut().push(item); update.changed=true; }}\n"
@@ -106,16 +107,7 @@ impl Lower<'_> {
                 } else {
                     AssignOp::Sub
                 };
-                self.assign(
-                    env,
-                    target,
-                    op,
-                    &Value {
-                        kind: Kind::Int,
-                        code: "1i64".into(),
-                    },
-                    expr,
-                )
+                self.assign(env, target, op, &Value::new(Kind::Int, "1i64"), expr)
             }
             _ => Err(error),
         }
@@ -139,6 +131,16 @@ impl Lower<'_> {
             return Err(error);
         }
         let place = &slot.code;
+        if slot.kind == Kind::Str {
+            if op != AssignOp::Assign {
+                return Err(error);
+            }
+            // Compare before the move so an unchanged text keeps its storage.
+            return Ok(format!(
+                "{{ let next={}; if {place}!=next {{ update.changed=true; {place}=next; }} }}\n",
+                rhs.owned()
+            ));
+        }
         let value = &rhs.code;
         let next = if op == AssignOp::Assign {
             format!("let next={value};")

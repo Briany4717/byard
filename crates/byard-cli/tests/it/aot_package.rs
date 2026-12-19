@@ -80,7 +80,7 @@ fn conflicting_native_modes_and_invalid_output_flags_fail() {
     ] {
         let output = project.build().args(flags).output().unwrap();
         assert!(!output.status.success());
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, b"");
     }
 }
 

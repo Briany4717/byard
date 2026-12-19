@@ -1489,11 +1489,12 @@ mod tests {
             assert!(!written.project.exists());
             let files = tree_files(&written.root).unwrap();
             assert!(files.iter().any(|(_, data)| data == b"native"));
-            assert!(
-                files
-                    .iter()
-                    .all(|(path, _)| !path.ends_with(".byd") && !path.ends_with("byard.toml"))
-            );
+            assert!(files.iter().all(|(path, _)| {
+                !Path::new(path)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("byd"))
+                    && !path.ends_with("byard.toml")
+            }));
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

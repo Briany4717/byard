@@ -66,7 +66,8 @@ impl View {
     pub fn visit(&self, mut send: impl FnMut(Node<'_>)) {
         self.walk(|node, _, _| send(node));
     }
-    #[allow(unused_mut,unused_variables)]
+    // Preserve the exact round-trip representation of computed color channels.
+    #[allow(unused_mut,unused_variables,clippy::unreadable_literal)]
     fn walk(&self, mut send: impl FnMut(Node<'_>, Style, (u16,u16,f32))) {
 ",
     );

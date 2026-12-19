@@ -185,7 +185,7 @@ impl<'a> Lower<'a> {
         for member in &view.body {
             match member {
                 Member::Var { name, init, ty, .. } => {
-                    self.state(name, init, ty.as_ref(), &mut env)?
+                    self.state(name, init, ty.as_ref(), &mut env)?;
                 }
                 Member::Let {
                     name,

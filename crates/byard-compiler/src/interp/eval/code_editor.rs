@@ -330,11 +330,30 @@ fn caret_value(b: &Buffer, xy: (f32, f32), line_h: f32, tab: usize) -> Value {
     } else {
         b.text().slice(lo, hi).chars().count()
     };
+    // The word the caret ends, for a completion list to start from.
+    let before = &line[..head.col];
+    let word_start = before
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| motion::is_word_char(*c))
+        .last()
+        .map_or(before.len(), |(i, _)| i);
     record(&[
         ("line", int(head.line + 1)),
         ("column", int(motion::visual_col(line, head.col, tab) + 1)),
         ("offset", int(b.text().offset(head))),
         ("selected", int(selected)),
+        ("word", Value::Str(before[word_start..].to_string())),
+        (
+            "before",
+            Value::Str(
+                before
+                    .chars()
+                    .next_back()
+                    .map(String::from)
+                    .unwrap_or_default(),
+            ),
+        ),
         ("x", Value::Float(f64::from(xy.0))),
         ("y", Value::Float(f64::from(xy.1))),
         ("height", Value::Float(f64::from(line_h))),

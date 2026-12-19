@@ -46,6 +46,7 @@ mod layout;
 mod members;
 mod path;
 mod plan;
+mod previews;
 mod snippet;
 
 pub use change::{AttrKey, Change, Placement, WrapLayout, Wrapper};

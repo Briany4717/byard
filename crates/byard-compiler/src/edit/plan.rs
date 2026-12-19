@@ -124,6 +124,7 @@ pub(super) fn subject(change: &Change) -> Option<&NodeRef> {
         | Change::AttachStyle { element, .. }
         | Change::DetachStyle { element, .. } => Some(element),
         Change::InsertChild { container, .. } => Some(container),
+        Change::InsertPreview { view, .. } | Change::RemovePreview { view, .. } => Some(view),
         Change::Wrap { elements, .. } => elements.first(),
     }
 }
@@ -152,6 +153,12 @@ pub(super) fn settle(change: &mut Change, file: &ParsedFile) -> Option<()> {
             identify(container)
         }
         Change::Wrap { elements, .. } => elements.iter_mut().try_for_each(identify),
+        Change::InsertPreview { view, .. } => identify(view),
+        Change::RemovePreview { view, name, span } => {
+            identify(view)?;
+            *span = super::previews::settle_preview(file, &view.path.view, name)?;
+            Some(())
+        }
     }
 }
 
@@ -215,6 +222,10 @@ pub(super) fn plan<'s>(cx: &Ctx<'s, '_>, change: &Change) -> Result<Plan<'s>, Ed
             layout,
         } => wrap(cx, elements, wrapper, *layout),
         Change::Unwrap { element } => unwrap(cx, element),
+        Change::InsertPreview { view, source } => super::previews::insert_preview(cx, view, source),
+        Change::RemovePreview { view, name, span } => {
+            super::previews::remove_preview(cx, view, name, *span)
+        }
     }
 }
 

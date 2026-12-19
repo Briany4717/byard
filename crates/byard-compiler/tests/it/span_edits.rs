@@ -223,6 +223,8 @@ fn kind(change: &Change) -> &'static str {
         Change::Unwrap { .. } => "unwrap",
         Change::AttachStyle { .. } => "attach_style",
         Change::DetachStyle { .. } => "detach_style",
+        Change::InsertPreview { .. } => "insert_preview",
+        Change::RemovePreview { .. } => "remove_preview",
     }
 }
 
@@ -448,6 +450,11 @@ fn round_trips(corpus: Corpus) -> Tally {
                 };
                 round_trip(&sample.name, &mut doc, &sample.source, &change, &mut tally);
             }
+            let change = Change::InsertPreview {
+                view: body,
+                source: format!("preview \"round trip\" {{ {}() }}", view.view.as_str()),
+            };
+            round_trip(&sample.name, &mut doc, &sample.source, &change, &mut tally);
         }
         // Every member of a small sample; of a large one, members spread
         // evenly through it, so the test stays quick in a debug build.

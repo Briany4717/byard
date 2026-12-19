@@ -118,6 +118,24 @@ pub enum Change {
         /// The style, by its name: `card`, `kit.card`.
         style: String,
     },
+    /// Writes a `preview`, given as byld, after the view it draws (and after
+    /// the previews already right after it), RFC-0077 §7.
+    InsertPreview {
+        /// The view, as [`NodeRef`] to its body (a path with no steps).
+        view: NodeRef,
+        /// The preview: `preview "name" { View(...) }`, calling `view`.
+        source: String,
+    },
+    /// Takes the preview `name` of a view out of the file, with the space
+    /// before it. The inverse of [`Change::InsertPreview`].
+    RemovePreview {
+        /// The view the preview draws, as [`NodeRef`] to its body.
+        view: NodeRef,
+        /// The preview's name, as written between its quotes.
+        name: String,
+        /// The span of the whole `preview` the caller saw.
+        span: crate::diagnostics::Span,
+    },
     /// Takes a style's spread `..style` out of an element.
     DetachStyle {
         /// The element.

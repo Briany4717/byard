@@ -21,6 +21,8 @@ pub enum SourceKind {
     AttrName,
     /// A style to spread, `card` or `kit.card`.
     Style,
+    /// One `preview` declaration, of the view it goes after.
+    Preview,
 }
 
 impl SourceKind {
@@ -32,6 +34,7 @@ impl SourceKind {
             Self::Wrapper => "an element with no children and no action, as in `Row #[gap: 8]`",
             Self::AttrName => "an attribute name, as in `p` or `translate.y`",
             Self::Style => "a style's name, as in `card`",
+            Self::Preview => "one `preview` of the view, as in `preview \"name\" { View() }`",
         }
     }
 }

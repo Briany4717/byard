@@ -720,6 +720,8 @@ View ProductRow(name: Str) {
 /// server, input the test sends, a reload, or a frame the program asks for.
 pub struct InspectedApp {
     pub server: byard_inspect::InspectServer,
+    /// The channel the server reads, which telemetry is handed to.
+    pub channel: Arc<byard_core::inspect::InspectChannel>,
     pub root: PathBuf,
     shared: Arc<AppShared>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -806,10 +808,11 @@ impl InspectedApp {
         .unwrap();
         let thread_shared = Arc::clone(&shared);
         let project = root.clone();
+        let app_channel = Arc::clone(&channel);
         let thread = std::thread::spawn(move || {
             logic(
                 &project,
-                &channel,
+                &app_channel,
                 &thread_shared,
                 (width, height),
                 controllers,
@@ -817,6 +820,7 @@ impl InspectedApp {
         });
         Self {
             server,
+            channel,
             root,
             shared,
             thread: Some(thread),
@@ -920,6 +924,7 @@ fn logic(
     let mut views = program.views;
     let mut frame = RenderFrame::new();
     let mut again = true;
+    let mut measured = Measured::default();
     loop {
         let (events, reload) = {
             let mut inbox = shared.inbox.lock().unwrap();
@@ -952,11 +957,20 @@ fn logic(
         if reload.is_some() {
             let (next, _) = byard_project::deps::resolve_project(&manifest).unwrap();
             interp.set_inspect_sources(&next.source_map, &source_dir);
+            let started = std::time::Instant::now();
             if let Some(lowered) =
                 byard_compiler::interp::reload::apply_program(&mut interp, &views, &next.views)
             {
                 tree = lowered;
             }
+            interp.inspect_note_reload(
+                &views,
+                &next.views,
+                byard_compiler::interp::eval::AppliedReload {
+                    started,
+                    deferred: false,
+                },
+            );
             views = next.views;
         }
         let mut results = Vec::new();
@@ -972,7 +986,9 @@ fn logic(
         // What `Relay::acquire_recycled` stamps on every frame.
         frame.set_inspect_wanted(channel.is_active());
         interp.render(&tree, &mut frame, width, height);
+        let faults = u32::try_from(interp.take_faults().len()).unwrap_or(u32::MAX);
         channel.note_presented();
+        measured.frame(channel, faults);
         shared.frames.fetch_add(1, Ordering::Relaxed);
         *shared.drawn.lock().unwrap() = AppDrawn {
             texts: frame
@@ -988,6 +1004,43 @@ fn logic(
             plain: frame.instances().len(),
         };
         again = interp.needs_another_frame();
+    }
+}
+
+/// What `byard dev` measures for a tool that watches telemetry: here one
+/// thread both evaluates and draws, so its samples are the frame's.
+struct Measured {
+    meter: byard_core::inspect::TelemetryMeter,
+    render: byard_core::telemetry::SampleBlock,
+    last: Instant,
+}
+
+impl Default for Measured {
+    fn default() -> Self {
+        Self {
+            meter: byard_core::inspect::TelemetryMeter::new(16_667_000),
+            render: byard_core::telemetry::SampleBlock::default(),
+            last: Instant::now(),
+        }
+    }
+}
+
+impl Measured {
+    fn frame(&mut self, channel: &byard_core::inspect::InspectChannel, faults: u32) {
+        let logic = byard_core::telemetry::drain_samples();
+        let now = Instant::now();
+        self.meter.on_frame(
+            channel,
+            &byard_core::inspect::FrameInput {
+                frame_ns: u64::try_from(now.duration_since(self.last).as_nanos()).unwrap_or(0),
+                logic: &logic,
+                render: &self.render,
+                census: byard_core::Census::default(),
+                atlas: byard_core::atlas::layout::path_counters::Counts::default(),
+                faults,
+            },
+        );
+        self.last = now;
     }
 }
 

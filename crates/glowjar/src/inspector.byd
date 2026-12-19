@@ -91,6 +91,7 @@ type Live = {
     state: LiveState,
     calls: List<LiveCall>,
     refused: Str,
+    telemetry: LiveTelemetry,
 }
 
 let noState: LiveState = { inst: -1, bindings: [] }
@@ -134,8 +135,10 @@ store Inspector {
     state: LiveState = noState
     calls: List<LiveCall> = []
     refused: Str = ""
-    // What the lower pane shows: "attributes" or "calls".
+    // What the lower pane shows: "attributes", "calls" or "frames".
     pane: Str = "attributes"
+    // The frames, reloads and faults, while the Frames pane is open.
+    telemetry: LiveTelemetry = noTelemetry
 }
 
 // "1100 × 720", or "" before the size is known.
@@ -165,6 +168,7 @@ View LiveLink(key: Str) {
         ins.calls = []
         ins.refused = ""
         ins.pane = "attributes"
+        ins.telemetry = noTelemetry
         jar.attachApp(key)
         each reply => {
             let live = reply as Live
@@ -183,6 +187,7 @@ View LiveLink(key: Str) {
             ins.state = live.state
             ins.calls = live.calls
             ins.refused = live.refused
+            ins.telemetry = live.telemetry
             if live.picks != ins.picks {
                 ins.picks = live.picks
                 ins.picking = false

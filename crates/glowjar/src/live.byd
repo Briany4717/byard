@@ -269,8 +269,28 @@ View LiveAttached(app: RunningApp, framed: Bool) {
                     on: ins.pane == "calls",
                     on_tap: {
                         let calls = ins.pane != "calls"
+                        if ins.pane == "frames" {
+                            jar.watchTelemetry(ins.key, false)
+                                err e => { act.notify(e.message, "error") }
+                        }
                         ins.pane = calls ? "calls" : "attributes"
                         jar.watchCalls(ins.key, calls)
+                            err e => { act.notify(e.message, "error") }
+                    },
+                )
+                IconButton(
+                    name: "pulse",
+                    label: ins.pane == "frames" ? "Hide the frames" : "Show the frames",
+                    size: 26,
+                    on: ins.pane == "frames",
+                    on_tap: {
+                        let frames = ins.pane != "frames"
+                        if ins.pane == "calls" {
+                            jar.watchCalls(ins.key, false)
+                                err e => { act.notify(e.message, "error") }
+                        }
+                        ins.pane = frames ? "frames" : "attributes"
+                        jar.watchTelemetry(ins.key, frames)
                             err e => { act.notify(e.message, "error") }
                     },
                 )
@@ -299,7 +319,7 @@ View LiveAttached(app: RunningApp, framed: Bool) {
                     a11y_label: "Window of {app.app}",
                 ] {
                     Wireframe(
-                        fit: (ins.inspected != 0 || ins.pane == "calls") && ins.height > 0
+                        fit: (ins.inspected != 0 || ins.pane != "attributes") && ins.height > 0
                             ? wireframeFit(ins.width, ins.height)
                             : 260,
                     )
@@ -310,6 +330,9 @@ View LiveAttached(app: RunningApp, framed: Bool) {
             when ins.pane == "calls" {
                 Box #[height: 1, bg: t.line] {}
                 CallsPane() #[grow: 1, basis: 0]
+            } else when ins.pane == "frames" {
+                Box #[height: 1, bg: t.line] {}
+                FramesPane(project: app.project) #[grow: 2, basis: 0]
             } else {
                 when ins.inspected != 0 {
                     Box #[height: 1, bg: t.line] {}

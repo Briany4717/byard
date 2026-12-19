@@ -7,6 +7,8 @@ mod canvas_ui;
 mod check;
 mod common;
 mod flow;
+mod frames;
+mod frames_shots;
 mod idle;
 mod inspect;
 mod layout;

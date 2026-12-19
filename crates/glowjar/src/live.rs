@@ -22,6 +22,7 @@ use crate::running::AppSource;
 
 pub mod sources;
 pub mod state;
+pub mod telemetry;
 
 use sources::Sources;
 use state::{LiveCall, LiveState};
@@ -179,6 +180,8 @@ pub struct Live {
     pub calls: Vec<LiveCall>,
     /// Why the last write to a `var` was refused, or empty.
     pub refused: String,
+    /// The frames, reloads and faults, while the Frames pane watches them.
+    pub telemetry: telemetry::LiveTelemetry,
 }
 
 impl Live {
@@ -203,6 +206,7 @@ impl Live {
             state: LiveState::none(),
             calls: Vec::new(),
             refused: String::new(),
+            telemetry: telemetry::LiveTelemetry::default(),
         }
     }
 }
@@ -218,6 +222,8 @@ struct Session {
     inspected: u32,
     /// The view instance whose state is watched.
     instance: Option<u32>,
+    /// What the app sent of its frames, reloads and faults.
+    timeline: telemetry::SharedTimeline,
 }
 
 /// The one session Glowjar may have, shared by the stream that reads it and
@@ -333,6 +339,15 @@ impl Sessions {
             .ok_or_else(|| format!("Glowjar is not attached to {key}"))
     }
 
+    /// The timeline of the app `key` names.
+    ///
+    /// # Errors
+    ///
+    /// Glowjar is not attached to that app.
+    pub fn timeline(&self, key: &str) -> Result<telemetry::SharedTimeline, String> {
+        self.with_session(key, |s| Arc::clone(&s.timeline))
+    }
+
     /// Whether Glowjar is attached to the app `key` names.
     #[must_use]
     pub fn is_attached(&self, key: &str) -> bool {
@@ -351,6 +366,7 @@ impl Sessions {
             next_id: 0,
             inspected: 0,
             instance: None,
+            timeline: telemetry::SharedTimeline::default(),
         }) {
             // A session left open by a stream that is still going away.
             let _ = old.writer.send(&ClientMessage::Bye);
@@ -508,6 +524,10 @@ struct Tree {
     dirty: bool,
     /// The app's files on disk, for the lines of what it sends.
     sources: Sources,
+    /// The session's timeline, once attached, and whether it changed since
+    /// it was last shown.
+    timeline: Option<telemetry::SharedTimeline>,
+    timeline_changed: bool,
 }
 
 impl Tree {
@@ -516,6 +536,7 @@ impl Tree {
         match event {
             Event::Attached { writer, server } => {
                 sessions.open(&live.key, writer);
+                self.timeline = sessions.timeline(&live.key).ok();
                 self.sources = Sources::new(std::path::Path::new(&server.project));
                 live.app = server.app;
                 live.byard = server.byard;
@@ -604,6 +625,16 @@ impl Tree {
             }
             ServerMessage::Wrote(wrote) => live.refused = wrote.refused.unwrap_or_default(),
             ServerMessage::Call(info) => state::apply_call(&mut live.calls, info),
+            message @ (ServerMessage::Telemetry(_)
+            | ServerMessage::Reload(_)
+            | ServerMessage::Fault(_)
+            | ServerMessage::Pressure(_)
+            | ServerMessage::Traced(_)) => {
+                if let Some(timeline) = &self.timeline {
+                    telemetry::lock(timeline).take(message, &live.files, &mut self.sources);
+                    self.timeline_changed = true;
+                }
+            }
             ServerMessage::Bye => {
                 live.message = format!("{} closed.", app_name(live));
                 "ended".clone_into(&mut live.status);
@@ -705,6 +736,12 @@ impl Tree {
 
     /// Brings `live` to the mirror, if it changed.
     fn show(&mut self, live: &mut Live) {
+        if self.timeline_changed
+            && let Some(timeline) = &self.timeline
+        {
+            self.timeline_changed = false;
+            live.telemetry = telemetry::lock(timeline).view(0);
+        }
         if !self.dirty {
             return;
         }

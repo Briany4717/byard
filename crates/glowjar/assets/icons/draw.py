@@ -76,6 +76,8 @@ ICONS = {
     "more": [disc(5.5, 12, 1.6), disc(12, 12, 1.6), disc(18.5, 12, 1.6)],
     "more-v": [disc(12, 5.5, 1.6), disc(12, 12, 1.6), disc(12, 18.5, 1.6)],
     "search": [washer(10.5, 10.5, 6), stroke((15, 15), (20, 20))],
+    # A frame-time trace: flat, a spike, flat again.
+    "pulse": [stroke((3.5, 13), (8, 13), (10.5, 6), (13.5, 19), (16, 13), (20.5, 13))],
     "gear": [outline(*pen.gear()), washer(12, 12, 2.5)],
     "bell": bell(),
     "folder": [folder()],

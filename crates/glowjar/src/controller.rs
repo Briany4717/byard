@@ -341,6 +341,42 @@ impl Glowjar {
             .map_err(|e| Failure::new("inspect", e))
     }
 
+    /// Turns the attached app `key`'s telemetry on or off: its frames,
+    /// reloads, faults and memory pressure come in the session's stream.
+    #[allow(clippy::needless_pass_by_value)]
+    fn watch_telemetry(&self, key: String, on: bool) -> Result<(), Failure> {
+        crate::live::telemetry::watch(&self.parts.sessions, &key, on)
+            .map_err(|e| Failure::new("inspect", e))
+    }
+
+    /// Starts or stops the attached app `key`'s trace; the file it writes
+    /// comes in the session's stream.
+    #[allow(clippy::needless_pass_by_value)]
+    fn trace(&self, key: String, on: bool) -> Result<(), Failure> {
+        crate::live::telemetry::trace(&self.parts.sessions, &key, on)
+            .map_err(|e| Failure::new("inspect", e))
+    }
+
+    /// The attached app `key`'s Frames pane with its chart ending `back`
+    /// seconds before now.
+    #[allow(clippy::needless_pass_by_value)]
+    fn telemetry_at(
+        &self,
+        key: String,
+        back: i64,
+    ) -> Result<crate::live::telemetry::LiveTelemetry, Failure> {
+        crate::live::telemetry::view_at(&self.parts.sessions, &key, back)
+            .map_err(|e| Failure::new("inspect", e))
+    }
+
+    /// Opens the attached app `key`'s trace at `path` with the system's
+    /// handler for it, and says what it ran.
+    #[allow(clippy::needless_pass_by_value)]
+    fn open_trace(&self, key: String, path: String) -> Result<String, Failure> {
+        crate::live::telemetry::open(&self.parts.sessions, &key, &path)
+            .map_err(|e| Failure::new("open", e))
+    }
+
     /// Opens byte `start` of the file `path` of the project at `root` (or of
     /// one of its packages, when not `editable`) in the user's editor, and
     /// says what it ran.

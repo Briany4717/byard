@@ -955,7 +955,9 @@ impl Interpreter {
         // instances of the same view keep independent state. What the view
         // `provide`s is in the chain only while its body is lowered.
         let outer_contexts = self.ctx_chain.clone();
+        let outer_kept = self.kept_open(&callee.name);
         self.eval_view_decls(callee);
+        self.kept_close(outer_kept);
 
         // 3) Lower the callee body and splice the roots as siblings (RFC-0007
         //    §2 step 5; reuses the multi-node `when`/`for` splice shape). The

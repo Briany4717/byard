@@ -51,6 +51,7 @@ mod focus;
 mod follow;
 mod inspect;
 mod instance;
+mod kept_state;
 mod layout;
 mod measure;
 mod menus;
@@ -674,6 +675,9 @@ pub struct Interpreter {
     /// `var` must keep its signal there too, or the state the reload kept is
     /// replaced by its initial value one step later.
     kept_vars: std::collections::HashSet<Symbol>,
+    /// The `var`s of user view instances, kept across a reload when asked
+    /// (`keep_instance_state`, RFC-0077 §7).
+    kept_state: kept_state::KeptState,
     /// The program's record types (`type Place = …`), by name.
     records: std::rc::Rc<super::shape::Records>,
     /// The declared type of each `var` whose type names a record, which is
@@ -2150,7 +2154,15 @@ impl Interpreter {
                         return;
                     }
                 }
+                // An instance's, when instance state is kept.
+                if let Some(sig) = self.kept_take(name) {
+                    self.env.push(name.clone(), Value::Signal(sig));
+                    self.var_sigs.insert(name.clone(), sig);
+                    self.kept_note(name, sig);
+                    return;
+                }
                 let sig = self.define_typed_var(name.clone(), init, ty.as_ref());
+                self.kept_note(name, sig);
                 if let Some(ty) = ty
                     .as_ref()
                     .filter(|t| super::shape::names_a_record(t, &self.records))
@@ -2327,6 +2339,7 @@ impl Interpreter {
         self.faults.clear();
         self.faults.follow(&mut self.ctx);
         self.reloads += 1;
+        self.kept_reload(matches!(kind, ReloadKind::ReactiveCompatible));
         let old = std::mem::take(&mut self.var_sigs);
         self.env = Env::new();
         // A reload replaces the program, so every continuation now names a
@@ -3242,6 +3255,7 @@ impl Interpreter {
         self.check_font_families(view);
         // RFC-0077 §2: the paths of this tree start at its root.
         self.inspect_begin_tree(&view.name);
+        self.kept_begin_tree();
         // The root is outside every call, whatever the last lowering left.
         self.cur_inst = 0;
         self.ctx_chain = None;

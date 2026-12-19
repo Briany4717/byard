@@ -150,3 +150,70 @@ fn a_binding_survives_a_reload_of_the_view_that_declares_it() {
     interp.write_var(interp.var_signal(&sym("wifi")).unwrap(), Value::Bool(true));
     assert_eq!(shown(&mut interp, &tree), ["on=true"]);
 }
+
+/// A view the root calls keeps its `var`s through a reload when the
+/// interpreter keeps instance state (RFC-0077 §7: a preview's state is all
+/// in the views its call reaches), and the second instance keeps its own.
+#[test]
+fn an_instance_keeps_its_state_through_a_reload_when_asked() {
+    let source = |label: &str| {
+        format!(
+            "View Main() {{\n    Row {{\n        Counter()\n        Counter()\n    }}\n}}\n\
+             View Counter() {{\n    var count: Int = 0\n    Text(\"{label} {{count}}\")\n}}"
+        )
+    };
+    let run = |keep: bool| {
+        let before = parse(&source("count"));
+        let mut interp = Interpreter::new();
+        interp.keep_instance_state(keep);
+        interp.load_views(&before.views);
+        let tree = interp.lower_view(&before.views[0], &["Main", "Counter"]);
+        // The second instance's `count`, as the last one defined.
+        let count = interp
+            .var_signal(&byard_compiler::Symbol::intern("count"))
+            .unwrap();
+        interp.write_var(count, byard_compiler::interp::env::Value::Int(7));
+        assert_eq!(shown(&mut interp, &tree), ["count 0", "count 7"]);
+        let after = parse(&source("total"));
+        let tree = apply_program(&mut interp, &before.views, &after.views)
+            .expect("the root is lowered again");
+        shown(&mut interp, &tree)
+    };
+    assert_eq!(run(true), ["total 0", "total 7"]);
+    assert_eq!(
+        run(false),
+        ["total 0", "total 0"],
+        "off, a reload starts them over"
+    );
+}
+
+/// A reload that changes a view's shape starts its instances over, kept or
+/// not.
+#[test]
+fn an_instance_starts_over_when_its_view_changes_shape() {
+    let before = parse(
+        "View Main() {\n    Counter()\n}\n\
+         View Counter() {\n    var count: Int = 0\n    Text(\"count {count}\")\n}",
+    );
+    let mut interp = Interpreter::new();
+    interp.keep_instance_state(true);
+    interp.load_views(&before.views);
+    let tree = interp.lower_view(&before.views[0], &["Main", "Counter"]);
+    let count = interp
+        .var_signal(&byard_compiler::Symbol::intern("count"))
+        .unwrap();
+    interp.write_var(count, byard_compiler::interp::env::Value::Int(3));
+    assert_eq!(shown(&mut interp, &tree), ["count 3"]);
+    let after = parse(
+        "View Main() {\n    Counter()\n}\n\
+         View Counter() {\n    var count: Int = 0\n    var more = 1\n    Text(\"count {count}\")\n}",
+    );
+    let main = &after.views[0];
+    interp.reload(
+        main,
+        byard_compiler::interp::reload::ReloadKind::StructureIncompatible,
+    );
+    interp.load_views(&after.views);
+    let tree = interp.lower_view(main, &["Main", "Counter"]);
+    assert_eq!(shown(&mut interp, &tree), ["count 0"]);
+}

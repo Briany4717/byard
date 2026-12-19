@@ -481,6 +481,67 @@ impl Resolver<'_> {
     }
 }
 
+/// What a resolution is of, and what it looks for beyond what running the
+/// program needs. [`resolve_program`] and the other `resolve_*` functions
+/// are this with its defaults; a tool that only runs the program, as a
+/// design canvas redrawing on each save does, leaves the lints out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Resolution<'a> {
+    library: Option<&'a str>,
+    edition: Edition,
+    lints: bool,
+}
+
+impl<'a> Resolution<'a> {
+    /// A program written in `edition`, with its lints.
+    #[must_use]
+    pub fn program(edition: Edition) -> Self {
+        Self {
+            library: None,
+            edition,
+            lints: true,
+        }
+    }
+
+    /// Library package `name` on its own, written in `edition`, with its
+    /// lints (see [`resolve_library`]).
+    #[must_use]
+    pub fn library(name: &'a str, edition: Edition) -> Self {
+        Self {
+            library: Some(name),
+            edition,
+            lints: true,
+        }
+    }
+
+    /// Leaves out the lints: [`ResolvedProgram::lints`] is empty. The errors
+    /// are the same.
+    #[must_use]
+    pub fn without_lints(self) -> Self {
+        Self {
+            lints: false,
+            ..self
+        }
+    }
+
+    /// Resolves `root_files` (entry first, siblings sorted by the caller)
+    /// and every package reachable through `use`.
+    #[must_use]
+    pub fn resolve(
+        self,
+        root_files: Vec<SourceFile>,
+        provider: &mut dyn PackageProvider,
+    ) -> ResolvedProgram {
+        resolve_root(
+            root_files,
+            provider,
+            self.library.map(str::to_string),
+            self.edition,
+            self.lints,
+        )
+    }
+}
+
 /// Resolves the whole program: `root_files` (entry first, siblings sorted by
 /// the caller) plus every package reachable through `use`, recursively.
 #[must_use]
@@ -488,7 +549,7 @@ pub fn resolve_program(
     root_files: Vec<SourceFile>,
     provider: &mut dyn PackageProvider,
 ) -> ResolvedProgram {
-    resolve_root(root_files, provider, None, Edition::BASELINE)
+    Resolution::program(Edition::BASELINE).resolve(root_files, provider)
 }
 
 /// [`resolve_program`] for a project written in `edition`: the root files are
@@ -499,7 +560,7 @@ pub fn resolve_program_in(
     provider: &mut dyn PackageProvider,
     edition: Edition,
 ) -> ResolvedProgram {
-    resolve_root(root_files, provider, None, edition)
+    Resolution::program(edition).resolve(root_files, provider)
 }
 
 /// Resolves the files of library package `name` on their own, as `byard check`
@@ -512,12 +573,7 @@ pub fn resolve_library(
     root_files: Vec<SourceFile>,
     provider: &mut dyn PackageProvider,
 ) -> ResolvedProgram {
-    resolve_root(
-        root_files,
-        provider,
-        Some(name.to_string()),
-        Edition::BASELINE,
-    )
+    Resolution::library(name, Edition::BASELINE).resolve(root_files, provider)
 }
 
 /// [`resolve_library`] for a package written in `edition`.
@@ -528,7 +584,7 @@ pub fn resolve_library_in(
     provider: &mut dyn PackageProvider,
     edition: Edition,
 ) -> ResolvedProgram {
-    resolve_root(root_files, provider, Some(name.to_string()), edition)
+    Resolution::library(name, edition).resolve(root_files, provider)
 }
 
 fn resolve_root(
@@ -536,6 +592,7 @@ fn resolve_root(
     provider: &mut dyn PackageProvider,
     root_library: Option<String>,
     edition: Edition,
+    lints: bool,
 ) -> ResolvedProgram {
     let mut r = Resolver {
         editions: EditionMap::default(),
@@ -642,7 +699,7 @@ fn resolve_root(
         r.errors.append(&mut checked.errors);
     }
     // The lints are of what was written, so they are looked for now too.
-    let lints = if r.errors.iter().all(CompileError::is_warning) {
+    let lints = if lints && r.errors.iter().all(CompileError::is_warning) {
         crate::names::lints(&views[..written], &helpers, &consts)
     } else {
         Vec::new()
@@ -1725,6 +1782,20 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_resolution_without_lints_has_the_same_errors_and_no_lints() {
+        let source = "View App() {\n  var unread = 1\n  Text(\"a\")\n}";
+        let mut p = MemProvider(BTreeMap::new());
+        let with = resolve_program(root(source), &mut p);
+        let without = Resolution::program(Edition::BASELINE)
+            .without_lints()
+            .resolve(root(source), &mut p);
+        assert!(!with.lints.is_empty(), "the unread `var` is a lint");
+        assert!(without.lints.is_empty(), "{:?}", without.lints);
+        assert_eq!(with.errors, without.errors);
+        assert_eq!(names(&with), names(&without));
     }
 
     #[test]

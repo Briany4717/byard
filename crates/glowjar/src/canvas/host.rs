@@ -556,7 +556,7 @@ const POLL: std::time::Duration = std::time::Duration::from_millis(250);
 /// (the folder is gone): the canvas then redraws when asked.
 fn watch(root: &Path, again: &Sender<Command>) -> Option<FileWatch> {
     use notify::Watcher;
-    let native = notify::recommended_watcher(changes_to(again.clone()))
+    let native = notify::recommended_watcher(changes_to(again.clone(), NATIVE_SAVES))
         .and_then(|mut watcher| {
             watcher
                 .watch(root, notify::RecursiveMode::Recursive)
@@ -573,7 +573,7 @@ fn watch(root: &Path, again: &Sender<Command>) -> Option<FileWatch> {
 fn poll(root: &Path, again: &Sender<Command>) -> Option<notify::PollWatcher> {
     use notify::Watcher;
     let mut polling = notify::PollWatcher::new(
-        changes_to(again.clone()),
+        changes_to(again.clone(), Saves::OnWrite),
         notify::Config::default().with_poll_interval(POLL),
     )
     .ok()?;
@@ -581,23 +581,50 @@ fn poll(root: &Path, again: &Sender<Command>) -> Option<notify::PollWatcher> {
     Some(polling)
 }
 
+/// Which events of a watch say that a file is written in full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Saves {
+    /// The system says when a writer closes a file (inotify). A save
+    /// truncates the file, then writes it, and the file read between the
+    /// two is empty or half written: a preview drawn from it loses its
+    /// cells and their state. Only the close that ends the write, a rename
+    /// into place, a creation or a removal is a change.
+    OnClose,
+    /// Every modification is a change: the system says nothing of closes
+    /// (`FSEvents`, `ReadDirectoryChangesW`), or the files are polled.
+    OnWrite,
+}
+
+/// How the system's own watch tells a finished save.
+const NATIVE_SAVES: Saves = if cfg!(target_os = "linux") {
+    Saves::OnClose
+} else {
+    Saves::OnWrite
+};
+
 /// The handler that sends [`Command::FilesChanged`] to `again` when a
-/// `.byd` file or the manifest changed, or when the watch itself failed.
-fn changes_to(again: Sender<Command>) -> impl Fn(notify::Result<notify::Event>) + Send + 'static {
+/// `.byd` file or the manifest changed, as `saves` tells a finished save,
+/// or when the watch itself failed.
+fn changes_to(
+    again: Sender<Command>,
+    saves: Saves,
+) -> impl Fn(notify::Result<notify::Event>) + Send + 'static {
+    use notify::EventKind;
+    use notify::event::{AccessKind, AccessMode, ModifyKind};
     move |event: notify::Result<notify::Event>| {
         let relevant = match &event {
-            // A save truncates the file, then writes it: inotify folds the
-            // two modifications into one when the first is not read yet, so
-            // the file may be read half written. The close that ends the
-            // write is the one event that always comes after the last byte.
             Ok(e) => {
-                (!e.kind.is_access()
-                    || matches!(
-                        e.kind,
-                        notify::EventKind::Access(notify::event::AccessKind::Close(
-                            notify::event::AccessMode::Write
-                        ))
-                    ))
+                let change = match e.kind {
+                    EventKind::Create(_)
+                    | EventKind::Remove(_)
+                    | EventKind::Modify(ModifyKind::Name(_))
+                    | EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+                    EventKind::Access(_) => false,
+                    EventKind::Modify(_) | EventKind::Any | EventKind::Other => {
+                        saves == Saves::OnWrite
+                    }
+                };
+                change
                     && e.paths.iter().any(|p| {
                         p.extension().is_some_and(|x| x == "byd")
                             || p.file_name().is_some_and(|n| n == "byard.toml")
@@ -617,18 +644,27 @@ mod tests {
 
     use super::*;
 
-    /// The close that ends a save is seen, so a file read while half
-    /// written is read again; a read of a file is not a change.
+    /// Where the system tells closes, only the close that ends a save is a
+    /// change, so a file is never read half written; elsewhere every write
+    /// is. A read of a file is never a change.
     #[test]
-    fn the_close_after_a_write_is_a_change_and_a_read_is_not() {
-        use notify::event::{AccessKind, AccessMode, Event, EventKind};
-        let (again, changes) = crossbeam_channel::unbounded();
-        let handle = changes_to(again);
+    fn a_save_is_seen_when_it_ends() {
+        use notify::event::{AccessKind, AccessMode, DataChange, Event, EventKind, ModifyKind};
         let at = |kind| Ok(Event::new(kind).add_path(PathBuf::from("/p/src/main.byd")));
-        handle(at(EventKind::Access(AccessKind::Close(AccessMode::Write))));
+        let write = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+        let close = EventKind::Access(AccessKind::Close(AccessMode::Write));
+        let (again, changes) = crossbeam_channel::unbounded();
+        let on_close = changes_to(again, Saves::OnClose);
+        on_close(at(write));
+        on_close(at(EventKind::Access(AccessKind::Open(AccessMode::Any))));
+        assert!(changes.try_recv().is_err());
+        on_close(at(close));
         assert!(matches!(changes.try_recv(), Ok(Command::FilesChanged)));
-        handle(at(EventKind::Access(AccessKind::Close(AccessMode::Read))));
-        handle(at(EventKind::Access(AccessKind::Open(AccessMode::Any))));
+        let (again, changes) = crossbeam_channel::unbounded();
+        let on_write = changes_to(again, Saves::OnWrite);
+        on_write(at(write));
+        assert!(matches!(changes.try_recv(), Ok(Command::FilesChanged)));
+        on_write(at(EventKind::Access(AccessKind::Close(AccessMode::Read))));
         assert!(changes.try_recv().is_err());
     }
 

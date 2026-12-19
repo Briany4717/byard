@@ -38,6 +38,7 @@ mod example;
 mod focus_follows_element;
 mod font_prop;
 mod font_registration;
+mod forced_when;
 mod format_and_slice;
 mod format_date;
 mod fuzz;

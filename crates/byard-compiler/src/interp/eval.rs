@@ -49,6 +49,7 @@ mod expr;
 mod fault;
 mod focus;
 mod follow;
+mod forced;
 mod inspect;
 mod instance;
 mod kept_state;
@@ -678,6 +679,10 @@ pub struct Interpreter {
     /// The `var`s of user view instances, kept across a reload when asked
     /// (`keep_instance_state`, RFC-0077 §7).
     kept_state: kept_state::KeptState,
+    /// The `when`s drawn with a branch of a tool's choosing, by the start of
+    /// their span in the program (`force_when`, RFC-0078 §3). Empty in an
+    /// app, which then reads nothing more than the condition.
+    forced_whens: forced::ForcedWhens,
     /// The program's record types (`type Place = …`), by name.
     records: std::rc::Rc<super::shape::Records>,
     /// The declared type of each `var` whose type names a record, which is

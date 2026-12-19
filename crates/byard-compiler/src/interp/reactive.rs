@@ -309,6 +309,10 @@ pub struct ReactiveCtx {
     dirty_structural: Vec<ScopeId>,
     /// The bindings set aside under each guard binding that closed on them.
     waiting: HashMap<ScopeId, Vec<ScopeId>>,
+    /// Guards of a `when` that a tool draws with a branch of its choosing
+    /// (`Interpreter::force_when`), and that branch: `true` for `then`.
+    /// Empty in an app.
+    forced_guards: HashMap<ScopeId, bool>,
     epoch: u32,
     /// Observability for the fixtures: how many frame-field writes the last
     /// pull(s) performed (the value-equality cut means an unchanged projection
@@ -644,6 +648,26 @@ impl ReactiveCtx {
         }
     }
 
+    /// Opens the `when` guard `guard` on the branch `take` (`true` for
+    /// `then`) whatever it projects, or, for `None`, goes back to what it
+    /// projects. The bindings it set aside are asked again, so the branch it
+    /// now shows is brought up to date on the next pull.
+    pub fn force_guard(&mut self, guard: ScopeId, take: Option<bool>) {
+        match take {
+            Some(take) => {
+                self.forced_guards.insert(guard, take);
+            }
+            None => {
+                self.forced_guards.remove(&guard);
+            }
+        }
+        if let Some(waiting) = self.waiting.remove(&guard) {
+            for w in waiting {
+                self.unpark(w);
+            }
+        }
+    }
+
     /// Queues `s` again if it was set aside.
     fn unpark(&mut self, s: ScopeId) {
         if self.is_live(s) && self.scopes[s.index()].parked {
@@ -940,9 +964,19 @@ impl ReactiveCtx {
         if self.scopes[guard.index()].dirty {
             self.pull_binding(guard, epoch);
         }
-        // Read where it is: a copy of a long list for each binding of each of
-        // its rows would cost the square of its length.
-        (!shown.holds(self.projected(guard))).then_some(guard)
+        // An app forces nothing: it does not hash the guard to find out.
+        let forced = if self.forced_guards.is_empty() {
+            None
+        } else {
+            self.forced_guards.get(&guard).copied()
+        };
+        let open = match (shown, forced) {
+            (Shown::Branch(take), Some(forced)) => take == forced,
+            // Read where it is: a copy of a long list for each binding of
+            // each of its rows would cost the square of its length.
+            _ => shown.holds(self.projected(guard)),
+        };
+        (!open).then_some(guard)
     }
 
     /// What the value binding `s` last projected.
@@ -1127,6 +1161,7 @@ impl ReactiveCtx {
         self.computes[s.index()] = None;
         self.mounts[s.index()] = None;
         self.free_scopes.push(s.index);
+        self.forced_guards.remove(&s);
         // Nothing waits on a guard that is gone.
         if let Some(waiting) = self.waiting.remove(&s) {
             for w in waiting {

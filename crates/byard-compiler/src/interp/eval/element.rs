@@ -865,13 +865,19 @@ impl Interpreter {
             // [`WhenPool`]) so an untaken recursive branch never lowers; the
             // driver re-reads the condition each frame and expands the taken one.
             Member::When {
-                cond, then, els, ..
+                cond,
+                then,
+                els,
+                span,
+                ..
             } => {
                 let cond_scope = self.bind_value(cond);
+                self.force_new_when(cond_scope, span.start);
                 let env_snapshot = self.capture_env_snapshot();
                 let known_views = self.deferred_views(known_views);
                 let pool = self.alloc_when_pool(WhenPool {
                     cond: cond_scope,
+                    at: Some(span.start),
                     branch_spans: (
                         members_span(then),
                         els.as_deref().map_or(Span::new(0, 0), members_span),

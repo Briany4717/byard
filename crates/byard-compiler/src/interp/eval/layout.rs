@@ -102,6 +102,10 @@ pub(super) struct SharedFrame<'a> {
 pub(super) struct WhenPool {
     /// The binding of the condition, which says which branch is on screen.
     pub(super) cond: ScopeId,
+    /// Where the `when` is written: the start of its span in the program,
+    /// which a forced branch names it by (`Interpreter::force_when`). `None`
+    /// for the `when` a menu makes of its own, which no one wrote.
+    pub(super) at: Option<u32>,
     /// The `then` branch AST.
     pub(super) then_ast: Rc<[Member]>,
     /// The `else` branch AST (empty when there is no `else`).
@@ -646,10 +650,7 @@ impl Interpreter {
         for n in nodes {
             match n {
                 RenderNode::When { cond, pool } => {
-                    let take = self
-                        .binding_value(*cond)
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
+                    let take = self.when_take(*cond, pools.whens.get(*pool).and_then(|p| p.at));
                     // The taken branch was lowered by `reconcile_structure`; an
                     // as-yet-unselected branch is `None` and expands to nothing.
                     if let Some(p) = pools.whens.get(*pool) {
@@ -1001,10 +1002,7 @@ impl Interpreter {
         for n in nodes {
             match n {
                 RenderNode::When { cond, pool } => {
-                    let take = self
-                        .binding_value(*cond)
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
+                    let take = self.when_take(*cond, self.when_pools.get(*pool).and_then(|p| p.at));
                     // RFC-0025: an animation lives and dies with its element, so a
                     // branch that has just been unmounted drops its animation
                     // state, a spinner that comes back starts its turn again

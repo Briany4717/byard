@@ -407,6 +407,7 @@ impl Interpreter {
                 let popup = self.menu_popup_ast(&anchor, members, Some(open_name), span);
                 let pool = self.alloc_when_pool(WhenPool {
                     cond,
+                    at: None,
                     branch_spans: (span, crate::diagnostics::Span::new(0, 0)),
                     then_ast: std::rc::Rc::new([Member::Element(popup)]),
                     els_ast: std::rc::Rc::default(),
@@ -564,6 +565,7 @@ impl Interpreter {
                 let popup = self.context_popup_ast(members, &x_name, &y_name, open_name, span);
                 let pool = self.alloc_when_pool(WhenPool {
                     cond,
+                    at: None,
                     branch_spans: (span, crate::diagnostics::Span::new(0, 0)),
                     then_ast: std::rc::Rc::new([Member::Element(popup)]),
                     els_ast: std::rc::Rc::default(),

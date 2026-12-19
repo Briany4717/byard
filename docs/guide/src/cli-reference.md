@@ -339,8 +339,12 @@ Native schema 3 accepts the following constructs.
   comparisons, short-circuit logic and conditional expressions compile to Rust.
   Interpolated strings and `+` with a string operand build new text, formatting
   integers and booleans as the interpreter does. Literal text is borrowed, and the
-  generated `Str` type allocates only for computed text. Interpolation formats such
-  as `{n:.2}` are not supported yet.
+  generated `Str` type allocates only for computed text. Interpolation formats
+  support fixed decimals (`.N`), thousands grouping (`,`), percentages (`%`),
+  minimum width, zero padding (`0N`), alignment (`<`, `>`, `^`) and fill
+  characters, matching the interpreter (decimals and percent convert integers
+  through `f64`; booleans and strings ignore decimals, grouping and percent and
+  default to left alignment).
 - Components with scalar arguments and bindings, `when` branches, `Text` and
   `Button`. State needs a stable mount outside conditional and repeated content.
 - Button assignments, increments, decrements, local bindings, conditional blocks

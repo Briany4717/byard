@@ -204,6 +204,7 @@ fn static_labels_compile_without_state_or_actions() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("byld_format"));
     let module = project.0.join("native.rs");
     fs::write(&module, output.stdout).unwrap();
     let result = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
@@ -361,6 +362,68 @@ fn main() {
 }
 "#;
     parity_turns("strings", source, host, 4);
+}
+
+#[test]
+fn interpolation_formats_match_interpreted_frames() {
+    let source = r#"
+let BIG = 9007199254740993
+View Main() {
+    var step = 0
+    var n = -1234567
+    var small = -1
+    var flag = false
+    var label = "hi"
+    var items = ["a", "東京"]
+    let badge = "[{n:,.0}|{label:*^7}|{small:.2}]"
+    Column {
+        Text("{n:.2} | {n:,} | {n:,.1} | {BIG:,} | {BIG:.0}")
+        Button("Step {small:03}") => {
+            step += 1
+            if step == 1 {
+                n = -42
+                small = 0
+                flag = true
+                label = "東京"
+            } else {
+                if step == 2 {
+                    n = 0
+                    small = 1
+                    flag = false
+                    label = "hello world"
+                } else {
+                    n = 9876543
+                    small = 12
+                    flag = true
+                    label = ""
+                }
+            }
+        }
+        Text("{n:08} | {small:08} | {n:0>8} | {n:<10} | {n:>10} | {n:^10} | {n:*^9}")
+        Text("{flag:<8} | {flag:>8} | {flag:·^9} | {flag:08} | {flag:.2} | {flag:,}")
+        Text("{label:<8} | {label:>8} | {label:*^9} | {label:08} | {label:.2} | {label:,}")
+        Text("{small:%} | {small:.1%} | {small:,.2%} | {n:%} | {n:,.1%}")
+        Text("{badge} | \{{small:.2}\}")
+        for i, item in items key item {
+            Text("{i:02}: {item:>5}")
+        }
+    }
+}
+"#;
+    let host = r#"
+pub mod native;
+use native::{Node,View};
+fn main() {
+    let mut view=View::default();
+    for turn in 0..4 {
+        if turn!=0 { assert!(view.tap(0).unwrap().changed); }
+        view.visit(|node| match node {
+            Node::Text {label,..} | Node::Button {label,..} => println!("{label}"),
+        });
+    }
+}
+"#;
+    parity_turns("formats", source, host, 4);
 }
 
 #[test]

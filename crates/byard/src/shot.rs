@@ -20,7 +20,7 @@ use byard_core::frame::{RenderFrame, Viewport};
 use byard_core::platform::{EventKind, InputEvent};
 use byard_core::relay::Relay;
 
-use crate::app::{App, Program, announced, declares_no_view, load_program};
+use crate::app::{App, Program, announced, declares_no_view, load_program_and_previews};
 use crate::report::{CompileReport, FaultLog};
 
 /// One frame's worth of real time between steps.
@@ -37,6 +37,7 @@ pub struct Shot {
     access: Option<std::path::PathBuf>,
     wall_clock: Option<String>,
     every_frame: bool,
+    preview: Option<String>,
 }
 
 impl Shot {
@@ -51,7 +52,22 @@ impl Shot {
             access: None,
             wall_clock: None,
             every_frame: false,
+            preview: None,
         }
+    }
+
+    /// Draws the preview at `address` (`View/name`, RFC-0077 §7) instead of
+    /// the app's root view: at the preview's own size and, when it says one,
+    /// in its scheme. Its `answer` clauses stand in for the controllers, and
+    /// none of the app's controllers runs. A call it does not answer waits,
+    /// as RFC-0077 says. An address no preview has makes [`App::shot`] fail
+    /// with a [`ByardError::Project`] holding a
+    /// [`PreviewNotFound`](crate::PreviewNotFound), which names the closest
+    /// ones, before anything is drawn.
+    #[must_use]
+    pub fn preview(mut self, address: impl Into<String>) -> Self {
+        self.preview = Some(address.into());
+        self
     }
 
     /// Draws every 16 ms frame up to the end, even once the app is at rest.
@@ -239,12 +255,12 @@ impl App {
     /// fails once it is lowered, and [`ByardError::Platform`] if there is no
     /// GPU to draw with or the file cannot be written.
     pub fn shot(self, out: impl AsRef<Path>, plan: &Shot) -> Result<(), ByardError> {
-        let size = self.size;
         let Mounted {
             mut interp,
             tree,
             relay,
             mut faults,
+            size,
         } = self.mounted(plan)?;
 
         let scale = 2.0_f32;
@@ -350,23 +366,35 @@ impl App {
     /// The app as [`run`](App::run) would start it, without a window.
     fn mounted(self, plan: &Shot) -> Result<Mounted, ByardError> {
         self.check_registrations()?;
-        let Program {
-            views,
-            theme,
-            http,
-            system,
-            assets,
-            source_map,
-            ..
-        } = load_program(&self.entry).map_err(announced)?;
-        let mut registry = self.registry();
-        byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
-        byard_core::cap::configure_system(&mut registry, &system.open_schemes);
-
+        let (
+            Program {
+                views,
+                theme,
+                http,
+                system,
+                assets,
+                source_map,
+                ..
+            },
+            previews,
+        ) = load_program_and_previews(&self.entry).map_err(announced)?;
+        let preview = plan
+            .preview
+            .as_deref()
+            .map(|address| byard_compiler::preview::find(&previews, address))
+            .transpose()
+            .map_err(|e| ByardError::Project(Box::new(e)))?;
         let relay = Relay::new()?;
-        let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
         let mut interp = Interpreter::new();
-        interp.set_dispatcher(dispatcher);
+        // A preview runs none of the app's controllers: its answers stand in
+        // for them, so it gets no dispatcher.
+        if preview.is_none() {
+            let mut registry = self.registry();
+            byard_core::cap::configure_http(&mut registry, http.base_url.as_deref(), &http.hosts);
+            byard_core::cap::configure_system(&mut registry, &system.open_schemes);
+            let dispatcher = Dispatcher::new(registry, relay.io_handle(), relay.io_result_sender());
+            interp.set_dispatcher(dispatcher);
+        }
         interp.set_asset_root(assets);
         // `after` and `every` count the shot's own frames, not the real time
         // they take to draw.
@@ -381,8 +409,18 @@ impl App {
         interp.set_caret_blink(false);
         interp.load_views(&views);
         let known: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
-        let root = byard_compiler::parser::ast::root_view(&views)
-            .ok_or_else(|| announced(ByardError::compile(declares_no_view(source_map.clone()))))?;
+        let root = match preview {
+            Some(preview) => {
+                interp.use_preview(preview);
+                if let Some(scheme) = preview.scheme {
+                    interp.set_theme_dark(scheme.is_dark());
+                }
+                &preview.root
+            }
+            None => byard_compiler::parser::ast::root_view(&views).ok_or_else(|| {
+                announced(ByardError::compile(declares_no_view(source_map.clone())))
+            })?,
+        };
         let tree = interp.lower_view(root, &known);
         if !interp.errors().is_empty() {
             let report = CompileReport::new(interp.errors().to_vec(), source_map);
@@ -397,6 +435,7 @@ impl App {
             tree,
             relay,
             faults,
+            size: preview.map_or(self.size, |p| p.size),
         })
     }
 }
@@ -407,6 +446,8 @@ struct Mounted {
     tree: Vec<RenderNode>,
     relay: Relay,
     faults: FaultLog,
+    /// The size to draw at: the app's, or the preview's.
+    size: (u32, u32),
 }
 
 /// Tells the app the system's scheme, as a window would at its start.
@@ -637,6 +678,7 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ByardErrorExt;
 
     /// Serializes tests that create a `wgpu::Instance` and `Device` in this
     /// process so concurrent device creation and teardown cannot contend or
@@ -769,6 +811,59 @@ mod tests {
         result.unwrap();
         let text = std::fs::read_to_string(&tree).unwrap();
         assert!(text.contains("2026-11-05T09:00:00"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `Shot::preview` draws a preview of the app, with its answers and at
+    /// its own size, in place of `Main`; an address that names no preview is
+    /// refused before a GPU is asked for, with the closest one. The picture
+    /// needs a GPU, so that half is skipped where there is none.
+    #[test]
+    fn a_shot_can_draw_a_preview() {
+        let _gpu = GPU_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("byard-shot-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("main.byd"),
+            "View Main() {\n    inject Http as http\n    var said = \"waiting\"\n    \
+             on mount => { http.get(\"https://example.com\") ok r => { said = \"app\" } }\n    \
+             Text(said)\n}\n\
+             preview \"answered\" #[size: (120, 40)] {\n    \
+             answer Http.get(_) => ok(\"x\")\n    Main()\n}\n",
+        )
+        .unwrap();
+        let (png, tree) = (dir.join("shot.png"), dir.join("tree.txt"));
+        let app = || App::new(dir.join("main.byd")).size(300, 80);
+
+        let bad = app().shot(&png, &Shot::after(0).preview("Main/answerd"));
+        let missing = bad
+            .as_ref()
+            .err()
+            .and_then(ByardErrorExt::as_preview_not_found);
+        let Some(missing) = missing else {
+            panic!("an unknown preview is refused, got {bad:?}");
+        };
+        assert_eq!(missing.address, "Main/answerd");
+        assert_eq!(missing.closest, ["Main/answered"]);
+
+        let result = app().shot(
+            &png,
+            &Shot::after(50).preview("Main/answered").access(&tree),
+        );
+        if let Err(ByardError::Platform(message)) = &result {
+            if message.starts_with("no GPU") {
+                return;
+            }
+        }
+        result.unwrap();
+        // The preview's answer, not the network, and drawn at its own size.
+        let text = std::fs::read_to_string(&tree).unwrap();
+        assert!(text.contains("app"), "{text}");
+        let (w, h) = image::image_dimensions(&png).unwrap();
+        assert_eq!(w * 40, h * 120, "{w}x{h} is not the preview's 120x40");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -57,6 +57,10 @@ pub use report::{ByardErrorExt, CompileReport, Fault};
 /// gives one back from a [`ByardError::Project`].
 pub use byard_project::{ProjectError, ResolveError};
 
+/// What a [`ByardError::Project`] holds when [`Shot::preview`] names no
+/// preview of the app (RFC-0077 §7): the address, and the closest ones.
+pub use byard_compiler::preview::PreviewNotFound;
+
 /// Re-exported so an app's `main` can name the error `App::run` returns
 /// without depending on `byard-core` directly.
 pub use byard_core::ByardError;

@@ -877,6 +877,16 @@ pub(crate) fn announced(error: ByardError) -> ByardError {
 /// that does not compile fails here with its diagnostics rather than opening
 /// a window onto nothing. (`byard dev` is the one that keeps going.)
 pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
+    // A running app draws no preview (RFC-0077 §7): they are dropped here,
+    // right after the program is read.
+    load_program_and_previews(entry).map(|(program, _)| program)
+}
+
+/// [`load_program`], with the project's previews (RFC-0077 §7), for a shot of
+/// one of them.
+pub(crate) fn load_program_and_previews(
+    entry: &Path,
+) -> Result<(Program, Vec<byard_compiler::preview::Preview>), ByardError> {
     let manifest = byard_project::manifest::Manifest::discover(Some(entry))?;
     let (program, _) = byard_project::deps::resolve_project(&manifest)?;
     // A warning is told by `byard check`; it does not stop an app from opening.
@@ -923,7 +933,8 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
             source_dir,
         )
     };
-    Ok(Program {
+    let program_previews = program.previews;
+    let loaded = Program {
         #[cfg(feature = "inspect")]
         place,
         icon,
@@ -941,7 +952,8 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
         single_instance: manifest.bundle.is_single_instance(),
         bundle_id: manifest.bundle.id,
         source_map: program.source_map,
-    })
+    };
+    Ok((loaded, program_previews))
 }
 
 /// The URLs and files in this process's arguments: a link with a scheme, or an

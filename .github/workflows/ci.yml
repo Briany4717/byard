@@ -143,6 +143,21 @@ jobs:
             exit 1
           fi
 
+      # `[glowjar] idle_rss_bytes.linux` (G17): the `glowjar` program in a
+      # window, measured against its ceiling. On a virtual display, like the
+      # step above, and with its output shown.
+      - name: Glowjar's idle memory (against a window)
+        if: runner.os == 'Linux'
+        run: |
+          set -o pipefail
+          xvfb-run -a cargo test --locked --workspace -- --ignored --nocapture --exact \
+            budgets::glowjar_idle_memory_stays_within_budget 2>&1 | tee glowjar-memory.log
+          ran="$(grep -oE 'test result: ok\. [0-9]+ passed' glowjar-memory.log | awk '{s += $4} END {print s + 0}')"
+          if [ "$ran" -ne 1 ]; then
+            echo "::error title=Glowjar memory::ran $ran of the 1 test named; it was renamed or moved, so name it again here"
+            exit 1
+          fi
+
       - name: memory budgets (measured against their ceilings)
         shell: bash
         run: |
@@ -294,7 +309,8 @@ jobs:
           changed="$(git diff --name-only "$BASE_SHA" HEAD)"
           printf 'Files this pull request changes:\n%s\n' "$changed"
           # What goes into the binary: the manifests, the toolchain, every
-          # crate, the vendored crates, the apps themselves, and the budgets.
+          # crate (Glowjar's among them), the vendored crates, the apps
+          # themselves, and the budgets.
           if grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|crates/|third_party/|examples/aura_weather/|examples/web_shell/|ci/|\.github/workflows/ci\.yml)' <<< "$changed"; then
             echo "binary=true" >> "$GITHUB_OUTPUT"
           else
@@ -338,6 +354,8 @@ jobs:
           cp target/release/aura-weather aura-weather.built
           cargo build --release --locked -p web-shell
           cp target/release/web-shell web-shell.built
+          cargo build --release --locked -p glowjar
+          cp target/release/glowjar glowjar.built
 
       - name: Binary size
         if: steps.scope.outputs.binary == 'true'
@@ -362,6 +380,7 @@ jobs:
           failed=0
           check_binary aura-weather aura_weather_stripped_bytes || failed=1
           check_binary web-shell web_shell_stripped_bytes || failed=1
+          check_binary glowjar glowjar_stripped_bytes || failed=1
           # RFC-0077 §9: an app built without the `inspect` feature links
           # nothing of the inspect server or its protocol. Counted on the
           # unstripped binary, whose symbols name their crates.

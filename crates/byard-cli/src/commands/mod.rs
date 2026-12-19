@@ -9,6 +9,7 @@ pub mod explain;
 pub mod fix;
 pub mod fmt;
 pub mod get;
+pub mod jar;
 pub mod new;
 pub mod publish;
 pub mod screens;

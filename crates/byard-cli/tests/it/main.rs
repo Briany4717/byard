@@ -44,6 +44,7 @@ mod icon_font_bundle;
 mod incremental_example;
 mod inspect;
 mod interaction_styles_example;
+mod jar;
 mod keyboard_focus_example;
 mod layout_motion_example;
 mod library_check;

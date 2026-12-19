@@ -200,6 +200,7 @@ View SectionTitle(title: Str, count: Int) {
 // A running app: its name, what it runs on, its project, and Attach.
 View AppRow(app: RunningApp, on_attach: Fn() = {}) {
     inject Theme as t
+    inject Desk as desk
 
     Row #[height: 56, p: (horizontal: 12), gap: 12, radius: 6, align: center] {
         on hover { bg: t.hover }
@@ -244,10 +245,8 @@ View AppRow(app: RunningApp, on_attach: Fn() = {}) {
                 Text("Attach") #[typo: t.ui, color: t.text1]
             }
         } else {
-            Text("Speaks protocol {app.protocol}, Glowjar speaks another") #[
-                typo: t.uiSmall,
-                color: t.warn,
-            ]
+            Text("{app.app} speaks inspect protocol {app.protocol} and Glowjar {desk.protocol}: run the Glowjar of Byard {app.byard}")
+                #[typo: t.uiSmall, color: t.warn]
         }
     }
 }

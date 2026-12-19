@@ -31,6 +31,9 @@ byard-project.workspace = true
 # server. An app's own binary does not: only the `byard` binary uses this
 # crate.
 byard-inspect.workspace = true
+# RFC-0077 §10: `byard jar` starts only a Glowjar that speaks this protocol's
+# major version (and the tests are a client of `byard dev`'s server).
+byard-inspect-protocol.workspace = true
 clap           = { version = "4", features = ["derive"] }
 toml           = { workspace = true, features = ["preserve_order"] }
 semver.workspace = true
@@ -69,8 +72,6 @@ a11y = ["byard-platform/a11y"]
 # first caller from outside, and checks what it prints against what `byard
 # check` prints for the same project.
 byard = { path = "../byard", default-features = false }
-# RFC-0077: a client of `byard dev`'s inspect server.
-byard-inspect-protocol.workspace = true
 # Runs the app as a process and presses and types in its window.
 byard-test-attach = { path = "../byard-test-attach" }
 

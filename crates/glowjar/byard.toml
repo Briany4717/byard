@@ -1,6 +1,8 @@
 [project]
 name = "glowjar"
 entry = "src/main.byd"
+# Drawn from assets/brand/glowjar-icon.svg: the firefly's light in a jar.
+icon = "assets/icon.png"
 
 [bundle]
 name = "Glowjar"

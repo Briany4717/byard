@@ -71,6 +71,13 @@ aura_weather_stripped_bytes = 25_270_000
 # plus 10%, rounded up. Read by the `budgets` job in .github/workflows/ci.yml.
 web_shell_stripped_bytes = 28_000_000
 
+# Bytes of the stripped release `glowjar` (G17): 27_853_184 bytes on Linux
+# on 2026-12-19, plus 5%, rounded up. Its views are read beside it, so this
+# is the Rust half: the engine, the compiler, the canvas and the clients of
+# the inspect protocol and the language server's channel. Read by the
+# `budgets` job in .github/workflows/ci.yml.
+glowjar_stripped_bytes = 29_250_000
+
 [bench]
 # How much slower, in percent, a benchmark of `byard-core` (the engine) or of
 # `byard-compiler --bench language` (lexing, parsing, checking, formatting and
@@ -260,3 +267,13 @@ telemetry_frame_percent = 1
 # crates/glowjar/tests/it/budgets.rs, the median of nine saves, in the
 # debug build the test suite uses. About 40 ms where it was set.
 preview_redraw_ms = 50
+
+# Private resident bytes of the `glowjar` program on its start screen, in a
+# window, once settled (G17): resident less file-backed, as
+# `byard_core::telemetry::resident_bytes` counts. Measured on Linux under
+# Xvfb with Mesa's software renderer, as CI runs it, on 2026-12-19, in the
+# debug build the test suite uses: 128_643_072 to 130_158_592 bytes over
+# five runs, plus 10%, rounded up. Held on Linux only, where it was measured.
+# Read by crates/glowjar/tests/it/budgets.rs, run on a virtual display by
+# the `check` job's window step in ci.yml.
+idle_rss_bytes.linux = 144_000_000

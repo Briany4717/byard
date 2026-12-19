@@ -5,9 +5,27 @@ use std::path::PathBuf;
 
 const USAGE: &str = "usage: glowjar [path] [--attach <pid>]";
 
+/// What `glowjar --version` says: its version and the protocols it speaks,
+/// which `byard jar` reads before it starts it (RFC-0077 §10).
+fn version() -> String {
+    format!(
+        "glowjar {} (inspect protocol {}, channel {})",
+        env!("CARGO_PKG_VERSION"),
+        byard_inspect_protocol::PROTOCOL,
+        byld_channel::CHANNEL
+    )
+}
+
 fn main() -> std::process::ExitCode {
     if std::env::args().skip(1).any(|a| a == "-h" || a == "--help") {
         println!("Glowjar, Byard's design and inspection tool.\n{USAGE}");
+        return std::process::ExitCode::SUCCESS;
+    }
+    if std::env::args()
+        .skip(1)
+        .any(|a| a == "-V" || a == "--version")
+    {
+        println!("{}", version());
         return std::process::ExitCode::SUCCESS;
     }
     match parse(std::env::args().skip(1)) {
@@ -74,6 +92,19 @@ mod tests {
         assert_eq!(start.project, Some(PathBuf::from("/p/shop")));
         assert_eq!(start.attach, Some(48211));
         assert_eq!(args(&[]).unwrap(), glowjar::Start::default());
+    }
+
+    #[test]
+    fn the_version_names_the_protocols_byard_jar_reads() {
+        let line = version();
+        assert!(line.starts_with(&format!("glowjar {} (", env!("CARGO_PKG_VERSION"))));
+        assert!(
+            line.contains(&format!(
+                "inspect protocol {}",
+                byard_inspect_protocol::PROTOCOL
+            )),
+            "{line}"
+        );
     }
 
     #[test]

@@ -173,6 +173,17 @@ enum Command {
     },
     /// Fetch dependencies and write byard.lock (the only lock writer).
     Get,
+    /// Start Glowjar, the design and inspection tool, on the project
+    /// (RFC-0077 §10). Says the command that installs it when it is missing.
+    #[command(alias = "glowjar")]
+    Jar {
+        /// The project directory, `byard.toml` or a `.byd` file of it.
+        /// Defaults to the start screen.
+        path: Option<PathBuf>,
+        /// Attach to the running app with this process id.
+        #[arg(long, value_name = "PID")]
+        attach: Option<u32>,
+    },
     /// Render the project to a PNG, headlessly (no window).
     Shot {
         /// The project directory, `byard.toml` or `.byd`. Defaults to the
@@ -652,6 +663,10 @@ pub fn main() {
             archive,
         ),
         Command::Clean { file } => commands::clean::run(file.as_deref()),
+        Command::Jar { path, attach } => commands::jar::run(&commands::jar::JarArgs {
+            path: path.as_deref(),
+            attach,
+        }),
         Command::Doc { path, out } => commands::doc::run(path.as_deref(), out.as_deref()),
         Command::Explain { name } => commands::explain::run(&name),
         Command::Add {

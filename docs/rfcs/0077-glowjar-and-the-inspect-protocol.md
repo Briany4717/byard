@@ -1199,6 +1199,27 @@ JetBrains plugins look in `byld.glowjar.path`, then on `PATH`, and say the same 
 when they find nothing. On Linux, `byard bundle --layout linux` (RFC-0045) packs Glowjar
 with an icon and a menu entry, as it does an app.
 
+*As built (G17):* the name is `byard jar`, with `byard glowjar` as an alias for
+whoever types the whole name: it is short, and a jar is what Glowjar is named for.
+It looks in `BYARD_GLOWJAR` when that is set, then next to its own executable, on
+`PATH`, in cargo's `bin` folder and, on macOS, in `/Applications` and
+`~/Applications`. It knows the protocol from `glowjar --version`, which prints
+`glowjar <version> (inspect protocol <major>.<minor>, channel <major>.<minor>)` and
+opens no window; a Glowjar that prints no protocol is older than the command and is
+refused like one of another major. The path and `--attach <pid>` are passed on, and
+Glowjar starts in a process group of its own, so closing the terminal does not close
+it. The release does not put `glowjar` beside `byard` in one archive: Glowjar reads
+its views beside itself, so it ships as `byard bundle` lays it out, the RFC-0045
+prefix with its launcher entry and icon on Linux, `Glowjar.app` on macOS and a folder
+on Windows, one archive per target in `SHA256SUMS`. Glowjar's icon is
+`assets/brand/glowjar-icon.svg`. The plugins pass `byld.glowjar.path` to the server
+(§8), which looks there and then where `byard jar` does. The guide's pictures are
+taken by `crates/glowjar/tests/it/guide.rs` from the chapter's first sample and
+written with `BYARD_BLESS=1`; without it they are taken again and compared with the
+committed ones on Linux, where they were taken. Glowjar's own budgets are
+`[glowjar] idle_rss_bytes.linux` (the program in a window under Xvfb, settled) and
+`[binary] glowjar_stripped_bytes`.
+
 **Documentation.** A guide chapter, "Designing and inspecting with Glowjar", whose
 samples are checked like every chapter's and whose pictures are made by a test with
 `App::shot` (the library side of `byard shot`, which also draws Glowjar's own native

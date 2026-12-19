@@ -87,6 +87,7 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         views: program.views.len(),
         errors: program.errors.clone(),
         source_map: program.source_map.clone(),
+        inspect: None,
         started,
     };
 
@@ -179,6 +180,9 @@ pub fn run(opts: Options<'_>) -> Result<(), String> {
         title: title.clone(),
         namespace: manifest.name.clone(),
         system_bridge: None,
+        inspect_entry: Some(manifest.entry_from_root()),
+        inspect_source_dir: manifest.source_dir(),
+        inspect: None,
     };
     run_app(app, &title, panels, host)
 }
@@ -463,6 +467,9 @@ struct ByldRuntime {
     source_map: byard_compiler::resolve::SourceMap,
     /// The files of a program that parsed and is not applied yet.
     next_source_map: Option<byard_compiler::resolve::SourceMap>,
+    /// The project's source directory from its root, for the files an
+    /// inspect tool is told about (RFC-0077 §2).
+    inspect_source_dir: String,
     /// The RFC-0010 active-animation set, published for the render thread
     /// (`AtomicBool` because that is the only way it may cross).
     ///
@@ -544,6 +551,11 @@ impl ByldRuntime {
         // re-derive its tree, so compute the affected set (changed views ∪
         // transitive callers, RFC-0007 §5) and re-lower only when the root is
         // in it, siblings unrelated to the root keep their state.
+        // RFC-0077 §2: the new program's files, before it is lowered.
+        if let Some(map) = &self.next_source_map {
+            self.interp
+                .set_inspect_sources(map, &self.inspect_source_dir);
+        }
         if let Some(tree) = reload_views(&mut self.interp, &self.current_views, new_views) {
             self.tree = tree;
         }
@@ -1229,6 +1241,15 @@ struct App {
     /// panels, handed over by the window host before the program starts
     /// (RFC-0073 §5).
     system_bridge: Option<Arc<dyn byard_core::cap::system::SystemBridge>>,
+    /// The entry from the project's directory (`src/main.byd`), for the
+    /// inspect server (RFC-0077), until it starts with the engine.
+    inspect_entry: Option<String>,
+    /// The project's source directory from its root (`src`), which the
+    /// interpreter puts in front of the resolver's file names.
+    inspect_source_dir: String,
+    /// The running inspect server. Dropped with the runner, which tells every
+    /// client `bye` and removes the endpoint and the discovery file.
+    inspect: Option<byard_inspect::InspectServer>,
 }
 
 impl App {
@@ -1350,10 +1371,15 @@ impl App {
         let image_reloader = engine.image_reloader();
         let (multi, panels, title) = (self.multi, self.panels, self.title.clone());
         let namespace = self.namespace.clone();
+        let inspect_channel = engine.inspect_channel();
+        self.start_inspect(&inspect_channel);
+        let inspect_source_dir = self.inspect_source_dir.clone();
 
         engine.start_logic_from_view(move |_arena| {
             let (mut interp, tree, current_views) = if initial_views.is_empty() {
                 let mut interp = Interpreter::new();
+                interp.enable_inspect(inspect_channel);
+                interp.set_inspect_sources(&initial_source_map, &inspect_source_dir);
                 interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
                 interp.set_dispatcher(dispatcher);
                 interp.set_theme(initial_theme);
@@ -1365,6 +1391,10 @@ impl App {
                 (interp, vec![], vec![])
             } else {
                 let mut interp = Interpreter::new();
+                // Before lowering, so every element lowered is noted
+                // (RFC-0077 §2).
+                interp.enable_inspect(inspect_channel);
+                interp.set_inspect_sources(&initial_source_map, &inspect_source_dir);
                 interp.set_native_menus(cfg!(any(target_os = "macos", target_os = "windows")));
                 // Both of these provide ambient values, and both must land
                 // before lowering: `inject` resolves against the ambient chain
@@ -1408,6 +1438,7 @@ impl App {
                 faults_pub: faults_logic,
                 source_map: initial_source_map,
                 next_source_map: None,
+                inspect_source_dir,
                 animating: animating_logic,
                 waker: waker_for_logic,
                 flash: ReloadFlash::default(),
@@ -1618,6 +1649,9 @@ struct Header {
     errors: Vec<CompileError>,
     /// The source map they point into, so the header can draw caret blocks.
     source_map: byard_compiler::resolve::SourceMap,
+    /// Where a tool connects to inspect the app (RFC-0077 §1), once the
+    /// server listens.
+    inspect: Option<String>,
     started: std::time::Instant,
 }
 
@@ -1636,6 +1670,9 @@ impl Header {
         crate::style::fact("entry", &self.entry);
         if !self.packages.is_empty() {
             crate::style::fact("packages", &self.packages);
+        }
+        if let Some(endpoint) = &self.inspect {
+            crate::style::fact("inspect", endpoint);
         }
         let gpu = if engine.gpu_timing_available() {
             "timestamp-query ✓".to_string()
@@ -1669,6 +1706,29 @@ impl Header {
 }
 
 impl App {
+    /// Starts the inspect server on the engine's channel (RFC-0077 §1): `byard
+    /// dev` is always inspectable. Names its endpoint in the startup header.
+    /// A server that cannot start is said once; the session runs on without
+    /// it.
+    fn start_inspect(&mut self, channel: &Arc<byard_core::inspect::InspectChannel>) {
+        let Some(entry) = self.inspect_entry.take() else {
+            return;
+        };
+        // The runner keeps the name and the directory for the `Store`
+        // capability and the assets; the server keeps copies of its own.
+        let config =
+            byard_inspect::ServerConfig::new(self.project.clone(), self.asset_root.clone(), entry);
+        match byard_inspect::InspectServer::start(config, Arc::clone(channel)) {
+            Ok(server) => {
+                if let Some(header) = self.header.as_mut() {
+                    header.inspect = Some(server.endpoint().to_owned());
+                }
+                self.inspect = Some(server);
+            }
+            Err(e) => crate::style::warn(&format!("inspect is off for this session: {e}")),
+        }
+    }
+
     /// Tells the program the size a window now has, in logical pixels.
     fn push_resized(&self, surface: byard_core::SurfaceId, size: WindowSize) {
         if let Some(engine) = &self.engine {

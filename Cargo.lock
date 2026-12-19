@@ -616,6 +616,7 @@ dependencies = [
  "byard-cli",
  "byard-compiler",
  "byard-core",
+ "byard-inspect",
  "byard-macro",
  "byard-platform",
  "byard-project",
@@ -633,6 +634,8 @@ dependencies = [
  "byard",
  "byard-compiler",
  "byard-core",
+ "byard-inspect",
+ "byard-inspect-protocol",
  "byard-platform",
  "byard-project",
  "clap",
@@ -1074,6 +1077,7 @@ name = "controller-demo"
 version = "0.2.0-beta.1"
 dependencies = [
  "byard",
+ "byard-inspect-protocol",
  "tokio",
 ]
 

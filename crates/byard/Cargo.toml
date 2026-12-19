@@ -36,6 +36,8 @@ pollster.workspace = true
 crossbeam-channel.workspace = true
 # `App::shot` writes a PNG.
 image = { workspace = true, features = ["png"] }
+# RFC-0077: the inspect server, behind the `inspect` feature.
+byard-inspect = { workspace = true, optional = true }
 # The `byard` command (`cli` feature). Never linked into an app: only the
 # binary above uses it.
 byard-cli = { workspace = true, optional = true }
@@ -65,6 +67,12 @@ wayland-shell = []
 # it through `cli`, and an app is not charged for that, since only this feature
 # lets `App::run` reach it.
 system = ["byard-platform/system"]
+# RFC-0077: `App::inspect`, a server a tool (Glowjar, a test, a script)
+# attaches to, to see what the app draws and where each element is written.
+# Opt-in, and meant for development: an app built without it has no inspect
+# code in its binary, and `App::inspect` does not exist. `byard dev` always
+# has it.
+inspect = ["dep:byard-inspect"]
 # RFC-0069 §10b: zero-copy external GPU textures (`IOSurface`, `dmabuf`,
 # DXGI shared handle). Opt-in; nothing of it is compiled when off.
 external-textures = ["byard-core/external-textures", "byard-platform/external-textures"]

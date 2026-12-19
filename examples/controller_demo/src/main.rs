@@ -118,6 +118,9 @@ fn app() -> byard::App {
         // is the decision a shipped app should be making on purpose.
         .app_id(APP_ID)
         .size(720, 480)
+        // A debug build can be inspected by Glowjar or a test, as under
+        // `byard dev`; a release build cannot.
+        .inspect(cfg!(debug_assertions))
         .provide(Greeter {
             prefix: "Hello".to_string(),
         })

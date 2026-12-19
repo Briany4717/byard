@@ -389,6 +389,22 @@ impl Manifest {
             .join("/")
     }
 
+    /// The entry relative to [`project_root`](Self::project_root), with `/`
+    /// between parts: `src/main.byd`, as a tool that opens the project names
+    /// it (RFC-0077 §1). The whole path when the entry is outside the root.
+    #[must_use]
+    pub fn entry_from_root(&self) -> String {
+        let entry = self
+            .entry
+            .strip_prefix(&self.project_root)
+            .unwrap_or(&self.entry);
+        entry
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
     /// Whether `[lints]` switches this diagnostic off: a warning of a kind it
     /// sets to `"allow"`. An error is never one, whatever the table says.
     #[must_use]
@@ -3170,6 +3186,29 @@ mod tests {
             std::fs::write(dir.join(file), bytes).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn the_entry_and_its_directory_are_named_from_the_root() {
+        let flat = project_with("flat-entry", "", &[]);
+        let manifest = Manifest::discover(Some(&flat)).unwrap();
+        assert_eq!(manifest.entry_from_root(), "main.byd");
+        assert_eq!(manifest.source_dir(), "");
+
+        let nested = std::env::temp_dir().join(format!("byard-src-entry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&nested);
+        std::fs::create_dir_all(nested.join("src")).unwrap();
+        std::fs::write(
+            nested.join("byard.toml"),
+            "[project]\nname = \"x\"\nentry = \"src/main.byd\"\n",
+        )
+        .unwrap();
+        std::fs::write(nested.join("src/main.byd"), "View Main() { Text(\"x\") }").unwrap();
+        let manifest = Manifest::discover(Some(&nested)).unwrap();
+        assert_eq!(manifest.entry_from_root(), "src/main.byd");
+        assert_eq!(manifest.source_dir(), "src");
+        std::fs::remove_dir_all(&nested).unwrap();
+        std::fs::remove_dir_all(&flat).unwrap();
     }
 
     #[test]

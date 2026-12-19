@@ -109,6 +109,10 @@ pub struct App {
     /// Whether the running app follows its project's files: see
     /// [`hot_reload`](App::hot_reload).
     hot_reload: bool,
+    /// Whether a tool may attach to the running app: see
+    /// [`inspect`](App::inspect).
+    #[cfg(feature = "inspect")]
+    inspect: bool,
     /// Where to write a trace of every frame: see [`trace`](App::trace).
     trace: Option<PathBuf>,
     /// What else to do with a fault: see [`on_fault`](App::on_fault).
@@ -163,6 +167,8 @@ impl App {
             reserved: Vec::new(),
             duplicate_views: Vec::new(),
             hot_reload: false,
+            #[cfg(feature = "inspect")]
+            inspect: false,
             trace: None,
             on_fault: None,
             on_memory_pressure: None,
@@ -249,6 +255,33 @@ impl App {
     #[must_use]
     pub const fn hot_reload(mut self, on: bool) -> Self {
         self.hot_reload = on;
+        self
+    }
+
+    /// Lets a tool attach to the running app (RFC-0077): Glowjar, a test or a
+    /// script sees what the app draws, where each element is written and
+    /// which view instance drew it, and what changes from frame to frame.
+    /// The app listens on a local endpoint only the user who started it can
+    /// open, and lists itself where those tools look.
+    ///
+    /// Until a tool watches, the app records nothing and its logic thread is
+    /// never woken for it. For development: a shipped app should leave it
+    /// off. Needs the `inspect` feature, which is what keeps every app that
+    /// does not use it free of the server.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), byard::ByardError> {
+    /// let dev = cfg!(debug_assertions);
+    /// byard::App::new(env!("CARGO_MANIFEST_DIR"))
+    ///     .hot_reload(dev)
+    ///     .inspect(dev)
+    ///     .run()
+    /// # }
+    /// ```
+    #[cfg(feature = "inspect")]
+    #[must_use]
+    pub const fn inspect(mut self, on: bool) -> Self {
+        self.inspect = on;
         self
     }
 
@@ -554,6 +587,8 @@ impl App {
             single_instance,
             assets,
             source_map,
+            #[cfg(feature = "inspect")]
+            place,
         } = program;
         let window_id = window_id(bundle_id.as_deref(), executable_name().as_deref());
         // Only with `system`: an app that did not ask for it forwards nothing,
@@ -613,6 +648,8 @@ impl App {
                 hook: self.on_fault,
             },
             on_memory_pressure: self.on_memory_pressure,
+            #[cfg(feature = "inspect")]
+            inspect: self.inspect.then(|| crate::inspect::Inspect::new(place)),
             mods: byard_core::KeyModifiers::default(),
             clicks: byard_core::ClickCount::default(),
             multi: shape.is_multi(),
@@ -810,6 +847,9 @@ pub(crate) struct Program {
     /// The files the program's spans point into, for a diagnostic found after
     /// loading (a view that lowers with errors) to be drawn with its source.
     pub(crate) source_map: byard_compiler::resolve::SourceMap,
+    /// Where the project is, for an inspect server (RFC-0077 §1).
+    #[cfg(feature = "inspect")]
+    pub(crate) place: crate::inspect::Place,
 }
 
 /// Prints a [`ByardError::Compile`]'s diagnostics, as `byard check` would, and
@@ -871,7 +911,21 @@ pub(crate) fn load_program(entry: &Path) -> Result<Program, ByardError> {
         }
         None => None,
     };
+    // Where a tool finds the project (RFC-0077 §1). Its directory is also
+    // where assets are looked for, so the place keeps a copy of its own.
+    #[cfg(feature = "inspect")]
+    let place = {
+        let (entry, source_dir) = (manifest.entry_from_root(), manifest.source_dir());
+        crate::inspect::Place::new(
+            manifest.name,
+            manifest.project_root.clone(),
+            entry,
+            source_dir,
+        )
+    };
     Ok(Program {
+        #[cfg(feature = "inspect")]
+        place,
         icon,
         views: program.views,
         theme: manifest.theme,
@@ -954,6 +1008,10 @@ struct Host {
     /// Optional Rust memory-pressure callback: taken by the logic thread when
     /// it starts.
     on_memory_pressure: Option<MemoryPressureHook>,
+    /// The inspect server, when the app asked for one (RFC-0077): started with
+    /// the engine, dropped when the app exits, which tells every tool `bye`.
+    #[cfg(feature = "inspect")]
+    inspect: Option<crate::inspect::Inspect>,
     /// The modifier keys held now, stamped onto the events this host creates
     /// (RFC-0041 §2).
     mods: byard_core::KeyModifiers,
@@ -985,6 +1043,11 @@ struct Host {
 
 impl PlatformHost for Host {
     fn on_exit(&mut self) {
+        // The tools are told `bye` while the engine still runs.
+        #[cfg(feature = "inspect")]
+        {
+            self.inspect = None;
+        }
         self.engine = None;
     }
 
@@ -1627,6 +1690,11 @@ impl Host {
 
         let platform_channels =
             has_platform.then(|| (engine.platform_change_sender(), engine.input_sender()));
+        #[cfg(feature = "inspect")]
+        let inspected = self
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.start(&engine));
 
         engine.start_logic_from_view(move |_arena| {
             let mut interp = Interpreter::new();
@@ -1649,6 +1717,13 @@ impl Host {
             if let Some(theme) = theme {
                 interp.set_theme(theme);
             }
+            // RFC-0077 §2: before lowering, so every element lowered is noted.
+            #[cfg(feature = "inspect")]
+            let inspect_source_dir = inspected.map(|(channel, source_dir)| {
+                interp.enable_inspect(channel);
+                interp.set_inspect_sources(&faults.source_map, &source_dir);
+                source_dir
+            });
             interp.load_views(&views);
             let root = root_name
                 .as_deref()
@@ -1684,6 +1759,8 @@ impl Host {
                 errors_told,
                 faults,
                 has_panel,
+                #[cfg(feature = "inspect")]
+                inspect_source_dir,
             })
         })?;
 
@@ -1812,6 +1889,10 @@ struct AppRuntime {
     faults: FaultLog,
     /// Whether the program has a `Panel`, which decided the backend it runs on.
     has_panel: bool,
+    /// The directory project files are named from, while a tool may inspect
+    /// the app (RFC-0077 §2): a reload tells the interpreter the new files.
+    #[cfg(feature = "inspect")]
+    inspect_source_dir: Option<String>,
 }
 
 impl AppRuntime {
@@ -1862,6 +1943,10 @@ impl AppRuntime {
         if let Some(mut theme) = parsed.theme.filter(|t| !t.same_tokens(&self.interp.theme)) {
             theme.active_dark = self.interp.theme.active_dark;
             self.interp.set_theme(theme);
+        }
+        #[cfg(feature = "inspect")]
+        if let Some(dir) = &self.inspect_source_dir {
+            self.interp.set_inspect_sources(&parsed.source_map, dir);
         }
         if let Some(tree) = byard_compiler::interp::reload::apply_program(
             &mut self.interp,
@@ -2234,6 +2319,8 @@ mod tests {
             errors_told: 0,
             faults: FaultLog::default(),
             has_panel: false,
+            #[cfg(feature = "inspect")]
+            inspect_source_dir: None,
         }
     }
 

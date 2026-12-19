@@ -24,6 +24,8 @@
 
 pub mod app;
 pub mod host;
+#[cfg(feature = "inspect")]
+mod inspect;
 mod report;
 mod shot;
 pub use shot::Shot;

@@ -2263,3 +2263,24 @@ fn unsupported_layout_properties_fail_strictly() {
         );
     }
 }
+
+/// RFC-0077 §7: a native build reads no preview, so a program with one emits
+/// the same Rust as the program without it.
+#[test]
+fn a_preview_adds_nothing_to_the_native_build() {
+    let with = Project::new("previews");
+    let without = Project::new("no-previews");
+    let preview = "\npreview \"high\" #[size: (200, 100)] { Main() }\n";
+    let built = with.emit("2026", &format!("{SOURCE}{preview}"));
+    let plain = without.emit("2026", SOURCE);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert!(plain.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&plain.stdout)
+    );
+}

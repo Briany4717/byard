@@ -266,6 +266,44 @@ fn an_unknown_view_or_one_with_parameters_is_a_mistake_in_the_test() {
     );
 }
 
+/// RFC-0077 §7: a test can start from a preview, which draws its call with
+/// its answers and at its size; an address that names no preview is a
+/// mistake in the test, with the closest one.
+#[test]
+fn a_test_can_start_from_a_preview() {
+    let dir = scratch("preview");
+    std::fs::write(
+        dir.join("main.byd"),
+        "View Main() {\n    inject Store as store\n    var city = \"?\"\n    \
+         on mount => { store.get(\"city\", \"none\") ok c => { city = c } }\n    \
+         Text(\"city {city}\")\n}\n\
+         preview \"kept\" #[size: (200, 100)] { Main() }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("tests/a.toml"),
+        "preview = \"Main/kept\"\n[[test]]\nname = \"empty store\"\nexpect = 'city none'\n\
+         [[test]]\nname = \"its size\"\nexpect = '@ 0,0 200x'\n",
+    )
+    .unwrap();
+    let (out, text) = byard(&["test"], Some(&dir));
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("test result: ok. 2 passed; 0 failed"),
+        "{text}"
+    );
+
+    std::fs::write(
+        dir.join("tests/a.toml"),
+        "[[test]]\nname = \"t\"\npreview = \"Main/kep\"\nexpect = 'x'\n",
+    )
+    .unwrap();
+    let (out, text) = byard(&["test"], Some(&dir));
+    assert!(!out.status.success());
+    assert!(text.contains("no preview `Main/kep`"), "{text}");
+    assert!(text.contains("Main/kept"), "{text}");
+}
+
 #[test]
 fn no_tests_directory_and_a_byd_path_are_errors_not_empty_runs() {
     let dir = scratch("none");

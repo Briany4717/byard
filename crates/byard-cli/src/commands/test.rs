@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
+use byard_compiler::parser::ast::ViewDecl;
+use byard_compiler::preview::Preview;
+
 use super::shot::{Gpu, Key, Project, Scene, SceneOptions, Step};
 use crate::style;
 
@@ -94,7 +97,11 @@ struct Test {
     file: String,
     name: String,
     view: Option<String>,
-    size: (u32, u32),
+    /// The preview to start from instead of a view, by its address
+    /// `View/name` (RFC-0077 §7).
+    preview: Option<String>,
+    /// The size written, or `None` for the preview's, else 440 by 880.
+    size: Option<(u32, u32)>,
     /// The screens of a program of windows and panels (RFC-0068 §9).
     screens: Option<Vec<byard_core::ScreenInfo>>,
     dark: Option<bool>,
@@ -111,10 +118,13 @@ impl Test {
     }
 }
 
-const FILE_KEYS: &[&str] = &["view", "size", "screens", "scheme", "at", "now", "test"];
+const FILE_KEYS: &[&str] = &[
+    "view", "preview", "size", "screens", "scheme", "at", "now", "test",
+];
 const TEST_KEYS: &[&str] = &[
     "name",
     "view",
+    "preview",
     "size",
     "screens",
     "scheme",
@@ -510,7 +520,7 @@ fn parse_file(file: &str, text: &str) -> Result<Vec<Test>, Vec<String>> {
     }
     // The file's own defaults, which a test overrides key by key.
     let mut base = Table::new();
-    for k in ["view", "size", "screens", "scheme", "at", "now"] {
+    for k in ["view", "preview", "size", "screens", "scheme", "at", "now"] {
         if let Some(v) = table.get(k) {
             base.insert(k.into(), v.clone());
         }
@@ -556,7 +566,8 @@ fn parse_file(file: &str, text: &str) -> Result<Vec<Test>, Vec<String>> {
             file: file.to_string(),
             name,
             view: None,
-            size: (440, 880),
+            preview: None,
+            size: None,
             screens: None,
             dark: None,
             at: 0,
@@ -571,12 +582,36 @@ fn parse_file(file: &str, text: &str) -> Result<Vec<Test>, Vec<String>> {
                 ok = false;
             }
         };
-        field(pick("view").map_or(Ok(()), |v| {
+        // A test starts from a view or a preview: the one it writes itself,
+        // else the file's.
+        let own = |k: &str| t.contains_key(k);
+        let start = |k: &str| {
+            if own("view") || own("preview") {
+                t.get(k)
+            } else {
+                base.get(k)
+            }
+        };
+        if (own("view") && own("preview"))
+            || (!own("view")
+                && !own("preview")
+                && base.contains_key("view")
+                && base.contains_key("preview"))
+        {
+            field(Err(
+                "starts from a `view` or a `preview`, not both".to_string()
+            ));
+        }
+        field(start("view").map_or(Ok(()), |v| {
             case.view = Some(string_of(v, "view")?);
             Ok(())
         }));
+        field(start("preview").map_or(Ok(()), |v| {
+            case.preview = Some(string_of(v, "preview")?);
+            Ok(())
+        }));
         field(pick("size").map_or(Ok(()), |v| {
-            case.size = size_of(v)?;
+            case.size = Some(size_of(v)?);
             Ok(())
         }));
         field(pick("screens").map_or(Ok(()), |v| {
@@ -820,18 +855,74 @@ fn tree_text(scene: &Scene) -> String {
     scene.access_text()
 }
 
+/// What a test starts from.
+struct Start<'p> {
+    /// The view to lower: the named view, or the preview's root.
+    view: &'p ViewDecl,
+    /// The preview the test starts from, if it names one.
+    preview: Option<&'p Preview>,
+    /// The size to draw at.
+    size: (u32, u32),
+    /// The scheme, `None` for the manifest's.
+    dark: Option<bool>,
+}
+
+/// What `test` starts from. A scenario's own `size` and `scheme` win over the
+/// preview's (RFC-0077 §7).
+fn start_of<'p>(project: &'p Project, test: &Test) -> Result<Start<'p>, String> {
+    let preview = test
+        .preview
+        .as_deref()
+        .map(|address| project.preview(address))
+        .transpose()?;
+    let view = match preview {
+        Some(preview) => &preview.root,
+        None => project.view(test.view.as_deref())?,
+    };
+    let size = test
+        .size
+        .or_else(|| preview.map(|p| p.size))
+        .unwrap_or(super::shot::DEFAULT_SIZE);
+    let dark = test.dark.or_else(|| {
+        preview
+            .and_then(|p| p.scheme)
+            .map(byard_compiler::preview::Scheme::is_dark)
+    });
+    Ok(Start {
+        view,
+        preview,
+        size,
+        dark,
+    })
+}
+
 /// Runs one test. `Ok` carries the scene, for its picture.
 #[allow(clippy::too_many_lines)]
 fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) {
-    let view = project
-        .view(test.view.as_deref())
-        .expect("validated before the run");
+    let Start {
+        view,
+        preview,
+        size,
+        dark,
+    } = match start_of(project, test) {
+        Ok(start) => start,
+        Err(e) => {
+            return (
+                Some(Failure {
+                    at: "starting".to_string(),
+                    reasons: vec![e],
+                    tree: String::new(),
+                }),
+                None,
+            );
+        }
+    };
     let mut scene = match Scene::new(
         project,
         view,
         &SceneOptions {
-            size: test.size,
-            dark: test.dark,
+            size,
+            dark,
             wall_clock: test.now.as_deref(),
             access: true,
             screens: test.screens.clone(),
@@ -840,6 +931,7 @@ fn run_test(project: &Project, test: &Test) -> (Option<Failure>, Option<Scene>) 
                 .iter()
                 .any(|s| matches!(s, TestStep::Act(Act::AnswerDialog(_))))
                 .then(byard_core::cap::system::DialogAnswers::new),
+            preview,
         },
     ) {
         Ok(scene) => scene,
@@ -1021,7 +1113,7 @@ fn load_tests(project: &Project) -> Result<Vec<Test>, String> {
         }
     }
     for t in &tests {
-        if let Err(e) = project.view(t.view.as_deref()) {
+        if let Err(e) = start_of(project, t) {
             errors.push(format!("{}.toml: test \"{}\": {e}", t.file, t.name));
         }
     }
@@ -1109,7 +1201,8 @@ pub fn run(args: &TestArgs<'_>) -> Result<(), String> {
             });
             if let Ok(gpu) = gpu {
                 let out = dir.join(format!("{}-{}.png", test.file, slug(&test.name)));
-                write_picture(gpu, &scene, test.size, &out)?;
+                let size = start_of(&project, test).map_or(super::shot::DEFAULT_SIZE, |s| s.size);
+                write_picture(gpu, &scene, size, &out)?;
             }
         }
         match outcome {
@@ -1201,12 +1294,36 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tests[0].view.as_deref(), Some("A"));
-        assert_eq!(tests[0].size, (100, 200));
+        assert_eq!(tests[0].size, Some((100, 200)));
         assert_eq!(tests[0].dark, Some(true));
         assert_eq!(tests[0].last.expect, ["x"]);
         assert_eq!(tests[1].view.as_deref(), Some("B"));
         assert_eq!(tests[1].dark, Some(false));
         assert_eq!(tests[1].at, 300);
+    }
+
+    /// RFC-0077 §7: a test starts from a view or a preview, not both, and
+    /// its own one wins over the file's.
+    #[test]
+    fn a_test_starts_from_a_view_or_a_preview() {
+        let tests = parse(
+            "preview = \"Main/empty\"\n\
+             [[test]]\nname = \"one\"\nexpect = \"x\"\n\
+             [[test]]\nname = \"two\"\nview = \"B\"\nexpect = \"x\"\n",
+        )
+        .unwrap();
+        assert_eq!(tests[0].preview.as_deref(), Some("Main/empty"));
+        assert_eq!(tests[0].view, None);
+        assert_eq!(tests[0].size, None, "the preview's own size counts");
+        assert_eq!(tests[1].preview, None);
+        assert_eq!(tests[1].view.as_deref(), Some("B"));
+        let errs =
+            parse("[[test]]\nname = \"both\"\nview = \"A\"\npreview = \"A/x\"\nexpect = \"x\"\n")
+                .unwrap_err();
+        assert!(
+            errs[0].contains("starts from a `view` or a `preview`, not both"),
+            "{errs:?}"
+        );
     }
 
     #[test]

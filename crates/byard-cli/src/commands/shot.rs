@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use byard_compiler::interp::eval::Interpreter;
 use byard_compiler::parser::ast::ViewDecl;
+use byard_compiler::preview::{NotRun, Preview, Scheme};
 use byard_core::ScreenInfo;
 use byard_core::encoder::EncoderSubsystem;
 use byard_core::frame::{RenderFrame, Viewport};
@@ -491,10 +492,18 @@ pub struct ShotArgs<'a> {
     /// Where to write the accessibility tree as indented text (RFC-0042 §6),
     /// built from the last frame as an assistive technology would be given it.
     pub a11y: Option<&'a Path>,
-    /// Logical size of the viewport.
-    pub size: (u32, u32),
+    /// Logical size of the viewport, or `None` for a preview's own size and
+    /// else [`DEFAULT_SIZE`].
+    pub size: Option<(u32, u32)>,
     /// Device pixels per logical pixel.
     pub scale: f32,
+    /// The preview to draw instead of a view, by its address `View/name`
+    /// (RFC-0077 §7).
+    pub preview: Option<&'a str>,
+    /// Draw every preview of the project into this directory instead, one
+    /// PNG each, at the path [`picture_path`](byard_compiler::preview::picture_path)
+    /// gives its address.
+    pub previews: Option<&'a Path>,
     /// Milliseconds of app time to run before the picture is taken, so
     /// entrance animations and transitions have settled.
     pub at_ms: u32,
@@ -517,6 +526,10 @@ pub struct ShotArgs<'a> {
     /// without `surface`, the one screen to draw.
     pub screen: Option<&'a str>,
 }
+
+/// The size a shot is drawn at when neither `--size` nor a preview says one:
+/// the scenario files' default (RFC-0058).
+pub const DEFAULT_SIZE: (u32, u32) = byard_compiler::preview::DEFAULT_SIZE;
 
 /// A project read and checked, ready to be run any number of times.
 pub struct Project {
@@ -595,6 +608,17 @@ impl Project {
     /// (RFC-0058).
     pub fn view(&self, name: Option<&str>) -> Result<&ViewDecl, String> {
         pick_view(&self.program.views, name)
+    }
+
+    /// The preview at `address` (`View/name`, RFC-0077 §7), or an error that
+    /// names the closest ones.
+    pub fn preview(&self, address: &str) -> Result<&Preview, String> {
+        byard_compiler::preview::find(&self.program.previews, address).map_err(|e| e.to_string())
+    }
+
+    /// Every preview of the project, in file order.
+    pub fn previews(&self) -> &[Preview] {
+        &self.program.previews
     }
 }
 
@@ -727,6 +751,9 @@ pub struct SceneOptions<'a> {
     /// (RFC-0073 §5). `None` keeps the platform out of it: an unanswered call
     /// is dropped as every capability call is in a headless scene.
     pub dialog_answers: Option<byard_core::cap::system::DialogAnswers>,
+    /// The preview whose root is drawn, so its `answer` clauses stand in for
+    /// the controllers (RFC-0077 §7). `None` for a view.
+    pub preview: Option<&'a Preview>,
 }
 
 /// How long a frame waits for work on another thread before it draws
@@ -775,6 +802,10 @@ impl Scene {
             interp.set_theme_dark(dark);
         }
         interp.load_views(&project.program.views);
+        // A preview answers its own calls, before any `inject` is lowered.
+        if let Some(preview) = options.preview {
+            interp.use_preview(preview);
+        }
         // A program that writes `Window` is drawn by surface (RFC-0068 §9). Read
         // from the view that is drawn: `--view` can pick one that has none.
         let multi =
@@ -825,6 +856,12 @@ impl Scene {
         };
         scene.frame_with(&[]);
         Ok(scene)
+    }
+
+    /// The calls a preview did not answer, so did not run (RFC-0077 §7).
+    /// Empty for a view.
+    pub fn not_run_in_preview(&self) -> &[NotRun] {
+        self.interp.not_run_in_preview()
     }
 
     /// The faults of the program since the last call: what it did while
@@ -1496,19 +1533,108 @@ fn names_of(surfaces: &[SurfaceView<'_>]) -> String {
 
 #[allow(clippy::too_many_lines)]
 pub fn run(args: &ShotArgs<'_>) -> Result<(), String> {
+    if let Some(dir) = args.previews {
+        return run_previews(args, dir);
+    }
     let started = std::time::Instant::now();
     let project = Project::load(args.path, "render")?;
-    let view = project.view(args.view)?;
+    let preview = args.preview.map(|a| project.preview(a)).transpose()?;
+    let view = match preview {
+        Some(preview) => &preview.root,
+        None => project.view(args.view)?,
+    };
+    let scene = start(&project, view, preview, args)?;
+    if let Some(path) = args.a11y {
+        let (text, nodes) = if scene.has_windows() {
+            let lines = scene.access_lines();
+            (
+                scene.access_text(),
+                lines.iter().filter(|l| l.bounds.is_some()).count(),
+            )
+        } else {
+            let tree = scene
+                .frame()
+                .access()
+                .ok_or("the last frame carried no accessibility tree")?;
+            (tree.to_text(), tree.nodes.len())
+        };
+        std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        style::ok(
+            &format!("{} ({nodes} nodes)", path.display()),
+            Some(started.elapsed()),
+        );
+    }
+    let Some(out) = args.out else {
+        return Ok(());
+    };
+    let (pixels, pw, ph) = picture(&scene, &Gpu::open()?, args, size_of(args, preview))?;
+    image::save_buffer(out, &pixels, pw, ph, image::ColorType::Rgba8)
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    style::ok(
+        &format!("{} ({pw}x{ph})", out.display()),
+        Some(started.elapsed()),
+    );
+    Ok(())
+}
+
+/// `byard shot --previews DIR`: every preview of the project, one PNG each,
+/// at the path its address names under `dir` (RFC-0077 §7).
+fn run_previews(args: &ShotArgs<'_>, dir: &Path) -> Result<(), String> {
+    let project = Project::load(args.path, "render")?;
+    if project.previews().is_empty() {
+        return Err("the project has no `preview`; write one next to a view".to_string());
+    }
+    let gpu = Gpu::open()?;
+    for preview in project.previews() {
+        let started = std::time::Instant::now();
+        let scene = start(&project, &preview.root, Some(preview), args)?;
+        let (pixels, pw, ph) = picture(&scene, &gpu, args, size_of(args, Some(preview)))?;
+        let out = dir.join(byard_compiler::preview::picture_path(&preview.address));
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        image::save_buffer(&out, &pixels, pw, ph, image::ColorType::Rgba8)
+            .map_err(|e| format!("{}: {e}", out.display()))?;
+        style::ok(
+            &format!("{} ({pw}x{ph})", out.display()),
+            Some(started.elapsed()),
+        );
+    }
+    Ok(())
+}
+
+/// The size a shot is drawn at: `--size`, else the preview's, else
+/// [`DEFAULT_SIZE`].
+fn size_of(args: &ShotArgs<'_>, preview: Option<&Preview>) -> (u32, u32) {
+    args.size
+        .or_else(|| preview.map(|p| p.size))
+        .unwrap_or(DEFAULT_SIZE)
+}
+
+/// Starts `view` (a preview's root when `preview` is given), takes the steps
+/// and lets `--at` pass, telling the faults and the calls a preview did not
+/// answer on the way.
+fn start(
+    project: &Project,
+    view: &ViewDecl,
+    preview: Option<&Preview>,
+    args: &ShotArgs<'_>,
+) -> Result<Scene, String> {
+    // `--dark` and `--light` win over what the preview asks for.
+    let dark = args
+        .dark
+        .or_else(|| preview.and_then(|p| p.scheme).map(Scheme::is_dark));
     let mut scene = Scene::new(
-        &project,
+        project,
         view,
         &SceneOptions {
-            size: args.size,
-            dark: args.dark,
+            size: size_of(args, preview),
+            dark,
             wall_clock: args.wall_clock,
             access: args.a11y.is_some(),
             screens: args.screens.map(<[ScreenInfo]>::to_vec),
             dialog_answers: None,
+            preview,
         },
     )
     .map_err(|e| format!("--{e}"))?;
@@ -1556,39 +1682,50 @@ pub fn run(args: &ShotArgs<'_>) -> Result<(), String> {
     if !faults.is_empty() {
         crate::commands::check::print_diagnostics(&faults, &project.program.source_map, false);
     }
-
-    if let Some(path) = args.a11y {
-        let (text, nodes) = if scene.has_windows() {
-            let lines = scene.access_lines();
-            (
-                scene.access_text(),
-                lines.iter().filter(|l| l.bounds.is_some()).count(),
-            )
-        } else {
-            let tree = scene
-                .frame()
-                .access()
-                .ok_or("the last frame carried no accessibility tree")?;
-            (tree.to_text(), tree.nodes.len())
-        };
-        std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-        style::ok(
-            &format!("{} ({nodes} nodes)", path.display()),
-            Some(started.elapsed()),
-        );
+    if let Some(preview) = preview {
+        for call in scene.not_run_in_preview() {
+            style::info(&not_run_line(project.source_map(), &preview.address, call));
+        }
     }
-    let Some(out) = args.out else {
-        return Ok(());
-    };
-    // What is drawn: the one window as it always was, one surface alone, or the
-    // screens with every surface on them (RFC-0068 §9).
-    let (pixels, pw, ph) = if scene.has_windows() {
+    Ok(scene)
+}
+
+/// `file:line:col: not run in preview `View/name`: Http.get`, for a call a
+/// preview did not answer.
+pub fn not_run_line(
+    map: &byard_compiler::resolve::SourceMap,
+    address: &str,
+    call: &NotRun,
+) -> String {
+    let at = map
+        .locate(call.span)
+        .map_or_else(String::new, |(entry, local)| {
+            let (line, col) =
+                byard_compiler::resolve::line_col(&entry.source, local.start as usize);
+            format!("{}:{line}:{col}: ", entry.file)
+        });
+    format!(
+        "{at}not run in preview `{address}`: {}.{} (no `answer` for it)",
+        call.controller, call.method
+    )
+}
+
+/// The picture of `scene`: the one window as it always was, one surface
+/// alone, or the screens with every surface on them (RFC-0068 §9). RGBA8
+/// rows and the picture's size in device pixels.
+fn picture(
+    scene: &Scene,
+    gpu: &Gpu,
+    args: &ShotArgs<'_>,
+    size: (u32, u32),
+) -> Result<(Vec<u8>, u32, u32), String> {
+    if scene.has_windows() {
         let one = match (args.surface, scene.is_lone_window()) {
             (Some(name), _) => Some(scene.surface_named_on(name, args.screen)?),
             (None, true) => scene.interp_first_surface(),
             (None, false) => None,
         };
-        match one {
+        return match one {
             Some(id) => {
                 let all = scene.surfaces();
                 let picked = all.iter().find(|s| s.id == id).ok_or_else(|| {
@@ -1596,41 +1733,29 @@ pub fn run(args: &ShotArgs<'_>) -> Result<(), String> {
                 })?;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let size = (picked.size.0.round() as u32, picked.size.1.round() as u32);
-                let pixels =
-                    Gpu::open()?.paint(picked.frame, size, args.scale, picked.transparent)?;
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    clippy::cast_precision_loss
-                )]
-                let dims = (
-                    (size.0 as f32 * args.scale).round() as u32,
-                    (size.1 as f32 * args.scale).round() as u32,
-                );
-                (pixels, dims.0, dims.1)
+                let pixels = gpu.paint(picked.frame, size, args.scale, picked.transparent)?;
+                let (w, h) = device_size(size, args.scale);
+                Ok((pixels, w, h))
             }
-            None => scene.composite(&Gpu::open()?, args.scale, args.screen)?,
-        }
-    } else {
-        let pixels = Gpu::open()?.paint(scene.frame(), args.size, args.scale, false)?;
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )]
-        let dims = (
-            (args.size.0 as f32 * args.scale).round() as u32,
-            (args.size.1 as f32 * args.scale).round() as u32,
-        );
-        (pixels, dims.0, dims.1)
-    };
-    image::save_buffer(out, &pixels, pw, ph, image::ColorType::Rgba8)
-        .map_err(|e| format!("{}: {e}", out.display()))?;
-    style::ok(
-        &format!("{} ({pw}x{ph})", out.display()),
-        Some(started.elapsed()),
-    );
-    Ok(())
+            None => scene.composite(gpu, args.scale, args.screen),
+        };
+    }
+    let pixels = gpu.paint(scene.frame(), size, args.scale, false)?;
+    let (w, h) = device_size(size, args.scale);
+    Ok((pixels, w, h))
+}
+
+/// `size` logical pixels in device pixels at `scale`.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn device_size(size: (u32, u32), scale: f32) -> (u32, u32) {
+    (
+        (size.0 as f32 * scale).round() as u32,
+        (size.1 as f32 * scale).round() as u32,
+    )
 }
 
 /// A GPU device to draw frames on, opened once and used for any number of

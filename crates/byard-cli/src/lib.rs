@@ -182,6 +182,20 @@ enum Command {
         /// parameters.
         #[arg(long, value_name = "NAME")]
         view: Option<String>,
+        /// Draw this preview instead of a view, by its address
+        /// `View/name`, at its own size and scheme unless `--size`,
+        /// `--dark` or `--light` says otherwise. Its `answer` clauses stand
+        /// in for the controllers.
+        #[arg(long, value_name = "VIEW/NAME", conflicts_with = "view")]
+        preview: Option<String>,
+        /// Draw every preview of the project into this directory, one PNG
+        /// each, at `View/name.png`.
+        #[arg(
+            long,
+            value_name = "DIR",
+            conflicts_with_all = ["view", "preview", "out", "a11y"]
+        )]
+        previews: Option<PathBuf>,
         /// Where to write the PNG. Defaults to `shot.png`, unless `--a11y` is
         /// given: then no picture is drawn unless this asks for one.
         #[arg(short, long, value_name = "PNG")]
@@ -191,9 +205,10 @@ enum Command {
         /// not name is marked `(unnamed)`).
         #[arg(long, value_name = "FILE")]
         a11y: Option<PathBuf>,
-        /// Logical size, `WIDTHxHEIGHT`.
-        #[arg(long, default_value = "440x880", value_parser = parse_size)]
-        size: (u32, u32),
+        /// Logical size, `WIDTHxHEIGHT`. Defaults to a preview's own size,
+        /// else `440x880`.
+        #[arg(long, value_parser = parse_size)]
+        size: Option<(u32, u32)>,
         /// Device pixels per logical pixel.
         #[arg(long, default_value_t = 2.0)]
         scale: f32,
@@ -660,6 +675,8 @@ pub fn main() {
         Command::Shot {
             path,
             view,
+            preview,
+            previews,
             out,
             a11y,
             size,
@@ -690,6 +707,8 @@ pub fn main() {
             screen: screen.as_deref(),
             path: path.as_deref(),
             view: view.as_deref(),
+            preview: preview.as_deref(),
+            previews: previews.as_deref(),
             out: match (out.as_deref(), a11y.is_some()) {
                 (Some(out), _) => Some(out),
                 (None, true) => None,

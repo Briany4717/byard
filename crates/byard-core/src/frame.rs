@@ -2851,6 +2851,13 @@ impl RenderFrame {
         }
     }
 
+    /// Takes an empty buffer for formatting a [`TextLine`] in place. A stable
+    /// row order lets dynamic labels reuse their capacity after [`Self::clear`].
+    #[must_use]
+    pub fn text_buffer(&mut self) -> String {
+        self.spare_text.pop().unwrap_or_default()
+    }
+
     /// Copies a label into an owned string for a [`TextLine`], reusing
     /// storage from the last [`Self::clear`] when available.
     #[must_use]

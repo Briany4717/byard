@@ -24,6 +24,7 @@ doctest = false
 # compiler.
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 byard-core.workspace = true
+pollster.workspace = true
 wgpu.workspace = true
 # winit is a regular (non-dev) dependency of this crate by design: it is the
 # X11 (Linux), macOS and Windows window host (RFC-0001 §6). Default features
@@ -221,9 +222,6 @@ crossbeam-channel.workspace = true
 accesskit_consumer = "0.39"
 # The one device every GPU test in a process shares, one test at a time.
 byard-test-gpu = { path = "../byard-test-gpu" }
-# Visual verification example (examples/hello_world.rs).
-# Minimal async executor for blocking on `Engine::init` inside `on_resume`.
-pollster.workspace = true
 # hello_world_byd example: drives the byld interpreter in a real winit window.
 byard-compiler = { path = "../byard-compiler" }
 # Loads a shipped example with its manifest and packages, as `byard dev` does.

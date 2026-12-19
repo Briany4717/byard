@@ -1,0 +1,4 @@
+[project]
+name = "aot-counter"
+edition = "2027"
+entry = "src/main.byd"

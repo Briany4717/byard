@@ -5,8 +5,7 @@
 //! generates + dedups + MaxRects-packs them into one immutable atlas, and emits
 //! a coordinate table plus the packed texels under `.byard/generated/`.
 //!
-//! With `--emit-rust`, emit just the native view module to stdout. The
-//! two modes share resolution and diagnostics.
+//! The native modes write a Rust view module or window entry point to stdout.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -17,10 +16,17 @@ use crate::deps::resolve_project;
 use crate::manifest::Manifest;
 use crate::style;
 
-pub fn run(file: Option<&Path>, emit_rust: bool) -> Result<(), String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    Atlas,
+    Module,
+    Window,
+}
+
+pub fn run(file: Option<&Path>, output: Output) -> Result<(), String> {
     let manifest = Manifest::discover(file).map_err(|e| e.to_string())?;
     manifest.require_app("build").map_err(|e| e.to_string())?;
-    if !emit_rust {
+    if output == Output::Atlas {
         style::fact(
             "Byard",
             &format!("{}, build (AOT vector atlas)", env!("CARGO_PKG_VERSION")),
@@ -28,9 +34,13 @@ pub fn run(file: Option<&Path>, emit_rust: bool) -> Result<(), String> {
         style::fact("Entry", &manifest.entry.display().to_string());
     }
     let (program, _provider) = resolve_project(&manifest).map_err(|e| e.to_string())?;
-    if emit_rust {
+    if output != Output::Atlas {
         use std::io::Write as _;
-        let source = byard_compiler::aot::emit_rust(&program)?;
+        let source = if output == Output::Window {
+            byard_compiler::aot::emit_window(&program)?
+        } else {
+            byard_compiler::aot::emit_rust(&program)?
+        };
         return std::io::stdout()
             .lock()
             .write_all(source.as_bytes())
@@ -158,7 +168,7 @@ mod tests {
         .unwrap();
         std::fs::write(src.join("icon.svg"), SQUARE).unwrap();
 
-        run(Some(&dir), false).expect("build must succeed on a well-formed project");
+        run(Some(&dir), Output::Atlas).expect("build must succeed on a well-formed project");
 
         let table = std::fs::read_to_string(dir.join(".byard/generated/vector_atlas.rs")).unwrap();
         assert!(
@@ -193,7 +203,7 @@ mod tests {
         )
         .unwrap();
 
-        let err = run(Some(&dir), false).expect_err("a dynamic asset must fail the build");
+        let err = run(Some(&dir), Output::Atlas).expect_err("a dynamic asset must fail the build");
         assert!(err.contains("vector asset error"), "{err}");
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -219,3 +219,40 @@ fn static_labels_compile_without_state_or_actions() {
         String::from_utf8_lossy(&result.stderr)
     );
 }
+
+#[test]
+fn window_mode_emits_an_entry_point_and_rejects_conflicting_modes() {
+    let project = Project::new("window");
+    let file = project.0.join("counter.byd");
+    fs::write(&file, SOURCE).unwrap();
+    let build = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_byard-cli"))
+            .args(["build", "--emit-window"])
+            .args(extra)
+            .arg(&file)
+            .output()
+            .unwrap()
+    };
+    let output = build(&[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let source = String::from_utf8(output.stdout).unwrap();
+    assert!(source.contains("fn main()"));
+    assert!(source.contains("byard_platform::aot::run("));
+    assert!(!source.contains("byard_compiler"));
+    let conflict = build(&["--emit-rust"]);
+    assert!(!conflict.status.success());
+    assert_eq!(conflict.stdout, b"");
+    fs::write(
+        file.as_path(),
+        "View Main() { Row { Text(\"unsupported\") } }",
+    )
+    .unwrap();
+    let unsupported = build(&[]);
+    assert!(!unsupported.status.success());
+    assert_eq!(unsupported.stdout, b"");
+    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("error[aot]"));
+}

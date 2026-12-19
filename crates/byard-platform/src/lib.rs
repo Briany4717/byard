@@ -17,6 +17,7 @@
 //! by default). With it on, it costs nothing while no assistive technology is
 //! connected. See `access`.
 
+pub mod aot;
 mod clipboard;
 pub mod cursor;
 #[cfg(target_os = "macos")]

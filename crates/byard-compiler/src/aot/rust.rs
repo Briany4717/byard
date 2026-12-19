@@ -5,35 +5,59 @@ use super::{Action, AssignOp, Node, Part, View};
 use std::fmt::Write as _;
 
 pub(super) fn emit(view: &View<'_>) -> String {
-    let mut out = String::from("pub const SCHEMA: u32 = 1;\n");
+    let mut out = String::from("/// Native interface version.\npub const SCHEMA: u32 = 1;\n");
     let _ = writeln!(
         out,
-        "pub const EDITION: &str = {:?};",
+        "/// Source language edition.\npub const EDITION: &str = {:?};",
         view.edition.as_str()
     );
     out.push_str(
         r"
+/// One row of the compiled view.
 pub enum Node<'a> {
-    Text { label: std::fmt::Arguments<'a>, row: Option<(usize, &'static str)> },
-    Button { label: std::fmt::Arguments<'a>, action: usize },
+    /// A noninteractive label.
+    Text {
+        /// Formatted during the visit.
+        label: std::fmt::Arguments<'a>,
+        /// Loop site and key for repeated rows.
+        row: Option<(usize, &'static str)>,
+    },
+    /// A tappable row.
+    Button {
+        /// Formatted during the visit.
+        label: std::fmt::Arguments<'a>,
+        /// Identifier passed to the tap handler.
+        action: usize,
+    },
 }
+/// Result of an action.
 pub struct Update {
+    /// Whether state changed.
     pub changed: bool,
+    /// Source byte range of an overflowing assignment.
     pub overflow: Option<std::ops::Range<u32>>,
 }
 ",
     );
+    // Default on arrays is only available through length 32.
+    let derive_default = view.initial.len() <= 32 && view.initial.iter().all(|n| *n == 0);
+    out.push_str("/// Integer state of one mounted view.\n");
+    if derive_default {
+        out.push_str("#[derive(Default)]\n");
+    }
     let _ = writeln!(
         out,
         "pub struct View {{ state: [i64; {}] }}",
         view.initial.len()
     );
-    let _ = writeln!(
-        out,
-        "impl Default for View {{ fn default() -> Self {{ Self {{ state: {:?} }} }} }}",
-        view.initial
-    );
-    out.push_str("impl View {\n    pub fn state(&self) -> &[i64] { &self.state }\n    pub fn visit(&self, mut send: impl FnMut(Node<'_>)) {\n");
+    if !derive_default {
+        let _ = writeln!(
+            out,
+            "impl Default for View {{ fn default() -> Self {{ Self {{ state: {:?} }} }} }}",
+            view.initial
+        );
+    }
+    out.push_str("impl View {\n    /// Read state in declaration order.\n    #[must_use]\n    pub fn state(&self) -> &[i64] { &self.state }\n    /// Visit rows in source order.\n    pub fn visit(&self, mut send: impl FnMut(Node<'_>)) {\n");
     for (index, node) in view.nodes.iter().enumerate() {
         match node {
             Node::Text(parts) => {
@@ -61,7 +85,7 @@ pub struct Update {
             }
         }
     }
-    out.push_str("    }\n    pub fn tap(&mut self, action: usize) -> Option<Update> {\n        match action {\n");
+    out.push_str("    }\n    /// Apply a button action, returning None for an unknown ID.\n    pub fn tap(&mut self, action: usize) -> Option<Update> {\n        match action {\n");
     for (index, action) in view.actions.iter().enumerate() {
         emit_action(&mut out, index, action, view.edition.saturates());
     }

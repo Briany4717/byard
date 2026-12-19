@@ -95,11 +95,14 @@ enum Command {
         /// The project directory. Defaults to the current project.
         path: Option<PathBuf>,
     },
-    /// Bake the AOT vector atlas for the project (RFC-0009 §4).
+    /// Bake vector assets or emit native Rust for a supported Byld view.
     Build {
         /// Emit a strict native Rust view module on stdout instead of baking vectors.
         #[arg(long)]
         emit_rust: bool,
+        /// Emit a complete Rust entry point for a native Byard window on stdout.
+        #[arg(long, conflicts_with = "emit_rust")]
+        emit_window: bool,
         /// Path to a `.byd` file or project dir. Defaults to `byard.toml`.
         file: Option<PathBuf>,
     },
@@ -542,13 +545,6 @@ pub fn main() {
     let matches = <Cli as clap::CommandFactory>::command().get_matches();
     let cli =
         <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-    let rust_output = matches!(
-        cli.command,
-        Command::Build {
-            emit_rust: true,
-            ..
-        }
-    );
     let result = match cli.command {
         Command::New { name } => commands::new::run(&name),
         Command::Dev {
@@ -575,7 +571,29 @@ pub fn main() {
             }
         }
         Command::Fix { path } => commands::fix::run(path.as_deref()),
-        Command::Build { file, emit_rust } => commands::build::run(file.as_deref(), emit_rust),
+        Command::Build {
+            file,
+            emit_rust,
+            emit_window,
+        } => {
+            use commands::build::Output;
+            let output = if emit_window {
+                Output::Window
+            } else if emit_rust {
+                Output::Module
+            } else {
+                Output::Atlas
+            };
+            commands::build::run(file.as_deref(), output).map_err(|message| {
+                if output == Output::Atlas {
+                    message
+                } else {
+                    // Keep redirected Rust output empty on any failure.
+                    eprintln!("{message}");
+                    String::new()
+                }
+            })
+        }
         Command::Bundle {
             path,
             bin,
@@ -697,11 +715,7 @@ pub fn main() {
         // An empty message is a silent failure sentinel (e.g. `check` already
         // printed rustc-style diagnostics), just set the exit code.
         if !e.is_empty() {
-            if rust_output {
-                eprintln!("{e}");
-            } else {
-                style::err(&e);
-            }
+            style::err(&e);
         }
         std::process::exit(1);
     }

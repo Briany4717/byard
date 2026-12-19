@@ -64,12 +64,14 @@ impl<'a> Lower<'a> {
                     .map(|e| self.action(e, env, depth + 1))
                     .transpose()?
                     .unwrap_or_default();
-                let cond_code = if test.optional {
-                    format!("matches!({}, Some(true))", self.expressions.code(test))
+                let test_code = self.expressions.code(test);
+                if test.optional {
+                    Ok(format!(
+                        "if matches!({test_code}, Some(true)) {{ {yes} }} else {{ {no} }}\n"
+                    ))
                 } else {
-                    self.expressions.code(test).to_owned()
-                };
-                Ok(format!("if {cond_code} {{ {yes} }} else {{ {no} }}\n"))
+                    Ok(format!("if {test_code} {{ {yes} }} else {{ {no} }}\n"))
+                }
             }
             Expr::Call { callee, args, .. } if args.is_empty() => {
                 let Expr::Ident(name, _) = &**callee else {
@@ -93,7 +95,6 @@ impl<'a> Lower<'a> {
                         "push" | "removeAt" | "insertAt" | "updateAt"
                     )
                 {
-                    let place = self.expressions.code(slot).to_owned();
                     let elem_kind = elem.to_kind();
                     if args.iter().any(|a| a.bind || a.name.is_some()) {
                         return Err(error);
@@ -108,10 +109,14 @@ impl<'a> Lower<'a> {
                             if item.kind != elem_kind || item.optional {
                                 return Err(error);
                             }
-                            let code = self.expressions.owned(item);
-                            Ok(format!(
-                                "{{ let _item = {code}; {place}.to_mut().push(_item); update.changed=true; }}\n"
-                            ))
+                            let mut out = String::from("{ let _item = ");
+                            out.push_str(&self.expressions.owned(item));
+                            let place = self.expressions.code(slot);
+                            let _ = writeln!(
+                                out,
+                                "; {place}.to_mut().push(_item); update.changed=true; }}"
+                            );
+                            Ok(out)
                         }
                         ("removeAt", [arg]) => {
                             let idx = self.expressions.compile_in(
@@ -122,6 +127,7 @@ impl<'a> Lower<'a> {
                             if idx.kind != Kind::Int || idx.optional {
                                 return Err(error);
                             }
+                            let place = self.expressions.code(slot);
                             let code = self.expressions.code(idx);
                             Ok(format!(
                                 "if let Ok(_i) = usize::try_from({code}) && _i < {place}.len() {{ {place}.to_mut().remove(_i); update.changed=true; }}\n"
@@ -136,7 +142,6 @@ impl<'a> Lower<'a> {
                             if idx.kind != Kind::Int || idx.optional {
                                 return Err(error);
                             }
-                            let idx_code = self.expressions.code(idx).to_owned();
                             let item = self.expressions.compile_in(
                                 &item_arg.value,
                                 &env.values,
@@ -145,10 +150,15 @@ impl<'a> Lower<'a> {
                             if item.kind != elem_kind || item.optional {
                                 return Err(error);
                             }
-                            let item_code = self.expressions.owned(item);
-                            Ok(format!(
-                                "{{ let _i = {idx_code}; let _item = {item_code}; if let Ok(_i) = usize::try_from(_i) && _i <= {place}.len() {{ {place}.to_mut().insert(_i, _item); update.changed=true; }} }}\n"
-                            ))
+                            let mut out =
+                                format!("{{ let _i = {}; let _item = ", self.expressions.code(idx));
+                            out.push_str(&self.expressions.owned(item));
+                            let place = self.expressions.code(slot);
+                            let _ = writeln!(
+                                out,
+                                "; if let Ok(_i) = usize::try_from(_i) && _i <= {place}.len() {{ {place}.to_mut().insert(_i, _item); update.changed=true; }} }}"
+                            );
+                            Ok(out)
                         }
                         ("updateAt", [idx_arg, item_arg]) => {
                             let idx = self.expressions.compile_in(
@@ -159,7 +169,6 @@ impl<'a> Lower<'a> {
                             if idx.kind != Kind::Int || idx.optional {
                                 return Err(error);
                             }
-                            let idx_code = self.expressions.code(idx).to_owned();
                             let item = self.expressions.compile_in(
                                 &item_arg.value,
                                 &env.values,
@@ -168,10 +177,15 @@ impl<'a> Lower<'a> {
                             if item.kind != elem_kind || item.optional {
                                 return Err(error);
                             }
-                            let item_code = self.expressions.owned(item);
-                            Ok(format!(
-                                "{{ let _i = {idx_code}; let _item = {item_code}; if let Ok(_i) = usize::try_from(_i) && _i < {place}.len() && {place}[_i] != _item {{ update.changed=true; {place}.to_mut()[_i]=_item; }} }}\n"
-                            ))
+                            let mut out =
+                                format!("{{ let _i = {}; let _item = ", self.expressions.code(idx));
+                            out.push_str(&self.expressions.owned(item));
+                            let place = self.expressions.code(slot);
+                            let _ = writeln!(
+                                out,
+                                "; if let Ok(_i) = usize::try_from(_i) && _i < {place}.len() && {place}[_i] != _item {{ update.changed=true; {place}.to_mut()[_i]=_item; }} }}"
+                            );
+                            Ok(out)
                         }
                         _ => Err(error),
                     };
@@ -268,14 +282,12 @@ impl<'a> Lower<'a> {
         let Kind::List(elem) = slot.kind else {
             return Err(error);
         };
-        let list_place = self.expressions.code(slot).to_owned();
         let index = self
             .expressions
             .compile_in(index_expr, &env.values, Some(Kind::Int))?;
         if index.kind != Kind::Int || index.optional {
             return Err((index_expr.span(), "expected an integer list index"));
         }
-        let idx_code = self.expressions.code(index).to_owned();
         let mut cur = elem.to_kind();
         let mut suffix = String::new();
         for segment in fields {
@@ -301,16 +313,27 @@ impl<'a> Lower<'a> {
                 "optional value cannot be stored in a non-optional list element",
             ));
         }
-        let target_read = format!("{list_place}[_idx]{suffix}");
-        let body = if matches!(cur, Kind::Str | Kind::Record(_) | Kind::List(_)) {
+        if matches!(cur, Kind::Str | Kind::Record(_) | Kind::List(_)) {
             if op != AssignOp::Assign || cur != rhs.kind {
                 return Err(error);
             }
-            format!(
-                "let next={}; if {target_read}!=next {{ update.changed=true; {list_place}.to_mut()[_idx]{suffix}=next; }}",
-                self.expressions.owned(rhs)
-            )
-        } else if op == AssignOp::Assign {
+            let mut out = format!(
+                "if let Ok(_idx) = usize::try_from({}) && _idx < {}.len() {{ let next=",
+                self.expressions.code(index),
+                self.expressions.code(slot)
+            );
+            out.push_str(&self.expressions.owned(rhs));
+            let list_place = self.expressions.code(slot);
+            let _ = writeln!(
+                out,
+                "; if {list_place}[_idx]{suffix}!=next {{ update.changed=true; {list_place}.to_mut()[_idx]{suffix}=next; }} }}"
+            );
+            return Ok(out);
+        }
+        let list_place = self.expressions.code(slot);
+        let idx_code = self.expressions.code(index);
+        let target_read = format!("{list_place}[_idx]{suffix}");
+        let body = if op == AssignOp::Assign {
             if cur != rhs.kind {
                 return Err(error);
             }

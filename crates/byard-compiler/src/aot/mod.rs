@@ -22,7 +22,7 @@ type Failure = (Span, &'static str);
 struct Bindings<'a> {
     values: Scope<'a>,
     writable: HashSet<Symbol>,
-    list_literals: HashMap<String, &'a [Expr]>,
+    list_literals: HashMap<usize, &'a [Expr]>,
     callbacks: HashMap<Symbol, &'a Expr>,
 }
 
@@ -178,10 +178,9 @@ impl<'a> Lower<'a> {
                     .expressions
                     .compile_in(&arg.value, &parent.values, expected)?;
                 if param.bind
-                    && let Some(&items) = parent.list_literals.get(self.expressions.code(val))
+                    && let Some(&items) = parent.list_literals.get(&val.code)
                 {
-                    env.list_literals
-                        .insert(self.expressions.code(val).to_owned(), items);
+                    env.list_literals.insert(val.code, items);
                 }
                 val
             } else if let Some(default) = &param.default {
@@ -287,9 +286,9 @@ impl<'a> Lower<'a> {
                 self.expressions.rust_type(value.kind),
                 value.code,
             ));
-            let slot_val = self.expressions.place(value.kind, place.as_str());
+            let slot_val = self.expressions.place(value.kind, place);
             if let Expr::Array(items, _) = init {
-                env.list_literals.insert(place, items.as_slice());
+                env.list_literals.insert(slot_val.code, items.as_slice());
             }
             slot_val
         } else {
@@ -405,9 +404,7 @@ impl<'a> Lower<'a> {
                     return Err((iter.span(), "expected a list"));
                 };
                 let literal_items = if iter_val.place {
-                    env.list_literals
-                        .get(self.expressions.code(iter_val))
-                        .copied()
+                    env.list_literals.get(&iter_val.code).copied()
                 } else if let Expr::Array(items, _) = iter {
                     Some(items.as_slice())
                 } else {

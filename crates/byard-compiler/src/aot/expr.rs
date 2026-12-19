@@ -595,24 +595,29 @@ impl<'a> Expressions<'a> {
                     return Err(error);
                 }
                 let any_opt = yes.optional || no.optional;
-                let cond_code = if cond.optional {
-                    format!("matches!({}, Some(true))", self.code(cond))
+                let mut text = String::from("(if ");
+                if cond.optional {
+                    let _ = write!(text, "matches!({}, Some(true))", self.code(cond));
                 } else {
-                    self.code(cond).to_owned()
-                };
-                let yes_code = self.owned(yes).into_owned();
-                let no_code = self.owned(no).into_owned();
-                let yes_wrapped = if any_opt && !yes.optional {
-                    format!("Some({yes_code})")
+                    text.push_str(self.code(cond));
+                }
+                text.push_str(" { ");
+                if any_opt && !yes.optional {
+                    text.push_str("Some(");
+                    text.push_str(&self.owned(yes));
+                    text.push(')');
                 } else {
-                    yes_code
-                };
-                let no_wrapped = if any_opt && !no.optional {
-                    format!("Some({no_code})")
+                    text.push_str(&self.owned(yes));
+                }
+                text.push_str(" } else { ");
+                if any_opt && !no.optional {
+                    text.push_str("Some(");
+                    text.push_str(&self.owned(no));
+                    text.push(')');
                 } else {
-                    no_code
-                };
-                let text = format!("(if {cond_code} {{ {yes_wrapped} }} else {{ {no_wrapped} }})");
+                    text.push_str(&self.owned(no));
+                }
+                text.push_str(" })");
                 if any_opt {
                     Ok(self.value_opt(yes.kind, text))
                 } else {
@@ -692,15 +697,19 @@ impl<'a> Expressions<'a> {
             if left.kind != right.kind {
                 return Err(error);
             }
-            let left_code = self.owned(left).into_owned();
-            let right_code = self.owned(right).into_owned();
-            return if right.optional {
-                Ok(self.value_opt(left.kind, format!("({left_code}).or_else(|| {right_code})")))
+            let mut text = String::from("(");
+            text.push_str(&self.owned(left));
+            if right.optional {
+                text.push_str(").or_else(|| ");
             } else {
-                Ok(self.value(
-                    left.kind,
-                    format!("({left_code}).unwrap_or_else(|| {right_code})"),
-                ))
+                text.push_str(").unwrap_or_else(|| ");
+            }
+            text.push_str(&self.owned(right));
+            text.push(')');
+            return if right.optional {
+                Ok(self.value_opt(left.kind, text))
+            } else {
+                Ok(self.value(left.kind, text))
             };
         }
         let left = self.compile_in(lhs, scope, None)?;
@@ -713,31 +722,29 @@ impl<'a> Expressions<'a> {
             && right.kind.is_scalar()
         {
             if left.optional || right.optional {
-                let a = if left.optional {
-                    self.owned(left).into_owned()
+                let mut text = String::from("match (");
+                if left.optional {
+                    text.push_str(&self.owned(left));
                 } else {
-                    format!("Some({})", self.code(left))
-                };
-                let b = if right.optional {
-                    self.owned(right).into_owned()
+                    text.push_str(self.code(left));
+                }
+                text.push_str(", ");
+                if right.optional {
+                    text.push_str(&self.owned(right));
                 } else {
-                    format!("Some({})", self.code(right))
-                };
-                let text = if left.optional && right.optional {
-                    format!(
-                        "match ({a}, {b}) {{ (Some(_a), Some(_b)) => Some(Str::Owned(format!(\"{{}}{{}}\", _a, _b))), _ => None }}"
-                    )
+                    text.push_str(self.code(right));
+                }
+                let pattern = if left.optional && right.optional {
+                    "(Some(_a), Some(_b))"
                 } else if left.optional {
-                    format!(
-                        "match ({a}, {}) {{ (Some(_a), _b) => Some(Str::Owned(format!(\"{{}}{{}}\", _a, _b))), _ => None }}",
-                        self.code(right)
-                    )
+                    "(Some(_a), _b)"
                 } else {
-                    format!(
-                        "match ({}, {b}) {{ (_a, Some(_b)) => Some(Str::Owned(format!(\"{{}}{{}}\", _a, _b))), _ => None }}",
-                        self.code(left)
-                    )
+                    "(_a, Some(_b))"
                 };
+                let _ = write!(
+                    text,
+                    ") {{ {pattern} => Some(Str::Owned(format!(\"{{}}{{}}\", _a, _b))), _ => None }}"
+                );
                 return Ok(self.value_opt(Kind::Str, text));
             }
             let text = format!(
@@ -796,19 +803,23 @@ impl<'a> Expressions<'a> {
                 return Err(error);
             }
             if left.optional || right.optional {
-                let a = if left.optional {
-                    self.code(left).to_owned()
+                let (a_pre, a_post) = if left.optional {
+                    ("", "")
                 } else {
-                    format!("Some({})", self.code(left))
+                    ("Some(", ")")
                 };
-                let b = if right.optional {
-                    self.code(right).to_owned()
+                let (b_pre, b_post) = if right.optional {
+                    ("", "")
                 } else {
-                    format!("Some({})", self.code(right))
+                    ("Some(", ")")
                 };
                 return Ok(self.value_opt(
                     Kind::Int,
-                    format!("match ({a}, {b}) {{ (Some(_a), Some(_b)) => Some(_a.{method}(_b)), _ => None }}"),
+                    format!(
+                        "match ({a_pre}{}{a_post}, {b_pre}{}{b_post}) {{ (Some(_a), Some(_b)) => Some(_a.{method}(_b)), _ => None }}",
+                        self.code(left),
+                        self.code(right),
+                    ),
                 ));
             }
             let text = format!("({}).{method}({})", self.code(left), self.code(right));
@@ -821,20 +832,22 @@ impl<'a> Expressions<'a> {
                 _ => "wrapping_rem",
             };
             if left.optional || right.optional {
-                let a = if left.optional {
-                    self.code(left).to_owned()
+                let (a_pre, a_post) = if left.optional {
+                    ("", "")
                 } else {
-                    format!("Some({})", self.code(left))
+                    ("Some(", ")")
                 };
-                let b = if right.optional {
-                    self.code(right).to_owned()
+                let (b_pre, b_post) = if right.optional {
+                    ("", "")
                 } else {
-                    format!("Some({})", self.code(right))
+                    ("Some(", ")")
                 };
                 return Ok(self.value_opt(
                     Kind::Int,
                     format!(
-                        "match ({a}, {b}) {{ (Some(_a), Some(_b)) => Some(if _b == 0 {{ 0 }} else {{ _a.{method}(_b) }}), _ => None }}"
+                        "match ({a_pre}{}{a_post}, {b_pre}{}{b_post}) {{ (Some(_a), Some(_b)) => Some(if _b == 0 {{ 0 }} else {{ _a.{method}(_b) }}), _ => None }}",
+                        self.code(left),
+                        self.code(right),
                     ),
                 ));
             }
@@ -857,24 +870,38 @@ impl<'a> Expressions<'a> {
             _ => return Err(error),
         };
         if left.optional || right.optional {
-            let a = if left.optional {
-                self.owned(left).into_owned()
+            let eq = matches!(op, BinOp::Eq | BinOp::Ne);
+            let mut text = if eq {
+                String::from("((")
             } else {
-                format!("Some({})", self.owned(left))
+                String::from("matches!((")
             };
-            let b = if right.optional {
-                self.owned(right).into_owned()
+            if left.optional {
+                text.push_str(&self.owned(left));
             } else {
-                format!("Some({})", self.owned(right))
-            };
-            if matches!(op, BinOp::Eq | BinOp::Ne) {
-                return Ok(self.value(Kind::Bool, format!("(({a}) {operator} ({b}))")));
+                text.push_str("Some(");
+                text.push_str(&self.owned(left));
+                text.push(')');
             }
-            // In the interpreter, ordering against `Unit` is always `false`.
-            return Ok(self.value(
-                Kind::Bool,
-                format!("matches!(({a}, {b}), (Some(_a), Some(_b)) if _a {operator} _b)"),
-            ));
+            if eq {
+                let _ = write!(text, ") {operator} (");
+            } else {
+                text.push_str(", ");
+            }
+            if right.optional {
+                text.push_str(&self.owned(right));
+            } else {
+                text.push_str("Some(");
+                text.push_str(&self.owned(right));
+                text.push(')');
+            }
+            if eq {
+                text.push_str("))");
+            } else {
+                // In the interpreter, ordering against `Unit` is always `false`.
+                let _ = write!(text, "), (Some(_a), Some(_b)) if _a {operator} _b)");
+            }
+            return Ok(self.value(Kind::Bool, text));
         }
         let text = format!("(({}) {operator} ({}))", self.code(left), self.code(right));
         Ok(self.value(Kind::Bool, text))
@@ -1040,14 +1067,14 @@ impl<'a> Expressions<'a> {
                 if item.kind != elem_kind {
                     return Err(err);
                 }
-                let item_code = self.owned(item).into_owned();
+                let mut text = String::from("{ let _item = ");
+                text.push_str(&self.owned(item));
                 let vec_code = self.vec_from_list(base_val, elem);
-                self.value(
-                    Kind::List(elem),
-                    format!(
-                        "{{ let _item = {item_code}; let mut _v = {vec_code}; _v.push(_item); std::borrow::Cow::<[{elem_ty}]>::Owned(_v) }}"
-                    ),
-                )
+                let _ = write!(
+                    text,
+                    "; let mut _v = {vec_code}; _v.push(_item); std::borrow::Cow::<[{elem_ty}]>::Owned(_v) }}"
+                );
+                self.value(Kind::List(elem), text)
             }
             "removeAt" => {
                 let [arg] = args else { return Err(err) };
@@ -1058,12 +1085,12 @@ impl<'a> Expressions<'a> {
                 if idx.kind != Kind::Int {
                     return Err(err);
                 }
-                let idx_code = self.code(idx).to_owned();
                 let vec_code = self.vec_from_list(base_val, elem);
                 self.value(
                     Kind::List(elem),
                     format!(
-                        "{{ let _i = {idx_code}; let mut _v = {vec_code}; if let Ok(_i) = usize::try_from(_i) && _i < _v.len() {{ _v.remove(_i); }} std::borrow::Cow::<[{elem_ty}]>::Owned(_v) }}"
+                        "{{ let _i = {}; let mut _v = {vec_code}; if let Ok(_i) = usize::try_from(_i) && _i < _v.len() {{ _v.remove(_i); }} std::borrow::Cow::<[{elem_ty}]>::Owned(_v) }}",
+                        self.code(idx)
                     ),
                 )
             }
@@ -1082,15 +1109,14 @@ impl<'a> Expressions<'a> {
                 if idx.kind != Kind::Int || item.kind != elem_kind {
                     return Err(err);
                 }
-                let idx_code = self.code(idx).to_owned();
-                let item_code = self.owned(item).into_owned();
+                let mut text = format!("{{ let _i = {}; let _item = ", self.code(idx));
+                text.push_str(&self.owned(item));
                 let vec_code = self.vec_from_list(base_val, elem);
-                self.value(
-                    Kind::List(elem),
-                    format!(
-                        "{{ let _i = {idx_code}; let _item = {item_code}; let mut _v = {vec_code}; if let Ok(_i) = usize::try_from(_i) && _i <= _v.len() {{ _v.insert(_i, _item); }} std::borrow::Cow::<[{elem_ty}]>::Owned(_v) }}"
-                    ),
-                )
+                let _ = write!(
+                    text,
+                    "; let mut _v = {vec_code}; if let Ok(_i) = usize::try_from(_i) && _i <= _v.len() {{ _v.insert(_i, _item); }} std::borrow::Cow::<[{elem_ty}]>::Owned(_v) }}"
+                );
+                self.value(Kind::List(elem), text)
             }
             "updateAt" => {
                 let [idx_arg, item_arg] = args else {
@@ -1107,15 +1133,14 @@ impl<'a> Expressions<'a> {
                 if idx.kind != Kind::Int || item.kind != elem_kind {
                     return Err(err);
                 }
-                let idx_code = self.code(idx).to_owned();
-                let item_code = self.owned(item).into_owned();
+                let mut text = format!("{{ let _i = {}; let _item = ", self.code(idx));
+                text.push_str(&self.owned(item));
                 let vec_code = self.vec_from_list(base_val, elem);
-                self.value(
-                    Kind::List(elem),
-                    format!(
-                        "{{ let _i = {idx_code}; let _item = {item_code}; let mut _v = {vec_code}; if let Ok(_i) = usize::try_from(_i) && _i < _v.len() {{ _v[_i] = _item; }} std::borrow::Cow::<[{elem_ty}]>::Owned(_v) }}"
-                    ),
-                )
+                let _ = write!(
+                    text,
+                    "; let mut _v = {vec_code}; if let Ok(_i) = usize::try_from(_i) && _i < _v.len() {{ _v[_i] = _item; }} std::borrow::Cow::<[{elem_ty}]>::Owned(_v) }}"
+                );
+                self.value(Kind::List(elem), text)
             }
             "reverse" => {
                 if !args.is_empty() {
@@ -1155,14 +1180,14 @@ impl<'a> Expressions<'a> {
                 if n.kind != Kind::Int {
                     return Err(err);
                 }
-                let n_code = self.code(n).to_owned();
-                let bind = self.bind_borrowed_list(base_val);
                 let copy_item = self.copy_item_expr(elem, "_v");
+                let bind = self.bind_borrowed_list(base_val);
                 let iter_method = if method == "take" { "take" } else { "skip" };
                 self.value(
                     Kind::List(elem),
                     format!(
-                        "{{ let _n = usize::try_from(({n_code}).max(0)).unwrap_or(usize::MAX); {bind} std::borrow::Cow::<[{elem_ty}]>::Owned(_xs.iter().{iter_method}(_n).map(|_v| {copy_item}).collect()) }}"
+                        "{{ let _n = usize::try_from(({}).max(0)).unwrap_or(usize::MAX); {bind} std::borrow::Cow::<[{elem_ty}]>::Owned(_xs.iter().{iter_method}(_n).map(|_v| {copy_item}).collect()) }}",
+                        self.code(n)
                     ),
                 )
             }
@@ -1179,8 +1204,7 @@ impl<'a> Expressions<'a> {
                 if start.kind != Kind::Int {
                     return Err(err);
                 }
-                let start_code = self.code(start).to_owned();
-                let end_code = if let Some(b) = end_arg {
+                let end_val = if let Some(b) = end_arg {
                     let end = need_concrete(
                         self.compile_in(&b.value, scope, Some(Kind::Int))?,
                         b.value.span(),
@@ -1188,22 +1212,24 @@ impl<'a> Expressions<'a> {
                     if end.kind != Kind::Int {
                         return Err(err);
                     }
-                    Some(self.code(end).to_owned())
+                    Some(end)
                 } else {
                     None
                 };
-                let bind = self.bind_borrowed_list(base_val);
                 let copy_item = self.copy_item_expr(elem, "_v");
-                let end_stmt = match end_code {
-                    Some(e) => format!(
-                        "let _b = usize::try_from(({e}).max(0)).unwrap_or(_len).min(_len).max(_a);"
+                let bind = self.bind_borrowed_list(base_val);
+                let end_stmt = match end_val {
+                    Some(end) => format!(
+                        "let _b = usize::try_from(({}).max(0)).unwrap_or(_len).min(_len).max(_a);",
+                        self.code(end)
                     ),
                     None => "let _b = _len;".to_owned(),
                 };
                 self.value(
                     Kind::List(elem),
                     format!(
-                        "{{ {bind} let _len = _xs.len(); let _a = usize::try_from(({start_code}).max(0)).unwrap_or(_len).min(_len); {end_stmt} std::borrow::Cow::<[{elem_ty}]>::Owned(_xs[_a.._b].iter().map(|_v| {copy_item}).collect()) }}"
+                        "{{ {bind} let _len = _xs.len(); let _a = usize::try_from(({}).max(0)).unwrap_or(_len).min(_len); {end_stmt} std::borrow::Cow::<[{elem_ty}]>::Owned(_xs[_a.._b].iter().map(|_v| {copy_item}).collect()) }}",
+                        self.code(start)
                     ),
                 )
             }
@@ -1229,12 +1255,11 @@ impl<'a> Expressions<'a> {
                 if needle.kind != elem_kind {
                     return Err(err);
                 }
-                let needle_code = self.owned(needle).into_owned();
+                let mut text = String::from("{ let _needle = ");
+                text.push_str(&self.owned(needle));
                 let bind = self.bind_borrowed_list(base_val);
-                self.value(
-                    Kind::Bool,
-                    format!("{{ let _needle = {needle_code}; {bind} _xs.iter().any(|_x| _x == &_needle) }}"),
-                )
+                let _ = write!(text, "; {bind} _xs.iter().any(|_x| _x == &_needle) }}");
+                self.value(Kind::Bool, text)
             }
             "indexOf" => {
                 let [arg] = args else { return Err(err) };
@@ -1245,14 +1270,14 @@ impl<'a> Expressions<'a> {
                 if needle.kind != elem_kind {
                     return Err(err);
                 }
-                let needle_code = self.owned(needle).into_owned();
+                let mut text = String::from("{ let _needle = ");
+                text.push_str(&self.owned(needle));
                 let bind = self.bind_borrowed_list(base_val);
-                self.value(
-                    Kind::Int,
-                    format!(
-                        "{{ let _needle = {needle_code}; {bind} _xs.iter().position(|_x| _x == &_needle).and_then(|_i| i64::try_from(_i).ok()).unwrap_or(-1) }}"
-                    ),
-                )
+                let _ = write!(
+                    text,
+                    "; {bind} _xs.iter().position(|_x| _x == &_needle).and_then(|_i| i64::try_from(_i).ok()).unwrap_or(-1) }}"
+                );
+                self.value(Kind::Int, text)
             }
             "sum" => {
                 if !args.is_empty() || elem != ElemKind::Int {
@@ -1280,7 +1305,8 @@ impl<'a> Expressions<'a> {
                 if sep.kind != Kind::Str {
                     return Err(err);
                 }
-                let sep_code = self.owned(sep).into_owned();
+                let mut text = String::from("{ let _sep = ");
+                text.push_str(&self.owned(sep));
                 let bind = self.bind_borrowed_list(base_val);
                 let push_item = match elem {
                     ElemKind::Int => {
@@ -1290,12 +1316,11 @@ impl<'a> Expressions<'a> {
                     ElemKind::Str => "_out.push_str(_x);",
                     ElemKind::Record(_) => "",
                 };
-                self.value(
-                    Kind::Str,
-                    format!(
-                        "{{ let _sep = {sep_code}; {bind} let mut _out = String::new(); for (_i, _x) in _xs.iter().enumerate() {{ if _i > 0 {{ _out.push_str(&_sep); }} {push_item} }} Str::Owned(_out) }}"
-                    ),
-                )
+                let _ = write!(
+                    text,
+                    "; {bind} let mut _out = String::new(); for (_i, _x) in _xs.iter().enumerate() {{ if _i > 0 {{ _out.push_str(&_sep); }} {push_item} }} Str::Owned(_out) }}"
+                );
+                self.value(Kind::Str, text)
             }
             "get" => {
                 let [arg] = args else { return Err(err) };
@@ -1306,13 +1331,13 @@ impl<'a> Expressions<'a> {
                 if idx.kind != Kind::Int {
                     return Err(err);
                 }
-                let idx_code = self.code(idx).to_owned();
-                let bind = self.bind_borrowed_list(base_val);
                 let copy_item = self.copy_item_expr(elem, "_v");
+                let bind = self.bind_borrowed_list(base_val);
                 self.value_opt(
                     elem_kind,
                     format!(
-                        "{{ let _i = {idx_code}; {bind} usize::try_from(_i).ok().and_then(|_i| _xs.get(_i).map(|_v| {copy_item})) }}"
+                        "{{ let _i = {}; {bind} usize::try_from(_i).ok().and_then(|_i| _xs.get(_i).map(|_v| {copy_item})) }}",
+                        self.code(idx)
                     ),
                 )
             }

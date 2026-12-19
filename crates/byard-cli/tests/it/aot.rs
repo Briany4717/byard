@@ -53,7 +53,7 @@ impl Drop for Project {
     }
 }
 
-fn interpreted(dir: &Path, turns: usize, pointer: bool) -> String {
+fn interpreted(dir: &Path, turns: usize, pointer: bool, taps: &[usize]) -> String {
     let manifest = byard_project::manifest::Manifest::discover(Some(dir)).unwrap();
     let (program, _) = byard_project::deps::resolve_project(&manifest).unwrap();
     let mut interp = Interpreter::new();
@@ -72,12 +72,18 @@ fn interpreted(dir: &Path, turns: usize, pointer: bool) -> String {
             if pointer {
                 use byard_compiler::interp::events::EventKind as CompKind;
                 use byard_core::platform::{EventKind, InputEvent};
-                let (_, _, rect) = interp
+                let mut targets: Vec<_> = interp
                     .router
                     .handler_rects()
                     .into_iter()
-                    .find(|(_, kind, _)| matches!(kind, CompKind::Tap))
-                    .unwrap();
+                    .filter(|(_, kind, _)| matches!(kind, CompKind::Tap))
+                    .collect();
+                let (_, _, rect) = if taps.is_empty() {
+                    targets[0]
+                } else {
+                    targets.sort_by(|a, b| a.2.y.total_cmp(&b.2.y));
+                    targets[taps[turn - 1]]
+                };
                 let pos = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
                 let event = |kind, offset| InputEvent {
                     kind,
@@ -109,7 +115,7 @@ const HOST: &str = r#"
 mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA,4);
+    assert_eq!(native::SCHEMA,5);
     assert_eq!(native::EDITION,std::env::args().nth(1).unwrap());
     let mut view=View::default();
     assert_eq!(view.state(), &[i64::MAX - 1]);
@@ -150,6 +156,17 @@ fn parity_turns(name: &str, source: &str, host: &str, turns: usize) {
 }
 
 fn parity_frames(name: &str, source: &str, host: &str, turns: usize, pointer: bool) {
+    parity_with_taps(name, source, host, turns, pointer, &[]);
+}
+
+fn parity_with_taps(
+    name: &str,
+    source: &str,
+    host: &str,
+    turns: usize,
+    pointer: bool,
+    taps: &[usize],
+) {
     let project = Project::new(name);
     for edition in ["2026", "2027"] {
         let result = project.emit(edition, source);
@@ -158,7 +175,7 @@ fn parity_frames(name: &str, source: &str, host: &str, turns: usize, pointer: bo
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let expected = interpreted(&project.0, turns, pointer);
+        let expected = interpreted(&project.0, turns, pointer, taps);
         fs::write(project.0.join("native.rs"), result.stdout).unwrap();
         fs::write(project.0.join("main.rs"), host).unwrap();
         fs::remove_file(project.0.join("main.byd")).unwrap();
@@ -593,7 +610,7 @@ fn records_and_record_lists_match_interpreted_frames() {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 4);
+    assert_eq!(native::SCHEMA, 5);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -1003,7 +1020,7 @@ View ListSummary(nums: List<Int>, flags: List<Bool>, extra: List<Int>) {
 pub mod native;
 use native::{Key, Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 4);
+    assert_eq!(native::SCHEMA, 5);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1463,7 +1480,7 @@ View FloatBadge(v: Float, extra: Float = 2) {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 4);
+    assert_eq!(native::SCHEMA, 5);
     let mut view = View::default();
     for turn in 0..4 {
         if turn != 0 {
@@ -1651,7 +1668,7 @@ View Main() {
 pub mod native;
 use native::{Node, View};
 fn main() {
-    assert_eq!(native::SCHEMA, 4);
+    assert_eq!(native::SCHEMA, 5);
     let mut view = View::default();
     for turn in 0..3 {
         if turn != 0 {
@@ -1865,7 +1882,7 @@ mod native;
 use native::{Node, View};
 
 fn main() {
-    assert_eq!(native::SCHEMA, 4);
+    assert_eq!(native::SCHEMA, 5);
     assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
     let mut view = View::default();
     for turn in 0..3 {
@@ -1924,6 +1941,140 @@ Column { Text(\"{xs}\") } }",
             assert!(output.stdout.is_empty(), "{source}");
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(stderr.contains(diagnostic), "{source}\n{stderr}");
+        }
+    }
+}
+
+#[test]
+fn keyed_components_keep_state_across_list_edits() {
+    let source = r#"
+type Item = { id: Str, count: Int }
+View Main() {
+    var items: List<Item> = [{ id: "a", count: 10 }, { id: "b", count: 20 }]
+    var step = 0
+    Column {
+        Text("{items[0]?.count ?? 0}")
+        Button("List") => {
+            step++
+            if step == 1 { items = items.push({ id: "c", count: 30 }) }
+            if step == 2 { items = items.removeAt(0) }
+            if step == 3 { items = items.insertAt(0, { id: "a", count: 40 }) }
+            if step == 4 { items = items.reverse() }
+            if step == 5 { items[1].id = "d" }
+        }
+        Counter("outer")
+        Counter("other")
+        for i, item in items key item.id {
+            ItemRow(item.id, i, bind: items)
+        }
+    }
+}
+View ItemRow(id: Str, i: Int, bind xs: List<Item>) {
+    var local = 0
+    Button("row {id}/{local}") => {
+        local++
+        xs[i].count++
+    }
+    Text("parent {xs[i]?.count ?? 0}")
+    Counter(id)
+}
+View Counter(id: Str) {
+    var local = 0
+    Button("counter {id}/{local}") => local++
+}
+ "#;
+    let host = r#"
+mod native;
+use native::{Node, View};
+fn main() {
+    assert_eq!(native::SCHEMA, 5);
+    assert_eq!(native::EDITION, std::env::args().nth(1).unwrap());
+    let mut view = View::default();
+    let taps = [1, 3, 4, 5, 6, 0, 7, 0, 3, 0, 0, 5, 0, 5];
+    let mut actions = Vec::new();
+    let mut original_a = 0;
+    let mut original_b = 0;
+    for turn in 0..=taps.len() {
+        if turn > 0 {
+            assert!(view.tap(actions[taps[turn - 1]]).unwrap().changed);
+        }
+        assert_eq!(view.state().len(), 3);
+        actions.clear();
+        view.visit(|node| match node {
+            Node::Text { label, row } => {
+                if let Some((_, key)) = row {
+                    assert!(matches!(key, native::Key::Str(_)));
+                }
+                println!("{label}");
+            }
+            Node::Button { label, action } => {
+                println!("{label}");
+                actions.push(action);
+            }
+        });
+        if turn == 0 {
+            original_a = actions[3];
+            original_b = actions[5];
+        }
+        if turn >= 8 {
+            assert!(view.tap(original_a).is_none());
+        }
+        if turn == 11 {
+            assert_eq!(actions[5], original_b);
+            assert_ne!(actions[7], original_a);
+        }
+        if turn >= 13 {
+            assert!(view.tap(original_b).is_none());
+        }
+    }
+}
+"#;
+    let taps = [1, 3, 4, 5, 6, 0, 7, 0, 3, 0, 0, 5, 0, 5];
+    parity_with_taps("keyed-state", source, host, taps.len() + 1, true, &taps);
+}
+
+#[test]
+fn rejects_conditional_mounts_of_stateful_row_components() {
+    let source = r#"
+View Main() {
+    Column {
+        for item in [1, 2] key item {
+            when item == 1 { Counter() }
+        }
+    }
+}
+View Counter() {
+    var count = 0
+    Text("{count}")
+}
+"#;
+    let conditional_button = r#"
+View Main() {
+    var count = 0
+    Column {
+        for item in [1, 2] key item {
+            when item == 1 { Button("Tap") => count++ }
+        }
+    }
+}
+"#;
+    let project = Project::new("conditional-row-state");
+    for edition in ["2026", "2027"] {
+        for (fixture, diagnostic) in [
+            (source, "stateful components need a stable mount site"),
+            (
+                conditional_button,
+                "row actions need an unconditional mount site",
+            ),
+        ] {
+            let output = project.emit(edition, fixture);
+            assert!(!output.status.success());
+            assert_eq!(output.stdout, b"");
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                error.contains(&format!("error[aot]: {diagnostic}")),
+                "{error}"
+            );
         }
     }
 }

@@ -2,7 +2,7 @@
 use super::Lower;
 use std::fmt::Write as _;
 
-pub(super) const SCHEMA: u32 = 4;
+pub(super) const SCHEMA: u32 = 5;
 
 const FORMAT_HELPER: &str = r#"
 #[allow(dead_code)]
@@ -115,6 +115,64 @@ fn byld_group_thousands(text: &str) -> String {
 }
 "#;
 
+const ROWS: &str = r"
+enum OwnedKey {
+    Str(Box<str>),
+    Int(i64),
+}
+impl OwnedKey {
+    fn borrowed(&self) -> Key<'_> {
+        match self {
+            Self::Str(key) => Key::Str(key),
+            Self::Int(key) => Key::Int(*key),
+        }
+    }
+}
+struct Rows<T> {
+    keys: Vec<OwnedKey>,
+    visible: Vec<(usize, usize)>,
+    state: Vec<T>,
+    next_token: usize,
+}
+impl<T> Rows<T> {
+    fn new() -> Self {
+        Self { keys: Vec::new(), visible: Vec::new(), state: Vec::new(), next_token: 1 }
+    }
+
+    fn sync<I>(&mut self, items: &[I], key: impl Fn(&I) -> Key<'_>, init: impl Fn() -> T) {
+        if self.keys.len() == items.len()
+            && self.keys.iter().zip(items).all(|(old, item)| old.borrowed() == key(item))
+        {
+            return;
+        }
+        // Move retained state into the new list order and discard retired keys.
+        let mut previous: std::collections::HashMap<_, _> = self.visible.drain(..)
+            .zip(self.state.drain(..))
+            .map(|((item_index, token), state)| (self.keys[item_index].borrowed(), (token, state)))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut keys = Vec::with_capacity(items.len());
+        for (item_index, item) in items.iter().enumerate() {
+            let key = key(item);
+            if seen.insert(key) {
+                let (token, state) = previous.remove(&key).unwrap_or_else(|| {
+                    let token = self.next_token;
+                    self.next_token += 1;
+                    (token, init())
+                });
+                self.visible.push((item_index, token));
+                self.state.push(state);
+            }
+            keys.push(match key {
+                Key::Int(value) => OwnedKey::Int(value),
+                Key::Str(value) => OwnedKey::Str(value.into()),
+            });
+        }
+        self.keys = keys;
+    }
+}
+";
+
 pub(super) fn emit(lower: &Lower<'_>, window: bool) -> String {
     let model = &lower.model;
     let mut out = format!(
@@ -162,6 +220,12 @@ pub type Str = std::borrow::Cow<'static, str>;
 type Style = (Option<f32>, Option<f32>, Option<f32>, Option<[f32; 4]>);
 ",
     );
+    if !model.rows.is_empty() {
+        out.push_str(ROWS);
+    }
+    if !model.actions.is_empty() {
+        let _ = writeln!(out, "const ACTION_COUNT: usize = {};", model.actions.len());
+    }
     if lower.expressions.uses_float_eq() {
         out.push_str("fn byld_float_eq(a: f64, b: f64) -> bool { (a - b).abs() < f64::EPSILON }\n");
     }
@@ -206,7 +270,14 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
     for (name, ty, _) in &model.fields {
         let _ = writeln!(out, "{name}: {ty},");
     }
-    out.push_str("}\n#[allow(unused_parens,clippy::derivable_impls)]\nimpl Default for View { fn default() -> Self { Self { state: [");
+    for (site, ty) in &model.rows {
+        let _ = writeln!(out, "rows_{site}: Rows<{ty}>,");
+    }
+    out.push_str("}\n#[allow(unused_parens,clippy::derivable_impls)]\nimpl Default for View { fn default() -> Self {");
+    if !model.rows.is_empty() {
+        out.push_str("let mut view = ");
+    }
+    out.push_str("Self { state: [");
     for (i, &id) in model.integers.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -218,12 +289,19 @@ fn byld_float_to_int(f: f64) -> Option<i64> {
         let code = lower.expressions.code_by_id(*id);
         let _ = writeln!(out, "{name}: {code},");
     }
+    for (site, _) in &model.rows {
+        let _ = writeln!(out, "rows_{site}: Rows::new(),");
+    }
+    out.push('}');
+    if !model.rows.is_empty() {
+        out.push_str("; view.sync_rows(); view");
+    }
     out.push_str(
-        r"}
+        r"
 }}
 #[allow(unused_parens)]
 impl View {
-    /// Integer slots in mount order.
+    /// Fixed integer slots in mount order. Repeated component state is private.
     #[must_use]
     pub fn state(&self) -> &[i64] { &self.state }
     /// Visit visible nodes in source order.
@@ -238,21 +316,35 @@ impl View {
     out.push_str(&model.visit);
     out.push_str("}\n");
     out.push_str(&model.methods);
+    if !model.rows.is_empty() {
+        let _ = writeln!(out, "fn sync_rows(&mut self) {{ {} }}", model.sync_rows);
+    }
     out.push_str(
         r"
     /// Apply a button action, returning None for an unknown ID.
-    #[allow(unused_mut)]
+    #[allow(unused_mut, unused_variables)]
     pub fn tap(&mut self, action: usize) -> Option<Update> {
 ",
     );
     if model.actions.is_empty() {
         out.push_str("let _ = action; None\n");
     } else {
-        out.push_str("let mut update=Update { changed:false, overflow:None }; match action {\n");
-        for (id, code) in model.actions.iter().enumerate() {
-            let _ = writeln!(out, "{id} => {{ {code} }}");
+        out.push_str("let mut update=Update { changed:false, overflow:None }; match action % ACTION_COUNT {\n");
+        for (id, (row, code)) in model.actions.iter().enumerate() {
+            if let Some(site) = row {
+                let _ = writeln!(
+                    out,
+                    "{id} => {{ let token = action / ACTION_COUNT; let (row_index, &(item_index, _)) = self.rows_{site}.visible.iter().enumerate().find(|(_, entry)| entry.1 == token)?; let index = row_index; {code} }}"
+                );
+            } else {
+                let _ = writeln!(out, "{id} if action / ACTION_COUNT == 0 => {{ {code} }}");
+            }
         }
-        out.push_str("_=>return None, } Some(update)\n");
+        out.push_str("_=>return None, }");
+        if !model.rows.is_empty() {
+            out.push_str("if update.changed { self.sync_rows(); }");
+        }
+        out.push_str("Some(update)\n");
     }
     out.push_str("}\n}\n");
     if window {

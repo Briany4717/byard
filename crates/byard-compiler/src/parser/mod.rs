@@ -9,11 +9,12 @@
 
 pub mod ast;
 mod expr;
+mod preview;
 pub mod span_eq;
 
 use ast::{
-    Attr, AttrKind, ConstDecl, ElementNode, EnumDecl, Expr, FnDecl, Member, Param, RecordDecl,
-    RecordField, RouteKind, StateBlock, StyleRule, Type, UseDecl, ViewDecl,
+    Attr, AttrKind, ConstDecl, ElementNode, EnumDecl, Expr, FnDecl, Member, Param, PreviewDecl,
+    RecordDecl, RecordField, RouteKind, StateBlock, StyleRule, Type, UseDecl, ViewDecl,
 };
 
 use crate::diagnostics::{CompileError, Span};
@@ -38,6 +39,9 @@ pub struct ParsedFile {
     pub consts: Vec<ConstDecl>,
     /// The file's enums, also shared into every view's `enums`.
     pub enums: Vec<EnumDecl>,
+    /// The file's `preview` declarations (RFC-0077 §7), in written order.
+    /// Never views of the program: the resolver checks them on their own.
+    pub previews: Vec<PreviewDecl>,
     /// All diagnostics from lexing and parsing, in source order.
     pub errors: Vec<CompileError>,
 }
@@ -71,6 +75,7 @@ pub fn parse_in(source: &str, edition: crate::edition::Edition) -> ParsedFile {
         records,
         consts,
         enums,
+        previews,
     } = parser.parse_file();
     // A lone file's views see its own functions, types, constants and enums;
     // a project's are replaced by the program-wide tables when it is resolved.
@@ -91,6 +96,7 @@ pub fn parse_in(source: &str, edition: crate::edition::Edition) -> ParsedFile {
         records,
         consts,
         enums,
+        previews,
         errors: parser.errors,
     }
 }
@@ -103,6 +109,7 @@ struct Items {
     records: Vec<RecordDecl>,
     consts: Vec<ConstDecl>,
     enums: Vec<EnumDecl>,
+    previews: Vec<PreviewDecl>,
 }
 
 /// A recursive-descent + Pratt parser over a lexed token stream.
@@ -503,6 +510,7 @@ impl<'a> Parser<'a> {
             records: Vec::new(),
             consts: Vec::new(),
             enums: Vec::new(),
+            previews: Vec::new(),
         };
         while self.cur().is_some() {
             let before = self.pos;
@@ -611,6 +619,18 @@ impl<'a> Parser<'a> {
                         });
                     }
                 }
+                // `preview "name" { … }` (RFC-0077 §7), contextual: `preview`
+                // is a name anywhere else, and only a text after it makes it
+                // a preview.
+                Some(Token::Ident(word))
+                    if !private
+                        && word.as_str() == "preview"
+                        && matches!(self.peek2(), Some(Token::StrLit)) =>
+                {
+                    if let Some(preview) = self.parse_preview() {
+                        items.previews.push(preview);
+                    }
+                }
                 Some(Token::Use) => {
                     let import = self.parse_use();
                     // Imports are legal only at file top, before any `View`
@@ -623,7 +643,9 @@ impl<'a> Parser<'a> {
                     items.imports.push(import);
                 }
                 _ => {
-                    self.error("'View', 'use', 'fn', 'type', 'enum', 'context' or 'let'");
+                    self.error(
+                        "'View', 'use', 'fn', 'type', 'enum', 'context', 'let' or 'preview'",
+                    );
                     self.skip_to_next_item();
                 }
             }
@@ -670,6 +692,13 @@ impl<'a> Parser<'a> {
                         && matches!(word.as_str(), "type" | "enum" | "context")
                         && matches!(self.peek2(), Some(Token::Ident(_)))
                         && matches!(self.peek3(), Some(Token::Eq | Token::LBrace)) =>
+                {
+                    return;
+                }
+                Token::Ident(word)
+                    if depth == 0
+                        && word.as_str() == "preview"
+                        && matches!(self.peek2(), Some(Token::StrLit)) =>
                 {
                     return;
                 }

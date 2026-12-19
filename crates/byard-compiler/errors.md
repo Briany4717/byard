@@ -622,6 +622,23 @@ View Main() { Card(1, 2) }
 error[DuplicateParam]: view `Card` declares the parameter `a` more than once: rename or remove one of them
 ```
 
+## DuplicatePreview
+
+Two previews of one view share a name. A preview's address is the view's
+name and its own, `View/name`, and `byard shot --preview` picks one preview by
+it, so two of one address would leave it to chance which one is drawn.
+
+```byld,fails
+View Main() { Badge(label: "new") }
+View Badge(label: Str) { Text(label) }
+preview "short" { Badge(label: "New") }
+preview "short" { Badge(label: "Sale") }
+```
+
+```diagnostic
+error[DuplicatePreview]: two previews are named `Badge/short`: give one of them another name
+```
+
 ## DuplicateProvide
 
 A view provides one context twice.
@@ -912,6 +929,25 @@ View Main() {
 error[InvalidAnimation]: `every 0ms` never fires: a timer needs a duration above zero, such as `every 1s`
 ```
 
+## InvalidAnswerPattern
+
+An `answer` clause matches each argument of the call it answers with `_`,
+which matches anything, or with a literal it is compared to. A name, or any
+other expression, would read as a binding or a computation, and an answer
+does neither.
+
+```byld,fails
+View Main() { Text("hi") }
+preview "loaded" {
+    answer Http.get(url) => ok("[]")
+    Main()
+}
+```
+
+```diagnostic
+error[InvalidAnswerPattern]: an `answer` matches an argument with `_` or a literal (a number, a text without `{ }`, `true` or `false`)
+```
+
 ## InvalidAttributeCombination
 
 Two attributes of one element that disagree, or one that means nothing without another: `row_gap` without `wrap`, `overflow` without `max_lines`, `lines` with `min_lines`.
@@ -936,6 +972,36 @@ View C() {
 
 ```diagnostic
 error[InvalidGridTemplate]: `1fr bogus` is not a valid grid template; use `Nfr`, a number (px), `auto`, or `repeat(N, <track>)` separated by spaces
+```
+
+## InvalidPreviewAttribute
+
+A preview attribute whose value is not of the form it takes. `size` takes
+two whole numbers of logical pixels, `size: (390, 844)`, and `scheme` takes
+`light` or `dark`.
+
+```byld,fails
+View Main() { Text("hi") }
+preview "flat" #[size: (0, 400)] { Main() }
+```
+
+```diagnostic
+error[InvalidPreviewAttribute]: a preview's `size` is written `size: (width, height)`, two whole numbers of logical pixels from 1 to 16384
+```
+
+## InvalidPreviewName
+
+A preview's name is part of its address, `View/name`, which a person types
+after `byard shot --preview`, so it is plain text: not empty, and with no
+`{ }` interpolation in it.
+
+```byld,fails
+View Main() { Text("hi") }
+preview "" { Main() }
+```
+
+```diagnostic
+error[InvalidPreviewName]: a preview's name is plain text that is not empty, with no `{ }` in it, because `byard shot --preview` finds it by it
 ```
 
 ## InvalidRoutePattern
@@ -1644,6 +1710,23 @@ View Main() {
 error[PredicateNotBool]: this predicate must evaluate to `Bool`
 ```
 
+## PreviewCallCount
+
+A preview draws one view call, written after its `answer` clauses. One with
+none draws nothing, and one with two would be two pictures under one address.
+
+```byld,fails
+View Main() { Text("hi") }
+preview "twice" {
+    Main()
+    Main()
+}
+```
+
+```diagnostic
+error[PreviewCallCount]: a preview draws one view call, and this one has 2: write a preview for each, or put them in a view and preview that
+```
+
 ## PrivateName
 
 A name was used from another package that the package keeps private (`private View`, `private fn`, `private let`, `private enum`, `private type`).
@@ -2076,6 +2159,43 @@ View Main() {
 error[UnknownAnimation]: unknown animation curve `sprang` (did you mean `spring`?)
 ```
 
+## UnknownAnswerController
+
+An `answer` clause names a controller that no view of the program injects
+and that is not one of the framework's capabilities (`Http`, `Json`, `Store`,
+`System`). Nothing would ever call it, so the answer would never be given.
+
+```byld,fails
+View Main() { Text("hi") }
+preview "sunny" {
+    answer Weather.today() => ok(21)
+    Main()
+}
+```
+
+```diagnostic
+error[UnknownAnswerController]: `answer` names `Weather`, which no view of this program injects and which is not a capability
+```
+
+## UnknownAnswerMethod
+
+An `answer` clause names a method the capability does not have. The methods
+of a capability are known, so a misspelled one is told here rather than left
+as an answer nothing asks for. (The methods of an app's own controllers are
+written in Rust, and are not checked.)
+
+```byld,fails
+View Main() { Text("hi") }
+preview "loaded" {
+    answer Http.fetch(_) => ok("[]")
+    Main()
+}
+```
+
+```diagnostic
+error[UnknownAnswerMethod]: `Http` has no method `fetch` to answer
+```
+
 ## UnknownAttribute
 
 A built-in element did not recognize an attribute name (never silently ignored).
@@ -2237,6 +2357,20 @@ View Main() {
 
 ```diagnostic
 error[UnknownParam]: `Text` has no argument `nope`: its attributes go in `#[ … ]`, as in `Text(…) #[nope: …]`
+```
+
+## UnknownPreviewAttribute
+
+An attribute a preview does not take. A preview takes `size`, the size it
+is drawn at, and `scheme`, light or dark.
+
+```byld,fails
+View Main() { Text("hi") }
+preview "night" #[theme: dark] { Main() }
+```
+
+```diagnostic
+error[UnknownPreviewAttribute]: a preview has no attribute `theme`; it takes `size` and `scheme`
 ```
 
 ## UnknownShapeCommand

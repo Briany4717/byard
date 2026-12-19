@@ -318,6 +318,92 @@ pub struct FnDecl {
     pub span: Span,
 }
 
+/// A top-level `preview "name" #[…] { answer …  Call(…) }` (RFC-0077 §7): a
+/// named use of a view with sample values, drawn by `byard shot --preview`,
+/// `byard test` and Glowjar. Never part of the program an app runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewDecl {
+    /// The name, as written between the quotes.
+    pub name: String,
+    /// Where the name's string literal is, quotes included.
+    pub name_span: Span,
+    /// The `#[ … ]` options (`size`, `scheme`), checked by the resolver.
+    pub attrs: Vec<Attr>,
+    /// The `answer` clauses, in written order.
+    pub answers: Vec<AnswerDecl>,
+    /// The one view call the preview draws.
+    pub call: ElementNode,
+    /// The `{ … }` body, both braces included.
+    pub body_span: Span,
+    /// Source span, from `preview` to the closing `}`.
+    pub span: Span,
+}
+
+/// `answer Controller.method(patterns) after ms => result`: what a controller
+/// call made while a preview runs gives back (RFC-0077 §7, Q5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnswerDecl {
+    /// The controller's type name, as an `inject` names it.
+    pub controller: Symbol,
+    /// The method answered.
+    pub method: Symbol,
+    /// Where `Controller.method` is written.
+    pub target_span: Span,
+    /// One pattern per argument; a call with another number of arguments is
+    /// not answered by this clause.
+    pub patterns: Vec<AnswerPattern>,
+    /// `after ms`: how long the answer takes, on the preview's clock.
+    pub after_ms: Option<u32>,
+    /// What the call gives.
+    pub result: AnswerResult,
+    /// Source span of the whole clause.
+    pub span: Span,
+}
+
+/// One argument pattern of an [`AnswerDecl`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum AnswerPattern {
+    /// `_`: any value.
+    Any(Span),
+    /// A literal (a number, a text without `{ }`, `true` or `false`), equal to
+    /// the argument.
+    Value(Expr),
+}
+
+/// What an [`AnswerDecl`] gives the call it answers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AnswerResult {
+    /// `ok(expr)`: the call succeeds with this value.
+    Ok(Expr),
+    /// `err(expr)`: the call fails with this value.
+    Err(Expr),
+    /// `items(list) every ms`: a stream method's items, in order, one per
+    /// interval or all at once; the stream then stays open.
+    Items {
+        /// The items, a list expression.
+        list: Expr,
+        /// The interval between two items, when written.
+        every_ms: Option<u32>,
+    },
+}
+
+impl AnswerResult {
+    /// The expression whose value is given back.
+    #[must_use]
+    pub const fn value(&self) -> &Expr {
+        match self {
+            Self::Ok(e) | Self::Err(e) | Self::Items { list: e, .. } => e,
+        }
+    }
+
+    /// [`Self::value`], to be changed in place.
+    pub fn value_mut(&mut self) -> &mut Expr {
+        match self {
+            Self::Ok(e) | Self::Err(e) | Self::Items { list: e, .. } => e,
+        }
+    }
+}
+
 /// A member of a `View` body. Replaces the prior draft's flat `Stmt`: a View
 /// body holds declarations, elements, control flow, and a style block.
 #[derive(Clone, Debug, PartialEq)]

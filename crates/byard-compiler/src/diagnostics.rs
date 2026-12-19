@@ -1904,6 +1904,76 @@ pub enum CompileError {
         /// The field.
         name: String,
     },
+    /// A `preview` whose body is not exactly one view call, after its
+    /// `answer` clauses (RFC-0077 §7).
+    PreviewCallCount {
+        /// Source range of the preview's body.
+        span: Span,
+        /// How many calls it has.
+        found: usize,
+    },
+    /// A preview named with an empty text, or with `{ }` in its name: the
+    /// name is an address `byard shot --preview` is given, so it is plain
+    /// text.
+    InvalidPreviewName {
+        /// Source range of the name.
+        span: Span,
+    },
+    /// Two previews of one view with one name (RFC-0077 §7): an address,
+    /// `View/name`, picks one preview.
+    DuplicatePreview {
+        /// Source range of the second preview's name.
+        span: Span,
+        /// The address they share.
+        address: String,
+        /// Where the first one's name is.
+        first: Span,
+    },
+    /// An attribute a preview does not take: it takes `size` and `scheme`.
+    UnknownPreviewAttribute {
+        /// Source range of the attribute.
+        span: Span,
+        /// The attribute written.
+        name: String,
+        /// The closest one a preview takes, if any.
+        hint: Option<String>,
+    },
+    /// A preview attribute whose value is not of the form it takes.
+    InvalidPreviewAttribute {
+        /// Source range of the attribute.
+        span: Span,
+        /// The attribute.
+        name: String,
+        /// What it takes, as a person would write it.
+        expected: String,
+    },
+    /// An `answer` pattern that is neither `_` nor a literal.
+    InvalidAnswerPattern {
+        /// Source range of the pattern.
+        span: Span,
+    },
+    /// An `answer` for a controller nothing in the program injects, and that
+    /// is not one of the framework's capabilities.
+    UnknownAnswerController {
+        /// Source range of `Controller.method`.
+        span: Span,
+        /// The controller named.
+        name: String,
+        /// The closest controller the program has, if any.
+        hint: Option<String>,
+    },
+    /// An `answer` for a method the controller does not have, where its
+    /// methods are known (a capability's).
+    UnknownAnswerMethod {
+        /// Source range of `Controller.method`.
+        span: Span,
+        /// The controller.
+        controller: String,
+        /// The method named.
+        method: String,
+        /// The closest method it has, if any.
+        hint: Option<String>,
+    },
 }
 
 /// What a control's `bind:` was given in place of a `var`.
@@ -1942,6 +2012,14 @@ impl CompileError {
         match self {
             Self::UnexpectedChar { span }
             | Self::DuplicateShortcut { span, .. }
+            | Self::PreviewCallCount { span, .. }
+            | Self::InvalidPreviewName { span }
+            | Self::DuplicatePreview { span, .. }
+            | Self::UnknownPreviewAttribute { span, .. }
+            | Self::InvalidPreviewAttribute { span, .. }
+            | Self::InvalidAnswerPattern { span }
+            | Self::UnknownAnswerController { span, .. }
+            | Self::UnknownAnswerMethod { span, .. }
             | Self::MisplacedMenuBar { span }
             | Self::DuplicateMenuBar { span, .. }
             | Self::MenuOutsideMenuBar { span }
@@ -2133,6 +2211,7 @@ impl CompileError {
     pub fn shift_span(&mut self, delta: i64) {
         match self {
             Self::DuplicateShortcut { span, first, .. }
+            | Self::DuplicatePreview { span, first, .. }
             | Self::DuplicateMenuBar { span, first } => {
                 for s in [span, first] {
                     s.start = (i64::from(s.start) + delta).max(0) as u32;
@@ -2319,6 +2398,13 @@ impl CompileError {
             | Self::MisplacedMenuBar { span }
             | Self::MenuOutsideMenuBar { span }
             | Self::MenuItemOutsideMenu { span, .. }
+            | Self::PreviewCallCount { span, .. }
+            | Self::InvalidPreviewName { span }
+            | Self::UnknownPreviewAttribute { span, .. }
+            | Self::InvalidPreviewAttribute { span, .. }
+            | Self::InvalidAnswerPattern { span }
+            | Self::UnknownAnswerController { span, .. }
+            | Self::UnknownAnswerMethod { span, .. }
             | Self::PopupNeedsAnchor { span } => {
                 span.start = (i64::from(span.start) + delta).max(0) as u32;
                 span.end = (i64::from(span.end) + delta).max(0) as u32;
@@ -2371,6 +2457,14 @@ impl CompileError {
             Self::UnknownShortcutKey { .. } => "UnknownShortcutKey",
             Self::ReservedShortcut { .. } => "ReservedShortcut",
             Self::DuplicateShortcut { .. } => "DuplicateShortcut",
+            Self::PreviewCallCount { .. } => "PreviewCallCount",
+            Self::InvalidPreviewName { .. } => "InvalidPreviewName",
+            Self::DuplicatePreview { .. } => "DuplicatePreview",
+            Self::UnknownPreviewAttribute { .. } => "UnknownPreviewAttribute",
+            Self::InvalidPreviewAttribute { .. } => "InvalidPreviewAttribute",
+            Self::InvalidAnswerPattern { .. } => "InvalidAnswerPattern",
+            Self::UnknownAnswerController { .. } => "UnknownAnswerController",
+            Self::UnknownAnswerMethod { .. } => "UnknownAnswerMethod",
             Self::ShortcutShadowedByTextEditing { .. } => "ShortcutShadowedByTextEditing",
             Self::MisplacedMenuBar { .. } => "MisplacedMenuBar",
             Self::DuplicateMenuBar { .. } => "DuplicateMenuBar",
@@ -3784,6 +3878,46 @@ impl CompileError {
             Self::UnknownName { name, hint, .. } => {
                 with_hint(format!("nothing here is named `{name}`"), hint.as_deref())
             }
+            Self::PreviewCallCount { found: 0, .. } => {
+                "this preview draws nothing: write one view call after its `answer` clauses"
+                    .to_string()
+            }
+            Self::PreviewCallCount { found, .. } => format!(
+                "a preview draws one view call, and this one has {found}: write a preview \
+                 for each, or put them in a view and preview that"
+            ),
+            Self::InvalidPreviewName { .. } => "a preview's name is plain text that is not \
+                 empty, with no `{ }` in it, because `byard shot --preview` finds it by it"
+                .to_string(),
+            Self::DuplicatePreview { address, .. } => {
+                format!("two previews are named `{address}`: give one of them another name")
+            }
+            Self::UnknownPreviewAttribute { name, hint, .. } => with_hint(
+                format!("a preview has no attribute `{name}`; it takes `size` and `scheme`"),
+                hint.as_deref(),
+            ),
+            Self::InvalidPreviewAttribute { name, expected, .. } => {
+                format!("a preview's `{name}` is written {expected}")
+            }
+            Self::InvalidAnswerPattern { .. } => "an `answer` matches an argument with `_` or \
+                 a literal (a number, a text without `{ }`, `true` or `false`)"
+                .to_string(),
+            Self::UnknownAnswerController { name, hint, .. } => with_hint(
+                format!(
+                    "`answer` names `{name}`, which no view of this program injects and \
+                     which is not a capability"
+                ),
+                hint.as_deref(),
+            ),
+            Self::UnknownAnswerMethod {
+                controller,
+                method,
+                hint,
+                ..
+            } => with_hint(
+                format!("`{controller}` has no method `{method}` to answer"),
+                hint.as_deref(),
+            ),
         }
     }
 

@@ -31,6 +31,7 @@
 
 mod generics;
 mod persist;
+pub(crate) mod previews;
 mod rebase;
 mod shorthand;
 pub(crate) mod walk;
@@ -286,6 +287,11 @@ pub struct ResolvedProgram {
     pub packages: Vec<String>,
     /// Side-table recorded when `match` and payload enum constructors were desugared.
     pub desugared: crate::desugar::Desugared,
+    /// The root project's previews (RFC-0077 §7), in file order, each checked
+    /// as the program's views are. Listed whether or not the program has an
+    /// error, so a checker can tell which errors are in a preview; a preview
+    /// of a program with an error is no picture of it, and is not drawn.
+    pub previews: Vec<crate::preview::Preview>,
 }
 
 /// The names a view binds itself (its parameters and its top-level `var`,
@@ -410,6 +416,11 @@ struct ParsedModule {
     records: Vec<crate::parser::ast::RecordDecl>,
     consts: Vec<ConstDecl>,
     enums: Vec<EnumDecl>,
+    /// The file's previews (RFC-0077 §7), kept for the root project alone:
+    /// a package's previews are its own author's, and no app shows them.
+    previews: Vec<crate::parser::ast::PreviewDecl>,
+    /// The carriers of `previews` once their names are canonical, in order.
+    carriers: Vec<ViewDecl>,
 }
 
 /// A loaded package: its parsed files and flat export table.
@@ -547,6 +558,16 @@ fn resolve_root(
     let mut records: Vec<crate::parser::ast::RecordDecl> = Vec::new();
     let mut consts: Vec<ConstDecl> = Vec::new();
     let mut enums: Vec<EnumDecl> = vec![crate::parser::ast::memory_pressure_enum()];
+    // Previews are the root project's alone (a package's are left behind
+    // when it is read), each with its carrier.
+    let mut preview_decls = Vec::new();
+    let mut carriers = Vec::new();
+    if let Some(root) = r.packages.get_mut(ROOT_PACKAGE) {
+        for module in &mut root.modules {
+            preview_decls.append(&mut module.previews);
+            carriers.append(&mut module.carriers);
+        }
+    }
     for name in &r.order {
         if let Some(pkg) = r.packages.get(name) {
             for module in &pkg.modules {
@@ -569,6 +590,13 @@ fn resolve_root(
             }
         }
     }
+    // What an `answer` may name, from the views as they were written.
+    let controllers = previews::controllers(&views, &records);
+    // From here on the carriers of the previews go through every pass with
+    // the views, after them, so `views.first()` is still the program's root;
+    // `written` is where they start.
+    let written = views.len();
+    views.append(&mut carriers);
     // Each use of a type with parameters, `Page<Item>`, made a type of its own.
     generics::instantiate(
         &mut views,
@@ -580,7 +608,7 @@ fn resolve_root(
     );
     // A store with a `persist` key is read when the program starts and
     // written when it changes, by code written into the view it runs.
-    persist::keep(&mut views, &records, &r.editions);
+    persist::keep(&mut views[..written], &records, &r.editions);
     // One table of every function, canonically named, and one of every
     // record type, shared by every view.
     let helpers = std::sync::Arc::new(fns);
@@ -602,7 +630,7 @@ fn resolve_root(
     // already program-wide. Held back while the program has parse or resolve
     // errors: a broken tree would only add follow-on noise to the real one.
     // A program, as against a package, with no `View` in it draws nothing.
-    if r.root_library.is_none() && views.is_empty() && r.errors.is_empty() {
+    if r.root_library.is_none() && written == 0 && r.errors.is_empty() {
         r.errors.push(crate::diagnostics::CompileError::Project {
             span: crate::diagnostics::Span::new(0, 0),
             message: "the program declares no `View`".to_string(),
@@ -615,13 +643,15 @@ fn resolve_root(
     }
     // The lints are of what was written, so they are looked for now too.
     let lints = if r.errors.iter().all(CompileError::is_warning) {
-        crate::names::lints(&views, &helpers, &consts)
+        crate::names::lints(&views[..written], &helpers, &consts)
     } else {
         Vec::new()
     };
     // What was written has been checked; what runs is the chain it means.
     let desugared = crate::desugar::matches(&mut views, &checked);
 
+    let carriers = views.split_off(written);
+    let previews = previews::finish(preview_decls, carriers, &controllers, &mut r.errors);
     ResolvedProgram {
         views,
         errors: r.errors,
@@ -629,6 +659,7 @@ fn resolve_root(
         source_map: r.map,
         packages: r.order,
         desugared,
+        previews,
     }
 }
 
@@ -772,6 +803,14 @@ impl Resolver<'_> {
                 }
             }
             enums.retain(|e| e.name.as_str() != "MemoryPressure");
+            let mut previews = parsed.previews;
+            if name == ROOT_PACKAGE {
+                for decl in &mut previews {
+                    rebase::shift_preview(decl, rebase::Move::By(base));
+                }
+            } else {
+                previews.clear();
+            }
             modules.push(ParsedModule {
                 imports,
                 views,
@@ -779,6 +818,8 @@ impl Resolver<'_> {
                 records,
                 consts,
                 enums,
+                previews,
+                carriers: Vec::new(),
             });
         }
 
@@ -901,7 +942,17 @@ impl Resolver<'_> {
         let local: HashMap<Symbol, Span> = self.packages[pkg_name].exports.clone();
         let mut views =
             std::mem::take(&mut self.packages.get_mut(pkg_name).unwrap().modules[module_idx].views);
-        self.collect_callee_kinds(pkg_name, &views);
+        // A preview's call and answers are rewritten as a view's body is, in
+        // a carrier view that goes with the file's views and is split off
+        // again at the end.
+        let written = views.len();
+        if let Some(package) = self.packages.get_mut(pkg_name) {
+            let module = &mut package.modules[module_idx];
+            for (index, decl) in module.previews.iter_mut().enumerate() {
+                views.push(previews::carrier(decl, module_idx, index));
+            }
+        }
+        self.collect_callee_kinds(pkg_name, &views[..written]);
         let mut errors = Vec::new();
         for view in &mut views {
             if let Some(prefix) = self.prefix(pkg_name) {
@@ -1037,6 +1088,7 @@ impl Resolver<'_> {
             }
         }
         let module = &mut self.packages.get_mut(pkg_name).unwrap().modules[module_idx];
+        module.carriers = views.split_off(written);
         module.views = views;
         module.fns = fns;
         module.consts = consts;

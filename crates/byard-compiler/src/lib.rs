@@ -33,6 +33,7 @@ pub mod lexer;
 pub mod menus;
 pub mod names;
 pub mod parser;
+pub mod preview;
 pub mod resolve;
 pub mod surfaces;
 pub mod symbol;

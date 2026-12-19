@@ -122,6 +122,7 @@ mod url_encoded;
 mod panels;
 mod platform_views;
 mod popups;
+mod previews;
 mod scroll_reach;
 mod unknown_name;
 mod user_views;

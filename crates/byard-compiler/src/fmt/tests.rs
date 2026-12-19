@@ -44,6 +44,43 @@ fn a_keyed_for_is_printed_and_stable() {
     );
 }
 
+#[test]
+fn a_preview_is_printed_and_stable() {
+    // RFC-0077 §7.
+    let out = fmt_stable(
+        "View M() { Text(\"a\") }\npreview   \"empty\"   #[size:(200,100),scheme:dark]{\nanswer   Http.get( _ )   after 300=>ok(\"[]\")\nanswer Feed.ticks() => items([1,2]) every 100\nM()\n}\n",
+    );
+    assert_eq!(
+        out,
+        "View M() { Text(\"a\") }\npreview \"empty\" #[size: (200, 100), scheme: dark] {\n    answer Http.get(_) after 300 => ok(\"[]\")\n    answer Feed.ticks() => items([1, 2]) every 100\n    M()\n}\n"
+    );
+}
+
+#[test]
+fn a_changed_preview_is_a_changed_program() {
+    let before = parse(
+        "View M() { Text(\"a\") }\npreview \"p\" {\n    answer Http.get(_) => ok(1)\n    M()\n}\n",
+    );
+    assert!(
+        keeps_meaning(
+            &before,
+            "View M() { Text(\"a\") }\npreview \"p\" { answer Http.get(_) => ok(1) M() }\n"
+        )
+        .is_some()
+    );
+    for wrong in [
+        "View M() { Text(\"a\") }\npreview \"q\" {\n    answer Http.get(_) => ok(1)\n    M()\n}\n",
+        "View M() { Text(\"a\") }\npreview \"p\" {\n    answer Http.get(_) => ok(2)\n    M()\n}\n",
+        "View M() { Text(\"a\") }\npreview \"p\" {\n    answer Http.get(_) => err(1)\n    M()\n}\n",
+        "View M() { Text(\"a\") }\npreview \"p\" {\n    answer Http.get(1) => ok(1)\n    M()\n}\n",
+        "View M() { Text(\"a\") }\npreview \"p\" {\n    answer Http.get(_) after 5 => ok(1)\n    M()\n}\n",
+        "View M() { Text(\"a\") }\npreview \"p\" #[scheme: dark] {\n    answer Http.get(_) => ok(1)\n    M()\n}\n",
+        "View M() { Text(\"a\") }\n",
+    ] {
+        assert!(keeps_meaning(&before, wrong).is_none(), "accepted: {wrong}");
+    }
+}
+
 // ---- spacing ------------------------------------------------------------
 
 #[test]

@@ -66,7 +66,14 @@ fn check_views(
     // only advice, and holds back nothing.
     let blocking: Vec<&CompileError> = program.errors.iter().filter(|e| !e.is_warning()).collect();
     let inside = |inner: Span, outer: Span| outer.start <= inner.start && inner.end <= outer.end;
-    let in_a_view = |span: Span| program.views.iter().any(|v| inside(span, v.span));
+    // What is checked one at a time: each view, and each preview (RFC-0077
+    // §7), whose root spans the whole `preview` declaration.
+    let units: Vec<&ViewDecl> = program
+        .views
+        .iter()
+        .chain(program.previews.iter().map(|p| &p.root))
+        .collect();
+    let in_a_view = |span: Span| units.iter().any(|v| inside(span, v.span));
     if blocking
         .iter()
         .any(|e| ends_the_check(e) || (is_unread(e) && !in_a_view(e.span())))
@@ -81,14 +88,12 @@ fn check_views(
             .iter()
             .any(|e| is_unread(e) && inside(e.span(), v.span))
     };
-    let clean: Vec<Span> = program
-        .views
+    let clean: Vec<Span> = units
         .iter()
         .filter(|v| !all_in_doubt && !blocking.iter().any(|e| inside(e.span(), v.span)))
         .map(|v| v.span)
         .collect();
-    let doubted: Vec<Span> = program
-        .views
+    let doubted: Vec<Span> = units
         .iter()
         .filter(|v| !unread(v) && !clean.contains(&v.span))
         .map(|v| v.span)
@@ -134,7 +139,7 @@ fn check_views(
     // calls resolve and expand during lowering (RFC-0007 §1).
     interp.load_views(&program.views);
     let mut frame = byard_core::frame::RenderFrame::new();
-    for view in program.views.iter().filter(|v| wanted(v)) {
+    for view in units.iter().filter(|v| wanted(v)) {
         let tree = interp.lower_view(view, &known);
         interp.tick();
         interp.render(&tree, &mut frame, 1024.0, 768.0);
@@ -160,12 +165,7 @@ fn check_views(
     // The lints: warnings about names, which no run depends on, and which
     // wait for a program with no error.
     if !has_errors {
-        let skipped = |span: Span| {
-            program
-                .views
-                .iter()
-                .any(|v| !wanted(v) && inside(span, v.span))
-        };
+        let skipped = |span: Span| units.iter().any(|v| !wanted(v) && inside(span, v.span));
         errors.extend(
             program
                 .lints
@@ -238,4 +238,52 @@ fn settled_by_the_element(error: &CompileError) -> bool {
             | "SizeOnStretchedAxis"
             | "PanelTakesNoKeys"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use byard_compiler::resolve::{PackageProvider, SourceFile, resolve_program};
+
+    use super::*;
+
+    struct NoPackages;
+
+    impl PackageProvider for NoPackages {
+        fn package_files(&mut self, _: &str, _: &str) -> Result<Vec<SourceFile>, String> {
+            Err("no packages".to_string())
+        }
+    }
+
+    fn kinds_of(source: &str) -> Vec<&'static str> {
+        let program = resolve_program(
+            vec![SourceFile {
+                name: "main.byd".to_string(),
+                source: source.to_string(),
+            }],
+            &mut NoPackages,
+        );
+        check_program(&program, Theme::byard_base())
+            .iter()
+            .map(CompileError::kind)
+            .collect()
+    }
+
+    #[test]
+    fn a_preview_is_lowered_as_a_view_is() {
+        // RFC-0077 §7: the call names a view that is not there, which only
+        // lowering, which knows the built-in elements too, can tell.
+        let found =
+            kinds_of("View Main() { Text(\"hi\") }\npreview \"gone\" { Bagde(label: \"x\") }\n");
+        assert_eq!(found, ["UnknownView"]);
+    }
+
+    #[test]
+    fn an_error_in_a_preview_holds_back_only_that_preview() {
+        // The views are still lowered, so the attribute error in `Main` is
+        // told beside the preview's own.
+        let found = kinds_of(
+            "View Main() { Text(\"hi\") #[colour: 1] }\nView Badge(label: Str) { Text(label) }\npreview \"wrong\" { Badge(label: 3) }\n",
+        );
+        assert_eq!(found, ["ArgumentTypeMismatch", "UnknownAttribute"]);
+    }
 }

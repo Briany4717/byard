@@ -13,12 +13,12 @@
 //! here, in a comment). The check cannot quietly stop covering a field.
 
 use super::ParsedFile;
+use super::ast::{AnswerDecl, AnswerPattern, AnswerResult, Arm, Pattern, PreviewDecl};
 use super::ast::{
     Arg, Attr, AttrKind, Breakpoint, ConstDecl, ElementNode, EnumDecl, Expr, FnDecl, Member, Param,
     RecordDecl, RecordField, ResultArm, StateBlock, StrPart, StyleRule, Type, UseDecl, ViewDecl,
     ViewportCond,
 };
-use super::ast::{Arm, Pattern};
 use crate::symbol::Symbol;
 
 /// Equality that skips every [`Span`](crate::Span): two trees are `span_eq` when they have
@@ -62,6 +62,7 @@ pub fn parsed_files_span_eq(a: &ParsedFile, b: &ParsedFile) -> bool {
         records,
         consts,
         enums,
+        previews,
         errors: _,
     } = a;
     imports.span_eq(&b.imports)
@@ -70,6 +71,70 @@ pub fn parsed_files_span_eq(a: &ParsedFile, b: &ParsedFile) -> bool {
         && records.span_eq(&b.records)
         && consts.span_eq(&b.consts)
         && enums.span_eq(&b.enums)
+        && previews.span_eq(&b.previews)
+}
+
+impl SpanEq for PreviewDecl {
+    fn span_eq(&self, other: &Self) -> bool {
+        let Self {
+            name,
+            name_span: _,
+            attrs,
+            answers,
+            call,
+            body_span: _,
+            span: _,
+        } = self;
+        *name == other.name
+            && attrs.span_eq(&other.attrs)
+            && answers.span_eq(&other.answers)
+            && call.span_eq(&other.call)
+    }
+}
+
+impl SpanEq for AnswerDecl {
+    fn span_eq(&self, other: &Self) -> bool {
+        let Self {
+            controller,
+            method,
+            target_span: _,
+            patterns,
+            after_ms,
+            result,
+            span: _,
+        } = self;
+        *controller == other.controller
+            && *method == other.method
+            && patterns.span_eq(&other.patterns)
+            && *after_ms == other.after_ms
+            && result.span_eq(&other.result)
+    }
+}
+
+impl SpanEq for AnswerPattern {
+    fn span_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Any(_), Self::Any(_)) => true,
+            (Self::Value(a), Self::Value(b)) => a.span_eq(b),
+            _ => false,
+        }
+    }
+}
+
+impl SpanEq for AnswerResult {
+    fn span_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Ok(a), Self::Ok(b)) | (Self::Err(a), Self::Err(b)) => a.span_eq(b),
+            (
+                Self::Items { list, every_ms },
+                Self::Items {
+                    list: l2,
+                    every_ms: e2,
+                },
+            ) => list.span_eq(l2) && every_ms == e2,
+            _ => false,
+        }
+    }
 }
 
 impl SpanEq for Type {

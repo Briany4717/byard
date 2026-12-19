@@ -89,7 +89,7 @@ pub(crate) fn format_spans(
             .any(|span| from <= span.end && to >= span.start)
     };
     let mut edits = Vec::new();
-    if let Some(parts) = views_holding(source, &parsed, spans) {
+    if let Some(parts) = parts_holding(source, &parsed, spans) {
         for part in parts {
             let text = source.get(part.clone()).ok_or(FmtError::ChangedMeaning)?;
             let gaps = Gaps {
@@ -124,15 +124,15 @@ pub(crate) fn format_spans(
     }
 }
 
-/// The views the spans are in, each from the start of its line to its `}`,
-/// in order, when every span is inside one, clear of the text around it
-/// (which a span at its very start or end meets): the formatter lays a view out
-/// the same printed alone as in its file (it starts a line, at no depth), so
-/// a large file is printed a view at a time. `None` when the whole file must
-/// be printed: a span outside every view, a view that shares its first line
-/// with what comes before it, or `\r\n` line ends, which the printer keeps
-/// from the file's first line.
-fn views_holding(
+/// The views and previews the spans are in, each from the start of its line
+/// to its `}`, in order, when every span is inside one, clear of the text
+/// around it (which a span at its very start or end meets): the formatter
+/// lays a view or a preview out the same printed alone as in its file (it
+/// starts a line, at no depth), so a large file is printed one at a time.
+/// `None` when the whole file must be printed: a span outside every view and
+/// preview, one that shares its first line with what comes before it, or
+/// `\r\n` line ends, which the printer keeps from the file's first line.
+fn parts_holding(
     source: &str,
     parsed: &ParsedFile,
     spans: &[Range<usize>],
@@ -141,11 +141,18 @@ fn views_holding(
         return None;
     }
     let mut parts: Vec<Range<usize>> = Vec::new();
+    // A preview starts a line at no depth too (RFC-0077 §7).
+    let units = || {
+        parsed
+            .views
+            .iter()
+            .map(|view| view.span)
+            .chain(parsed.previews.iter().map(|preview| preview.span))
+    };
     for span in spans {
-        let view = parsed.views.iter().find(|view| {
-            (view.span.start as usize) < span.start && span.end < view.span.end as usize
-        })?;
-        let (start, end) = (view.span.start as usize, view.span.end as usize);
+        let unit = units()
+            .find(|unit| (unit.start as usize) < span.start && span.end < unit.end as usize)?;
+        let (start, end) = (unit.start as usize, unit.end as usize);
         let line = source.get(..start)?.rfind('\n').map_or(0, |at| at + 1);
         // Only words (`private`) before it on its line.
         let before = source.get(line..start)?;
@@ -295,11 +302,33 @@ mod tests {
             .map(|v| v.span.start as usize + 1..v.span.end as usize - 1)
             .collect();
         assert_eq!(
-            views_holding(src, &parsed, &inside).map(|parts| parts.len()),
+            parts_holding(src, &parsed, &inside).map(|parts| parts.len()),
             Some(2)
         );
         let done = format_spans(src, parsed, &inside).unwrap();
         assert_eq!(done.text, crate::fmt::format(src).unwrap());
+    }
+
+    /// A span inside a preview prints that preview alone (RFC-0077 §7).
+    #[test]
+    fn a_preview_printed_alone_is_laid_out_as_in_its_file() {
+        let src = "View A() {\n    Text(\"a\")\n}\n\npreview  \"one\"#[size:(10,20)] {\n\
+                   answer  Http.get( _ )=>ok(1)\nA( )\n}\n";
+        let parsed = parse(src);
+        let preview = parsed.previews[0].span;
+        let inside = preview.start as usize + 1..preview.end as usize - 1;
+        let parts = parts_holding(src, &parsed, std::slice::from_ref(&inside)).unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0], preview.start as usize..preview.end as usize);
+        let done = format_spans(src, parsed, std::slice::from_ref(&inside)).unwrap();
+        assert_eq!(done.text, crate::fmt::format(src).unwrap());
+        assert!(
+            done.text.ends_with(
+                "preview \"one\" #[size: (10, 20)] {\n    answer Http.get(_) => ok(1)\n    A()\n}\n"
+            ),
+            "{}",
+            done.text
+        );
     }
 
     /// No range, no change, and still the parse of the file.

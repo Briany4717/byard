@@ -173,14 +173,17 @@ limit.
 | macOS | `$TMPDIR/byard/` (per user, from `confstr(_CS_DARWIN_USER_TEMP_DIR)`) | same |
 | Windows | `%LOCALAPPDATA%\byard\run\` for discovery only | named pipe `\\.\pipe\byard-inspect-<pid>-<16 hex>` |
 
-The directory is created `0700`. If it exists, the server checks with `fstat` that the
-user owns it and that its mode grants nothing to group or others, and refuses to listen
-otherwise (a directory in `/tmp` that someone else made first is how a socket gets
-hijacked). The check uses `rustix`, which is already in the lock file.
+The directory is created `0700`. If it exists, the server checks with `lstat` that it
+is a directory and not a link to one, that the user owns it and that its mode grants
+nothing to group or others, and refuses to listen otherwise (a directory in `/tmp` that
+someone else made first is how a socket gets hijacked). The user's uid comes from
+`rustix`, which is already in the lock file. A socket file left by an app that did not
+exit cleanly is replaced; one that still answers belongs to a running server, and the
+new one refuses to start rather than take it over.
 
 On Unix the server also checks the peer of every connection: `SO_PEERCRED` on Linux,
-`getpeereid` on macOS and the BSDs, both through `rustix`. A peer with another uid is
-closed before a byte is read. The mode of the socket already keeps other users out;
+`getpeereid` on macOS and the BSDs, both through tokio's `peer_cred`. A peer with
+another uid is closed before a byte is read. The mode of the socket already keeps other users out;
 the peer check is what keeps it true on a file system that ignores socket modes.
 
 On Windows the pipe is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`, so a process that
@@ -188,9 +191,11 @@ made the name first makes the server refuse rather than share it,
 `PIPE_REJECT_REMOTE_CLIENTS`, and a security descriptor whose DACL grants access to the
 current user's SID only (`D:P(A;;GA;;;<SID>)`). The random suffix keeps the name from
 being guessed ahead of time. The client checks `GetNamedPipeServerProcessId` against
-the pid of the discovery file before it sends its hello. This code sits in
-`byard-inspect/src/transport/windows.rs` behind `#[allow(unsafe_code)]`, through the
-`windows` crate that `byard-platform` already uses.
+the pid of the discovery file before it sends its hello, and waits up to two seconds
+for an instance while every instance is busy (the server makes the next one as soon as a
+client takes one). The server's code sits in `byard-inspect/src/transport/windows.rs`
+and the client's in `byard-inspect-protocol/src/sys.rs`, each behind
+`#[allow(unsafe_code)]`, through the `windows` crate that `byard-platform` already uses.
 
 Abstract Unix sockets (which `byard-platform/src/single_instance.rs` uses for the
 second-launch handoff) are not used here: they have no file mode, so any process of
@@ -205,8 +210,10 @@ the same reason. See Q2.
  "endpoint":"/run/user/1000/byard/stockroom-48211.sock"}
 ```
 
-It is written to a temporary name and renamed, so a reader never sees half of it, and
-removed on a clean exit. A client that finds a file whose pid is not alive removes it.
+It is written to a temporary name (`.<app>-<pid>.json.partial`, which no reader lists)
+and renamed, so a reader never sees half of it, and removed on a clean exit. A client
+that finds a file whose pid is not alive removes it, and the socket beside it
+(`discovery::list` in the protocol crate does both).
 Glowjar watches the directory (`notify`, already in the tree) and lists apps as they
 come and go.
 
@@ -222,8 +229,11 @@ object has a `t` field naming its message.
  "encodings":["json"],"features":["tree","state","calls","telemetry","write","pick"]}
 ```
 
-The client answers with its own `hello` (`protocol`, `client` name and version,
-`encodings` it reads, `features` it wants). Then:
+The `features` list is what this server serves, not every feature the protocol names:
+each is listed once the issue that serves it lands (G06 serves `tree`). The client
+answers with its own `hello` (`protocol`, `client` name and version, `encodings` it
+reads, `features` it wants) within 30 seconds, or is refused with reason `handshake`
+and closed. Then:
 
 - **Majors differ.** The server sends
   `{"t":"refused","reason":"protocol","server":[1,0],"client":[2,0]}` and closes.
@@ -231,6 +241,8 @@ The client answers with its own `hello` (`protocol`, `client` name and version,
 - **Majors match.** Both use the lower minor. A minor adds fields and messages; it
   never changes what an existing field means. A reader ignores fields it does not know
   and answers a message it does not know with `{"t":"unknown","of":"<t>"}`.
+- **Encodings.** A client whose list does not have `json` is refused with reason
+  `encoding`.
 - **Features.** The session has the intersection of both lists. A client that does
   not list `write` cannot send `write_var`, so a script or a test that only reads
   cannot change the app by mistake.
@@ -255,12 +267,31 @@ closing).
 Every request carries an `id` chosen by the client, and the answer echoes it. Pushes
 carry none.
 
+**Refusals.** A `refused` names its `reason` and what it was about: `protocol` (with
+`server` and `client`, then the connection closes), `clients` and `line` (with `limit`,
+then the connection closes), `handshake` (a first line that is not a `hello`, one that
+did not come in time, or a second `hello`), `encoding`, `malformed` (a line that is not
+a message, or a known message that does not read; `of` names it when it had a `t`; the
+session goes on), `feature` (with `feature`: the session does not have it), `not_found`,
+and `unsupported` (a request this server knows and does not serve yet, or a `watch` of
+something it does not know). A refusal of a request echoes its `id` and names it in
+`of`.
+
 **A client that stops reading.** Each client has its own outgoing buffer of at most
 4 MiB. The server never blocks on a client: when a write would overflow its buffer, the
 server stops queueing `ops` for that client, sends it nothing more until the buffer has
 drained, then sends one `dropped` message with the number of frames it skipped and a
-fresh `tree` snapshot, and goes on with `ops`. Other clients and the app are not slowed.
-A client that has not read for 30 seconds is closed.
+fresh `files` and `tree`, and goes on with `ops`. Other clients and the app are not
+slowed. A client that has not read for 30 seconds is closed. An empty buffer takes one
+message whatever its size, so a message larger than a buffer set below the default is
+still sent once the client has read everything before it. A tree whose line would pass
+1 MiB cannot be sent at all: the client is sent `refused` with reason `line` and `of`
+`tree`, and stops watching.
+
+**Closing.** When the app exits, every client is sent `bye`, including one still in its
+handshake. The server then reads what a client still sends until the client closes,
+for at most 100 ms, because a socket closed with unread bytes in it resets the
+connection and the client would lose that `bye`.
 
 ### 2. The source map
 
@@ -415,16 +446,37 @@ capacity and a steady frame allocates nothing (§9). The server thread is woken 
 the same slot and never blocks the logic thread.
 
 **Diffing on the server.** The server compares the new record with the one it last
-sent, by `ElementKey`, and sends `ops`:
+sent, by `ElementKey`, once for all clients, and sends `ops`:
 
 ```json
-{"t":"ops","frame":1832,"ops":[["rect",17,[28,96.5,120,18]],["text",22,"58 of 60"],
- ["add",64,17,3,"Text",4,[2,1834,1912],[28,120,90,18],"Low"],["remove",63]]}
+{"t":"ops","frame":1832,"names":["Image"],
+ "ops":[["remove",63],["add",64,17,3,4,[2,1834,1912],[28,120,90,18],"Low"],
+ ["rect",17,[28,96.5,120,18]],["text",22,"58 of 60"],["order",17,[64,22,23]]]}
 ```
 
-Elements are named on the wire by a session-local handle, a small integer the server
-assigns to each `ElementKey` the first time it sends it, so a full `u64` is never
-repeated. A view name or a kind is sent once and referred to by index after.
+Elements are named on the wire by a handle, a small integer the server assigns to each
+`ElementKey` the first time it sends it, so a full `u64` is never repeated; two
+elements of one frame whose keys collide are told apart by their order. An element is
+`[handle, parent, kind, inst, span, rect, text]`, its parent's handle `0` at the root.
+Kinds and view names are indices into a names table: a `tree` carries the whole table,
+and an `ops` appends the names a frame met first in `names`, left out when there are
+none. A view instance is `[id, parent, view, call]`; a `tree` carries every one, and an
+`ops` carries `instances`, every one again, only when they changed. The operations come
+in this order, and a client applies them in it: `remove` (that element only; a child
+still drawn is moved by a `parent`), `add` (appended to its parent's children, a parent
+before its children), `parent` (moved to the end of another parent's children), the
+field changes `rect`, `text`, `span` and `inst`, then `order` for each parent whose
+children the operations before do not leave in drawing order. A frame that changes
+nothing sends nothing. Every `tree` comes right after a `files`, so a client that starts
+over has everything it needs; `files` is also sent alone when a reload changes the
+table. The protocol crate's `Mirror` is a client's copy of the tree kept by these rules,
+and refuses a batch that leaves an element under a parent it does not have.
+
+**Pacing.** A client that starts watching is sent the tree as soon as the server has a
+record: at once when another client keeps the tree current, otherwise with the record
+the first watch asks for. After that the server sends at most one frame of changes per
+frame that reached the screen: a record that arrives with no frame presented since the
+last one sent is held, the next record replaces it, and the next present sends it.
 
 **Layout and resolved style.** Neither is in the record. Both are answered on request
 for one element at a time (`watch element`), which is what the inspector shows:
@@ -838,10 +890,15 @@ Issue: G17.
 
 **Crates.**
 
-- `crates/byard-inspect`: the protocol types, the JSON codec, the transport (§1) and
-  the server. It depends on `byard-core`, `serde`, `serde_json` and `rustix` (Unix) or
-  `windows` (Windows), all in the tree already. The client side (`Client`, used by
-  Glowjar and by tests) is in the same crate behind its `client` feature.
+- `crates/byard-inspect-protocol`: the protocol types, the JSON codec, discovery, a
+  blocking `Client` and the `Mirror` of §3, used by the server and by every client
+  (Glowjar, tests, scripts). It depends on `serde`, `serde_json` and `rustix` (Unix) or
+  `windows` (Windows), all in the tree already. It is a crate of its own rather than
+  a `client` feature of the server, so a client never compiles the server, nor
+  `byard-core` with the GPU stack behind it.
+- `crates/byard-inspect`: the transport (§1) and the server. It depends on the
+  protocol crate, `byard-core`, `tokio` (a current-thread runtime on the server's own
+  thread) and `rustix` or `windows`.
 - `byard_core::inspect`: `FrameRecord` and the slot (§3), with no dependency beyond
   `byard-core`'s own.
 - `byard-compiler`: `InspectTable`, `interp/eval/inspect.rs`, the preview declaration,
@@ -860,7 +917,9 @@ Issue: G17.
   attaches to a running app. When the app it is attached to exits, Glowjar goes back to
   the start screen with a line saying so.
 
-**Features.** `byard` gains `inspect = ["dep:byard-inspect", "byard-macro/inspect"]`.
+**Features.** `byard` gains `inspect = ["dep:byard-inspect"]`. (The first draft also
+turned on a `byard-macro/inspect`; nothing in the macros depends on inspect, so there
+is no such feature.)
 `byard-cli` depends on `byard-inspect` directly, so `byard dev` always has inspect.
 `App::inspect(on: bool)` is a `const fn` beside `App::hot_reload`, and exists only with
 the feature; without it, a call to it does not compile, which is what tells a developer

@@ -114,6 +114,7 @@ struct Observed {
     sel: Selection,
     scroll: (f32, f32),
     caret_xy: (f32, f32),
+    gutter: f32,
 }
 
 /// Widths of line prefixes, by the line's text and the prefix's length.
@@ -1270,6 +1271,7 @@ impl Interpreter {
                     sel,
                     scroll,
                     caret_xy: (caret_x - rect.x, caret_y - rect.y),
+                    gutter: gutter_w,
                 },
                 sticky,
             )
@@ -1410,11 +1412,11 @@ impl Interpreter {
             view.last = Some(now);
             last
         };
-        let Some(last) = last else {
-            return;
-        };
+        // A document drawn for the first time tells where its caret and its
+        // scroll are; its text has not changed yet.
         let wrote = |a: &str| attrs.iter().any(|x| x.name.as_str() == a);
-        if (last.version != now.version || last.modified != now.modified) && wrote("change") {
+        let changed = last.is_some_and(|l| l.version != now.version || l.modified != now.modified);
+        if changed && wrote("change") {
             let actions = self.field_actions(attrs, bounds, &["change"]);
             let value = record(&[
                 (
@@ -1425,14 +1427,17 @@ impl Interpreter {
             ]);
             self.code.borrow_mut().pending.push((actions, value));
         }
-        if (last.sel != now.sel || last.version != now.version || last.caret_xy != now.caret_xy)
-            && wrote("caret")
-        {
+        let caret = last.is_none_or(|l| {
+            l.sel != now.sel || l.version != now.version || l.caret_xy != now.caret_xy
+        });
+        if caret && wrote("caret") {
             let actions = self.field_actions(attrs, bounds, &["caret"]);
             let value = doc.read(|b| caret_value(b, now.caret_xy, line_h, tab));
             self.code.borrow_mut().pending.push((actions, value));
         }
-        if last.scroll != now.scroll && wrote("scroll") {
+        let scrolled = last
+            .is_none_or(|l| l.scroll != now.scroll || l.gutter.to_bits() != now.gutter.to_bits());
+        if scrolled && wrote("scroll") {
             let actions = self.field_actions(attrs, bounds, &["scroll"]);
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let first = (now.scroll.1 / line_h).floor().max(0.0) as usize;
@@ -1440,6 +1445,7 @@ impl Interpreter {
                 ("x", Value::Float(f64::from(now.scroll.0))),
                 ("y", Value::Float(f64::from(now.scroll.1))),
                 ("line", int(first + 1)),
+                ("gutter", Value::Float(f64::from(now.gutter))),
             ]);
             self.code.borrow_mut().pending.push((actions, value));
         }

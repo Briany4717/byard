@@ -1097,6 +1097,12 @@ impl<'a> Expressions<'a> {
                 }
             }
             Expr::Call { callee, args, span } => {
+                // `x?.trim()` runs the method only when `x` holds a value; no
+                // native method takes that path, so it is refused here rather
+                // than compiled as a plain call.
+                if let Expr::OptionalMember { span, .. } = callee.as_ref() {
+                    return Err((*span, "unsupported method call through `?.`"));
+                }
                 if let Expr::Member { base, field, .. } = callee.as_ref()
                     && let Some(result) =
                         self.compile_method(base, field.as_str(), args, *span, scope)?
@@ -3174,6 +3180,18 @@ mod tests {
         assert_eq!(value.kind, Kind::Int);
         assert!(expressions.code(value).contains("&&"));
         assert!(expressions.code(value).contains("if "));
+    }
+
+    #[test]
+    fn a_method_called_through_optional_chaining_is_refused() {
+        let view = view("View Main() { let result = name?.trim() }");
+        let desugared = Desugared::default();
+        let mut expressions = Expressions::new(&view, &desugared);
+        let Err((span, why)) = expressions.compile(initializer(&view), &Scope::new()) else {
+            panic!("compiled a call through `?.`");
+        };
+        assert_eq!(why, "unsupported method call through `?.`");
+        assert_eq!(span, Span::new(27, 37), "the callee, `name?.trim`");
     }
 
     #[test]

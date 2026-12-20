@@ -309,6 +309,88 @@ let second: Int? = xs.get(3)
 Text("{first ?? 9}")
 Text("{second ?? 9}")
 
+//# case: optional-chain-then-a-method-of-text
+//# fragment
+//# text: [hi] | [  HI  ] | [n]
+var x: Str? = "  hi  "
+var n: Str? = none
+Text("[{x?.trim() ?? "n"}]")
+Text("[{x?.toUpper() ?? "n"}]")
+Text("[{n?.trim() ?? "n"}]")
+
+//# case: optional-chain-then-a-method-of-text-in-2027
+//# edition: 2027
+//# fragment
+//# text: [hi] | [n]
+var x: Str? = "  hi  "
+var n: Str? = none
+Text("[{x?.trim() ?? "n"}]")
+Text("[{n?.trim() ?? "n"}]")
+
+//# case: optional-chain-then-a-method-of-a-list
+//# fragment
+//# text: 3 | 3 | 0
+var xs: List<Int>? = [3, 1, 2]
+var none_here: List<Int>? = none
+Text("{xs?.first() ?? 0}")
+Text("{xs?.reverse()?.len ?? 0}")
+Text("{none_here?.first() ?? 0}")
+
+//# case: optional-chain-then-a-method-of-a-record-field
+//# text: box | nothing
+type Item = { name: Str }
+View Main() {
+    var item: Item? = { name: "  box  " }
+    var gone: Item? = none
+    Text(item?.name?.trim() ?? "nothing")
+    Text(gone?.name?.trim() ?? "nothing")
+}
+
+//# case: optional-chain-then-a-method-in-an-action
+//# edition: 2027
+//# fragment
+//# text: out[hi]
+var x: Str? = "  hi  "
+var out = "unset"
+on mount => { out = x?.trim() ?? "nothing" }
+Text("out[{out}]")
+
+//# case: optional-chain-then-a-method-runs-nothing-when-there-is-nothing
+//# fragment
+//# text: safe
+var x: Str? = none
+var zero = 0
+Text(x?.slice(0, 1 / zero) ?? "safe")
+
+//# case: optional-chain-then-an-unknown-method
+//# fragment
+//# error: UnknownMethod
+//# diagnostics: 1
+var x: Str? = "hi"
+Text(x?.nosuch() ?? "n")
+
+//# case: optional-chain-then-a-method-is-not-read-bare
+//# edition: 2027
+//# fragment
+//# error: NoneNotHandled
+//# diagnostics: 1
+var x: Str? = "hi"
+Text(x?.trim())
+
+//# case: optional-chain-then-a-method-read-bare-before-2027
+//# fragment
+//# text: hi
+var x: Str? = " hi "
+Text(x?.trim())
+
+//# case: optional-chain-on-an-elements-name-is-refused
+//# fragment
+//# error: NeverNone
+//# diagnostics: 1
+var q = ""
+TextField #[bind: q] as field
+Button("go") => field?.focus()
+
 //# case: if-let-runs-the-first-branch-only-when-there-is-a-value
 //# text: 3 | none
 View Pill(n: Int? = none) {

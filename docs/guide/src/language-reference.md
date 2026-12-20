@@ -1059,6 +1059,11 @@ Four forms make it pleasant:
 
 - `a?.b` is `b` of `a`, or nothing when `a` is, so `user.home?.city ?? "unknown"` follows a
   chain that may stop anywhere. Where `a` is optional it is the safe way to read a field of it.
+  A method may follow it: `a?.m(args)` is nothing when `a` is, and `a.m(args)` otherwise, so
+  neither the method nor its arguments run when there is nothing to call it on. It is checked
+  as `a.m(args)` is (`a?.nosuch()` on a `Str?` is `UnknownMethod`), and what it gives is a
+  `T?` of the method's result, answered like any other. A controller handle and an element's
+  `as` name are never nothing, and `?.` on one is `NeverNone`.
 - `when let v = a { … } else { … }` in a view shows the first block with `v` holding what `a`
   holds when there is something, and the `else` block (or `else when let …`) when there is not.
   `v` is only in scope in the first block, and `a` may be any optional expression, including a
@@ -1067,6 +1072,21 @@ Four forms make it pleasant:
   holds when there is something, and the second when there is not. `v` is not there after the
   block.
 - `xs.get(i)` is the item at `i` or nothing, a `T?`; `xs[i]` is a `T`.
+
+```byld
+type Item = { name: Str }
+
+View Main() {
+    var query: Str? = "  lamps  "
+    var picked: Item? = none
+    var tags: List<Str>? = ["new", "sale"]
+    Column {
+        Text(query?.trim() ?? "anything")
+        Text(picked?.name?.toUpper() ?? "nothing picked")
+        Text("{tags?.join(", ") ?? "untagged"}")
+    }
+}
+```
 
 A `fn` result and a parameter of a lambda or of a callback are written `T?` the same way:
 `fn find(id: Int) -> User? => …`, `(picked: Int?) => picked ?? 0`, `pick: Fn(Int?) -> Str`. The

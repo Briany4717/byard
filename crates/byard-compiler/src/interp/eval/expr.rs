@@ -975,6 +975,16 @@ impl Interpreter {
                     return Box::new(|_| Value::Unit);
                 };
                 let _ = call_span;
+                // `api?.load() ok r => …`: a handle is never nothing.
+                if let Expr::OptionalMember {
+                    base,
+                    field,
+                    span: at,
+                } = callee.as_ref()
+                    && self.never_none(base, payload_name).is_some()
+                {
+                    return self.lower_optional_method(base, field, *at, args, payload_name);
+                }
                 if let Some(lowered) = self.lower_command_call(
                     callee,
                     args,
@@ -1978,12 +1988,16 @@ impl Interpreter {
         })
     }
 
-    fn lower_call(
+    pub(super) fn lower_call(
         &mut self,
         callee: &Expr,
         args: &[crate::parser::ast::Arg],
         payload_name: Option<&Symbol>,
     ) -> Lowered {
+        // `x?.trim()`: nothing when `x` is, its method otherwise.
+        if let Expr::OptionalMember { base, field, span } = callee {
+            return self.lower_optional_method(base, field, *span, args, payload_name);
+        }
         // What a text shows of a `Color`, a `Duration` or an `Angle`, and the
         // decimal an `Int` is where arithmetic is of a `Float`: written in by
         // the pass after the checks.

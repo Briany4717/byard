@@ -1421,6 +1421,22 @@ View Main() {
 error[NestingTooDeep]: nested more than 256 levels deep: move the inner part into a `let`, a `fn` or a view of its own
 ```
 
+## NeverNone
+
+`?.` was written before a method of something that is never nothing: a controller handle or an element's `as` name. `a?.m()` calls `m` only when `a` holds a value, and these always do, so the `?` would read as a test that cannot fail. Drop it and call the method directly.
+
+```byld,fails
+View Main() {
+    var q = ""
+    TextField #[bind: q] as field
+    Button("Find") => field?.focus()
+}
+```
+
+```diagnostic
+error[NeverNone]: `field` is an element's name and is never nothing: drop the `?` and write `field.focus(…)`
+```
+
 ## NonDataCommandArg
 
 A command was given a signal, a callback or another handle. Only data crosses to a native view, as only data crosses to a controller: pass the value, not the thing holding it.

@@ -86,6 +86,7 @@ mod notification_click;
 mod numbers_from_text;
 mod on_change;
 mod open_effect;
+mod optional_method_call;
 mod or_else;
 mod overlay_dismiss;
 mod overlays_and_motion;

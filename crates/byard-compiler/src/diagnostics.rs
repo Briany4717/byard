@@ -1338,6 +1338,19 @@ pub enum CompileError {
         /// The closest declared command, if any.
         hint: Option<String>,
     },
+    /// `?.` before a method of something that is never nothing, a controller
+    /// handle or an element's `as` name (RFC-0065): the `?` reads as a test
+    /// that cannot fail, so it is refused rather than ignored.
+    NeverNone {
+        /// Source range of the callee, from the receiver to the method.
+        span: Span,
+        /// The receiver as written.
+        name: String,
+        /// What it is: "a controller" or "an element's name".
+        kind: String,
+        /// The method called.
+        method: String,
+    },
     /// A command was called through an `as` name that is not a native or
     /// platform view (RFC-0070 §4): an intrinsic, or a user view.
     NotACommandTarget {
@@ -2040,6 +2053,7 @@ impl CompileError {
             | Self::StreamNeedsEach { span, .. }
             | Self::NonDataControllerArg { span, .. }
             | Self::UnknownCommand { span, .. }
+            | Self::NeverNone { span, .. }
             | Self::NotACommandTarget { span, .. }
             | Self::CommandArgumentTypeMismatch { span, .. }
             | Self::NonDataCommandArg { span, .. }
@@ -2234,6 +2248,7 @@ impl CompileError {
             | Self::StreamNeedsEach { span, .. }
             | Self::NonDataControllerArg { span, .. }
             | Self::UnknownCommand { span, .. }
+            | Self::NeverNone { span, .. }
             | Self::NotACommandTarget { span, .. }
             | Self::CommandArgumentTypeMismatch { span, .. }
             | Self::NonDataCommandArg { span, .. }
@@ -2439,6 +2454,7 @@ impl CompileError {
             Self::StreamNeedsEach { .. } => "StreamNeedsEach",
             Self::NonDataControllerArg { .. } => "NonDataControllerArg",
             Self::UnknownCommand { .. } => "UnknownCommand",
+            Self::NeverNone { .. } => "NeverNone",
             Self::NotACommandTarget { .. } => "NotACommandTarget",
             Self::CommandArgumentTypeMismatch { .. } => "CommandArgumentTypeMismatch",
             Self::NonDataCommandArg { .. } => "NonDataCommandArg",
@@ -2707,6 +2723,12 @@ impl CompileError {
             Self::UnknownCommand {
                 view, name, hint, ..
             } => with_hint(format!("`{view}` has no command `{name}`"), hint.as_deref()),
+            Self::NeverNone {
+                name, kind, method, ..
+            } => format!(
+                "`{name}` is {kind} and is never nothing: drop the `?` and write \
+                 `{name}.{method}(…)`"
+            ),
             Self::NotACommandTarget { name, element, .. } => format!(
                 "`{name}` names a `{element}`, which is not a native or platform view: only a \
                  native or platform view has commands"

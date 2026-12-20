@@ -95,7 +95,8 @@ let first = xs.get(0) ?? fallback
 ```
 
 - `none` is a value of every `T?` and of nothing else.
-- `a?.b` is `none` when `a` is, and `a.b` otherwise.
+- `a?.b` is `none` when `a` is, and `a.b` otherwise. `a?.m(args)` is `none` when `a` is, and
+  `a.m(args)` otherwise.
 - `if let name = expr { … }` in an action, and `when let name = expr { … }` in a view,
   bind the value when there is one.
 - `xs.get(i)` is a `T?`. `xs[i]` stays a `T`, for when the index is known to be there,

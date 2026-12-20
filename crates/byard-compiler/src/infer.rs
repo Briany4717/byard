@@ -5194,6 +5194,10 @@ impl Checker<'_> {
             self.strict = was;
             return ty;
         }
+        // `x?.trim()`: the method of what `x` holds, or nothing when `x` is.
+        if let Expr::OptionalMember { base, field, span } = callee {
+            return self.check_optional_method(base, field, *span, args);
+        }
         // `Set([1, 2])`: the items of a list, each once. `Set()` is empty.
         if let Expr::Ident(name, _) = callee {
             if name.as_str() == "Set" && !self.knows_own(name) {
@@ -5280,6 +5284,48 @@ impl Checker<'_> {
                 })
             }
             _ => Ty::Unknown,
+        }
+    }
+
+    /// `base?.name(args)`: checked as `base.name(args)` is on what `base`
+    /// holds, and a `T?` of the method's result, since nothing comes of it
+    /// when `base` is nothing. Reading `base` here is what answers for its
+    /// `none`, as `base?.field` does.
+    ///
+    /// An element's `as` name is never nothing; the interpreter, which knows
+    /// what it names, says to drop the `?`.
+    fn check_optional_method(
+        &mut self,
+        base: &Expr,
+        field: &Symbol,
+        span: Span,
+        args: &[crate::parser::ast::Arg],
+    ) -> Ty {
+        if matches!(base, Expr::Ident(name, _) if self.anchors.contains(name)) {
+            for arg in args {
+                self.check_expr(&arg.value);
+            }
+            return Ty::Unknown;
+        }
+        let path = self.optional_path(base);
+        if let Some(path) = &path {
+            self.narrowed.push(path.clone());
+        }
+        let held = self.value(base);
+        if path.is_some() {
+            self.narrowed.pop();
+        }
+        let held = match held {
+            Ty::Optional(inner) => *inner,
+            other => other,
+        };
+        let was = std::mem::replace(&mut self.strict, true);
+        let found = self.check_method(&held, field, span, args);
+        self.strict = was;
+        match found {
+            Ty::Unknown => Ty::Unknown,
+            Ty::Optional(inner) => Ty::Optional(inner),
+            ty => Ty::Optional(Box::new(ty)),
         }
     }
 
@@ -6348,6 +6394,7 @@ fn described(value: &Expr) -> String {
         Expr::Call { callee, .. } => match callee.as_ref() {
             Expr::Ident(name, _) => format!("{}()", name.as_str()),
             Expr::Member { field, .. } => format!(".{}()", field.as_str()),
+            Expr::OptionalMember { field, .. } => format!("?.{}()", field.as_str()),
             _ => "this call".to_string(),
         },
         Expr::OptionalMember { field, .. } => format!("?.{}", field.as_str()),

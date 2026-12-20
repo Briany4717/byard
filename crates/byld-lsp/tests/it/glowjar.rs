@@ -538,6 +538,15 @@ fn an_editor_can_keep_the_channel_closed() {
     let dir = editor.channel_dir();
     let listed = std::fs::read_dir(&dir).map_or(0, Iterator::count);
     assert_eq!(listed, 0);
+    // With no channel to listen to, the server still answers the editor
+    // after its first request.
+    for _ in 0..3 {
+        let lenses = editor.request(
+            "textDocument/codeLens",
+            json!({ "textDocument": { "uri": uri(&project.file()) } }),
+        );
+        assert!(lenses.is_null() || lenses.is_array(), "{lenses}");
+    }
 }
 
 #[test]

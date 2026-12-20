@@ -169,7 +169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
         Err(why) => eprintln!("[byld-lsp] Glowjar's channel is closed: {why}"),
     }
-    main_loop(connection, bridge, &glowjar_events)?;
+    main_loop(connection, bridge, glowjar_events)?;
 
     io_threads.join()?;
     eprintln!("[byld-lsp] Server shut down cleanly.");
@@ -262,6 +262,10 @@ impl Owed {
 enum Next {
     Editor(Message),
     Glowjar(Event),
+    /// Glowjar's channel will send nothing more: it was never opened, the
+    /// editor asked for it closed, or its thread stopped. The editor is
+    /// still served.
+    GlowjarGone,
     /// The editor's connection closed.
     Done,
 }
@@ -282,7 +286,7 @@ fn next(
     paying();
     crossbeam_channel::select! {
         recv(connection.receiver) -> msg => msg.map_or(Next::Done, Next::Editor),
-        recv(glowjar) -> event => event.map_or(Next::Done, Next::Glowjar),
+        recv(glowjar) -> event => event.map_or(Next::GlowjarGone, Next::Glowjar),
     }
 }
 
@@ -290,14 +294,14 @@ fn next(
 fn main_loop(
     connection: Connection,
     mut bridge: Bridge,
-    glowjar: &crossbeam_channel::Receiver<Event>,
+    mut glowjar: crossbeam_channel::Receiver<Event>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let document_store = DocumentStore::new();
     let projects = ProjectCache::new();
     let mut owed = Owed::default();
 
     loop {
-        let msg = match next(&connection, glowjar, || {
+        let msg = match next(&connection, &glowjar, || {
             owed.pay(&connection, &document_store, &projects, &bridge);
         }) {
             Next::Editor(msg) => msg,
@@ -305,6 +309,13 @@ fn main_loop(
                 for uri in bridge.on_event(event, &connection.sender, &document_store, &projects) {
                     owed.add(&uri);
                 }
+                continue;
+            }
+            Next::GlowjarGone => {
+                // A closed receiver is always ready, so waiting on it again
+                // would spin; one that never delivers leaves the editor's
+                // messages as the only thing to wait for.
+                glowjar = crossbeam_channel::never();
                 continue;
             }
             Next::Done => break,

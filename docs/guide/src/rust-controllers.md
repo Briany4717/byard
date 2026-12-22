@@ -438,8 +438,12 @@ impl Syncer {
 - The mode of a method is recorded too: [`read` or `complete`](#reads-and-writes) for one that
   answers once, `latest` or `state` for a stream. `state` is a `latest` stream that starts with
   its current value. Nothing checks yet that the first value arrives.
-  `#[byard(deadline = "…")]` is not accepted yet. Marking a stream `#[byard(complete)]` is a
-  compile error.
+  Marking a stream `#[byard(complete)]` is a compile error.
+- `#[byard(deadline = "30s")]` gives a method 30 seconds from its first poll. Use a
+  positive whole number with `ms`, `s`, `m` or `h`. By default there is no deadline.
+  The limit covers the whole stream. On expiry the call fails with `timed_out`.
+  A `complete` write keeps running and holds its place in the queue. Its late reply
+  is ignored. Other calls are cancelled. A synchronous poll cannot be interrupted.
 
 ### Generating and checking descriptors
 

@@ -35,6 +35,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use byard_core::bridge::contract::MethodRef;
 use byard_core::bridge::{
     CallHandle, ControllerId, ControllerReply, Dispatcher, HostValue, StreamEnd, StreamError,
     StreamItem, TimedReply, TimerHandle, TimerTick,
@@ -96,6 +97,7 @@ pub(super) struct ArmCapture {
 
 /// A controller call raised by a running action and not yet scheduled.
 pub(super) struct PendingCall {
+    checked: Result<Option<&'static MethodRef>, HostValue>,
     /// Which registered controller to dispatch on.
     controller: ControllerId,
     /// The method name.
@@ -137,6 +139,7 @@ pub(super) type DiagSink = Rc<RefCell<Vec<CompileError>>>;
 
 /// One outstanding call's resume point (RFC-0028 §5 step 1).
 struct Continuation {
+    answer: Option<&'static MethodRef>,
     /// The call site's arms.
     arms: Rc<RefCell<CallArms>>,
     /// The effect that owns it, if any.
@@ -436,6 +439,7 @@ impl Bridge {
         self.continuations.insert(
             id,
             Continuation {
+                answer: None,
                 arms,
                 owner: origin.owner,
                 inst: origin.inst,
@@ -727,6 +731,14 @@ impl Interpreter {
                 return Some(Box::new(|_| Value::Unit));
             }
         }
+        let descriptor = self
+            .bridge
+            .dispatcher
+            .as_ref()
+            .and_then(|d| d.registry().get(controller))
+            .filter(|c| self.editions.strict(span, c.type_name()))
+            .and_then(|c| c.descriptor());
+        let contract = descriptor.and_then(|d| d.methods.iter().find(|m| m.name == method));
         let mut arg_computes: Vec<Lowered> = args
             .iter()
             .map(|a| self.lower_expr(&a.value, payload_name))
@@ -741,8 +753,27 @@ impl Interpreter {
         let for_slot = self.anim_slot.row;
         Some(Box::new(move |ctx| {
             let mut host_args = Vec::with_capacity(arg_computes.len());
-            for compute in &mut arg_computes {
+            let mut message = byard_core::bridge::Message::default();
+            let mut checked = if descriptor.is_some() && contract.is_none() {
+                Err(byard_core::cap::error(
+                    "unknown_method",
+                    &format!("unknown method `{method}`"),
+                ))
+            } else {
+                Ok(contract)
+            };
+            for (index, compute) in arg_computes.iter_mut().enumerate() {
                 let value = compute(ctx);
+                if checked.is_err() {
+                    continue;
+                }
+                if let Some(m) = contract {
+                    match message.argument(m, index, &value) {
+                        Ok(host) => host_args.push(host),
+                        Err(error) => checked = Err(error),
+                    }
+                    continue;
+                }
                 let Some(host) = value_to_host(&value) else {
                     // A handle, a signal or a callback reached the boundary.
                     // The call is abandoned rather than truncated: sending
@@ -760,6 +791,7 @@ impl Interpreter {
             }
             let captured = capture_arm_values(ctx, &capture);
             queue.borrow_mut().push(PendingCall {
+                checked,
                 controller,
                 method: method.clone(),
                 args: host_args,
@@ -807,6 +839,7 @@ impl Interpreter {
         continuation: u64,
     ) {
         self.bridge.queue.borrow_mut().push(PendingCall {
+            checked: Ok(None),
             controller,
             method: method.to_string(),
             args,
@@ -970,11 +1003,19 @@ impl Interpreter {
                     span: call.span,
                 });
             }
-            let handle = if is_stream {
-                dispatcher.spawn_stream(call.controller, call.method, call.args, continuation)
-            } else {
-                dispatcher.spawn_call(call.controller, &call.method, call.args, continuation)
-            };
+            if let Ok(Some(m)) = &call.checked
+                && let Some(slot) = self.bridge.continuations.get_mut(&continuation)
+            {
+                slot.answer = Some(m);
+            }
+            let handle = dispatcher.spawn_view(
+                call.controller,
+                call.method,
+                call.args,
+                continuation,
+                is_stream,
+                call.checked,
+            );
             if complete || !self.bridge.continuations.contains_key(&continuation) {
                 // Nothing tracks it (or the method asked not to be
                 // cancelled), so a dropped handle would abort work that was
@@ -1218,9 +1259,21 @@ impl Interpreter {
         let Some(arm) = arms.each.as_mut() else {
             return false;
         };
-        let value = host_to_value(&item.item);
+        let value = crate::interp::bridge::answer_value(&item.item, continuation.answer);
+        let strict=continuation.answer.is_some();
         if let Some((path, why)) = self.run_arm(arm, &captured, Some(&value)) {
             drop(arms);
+            if strict {
+                let message = if path.is_empty() { why } else { format!("`{path}` {why}") };
+                return self.stream_error(StreamError {
+                    continuation_id:item.continuation_id,
+                    error:HostValue::Record(vec![
+                        ("kind".into(),HostValue::Str("shape".into())),
+                        ("message".into(),HostValue::Str(message)),
+                        ("path".into(),HostValue::Str(path)),
+                    ]),
+                });
+            }
             self.report_shape_failure(span, &path, &why);
         }
         true
@@ -1349,7 +1402,10 @@ impl Interpreter {
             Ok(value) => (value, true),
             Err(value) => (value, false),
         };
-        let value = host_to_value(&payload);
+        let value = crate::interp::bridge::answer_value(
+            &payload,
+            if is_ok { continuation.answer } else { None },
+        );
         let mut arms = continuation.arms.borrow_mut();
         let arm = if is_ok {
             arms.ok.as_mut()

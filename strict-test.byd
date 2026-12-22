@@ -1,0 +1,8 @@
+View Main() {
+    inject Echo as echo
+    var status = ""
+    on mount => {
+        echo.take(3.0) ok v => { status = "ran" } err e => { status = "{e.kind} {e.path}" }
+    }
+    Text(status)
+}

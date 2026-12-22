@@ -177,6 +177,8 @@ impl Mode {
 /// What a method's `#[byard(…)]` attributes say.
 #[derive(Default)]
 pub struct MethodAttrs {
+    /// Time from the first poll, in milliseconds.
+    pub deadline: Option<u64>,
     /// The name a view calls it by, when renamed.
     pub rename: Option<String>,
     /// What it says about itself, and where.
@@ -188,6 +190,24 @@ pub fn method_attrs(f: &syn::ImplItemFn) -> syn::Result<MethodAttrs> {
     let mut attrs = MethodAttrs::default();
     for attr in byard_attrs(f) {
         attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("deadline") {
+                if attrs.deadline.is_some() {
+                    return Err(meta.error("`deadline` is given twice"));
+                }
+                let literal: syn::LitStr = meta.value()?.parse()?;
+                let text = literal.value();
+                let millis = [("ms", 1), ("s", 1000), ("m", 60_000), ("h", 3_600_000)]
+                    .into_iter().find_map(|(unit, factor)| {
+                        let digits = text.strip_suffix(unit)?;
+                        if !digits.bytes().all(|b| b.is_ascii_digit()) { return None; }
+                        digits.parse::<u64>().ok()?.checked_mul(factor)
+                    });
+                let Some(ms) = millis.filter(|ms| *ms > 0) else {
+                    return Err(syn::Error::new(literal.span(), "a deadline needs a positive whole number followed by ms, s, m or h"));
+                };
+                attrs.deadline = Some(ms);
+                return Ok(());
+            }
             if meta.path.is_ident("rename") {
                 if attrs.rename.is_some() {
                     return Err(meta.error("`rename` is given twice"));
@@ -202,7 +222,7 @@ pub fn method_attrs(f: &syn::ImplItemFn) -> syn::Result<MethodAttrs> {
             let mode = Mode::ALL.into_iter().find(|m| meta.path.is_ident(m.word()));
             let Some(mode) = mode else {
                 return Err(meta.error(
-                    "unknown `byard` option; the options are `rename = \"…\"`, `read` and \
+                    "unknown `byard` option; the options are `deadline`, `rename = \"…\"`, `read` and \
                      `complete` for a method that answers once, and `latest` and `state` for a \
                      stream",
                 ));
@@ -297,7 +317,9 @@ mod tests {
         let f = parse_quote! { #[byard(read)] #[byard(complete)] fn a(&self) {} };
         assert!(refused_on(&f).contains("`read` or `complete`, not both"));
         let f = parse_quote! { #[byard(deadline = "30s")] fn a(&self) {} };
-        assert!(refused_on(&f).contains("unknown `byard` option"));
+        assert_eq!(method_attrs(&f).unwrap().deadline, Some(30_000));
+        let f = parse_quote! { #[byard(deadline = "0s")] fn a(&self) {} };
+        assert!(refused_on(&f).contains("positive"));
         let f = parse_quote! { #[byard] fn a(&self) {} };
         refused_on(&f);
         let f: syn::ImplItemFn = parse_quote! { #[byard(rename = "x")] fn new() {} };

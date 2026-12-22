@@ -29,7 +29,7 @@
 //! file's byte offset in the program-wide [`SourceMap`], so any diagnostic,
 //! parse-time or lower-time, can be located back to `file:line:col`.
 
-mod controller_calls;
+pub(crate) mod controller_calls;
 mod generics;
 mod persist;
 pub(crate) mod previews;
@@ -747,6 +747,11 @@ fn resolve_root(
     let records = std::sync::Arc::new(records);
     let consts = std::sync::Arc::new(consts);
     let enums = std::sync::Arc::new(enums);
+    for file in r.map.entries() {
+        if let Some(table) = r.map.controllers.get(&Symbol::intern(&file.package)) {
+            r.editions.describe(file.base, std::sync::Arc::clone(table));
+        }
+    }
     let editions = std::sync::Arc::new(std::mem::take(&mut r.editions));
     for view in &mut views {
         view.editions = std::sync::Arc::clone(&editions);

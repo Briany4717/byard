@@ -185,9 +185,12 @@ impl Buffers {
         });
         let worker = {
             let shared = Arc::clone(&shared);
+            // Read here, not on the thread: a change made before it runs is
+            // one it has not seen.
+            let seen = shared.docs.serial();
             std::thread::Builder::new()
                 .name("glowjar-buffers".to_string())
-                .spawn(move || follow(&shared))
+                .spawn(move || follow(&shared, seen))
                 .ok()
         };
         Self {
@@ -573,9 +576,9 @@ fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
 /// typing to pause, then reads each changed document again, tells its
 /// listeners and the views, and hands a change of a file the user's editor
 /// owns to it.
-fn follow(shared: &Arc<Shared>) {
+/// `seen` is the last change made before following began.
+fn follow(shared: &Arc<Shared>, mut seen: u64) {
     let docs = Arc::clone(&shared.docs);
-    let mut seen = docs.serial();
     loop {
         let Some((mut serial, mut keys)) = docs.wait(seen, None) else {
             return;

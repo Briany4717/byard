@@ -358,6 +358,7 @@ impl Glowjar {
 
     /// Replaces the current match of `query` in document `key` with `with`.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn replace_match(
         &self,
         key: String,
@@ -377,6 +378,7 @@ impl Glowjar {
     /// Replaces every match of `query` in document `key` with `with`, and
     /// gives how many.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn replace_every(
         &self,
         key: String,
@@ -395,6 +397,7 @@ impl Glowjar {
 
     /// Takes the marks of the matches off document `key`.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn end_find(&self, key: String) {
         self.parts.buffers.end_find(&key);
     }
@@ -422,6 +425,7 @@ impl Glowjar {
     /// Puts `insert` in document `key` in place of the word before its
     /// caret.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn complete(&self, key: String, insert: String) {
         self.parts.buffers.complete(&key, &insert);
     }
@@ -454,6 +458,7 @@ impl Glowjar {
     /// Formats document `key`. False when nothing changed or no language
     /// server answers.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn format_document(&self, key: String) -> bool {
         self.parts.buffers.format(&key)
     }
@@ -461,6 +466,7 @@ impl Glowjar {
     /// Writes document `key` to its file. False when the user's editor owns
     /// it and saves it there.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn save_document(&self, key: String) -> Result<bool, Failure> {
         self.parts.buffers.save(&key)
     }
@@ -468,6 +474,7 @@ impl Glowjar {
     /// Writes every modified document of the project at `root`, and gives
     /// how many were written.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn save_documents(&self, root: String) -> Result<i64, Failure> {
         self.parts
             .buffers
@@ -478,6 +485,7 @@ impl Glowjar {
     /// Closes the document of file `id` of the project at `root`, saved
     /// first when it is modified.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn close_document(&self, root: String, id: String) -> Result<(), Failure> {
         let key = Buffers::key_in(&root, &id)?;
         self.parts.buffers.close(&key)
@@ -485,6 +493,7 @@ impl Glowjar {
 
     /// Closes every document of the project at `root`, those modified saved.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn close_documents(&self, root: String) -> Result<(), Failure> {
         self.parts.buffers.close_all(&root)
     }

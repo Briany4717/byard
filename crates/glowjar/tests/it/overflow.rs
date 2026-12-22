@@ -72,7 +72,10 @@ fn cut_text_and_an_element_past_its_parent_are_marked_and_a_fitting_one_is_not()
     assert_eq!(long.len(), variants, "{long:#?}");
     assert!(
         long.iter()
-            .all(|o| o.what == "text" && o.note == "Text runs 228 px past Column"),
+            // How far depends on the system's font.
+            .all(|o| o.what == "text"
+                && o.note.starts_with("Text runs ")
+                && o.note.ends_with(" px past Column")),
         "{long:#?}"
     );
 

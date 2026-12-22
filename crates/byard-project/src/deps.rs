@@ -1220,6 +1220,20 @@ impl FsProvider {
 }
 
 impl PackageProvider for FsProvider {
+    fn controllers(
+        &mut self,
+        package: &str,
+    ) -> Result<byard_compiler::resolve::Controllers, String> {
+        let root = if package == ROOT_PACKAGE {
+            &self.project_root
+        } else {
+            self.roots
+                .get(package)
+                .ok_or_else(|| format!("missing package {package}"))?
+        };
+        crate::controllers::load(root).map_err(|error| error.to_string())
+    }
+
     /// The compiler's resolver reports a package it cannot get as text, in a
     /// diagnostic of its own, so the typed error is rendered here at the
     /// boundary.

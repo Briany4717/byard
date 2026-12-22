@@ -375,12 +375,19 @@ fn a_reply_for_a_reloaded_program_is_discarded_not_applied() {
     let mut harness = Harness::new(SAY_VIEW);
     harness.tap(50.0, 40.0);
     assert_eq!(harness.interp.outstanding_continuations(), 1);
-    while harness.calls.load(Ordering::SeqCst) == 0 {
+    // Hold the actual reply across reload. Entering invoke does not mean
+    // the dispatcher has sent it yet, and reload can cancel a pending send.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let reply = loop {
+        if let Some(result) = harness.relay.try_recv_io_result() {
+            break result;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no reply before reload"
+        );
         std::thread::yield_now();
-    }
-    // Let the pool task send its reply before the reload cancels it, so
-    // `pump` observes a reply that actually arrived for the old program.
-    std::thread::sleep(std::time::Duration::from_millis(10));
+    };
 
     let replacement = parse(SAY_VIEW);
     harness.interp.reload(
@@ -394,7 +401,7 @@ fn a_reply_for_a_reloaded_program_is_discarded_not_applied() {
     );
 
     assert!(
-        !harness.pump(),
+        !harness.interp.apply_io_results(vec![reply]),
         "a reply with no continuation must apply nothing"
     );
     let discard = harness

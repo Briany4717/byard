@@ -19,6 +19,7 @@
 //! | `dialogs` | off | the open and save panels of [`System`] (`rfd`) |
 //! | `notifications` | off | the XDG notification portal client behind `System.notify` (Linux) |
 
+mod contracts;
 #[cfg(feature = "net")]
 pub mod http;
 #[cfg(feature = "json")]
@@ -31,6 +32,7 @@ mod linux_portal;
 #[cfg(feature = "storage")]
 pub mod store;
 pub mod system;
+pub use contracts::interfaces;
 
 #[cfg(feature = "net")]
 pub use http::Http;
@@ -117,46 +119,42 @@ pub struct CapabilityMethod {
     pub most: usize,
 }
 
-const fn method(name: &'static str, least: usize, most: usize) -> CapabilityMethod {
-    CapabilityMethod { name, least, most }
-}
-
-/// The methods of the built-in capability `name`, so a call to one can be
-/// checked without instantiating the capability. Empty for any other name.
-///
-/// Listed whatever the features of the build, like [`RESERVED_NAMES`]: a name
-/// means the same thing in every build.
+/// Names and arities derived from the capability interfaces.
 #[must_use]
 pub fn methods_of(name: &str) -> &'static [CapabilityMethod] {
-    const HTTP: &[CapabilityMethod] = &[
-        method("get", 1, 1),
-        method("post", 1, 2),
-        method("request", 1, 1),
-    ];
-    const JSON: &[CapabilityMethod] = &[method("parse", 1, 1), method("stringify", 1, 1)];
-    const STORE: &[CapabilityMethod] = &[
-        method("get", 1, 2),
-        method("set", 2, 2),
-        method("remove", 1, 1),
-        method("keys", 0, 0),
-    ];
-    const SYSTEM: &[CapabilityMethod] = &[
-        method("openUrl", 1, 1),
-        method("reveal", 1, 1),
-        method("openFile", 0, 1),
-        method("saveFile", 0, 1),
-        method("pickFolder", 0, 1),
-        method("notify", 1, 1),
-        method("badge", 0, 1),
-        method("progress", 0, 1),
-    ];
-    match name {
-        "Http" => HTTP,
-        "Json" => JSON,
-        "Store" => STORE,
-        "System" => SYSTEM,
-        _ => &[],
-    }
+    use crate::bridge::contract::TypeRef;
+    use std::sync::LazyLock;
+    static METHODS: LazyLock<Vec<(&str, Vec<CapabilityMethod>)>> = LazyLock::new(|| {
+        RESERVED_NAMES
+            .iter()
+            .filter_map(|name| {
+                let api = contracts::descriptor(name)?;
+                let methods = api
+                    .methods
+                    .iter()
+                    .map(|m| {
+                        let most = m.params.len();
+                        let least = most
+                            - usize::from(
+                                m.params
+                                    .last()
+                                    .is_some_and(|p| matches!(p.ty, TypeRef::Optional(_))),
+                            );
+                        CapabilityMethod {
+                            name: m.name,
+                            least,
+                            most,
+                        }
+                    })
+                    .collect();
+                Some((api.name, methods))
+            })
+            .collect()
+    });
+    METHODS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or(&[], |(_, methods)| methods)
 }
 
 /// The stream method names exposed by the built-in capability `name`, so
@@ -274,6 +272,13 @@ mod tests {
             let Some(capability) = registry.id_of(name).and_then(|id| registry.get(id)) else {
                 panic!("`{name}` is provided");
             };
+            let Some(descriptor) = capability.descriptor() else {
+                panic!("missing {name} descriptor");
+            };
+            let described = crate::bridge::contract::Interface::of(descriptor).unwrap();
+            assert_eq!(described.name, name);
+            assert!(interfaces().contains(&described));
+            assert_eq!(described.methods.len(), methods_of(name).len());
             for method in methods_of(name) {
                 let args = vec![crate::bridge::HostValue::List(Vec::new()); method.most];
                 let reply = runtime.block_on(capability.invoke(method.name, args));

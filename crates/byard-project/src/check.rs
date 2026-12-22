@@ -124,8 +124,8 @@ fn check_views(
     interp.set_checking(true);
     // RFC-0029 §7: the framework's own capability names are knowable
     // statically, so `inject Http as http` resolves here and its calls are
-    // checked. An app's own controllers are not, and stay a warning
-    // (`UncheckableInject`).
+    // checked. App controllers are package-specific. Filter their injection
+    // warnings below by the location of the declaration.
     //
     // The *provided* names, not the reserved ones: `Timer` is reserved because
     // `every`/`after` own the word and has no controller behind it, so
@@ -153,6 +153,14 @@ fn check_views(
     }
     let mut errors: Vec<CompileError> = program.errors.clone();
     for e in interp.errors() {
+        if let CompileError::UncheckableInject { name, span } = e
+            && program
+                .source_map
+                .controllers_at(*span)
+                .is_some_and(|table| table.contains_key(name))
+        {
+            continue;
+        }
         if !to_tell(e) {
             continue;
         }

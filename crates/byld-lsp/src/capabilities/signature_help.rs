@@ -33,7 +33,10 @@ pub fn handle_signature_help(workspace: &Workspace, pos: Position) -> Option<Sig
     let tokens = file.tokens.all();
     let call = find_call(tokens, offset)?;
     let (signature, params) = match call.kind {
-        CallKind::Arguments => callee_signature(workspace, &call, offset)?,
+        CallKind::Arguments => {
+            super::controllers::signature(file, call.callee.span.start, &call.callee.name)
+                .or_else(|| callee_signature(workspace, &call, offset))?
+        }
         CallKind::Attributes => {
             let label = call.label.as_ref()?;
             match user_signature(workspace, &call, offset) {

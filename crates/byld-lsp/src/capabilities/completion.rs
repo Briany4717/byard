@@ -92,6 +92,9 @@ enum AttributeContext {
 #[must_use]
 pub fn handle_completion(doc: &Document, pos: Position) -> Option<CompletionResponse> {
     let offset = doc.line_index.position_to_offset(&doc.content, pos)?;
+    if let Some(items) = super::controllers::complete(doc.view(), offset) {
+        return Some(items);
+    }
     let doc_path = doc.file_path();
     let index = PackageIndex::build(doc_path.as_deref());
 
@@ -351,8 +354,8 @@ fn preview_completion(doc: &Document, offset: usize) -> Option<Vec<CompletionIte
         let controller = &head[head.trim_end_matches(is_word).len()..];
         let rest = head[..head.len() - controller.len()].trim_end();
         if !controller.is_empty() && ends_with_word(rest, "answer") {
-            // An app's own controller is written in Rust: its methods are not
-            // known here, and nothing else belongs after its dot.
+            // Described controllers were handled above. An unknown receiver
+            // has no methods to suggest.
             let methods =
                 byard_compiler::preview::capability_methods(controller).unwrap_or_default();
             return Some(

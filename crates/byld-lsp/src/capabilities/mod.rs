@@ -2,6 +2,7 @@ pub mod code_actions;
 pub mod code_lens;
 pub mod color;
 pub mod completion;
+mod controllers;
 pub mod definition;
 pub mod diagnostics;
 pub mod document_symbol;

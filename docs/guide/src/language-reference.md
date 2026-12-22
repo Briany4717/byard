@@ -1407,7 +1407,8 @@ is none, and follows it when the provided values change. A field may be an `Fn`,
 item to report to its container.
 
 `inject` also names a *capability*, a service in Rust: `Http`, `Json`, `Store` and `System`
-come with Byard, and an app adds its own. One the checker has not linked is a warning,
+come with Byard, and an app adds its own. The checker reads [controller descriptors](rust-controllers.md#generating-and-checking-descriptors)
+from the package containing the call. An app controller without a file gives
 `UncheckableInject`.
 
 ### Styles
@@ -1536,8 +1537,8 @@ View Greeting(name: Str, count: Int = 0) {
     var status = "loading"
     on mount => {
         http.get("https://example.com/status")
-            ok r => { status = "online" }
-            err e => { status = e }
+            ok r => { status = r.body }
+            err e => { status = e.message }
     }
     Column {
         Text("Hello, {name} ({count})")
@@ -1548,12 +1549,12 @@ View Greeting(name: Str, count: Int = 0) {
 preview "plain" { Greeting(name: "Ada") }
 
 preview "busy, dark" #[size: (320, 200), scheme: dark] {
-    answer Http.get(_) after 800 => ok("3 new")
+    answer Http.get(_) after 800 => ok({ status: 200, ok: true, body: "3 new", json: {} })
     Greeting(name: "Grace", count: 3)
 }
 
 preview "offline" {
-    answer Http.get(_) => err("no network")
+    answer Http.get(_) => err({ kind: "connect", message: "no network" })
     Greeting(name: "Ada")
 }
 ```
@@ -1580,8 +1581,8 @@ preview "name" #[size: (w, h), scheme: light | dark] {
 - **`answer`** stands in for a controller while the preview runs. The controller is a type a
   view of the program `inject`s, or one of the capabilities `Http`, `Json`, `Store` and
   `System` (`UnknownAnswerController`); a capability's method must be one it has
-  (`UnknownAnswerMethod`). An app's own controller is written in Rust, so its methods are not
-  checked. Each argument is matched by `_`, which matches anything, or by a literal it equals
+  (`UnknownAnswerMethod`). When the package has `controllers/<Name>.json`, the checker also
+  verifies the method, argument patterns and reply against that file. Each argument is matched by `_`, which matches anything, or by a literal it equals
   (`InvalidAnswerPattern` for anything else). The first clause whose controller, method and
   arguments match a call answers it. `ok(value)` and `err(value)` reply once, with the `ok` or
   `err` arm of the call; `items(list)` gives a stream its items in order, one each `every`

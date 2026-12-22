@@ -60,6 +60,8 @@ warning[AnchorToText]: `anchor_to: "label"` is looked up among every `as` in the
 
 ## ArgumentTypeMismatch
 
+Check each field of a controller argument and the range of integer literals against the descriptor.
+
 An argument of a user-`View` call does not have the type the callee declares for that parameter.
 
 ```byld,fails
@@ -72,6 +74,8 @@ error[ArgumentTypeMismatch]: parameter `w` of view `Bar` is a `Int`, but this is
 ```
 
 ## ArityMismatch
+
+A controller call may omit its last parameter when that parameter is optional.
 
 A built-in element received the wrong number of positional `(...)` content arguments, or a `fn`, a method or a call to a built-in capability (`http.get(url)`) the wrong number of arguments.
 
@@ -2064,6 +2068,8 @@ error[TypeArgumentCount]: `Page` takes 1 type argument (`T`), and this gives 0: 
 
 ## TypeMismatch
 
+The result of a described controller method must fit its use, including a cast or a preview answer.
+
 A binary operator was applied to incompatible operand types: e.g. `1 < "a"`, ordering (`<`) on a `List`/`Record`, or a `+` between a `Str` and a `List`.
 
 ```byld,fails
@@ -2090,7 +2096,7 @@ View Main() {
 ```
 
 ```diagnostic
-warning[UncheckableInject]: `Greeter` is not an ambient value here; it must be a controller the Rust half registers with `App::provide`, which this check cannot see
+warning[UncheckableInject]: `Greeter` is not an ambient value here; it must be a controller the Rust half registers with `App::provide`, which this check cannot see. Run `byard controllers`
 ```
 
 ## UnexpectedChar
@@ -2272,7 +2278,7 @@ error[UnknownContext]: `Nope` is not a context: declare it with `context Nope { 
 
 ## UnknownControllerMethod
 
-A controller call names a method the controller does not have. It is found when the program runs, when the reply says so: the language does not know the app's Rust types ahead of time.
+A controller call names a method the controller does not have. With a descriptor the checker suggests the closest declared name. Check the spelling in the call or preview and run `byard controllers` after changing the interface. This is a warning through edition 2026 and an error from 2027.
 
 ## UnknownEnumCase
 
@@ -2287,7 +2293,28 @@ View Main() { Text("{V.tonl}") }
 error[UnknownEnumCase]: enum `V` has no case `tonl` (did you mean `tonal`?)
 ```
 
+## UnknownErrorKind
+
+The literal compared with an error's `kind` names neither a failure of this method nor a boundary failure. This is a warning in every edition. Here the spelling is `invalid_json`.
+
+```byld,fails
+View Main() {
+    inject Json as json
+    var failed = false
+    on mount => {
+        json.parse("bad") err e => { failed = e.kind == "invalid_jsn" }
+    }
+    Text("{failed}")
+}
+```
+
+```diagnostic
+warning[UnknownErrorKind]: this method has no error kind `invalid_jsn`
+```
+
 ## UnknownField
+
+Controller answers expose the fields in the descriptor. An error also has `kind` and `message`.
 
 A record type has no field of that name: `place.nmae` where `place` is a `Place`.
 

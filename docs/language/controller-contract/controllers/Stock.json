@@ -1,0 +1,36 @@
+{
+  "format": [1, 0],
+  "name": "Stock",
+  "version": 1,
+  "digest": "57035e038ad0401a0096f2aa67b55497",
+  "needs": ["files"],
+  "types": {
+    "Item": { "record": { "sku": "Str", "name": "Str", "qty": "Int", "note": "Str?" } },
+    "StockError": { "error": { "missing": { "sku": "Str" }, "short": { "left": "Int" } } }
+  },
+  "methods": {
+    "list": {
+      "doc": "The parts whose name contains `query`.",
+      "params": [{ "name": "query", "type": "Str" }],
+      "ok": "List<Item>",
+      "err": "StockError",
+      "mode": "read"
+    },
+    "take": {
+      "doc": "Takes `count` of a part off the shelf and says how many are left.",
+      "params": [
+        { "name": "sku", "type": "Str" },
+        { "name": "count", "type": "Int", "min": 0, "max": 4294967295 }
+      ],
+      "ok": "Int",
+      "err": "StockError",
+      "mode": "complete"
+    },
+    "lowStock": {
+      "doc": "How many parts are below their minimum, now and whenever it changes.",
+      "params": [],
+      "each": "Int",
+      "mode": "state"
+    }
+  }
+}

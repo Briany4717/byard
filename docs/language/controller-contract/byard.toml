@@ -1,0 +1,4 @@
+[project]
+name = "controller-contract"
+entry = "main.byd"
+edition = "2027"

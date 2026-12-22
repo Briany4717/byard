@@ -126,7 +126,7 @@ of `App` is in [the next chapters](rust-app.md).
 ## Calling it from a view
 
 ```byld,ignore
-// `Greeter` is Rust, so `byard check` cannot see it. It warns, and the warning is expected.
+// Until you generate the descriptor, expect a warning for Greeter.
 View Main() {
     inject Greeter as greeter
 
@@ -161,7 +161,7 @@ them to the thread pool and returns, so the window keeps drawing and dragging fo
 half second the controller takes. The reply comes back on the logic thread and runs
 `ok` or `err`, which write `var`s, and the screen follows.
 
-The sample is not checked as a whole, because `byard check` cannot see Rust. What it does
+This example has no controller file yet. What it does
 is tell you so:
 
 ```byld,fails
@@ -194,7 +194,7 @@ View Main() {
 error[UnknownMethod]: `Http` has no method `gett` (did you mean `get`?)
 ```
 
-A call to your own controller is checked when the app runs: a method it does not have, and
+Without a descriptor the app checks the call when it runs: a method it does not have, and
 arguments that do not fit, answer the `err` arm.
 
 ## Streams
@@ -452,8 +452,35 @@ Under the hood, the command builds and runs the project's Rust binary in debug m
 `BYARD_DESCRIBE`, write every described controller's JSON into that directory, and return `Ok(())`
 before starting the engine, opening a window or running any controller method.
 
-`byard check`, the language server and previews do not yet read `controllers/<Name>.json`, so
-`byard check` still emits `warning[UncheckableInject]` for Rust controllers.
+Commit the files alongside `byard.toml`. Each package uses its own directory. After
+`inject Stock as stock`, type `stock.` for methods. Hover for the documentation,
+open the definition to see the JSON, or type `(` for parameter help. Changes on disk
+are picked up on the next check.
+
+The checker reads the types of `ok` and `each` bindings. A reply with more fields
+than your view needs can fill a local record if all its fields fit. Declare that
+record in Byld yourself. A descriptor does not introduce names into your file.
+An `Any` result can still be read with `as Type`.
+
+An error record has `kind: Str`, `message: Str` and optional fields for the
+different failures. For example, read the quantity with `e.left ?? 0`. A Rust
+string error is text through 2026 and is checked as a record with kind `failed`
+from 2027.
+
+| Diagnostic | What to check |
+| --- | --- |
+| `UnknownControllerMethod` | Use the suggested method or regenerate the descriptor. |
+| `ArityMismatch` | Only a final optional argument may be omitted. |
+| `ArgumentTypeMismatch` | Check the argument, its record fields and integer range. |
+| `NotAStream`, `StreamNeedsEach` | Use `ok` for one answer and `each` for a stream. |
+| `TypeMismatch`, `UnknownField` | Check the reply's fields, assignment or cast. |
+| `UnknownErrorKind` | Check the spelling in a comparison with `e.kind`. |
+| `UncheckableInject` | Run `byard controllers` if the controller has a descriptor. |
+
+Preview `answer` clauses use the same method, argument and reply types. A pattern
+`_` matches any value in its position. Write `items([…])` for a stream.
+The new checks warn through edition 2026 and become errors in 2027, using the
+edition of the file containing the call. The last two rows always warn.
 
 ### Startup contract comparison
 

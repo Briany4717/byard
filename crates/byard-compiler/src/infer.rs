@@ -14,6 +14,7 @@
 //! - **`Text` is a view, not a type**: using it in any annotation is
 //!   [`CompileError::TextUsedAsType`]; the scalar string type is `Str`.
 
+mod contracts;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -271,6 +272,8 @@ pub enum Ty {
 /// transpiler).
 #[derive(Debug, Default)]
 pub struct Inference {
+    /// Starts of calls whose reply fields were checked against a descriptor.
+    pub(crate) typed_replies: HashSet<u32>,
     /// Diagnostics produced by the checks.
     pub errors: Vec<CompileError>,
     /// Inferred type of each top-level `var`/`let`, in declaration order.
@@ -373,17 +376,29 @@ fn fields_judged(at: Span) -> bool {
 /// Runs the D9 checks and local inference over `views`.
 #[must_use]
 pub fn check_views(views: &[ViewDecl]) -> Inference {
+    check_resolved(views, &crate::resolve::SourceMap::default(), &[])
+}
+
+pub(crate) fn check_resolved(
+    views: &[ViewDecl],
+    map: &crate::resolve::SourceMap,
+    previews: &[crate::parser::ast::PreviewDecl],
+) -> Inference {
     let editions = views
         .first()
         .map(|v| std::sync::Arc::clone(&v.editions))
         .unwrap_or_default();
     let was = EDITIONS.with(|e| e.replace(editions));
-    let out = check_all(views);
+    let out = check_all(views, map, previews);
     EDITIONS.with(|e| e.replace(was));
     out
 }
 
-fn check_all(views: &[ViewDecl]) -> Inference {
+fn check_all(
+    views: &[ViewDecl],
+    map: &crate::resolve::SourceMap,
+    previews: &[crate::parser::ast::PreviewDecl],
+) -> Inference {
     let mut out = Inference::default();
     // Every view carries the same table of top-level functions, constants and
     // enums.
@@ -502,6 +517,9 @@ fn check_all(views: &[ViewDecl]) -> Inference {
     view_params.retain(|name, _| !shared.contains(name));
     if !record_decls.is_empty() {
         let mut checker = Checker {
+            contracts: contracts::Scope::Package(None),
+            replies: Vec::new(),
+            typed_replies: HashSet::new(),
             errors: &mut out.errors,
             bindings: &mut out.bindings,
             type_names,
@@ -570,8 +588,11 @@ fn check_all(views: &[ViewDecl]) -> Inference {
         .filter(|r| r.store)
         .map(|r| r.name.clone())
         .collect();
-    for view in views {
+    for (index, view) in views.iter().enumerate() {
         let mut checker = Checker {
+            contracts: contracts::Scope::Package(None),
+            replies: Vec::new(),
+            typed_replies: HashSet::new(),
             errors: &mut out.errors,
             bindings: &mut out.bindings,
             type_names,
@@ -610,7 +631,12 @@ fn check_all(views: &[ViewDecl]) -> Inference {
             shown: Vec::new(),
             stores: stores.clone(),
         };
+        checker.contracts = contracts::Scope::Package(map.controllers_at(view.span));
         checker.check_view(view);
+        out.typed_replies.extend(checker.typed_replies.drain());
+        if let Some(at) = index.checked_sub(views.len() - previews.len()) {
+            checker.check_answers(view, &previews[at]);
+        }
         let found = (
             std::mem::take(&mut checker.map_loops),
             std::mem::take(&mut checker.shown),
@@ -840,6 +866,9 @@ fn check_top_fns(
     let no_view_params = HashMap::new();
     let no_consts = HashMap::new();
     let mut checker = Checker {
+        contracts: contracts::Scope::Package(None),
+        replies: Vec::new(),
+        typed_replies: HashSet::new(),
         errors: &mut out.errors,
         bindings: &mut out.bindings,
         type_names,
@@ -1069,6 +1098,9 @@ fn check_consts(
         let decl = &consts[i];
         let (ty, impure, found) = {
             let mut checker = Checker {
+                contracts: contracts::Scope::Package(None),
+                replies: Vec::new(),
+                typed_replies: HashSet::new(),
                 errors: &mut out.errors,
                 bindings: &mut out.bindings,
                 type_names,
@@ -1240,6 +1272,9 @@ fn sig_of(params: &[Param]) -> Vec<(Symbol, Ty, bool)> {
 }
 
 struct Checker<'a> {
+    contracts: contracts::Scope<'a>,
+    replies: Vec<contracts::Reply<'a>>,
+    typed_replies: HashSet<u32>,
     errors: &'a mut Vec<CompileError>,
     /// The names of the program's own types: its `type`s, `context`s and
     /// `enum`s.
@@ -2265,6 +2300,13 @@ impl Checker<'_> {
                     self.passed_on(value, item, out);
                 }
             }
+            (Expr::Record { fields, .. }, Ty::Shape(expected)) => {
+                for (name, value) in fields {
+                    if let Some((_, ty)) = expected.iter().find(|(key, _)| key == name) {
+                        self.passed_on(value, ty, out);
+                    }
+                }
+            }
             (Expr::Record { fields, .. }, Ty::Named(record)) => {
                 let Some(declared) = self.records.get(record) else {
                     return;
@@ -2369,6 +2411,14 @@ impl Checker<'_> {
                 let Expr::Ident(b, _) = base.as_ref() else {
                     return None;
                 };
+                if let Some(Ty::Shape(fields)) = self.env.get(b)
+                    && fields
+                        .iter()
+                        .any(|(key, ty)| key == field && matches!(ty, Ty::Optional(_)))
+                    && self.reads_reply(base)
+                {
+                    return Some(format!("{b}.{field}"));
+                }
                 let Some(Ty::Named(ctx)) = self.env.get(b) else {
                     return None;
                 };
@@ -3129,7 +3179,10 @@ impl Checker<'_> {
                 // the view runs, so a name only somewhat like a context may well
                 // be a controller.)
                 if let Type::Named { name: ctx, .. } = ty {
-                    if !self.contexts.contains_key(ctx) && ctx.as_str() != "Theme" {
+                    if !self.contexts.contains_key(ctx)
+                        && ctx.as_str() != "Theme"
+                        && self.interface(ctx).is_none()
+                    {
                         let hint = crate::util::typo_of(
                             ctx.as_str(),
                             self.contexts.keys().map(Symbol::as_str),
@@ -3890,6 +3943,10 @@ impl Checker<'_> {
             Expr::Binary {
                 op, lhs, rhs, span, ..
             } => {
+                if matches!(op, BinOp::Eq | BinOp::Ne) {
+                    self.error_kind(lhs, rhs);
+                    self.error_kind(rhs, lhs);
+                }
                 let zero = matches!(**rhs, Expr::IntLit(0, _))
                     || matches!(**rhs, Expr::FloatLit(f, _) if f == 0.0);
                 if zero && matches!(op, BinOp::Div | BinOp::Rem) {
@@ -4089,7 +4146,13 @@ impl Checker<'_> {
                 if let Some(ty) = self.member_of_a_value(&b, field, *span) {
                     ty
                 } else if let Ty::Shape(known) = &b {
-                    self.shape_field(known, field, *span)
+                    let field_ty = self.shape_field(known, field, *span);
+                    match (field_ty, self.optional_path(expr)) {
+                        (Ty::Optional(inner), Some(path)) => {
+                            self.read_optional(&path, *inner, *span)
+                        }
+                        (t, _) => t,
+                    }
                 } else if let Ty::Named(record) = &b {
                     let ty = self.record_field(record, field, *span);
                     match (ty, self.optional_path(expr)) {
@@ -4324,6 +4387,10 @@ impl Checker<'_> {
                 ..
             } => {
                 self.value(call);
+                if let Some((interface, method)) = self.armed_method(call) {
+                    self.check_arms(interface, method, [each, done, ok, err], call.span());
+                    return Ty::Unknown;
+                }
                 for arm in [each, done, ok, err].into_iter().flatten() {
                     self.check_shadowed(&arm.action, &[&arm.binding]);
                 }
@@ -4435,9 +4502,18 @@ impl Checker<'_> {
             // `value as Type`: what arrived is checked against the type where
             // it arrives, so from there on it is of that type, and a field it
             // does not have is told.
-            Expr::Cast { value, ty, .. } => {
-                self.value(value);
-                self.resolve_written(ty)
+            Expr::Cast { value, ty, span } => {
+                let found = self.value(value);
+                let expected = self.resolve_written(ty);
+                if self.reads_reply(value) && !self.assignable_ty(&expected, &found, *span) {
+                    self.errors.push(CompileError::TypeMismatch {
+                        span: *span,
+                        op: "as".into(),
+                        lhs_ty: ty_name(&found),
+                        rhs_ty: ty_name(&expected),
+                    });
+                }
+                expected
             }
             Expr::DurationLit(..) => Ty::Duration,
             Expr::AngleLit(_, span) if typed_units(*span) => Ty::Angle,
@@ -5199,6 +5275,12 @@ impl Checker<'_> {
             // What a method of a value is called with is a value. An
             // animation curve takes words of its own (`anim.spring(bouncy)`).
             let curve = matches!(base.as_ref(), Expr::Ident(n, _) if n.as_str() == "anim");
+            if let Ty::Named(controller) = &recv
+                && let Some(interface) = self.interface(controller)
+            {
+                self.contract_call(interface, field, *span, args);
+                return Ty::Unknown;
+            }
             let was = std::mem::replace(&mut self.strict, !curve);
             let ty = self.check_method(&recv, field, *span, args);
             self.strict = was;
@@ -6343,6 +6425,9 @@ impl Checker<'_> {
         };
         for (name, found) in fields {
             let Some((_, ty)) = declared.iter().find(|(field, _)| field == name) else {
+                if !self.replies.is_empty() {
+                    continue;
+                }
                 return false;
             };
             let mut expected = seen_at(plain_ty(ty), at);

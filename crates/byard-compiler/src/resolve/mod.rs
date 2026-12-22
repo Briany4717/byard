@@ -67,11 +67,19 @@ pub struct SourceFile {
     pub source: String,
 }
 
+/// Controller descriptions supplied by a package, indexed by injection name.
+pub type Controllers = std::collections::BTreeMap<String, byard_core::bridge::contract::Interface>;
+
 /// Supplies package sources to the resolver. Implemented by the CLI (manifest,
 /// lockfile, and cache) and the LSP; tests use an in-memory map. The resolver
 /// itself never touches the filesystem, acquisition policy lives one layer up
 /// (RFC-0008 Pillar C).
 pub trait PackageProvider {
+    /// Reads this package's controller interfaces once per resolution.
+    fn controllers(&mut self, _package: &str) -> Result<Controllers, String> {
+        Ok(Controllers::new())
+    }
+
     /// Returns the `.byd` files of package `package`, requested by
     /// `dependent` ([`ROOT_PACKAGE`] for the project). Order must be
     /// deterministic (the CLI sorts by path). An `Err` explains why the
@@ -116,9 +124,21 @@ impl MapEntry {
 #[derive(Clone, Debug, Default)]
 pub struct SourceMap {
     entries: Vec<MapEntry>,
+    controllers: HashMap<Symbol, std::sync::Arc<Controllers>>,
 }
 
 impl SourceMap {
+    /// The controller interfaces visible at this source location.
+    #[must_use]
+    pub fn controllers_at(&self, span: Span) -> Option<&Controllers> {
+        if self.controllers.is_empty() {
+            return None;
+        }
+        self.controllers
+            .get(&Symbol::intern(&self.locate(span)?.0.package))
+            .map(AsRef::as_ref)
+    }
+
     /// Registers `source` under `file`, returning the base offset its spans
     /// were rebased by.
     fn add(&mut self, file: String, source: String, package: &str) -> u32 {
@@ -610,6 +630,20 @@ fn resolve_root(
     let mut stack = Vec::new();
     r.load_package(ROOT_PACKAGE, root_files, edition, &mut stack);
     r.rewrite_all();
+    for package in &r.order {
+        match r.provider.controllers(package) {
+            Ok(table) if !table.is_empty() => {
+                r.map
+                    .controllers
+                    .insert(Symbol::intern(package), std::sync::Arc::new(table));
+            }
+            Ok(_) => {}
+            Err(message) => r.errors.push(CompileError::Project {
+                span: Span::new(0, 0),
+                message,
+            }),
+        }
+    }
 
     // Merge: root first (file order), then packages in load order.
     let mut views = Vec::new();
@@ -697,12 +731,12 @@ fn resolve_root(
     }
     let mut checked = crate::infer::Inference::default();
     if r.errors.is_empty() {
-        checked = crate::infer::check_views(&views);
+        checked = crate::infer::check_resolved(&views, &r.map, &preview_decls);
         r.errors.append(&mut checked.errors);
     }
     // The lints are of what was written, so they are looked for now too.
     let lints = if lints && r.errors.iter().all(CompileError::is_warning) {
-        crate::names::lints(&views[..written], &helpers, &consts)
+        crate::names::lints(&views[..written], &helpers, &consts, &checked.typed_replies)
     } else {
         Vec::new()
     };

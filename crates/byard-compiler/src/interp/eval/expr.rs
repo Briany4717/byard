@@ -1032,6 +1032,7 @@ impl Interpreter {
                     // developer at the call instead of the cause.
                     if self.receiver_is_bound(callee) {
                         self.errors.push(CompileError::UnknownControllerMethod {
+                            hint: None,
                             span: *span,
                             controller: "this receiver".to_string(),
                             name: "an arm needs an injected controller".to_string(),

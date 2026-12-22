@@ -11,9 +11,9 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use byard_compiler::parser::ast;
-use byard_core::bridge::contract::{
-    Answer, BUILT_IN, Case, Field, Interface, Method, Mode, Need, Range, Shape, Text, Type,
-};
+pub use byard_core::bridge::contract::{Answer, Interface, Method};
+use byard_core::bridge::contract::{BUILT_IN, Case, Field, Mode, Need, Range, Shape, Text, Type};
+pub use byard_core::cap::interfaces as capabilities;
 use sha2::{Digest as _, Sha256};
 
 use self::json::{Json, Member, Node, member};
@@ -56,6 +56,32 @@ pub fn write(dir: &Path, interface: &Interface) -> Result<PathBuf, ProjectError>
     let file = dir.join(format!("{}.json", interface.name));
     std::fs::write(&file, text(interface)).map_err(|e| ProjectError::io(&file, e))?;
     Ok(file)
+}
+
+/// Reads a package's controller directory in filename order.
+pub fn load(root: &Path) -> Result<byard_compiler::resolve::Controllers, ProjectError> {
+    let dir = root.join(DIR);
+    let mut table = byard_compiler::resolve::Controllers::new();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(table),
+        Err(e) => return Err(ProjectError::io(&dir, e)),
+    };
+    let mut files = entries
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| ProjectError::io(&dir, e))?;
+    files.sort();
+    for file in files {
+        if file.extension().is_some_and(|ext| ext == "json")
+            && let Some(interface) = read(&file)?
+        {
+            if let Some(stem) = file.file_stem() {
+                table.insert(stem.to_string_lossy().into_owned(), interface);
+            }
+        }
+    }
+    Ok(table)
 }
 
 /// Reads the file at `path`, or `None` when there is none.
@@ -710,3 +736,15 @@ fn visit_ints<'a>(ty: &'a mut Type, out: &mut Vec<&'a mut Range>) {
 
 #[cfg(test)]
 mod tests;
+
+/// The byte offset of a method name in a descriptor file.
+#[must_use]
+pub fn method_offset(text: &str, name: &str) -> Option<usize> {
+    let Json::Object(root) = json::read(text).ok()?.json else {
+        return None;
+    };
+    let Json::Object(methods) = root.into_iter().find(|m| m.name == "methods")?.value.json else {
+        return None;
+    };
+    Some(methods.iter().find(|m| m.name == name)?.at + 1)
+}

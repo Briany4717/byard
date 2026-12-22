@@ -188,6 +188,7 @@ fn watch_project_files(connection: &Connection) {
     let options = lsp_types::DidChangeWatchedFilesRegistrationOptions {
         watchers: vec![
             watcher("**/*.byd"),
+            watcher("**/controllers/*.json"),
             watcher("**/byard.toml"),
             watcher("**/byard.lock"),
         ],

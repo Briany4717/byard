@@ -203,7 +203,7 @@ View Main() {
     on mount => {
         store.get("todos", [])
             ok saved => { let todos = saved as List<Todo>  what = "ok" }
-            err e => { what = "{e.kind} {e.path}" }
+            err e => { what = "{e.kind} {e.path ?? ""}" }
     }
     Text("{what}")
 }
@@ -280,7 +280,7 @@ View Main() {
     on mount => {
         store.get("todos", [])
             ok saved => { let todos = saved as List<Pair<Int>>  what = "ok {todos.len}" }
-            err e => { what = "{e.kind} {e.path}" }
+            err e => { what = "{e.kind} {e.path ?? ""}" }
     }
     Text("{what}")
 }
@@ -318,7 +318,7 @@ View Main() {{
                 let x = v as {cast}
                 what = "{shown}"
             }}
-            err e => {{ what = "{{e.kind}} {{e.path}}" }}
+            err e => {{ what = "{{e.kind}} {{e.path ?? ""}}" }}
     }}
     Text("{{what}}")
 }}
@@ -356,7 +356,7 @@ View Main() {{
                 let x = v as {cast}
                 {body}
             }}
-            err e => {{ what = "{{e.kind}} {{e.path}}" }}
+            err e => {{ what = "{{e.kind}} {{e.path ?? ""}}" }}
     }}
     Text("{{what}}")
 }}

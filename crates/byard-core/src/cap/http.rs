@@ -355,6 +355,10 @@ fn scalar_text(value: &HostValue) -> String {
 }
 
 impl Controller for Http {
+    fn descriptor(&self) -> Option<&'static crate::bridge::contract::Descriptor> {
+        super::contracts::descriptor(self.type_name())
+    }
+
     fn type_name(&self) -> &'static str {
         "Http"
     }

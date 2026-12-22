@@ -24,12 +24,12 @@ use crate::symbol::Symbol;
 /// The name of the `let` that carries answer `index`'s value. Two leading
 /// underscores, as the dev runner names its own views, so no program's names
 /// are in the way.
-fn answer_name(index: usize) -> Symbol {
+pub(crate) fn answer_name(index: usize) -> Symbol {
     Symbol::intern(&format!("{ANSWER}{index}"))
 }
 
 /// The name of the `let` that carries pattern `pattern` of answer `answer`.
-fn pattern_name(answer: usize, pattern: usize) -> Symbol {
+pub(crate) fn pattern_name(answer: usize, pattern: usize) -> Symbol {
     Symbol::intern(&format!("{PATTERN}{answer}_{pattern}"))
 }
 

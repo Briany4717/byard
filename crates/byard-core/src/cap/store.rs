@@ -332,6 +332,10 @@ impl Store {
 }
 
 impl Controller for Store {
+    fn descriptor(&self) -> Option<&'static crate::bridge::contract::Descriptor> {
+        super::contracts::descriptor(self.type_name())
+    }
+
     fn type_name(&self) -> &'static str {
         "Store"
     }

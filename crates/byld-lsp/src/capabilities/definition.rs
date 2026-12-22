@@ -35,6 +35,9 @@ fn imported_view(index: &PackageIndex, pkg: &str, name: &str) -> Option<GotoDefi
 #[must_use]
 pub fn handle_definition(doc: &Document, pos: Position) -> Option<GotoDefinitionResponse> {
     let offset = doc.line_index.position_to_offset(&doc.content, pos)?;
+    if let Some(location) = super::controllers::definition(doc.view(), offset) {
+        return Some(GotoDefinitionResponse::Scalar(location));
+    }
 
     if let Some(view_ref_name) = find_element_ref_at_offset(&doc.parsed.views, offset) {
         // A built-in's name is the built-in, even where a package declares a

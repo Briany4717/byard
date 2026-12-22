@@ -53,6 +53,18 @@ const _: () = {
 /// it (no silent failures).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompileError {
+    /// An error kind compared with a literal the method cannot produce.
+    UnknownErrorKind {
+        /// The literal.
+        span: Span,
+        /// The unrecognised kind.
+        name: String,
+    },
+    /// A contract violation in a file written before edition 2027.
+    ControllerWarning {
+        /// The diagnostic with its original code and source location.
+        diagnostic: Box<Self>,
+    },
     /// The lexer could not turn a byte into any token (driver-level fallback
     /// for a `logos` lex error).
     UnexpectedChar {
@@ -1311,6 +1323,8 @@ pub enum CompileError {
         span: Span,
         /// The controller's registered type name.
         controller: String,
+        /// The nearest declared method.
+        hint: Option<String>,
         /// The method name that did not dispatch.
         name: String,
     },
@@ -2024,7 +2038,9 @@ impl CompileError {
     #[must_use]
     pub fn span(&self) -> Span {
         match self {
-            Self::UnexpectedChar { span }
+            Self::ControllerWarning { diagnostic } => diagnostic.span(),
+            Self::UnknownErrorKind { span, .. }
+            | Self::UnexpectedChar { span }
             | Self::DuplicateShortcut { span, .. }
             | Self::PreviewCallCount { span, .. }
             | Self::InvalidPreviewName { span }
@@ -2225,6 +2241,7 @@ impl CompileError {
     #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
     pub fn shift_span(&mut self, delta: i64) {
         match self {
+            Self::ControllerWarning { diagnostic } => diagnostic.shift_span(delta),
             Self::DuplicateShortcut { span, first, .. }
             | Self::DuplicatePreview { span, first, .. }
             | Self::DuplicateMenuBar { span, first } => {
@@ -2233,7 +2250,8 @@ impl CompileError {
                     s.end = (i64::from(s.end) + delta).max(0) as u32;
                 }
             }
-            Self::UnexpectedChar { span }
+            Self::UnknownErrorKind { span, .. }
+            | Self::UnexpectedChar { span }
             | Self::UnexpectedToken { span, .. }
             | Self::StringNestingTooDeep { span }
             | Self::NestingTooDeep { span }
@@ -2439,6 +2457,8 @@ impl CompileError {
     #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::ControllerWarning { diagnostic } => diagnostic.kind(),
+            Self::UnknownErrorKind { .. } => "UnknownErrorKind",
             Self::UnexpectedChar { .. } => "UnexpectedChar",
             Self::UnexpectedToken { .. } => "UnexpectedToken",
             Self::StringNestingTooDeep { .. } => "StringNestingTooDeep",
@@ -2650,6 +2670,8 @@ impl CompileError {
         matches!(
             self,
             Self::StrokeInFusionGroup { .. }
+                | Self::UnknownErrorKind { .. }
+                | Self::ControllerWarning { .. }
                 | Self::UncheckableInject { .. }
                 | Self::MixedTernaryPrecedence { .. }
                 | Self::IconNameNotStatic { .. }
@@ -2678,6 +2700,10 @@ impl CompileError {
     #[must_use]
     pub fn headline(&self) -> String {
         match self {
+            Self::ControllerWarning { diagnostic } => diagnostic.headline(),
+            Self::UnknownErrorKind { name, .. } => {
+                format!("this method has no error kind `{name}`")
+            }
             Self::UnexpectedChar { .. } => "unexpected character".to_string(),
             Self::UnexpectedToken { expected, .. } => {
                 format!("unexpected token, expected {expected}")
@@ -2706,8 +2732,15 @@ impl CompileError {
                 format!("no ambient `{name}` is provided by any ancestor view")
             }
             Self::UnknownControllerMethod {
-                controller, name, ..
-            } => format!("controller `{controller}` has no method `{name}`"),
+                controller,
+                name,
+                hint,
+                ..
+            } => format!(
+                "controller `{controller}` has no method `{name}`{}",
+                hint.as_ref()
+                    .map_or_else(String::new, |h| format!(". Did you mean `{h}`?"))
+            ),
             Self::ControllerCallFailed { message, .. } => {
                 format!("this controller call failed and has no `err` arm: {message}")
             }
@@ -2770,7 +2803,7 @@ impl CompileError {
             ),
             Self::UncheckableInject { name, .. } => format!(
                 "`{name}` is not an ambient value here; it must be a controller the Rust \
-                 half registers with `App::provide`, which this check cannot see"
+                 half registers with `App::provide`, which this check cannot see. Run `byard controllers`"
             ),
             Self::DiscardedControllerReply { .. } => {
                 "a controller reply arrived after its view was gone, and was discarded".to_string()
@@ -3661,6 +3694,15 @@ impl CompileError {
                 expected,
                 found,
                 ..
+            } if callee.contains('.') => {
+                format!("parameter `{name}` of `{callee}` expects `{expected}`, found {found}")
+            }
+            Self::ArgumentTypeMismatch {
+                callee,
+                name,
+                expected,
+                found,
+                ..
             } => format!(
                 "parameter `{name}` of view `{callee}` is a `{expected}`, but this is a `{found}`"
             ),
@@ -3706,6 +3748,8 @@ impl CompileError {
                     "a key of a `{lhs_ty}` may not be there, so only `m[k] = v` writes it: take the value with `if let` or `??`, and write the new one whole"
                 ),
                 "??" => format!("`??` needs a fallback of `{lhs_ty}`, and this is a `{rhs_ty}`"),
+                "answer" => format!("the preview must answer with `{lhs_ty}`, found `{rhs_ty}`"),
+                "as" => format!("a reply of type `{lhs_ty}` cannot be read as `{rhs_ty}`"),
                 "match" => format!("`match` expects `{lhs_ty}`, and this is a `{rhs_ty}`"),
                 "Set" => format!("`Set(…)` takes a list of items, and this is a `{lhs_ty}`"),
                 "sum" => format!("`sum()` needs {rhs_ty}, and this is a `{lhs_ty}`"),

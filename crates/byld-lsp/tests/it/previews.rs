@@ -21,7 +21,7 @@ View Tile(label: Str) {
 
 preview \"busy\" #[size: (200, 80), scheme: dark] {
     answer Feed.count() after 300 => ok(12)
-    answer Http.get(_) => err(\"offline\")
+    answer Http.get(_) => err({ kind: \"connect\", message: \"offline\" })
     Tile(label: \"Orders\")
 }
 ";

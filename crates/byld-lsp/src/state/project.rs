@@ -100,6 +100,13 @@ struct MemoPackages {
 }
 
 impl PackageProvider for MemoPackages {
+    fn controllers(
+        &mut self,
+        package: &str,
+    ) -> Result<byard_compiler::resolve::Controllers, String> {
+        self.inner.controllers(package)
+    }
+
     fn package_files(&mut self, dependent: &str, package: &str) -> Result<Vec<SourceFile>, String> {
         let key = (dependent.to_string(), package.to_string());
         if let Some(answer) = self.memo.get(&key) {
@@ -122,9 +129,16 @@ impl PackageProvider for MemoPackages {
 
 /// A file with no `byard.toml` has no dependencies to give, the same answer
 /// `byard check file.byd` gives.
-struct NoPackages;
+struct NoPackages<'a>(Option<&'a Path>);
 
-impl PackageProvider for NoPackages {
+impl PackageProvider for NoPackages<'_> {
+    fn controllers(&mut self, _: &str) -> Result<byard_compiler::resolve::Controllers, String> {
+        self.0
+            .map(byard_project::controllers::load)
+            .transpose()
+            .map(Option::unwrap_or_default)
+            .map_err(|e| e.to_string())
+    }
     fn package_files(
         &mut self,
         _dependent: &str,
@@ -646,7 +660,7 @@ pub fn analyze_alone(doc: &Document) -> Analysis {
             name,
             source: doc.content.clone(),
         }],
-        &mut NoPackages,
+        &mut NoPackages(doc.path.as_deref().and_then(Path::parent)),
     );
     let errors = check_views_where(&program, Theme::byard_base(), |_| true);
     // One file, at offset zero: its spans are already its own.
@@ -988,5 +1002,47 @@ mod tests {
         );
         cache.invalidate();
         assert_eq!(cache.project(&manifest).unwrap().entries.len(), 3);
+    }
+
+    #[test]
+    fn controller_edits_reach_the_checker_and_editor() {
+        use crate::capabilities::{completion, definition, hover, signature_help};
+        let (dir, path, _) = project();
+        let source = include_str!("../../../../docs/language/controller-contract/main.byd");
+        let stock =
+            include_str!("../../../../docs/language/controller-contract/controllers/Stock.json");
+        let file = dir.write("controllers/Stock.json", stock);
+        let store = DocumentStore::new();
+        let doc = open(&store, &path, source);
+        let cache = ProjectCache::new();
+        let pos = |needle: &str| {
+            doc.line_index
+                .offset_to_position(source, source.find(needle).unwrap())
+        };
+        let location = pos("take(");
+        let response = completion::handle_completion(&doc, location).unwrap();
+        assert!(format!("{response:?}").contains("lowStock"));
+        let help = signature_help::handle_signature_help(&cache.workspace(&doc, &store), pos("2)"))
+            .unwrap();
+        assert_eq!(help.active_parameter, Some(1));
+        let target = definition::handle_definition(&doc, location).unwrap();
+        assert!(format!("{target:?}").contains("Stock.json"));
+        let docs = || format!("{:?}", hover::handle_hover(&doc, location));
+        assert!(docs().contains("off the shelf"));
+        dir.write(
+            "controllers/Stock.json",
+            &stock.replace("off the shelf", "out of stock"),
+        );
+        assert!(docs().contains("out of stock"));
+        let untyped = || {
+            cache
+                .analyze(&doc, &store)
+                .errors
+                .iter()
+                .any(|e| e.kind() == "UncheckableInject")
+        };
+        assert!(!untyped());
+        std::fs::remove_file(file).unwrap();
+        assert!(untyped());
     }
 }

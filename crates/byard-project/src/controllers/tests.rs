@@ -3,43 +3,8 @@
 use super::*;
 
 /// The `Stock` of RFC-0080, with each member of a method on its own line.
-const STOCK: &str = r#"{
-  "format": [1, 0],
-  "name": "Stock",
-  "version": 1,
-  "digest": "57035e038ad0401a0096f2aa67b55497",
-  "needs": ["files"],
-  "types": {
-    "Item": { "record": { "sku": "Str", "name": "Str", "qty": "Int", "note": "Str?" } },
-    "StockError": { "error": { "missing": { "sku": "Str" }, "short": { "left": "Int" } } }
-  },
-  "methods": {
-    "list": {
-      "doc": "The parts whose name contains `query`.",
-      "params": [{ "name": "query", "type": "Str" }],
-      "ok": "List<Item>",
-      "err": "StockError",
-      "mode": "read"
-    },
-    "take": {
-      "doc": "Takes `count` of a part off the shelf and says how many are left.",
-      "params": [
-        { "name": "sku", "type": "Str" },
-        { "name": "count", "type": "Int", "min": 0, "max": 4294967295 }
-      ],
-      "ok": "Int",
-      "err": "StockError",
-      "mode": "complete"
-    },
-    "lowStock": {
-      "doc": "How many parts are below their minimum, now and whenever it changes.",
-      "params": [],
-      "each": "Int",
-      "mode": "state"
-    }
-  }
-}
-"#;
+const STOCK: &str =
+    include_str!("../../../../docs/language/controller-contract/controllers/Stock.json");
 
 #[track_caller]
 fn parsed(source: &str) -> Interface {
@@ -673,4 +638,144 @@ fn package_checksum_and_publishable_files_include_controllers_when_present() {
     );
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+const SHELF: &str = include_str!("../../../../docs/language/controller-contract/main.byd");
+
+#[test]
+fn the_controller_cases_follow_the_edition_of_the_call() {
+    use byard_compiler::edition::Edition;
+    use byard_compiler::resolve::{Controllers, PackageProvider, SourceFile, resolve_program_in};
+    struct Shelf;
+    impl PackageProvider for Shelf {
+        fn package_files(&mut self, _: &str, _: &str) -> Result<Vec<SourceFile>, String> {
+            Err("no dependencies".into())
+        }
+        fn controllers(&mut self, _: &str) -> Result<Controllers, String> {
+            Ok(Controllers::from([("Stock".into(), parsed(STOCK))]))
+        }
+    }
+    for edition in Edition::ALL {
+        for (old, new, code) in [
+            ("stock.list", "stock.lsit", "UnknownControllerMethod"),
+            ("stock.list(\"nut\")", "stock.list()", "ArityMismatch"),
+            (
+                "stock.take(\"nut\", 2)",
+                "stock.take(\"nut\", -1)",
+                "ArgumentTypeMismatch",
+            ),
+            ("rows[0].sku", "rows[0].skuu", "UnknownField"),
+            ("rows[0].sku", "rows[0].qty", "TypeMismatch"),
+            ("rows[0].sku", "rows[0].qty as Str", "TypeMismatch"),
+            ("ok rows", "each rows", "NotAStream"),
+            ("each count", "ok count", "StreamNeedsEach"),
+            ("\"short\"", "\"shrt\"", "UnknownErrorKind"),
+            (
+                "Stock.take(_, 2)",
+                "Stock.take(_, true)",
+                "ArgumentTypeMismatch",
+            ),
+            (
+                "Stock.take(_, 2)",
+                "Stock.tak(_, 2)",
+                "UnknownControllerMethod",
+            ),
+            ("ok(3)", "ok(true)", "TypeMismatch"),
+            ("ok(3)", "items([3])", "NotAStream"),
+            ("e.message", "e.path ?? e.message", ""),
+            ("\"short\"", "\"bad_argument\"", ""),
+            ("rows[0].sku", "rows[0].sku as Str", ""),
+            (
+                "stock.take(\"nut\", 2)",
+                "stock.take(\"nut\", 4294967296)",
+                "ArgumentTypeMismatch",
+            ),
+            ("", "", ""),
+        ] {
+            let program = resolve_program_in(
+                vec![SourceFile {
+                    name: "main.byd".into(),
+                    source: SHELF.replace(old, new),
+                }],
+                &mut Shelf,
+                edition,
+            );
+            let diagnostics = crate::check::check_program(
+                &program,
+                byard_compiler::interp::theme::Theme::byard_base(),
+            );
+            if code.is_empty() {
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
+                continue;
+            }
+            let Some(d) = diagnostics.iter().find(|d| d.kind() == code) else {
+                panic!("{edition:?} {new}: wanted {code}, got {diagnostics:?}");
+            };
+            assert_eq!(
+                d.is_warning(),
+                edition == Edition::E2026 || code == "UnknownErrorKind",
+                "{d:?}"
+            );
+            if new == "stock.lsit" {
+                assert!(d.headline().contains("`list`"));
+            }
+            assert!(!diagnostics.iter().any(|d| d.kind() == "UncheckableInject"));
+        }
+    }
+}
+
+#[test]
+fn packages_read_their_own_stock_once() {
+    use byard_compiler::edition::Edition;
+    use byard_compiler::resolve::{
+        Controllers, PackageProvider, ROOT_PACKAGE, SourceFile, resolve_program_in,
+    };
+    struct Packages {
+        read: Vec<String>,
+    }
+    impl PackageProvider for Packages {
+        fn package_files(&mut self, _: &str, _: &str) -> Result<Vec<SourceFile>, String> {
+            Ok(vec![SourceFile {
+                name: "chip.byd".into(),
+                source: r#"View Chip() {
+                inject Stock as stock
+                on mount => { stock.take("nut", 1) }
+                Text("chip")
+            }"#
+                .into(),
+            }])
+        }
+        fn controllers(&mut self, package: &str) -> Result<Controllers, String> {
+            self.read.push(package.into());
+            let mut api = parsed(STOCK);
+            if package == "kit" {
+                api.methods.retain(|m| m.name != "take");
+            }
+            Ok(Controllers::from([("Stock".into(), api)]))
+        }
+        fn package_edition(&mut self, _: &str) -> Result<Edition, String> {
+            Ok(Edition::E2026)
+        }
+    }
+    let mut packages = Packages { read: Vec::new() };
+    let app = SourceFile {
+        name: "main.byd".into(),
+        source: r#"use kit as k
+        View Main() {
+            inject Stock as stock
+            on mount => { stock.take("nut", 1) }
+            k.Chip()
+        }"#
+        .into(),
+    };
+    let program = resolve_program_in(vec![app], &mut packages, Edition::E2027);
+    assert_eq!(packages.read, [ROOT_PACKAGE, "kit"]);
+    assert_eq!(program.errors.len(), 1, "{:?}", program.errors);
+    let error = &program.errors[0];
+    assert_eq!(error.kind(), "UnknownControllerMethod");
+    assert!(error.is_warning());
+    assert_eq!(
+        program.source_map.locate(error.span()).unwrap().0.package,
+        "kit"
+    );
 }

@@ -13,6 +13,15 @@ use crate::syntax::ast_utils::{HoverTarget, find_hover_target, span_contains};
 #[must_use]
 pub fn handle_hover(doc: &Document, pos: Position) -> Option<Hover> {
     let offset = doc.line_index.position_to_offset(&doc.content, pos)?;
+    if let Some(value) = super::controllers::hover(doc.view(), offset) {
+        return Some(Hover {
+            contents: HoverContents::Markup(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value,
+            }),
+            range: None,
+        });
+    }
     if let Some(docs) = preview_hover_docs(doc, offset) {
         return Some(Hover {
             contents: HoverContents::Markup(MarkupContent {

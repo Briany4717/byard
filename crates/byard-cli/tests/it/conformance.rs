@@ -417,16 +417,11 @@ fn drawn(
     Some((texts.join(" | "), faults))
 }
 
-fn run(
-    source: &str,
-    packages: &[Package],
-    wait: u32,
-    preview: Option<&str>,
-    edition: byard_compiler::edition::Edition,
-) -> Outcome {
-    register_probe();
-    // A platform view's Rust is never linked here: declare the one the cases
-    // use, as `byard check` reads it from `byard.toml` (RFC-0069 §Q8).
+/// Declares the platform view the cases, the guide and the native comparison
+/// use, whose Rust is never linked here, as `byard check` reads it from
+/// `byard.toml` (RFC-0069 §Q8). The first declaration of a name holds for the
+/// whole process, so every test makes this one.
+pub(crate) fn declare_web_view() {
     byard_core::render::platform::declare(
         "WebView",
         &[byard_core::render::registry::DeclaredProp {
@@ -448,6 +443,17 @@ fn run(
             },
         ],
     );
+}
+
+fn run(
+    source: &str,
+    packages: &[Package],
+    wait: u32,
+    preview: Option<&str>,
+    edition: byard_compiler::edition::Edition,
+) -> Outcome {
+    register_probe();
+    declare_web_view();
     let program = resolve(source, packages, edition);
     let found = byard_project::check::check_program(&program, Theme::byard_base());
     let mut outcome = Outcome::default();

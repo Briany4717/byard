@@ -104,6 +104,7 @@ fn documented(out: &mut Vec<Entry>) {
         let text = fs::read_to_string(&path).unwrap();
         blocks.extend(guide::blocks_of(&from_root(&path), &text));
     }
+    crate::conformance::declare_web_view();
     let mut under: BTreeMap<(&str, String), usize> = BTreeMap::new();
     for block in &blocks {
         guide::declare_views(block);

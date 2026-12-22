@@ -539,9 +539,6 @@ fn check_diagnostic_block(
     shown
 }
 
-/// Registers the native views a `toml,native_views` block declares, for the
-/// samples after it: a native view is not something a bare byld file can
-/// declare, and the chapter that shows commands shows them on one.
 /// Declares the views a `toml` block is there to declare, if it is one of
 /// those, for a caller that has no use for what is wrong with it.
 pub(crate) fn declare_views(block: &Block) {
@@ -553,6 +550,9 @@ pub(crate) fn declare_views(block: &Block) {
     }
 }
 
+/// Registers the native views a `toml,native_views` block declares, for the
+/// samples after it: a native view is not something a bare byld file can
+/// declare, and the chapter that shows commands shows them on one.
 fn declare_views_block(block: &Block, problems: &mut String) {
     if let Err(why) = declare_native_views(&block.body) {
         let _ = writeln!(problems, "{}: {why}", block.place());
@@ -611,17 +611,8 @@ fn declare_platform_views(body: &str) -> Result<(), String> {
 #[test]
 fn every_byld_sample_in_the_guide_checks() {
     // The platform-view chapter names an element whose Rust is not linked into
-    // this test, exactly as `byard check` reads it from `[platform_views]`.
-    byard_core::render::platform::declare(
-        "WebView",
-        &[byard_core::render::registry::DeclaredProp {
-            name: "url".to_string(),
-            ty: byard_core::render::registry::NativePropType::Str,
-            layout: false,
-        }],
-        &["title".to_string()],
-        &[],
-    );
+    // this test.
+    crate::conformance::declare_web_view();
     let blocks = all_blocks();
     let tally = match check_samples(&blocks) {
         Ok(tally) => tally,

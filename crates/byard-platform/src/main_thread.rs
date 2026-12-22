@@ -1,6 +1,6 @@
 //! Asking the main thread for a window (RFC-0069 §1).
 //!
-//! A controller runs on the logic thread and the platform's windows live on
+//! A controller runs on the async pool and the platform's windows live on
 //! the main thread. [`on_main`] carries a closure to the main thread, runs it
 //! where the window handles are valid, and returns the closure's result to the
 //! caller as a future. The closure receives [`Windows`] for that one call; a

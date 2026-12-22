@@ -362,7 +362,7 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
         taken.push((name_str.clone(), rust_name.clone()));
         spelled.push((name_str.clone(), rust_name));
 
-        let (binds, call_args) = bind_arguments(f);
+        let params = parameters(f);
         let shape = match &f.sig.output {
             ReturnType::Type(_, ty) => stream_shape(ty),
             ReturnType::Default => None,
@@ -373,9 +373,22 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
                 latest_names.push(name_str.clone());
             }
             if attrs.complete {
-                complete_names.push(name_str.clone());
+                let method = ident.unraw();
+                refuse(
+                    &mut errors,
+                    syn::Error::new_spanned(
+                        ident,
+                        format!(
+                            "`{method}` is a stream, and `complete` is for a method that answers \
+                             once: a stream stops when its view goes, and with `complete` nothing \
+                             could stop it\n\
+                             help: put the work that has to finish in a method of its own, marked \
+                             `complete`, and leave it off the stream"
+                        ),
+                    ),
+                );
             }
-            stream_arms.push(stream_arm(f, &shape, &name_str, &binds, &call_args));
+            stream_arms.push(stream_arm(f, &shape, &name_str, &params));
             // A stream method called with `ok`/`err` still has to say
             // something useful rather than "unknown method".
             arms.push(not_a_future_arm(&name_str));
@@ -392,11 +405,19 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
             if attrs.complete {
                 complete_names.push(name_str.clone());
             }
-            let dispatch = dispatch(f, &call_args);
+            let dispatch = dispatch(f, &params);
+            let take = take_arguments(
+                &name_str,
+                &params,
+                &quote! {
+                    ::std::boxed::Box::pin(::core::future::ready(::core::result::Result::Err(
+                        __error
+                    )))
+                },
+            );
             arms.push(quote! {
                 #name_str => {
-                    let mut __args = __args.into_iter();
-                    #(#binds)*
+                    #take
                     let __this = ::core::clone::Clone::clone(self);
                     ::std::boxed::Box::pin(async move { #dispatch })
                 }
@@ -498,38 +519,75 @@ fn expand_impl(input: &syn::ItemImpl) -> proc_macro2::TokenStream {
     }
 }
 
-/// Binds each non-receiver parameter from the argument list, annotated with
-/// its declared type so `FromHostValue::from_host` resolves.
-fn bind_arguments(
-    f: &syn::ImplItemFn,
-) -> (Vec<proc_macro2::TokenStream>, Vec<proc_macro2::TokenStream>) {
-    let mut binds = Vec::new();
-    let mut call_args = Vec::new();
-    let mut arg_index = 0usize;
-    for input_arg in &f.sig.inputs {
-        let syn::FnArg::Typed(pat) = input_arg else {
-            continue; // skip `&self`
-        };
-        let ty = &pat.ty;
-        let var = quote::format_ident!("__arg{arg_index}");
-        binds.push(quote! {
-            let #var: #ty = ::byard::bridge::FromHostValue::from_host(
-                __args.next().unwrap_or(::byard::bridge::HostValue::Unit)
-            );
-        });
-        call_args.push(quote! { #var });
-        arg_index += 1;
-    }
+/// One parameter of a method, besides `&self`.
+pub(crate) struct Parameter<'a> {
+    /// The variable its argument is taken into.
+    var: syn::Ident,
+    ty: &'a Type,
+    /// What an error about its argument calls it: its name in Rust.
+    name: String,
+}
 
-    (binds, call_args)
+/// The parameters of `f`, besides `&self`.
+fn parameters(f: &syn::ImplItemFn) -> Vec<Parameter<'_>> {
+    f.sig
+        .inputs
+        .iter()
+        .filter_map(|input| match input {
+            syn::FnArg::Typed(param) => Some(param),
+            syn::FnArg::Receiver(_) => None,
+        })
+        .enumerate()
+        .map(|(i, param)| Parameter {
+            var: quote::format_ident!("__arg{i}"),
+            ty: &param.ty,
+            name: match &*param.pat {
+                syn::Pat::Ident(p) => p.ident.unraw().to_string(),
+                // `(x, y): (f32, f32)` has no name to call it by.
+                _ => format!("argument {}", i + 1),
+            },
+        })
+        .collect()
+}
+
+/// Takes each argument of a call to `method` from `__args` into its variable. A
+/// call whose arguments do not fit returns `refusal`, which reads `__error`,
+/// before the method runs.
+pub(crate) fn take_arguments(
+    method: &str,
+    params: &[Parameter<'_>],
+    refusal: &proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let names = params.iter().map(|p| &p.name);
+    let open = quote! { ::byard::bridge::Arguments::new(#method, &[#(#names),*], __args) };
+    if params.is_empty() {
+        return quote! {
+            if let ::core::result::Result::Err(__error) = #open {
+                return #refusal;
+            }
+        };
+    }
+    let binds = params.iter().map(|Parameter { var, ty, .. }| {
+        quote! {
+            let #var: #ty = match __args.take() {
+                ::core::result::Result::Ok(__value) => __value,
+                ::core::result::Result::Err(__error) => return #refusal,
+            };
+        }
+    });
+    quote! {
+        let mut __args = match #open {
+            ::core::result::Result::Ok(__args) => __args,
+            ::core::result::Result::Err(__error) => return #refusal,
+        };
+        #(#binds)*
+    }
 }
 
 /// The call of `f` and the mapping of its result back to a `HostValue`.
-fn dispatch(
-    f: &syn::ImplItemFn,
-    call_args: &[proc_macro2::TokenStream],
-) -> proc_macro2::TokenStream {
+fn dispatch(f: &syn::ImplItemFn, params: &[Parameter<'_>]) -> proc_macro2::TokenStream {
     let ident = &f.sig.ident;
+    let call_args = params.iter().map(|p| &p.var);
     let is_async = f.sig.asyncness.is_some();
     let call_expr = if is_async {
         quote! { __this.#ident(#(#call_args),*).await }
@@ -567,10 +625,22 @@ fn stream_arm(
     f: &syn::ImplItemFn,
     shape: &StreamShape<'_>,
     name: &str,
-    binds: &[proc_macro2::TokenStream],
-    call_args: &[proc_macro2::TokenStream],
+    params: &[Parameter<'_>],
 ) -> proc_macro2::TokenStream {
     let ident = &f.sig.ident;
+    let call_args = params.iter().map(|p| &p.var);
+    // A stream of one error: the `err` arm reads it, and the stream is over.
+    let take = take_arguments(
+        name,
+        params,
+        &quote! {
+            ::core::option::Option::Some(::std::boxed::Box::pin(
+                ::byard::bridge::feed(move |__tx| async move {
+                    let _ = __tx.send(::core::result::Result::Err(__error)).await;
+                })
+            ))
+        },
+    );
     let is_async = f.sig.asyncness.is_some();
     let call = if is_async {
         quote! { __this.#ident(#(#call_args),*).await }
@@ -621,8 +691,7 @@ fn stream_arm(
     };
     quote! {
         #name => {
-            let mut __args = __args.into_iter();
-            #(#binds)*
+            #take
             let __this = ::core::clone::Clone::clone(self);
             ::core::option::Option::Some(::std::boxed::Box::pin(
                 ::byard::bridge::feed(move |__tx| async move {
@@ -707,7 +776,7 @@ struct MethodAttrs {
     rename: Option<String>,
     /// Keep only the newest item of a stream per tick.
     latest: bool,
-    /// Do not cancel it when its scope unmounts.
+    /// Do not cancel it when its scope unmounts. Only for a one-shot method.
     complete: bool,
 }
 
@@ -919,6 +988,34 @@ mod tests {
     fn a_generic_method_is_refused() {
         let text = refusal(&parse_quote! { impl C { fn id<T>(&self, t: T) -> T { t } } });
         assert!(text.contains("cannot be generic"), "{text}");
+    }
+
+    #[test]
+    fn a_stream_cannot_be_marked_complete() {
+        let text = refusal(&parse_quote! {
+            impl C {
+                #[byard(complete)]
+                fn watch(&self) -> impl byard::Stream<Item = i64> { ticks() }
+            }
+        });
+        assert!(text.contains("`watch` is a stream"), "{text}");
+        assert!(text.contains("nothing could stop it"), "{text}");
+        // `Result<impl Stream<…>, E>` is one too.
+        let text = refusal(&parse_quote! {
+            impl C {
+                #[byard(complete)]
+                fn watch(&self) -> Result<impl byard::Stream<Item = i64>, String> { ticks() }
+            }
+        });
+        assert!(text.contains("`watch` is a stream"), "{text}");
+        // A one-shot method can.
+        let text = expansion(&parse_quote! {
+            impl C {
+                #[byard(complete)]
+                fn save(&self) {}
+            }
+        });
+        assert!(!text.contains("compile_error"), "{text}");
     }
 
     #[test]

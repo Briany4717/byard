@@ -137,7 +137,7 @@ impl Controller for Streams {
 
     fn stream_methods(&self) -> &'static [&'static str] {
         &[
-            "burst", "guarded", "silent", "endless", "latest", "ending", "failing",
+            "burst", "guarded", "kept", "silent", "endless", "latest", "ending", "failing",
         ]
     }
 
@@ -146,7 +146,8 @@ impl Controller for Streams {
     }
 
     fn completes_on_unmount(&self, method: &str) -> bool {
-        method == "save"
+        // `kept` is a stream, which `#[byard_controller]` would refuse to mark.
+        matches!(method, "save" | "kept")
     }
 
     fn invoke_stream(&self, method: &str, args: Vec<HostValue>) -> Option<BoxStream> {
@@ -162,7 +163,7 @@ impl Controller for Streams {
                     }
                 }
             }))),
-            "guarded" => Some(Box::pin(Guarded {
+            "guarded" | "kept" => Some(Box::pin(Guarded {
                 drops: Arc::clone(&self.drops),
                 started: Some(Arc::clone(&self.started)),
             })),
@@ -670,6 +671,28 @@ View Main() {
     }
 }
 "#;
+
+#[test]
+fn a_stream_stops_with_its_block_even_marked_complete() {
+    let mut h = Harness::new(
+        r#"
+View Main() {
+    inject Streams as streams
+    var open = true
+    var got = 0
+    Text("{got}")
+    when open {
+        on mount => streams.kept() each v => { got = v }
+    }
+}
+"#,
+    );
+    wait_for_count(&h.started, 1);
+    h.set("open", byard_compiler::interp::env::Value::Bool(false));
+    h.tick();
+    assert_eq!(h.interp.outstanding_continuations(), 0);
+    wait_for_count(&h.drops, 1);
+}
 
 #[test]
 fn event_handler_call_is_cancelled_when_its_block_unmounts() {

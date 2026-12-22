@@ -180,8 +180,22 @@ warning[UncheckableInject]: `Greeter` is not an ambient value here
 
 A warning does not fail the check. It says the calls through `greeter` could not be
 verified, because they depend on Rust the checker has not linked. A call to a capability
-the engine provides, `Http`, `Json`, `Store` and `System`, is checked, and a misspelt method is an
-error. A call to your own controller is checked when the app runs.
+the engine provides, `Http`, `Json`, `Store` and `System`, is checked, and a misspelt method or
+the wrong number of arguments is an error:
+
+```byld,fails
+View Main() {
+    inject Http as http
+    Button("Load") => { http.gett("/items") }
+}
+```
+
+```diagnostic
+error[UnknownMethod]: `Http` has no method `gett` (did you mean `get`?)
+```
+
+A call to your own controller is checked when the app runs: a method it does not have, and
+arguments that do not fit, answer the `err` arm.
 
 ## Streams
 

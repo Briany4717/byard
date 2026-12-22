@@ -73,7 +73,7 @@ error[ArgumentTypeMismatch]: parameter `w` of view `Bar` is a `Int`, but this is
 
 ## ArityMismatch
 
-A built-in element received the wrong number of positional `(...)` content arguments.
+A built-in element received the wrong number of positional `(...)` content arguments, or a `fn`, a method or a call to a built-in capability (`http.get(url)`) the wrong number of arguments.
 
 ```byld,fails
 View Main() {
@@ -2186,7 +2186,7 @@ A selective import or qualified reference named a `View` the package does not ex
 
 ## UnknownMethod
 
-A method call named a method the receiver type does not have; the message suggests the closest one.
+A method call named a method the receiver type does not have; the message suggests the closest one. The handle of a built-in capability (`Http`, `Json`, `Store`, `System`) is checked too; the handle of an app's own controller is not, because its methods are Rust.
 
 ```byld,fails
 View Main() {

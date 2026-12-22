@@ -106,6 +106,59 @@ pub fn is_reserved(name: &str) -> bool {
     RESERVED_NAMES.contains(&name)
 }
 
+/// One method of a built-in capability, as `byard check` holds a call to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CapabilityMethod {
+    /// The name a view calls it by.
+    pub name: &'static str,
+    /// How many arguments a call has to give.
+    pub least: usize,
+    /// How many it may give.
+    pub most: usize,
+}
+
+const fn method(name: &'static str, least: usize, most: usize) -> CapabilityMethod {
+    CapabilityMethod { name, least, most }
+}
+
+/// The methods of the built-in capability `name`, so a call to one can be
+/// checked without instantiating the capability. Empty for any other name.
+///
+/// Listed whatever the features of the build, like [`RESERVED_NAMES`]: a name
+/// means the same thing in every build.
+#[must_use]
+pub fn methods_of(name: &str) -> &'static [CapabilityMethod] {
+    const HTTP: &[CapabilityMethod] = &[
+        method("get", 1, 1),
+        method("post", 1, 2),
+        method("request", 1, 1),
+    ];
+    const JSON: &[CapabilityMethod] = &[method("parse", 1, 1), method("stringify", 1, 1)];
+    const STORE: &[CapabilityMethod] = &[
+        method("get", 1, 2),
+        method("set", 2, 2),
+        method("remove", 1, 1),
+        method("keys", 0, 0),
+    ];
+    const SYSTEM: &[CapabilityMethod] = &[
+        method("openUrl", 1, 1),
+        method("reveal", 1, 1),
+        method("openFile", 0, 1),
+        method("saveFile", 0, 1),
+        method("pickFolder", 0, 1),
+        method("notify", 1, 1),
+        method("badge", 0, 1),
+        method("progress", 0, 1),
+    ];
+    match name {
+        "Http" => HTTP,
+        "Json" => JSON,
+        "Store" => STORE,
+        "System" => SYSTEM,
+        _ => &[],
+    }
+}
+
 /// The stream method names exposed by the built-in capability `name`, so
 /// `byard check` can validate `each`/`done`/`ok` arms without instantiating the
 /// capability.
@@ -206,6 +259,33 @@ mod tests {
         registered.sort_unstable();
         provided.sort_unstable();
         assert_eq!(registered, provided);
+    }
+
+    #[test]
+    fn every_method_listed_for_a_capability_is_one_it_answers() {
+        // A list is no URL, key, path or record, so every method that would do
+        // something refuses it, and `keys` and `stringify` only read.
+        let Ok(runtime) = tokio::runtime::Runtime::new() else {
+            panic!("a runtime starts");
+        };
+        let registry = default_registry("test");
+        for name in provided_names() {
+            assert!(!methods_of(name).is_empty(), "`{name}` lists its methods");
+            let Some(capability) = registry.id_of(name).and_then(|id| registry.get(id)) else {
+                panic!("`{name}` is provided");
+            };
+            for method in methods_of(name) {
+                let args = vec![crate::bridge::HostValue::List(Vec::new()); method.most];
+                let reply = runtime.block_on(capability.invoke(method.name, args));
+                let kind = reply.as_ref().err().and_then(|e| e.field("kind"));
+                assert_ne!(
+                    kind,
+                    Some(&crate::bridge::HostValue::Str("unknown_method".into())),
+                    "`{name}` has no method `{}`",
+                    method.name
+                );
+            }
+        }
     }
 
     #[test]

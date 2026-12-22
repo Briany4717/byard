@@ -29,6 +29,23 @@ fn recv(client: &mut Client) -> ServerMessage {
     }
 }
 
+/// Applies changes to `mirror` until it holds more than the shell: the first
+/// frame can come before the app has read its saved data, and the dashboard
+/// follows as changes.
+fn until_drawn(client: &mut Client, mirror: &mut Mirror) {
+    let start = Instant::now();
+    while mirror.len() <= 50 {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "only {} elements",
+            mirror.len()
+        );
+        if let ServerMessage::Ops(ops) = recv(client) {
+            mirror.apply(ops).unwrap();
+        }
+    }
+}
+
 #[test]
 #[ignore = "opens a window: run it under a display, as CI's inspect step does with xvfb-run"]
 fn byard_dev_can_be_inspected() {
@@ -115,7 +132,7 @@ fn byard_dev_can_be_inspected() {
     assert_eq!(tree.id, Some(1));
     let mut mirror = Mirror::new();
     mirror.set_tree(tree).unwrap();
-    assert!(mirror.len() > 50, "only {} elements", mirror.len());
+    until_drawn(&mut client, &mut mirror);
     for element in mirror.walk() {
         let span = element.span.expect("every element is written somewhere");
         let file = &files[span.file as usize];

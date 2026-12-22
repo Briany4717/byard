@@ -246,6 +246,7 @@ fn a_call_that_changes_something_outlives_the_field_that_made_it() {
         "forgetRecent",
         "runApp",
         "stopApp",
+        "writeVar",
     ] {
         assert!(jar.completes_on_unmount(method), "{method}");
     }

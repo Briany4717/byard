@@ -264,6 +264,7 @@ impl Glowjar {
     /// and style come in the session's stream, and the app outlines it, its
     /// padding and gaps tinted when `layout`. Handle 0 stops inspecting.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn inspect_element(&self, key: String, handle: i64, layout: bool) -> Result<(), Failure> {
         let handle = u32::try_from(handle)
             .map_err(|_| Failure::new("inspect", format!("{handle} is not an element")))?;
@@ -275,6 +276,7 @@ impl Glowjar {
 
     /// Turns picking in the attached app's window on or off.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn pick(&self, key: String, on: bool) -> Result<(), Failure> {
         self.parts
             .sessions
@@ -289,6 +291,7 @@ impl Glowjar {
     /// Watches the state of view instance `inst` of the attached app `key`:
     /// it comes in the session's stream.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn watch_state(&self, key: String, inst: i64) -> Result<(), Failure> {
         let inst = u32::try_from(inst)
             .map_err(|_| Failure::new("inspect", format!("{inst} is not a view instance")))?;
@@ -303,6 +306,7 @@ impl Glowjar {
     /// `"text"`, `[1, 2]`), else as the text itself. Whether the app took it
     /// comes in the session's stream.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn write_var(&self, key: String, inst: i64, name: String, text: String) -> Result<(), Failure> {
         let instance = u32::try_from(inst)
             .map_err(|_| Failure::new("inspect", format!("{inst} is not a view instance")))?;
@@ -321,6 +325,7 @@ impl Glowjar {
 
     /// Turns the attached app `key`'s call log on or off.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn watch_calls(&self, key: String, on: bool) -> Result<(), Failure> {
         let what = byard_inspect_protocol::Watch::Calls;
         self.parts
@@ -347,6 +352,7 @@ impl Glowjar {
     /// Turns the attached app `key`'s telemetry on or off: its frames,
     /// reloads, faults and memory pressure come in the session's stream.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn watch_telemetry(&self, key: String, on: bool) -> Result<(), Failure> {
         crate::live::telemetry::watch(&self.parts.sessions, &key, on)
             .map_err(|e| Failure::new("inspect", e))
@@ -355,6 +361,7 @@ impl Glowjar {
     /// Starts or stops the attached app `key`'s trace; the file it writes
     /// comes in the session's stream.
     #[allow(clippy::needless_pass_by_value)]
+    #[byard(complete)]
     fn trace(&self, key: String, on: bool) -> Result<(), Failure> {
         crate::live::telemetry::trace(&self.parts.sessions, &key, on)
             .map_err(|e| Failure::new("inspect", e))
